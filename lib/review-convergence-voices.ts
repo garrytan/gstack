@@ -332,6 +332,35 @@ function isGitAncestorStrict(cwd: string, ancestorSha: string, descendantSha: st
   return { ok: false };
 }
 
+export function isStrictAncestorStopClearedBy(
+  stop: { head: string; tree: string; atMs: number },
+  cand: { head: string; tree?: string; atMs: number },
+  targetHead: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { ok: true; cleared: boolean } | { ok: false; reason: string } {
+  if (!Number.isFinite(stop.atMs) || !Number.isFinite(cand.atMs) || cand.atMs <= stop.atMs) {
+    return { ok: true, cleared: false };
+  }
+  const sTree = stop.tree.trim().toLowerCase();
+  const cTree = typeof cand.tree === "string" ? cand.tree.trim().toLowerCase() : "";
+  if (!sTree || !cTree || cTree === sTree) return { ok: true, cleared: false };
+  const sHead = stop.head.trim().toLowerCase();
+  const cHead = cand.head.trim().toLowerCase();
+  const tHead = targetHead.trim().toLowerCase();
+  if (!SHA40_RE.test(sHead) || !SHA40_RE.test(cHead) || cHead === sHead) {
+    return { ok: true, cleared: false };
+  }
+  const a1 = isGitAncestorStrict(cwd, sHead, cHead, env);
+  if (!a1.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${cHead.slice(0, 12)})` };
+  if (!a1.isAncestor) return { ok: true, cleared: false };
+  if (cHead === tHead) return { ok: true, cleared: true };
+  if (!SHA40_RE.test(tHead)) return { ok: true, cleared: false };
+  const a2 = isGitAncestorStrict(cwd, cHead, tHead, env);
+  if (!a2.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${cHead.slice(0, 12)})` };
+  return { ok: true, cleared: a2.isAncestor };
+}
+
 export function collectUnclearedAncestorStopBlockers(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -387,11 +416,9 @@ export function collectUnclearedAncestorStopBlockers(
           if (r.head.toLowerCase() !== head || r.tree.toLowerCase() !== tree) continue;
           if (isClean || (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason))) { cleared = true; break; }
         } else if (isClean) {
-          if (sTree && r.tree && r.tree.toLowerCase() === sTree) continue;
-          const a1 = isGitAncestorStrict(cwd, sHead, r.head, env);
-          const a2 = isGitAncestorStrict(cwd, r.head, head, env);
-          if (!a1.ok || !a2.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${r.head.slice(0, 12)})` };
-          if (a1.isAncestor && a2.isAncestor) { cleared = true; break; }
+          const chk = isStrictAncestorStopClearedBy({ head: sHead, tree: sTree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, head, cwd, env);
+          if (!chk.ok) return chk;
+          if (chk.cleared) { cleared = true; break; }
         }
       }
     }
@@ -482,7 +509,7 @@ export function findUnaccountedAncestorBlockers(
       if (!sHead && !sTree && stopAtMs === undefined) return true;
       if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
       const rTree = typeof r.evaluated_tree_sha === "string" ? r.evaluated_tree_sha.trim().toLowerCase() : "";
-      if (sTree && (!rTree || rTree === sTree)) continue;
+      if (isStrictAncestor ? (!sTree || !rTree || rTree === sTree) : (sTree && (!rTree || rTree === sTree))) continue;
       if (sHead) {
         const rHead = typeof r.evaluated_head_sha === "string" ? r.evaluated_head_sha.trim().toLowerCase() : "";
         if (!rHead) continue;

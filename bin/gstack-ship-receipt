@@ -2627,7 +2627,9 @@ function cmdVerify(rest: string[], json: boolean): number {
     : (treeRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
         ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() ?? rawRecHead)
         : rawRecHead);
-  const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
+  const recTreeStr = typeof receiptObj.head_tree === 'string' && /^[0-9a-f]{40,64}$/i.test(receiptObj.head_tree)
+    ? receiptObj.head_tree.toLowerCase()
+    : undefined;
   const requireHeadTree = Boolean(headArg)
     || receiptObj.head_tree !== undefined
     || receiptObj.review_loop !== undefined
@@ -2638,7 +2640,9 @@ function cmdVerify(rest: string[], json: boolean): number {
       field: 'head_tree',
       expected: '40-64 hex tree sha',
       actual: receiptObj.head_tree,
-      reason: `receipt is missing head_tree for commit ${(recHeadStr || 'unknown').slice(0, 12)}`,
+      reason: receiptObj.head_tree === undefined
+        ? `receipt is missing head_tree for commit ${(recHeadStr || 'unknown').slice(0, 12)}`
+        : `receipt.head_tree (${JSON.stringify(receiptObj.head_tree)}) is not a valid 40-64 hex tree sha for commit ${(recHeadStr || 'unknown').slice(0, 12)}`,
     });
   } else if (treeRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
     const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], treeRoot)?.toLowerCase() ?? null;

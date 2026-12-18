@@ -196,7 +196,7 @@ export function parseResult(text: string): { skill: string; status: ResultStatus
 // ---------------------------------------------------------------------------
 type Schema = {
   type?: string | string[]; required?: string[]; properties?: Record<string, Schema>; enum?: readonly unknown[];
-  items?: Schema; const?: unknown; description?: string; minimum?: number;
+  items?: Schema; const?: unknown; description?: string; minimum?: number; pattern?: string;
 };
 const str: Schema = { type: 'string' };
 const strList: Schema = { type: 'array', items: str };
@@ -296,7 +296,7 @@ export const ARTIFACT_SCHEMAS = {
       approval: { type: 'object', description: 'approval classes: { source, status: checked|unavailable, classes: [{ class, scope, effects, citation: verified|unverified, approved_by, date, via, binding, evidence }], report_only }' },
       review_loop: { type: 'object', required: ['passes', 'blocking_found', 'deferred'], properties: { mode: { enum: ['strict', 'legacy-unique-proof'] }, proof: { type: 'object', required: ['run', 'head', 'tree', 'merge_base', 'since', 'pass', 'digest'], properties: { run: str, head: str, tree: str, merge_base: str, since: str, pass: str, digest: str } }, passes: { type: 'integer', minimum: 0 }, blocking_found: { type: 'integer', minimum: 0 }, deferred: { type: 'integer', minimum: 0 }, noted: { type: 'integer', minimum: 0 }, fixed: { type: 'integer', minimum: 0 }, scope: str, fix_checks: { type: 'integer', minimum: 0 }, rounds: { type: 'integer', minimum: 0 }, scoped: { type: 'integer', minimum: 0, description: 'passes that were scoped repeats (GST-2673): a round, not a full round' }, dispatches: { type: 'object', description: 'reviewer dispatches by role' }, est_input_tokens: { type: 'integer', minimum: 0 }, unrecorded: { type: 'integer', minimum: 0 }, ledgers_read: { type: 'integer', minimum: 0 }, unbound: { type: 'integer', minimum: 0, description: 'rows, ledger ids or fix trailers gstack-review-scope summary could not bind (GST-1168)' } } },
       carry: { type: 'object', required: ['from', 'reason', 'product_patch_id'], properties: { from: str, reason: str, product_patch_id: str, changed_paths: strList, merge_commits: { type: 'integer', minimum: 0 }, range_diff: str, covers: strList, reruns: strList, trees: strList, ancestry: { enum: ['linear', 'rewritten'] } } },
-      head_tree: str, product_patch_id: str, gstack_version: str,
+      head_tree: { ...str, pattern: '^[0-9a-fA-F]{40,64}$' }, product_patch_id: str, gstack_version: str,
       base_red: { type: 'object', required: ['cases', 'files', 'base', 'lane', 'expires_at'], properties: { cases: strList, files: strList, base: str, lane: str, expires_at: str } },
       flaky_exception: { type: 'array', items: { type: 'object', required: ['lane', 'runs', 'cases', 'grant', 'by'], properties: { lane: str, runs: strList, cases: strList, grant: str, by: str } } },
       review_depth: { type: 'object', required: ['depth', 'class', 'runtime_lines', 'rules', 'base', 'gate_scan'], properties: { depth: { enum: ['platform', 'light', 'standard', 'full'] }, mode: { enum: ['lean', 'panel', 'platform'] }, platform_review: { type: 'object', required: ['id', 'head', 'reviewer'], properties: { id: str, head: str, reviewer: str } }, class: { enum: ['docs', 'tests', 'code', 'gate'] }, runtime_lines: { type: 'integer', minimum: 0 }, rules: str, base: str, registry: nullableStr, gate_scan: { type: 'object', required: ['tagged', 'head'], properties: { tagged: { type: ['integer', 'null'], minimum: 0 }, head: str } }, reasons: strList, risk: { type: 'array', items: { enum: ['money', 'auth', 'secret', 'security', 'data', 'eval', 'policy'] } }, declared: { type: 'array', items: { enum: ['money', 'auth', 'secret', 'security', 'data', 'eval', 'policy'] } }, detected: { type: 'array', items: { enum: ['money', 'auth', 'secret', 'security', 'data', 'eval', 'policy'] } } } },
@@ -401,6 +401,9 @@ export function checkSchema(value: unknown, schema: Schema, at: string, out: Val
   }
   if (schema.minimum !== undefined && typeof value === 'number' && value < schema.minimum) {
     out.push({ code: 'ARTIFACT_SCHEMA', path: where, message: `expected >= ${schema.minimum}, got ${value}` });
+  }
+  if (schema.pattern !== undefined && typeof value === 'string' && !new RegExp(schema.pattern).test(value)) {
+    out.push({ code: 'ARTIFACT_SCHEMA', path: where, message: `expected string matching ${schema.pattern}, got ${JSON.stringify(value)}` });
   }
   if (Array.isArray(value) && schema.items) value.forEach((item, i) => checkSchema(item, schema.items!, `${at}[${i}]`, out, file));
   if (value && typeof value === 'object' && !Array.isArray(value)) {

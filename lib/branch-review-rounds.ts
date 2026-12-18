@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isUnstartedZeroReaderManifest, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
@@ -27,7 +27,7 @@ import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConve
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
-import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
+import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, isStrictAncestorStopClearedBy } from './review-convergence-voices';
 import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -468,38 +468,13 @@ function withExistingBranchLedgerLock<T>(
 type DispatchState = 'completed' | 'incomplete_retryable' | 'in_progress' | 'cancelled_zero_readers';
 
 function isZeroReaderUnstartedManifest(
+  outDir: string | undefined,
   ledgerPath: string | undefined,
-  manifest: { readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>; log_starts?: Record<string, unknown>; sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }> } | null | undefined,
+  mergedPath: string | undefined,
+  manifest: Record<string, any> | null | undefined,
   preloadedEvents?: readonly Record<string, any>[],
 ): boolean {
-  if (!manifest || !Array.isArray(manifest.readers)) return false;
-  let events: readonly Record<string, any>[] = [];
-  if (ledgerPath && fs.existsSync(ledgerPath)) {
-    try {
-      const raw = fs.readFileSync(ledgerPath, 'utf8');
-      const parsed: Record<string, any>[] = [];
-      for (const line of raw.split('\n')) {
-        if (!line.trim()) continue;
-        const obj = JSON.parse(line);
-        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-        parsed.push(obj as Record<string, any>);
-      }
-      events = parsed;
-    } catch {
-      return false;
-    }
-  } else if (preloadedEvents) {
-    events = preloadedEvents;
-  }
-  if (events.some(e => ['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked'].includes(String(e.event ?? '')))) return false;
-  const anyDispatchedInManifest = manifest.readers.some(
-    x => Boolean(x.quarantined) || Boolean(x.path) || Boolean(x.output) || (!!x.state && x.state !== 'planned' && x.state !== 'rendered'),
-  );
-  const hasLogStarts = Boolean(manifest.log_starts && Object.keys(manifest.log_starts).length > 0);
-  const hasSweeps = Boolean(
-    manifest.sweeps && Object.values(manifest.sweeps).some(s => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0)))),
-  );
-  return !anyDispatchedInManifest && !hasLogStarts && !hasSweeps;
+  return isUnstartedZeroReaderManifest(outDir, manifest, ledgerPath, mergedPath, preloadedEvents);
 }
 
 function readLedgerBlockingFingerprints(ledgerPath: string | undefined, mergedPath: string | undefined): { ok: true; blockers: string[] } | { ok: false } {
@@ -630,7 +605,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     }
     return { state: 'completed', judgedClean: true, ...(latestAt ? { completedAt: latestAt } : {}) };
   }
-  const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && (!r.superseded_attempts || r.superseded_attempts.length === 0) && isZeroReaderUnstartedManifest(r.ledger, manifest, events);
+  const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && (!r.superseded_attempts || r.superseded_attempts.length === 0) && isZeroReaderUnstartedManifest(r.out, r.ledger, r.merged, manifest, events);
   return { state: 'in_progress', ...(zeroUnstarted ? { zeroReaderUnstarted: true } : {}) };
 }
 
@@ -1351,14 +1326,10 @@ export function readBranchRoundSummary(
         r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
       );
       clearedLater = authCompleted.some(r => {
-        if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r)) return false;
-        if (stop.tree && r.tree && r.tree.toLowerCase() === stop.tree.toLowerCase()) return false;
+        if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r)) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
-        if (!Number.isFinite(stopMs) || !Number.isFinite(rMs) || rMs < stopMs) return false;
-        const onLineage = (r.head === stop.head || (SHA40.test(r.head) && isAncestor(cwd, stop.head, r.head)))
-          && (r.head === targetHead || (SHA40.test(r.head) && isAncestor(cwd, r.head, targetHead)));
-        if (!onLineage) return false;
-        return isCleanWithoutOpen(r);
+        const chk = isStrictAncestorStopClearedBy({ head: stop.head, tree: stop.tree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, targetHead, cwd, env);
+        return chk.ok && chk.cleared;
       });
     }
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
@@ -1367,14 +1338,18 @@ export function readBranchRoundSummary(
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) blockerCandidates.add(b);
-  if (latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && ancestorCheck(cwd, latestSubstantive.head, targetHead) !== 'no') {
+  const latestSubstantiveIsAncestor = Boolean(
+    latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && ancestorCheck(cwd, latestSubstantive.head, targetHead) !== 'no',
+  );
+  if (latestSubstantiveIsAncestor && latestSubstantive) {
     for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: latestSubstantive.head, tree: latestSubstantive.tree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) blockerCandidates.add(b);
   }
   const hasUnlocatedOpen = Boolean(
     hasStableUnlocatedOpen
     || (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
     || (latestCompleted && latestCompleted.unlocated_blocking && latestCompleted.head === targetHead && latestCompleted.tree === targetTree)
-    || hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex),
+    || hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)
+    || (latestSubstantiveIsAncestor && latestSubstantive && hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: latestSubstantive.head, tree: latestSubstantive.tree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)),
   );
   const canCheckApprovals = hasApprovalsSource(resolveStateRoot(env), rev.slug, rev.branch, env);
   let ruledCache: readonly RuledNote[] | null = null;

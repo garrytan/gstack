@@ -52,8 +52,9 @@ import {
 } from '../lib/ship-receipt-depth';
 import { ciBindingProblem } from '../lib/headless-artifacts';
 import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, productRulesFromPolicy, productSpec } from '../lib/ship-receipt-patch';
-import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers } from '../lib/review-convergence-voices';
-import { renderReceiptBlock } from '../lib/ship-receipt';
+import { isUnstartedZeroReaderManifest } from '../lib/branch-review-starts';
+import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
+import { renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { endClosedRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
 import { bunIsolationArgs } from '../lib/bun-isolation';
@@ -2090,6 +2091,217 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const noTreeVer = runBin(noTreeDir, 'gstack-ship-receipt', ['verify', '--body', noTreeBody, '--head', ac2.head], fAnc.env);
       expect(noTreeVer.status).not.toBe(0);
       expect(noTreeVer.stdout + noTreeVer.stderr).toContain('head_tree');
+    }
+  }, 120_000);
+
+  test('Strict-ancestor clearing, outside-deferral binding, head_tree hex validation, zero-reader ledger/merged fail-closed, symlink samePath, and ancestor voice/audit dedup regressions', () => {
+    // 1. Outside-deferral locus binding & isRowOpen guard (lib/review-evidence.ts)
+    {
+      const fOut = makeRepo('feat/outside-defer-binding');
+      git(fOut.repo, ['checkout', 'main']);
+      fs.writeFileSync(path.join(fOut.repo, 'README.md'), '# Untouched base readme\n');
+      git(fOut.repo, ['add', 'README.md']);
+      git(fOut.repo, ['commit', '-m', 'docs: add README on main']);
+      git(fOut.repo, ['push', 'origin', 'main']);
+      git(fOut.repo, ['checkout', '-B', 'feat/outside-defer-binding', 'main']);
+      const c1 = fOut.commitFiles({ 'src/app.ts': 'export const x = 1;\n' }, 'feat: change app');
+      const makePass = (dirName: string, findingJson: Record<string, unknown>, atLoc?: string) => {
+        const pDir = path.join(fOut.root, dirName);
+        fs.mkdirSync(pDir, { recursive: true });
+        const bPath = path.join(pDir, 'brief.txt');
+        const oPath = path.join(pDir, 'out.txt');
+        const lPath = path.join(pDir, 'review-ledger.jsonl');
+        const mPath = path.join(pDir, 'merged.jsonl');
+        const jPath = path.join(pDir, 'judged.jsonl');
+        const briefText = `Brief for tree ${c1.tree}\n`;
+        fs.writeFileSync(bPath, briefText);
+        const bSha = promptHash(briefText);
+        const treeLine = `${c1.tree} ${fOut.repo}`;
+        const reply = `REVIEWED_TREE: ${treeLine}\nREVIEW_VERDICT: blocking=1${atLoc ? ` at=${atLoc}` : ''}\n${JSON.stringify(findingJson)}\n`;
+        fs.writeFileSync(oPath, reply);
+        appendEvent(lPath, { event: 'rendered', reader: 'red-team', role: 'red-team', sha256: bSha, bytes: Buffer.byteLength(briefText, 'utf8'), file: bPath, tree: treeLine });
+        expect(recordSent(lPath, 'red-team', briefText, { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+        const col = collectLedger(lPath, 'red-team', reply, mPath, oPath);
+        expect(col.lines.length).toBeGreaterThan(0);
+        const jRows = col.lines.map(l => ({ id: l.id, severity: 'CRITICAL', reason: 'real blocker' }));
+        fs.writeFileSync(jPath, jRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+        expect(recordJudgment(lPath, col.lines, jRows, jPath, mPath).ok).toBe(true);
+        const mfPath = path.join(pDir, 'pass-manifest.json');
+        fs.writeFileSync(mfPath, JSON.stringify({
+          version: 1, pass: 'p1', out: pDir, ledger: lPath, merged: mPath, base: 'main', via: 'ship', review_scope: 'frozen', bound_head: c1.head, bound_tree: c1.tree,
+          readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', sha256: bSha, tree: c1.tree, path: '1' }],
+        }, null, 2));
+        return { mfPath, firstId: col.lines[0]!.id };
+      };
+
+      // (a) Spoofed outside-deferral pointing at untouched README.md cannot launder in-diff src/app.ts blocker
+      const inDiffPass = makePass('pass-indiff', { severity: 'CRITICAL', confidence: 9, path: 'src/app.ts', line: 1, category: 'bug', summary: 'real in-diff bug', fix: 'fix it', fingerprint: 'src/app.ts:1:bug', specialist: 'red-team' }, 'src/app.ts:1');
+      const tokSpoof = runBin(fOut.repo, 'gstack-review-log', ['--start', 'review'], fOut.env).stdout.trim();
+      const spoofRes = runBin(fOut.repo, 'gstack-review-log', [
+        '--finish', tokSpoof, '--manifest', inDiffPass.mfPath,
+        JSON.stringify({
+          skill: 'review', status: 'clean',
+          findings: [{ ledger_id: `p1/${inDiffPass.firstId}`, severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'README.md', line: 1 }],
+        }),
+      ], fOut.env);
+      expect(spoofRes.status).not.toBe(0);
+      expect(spoofRes.stdout + spoofRes.stderr).toContain('REVIEW_STATUS_MISMATCH');
+
+      // (b) Unlocated ledger blocker cannot be laundered via untouched README.md
+      const unlocPass = makePass('pass-unloc', { severity: 'CRITICAL', confidence: 9, category: 'bug', summary: 'unlocated blocker', fix: 'fix it', specialist: 'red-team' });
+      const unlocRes = runBin(fOut.repo, 'gstack-review-log', [
+        '--finish', tokSpoof, '--manifest', unlocPass.mfPath,
+        JSON.stringify({
+          skill: 'review', status: 'clean',
+          findings: [{ ledger_id: `p1/${unlocPass.firstId}`, severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'README.md', line: 1 }],
+        }),
+      ], fOut.env);
+      expect(unlocRes.status).not.toBe(0);
+      expect(unlocRes.stdout + unlocRes.stderr).toContain('REVIEW_STATUS_MISMATCH');
+
+      // (c) Legitimate diff-verified outside-deferred CRITICAL finding WITHOUT disposition closes cleanly
+      const outsidePass = makePass('pass-outside', { severity: 'CRITICAL', confidence: 9, path: 'README.md', line: 1, category: 'doc', summary: 'pre-existing doc note', fix: 'defer', fingerprint: 'README.md:1:doc', specialist: 'red-team' }, 'README.md:1');
+      const legRes = runBin(fOut.repo, 'gstack-review-log', [
+        '--finish', tokSpoof, '--manifest', outsidePass.mfPath,
+        JSON.stringify({
+          skill: 'review', status: 'clean',
+          findings: [{ ledger_id: `p1/${outsidePass.firstId}`, severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'README.md', line: 1 }],
+        }),
+      ], fOut.env);
+      expect(legRes.status, legRes.stdout + legRes.stderr).toBe(0);
+    }
+
+    // 2. Shared strict-ancestor stop-clearing predicate (lib/review-convergence-voices.ts + lib/branch-review-rounds.ts)
+    {
+      const fAnc = makeRepo('feat/strict-ancestor-clear');
+      const c1 = fAnc.commitFiles({ 'src/a.ts': 'export const a = 1;\n' }, 'feat: c1');
+      const c2 = fAnc.commitFiles({ 'src/a.ts': 'export const a = 2;\n' }, 'fix: c2');
+      const t0 = Date.parse('2026-12-18T12:00:00.000Z');
+      // Empty stop.tree or cand.tree fails closed
+      expect(isStrictAncestorStopClearedBy({ head: c1.head, tree: '', atMs: t0 }, { head: c2.head, tree: c2.tree, atMs: t0 + 1000 }, c2.head, fAnc.repo, fAnc.env)).toEqual({ ok: true, cleared: false });
+      expect(isStrictAncestorStopClearedBy({ head: c1.head, tree: c1.tree, atMs: t0 }, { head: c2.head, tree: '', atMs: t0 + 1000 }, c2.head, fAnc.repo, fAnc.env)).toEqual({ ok: true, cleared: false });
+      // Equal timestamp fails closed
+      expect(isStrictAncestorStopClearedBy({ head: c1.head, tree: c1.tree, atMs: t0 }, { head: c2.head, tree: c2.tree, atMs: t0 }, c2.head, fAnc.repo, fAnc.env)).toEqual({ ok: true, cleared: false });
+      // Same head fails closed
+      expect(isStrictAncestorStopClearedBy({ head: c1.head, tree: c1.tree, atMs: t0 }, { head: c1.head, tree: c2.tree, atMs: t0 + 1000 }, c2.head, fAnc.repo, fAnc.env)).toEqual({ ok: true, cleared: false });
+      // Strict descendant with distinct non-empty trees and later timestamp clears
+      expect(isStrictAncestorStopClearedBy({ head: c1.head, tree: c1.tree, atMs: t0 }, { head: c2.head, tree: c2.tree, atMs: t0 + 1000 }, c2.head, fAnc.repo, fAnc.env)).toEqual({ ok: true, cleared: true });
+      // Strict ancestor stop with empty stopTree fails closed in findUnaccountedAncestorBlockers
+      const emptyTreeStop = [{ blocker: 'src/a.ts:1:bug', stopHead: c1.head, stopTree: '', stopAtMs: t0, isStrictAncestor: true, isPreservedLocal: false, reason: 'stop' }];
+      const closedF = [{ finding_id: 'f1', root_cause_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', severity: 'high', status: 'verified_closed', is_regression: false, evidence: { revision_sha: c2.head, reproducer_type: 'test_case', reproducer_ref: 'src/a.ts:1', verification_receipt: 'ok' } }];
+      expect(findUnaccountedAncestorBlockers({ unresolved_blockers: ['src/a.ts:1:bug'], records: [] } as any, emptyTreeStop, [{ round_number: 1, pr_ref: 'local', evaluated_head_sha: c2.head, evaluated_tree_sha: c2.tree, evaluated_at_utc: '2026-12-18T12:00:05.000Z', scope_drift_detected: false, risk_escalation_detected: false, findings: closedF } as any], { cwd: fAnc.repo, env: fAnc.env })).toContain('src/a.ts:1:bug');
+    }
+
+    // 3. head_tree hex validation in validateReceipt and gstack-ship-receipt verify outside checkout
+    {
+      const validHead = 'a'.repeat(40);
+      for (const badTree of ['   ', 'not-a-sha', ` ${'b'.repeat(40)} `]) {
+        const errs = validateReceipt({ schema_version: 1, head: validHead, head_tree: badTree, base: 'main', written_at: new Date().toISOString() });
+        expect(errs.some(e => e.path === 'ship-receipt.head_tree')).toBe(true);
+      }
+      const noGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-badtree-'));
+      tmps.push(noGitDir);
+      const bodyFile = path.join(noGitDir, 'body.md');
+      for (const badTree of ['   ', 'placeholder-tree']) {
+        fs.writeFileSync(bodyFile, renderReceiptBlock({ schema_version: 1, pr: 12, head: validHead, head_tree: badTree, base: 'main', gstack_version: '1.113.0.0', written_at: new Date().toISOString() } as any) + '\n');
+        const v = runBin(noGitDir, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--head', validHead], process.env);
+        expect(v.status).not.toBe(0);
+        expect(v.stdout + v.stderr).toContain('head_tree');
+      }
+    }
+
+    // 4. Zero-reader manifest fails closed on deleted review-ledger.jsonl (when rendered) and non-empty merged.jsonl
+    {
+      const zDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-zero-mf-'));
+      tmps.push(zDir);
+      const lPath = path.join(zDir, 'review-ledger.jsonl');
+      const mPath = path.join(zDir, 'merged.jsonl');
+      const renderedMf = {
+        version: 1, pass: 'p1', out: zDir, ledger: lPath, merged: mPath,
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'rendered', file: path.join(zDir, 'b.md'), sha256: 'c'.repeat(64) }],
+      };
+      // Deleted review-ledger.jsonl on rendered manifest -> NOT unstarted zero-reader (fail-closed)
+      expect(isUnstartedZeroReaderManifest(zDir, renderedMf, lPath, mPath)).toBe(false);
+      // Matching rendered event in ledger and no merged findings -> valid unstarted zero-reader
+      fs.writeFileSync(lPath, JSON.stringify({ event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched' }) + '\n');
+      expect(isUnstartedZeroReaderManifest(zDir, renderedMf, lPath, mPath)).toBe(true);
+      // Non-empty merged.jsonl -> fail-closed even when ledger only has rendered event
+      fs.writeFileSync(mPath, JSON.stringify({ id: 'specialist-batched#1', label: 'CRITICAL', raw: 'bug' }) + '\n');
+      expect(isUnstartedZeroReaderManifest(zDir, renderedMf, lPath, mPath)).toBe(false);
+    }
+
+    // 5. endClosedRun matches budget ledgers across symlink aliases via samePath
+    {
+      const fSym = makeRepo('feat/symlink-samepath');
+      fSym.commitFiles({ 'src/s.ts': 'export const s = 1;\n' }, 'feat: sym');
+      const symLink = path.join(fSym.root, 'repo-symlink');
+      fs.symlinkSync(fSym.repo, symLink);
+      const opened = changeRunRecord(fSym.repo, 'preflight', 'run-sym-1', {}, { env: fSym.env });
+      expect(opened.ok).toBe(true);
+      const ledgerDir = path.join(fSym.stateRoot, 'ship-runs', 'ship-sym-budget-1');
+      fs.mkdirSync(ledgerDir, { recursive: true });
+      fs.writeFileSync(path.join(ledgerDir, 'budget.json'), JSON.stringify({
+        kind: 'gstack-ship-budget',
+        checkout: symLink,
+        ship_run: 'run-sym-1',
+        created_at: new Date().toISOString(),
+        closed_at: new Date().toISOString(),
+      }));
+      const res = endClosedRun(fs.realpathSync(fSym.repo), fSym.stateRoot, fSym.env);
+      expect(res).toContain('RUN_ENDED: run=run-sym-1 state=finished ended_by=gstack-ship-budget close');
+    }
+
+    // 6. Post-convergence new-HEAD admission does not duplicate CONVERGENCE_AUDIT_ADVISORY lines
+    {
+      const fAud = makeRepo('feat/audit-dedup');
+      const c1 = fAud.commitFiles({ 'src/d.ts': 'export const d = 1;\n' }, 'feat: d1');
+      const c2 = fAud.commitFiles({ 'src/d.ts': 'export const d = 2;\n' }, 'feat: d2');
+      const c3 = fAud.commitFiles({ 'src/d.ts': 'export const d = 3;\n' }, 'feat: d3');
+      const baseSum = readBranchRoundSummary(fAud.repo, fAud.env, { base: 'main' })!;
+      expect(baseSum).not.toBeNull();
+      fs.mkdirSync(path.dirname(baseSum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(baseSum.review_log), { recursive: true });
+      const t1 = '2026-12-18T10:00:00.000Z';
+      const t2 = '2026-12-18T10:01:00.000Z';
+      fs.writeFileSync(baseSum.file, JSON.stringify({
+        v: 1, branch: baseSum.branch, slug: baseSum.slug,
+        rounds: [
+          { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: t1, completed_at: t1, status: 'issues_found', blocking_open: ['rc-1'], evidence_paths: [] },
+          { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + '\n');
+      fs.writeFileSync(baseSum.review_log, [
+        JSON.stringify({ skill: 'review', via: 'ship', pass: 1, commit_full: c1.head, tree: c1.tree, timestamp: t1, completed: true, converged: false, status: 'issues_found', review_binding: { state: 'verified', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [{ root_cause_id: 'rc-1', severity: 'high', action: 'open', blocking: true, path: 'src/d.ts', line: 1, summary: 'd1 bug' }] }),
+        JSON.stringify({ skill: 'review', via: 'ship', pass: 2, commit_full: c2.head, tree: c2.tree, timestamp: t2, completed: true, converged: true, status: 'clean', review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] }),
+      ].join('\n') + '\n');
+      const summary = readBranchRoundSummary(fAud.repo, fAud.env, { base: 'main' })!;
+      expect(summary).not.toBeNull();
+      const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
+      expect(summary.revision.head).toBe(c3.head);
+      const gate = evaluateLiveConvergenceGate(fAud.repo, { ...fAud.env, GSTACK_REVIEW_CAP_MODE: 'convergence', GSTACK_OBJECTIVE_LIST_COST_USD: '1500' }, {
+        summary, ledger, base: 'main', postConvergenceNewHead: true, nowMs: Date.parse('2026-12-18T10:02:00.000Z'), auditLatch: new Set(),
+      });
+      expect(gate.allowed, gate.reason).toBe(true);
+      const advisoryLines = gate.lines.filter(l => l.startsWith('CONVERGENCE_AUDIT_ADVISORY:'));
+      expect(advisoryLines.length).toBe(1);
+    }
+
+    // 7. Unlocated voice blocker at latestSubstantive ancestor stays fail-closed in readBranchRoundSummary
+    {
+      const fUv = makeRepo('feat/unloc-voice-anc');
+      const uc1 = fUv.commitFiles({ 'src/u.ts': 'export const u = 1;\n' }, 'feat: u1');
+      fUv.commitFiles({ 'src/u.ts': 'export const u = 2;\n' }, 'feat: u2');
+      const s0 = readBranchRoundSummary(fUv.repo, fUv.env, { base: 'main' })!;
+      expect(s0).not.toBeNull();
+      fs.mkdirSync(path.dirname(s0.review_log), { recursive: true });
+      fs.writeFileSync(s0.review_log, [
+        JSON.stringify({ skill: 'review', via: 'ship', branch: 'feat/unloc-voice-anc', commit: uc1.head, head_tree: uc1.tree, timestamp: '2026-12-18T10:00:00.000Z', pass: 1, completed: true, converged: true, status: 'clean', findings: [] }),
+        JSON.stringify({ skill: 'adversarial-review', via: 'ship', branch: 'feat/unloc-voice-anc', commit: uc1.head, head_tree: uc1.tree, timestamp: '2026-12-18T10:01:00.000Z', pass: 1, completed: true, converged: false, status: 'issues_found', findings: [{ severity: 'CRITICAL', action: 'open', blocking: true, summary: 'unlocated voice defect' }] }),
+      ].join('\n') + '\n');
+      const sumAfter = readBranchRoundSummary(fUv.repo, fUv.env, { base: 'main' })!;
+      expect(sumAfter).not.toBeNull();
+      expect(sumAfter.evidence.valid).toBe(false);
     }
   }, 120_000);
 });

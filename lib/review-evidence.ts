@@ -624,7 +624,9 @@ function deriveFromVerifiedManifest(
     if (present.length > 0) return !present.every(t => CLOSED_NON_GATE_TOKENS.has(t));
     return isOpenFinding(f);
   };
-  const isRowOpen = (f: unknown): boolean => holdsOpen(f, hasEmptyPrDiff) || (record(f) && !isInfoNotedOrDeferred(f) && (isOpenFinding(f) || isRowOpenStrict(f)));
+  const isRowOpen = (f: unknown): boolean =>
+    holdsOpen(f, hasEmptyPrDiff)
+    || (record(f) && !isInfoNotedOrDeferred(f) && ((!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && isOpenFinding(f)) || isRowOpenStrict(f)));
   const isRowFixed = (f: unknown): boolean =>
     record(f) && (CLOSED_CLAIM_TOKENS.has(normTok(f.action)) || CLOSED_CLAIM_TOKENS.has(normTok(f.status)) || CLOSED_CLAIM_TOKENS.has(normTok(f.disposition)));
   const isSubstantiveAccountRow = (f: unknown): boolean => {
@@ -634,8 +636,27 @@ function deriveFromVerifiedManifest(
     if (isInfoOnly) return false;
     return isRowOpen(f) || f.blocking === true || isCriticalFinding(f) || isRowFixed(f) || isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
   };
+  const outsideDeferredMatchesBlocker = (f: Record<string, any>, b: { id: string; locus: string | null }): boolean => {
+    if (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff)) return true;
+    if (!b.locus || !hasEmptyPrDiff) return false;
+    const rawBPath = /^([^:]+):\d+(?::|$)/.exec(b.locus.trim())?.[1]?.replace(/^\.\//, '');
+    if (!rawBPath || rawBPath === '?' || !hasEmptyPrDiff(rawBPath)) return false;
+    const fPath = typeof f.path === 'string' ? f.path.trim().replace(/^\.\//, '') : undefined;
+    if (fPath !== undefined && fPath !== rawBPath) return false;
+    let fpPath: string | undefined;
+    if (typeof f.fingerprint === 'string' && !f.fingerprint.startsWith('shared-libs:') && f.fingerprint.includes(':')) {
+      const head = f.fingerprint.slice(0, f.fingerprint.indexOf(':')).trim().replace(/^\.\//, '');
+      if (head && head !== '?') {
+        fpPath = head;
+        if (fpPath !== rawBPath) return false;
+      }
+    }
+    const causePath = record(f.cause) && typeof f.cause.path === 'string' ? f.cause.path.trim().replace(/^\.\//, '') : undefined;
+    return fPath === rawBPath || fpPath === rawBPath || causePath === rawBPath;
+  };
   const matchesLedgerBlocker = (f: unknown, b: { id: string; locus: string | null }): boolean => {
     if (!isSubstantiveAccountRow(f) || !record(f)) return false;
+    if (!outsideDeferredMatchesBlocker(f, b)) return false;
     const bId = b.id.trim().toLowerCase();
     for (const rawId of [f.ledger_id, f.id]) {
       if (typeof rawId !== 'string' || !rawId.trim()) continue;

@@ -1568,3 +1568,120 @@ export function isZeroReaderCancelledLedger(
     && renderedReaders.size > 0
     && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled');
 }
+
+const DISPATCHED_LEDGER_EVENTS = new Set(['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked']);
+
+function readRegularUtf8Strict(filePath: string): { ok: true; text: string } | { ok: false; missing: boolean } {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, missing: false };
+    return { ok: true, text: fs.readFileSync(filePath, 'utf8') };
+  } catch (e: unknown) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    return { ok: false, missing: code === 'ENOENT' };
+  }
+}
+
+function uniqueResolvedFilePaths(candidates: Array<string | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const c of candidates) {
+    if (typeof c !== 'string' || !c.trim()) continue;
+    const resolved = path.resolve(c.trim());
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push(resolved);
+  }
+  return out;
+}
+
+export function isUnstartedZeroReaderManifest(
+  outDir: string | undefined,
+  manifest: Record<string, any> | null | undefined,
+  explicitLedgerPath?: string,
+  explicitMergedPath?: string,
+  preloadedEvents?: readonly Record<string, any>[],
+): boolean {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || !Array.isArray(manifest.readers)) return false;
+  if (manifest.log_starts !== undefined && manifest.log_starts !== null) {
+    if (typeof manifest.log_starts !== 'object' || Array.isArray(manifest.log_starts) || Object.keys(manifest.log_starts).length > 0) return false;
+  }
+  if (manifest.sweeps !== undefined && manifest.sweeps !== null) {
+    if (typeof manifest.sweeps !== 'object' || Array.isArray(manifest.sweeps)) return false;
+    for (const s of Object.values(manifest.sweeps as Record<string, any>)) {
+      if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+      if (Boolean(s.start) || Boolean(s.end) || (Array.isArray(s.history) && s.history.length > 0) || (typeof s.attempt === 'number' && s.attempt > 1)) return false;
+    }
+  }
+  let anyRendered = false;
+  const renderedNonAuditReaders: string[] = [];
+  for (const x of manifest.readers) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
+    if (
+      Boolean(x.quarantined)
+      || Boolean(x.superseded_by)
+      || Boolean(x.path)
+      || Boolean(x.output)
+      || Boolean(x.error)
+      || Boolean(x.findings_sha256)
+      || Boolean(x.retry_of)
+      || Boolean(x.resume_attempts)
+      || Boolean(x.fetch_audit)
+      || (typeof x.attempt === 'number' && x.attempt > 1)
+    ) return false;
+    if (x.state && x.state !== 'planned' && x.state !== 'rendered') return false;
+    if (x.state === 'rendered' || Boolean(x.file) || Boolean(x.sha256)) {
+      anyRendered = true;
+      if (!x.prompt_file && x.role !== 'audit') {
+        if (typeof x.reader !== 'string' || !x.reader.trim()) return false;
+        renderedNonAuditReaders.push(x.reader);
+      }
+    }
+  }
+  const mergedCandidates = uniqueResolvedFilePaths([
+    explicitMergedPath,
+    typeof manifest.merged === 'string' ? manifest.merged : undefined,
+    outDir ? path.join(outDir, 'merged.jsonl') : undefined,
+  ]);
+  for (const mp of mergedCandidates) {
+    const mr = readRegularUtf8Strict(mp);
+    if (!mr.ok) { if (mr.missing) continue; return false; }
+    if (mr.text.trim().length > 0) return false;
+  }
+  const ledgerCandidates = uniqueResolvedFilePaths([
+    explicitLedgerPath,
+    typeof manifest.ledger === 'string' ? manifest.ledger : undefined,
+    outDir ? path.join(outDir, 'review-ledger.jsonl') : undefined,
+  ]);
+  const events: Record<string, any>[] = [];
+  let readAnyLedger = false;
+  for (const lp of ledgerCandidates) {
+    const lr = readRegularUtf8Strict(lp);
+    if (!lr.ok) { if (lr.missing) continue; return false; }
+    readAnyLedger = true;
+    for (const line of lr.text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        events.push(obj as Record<string, any>);
+      } catch {
+        return false;
+      }
+    }
+  }
+  const effectiveEvents: readonly Record<string, any>[] = readAnyLedger ? events : (preloadedEvents ?? []);
+  const renderedInLedger = new Set<string>();
+  for (const e of effectiveEvents) {
+    const ev = String(e.event ?? '');
+    if (DISPATCHED_LEDGER_EVENTS.has(ev)) return false;
+    if (ev === 'rendered' && typeof e.reader === 'string') renderedInLedger.add(e.reader);
+  }
+  if (anyRendered) {
+    if (effectiveEvents.length === 0) return false;
+    for (const name of renderedNonAuditReaders) {
+      if (!renderedInLedger.has(name)) return false;
+    }
+  }
+  return true;
+}

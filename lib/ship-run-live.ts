@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
-import { updateLedgerFileJson, type BranchLedgerFileBase } from './branch-review-starts';
+import { isUnstartedZeroReaderManifest, updateLedgerFileJson, type BranchLedgerFileBase } from './branch-review-starts';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { remoteSlug } from './remote-identity';
 import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
@@ -45,11 +45,18 @@ const files = (dir: string, ext: string) => { try { return fs.readdirSync(dir).f
 type Ledgers = Array<{ file: string; l: Record<string, any> }>;
 const shipLedgers = (stateRoot: string): Ledgers => dirs(path.join(stateRoot, 'ship-runs')).map(d => ({ file: path.join(d, 'budget.json'), l: json(path.join(d, 'budget.json')) }))
   .filter((x): x is Ledgers[number] => x.l?.kind === 'gstack-ship-budget');
+const samePath = (a: unknown, b: string): boolean => {
+  if (typeof a !== 'string' || !a.trim() || !b.trim()) return false;
+  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  return norm(a) === norm(b);
+};
+
 const created = (l: Record<string, any>) => Date.parse(String(l.created_at));
 /** Whether a run record is this ledger's: the ledger is the one newest same-channel ledger for its checkout created at or before the record opened. */
 const owns = (ledgers: Ledgers, l: Record<string, any>) => (r: RunRecord) => {
   const isLab = isLabOriginatedRecord(l);
-  const before = ledgers.filter(x => isLabOriginatedRecord(x.l) === isLab && x.l.checkout === l.checkout && created(x.l) <= Date.parse(r.started_at)).map(x => created(x.l));
+  const targetCheckout = typeof l.checkout === 'string' ? l.checkout : '';
+  const before = ledgers.filter(x => isLabOriginatedRecord(x.l) === isLab && samePath(x.l.checkout, targetCheckout) && created(x.l) <= Date.parse(r.started_at)).map(x => created(x.l));
   const newest = Math.max(...before);
   return created(l) === newest && before.filter(t => t === newest).length === 1;
 };
@@ -67,7 +74,7 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
   const otherSession = (o: RunOwner | undefined) => !!o && !!owner && !o.shared && !owner.shared
     && (o.machine !== owner.machine || o.boot !== owner.boot || o.pid !== owner.pid || o.start !== owner.start);
   const inLab = isLabSession(env);
-  const candidates = shipLedgers(resolveStateRoot(env)).filter(({ l }) => isLabOriginatedRecord(l) === inLab && l.checkout === checkout && l.role !== 'child' && !l.closed_at && !l.superseded_by && !l.ship_run
+  const candidates = shipLedgers(resolveStateRoot(env)).filter(({ l }) => isLabOriginatedRecord(l) === inLab && samePath(l.checkout, checkout) && l.role !== 'child' && !l.closed_at && !l.superseded_by && !l.ship_run
     && created(l) <= began && began - created(l) <= PREFLIGHT_AFTER_START_MS && !otherSession(l.owner));
   const newest = Math.max(...candidates.map(x => created(x.l)));
   const mine = candidates.filter(x => created(x.l) === newest);
@@ -81,31 +88,11 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
  * ledger belongs to another run (a later run that wrote no ledger of its own, such as an unmetered start, sits behind it), so its late
  * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
-function manifestHasActiveDispatch(outDir: string, ledgerPath?: string): boolean {
+function manifestHasActiveDispatch(outDir: string, ledgerPath?: string, mergedPath?: string): boolean {
   const mf = json(path.join(outDir, 'pass-manifest.json'));
-  if (!mf || !Array.isArray(mf.readers)) return true;
-  if (mf.log_starts && typeof mf.log_starts === 'object' && Object.keys(mf.log_starts).length > 0) return true;
-  if (mf.sweeps && typeof mf.sweeps === 'object' && Object.values(mf.sweeps).some((s: any) => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0))))) return true;
-  const effLedger = typeof ledgerPath === 'string' && ledgerPath ? ledgerPath : (typeof mf.ledger === 'string' ? mf.ledger : '');
-  if (effLedger && fs.existsSync(effLedger)) {
-    try {
-      const lines = fs.readFileSync(effLedger, 'utf8').split('\n').filter(l => l.trim());
-      for (const line of lines) {
-        const ev = JSON.parse(line);
-        if (['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked'].includes(String(ev?.event ?? ''))) return true;
-      }
-    } catch {
-      return true;
-    }
-  }
-  return mf.readers.some((x: any) => Boolean(x?.path || x?.output || x?.quarantined || (x?.state && x.state !== 'planned' && x.state !== 'rendered')));
+  if (!mf) return true;
+  return !isUnstartedZeroReaderManifest(outDir, mf, ledgerPath, mergedPath);
 }
-
-const samePath = (a: unknown, b: string): boolean => {
-  if (typeof a !== 'string' || !a.trim()) return false;
-  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-  return norm(a) === norm(b);
-};
 
 function manifestCheckoutDir(mf: Record<string, any> | null): string | null {
   if (!mf) return null;
@@ -196,7 +183,7 @@ function startHasActiveReadersAt(projectDir: string, token: string, stHead: stri
       if (mf?.log_starts && typeof mf.log_starts === 'object' && Object.values(mf.log_starts).includes(token)) return true;
       const sameRev = (typeof r.head === 'string' && r.head.toLowerCase() === stHead)
         || (typeof r.tree === 'string' && r.tree.toLowerCase() === stTree);
-      if (sameRev && manifestHasActiveDispatch(r.out, r.ledger ?? mf?.ledger)) return true;
+      if (sameRev && manifestHasActiveDispatch(r.out, r.ledger ?? mf?.ledger, r.merged ?? mf?.merged)) return true;
     }
   }
   return false;
@@ -229,7 +216,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
       if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return true;
       if (r.status === 'in_progress' && !r.completed_at) {
         if (typeof r.out !== 'string' || !r.out) return true;
-        if (manifestHasActiveDispatch(r.out, r.ledger)) return true;
+        if (manifestHasActiveDispatch(r.out, r.ledger, r.merged)) return true;
       }
     }
     const voiceSlots: any[] = Array.isArray(ledger.voice_slots) ? ledger.voice_slots : [];
@@ -240,7 +227,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
       const vStartedMs = Date.parse(String(v.started_at ?? ''));
       const explicitRunMatch = sameRunId(path.dirname(v.out), run) || sameRunId(v.out, run) || sameRunId(vMf?.run, run);
       if (explicitRunMatch) {
-        if (!vMf || manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
+        if (!vMf || manifestHasActiveDispatch(v.out, vMf.ledger, vMf.merged)) return true;
         continue;
       }
       const vDir = manifestCheckoutDir(vMf);
@@ -249,7 +236,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
       if (!timeFallbackMatch) continue;
       if (!vMf) return true;
       if (voiceManifestCompletedCleanly(v.out, vMf)) continue;
-      if (manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
+      if (manifestHasActiveDispatch(v.out, vMf.ledger, vMf.merged)) return true;
     }
   }
   for (const startFile of files(path.join(project, '.review-starts'), '.json')) {
@@ -286,7 +273,7 @@ function isPrunableZeroReaderRound(r: any, run: string, inLab: boolean): boolean
   if (r.status !== 'in_progress' || r.completed_at) return false;
   if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) return false;
   if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return false;
-  if (typeof r.out !== 'string' || !r.out || manifestHasActiveDispatch(r.out, r.ledger)) return false;
+  if (typeof r.out !== 'string' || !r.out || manifestHasActiveDispatch(r.out, r.ledger, r.merged)) return false;
   return true;
 }
 
@@ -321,14 +308,14 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
   const run = read.record.run;
   const ledgers = shipLedgers(stateRoot);
-  const closed = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
+  const closed = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && samePath(x.l.checkout, checkout) && x.l.ship_run === run && x.l.closed_at);
   if (closed) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
     if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(closed.file))} closed at ${closed.l.closed_at})` : null;
   }
   const startedMs = Date.parse(read.record.started_at);
-  const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.superseded_by);
+  const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && samePath(x.l.checkout, checkout) && x.l.ship_run === run && x.l.superseded_by);
   if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, env, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
     if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
@@ -336,7 +323,7 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
   }
   const hasOpenBoundLedger = ledgers.some(x =>
     isLabOriginatedRecord(x.l) === inLab
-    && x.l.checkout === checkout
+    && samePath(x.l.checkout, checkout)
     && !x.l.closed_at
     && !x.l.superseded_by
     && (x.l.ship_run === run || (!x.l.ship_run && (!Number.isFinite(startedMs) || !Number.isFinite(created(x.l)) || created(x.l) <= startedMs))),

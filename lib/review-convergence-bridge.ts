@@ -425,7 +425,7 @@ function finalizeLiveConvergenceDecision(
   }
   if (args.postConvergenceNewHead === true) {
     const admitted = evaluatePostConvergenceNewHeadAdmission(env, summary, capMode, decision, input.rounds.at(-1), persistedState, args.nowMs ?? Date.now());
-    if (admitted) return { ...admitted, lines: [...admitted.lines, ...auditLines] };
+    if (admitted) return admitted;
   }
   const stopCodes = decision.stop_reasons.length > 0 ? decision.stop_reasons.join(",") : decision.decision;
   return { allowed: false, optedOut: false, capMode, decision, stopReasons: decision.stop_reasons, advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence stopped (${decision.decision}: ${stopCodes})`, lines: auditLines };
