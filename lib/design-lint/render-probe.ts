@@ -547,7 +547,11 @@ export function glRestore(P: Probes, items: PixelItem[]): number {
         ? el.style.cssText !== ''
         : (before !== entry.css && el.style.cssText === before);
       if (blocked) {
+        const kindKeys = kind === 'text'
+          ? ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color']
+          : ['outline-style', 'box-shadow'];
         for (const [k, target, val, pri] of entry.props) {
+          if (!kindKeys.includes(k)) continue;
           if (target !== k) {
             el.style.removeProperty(k);
             el.style.setProperty(target, val, pri);
@@ -557,15 +561,16 @@ export function glRestore(P: Probes, items: PixelItem[]): number {
             el.style.removeProperty(k);
           }
         }
-      }
-      if (entry.text) {
-        for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']] as const) {
-          el.style.setProperty(k, v, 'important');
+      } else {
+        if (entry.text) {
+          for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']] as const) {
+            el.style.setProperty(k, v, 'important');
+          }
         }
-      }
-      if (entry.ring) {
-        for (const [k, v] of [['outline-style', 'none'], ['box-shadow', 'none']] as const) {
-          el.style.setProperty(k, v, 'important');
+        if (entry.ring) {
+          for (const [k, v] of [['outline-style', 'none'], ['box-shadow', 'none']] as const) {
+            el.style.setProperty(k, v, 'important');
+          }
         }
       }
       if (!entry.text && !entry.ring) store.delete(el);

@@ -191,6 +191,8 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     const revBothEl = makeEl(bothStyle);
     const cspStyledEl = makeEl('color: rgb(120, 120, 120) !important; padding: 8px;', { cspBlocked: true });
     const cspEmptyEl = makeEl('', { cspBlocked: true });
+    const cspVarRingEl = makeEl('outline: var(--r) !important;', { cspBlocked: true });
+    const cspUntouchedRingEl = makeEl('outline: var(--r); outline-color: blue;', { cspBlocked: true });
     const stylelessEl = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 50, bottom: 20, width: 50, height: 20 }) };
 
     const nodes: Record<string, unknown> = {
@@ -203,6 +205,8 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
       '#rev-both': revBothEl,
       '#csp-styled': cspStyledEl,
       '#csp-empty': cspEmptyEl,
+      '#csp-var-ring': cspVarRingEl,
+      '#csp-untouched-ring': cspUntouchedRingEl,
       '#nostyle': stylelessEl,
     };
     const fakeWin = { scrollTo: () => {}, __gstackLint: undefined as unknown };
@@ -274,6 +278,20 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     expect(revBothEl.style.getPropertyPriority('color')).toBe('important');
     P.restore(P, [{ path: '#rev-both', kind: 'text' }]);
     expect(revBothEl.getAttribute('style')).toBe(bothStyle);
+
+    // Strict CSP: var() shorthand fallback restores shorthand (target !== k), and text-only restore never touches ring properties.
+    P.hide(P, [{ path: '#csp-var-ring', kind: 'ring', pad: 4 }]);
+    expect(cspVarRingEl.style.getPropertyValue('outline-style')).toBe('none');
+    P.restore(P, [{ path: '#csp-var-ring', kind: 'ring', pad: 4 }]);
+    expect(cspVarRingEl.style.getPropertyValue('outline')).toBe('var(--r)');
+    expect(cspVarRingEl.style.getPropertyPriority('outline')).toBe('important');
+    expect(cspVarRingEl.style.getPropertyValue('outline-style')).toBe('');
+
+    P.hide(P, [{ path: '#csp-untouched-ring', kind: 'text' }]);
+    P.restore(P, [{ path: '#csp-untouched-ring', kind: 'text' }]);
+    expect(cspUntouchedRingEl.style.getPropertyValue('outline')).toBe('var(--r)');
+    expect(cspUntouchedRingEl.style.getPropertyValue('outline-color')).toBe('blue');
+    expect(cspUntouchedRingEl.style.getPropertyValue('color')).toBe('');
   });
 });
 
@@ -542,7 +560,7 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
         { kind: 'eval', expression: installScript(), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         // Same-eval hide+restore of unstyled #u with NO intervening screenshot verifies Blink attribute flush.
-        { kind: 'eval', expression: probeScript('(() => { P.hide(P, [{ path: "#u", kind: "text" }]); P.restore(P, [{ path: "#u", kind: "text" }]); const u = document.getElementById("u"); return JSON.stringify({ has: u.hasAttribute("style"), attr: u.getAttribute("style") }); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('(() => { P.hide(P, [{ path: "#u", kind: "text" }]); P.restore(P, [{ path: "#u", kind: "text" }]); const u = document.getElementById("u"); return { has: u.hasAttribute("style"), attr: u.getAttribute("style") }; })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }, { path: "#rb", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }, { path: "#rb", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
@@ -579,20 +597,23 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
   }, 60_000);
 
   test('glHide/glRestore restores styles cleanly under strict CSP (style-src self)', async () => {
+    writeFixture('csp-vars.css', ':root { --r: 3px solid rgb(0, 128, 0); }\n');
     const file = writeFixture(
       'glhide-csp.html',
-      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="style-src 'self'"></head><body>
+      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="style-src 'self'"><link rel="stylesheet" href="csp-vars.css"></head><body>
         <p id="s">Styled</p>
         <p id="pad">Padded</p>
         <p id="e" style="">EmptyAttr</p>
         <p id="u">Unstyled</p>
+        <p id="vo">VarOutline</p>
+        <p id="ut">UntouchedVarRing</p>
       </body></html>`,
     );
     const choice = engine();
     if (!choice.engine) throw new Error('expected browser engine: ' + choice.error);
     const runner = choice.engine === 'browse' ? (s: RenderSpec) => renderWithBrowse(s, choice.bin) : render;
     const snap = `(() => {
-      const s = document.getElementById("s"), pad = document.getElementById("pad"), e = document.getElementById("e"), u = document.getElementById("u");
+      const s = document.getElementById("s"), pad = document.getElementById("pad"), e = document.getElementById("e"), u = document.getElementById("u"), vo = document.getElementById("vo"), ut = document.getElementById("ut");
       return JSON.stringify({
         sColor: getComputedStyle(s).color,
         sOutline: getComputedStyle(s).outlineStyle,
@@ -602,6 +623,10 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
         uColor: getComputedStyle(u).color,
         uOutline: getComputedStyle(u).outlineStyle,
         uHasStyle: u.hasAttribute("style"),
+        voOutline: getComputedStyle(vo).outlineStyle,
+        voColor: getComputedStyle(vo).outlineColor,
+        utOutline: getComputedStyle(ut).outlineStyle,
+        utColor: getComputedStyle(ut).outlineColor,
       });
     })()`;
     const res = await runner({
@@ -609,13 +634,13 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
       steps: [
         { kind: 'eval', expression: installScript(), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
         // Apply JS CSSOM styles (permitted under strict CSP style-src 'self') before snapshotting.
-        { kind: 'eval', expression: '(() => { const s = document.getElementById("s"); s.style.setProperty("color", "rgb(120, 120, 120)", "important"); s.style.setProperty("outline", "2px dashed rgb(40, 50, 60)", "important"); document.getElementById("pad").style.padding = "8px"; return "ok"; })()', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: '(() => { const s = document.getElementById("s"); s.style.setProperty("color", "rgb(120, 120, 120)", "important"); s.style.setProperty("outline", "2px dashed rgb(40, 50, 60)", "important"); document.getElementById("pad").style.padding = "8px"; document.getElementById("vo").style.setProperty("outline", "var(--r)", "important"); const ut = document.getElementById("ut"); ut.style.setProperty("outline", "var(--r)"); ut.style.setProperty("outline-color", "blue"); return "ok"; })()', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        // Cycle 1: hide & restore text on all 4 elements.
-        { kind: 'eval', expression: probeScript('(() => { const items = [{ path: "#s", kind: "text" }, { path: "#pad", kind: "text" }, { path: "#e", kind: "text" }, { path: "#u", kind: "text" }]; P.hide(P, items); return P.restore(P, items); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        // Cycle 1: hide & restore text (including #ut whose ring var()+sibling must remain untouched).
+        { kind: 'eval', expression: probeScript('(() => { const items = [{ path: "#s", kind: "text" }, { path: "#pad", kind: "text" }, { path: "#e", kind: "text" }, { path: "#u", kind: "text" }, { path: "#ut", kind: "text" }]; P.hide(P, items); return P.restore(P, items); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        // Cycle 2: hide & restore ring on #s and originally-unstyled #u (verifying no phantom style="" triggers stuck CSP hide).
-        { kind: 'eval', expression: probeScript('(() => { const items = [{ path: "#s", kind: "ring", pad: 4 }, { path: "#u", kind: "ring", pad: 4 }]; P.hide(P, items); return P.restore(P, items); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        // Cycle 2: hide & restore ring on #s, originally-unstyled #u, and var()-shorthand #vo (exercising target !== k).
+        { kind: 'eval', expression: probeScript('(() => { const items = [{ path: "#s", kind: "ring", pad: 4 }, { path: "#u", kind: "ring", pad: 4 }, { path: "#vo", kind: "ring", pad: 4 }]; P.hide(P, items); return P.restore(P, items); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
       ],
     });
@@ -627,6 +652,10 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     expect(before.sOutline).toBe('dashed');
     expect(before.padPadding).toBe('8px');
     expect(before.uHasStyle).toBe(false);
+    expect(before.voOutline).toBe('solid');
+    expect(before.voColor).toBe('rgb(0, 128, 0)');
+    expect(before.utOutline).toBe('solid');
+    expect(before.utColor).toBe('rgb(0, 0, 255)');
     expect(afterText).toEqual(before);
     expect(afterRing).toEqual(before);
   }, 60_000);
