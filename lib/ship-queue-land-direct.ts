@@ -37,7 +37,7 @@ import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type 
 import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
 import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt } from './ship-receipt-depth';
-import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from './branch-review-rounds';
+import { unresolvedCapStopAt } from './branch-review-rounds';
 import { gateAcceptance } from './gate-dispositions';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
@@ -54,14 +54,14 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
-  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-  if (shipHolds.length > 0) {
+  const pinStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
+  if (pinStop.blocked) {
     return {
       lines,
       failure: {
         code: 'QUEUE_NOT_READY',
-        message: formatRejectedShipHoldsReason(shipHolds, info.headRefName),
-        fix: 'resolve the active owner shipping hold in gstack-approvals before merging',
+        message: pinStop.reason,
+        fix: 'resolve the active owner shipping hold or stop lock before merging',
       },
     };
   }
@@ -373,8 +373,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if (moved) return fail(lines, moved);
   const keys = repoIdentity(root).keys;
   rebuildFromNotes(root, ctx.remote ?? 'origin');
-  const directHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
-  if (directHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(directHolds, info.headRefName), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' });
+  const directStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: o.pin, body: info.body ?? '', base: ctx.base });
+  if (directStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: directStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
   const directWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
   if (directWaveHold) return fail(lines, directWaveHold);
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
@@ -483,8 +483,8 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
 
-    const preMergeHolds = readActiveRejectedShipHolds(root, process.env, info.headRefName, { requireBranch: true });
-    if (preMergeHolds.length > 0) return fail(lines, { code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(preMergeHolds, info.headRefName), fix: 'resolve the active owner shipping hold in gstack-approvals before merging' });
+    const preMergeStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: o.pin, body: info.body ?? '', base: ctx.base });
+    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
     const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
     if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     const lost = held!.set('merging');

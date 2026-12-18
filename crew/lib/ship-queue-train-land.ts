@@ -27,7 +27,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from '../../lib/branch-review-rounds';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { checkWaveConstituentHolds } from './ship-queue-wave';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { git, writeJsonAtomic, type QueueFailure } from './ship-queue-gate';
@@ -146,10 +146,16 @@ async function mergeAt(ctx: QueueContext, s: Slot, head: string, base: string): 
   const target = prInfo(ctx, pr);
   if ('error' in target) return outPending({ code: 'QUEUE_PROOF_MISSING', message: target.error }, s.lines, s.rerun, s.run);
   if (target.baseRefName && target.baseRefName !== ctx.base) return retargeted(s, target.baseRefName, ctx.base);
-  const mergeHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, target.headRefName, { requireBranch: true });
-  if (mergeHolds.length > 0) return outRefused({ code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(mergeHolds, target.headRefName) }, s.lines, 'resolve the active owner shipping hold in gstack-approvals before merging', s.run);
+  const mergeStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: target.headRefName, requireBranch: true, head: s.pin, body: target.body ?? '', base: ctx.base });
+  if (mergeStop.blocked) {
+    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    return outRefused({ code: 'QUEUE_NOT_READY', message: mergeStop.reason }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', s.run);
+  }
   const mergeWaveHold = checkWaveConstituentHolds(s.env, target.headRefName);
-  if (mergeWaveHold) return outRefused(mergeWaveHold, s.lines, 'resolve the active owner shipping hold in gstack-approvals before merging', s.run);
+  if (mergeWaveHold) {
+    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    return outRefused(mergeWaveHold, s.lines, 'resolve the active owner shipping hold or stop lock before merging', s.run);
+  }
   let args = ['pr', 'merge', pr, '--rebase', '--match-head-commit', head];
   if (method !== 'rebase') {
     const viewed = ctx.gh(['pr', 'view', pr, '--json', 'title,body']);
@@ -361,10 +367,16 @@ async function landSlot(ctx: QueueContext, s: Slot, chain: Link[], o: TrainLandO
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, s.lines, rerun, run);
   if (info.isCrossRepository) return outRefused({ code: 'QUEUE_TRAIN_UNTRUSTED', message: `#${o.pr} is a fork head; train land pushes and merges only crew branches` }, s.lines, 'none', run);
   if (info.baseRefName && info.baseRefName !== ctx.base) return retargeted(s, info.baseRefName, ctx.base);
-  const slotHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-  if (slotHolds.length > 0) return outRefused({ code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(slotHolds, info.headRefName) }, s.lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
+  const slotStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
+  if (slotStop.blocked) {
+    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    return outRefused({ code: 'QUEUE_NOT_READY', message: slotStop.reason }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', run);
+  }
   const slotWaveHold = checkWaveConstituentHolds(env, info.headRefName);
-  if (slotWaveHold) return outRefused(slotWaveHold, s.lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
+  if (slotWaveHold) {
+    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    return outRefused(slotWaveHold, s.lines, 'resolve the active owner shipping hold or stop lock before merging', run);
+  }
   const post = postMergeChecks(env);
   const prev = i > 0 ? t.merged.find(m => m.pr === t.slots[i - 1]!.pr) : undefined;
   if (post.length && prev) {

@@ -25,7 +25,7 @@ import { EXIT, formatResult } from '../../lib/headless-artifacts';
 import { RESULT_CODES } from '../../lib/result-codes';
 import { versionAtRef } from '../../lib/restamp';
 import { globToRegExp, type ShipPolicy } from '../../lib/ship-policy';
-import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from '../../lib/branch-review-rounds';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { guardVorfluxComment, isVorfluxHost } from '../../lib/vorflux-guard';
 import { git, sha256, type QueueFailure } from './ship-queue-gate';
@@ -186,8 +186,8 @@ function constituentProblem(ctx: QueueContext, pr: string, pin: string): { failu
   if (info.state !== 'OPEN') return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`) };
   if (info.baseRefName && info.baseRefName !== ctx.base) return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} targets ${info.baseRefName}, not ${ctx.base}; a stacked PR would carry its parent's commits into the wave`) };
   if (info.headRefOid !== pin) return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} moved: pinned ${short(pin)}, head is now ${short(info.headRefOid)}`) };
-  const holds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-  if (holds.length > 0) return { failure: fail('QUEUE_NOT_READY', formatRejectedShipHoldsReason(holds, info.headRefName)) };
+  const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+  if (stop.blocked) return { failure: fail('QUEUE_NOT_READY', stop.reason) };
   return null;
 }
 
@@ -286,8 +286,8 @@ export function wavePlan(ctx: QueueContext, o: { trigger: number; min: number; m
     const info = prInfo(ctx, r.pr);
     if ('error' in info) { unreadable.push(`#${r.pr} (${info.error})`); continue; }
     if (info.state !== 'OPEN' || info.headRefOid !== r.head || info.isCrossRepository || info.headRefName.startsWith('wave/')) continue;
-    const planHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-    if (planHolds.length > 0) { lines.push(`HELD: #${r.pr} (${formatRejectedShipHoldsReason(planHolds, info.headRefName)}; left out until hold is resolved)`); continue; }
+    const planStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+    if (planStop.blocked) { lines.push(`HELD: #${r.pr} (${planStop.reason}; left out until hold or stop lock is resolved)`); continue; }
     const ci = ciAtHead(ctx, r.head);
     if (ci.line.startsWith('unknown')) { unreadable.push(`#${r.pr} (CI ${ci.line})`); continue; }
     if (!ci.green) { lines.push(`NOT_GREEN: #${r.pr} (${ci.line}; left out until CI is green at the READY head)`); continue; }
@@ -493,10 +493,13 @@ function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean)
   for (const c of w.constituents) {
     const problem = constituentProblem(env.ctx, c.pr, c.head);
     if (problem) {
+      const nextCmd = problem.failure.code === 'QUEUE_PROOF_MISSING'
+        ? `${Q} wave build --wave ${w.nonce}`
+        : `${Q} wave build --wave ${w.nonce} --drop ${c.pr}`;
       return outRefused(
         { ...problem.failure, message: `wave ${w.nonce}: ${problem.failure.message}` },
         lines,
-        `${Q} wave build --wave ${w.nonce} --drop ${c.pr}`,
+        nextCmd,
         wavePath(w.nonce),
       );
     }

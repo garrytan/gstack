@@ -708,6 +708,55 @@ export function readActiveRejectedShipHolds(
       recorded_at: '',
     }];
   }
+  const storeFiles = [...new Set([loc.file, loc.mirror, ...(loc.read_also ?? [])].filter((f): f is string => Boolean(f)))];
+  for (const file of storeFiles) {
+    if (!fs.existsSync(file)) continue;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return [{
+        id: 'APPROVAL_RECORD_UNREADABLE',
+        scope: 'ship_hold',
+        by: 'approval-store',
+        ask: `approval store read failed (${msg}); refusing to skip shipping hold check`,
+        words: msg,
+        recorded_at: '',
+      }];
+    }
+    const rawLines = raw.split('\n');
+    for (let idx = 0; idx < rawLines.length; idx += 1) {
+      const line = rawLines[idx]!;
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch (err) {
+        const detail = `corrupt JSONL line ${idx + 1} in ${path.basename(file)} (${err instanceof Error ? err.message : String(err)})`;
+        return [{
+          id: 'APPROVAL_RECORD_UNREADABLE',
+          scope: 'ship_hold',
+          by: 'approval-store',
+          ask: `approval store integrity check failed (${detail}); refusing to skip shipping hold check`,
+          words: detail,
+          recorded_at: '',
+        }];
+      }
+      const row = parsed as Record<string, unknown> | null;
+      if (!row || typeof row !== 'object' || Array.isArray(row) || row.schema_version !== 1 || typeof row.id !== 'string' || !row.id.trim()) {
+        const detail = `malformed approval row at line ${idx + 1} in ${path.basename(file)}`;
+        return [{
+          id: 'APPROVAL_RECORD_UNREADABLE',
+          scope: 'ship_hold',
+          by: 'approval-store',
+          ask: `approval store integrity check failed (${detail}); refusing to skip shipping hold check`,
+          words: detail,
+          recorded_at: '',
+        }];
+      }
+    }
+  }
   let rows: ReturnType<typeof readRecord>['rows'];
   try {
     rows = readRecord(loc).rows;
@@ -955,12 +1004,25 @@ export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extr
   });
 }
 
+const isActivePreservedStopAt = (
+  s: BranchRoundStop,
+  rev: { head: string; tree: string },
+  summary: BranchRoundSummary,
+  env: Env = process.env,
+): boolean => isAuthoritativeForChannel(s, env)
+  && isPreservedMachineLocalStopReason(s.reason)
+  && (s.head === rev.head || (Boolean(rev.tree) && s.tree === rev.tree))
+  && !isSupersededCapRefusal(s, rev, summary, env);
+
 const isActiveCapRefusalAt = (
   s: BranchRoundStop,
   rev: { head: string; tree: string },
   summary: BranchRoundSummary,
   env: Env = process.env,
-): boolean => isAuthoritativeForChannel(s, env) && s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && !isSupersededCapRefusal(s, rev, summary, env);
+): boolean => isAuthoritativeForChannel(s, env)
+  && s.source === 'cap-refusal'
+  && ((s.head === rev.head && s.tree === rev.tree) || isActivePreservedStopAt(s, rev, summary, env))
+  && !isSupersededCapRefusal(s, rev, summary, env);
 
 const isActiveConvergenceSupersedingStop = (
   s: BranchRoundStop,
@@ -1502,15 +1564,24 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
 
   const activeCapRefusalAtHead = ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env));
+  const preservedHeadStop = ledger.stops.findLast(s => isActivePreservedStopAt(s, rev, summary, env));
   const blockerCapRefusalAtHead = (summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::')))
-    || ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
-  if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done') {
-    return { allowed: true, mode: 'non-round', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
-  }
-  const preservedHeadStop = ledger.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
+    || Boolean(preservedHeadStop);
   if (preservedHeadStop) {
     return { allowed: false, mode: 'blocked', summary, reason: preservedHeadStop.reason, lines: formatCapEscalation(summary, preservedHeadStop.reason, env) };
+  }
+  const hardExternalStop = isExternalStopLocked(summary, ledger, opts, true, env);
+  const hardLocalStop = ledger.stops.findLast(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env));
+  if (hardExternalStop || hardLocalStop) {
+    const why = hardExternalStop
+      ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+      : `prior permanent stop lock (${hardLocalStop!.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`;
+    const lines = formatCapEscalation(summary, why, env);
+    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+  }
+  if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done') {
+    return { allowed: true, mode: 'non-round', summary, lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [] };
   }
   const ruledEditsAllowed = () => evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok;
   if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'targeted' && (!activeCapRefusalAtHead || ruledEditsAllowed())) {

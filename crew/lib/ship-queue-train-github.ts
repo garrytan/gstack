@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Exec, RunSummary } from '../../scripts/eval-bg';
 import type { QueueContext } from '../../lib/ship-queue';
-import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from '../../lib/branch-review-rounds';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import type { QueueFailure } from './ship-queue-gate';
 import { listWaves, rebuildFromNotes, repoIdentity } from './ship-queue-train-record';
 
@@ -142,12 +142,12 @@ export function checkWaveConstituentHoldsForContext(
   for (const c of w.constituents) {
     const info = prInfo(ctx, c.pr);
     if ('error' in info) return { code: 'QUEUE_PROOF_MISSING', message: `wave ${w.nonce}: #${c.pr}: ${info.error}` };
-    const holds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-    if (holds.length > 0) {
+    const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+    if (stop.blocked) {
       return {
         code: 'QUEUE_NOT_READY',
-        message: `wave ${w.nonce}: #${c.pr}: ${formatRejectedShipHoldsReason(holds, info.headRefName)}`,
-        fix: 'resolve the active owner shipping hold in gstack-approvals before merging',
+        message: `wave ${w.nonce}: #${c.pr}: ${stop.reason}`,
+        fix: 'resolve the active owner shipping hold or stop lock before merging',
       };
     }
   }

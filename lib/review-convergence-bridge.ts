@@ -562,8 +562,7 @@ export function checkActiveConvergenceGuard(
   const preservedSameHeadStop = guardStops.findLast(
     s =>
       isAuthoritativeForChannel(s, env)
-      && s.head === args.summary.revision.head
-      && s.tree === args.summary.revision.tree
+      && (s.head === args.summary.revision.head || (Boolean(args.summary.revision.tree) && s.tree === args.summary.revision.tree))
       && isPreservedMachineLocalStopReason(s.reason)
       && !(args.isSupersededStop?.(s)),
   );

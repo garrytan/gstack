@@ -521,10 +521,13 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     return EXIT.fail;
   }
   if (approval.kind === 'ok' && approval.note) process.stderr.write(approval.note + '\n');
-  const writeBranch = flag(rest, '--branch')?.trim() || undefined;
-  const rejectedShipHolds = readActiveRejectedShipHolds(repoRoot, process.env, writeBranch, { requireResolvedBranch: true });
+  if (rest.includes('--branch') || rest.some(a => a.startsWith('--branch='))) {
+    process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', '--branch override is not permitted on write; branch binds solely to the checkout symbolic branch; nothing written') + '\n');
+    return EXIT.refused;
+  }
+  const rejectedShipHolds = readActiveRejectedShipHolds(repoRoot, process.env, undefined, { requireResolvedBranch: true });
   if (rejectedShipHolds.length > 0) {
-    process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${formatRejectedShipHoldsReason(rejectedShipHolds, writeBranch)}; nothing written`) + '\n');
+    process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${formatRejectedShipHoldsReason(rejectedShipHolds)}; nothing written`) + '\n');
     return EXIT.refused;
   }
   let input: Partial<ShipReceipt> & { docs?: unknown; run_manifest?: RunManifest };
@@ -586,7 +589,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
     const capStop = unresolvedCapStopAt(repoRoot, process.env, {
-      ...(writeBranch ? { branch: writeBranch } : {}),
       requireResolvedBranch: true,
       head: at,
       tree: product.head_tree,
@@ -1122,13 +1124,17 @@ function cmdResult(rest: string[], json: boolean): number {
     return refused(bound.code, bound.message);
   }
   if (repoRoot) {
-    const resultHolds = readActiveRejectedShipHolds(repoRoot, process.env, resultLiveBranch, {
+    const resultCapStop = unresolvedCapStopAt(repoRoot, process.env, {
+      ...(resultLiveBranch ? { branch: resultLiveBranch } : {}),
       requireBranch: resultHeadRefNameFieldPresent,
       requireResolvedBranch: true,
+      head,
+      body,
+      base: bound.receipt.base,
     });
-    if (resultHolds.length > 0) {
-      if (hasReceiptFooter(body)) stripLiveFooter('remove footer on rejected ship hold');
-      return refused('QUEUE_NOT_READY', formatRejectedShipHoldsReason(resultHolds, resultLiveBranch));
+    if (resultCapStop.blocked) {
+      if (hasReceiptFooter(body)) stripLiveFooter('remove footer on blocked shipping hold or stop');
+      return refused('QUEUE_NOT_READY', resultCapStop.reason);
     }
   }
   const red = bound.receipt.base_red;
@@ -1310,11 +1316,15 @@ function cmdCarry(rest: string[], json: boolean): number {
   if (!/^[0-9a-f]{40,64}$/.test(from)) return refused('RECEIPT_CARRY_REFUSED', `the receipt's head ${receipt.head.slice(0, 12)} is not a full commit id`);
   if (recheckCarried(receipt)) return refused('RECEIPT_CARRY_REFUSED', `the receipt reached ${from.slice(0, 12)} through a scoped re-check (carry: ${receipt.carry!.reason.slice(0, 160)}), which is advice only (GST-2673), so the product code it covered never got a full review; the receipt is unchanged: run /gstack-ship on ${head.slice(0, 12)} for the merge head's full review (docs/review-policy.md#rounds-per-pull-request)`);
   if (from === head) {
-    const activeHolds = readActiveRejectedShipHolds(repoRoot, process.env, liveBranch, {
+    const sameHeadStop = unresolvedCapStopAt(repoRoot, process.env, {
+      ...(liveBranch ? { branch: liveBranch } : {}),
       requireBranch: carryHeadRefNameFieldPresent,
       requireResolvedBranch: true,
+      head,
+      body,
+      base: receipt.base,
     });
-    if (activeHolds.length > 0) return refused('RECEIPT_CARRY_REFUSED', `${formatRejectedShipHoldsReason(activeHolds, liveBranch)}; run /gstack-ship on ${head.slice(0, 12)}`);
+    if (sameHeadStop.blocked) return refused('RECEIPT_CARRY_REFUSED', `${sameHeadStop.reason}; run /gstack-ship on ${head.slice(0, 12)}`);
     process.stderr.write(receiptSummaryLine(receipt) + '\n');
     process.stdout.write(json ? JSON.stringify({ skill: 'ship', status: 'current', head, carry: null }) + '\n' : `CARRY: current (the receipt already names ${head.slice(0, 12)})\n`);
     return EXIT.ok;

@@ -22,7 +22,7 @@ import { randomBytes } from 'node:crypto';
 import { DISPATCH_INPUTS, awaitNonceRun, dedupeKey, dispatchWorkflow, findDuplicateRun, listDispatchRuns, makeNonce, type WorkflowDispatch } from '../../scripts/eval-bg';
 import { EXIT } from '../../lib/headless-artifacts';
 import type { TrainGate } from '../../lib/ship-policy';
-import { formatRejectedShipHoldsReason, readActiveRejectedShipHolds } from '../../lib/branch-review-rounds';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { ready, type QueueContext } from '../../lib/ship-queue';
 import { classifyTrainHead } from './version-gate-train';
 import { git } from './ship-queue-gate';
@@ -212,8 +212,8 @@ function conditionalReady(env: TrainEnv, o: ReadyOptions, lines: string[]): Trai
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, 'none', 'none');
   if (info.headRefOid !== head) return outRefused({ code: 'QUEUE_NOT_READY', message: `HEAD ${head.slice(0, 12)} is not PR #${o.pr}'s pushed head ${info.headRefOid.slice(0, 12)}` }, lines, 'push, then ready again', 'none');
-  const shipHolds = readActiveRejectedShipHolds(ctx.repoRoot, process.env, info.headRefName, { requireBranch: true });
-  if (shipHolds.length > 0) return outRefused({ code: 'QUEUE_NOT_READY', message: formatRejectedShipHoldsReason(shipHolds, info.headRefName) }, lines, 'resolve the active owner shipping hold in gstack-approvals before marking ready', 'none');
+  const readyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head, body: info.body ?? '', base: ctx.base });
+  if (readyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: readyStop.reason }, lines, 'resolve the active owner shipping hold or stop lock before marking ready', 'none');
   const waveCheck = checkWavePin(env, o.pr, info);
   if (waveCheck && 'failure' in waveCheck) {
     return outRefused(waveCheck.failure, lines, 'fix or drop the blocked wave constituent before marking ready', 'none');
