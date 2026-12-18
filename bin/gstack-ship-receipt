@@ -632,12 +632,15 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         const curBranch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], repoRoot);
         const pushRemote = (curBranch && git(['config', '--get', `branch.${curBranch}.pushRemote`], repoRoot))
           || git(['config', '--get', 'remote.pushDefault'], repoRoot)
+          || (curBranch && git(['config', '--get', `branch.${curBranch}.remote`], repoRoot))
           || 'origin';
         const pushUrl = git(['config', '--get', `remote.${pushRemote}.pushurl`], repoRoot)
           || git(['config', '--get', `remote.${pushRemote}.url`], repoRoot)
-          || git(['remote', 'get-url', 'origin'], repoRoot)
           || '';
-        const isHostedRemote = Boolean(pushUrl && parseRemoteUrl(pushUrl).hosted) || detectGitHost(repoRoot).host === 'github';
+        const originUrl = git(['remote', 'get-url', 'origin'], repoRoot) ?? '';
+        const isHostedRemote = Boolean(pushUrl && parseRemoteUrl(pushUrl).hosted)
+          || Boolean(originUrl && parseRemoteUrl(originUrl).hosted)
+          || detectGitHost(repoRoot).host === 'github';
         if (repoArg || isHostedRemote) {
           process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `cannot verify live PR #${pr} stop state (${livePr.err.trim().split('\n')[0] || 'gh pr view failed'}); nothing written`) + '\n');
           return EXIT.refused;

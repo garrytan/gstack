@@ -170,9 +170,6 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
   if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
-  if (sanitized && FORMATTED_REJECTED_SHIP_HOLD_REASON_RE.test(sanitized)) {
-    return false;
-  }
   if (sanitized && isPreservedMachineLocalStopReason(sanitized)) {
     if (stop.source === "stop" || stop.mark === "stop") return true;
     return false;
@@ -180,6 +177,9 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (sanitized && /persisted_state_corrupt_json/i.test(sanitized)) return false;
   if (sanitized && MACHINE_LOCAL_REFUSAL_STOP_RE.test(sanitized)) {
     if (stop.source === "stop" || stop.mark === "stop") return true;
+    return false;
+  }
+  if (sanitized && FORMATTED_REJECTED_SHIP_HOLD_REASON_RE.test(sanitized)) {
     return false;
   }
   if (sanitized && ATTEMPT_SCOPED_CONVERGENCE_STOP_RE.test(sanitized)) return false;

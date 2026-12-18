@@ -255,7 +255,7 @@ function probeCapyDriveApprovalMirrors(
   const underTmp = (p: string) => p === tmpRoot || p.startsWith(tmpRoot + path.sep);
   const isFixture = env.NODE_ENV === 'test'
     || underTmp(resolvedNearestPath(stateRoot))
-    || underTmp(resolvedNearestPath(top || cwd));
+    || Boolean(top && underTmp(resolvedNearestPath(top)));
   if (isFixture && !underTmp(resolvedNearestPath(drive))) {
     return { files: [], anchorRoots: [] };
   }

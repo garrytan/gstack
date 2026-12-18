@@ -2528,6 +2528,14 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(wSshFail.out + wSshFail.err).toContain('cannot verify live PR #88 stop state');
 
     fxW.git(['remote', 'remove', 'origin']);
+    fxW.git(['remote', 'add', 'upstream', 'https://git.capy.ai/owner/repo.git']);
+    fxW.git(['config', 'branch.' + fxW.branch + '.remote', 'upstream']);
+    const wTrackRemoteFail = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w7b', '--body', cleanBody], { env: failEnv });
+    expect(wTrackRemoteFail.code).not.toBe(0);
+    expect(wTrackRemoteFail.out + wTrackRemoteFail.err).toContain('cannot verify live PR #88 stop state');
+    fxW.git(['config', '--unset', 'branch.' + fxW.branch + '.remote']);
+    fxW.git(['remote', 'remove', 'upstream']);
+
     const wRepoArgFail = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--repo', 'owner/repo', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w8', '--body', cleanBody], { env: failEnv });
     expect(wRepoArgFail.code).not.toBe(0);
     expect(wRepoArgFail.out + wRepoArgFail.err).toContain('cannot verify live PR #88 stop state');
@@ -2559,6 +2567,32 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     expect(brokenThisHolds.length).toBeGreaterThan(0);
     expect(brokenThisHolds[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
 
+    // Production outside-repo run from os.tmpdir() with non-tmp stateRoot & HOME must NOT skip Capy Drive hold/integrity checks
+    const prodTmpDir = path.join(fxOutCli.root, 'fake-tmpdir');
+    const prodStateDir = path.join(fxOutCli.root, 'prod-state');
+    const prodHomeDir = path.join(fxOutCli.root, 'prod-home');
+    fs.mkdirSync(prodTmpDir, { recursive: true });
+    fs.mkdirSync(prodStateDir, { recursive: true });
+    const prodPu1 = path.join(prodHomeDir, '.capy', 'drive', 'project-user-alpha-u', 'approvals');
+    const prodPu2 = path.join(prodHomeDir, '.capy', 'drive', 'project-user-beta-u', 'approvals');
+    fs.mkdirSync(prodPu1, { recursive: true });
+    fs.mkdirSync(path.dirname(prodPu2), { recursive: true });
+    fs.symlinkSync(path.join(fxOutCli.root, 'missing-prod-approvals'), prodPu2);
+    const prodTmpEnv: NodeJS.ProcessEnv = {
+      ...outCliRunEnv,
+      TMPDIR: prodTmpDir,
+      NODE_ENV: 'production',
+      GSTACK_STATE_ROOT: prodStateDir,
+      HOME: prodHomeDir,
+      GSTACK_CAPY: '1',
+      GSTACK_APPROVALS_MIRROR: '1',
+    };
+    const outProdVer = runScriptSync(SHIP_RECEIPT, ['verify', '--pr', '77'], {
+      cwd: prodTmpDir, encoding: 'utf8', timeout: 30_000, env: prodTmpEnv,
+    });
+    expect(outProdVer.status).not.toBe(0);
+    expect(outProdVer.stdout + outProdVer.stderr).toContain('APPROVAL_RECORD_UNREADABLE');
+
     // 5. cmdVerify expands short 12-char receipt.head via liveHead / git rev-parse and enforces same-HEAD preserved stops + --root outside git
     const fxVer = makeFixture('feat/p8-short-head-verify');
     fxVer.appendCleanReview(fxVer.c1, 1, '2026-12-17T10:00:00.000Z');
@@ -2583,6 +2617,11 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       source: 'stop',
       mark: 'stop',
       reason: 'explicit rejected shipping authorization hold active (a-fake[scope=ship_hold]; outcome=rejected) stop_critical_defect',
+    })).toBe(true);
+    expect(isPermanentStopLock({
+      source: 'stop',
+      mark: 'stop',
+      reason: 'explicit rejected shipping authorization hold active (a-fake stop_churning; outcome=rejected)',
     })).toBe(true);
     expect(isPermanentStopLock({
       source: 'stop',
