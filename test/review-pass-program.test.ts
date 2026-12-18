@@ -830,4 +830,46 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(mfAfter.readers.find(x => x.stage === 'red-team')!.state).toBe('created');
     }
   }, 300_000);
+
+  test('reuses non-preexisting stopped/failed subagents on resume without duplicate create and marks reader failed when atomic sent fails', async () => {
+    // 1. After a lost create whose subagent transitioned to stopped, resume finds the existing subagent instead of creating a duplicate
+    {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1-stopped');
+      let lost = true;
+      const h = host(dir, env, {
+        createThrows: t => (t.endsWith('specialist-batched') && lost ? (lost = false, 'after') : undefined),
+      });
+      const input = { base: 'main', out, pass: 'reuse1', planFlags: ['--depth-floor', 'full'] };
+      expect(await runPass(h, input)).toContain('STOP: pass program error: create result lost');
+      expect(h.creates.filter(c => c.title === 'ship reuse1 specialist-batched')).toHaveLength(1);
+      h.subs.get('1')!.status = 'stopped';
+      const resumed = await runPass(h, input);
+      expect(resumed).toContain('STOP:');
+      expect(h.creates.filter(c => c.title === 'ship reuse1 specialist-batched')).toHaveLength(1);
+    }
+
+    // 2. When gstack-review-dispatch sent fails after subagent creation, pass-manifest marks the reader failed with 'sent failed'
+    {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1-sent-fail');
+      const shimDir = path.join(dir, '.state/shim-sent-fail');
+      fs.mkdirSync(shimDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "sent" ] && [ "$2" != "--preflight" ]; then echo "injected sent failure" >&2; exit 2; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const h = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH });
+      const res = await runPass(h, { base: 'main', out, pass: 'sentfail1', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('STOP:');
+      expect(res).toContain('injected sent failure');
+      const mf = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
+      const sp = mf.readers.find(x => x.stage === 'specialists')!;
+      expect(sp.state).toBe('failed');
+      expect(sp.error).toBe('sent failed');
+    }
+  }, 180_000);
 });

@@ -401,7 +401,7 @@ function proveLegacy(input: RunInput, row: Row) {
   const binding = bindingProblem(row, tree);
   if (binding) return binding;
   const expectedCheckoutTree = `${tree} ${fs.realpathSync(root)}`;
-  if (summary.review_tree !== expectedCheckoutTree) return mismatch;
+  if (summary.review_tree !== expectedCheckoutTree && !(input.reviewedTree && input.carriedFromTree === tree)) return mismatch;
   const sinceMs = Date.parse(since);
   const start = Date.parse(row.review_binding.started_at);
   const hasTs = typeof row.timestamp === 'string' && row.timestamp.length > 0;

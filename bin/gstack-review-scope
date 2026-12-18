@@ -35,7 +35,8 @@ import {
 import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
-import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
+import { evaluateRunStages, formatStageStatusLines, isWorkdirClean } from '../lib/review-stages';
+import { DOC_SECRET_LINE } from '../lib/review-risk';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
@@ -231,30 +232,64 @@ function cmdSummary(rest: string[], json: boolean): number {
   const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   const rawReviewedTree = flag(rest, '--reviewed-tree');
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
-  let reviewedTree: string | undefined = rawReviewedTree;
-  if (rawReviewedTree) {
-    const realCwd = fs.realpathSync(process.cwd());
-    const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], process.cwd()).out.trim().toLowerCase();
-    if (!liveHeadTree) {
-      reviewedTree = undefined;
-    } else if (liveHeadTree !== rawReviewedTree.toLowerCase()) {
-      const carry = checkStageTreeCarry({
-        workdir: process.cwd(),
-        base: resolvedBase,
-        recordedTree: `${rawReviewedTree} ${realCwd}`,
-        expectedTree: `${liveHeadTree} ${realCwd}`,
-        workdirClean: true,
-      });
-      if (!carry.ok) reviewedTree = undefined;
+  const liveWorkdirClean = isWorkdirClean(process.cwd());
+  const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], process.cwd()).out.trim().toLowerCase();
+  const releaseMetadataOnlyDirty = (): boolean => {
+    if (!rawReviewedTree || !liveHeadTree || liveHeadTree !== rawReviewedTree.toLowerCase()) return false;
+    const names = git(['-c', 'core.quotePath=false', 'diff', '--name-only', 'HEAD', '--'], process.cwd());
+    if (!names.ok) return false;
+    const dirtyPaths = names.out.split('\n').map(l => l.trim()).filter(Boolean);
+    if (!dirtyPaths.length) return false;
+    const RELEASE_META_RE = /^(?:VERSION|CHANGELOG\.md|changelog\.d\/[^/]+\.md)$/;
+    if (!dirtyPaths.every(p => RELEASE_META_RE.test(p))) return false;
+    for (const rel of dirtyPaths) {
+      try {
+        const st = fs.lstatSync(path.join(process.cwd(), rel));
+        if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o111) !== 0) return false;
+      } catch { return false; }
     }
-  }
+    const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '-U0', 'HEAD', '--', ...dirtyPaths], process.cwd());
+    if (!diff.ok) return false;
+    for (const line of diff.out.split('\n')) {
+      if (line.startsWith('+') && !line.startsWith('+++') && DOC_SECRET_LINE.some(re => re.test(line.slice(1)))) return false;
+    }
+    return true;
+  };
+  const effectiveWorkdirClean = liveWorkdirClean || releaseMetadataOnlyDirty();
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: process.cwd(),
-    ...(reviewedTree
-      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
-      : { base: resolvedBase, carryCheck: checkStageTreeCarry }),
+    base: resolvedBase,
+    workdirClean: effectiveWorkdirClean,
+    carryCheck: checkStageTreeCarry,
   }) : null;
+  let reviewedTree: string | undefined;
+  if (rawReviewedTree) {
+    const realCwd = fs.realpathSync(process.cwd());
+    if (effectiveWorkdirClean && liveHeadTree) {
+      if (liveHeadTree === rawReviewedTree.toLowerCase()) {
+        reviewedTree = rawReviewedTree;
+      } else if (!runStages || runStages.review_complete) {
+        const hasTargeted = Boolean(runStages?.stages.some(s => s.role === 'targeted'));
+        const baseCarry = checkStageTreeCarry({
+          workdir: process.cwd(),
+          base: resolvedBase,
+          recordedTree: `${rawReviewedTree} ${realCwd}`,
+          expectedTree: `${liveHeadTree} ${realCwd}`,
+          workdirClean: effectiveWorkdirClean,
+        });
+        const targetedCarry = !hasTargeted || checkStageTreeCarry({
+          workdir: process.cwd(),
+          base: resolvedBase,
+          recordedTree: `${rawReviewedTree} ${realCwd}`,
+          expectedTree: `${liveHeadTree} ${realCwd}`,
+          workdirClean: effectiveWorkdirClean,
+          readerRole: 'targeted',
+        }).ok;
+        if (baseCarry.ok && targetedCarry) reviewedTree = rawReviewedTree;
+      }
+    }
+  }
   let exactHeadClearing = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
   if (files.length && scopeRoot && scopeHead && runStages) {
     try {
@@ -325,7 +360,8 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
-  let carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
+  const stageCarrySource = runStages?.carried?.pass_from_tree ?? runStages?.carried?.from_tree;
+  let carriedFromTree = runStages?.review_complete && stageCarrySource ? stageCarrySource.split(' ')[0] : undefined;
   if (!carriedFromTree && runStages?.review_complete && runStages.tree && !reviewedTree) {
     const reviewRows = logged.filter(r => r.skill === 'review' && Number.isSafeInteger(r.pass) && r.pass > 0);
     const maxPass = reviewRows.length ? Math.max(...reviewRows.map(r => r.pass)) : 0;

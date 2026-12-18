@@ -2363,10 +2363,11 @@ function cmdStop(rest: string[]): number {
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
       const fid = findingId(f);
       if (!fid) continue;
-      const isClosed = (act !== 'open' && st !== 'open' && st !== 'reopened' && st !== 'new_regression' && disp !== 'open')
+      const isExplicitOpen = act === 'open' || st === 'open' || st === 'reopened' || st === 'new_regression' || disp === 'open';
+      const isClosed = !isExplicitOpen
         && (['fixed', 'auto-fixed', 'closed', 'resolved'].includes(act) || ['verified_closed', 'closed', 'resolved', 'fixed'].includes(st) || ['fixed', 'resolved', 'closed'].includes(disp));
-      if (blocks && (!act || act === 'open' || st === 'open' || st === 'reopened' || st === 'new_regression')) stopOpen.add(fid);
-      else if (isClosed) stopOpen.delete(fid);
+      if (isClosed) stopOpen.delete(fid);
+      else if (blocks && (!act || isExplicitOpen)) stopOpen.add(fid);
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {

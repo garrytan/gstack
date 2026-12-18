@@ -176,6 +176,11 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
     }
     const ruledRes = ruledEditsSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded, { env: opts.env, allowDocsClaim: true });
     if (!ruledRes || ruledRes.ruled.length === 0) return null;
+    const allDeltaPaths = [
+      ...ruledRes.ruled.map(n => n.finding.slice('edit:'.length)),
+      ...ruledRes.unruled,
+    ];
+    if (allDeltaPaths.some(isSecurityLockedCarryPath)) return null;
     if (ruledRes.unruled.length > 0) {
       const ruledPaths = ruledRes.ruled.map(n => n.finding.slice('edit:'.length));
       const skipAll = [...moved.carried, ...(excluded ?? []), ...ruledPaths];

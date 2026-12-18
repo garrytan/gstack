@@ -11,7 +11,9 @@
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
 import { spawnSync } from "./spawn-sync";
+import { gateKey, readGateDispositions, type GateDisposition } from "./gate-dispositions";
 import { isAuthoritativeForChannel } from "./lab-provenance";
+import { readRuledNotes, shiftedFinding, type RuledNote } from "./ruled-notes";
 import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentStopLock, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type DecisionPointInput, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot, type ShadowBranchLedger, type ShadowBranchStop, type ShadowBranchSummary } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
@@ -388,7 +390,33 @@ export function collectUnclearedAncestorStopBlockers(
     }
     if (cleared) continue;
     const isPreservedLocal = isPreservedMachineLocalStopReason(s.reason);
+    let ruledCache: readonly RuledNote[] | null = null;
+    let gatedCache: readonly GateDisposition[] | null = null;
+    const isApprovedClosed = (blocker: string): { ok: true; closed: boolean } | { ok: false; reason: string } => {
+      ruledCache ??= readRuledNotes(cwd, env, summary.branch);
+      gatedCache ??= readGateDispositions(cwd, env, summary.branch);
+      const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(blocker);
+      for (const n of ruledCache) {
+        const anc = isGitAncestorStrict(cwd, n.head, head, env);
+        if (!anc.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${n.head.slice(0, 12)})` };
+        if (!anc.isAncestor) continue;
+        if (n.finding === blocker) return { ok: true, closed: true };
+        if (fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`) && shiftedFinding(cwd, n.finding, n.head, head) === blocker) {
+          return { ok: true, closed: true };
+        }
+      }
+      for (const d of gatedCache) {
+        if (d.finding !== blocker && gateKey(d.finding, d.gate_id) !== blocker) continue;
+        const anc = isGitAncestorStrict(cwd, d.head, head, env);
+        if (!anc.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${d.head.slice(0, 12)})` };
+        if (anc.isAncestor) return { ok: true, closed: true };
+      }
+      return { ok: true, closed: false };
+    };
     for (const blocker of real) {
+      const closed = isApprovedClosed(blocker);
+      if (!closed.ok) return closed;
+      if (closed.closed) continue;
       entries.push({ blocker, stopHead: sHead, stopTree: sTree, stopAtMs: stopMs, isStrictAncestor, isPreservedLocal, reason: s.reason });
     }
   }

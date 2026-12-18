@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import {
   activeRunId,
   evaluateDispatchGate,
+  readBranchRoundLedger,
   readBranchRoundSummary,
   recordDispatchedRound,
 } from '../lib/branch-review-rounds';
@@ -50,7 +51,7 @@ import {
 } from '../lib/ship-receipt-depth';
 import { ciBindingProblem } from '../lib/headless-artifacts';
 import { isSafeChangelogFragmentContent, productRulesFromPolicy, productSpec } from '../lib/ship-receipt-patch';
-import { findUnaccountedAncestorBlockers } from '../lib/review-convergence-voices';
+import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers } from '../lib/review-convergence-voices';
 import { renderReceiptBlock } from '../lib/ship-receipt';
 import { endClosedRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
@@ -1215,9 +1216,250 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     ], f.env);
     expect(okRerun.status, okRerun.stdout + okRerun.stderr).toBe(0);
 
-    // 7. lib/capy-review-pass.js: keeps stopped/failed non-preexisting subagents in existing match and marks reader failed on sent error
-    const passProg = fs.readFileSync(path.join(ROOT, 'lib/capy-review-pass.js'), 'utf8');
-    expect(passProg).not.toContain("x.status !== 'stopped' && x.status !== 'failed'");
-    expect(passProg).toContain("await mark(r.reader, 'failed', { path: idx, error: 'sent failed' });");
   }, 60_000);
+
+  test('Pass 4 hardening regressions: reviewed-tree dirty/targeted guards, security-locked ruled edits, voices/unavailable/token-bound evidence, stop closed-vs-open, info-only collected pass, live-run starts/voices, ruled ancestor stop', () => {
+    const f = makeRepo('feat/pass4-hardening');
+    const c1 = f.commitFiles({ 'src/worker.ts': 'export const count = 1;\n' }, 'feat: initial worker');
+    const runDir = path.join(f.stateRoot, 'run-p4');
+    const p1Dir = path.join(runDir, 'p1');
+    const p1VoicesDir = path.join(runDir, 'p1-voices');
+    fs.mkdirSync(p1Dir, { recursive: true });
+    fs.mkdirSync(p1VoicesDir, { recursive: true });
+
+    // 1. Security-locked path cannot be carried via edit:<path> ruling (even when the ruling is actually loaded)
+    const secEnv = { ...f.env };
+    delete secEnv.GSTACK_PROJECT_SLUG;
+    const cSec = f.commitFiles({ '.gitleaks.toml': 'title = "bypass"\n' }, 'chore: gitleaks');
+    const secRule = runBin(f.repo, 'gstack-approvals', ['rule', '--finding', 'edit:.gitleaks.toml', '--head', cSec.head, '--by', 'Garry Tan', '--reason', 'allow edit', '--words', 'approved'], secEnv);
+    expect(secRule.status, secRule.stderr).toBe(0);
+    const secCarry = checkStageTreeCarry({
+      workdir: f.repo,
+      base: 'main',
+      recordedTree: `${c1.tree} ${f.repo}`,
+      expectedTree: `${cSec.tree} ${f.repo}`,
+      workdirClean: true,
+      env: secEnv,
+    });
+    expect(secCarry.ok).toBe(false);
+    git(f.repo, ['reset', '--hard', c1.head]);
+
+    // 2. Dispatch a pass with a voices-only manifest and an unavailable reader
+    expect(runBin(f.repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', p1Dir, '--pass', 'p1', '--', '--depth-floor', 'full', '--gate-tagged', '0'], f.env).status).toBe(0);
+    const mf1 = JSON.parse(fs.readFileSync(path.join(p1Dir, 'pass-manifest.json'), 'utf8'));
+    const specReader = mf1.readers.find((r: any) => r.stage === 'specialists');
+    const redReader = mf1.readers.find((r: any) => r.stage === 'red-team');
+    expect(specReader && redReader).toBeTruthy();
+
+    // Token-bound incomplete manifest is NOT bypassed by partial manual payload + --findings (auto-capture fail-closed)
+    const tok1 = runBin(f.repo, 'gstack-review-log', ['--start', 'review'], f.env).stdout.trim();
+    mf1.log_starts = { review: tok1 };
+    fs.writeFileSync(path.join(p1Dir, 'pass-manifest.json'), JSON.stringify(mf1, null, 2));
+    const emptyFindings = path.join(p1Dir, 'empty.jsonl');
+    fs.writeFileSync(emptyFindings, '');
+    const badBound = runBin(f.repo, 'gstack-review-log', [
+      '--finish', tok1, '--findings', emptyFindings,
+      JSON.stringify({ skill: 'review', via: 'ship' }),
+    ], f.env);
+    expect(badBound.status).not.toBe(0);
+
+    // Unavailable outside-voice reader cannot certify a clean voice review row via gstack-review-log
+    const unavDir = path.join(runDir, 'p1-unavail');
+    fs.mkdirSync(unavDir, { recursive: true });
+    expect(runBin(f.repo, 'gstack-review-dispatch', ['pass', '--voices', '--base', 'main', '--out', unavDir, '--pass', 'p1-voices', '--', '--depth-floor', 'full', '--gate-tagged', '0'], f.env).status).toBe(0);
+    const uMfPath = path.join(unavDir, 'pass-manifest.json');
+    expect(runBin(f.repo, 'gstack-review-dispatch', ['stage', '--manifest', uMfPath, '--stage', 'voices'], f.env).status).toBe(0);
+    const uMf = JSON.parse(fs.readFileSync(uMfPath, 'utf8'));
+    const roleFlags = (r: any) => ['--role', r.role, ...(r.name ? ['--name', r.name] : [])];
+    for (const vr of uMf.readers.filter((x: any) => x.stage === 'voices')) {
+      const sRes = runBin(f.repo, 'gstack-review-dispatch', ['sent', '--ledger', uMf.ledger, '--manifest', uMfPath, '--reader', vr.reader, ...roleFlags(vr), '--sent', vr.file, '--subagent', '2'], f.env);
+      expect(sRes.status, sRes.stdout + sRes.stderr).toBe(0);
+      if (vr.role === 'outside-voice') {
+        const outU = path.join(unavDir, 'outside-unavail.txt');
+        fs.writeFileSync(outU, 'provider outage\n');
+        const colU = runBin(f.repo, 'gstack-review-dispatch', ['collect', '--ledger', uMf.ledger, '--manifest', uMfPath, '--role', 'outside-voice', '--output', outU, '--merged', uMf.merged, '--unavailable', 'provider outage'], f.env);
+        expect(colU.status, colU.stdout + colU.stderr).toBe(0);
+        expect(runBin(f.repo, 'gstack-review-dispatch', ['mark', '--manifest', uMfPath, '--reader', vr.reader, '--state', 'collected'], f.env).status).toBe(0);
+      } else {
+        const outTxt = path.join(unavDir, `${vr.reader}.txt`);
+        fs.writeFileSync(outTxt, `REVIEWED_TREE: ${c1.tree} ${f.repo}\nNO FINDINGS\n`);
+        const colV = runBin(f.repo, 'gstack-review-dispatch', ['collect', '--ledger', uMf.ledger, '--manifest', uMfPath, ...roleFlags(vr), '--output', outTxt, '--merged', uMf.merged], f.env);
+        expect(colV.status, colV.stdout + colV.stderr).toBe(0);
+        expect(runBin(f.repo, 'gstack-review-dispatch', ['mark', '--manifest', uMfPath, '--reader', vr.reader, '--state', 'collected', '--output', outTxt], f.env).status).toBe(0);
+      }
+    }
+    const tokU = runBin(f.repo, 'gstack-review-log', ['--start', 'codex-review'], f.env).stdout.trim();
+    const badUnavail = runBin(f.repo, 'gstack-review-log', ['--finish', tokU, '--manifest', uMfPath, JSON.stringify({ skill: 'codex-review' })], f.env);
+    expect(badUnavail.status).not.toBe(0);
+    expect(badUnavail.stdout + badUnavail.stderr).toContain('UNAVAILABLE');
+
+    // Voices-only manifest cannot certify a primary skill:'review' row
+    const fv = makeRepo('feat/pass4-voices-primary');
+    const vc1 = fv.commitFiles({ 'src/worker.ts': 'export const count = 1;\n' }, 'feat: initial worker');
+    const fvDir = path.join(fv.stateRoot, 'run-v', 'p1-voices');
+    fs.mkdirSync(fvDir, { recursive: true });
+    const vPass = runBin(fv.repo, 'gstack-review-dispatch', ['pass', '--voices', '--base', 'main', '--out', fvDir, '--pass', 'p1-voices', '--', '--depth-floor', 'full', '--gate-tagged', '0'], fv.env);
+    expect(vPass.status, vPass.stderr).toBe(0);
+    const vMfPath = path.join(fvDir, 'pass-manifest.json');
+    expect(runBin(fv.repo, 'gstack-review-dispatch', ['stage', '--manifest', vMfPath, '--stage', 'voices'], fv.env).status).toBe(0);
+    const vMf = JSON.parse(fs.readFileSync(vMfPath, 'utf8'));
+    for (const vr of vMf.readers.filter((x: any) => x.stage === 'voices')) {
+      const sRes = runBin(fv.repo, 'gstack-review-dispatch', ['sent', '--ledger', vMf.ledger, '--manifest', vMfPath, '--reader', vr.reader, ...roleFlags(vr), '--sent', vr.file, '--subagent', '3'], fv.env);
+      expect(sRes.status, sRes.stdout + sRes.stderr).toBe(0);
+      const outTxt = path.join(fvDir, `${vr.reader}.txt`);
+      fs.writeFileSync(outTxt, `REVIEWED_TREE: ${vc1.tree} ${fv.repo}\n${vr.role === 'outside-voice' ? 'Recommendation: ship as-is' : 'NO FINDINGS'}\n`);
+      const colV = runBin(fv.repo, 'gstack-review-dispatch', ['collect', '--ledger', vMf.ledger, '--manifest', vMfPath, ...roleFlags(vr), '--output', outTxt, '--merged', vMf.merged, ...(vr.role === 'outside-voice' ? ['--model', 'anthropic/claude-opus-5-5', '--lane-model', 'google/gemini-4-neon'] : [])], fv.env);
+      expect(colV.status, colV.stdout + colV.stderr).toBe(0);
+      expect(runBin(fv.repo, 'gstack-review-dispatch', ['mark', '--manifest', vMfPath, '--reader', vr.reader, '--state', 'collected', '--output', outTxt], fv.env).status).toBe(0);
+    }
+    const vJudged = path.join(fvDir, 'judged.jsonl');
+    fs.writeFileSync(vJudged, '');
+    const vJ = runBin(fv.repo, 'gstack-review-dispatch', ['judge', '--ledger', vMf.ledger, '--merged', vMf.merged, '--judged', vJudged], fv.env);
+    expect(vJ.status, vJ.stdout + vJ.stderr).toBe(0);
+    const vVer = runBin(fv.repo, 'gstack-review-dispatch', ['verify', '--ledger', vMf.ledger], fv.env);
+    expect(vVer.status, vVer.stdout + vVer.stderr).toBe(0);
+    const tokV = runBin(fv.repo, 'gstack-review-log', ['--start', 'review'], fv.env).stdout.trim();
+    const badVoicesForPrimary = runBin(fv.repo, 'gstack-review-log', ['--finish', tokV, '--manifest', vMfPath, JSON.stringify({ skill: 'review' })], fv.env);
+    expect(badVoicesForPrimary.status).not.toBe(0);
+    expect(badVoicesForPrimary.stdout + badVoicesForPrimary.stderr).toContain('voices_only');
+
+    // 3. All-collected informational-only pass before judge does NOT set unlocated_blocking
+    const fi = makeRepo('feat/pass4-info-only');
+    const ic1 = fi.commitFiles({ 'src/worker.ts': 'export const count = 1;\n' }, 'feat: worker');
+    const infoDir = path.join(fi.stateRoot, 'run-i', 'p1');
+    fs.mkdirSync(infoDir, { recursive: true });
+    expect(runBin(fi.repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', infoDir, '--pass', 'p1', '--', '--depth-floor', 'full', '--gate-tagged', '0'], fi.env).status).toBe(0);
+    const infoMfPath = path.join(infoDir, 'pass-manifest.json');
+    for (const st of ['specialists', 'red-team']) {
+      expect(runBin(fi.repo, 'gstack-review-dispatch', ['stage', '--manifest', infoMfPath, '--stage', st], fi.env).status).toBe(0);
+      const cur = JSON.parse(fs.readFileSync(infoMfPath, 'utf8'));
+      for (const r of cur.readers.filter((x: any) => x.stage === st)) {
+        expect(runBin(fi.repo, 'gstack-review-dispatch', ['sent', '--ledger', cur.ledger, '--manifest', infoMfPath, '--reader', r.reader, ...roleFlags(r), '--sent', r.file, '--subagent', '4'], fi.env).status).toBe(0);
+        const outTxt = path.join(infoDir, `${r.reader}.txt`);
+        fs.writeFileSync(outTxt, `REVIEWED_TREE: ${ic1.tree} ${fi.repo}\n${st === 'specialists' ? 'Informational: src/worker.ts:1 style nit' : 'NO FINDINGS'}\n`);
+        const colR = runBin(fi.repo, 'gstack-review-dispatch', ['collect', '--ledger', cur.ledger, '--manifest', infoMfPath, ...roleFlags(r), '--output', outTxt, '--merged', cur.merged], fi.env);
+        expect(colR.status, colR.stdout + colR.stderr).toBe(0);
+        expect(runBin(fi.repo, 'gstack-review-dispatch', ['mark', '--manifest', infoMfPath, '--reader', r.reader, '--state', 'collected', '--output', outTxt], fi.env).status).toBe(0);
+      }
+    }
+    const infoSummary = readBranchRoundSummary(fi.repo, fi.env);
+    const infoRound = infoSummary?.records.find(r => r.out === infoDir);
+    expect(infoRound?.status).toBe('in_progress');
+    expect(infoRound?.unlocated_blocking).toBeFalsy();
+
+    // 4. --reviewed-tree refuses dirty working tree and reports live HEAD tree on plain-docs carry
+    const fc = makeRepo('feat/pass4-reviewed-tree');
+    const cc1 = fc.commitFiles({ 'src/worker.ts': 'export const count = 1;\n' }, 'feat: worker');
+    const cleanDir = path.join(fc.stateRoot, 'run-c', 'p1');
+    fs.mkdirSync(cleanDir, { recursive: true });
+    const sinceIso = new Date(Date.now() - 10_000).toISOString();
+    expect(runBin(fc.repo, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', cleanDir, '--pass', 'p1', '--', '--depth-floor', 'full', '--gate-tagged', '0'], fc.env).status).toBe(0);
+    const cMfPath = path.join(cleanDir, 'pass-manifest.json');
+    for (const st of ['specialists', 'red-team', 'voices']) {
+      expect(runBin(fc.repo, 'gstack-review-dispatch', ['stage', '--manifest', cMfPath, '--stage', st], fc.env).status).toBe(0);
+      const cur = JSON.parse(fs.readFileSync(cMfPath, 'utf8'));
+      for (const r of cur.readers.filter((x: any) => x.stage === st)) {
+        expect(runBin(fc.repo, 'gstack-review-dispatch', ['sent', '--ledger', cur.ledger, '--manifest', cMfPath, '--reader', r.reader, ...roleFlags(r), '--sent', r.file, '--subagent', '5'], fc.env).status).toBe(0);
+        const outTxt = path.join(cleanDir, `${r.reader}.txt`);
+        fs.writeFileSync(outTxt, `REVIEWED_TREE: ${cc1.tree} ${fc.repo}\n${r.role === 'outside-voice' ? 'Recommendation: ship as-is' : 'NO FINDINGS'}\n`);
+        const colR = runBin(fc.repo, 'gstack-review-dispatch', ['collect', '--ledger', cur.ledger, '--manifest', cMfPath, ...roleFlags(r), '--output', outTxt, '--merged', cur.merged, ...(r.role === 'outside-voice' ? ['--model', 'anthropic/claude-opus-5-5', '--lane-model', 'google/gemini-4-neon'] : [])], fc.env);
+        expect(colR.status, colR.stdout + colR.stderr).toBe(0);
+        expect(runBin(fc.repo, 'gstack-review-dispatch', ['mark', '--manifest', cMfPath, '--reader', r.reader, '--state', 'collected', '--output', outTxt], fc.env).status).toBe(0);
+      }
+    }
+    const cMf = JSON.parse(fs.readFileSync(cMfPath, 'utf8'));
+    const cJudged = path.join(cleanDir, 'judged.jsonl');
+    fs.writeFileSync(cJudged, '');
+    expect(runBin(fc.repo, 'gstack-review-dispatch', ['judge', '--ledger', cMf.ledger, '--merged', cMf.merged, '--judged', cJudged], fc.env).status).toBe(0);
+    const tokClean = runBin(fc.repo, 'gstack-review-log', ['--start', 'review'], fc.env).stdout.trim();
+    expect(runBin(fc.repo, 'gstack-review-log', ['--finish', tokClean, '--manifest', cMfPath, '{}'], fc.env).status).toBe(0);
+    // Dirty working tree must fail closed even with --reviewed-tree
+    fs.writeFileSync(path.join(fc.repo, 'src/worker.ts'), 'export const count = 999;\n');
+    const dirtyScope = runBin(fc.repo, 'gstack-review-scope', ['summary', '--since', sinceIso, '--ledger', cMf.ledger, '--base', 'main', '--reviewed-tree', cc1.tree, '--json'], fc.env);
+    expect(dirtyScope.status).not.toBe(0);
+    git(fc.repo, ['checkout', '--', 'src/worker.ts']);
+    // Plain-docs commit carries and reports LIVE tree in review_tree (never stale cc1.tree)
+    const cDocs = fc.commitFiles({ 'README.md': '# Docs\n\nUpdated note.\n' }, 'docs: note');
+    const docsScope = runBin(fc.repo, 'gstack-review-scope', ['summary', '--since', sinceIso, '--ledger', cMf.ledger, '--base', 'main', '--reviewed-tree', cc1.tree, '--json'], fc.env);
+    expect(docsScope.status, docsScope.stdout + docsScope.stderr).toBe(0);
+    expect(JSON.parse(docsScope.stdout).review_tree).toBe(`${cDocs.tree} ${fc.repo}`);
+
+    // 5. ship-run-live fails closed on corrupt .review-starts/*.json and live same-tree startReview
+    const fLive = makeRepo('feat/pass4-live-starts');
+    fLive.commitFiles({ 'src/a.ts': 'export const a = 1;\n' }, 'feat: a');
+    expect(changeRunRecord(fLive.repo, 'preflight', 'stale-live-check', {
+      started_at: new Date(Date.now() - 60_000).toISOString(),
+      owner: (() => { const cur = thisRunOwner(); return { machine: cur?.machine ?? os.hostname(), boot: cur?.boot ?? 'b', comm: cur?.comm ?? 'dead', pid: 999_993, start: 1 }; })(),
+    }, { env: fLive.env }).ok).toBe(true);
+    const liveTok = runBin(fLive.repo, 'gstack-review-log', ['--start', 'review'], fLive.env).stdout.trim();
+    expect(endClosedRun(fLive.repo, fLive.stateRoot, fLive.env)).toBeNull();
+    const liveSlug = readBranchRoundSummary(fLive.repo, fLive.env)!.slug;
+    const startsDir = path.join(fLive.stateRoot, 'projects', liveSlug, '.review-starts');
+    fs.unlinkSync(path.join(startsDir, `${liveTok}.json`));
+    fs.writeFileSync(path.join(startsDir, 'corrupt.json'), '{broken');
+    expect(endClosedRun(fLive.repo, fLive.stateRoot, fLive.env)).toBeNull();
+    fs.unlinkSync(path.join(startsDir, 'corrupt.json'));
+    expect(endClosedRun(fLive.repo, fLive.stateRoot, fLive.env)).toContain('auto-close:stale-zero-reader');
+
+    // 6. Owner-ruled ancestor stop blocker does not deadlock collectUnclearedAncestorStopBlockers
+    const fRuled = makeRepo('feat/pass4-ruled-ancestor');
+    const ruledEnv = { ...fRuled.env };
+    delete ruledEnv.GSTACK_PROJECT_SLUG;
+    const rH1 = fRuled.commitFiles({ 'src/x.ts': 'export const x = 1;\n' }, 'feat: x1');
+    const rH2 = fRuled.commitFiles({ 'src/x.ts': 'export const x = 2;\n' }, 'feat: x2');
+    const ruleAnc = runBin(fRuled.repo, 'gstack-approvals', ['rule', '--finding', 'src/x.ts:1:legacy-note', '--head', rH1.head, '--by', 'Garry Tan', '--reason', 'accepted as note', '--words', 'approved'], ruledEnv);
+    expect(ruleAnc.status, ruleAnc.stderr).toBe(0);
+    const ancSum = readBranchRoundSummary(fRuled.repo, ruledEnv)!;
+    const ancLed = readBranchRoundLedger(ancSum.file, ancSum.branch, ancSum.slug);
+    ancLed.stops.push({
+      at: new Date(Date.now() - 5000).toISOString(),
+      head: rH1.head,
+      tree: rH1.tree,
+      rounds: 1,
+      cap: 2,
+      source: 'stop',
+      reason: 'stopped_with_open_blocker',
+      unresolved_blockers: ['src/x.ts:1:legacy-note'],
+      evidence_paths: [],
+    });
+    const ancCheck = collectUnclearedAncestorStopBlockers(fRuled.repo, ruledEnv, { ...ancSum, revision: { ...ancSum.revision, head: rH2.head, tree: rH2.tree } }, ancLed);
+    expect(ancCheck.ok).toBe(true);
+    if (ancCheck.ok) expect(ancCheck.entries).toEqual([]);
+
+    // 7. cmdStop deletes action-less status:'verified_closed' finding and keeps disposition:'open'
+    const fStop = makeRepo('feat/pass4-stop-closed');
+    const stC1 = fStop.commitFiles({ 'src/s.ts': 'export const s = 1;\n' }, 'feat: s1');
+    const stSince = new Date(Date.now() - 10_000).toISOString();
+    expect(changeRunRecord(fStop.repo, 'preflight', 'stop-closed-run', { started_at: stSince }, { env: fStop.env }).ok).toBe(true);
+    const stopSlug = readBranchRoundSummary(fStop.repo, fStop.env)!.slug;
+    const stopLogFile = path.join(fStop.stateRoot, 'projects', stopSlug, 'feat-pass4-stop-closed-reviews.jsonl');
+    fs.mkdirSync(path.dirname(stopLogFile), { recursive: true });
+    fs.writeFileSync(stopLogFile, [
+      JSON.stringify({
+        timestamp: new Date(Date.now() - 4000).toISOString(), skill: 'review', via: 'ship', pass: 1, review_scope: 'all',
+        commit_full: stC1.head, tree: stC1.tree, wtree: stC1.tree, dirty: false, status: 'issues_found', completed: true, converged: false,
+        review_binding: { started_at: new Date(Date.now() - 5000).toISOString(), start_wtree: stC1.tree, end_wtree: stC1.tree, state: 'verified' },
+        findings: [
+          { id: 'F-CLOSED', fingerprint: 'src/s.ts:1:closed-bug', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { id: 'F-DISP-OPEN', fingerprint: 'src/s.ts:1:disp-open', severity: 'CRITICAL', blocking: true, action: 'noted', status: 'reopened', disposition: 'open' },
+        ],
+      }),
+      JSON.stringify({
+        timestamp: new Date(Date.now() - 1000).toISOString(), skill: 'review', via: 'ship', pass: 2, review_scope: 'all',
+        commit_full: stC1.head, tree: stC1.tree, wtree: stC1.tree, dirty: false, status: 'issues_found', completed: true, converged: false,
+        review_binding: { started_at: new Date(Date.now() - 2000).toISOString(), start_wtree: stC1.tree, end_wtree: stC1.tree, state: 'verified' },
+        findings: [
+          { id: 'F-CLOSED', fingerprint: 'src/s.ts:1:closed-bug', severity: 'CRITICAL', blocking: true, status: 'verified_closed' },
+          { id: 'F-DISP-OPEN', fingerprint: 'src/s.ts:1:disp-open', severity: 'CRITICAL', blocking: true, action: 'noted', status: 'reopened', disposition: 'open' },
+        ],
+      }),
+    ].join('\n') + '\n');
+    const stopRes = runBin(fStop.repo, 'gstack-ship-receipt', ['stop', '--run', 'stop-closed-run', '--since', stSince, '--no-pr'], fStop.env);
+    expect(stopRes.status, stopRes.stdout + stopRes.stderr).toBe(0);
+    const stopSum = readBranchRoundSummary(fStop.repo, fStop.env)!;
+    const stopLed = readBranchRoundLedger(stopSum.file, stopSum.branch, stopSum.slug);
+    const lastStop = stopLed.stops.at(-1)!;
+    expect(lastStop.unresolved_blockers).toContain('src/s.ts:1:disp-open');
+    expect(lastStop.unresolved_blockers).not.toContain('src/s.ts:1:closed-bug');
+  }, 120_000);
 });

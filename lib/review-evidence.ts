@@ -454,9 +454,10 @@ function deriveFromDispatchArtifacts(
   env: NodeJS.ProcessEnv,
   derivedRows: Record<string, any>[] | undefined,
   opts: DispatchArtifactOptions,
+  rawHasManualPayload?: boolean,
 ): Record<string, any> {
   const explicit = Boolean(opts.manifestPath || opts.passDir || opts.ledgerPath);
-  const hasManualPayload = Object.keys(rec).some(k => k !== 'status_source');
+  const hasManualPayload = rawHasManualPayload ?? Object.keys(rec).some(k => k !== 'status_source');
   const isVoiceSkillHint = typeof rec.skill === 'string' && rec.skill.trim() !== '' && rec.skill.trim() !== 'review' && rec.skill.trim() !== 'review-fix-check';
   const needsMeta = rec.via === undefined || rec.pass === undefined || (!isVoiceSkillHint && rec.review_scope === undefined) || rec.completed === undefined || rec.converged === undefined || rec.skill === undefined;
   if (!explicit && (!needsMeta || !token || rec.completed === false || rec.status === 'stopped')) return rec;
@@ -472,9 +473,9 @@ function deriveFromDispatchArtifacts(
     const discovered = discoverManifestFromBranchRounds(rec, token, start, env, hasManualPayload);
     if (!discovered) return rec;
     mfPath = discovered.mfPath;
-    if (hasManualPayload) {
+    if (hasManualPayload && !discovered.boundByToken) {
       try { return deriveFromVerifiedManifest(rec, token, env, derivedRows, mfPath, undefined); } catch (err) {
-        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH' && (discovered.boundByToken || rec.via === 'ship')) throw err;
+        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH' && rec.via === 'ship') throw err;
         return rec;
       }
     }
@@ -518,15 +519,18 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`));
   }
   const verified = verifyReviewLedger(ledgerFile);
-  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.cancelled > 0) {
-    const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'UNAVAILABLE', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
+  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.cancelled > 0 || verified.unavailable > 0 || verified.rows.some(r => r.status === 'UNAVAILABLE')) {
+    const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} is incomplete or tampered (${badRows.join(', ') || `briefs=${verified.briefs}`})`));
   }
   const events = readLedger(ledgerFile);
   const latestRendered = new Map<string, Record<string, any>>();
   for (const e of events) if (e.event === 'rendered' && typeof e.reader === 'string') latestRendered.set(e.reader, e);
   const skillName = typeof rec.skill === 'string' && rec.skill.trim() ? rec.skill.trim() : (typeof start?.skill === 'string' && start.skill.trim() ? start.skill.trim() : 'review');
-  const isVoicesSkill = mf.voices_only === true || (skillName !== 'review' && skillName !== 'review-fix-check');
+  const isVoicesSkill = skillName !== 'review' && skillName !== 'review-fix-check';
+  if (!isVoicesSkill && mf.voices_only === true) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: voices_only manifest cannot certify ${skillName} row`));
+  }
   const expectedTree = normTreeSha(start?.wtree) ?? normTreeSha(env.GSTACK_STAMP_TREE);
   const activeReaders = (mf.readers as any[]).filter(r => record(r) && !r.quarantined && !r.superseded_by && !r.prompt_file);
   const requiredReaders = activeReaders.filter(r => isVoicesSkill ? r.stage === 'voices' : (r.stage !== 'voices' || r.state !== 'planned'));
@@ -674,6 +678,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
+  const rawHasManualPayload = Object.keys(rec).some(k => k !== 'status_source');
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   const effArtifacts: DispatchArtifactOptions = {
@@ -681,7 +686,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     passDir: artifactOpts?.passDir ?? (env.GSTACK_REVIEW_PASS_DIR || undefined),
     ledgerPath: artifactOpts?.ledgerPath ?? (env.GSTACK_REVIEW_LEDGER || undefined),
   };
-  rec = deriveFromDispatchArtifacts(rec, token, env, derived?.rows, effArtifacts);
+  rec = deriveFromDispatchArtifacts(rec, token, env, derived?.rows, effArtifacts, rawHasManualPayload);
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {

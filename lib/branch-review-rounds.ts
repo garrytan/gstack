@@ -534,6 +534,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   }
   if (!manifest?.readers) return { state: 'in_progress' };
   const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices');
+  const hasPendingVoices = manifest.readers.some(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by && x.stage === 'voices' && x.state !== 'collected');
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
@@ -562,7 +563,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
       return {
         state: 'completed',
         judgedClean: resolved.judgedClean,
-        completedAt: typeof lastJudge.at === 'string' ? lastJudge.at : undefined,
+        ...(!hasPendingVoices && typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
         ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
       };
     }
@@ -574,18 +575,19 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
-    const latestAt = active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
+    const latestAt = hasPendingVoices ? undefined : active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
     const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
     const resolved = resolveBlockers();
-    if (lastJudgeRejected || !mergedEmpty || !resolved.judgedClean) {
-      return {
-        state: 'completed',
-        judgedClean: false,
-        completedAt: latestAt,
-        ...(resolved.mergedOpen?.length ? { mergedOpen: resolved.mergedOpen } : {}),
-      };
+    if (resolved.mergedOpen?.length) {
+      return { state: 'completed', judgedClean: false, ...(latestAt ? { completedAt: latestAt } : {}), mergedOpen: resolved.mergedOpen };
     }
-    return { state: 'completed', judgedClean: true, completedAt: latestAt };
+    if (!resolved.judgedClean) {
+      return { state: 'completed', judgedClean: false, ...(latestAt ? { completedAt: latestAt } : {}) };
+    }
+    if (lastJudgeRejected || !mergedEmpty) {
+      return { state: 'in_progress' };
+    }
+    return { state: 'completed', judgedClean: true, ...(latestAt ? { completedAt: latestAt } : {}) };
   }
   const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && (!r.superseded_attempts || r.superseded_attempts.length === 0) && isZeroReaderUnstartedManifest(r.ledger, manifest, events);
   return { state: 'in_progress', ...(zeroUnstarted ? { zeroReaderUnstarted: true } : {}) };
@@ -838,7 +840,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           if (r.blocking_open.length === 0 && inspected.mergedOpen?.length) r.blocking_open = [...inspected.mergedOpen];
           else if (r.blocking_open.length === 0) r.unlocated_blocking = true;
         }
-        if (!r.completed_at) r.completed_at = inspected.completedAt ?? r.started_at;
+        if (!r.completed_at && inspected.completedAt) r.completed_at = inspected.completedAt;
       }
     }
     records.push(r);
@@ -3023,7 +3025,7 @@ export function recordDispatchedRound(
           if (existing.blocking_open.length === 0 && insp.mergedOpen?.length) existing.blocking_open = [...insp.mergedOpen];
           else if (existing.blocking_open.length === 0) existing.unlocated_blocking = true;
         }
-        if (!existing.completed_at) existing.completed_at = insp.completedAt ?? existing.started_at;
+        if (!existing.completed_at && insp.completedAt) existing.completed_at = insp.completedAt;
       }
       return true;
     });

@@ -16,6 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
+import { spawnSync } from './spawn-sync';
 import { mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
@@ -96,8 +97,51 @@ function manifestHasActiveDispatch(outDir: string, ledgerPath?: string): boolean
   return mf.readers.some((x: any) => Boolean(x?.path || x?.output || x?.quarantined || (x?.state && x.state !== 'planned' && x.state !== 'rendered')));
 }
 
-function runHasActiveReadersOrBlockers(stateRoot: string, run: string, inLab: boolean, recordStartedMs?: number): boolean {
+const samePath = (a: unknown, b: string): boolean => {
+  if (typeof a !== 'string' || !a.trim()) return false;
+  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  return norm(a) === norm(b);
+};
+
+function manifestCheckoutDir(mf: Record<string, any> | null): string | null {
+  if (!mf) return null;
+  for (const field of [mf.repo, mf.workdir, mf.checkout]) {
+    if (typeof field === 'string' && field.trim()) return field.trim();
+  }
+  if (Array.isArray(mf.readers)) {
+    for (const r of mf.readers) {
+      const m = typeof r?.tree === 'string' ? /^[0-9a-f]{40,64}\s+(.+)$/i.exec(r.tree.trim()) : null;
+      if (m?.[1]) return m[1].trim();
+    }
+  }
+  return null;
+}
+
+function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>): boolean {
+  if (!Array.isArray(mf.readers)) return false;
+  const active = mf.readers.filter((x: any) => x && !x.quarantined && !x.superseded_by && !x.prompt_file);
+  if (active.length === 0 || !active.every((x: any) => x.state === 'collected')) return false;
+  const merged = typeof mf.merged === 'string' && mf.merged ? mf.merged : path.join(outDir, 'merged.jsonl');
+  const mergedEmpty = !fs.existsSync(merged) || !fs.readFileSync(merged, 'utf8').trim();
+  const ledger = typeof mf.ledger === 'string' && mf.ledger ? mf.ledger : path.join(outDir, 'review-ledger.jsonl');
+  if (fs.existsSync(ledger)) {
+    try {
+      const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
+      let lastJudgeIdx = -1;
+      for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
+      const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
+      const outputAfter = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e?.event === 'output');
+      if (lastJudge && lastJudge.ok === true && !outputAfter) return true;
+      if (lastJudge && lastJudge.ok !== true) return false;
+    } catch { return false; }
+  }
+  return mergedEmpty;
+}
+
+function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run: string, inLab: boolean, recordStartedMs?: number): boolean {
   const sameRunId = (a: unknown, b: string) => typeof a === 'string' && a.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) === b.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
+  const headTreeRes = spawnSync('git', ['-C', checkout, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], { encoding: 'utf8', timeout: 5_000 });
+  const liveHeadTree = headTreeRes.status === 0 ? (headTreeRes.stdout ?? '').trim().toLowerCase() : '';
   for (const project of dirs(path.join(stateRoot, 'projects'))) {
     for (const file of files(path.join(project, 'review-rounds'), '.json')) {
       const ledger = json(file);
@@ -124,18 +168,35 @@ function runHasActiveReadersOrBlockers(stateRoot: string, run: string, inLab: bo
         if (typeof v.out !== 'string' || !v.out) return true;
         const vMf = json(path.join(v.out, 'pass-manifest.json'));
         const vStartedMs = Date.parse(String(v.started_at ?? ''));
-        const belongsToRun = sameRunId(path.dirname(v.out), run)
-          || sameRunId(v.out, run)
-          || sameRunId(vMf?.run, run)
-          || (recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(vStartedMs) || vStartedMs >= recordStartedMs));
-        if (!belongsToRun) continue;
-        if (!vMf || manifestHasActiveDispatch(v.out)) return true;
+        const explicitRunMatch = sameRunId(path.dirname(v.out), run) || sameRunId(v.out, run) || sameRunId(vMf?.run, run);
+        if (explicitRunMatch) {
+          if (!vMf || manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
+          continue;
+        }
+        const vDir = manifestCheckoutDir(vMf);
+        if (vDir && !samePath(vDir, checkout)) continue;
+        const timeFallbackMatch = recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(vStartedMs) || vStartedMs >= recordStartedMs);
+        if (!timeFallbackMatch) continue;
+        if (!vMf) return true;
+        if (voiceManifestCompletedCleanly(v.out, vMf)) continue;
+        if (manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
       }
     }
     for (const startFile of files(path.join(project, '.review-starts'), '.json')) {
       const st = json(startFile);
-      if (!st || isLabOriginatedRecord(st) !== inLab) continue;
-      if (sameRunId(st.run, run) || sameRunId(st.claim?.run, run)) return true;
+      if (!st) return true;
+      if (isLabOriginatedRecord(st) !== inLab) continue;
+      if (sameRunId(st.run, run) || sameRunId(st.claim?.run, run) || sameRunId(st.fix_check?.run, run)) return true;
+      if (samePath(st.repo, checkout)) {
+        const rawStTree = typeof st.tree === 'string' ? st.tree.trim() : (typeof st.wtree === 'string' ? st.wtree.trim() : '');
+        const stTree = /^[0-9a-f]{40,64}$/i.test(rawStTree) ? rawStTree.toLowerCase() : '';
+        const supersededByNewCommit = Boolean(liveHeadTree && stTree && stTree !== liveHeadTree);
+        if (!supersededByNewCommit) {
+          if (!ownerGone(st.owner)) return true;
+          const stMs = Date.parse(String(st.started_at ?? ''));
+          if (recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(stMs) || stMs >= recordStartedMs)) return true;
+        }
+      }
     }
   }
   return false;
@@ -154,7 +215,7 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
   }
   const startedMs = Date.parse(read.record.started_at);
   const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.superseded_by);
-  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, run, inLab, startedMs)) {
+  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:superseded-budget (its budget ledger ${path.basename(path.dirname(superseded.file))} was superseded by ${superseded.l.superseded_by})` : null;
   }
@@ -165,7 +226,7 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
     && !x.l.superseded_by
     && (x.l.ship_run === run || (!x.l.ship_run && (!Number.isFinite(startedMs) || !Number.isFinite(created(x.l)) || created(x.l) <= startedMs))),
   );
-  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, run, inLab, startedMs)) {
+  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:stale-zero-reader' }, { env });
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:stale-zero-reader (owner process ${read.record.owner?.pid ?? 'unknown'} exited with zero active readers or unresolved blockers)` : null;
   }
