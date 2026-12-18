@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { withLedgerFileLock, type UnconsumedReviewStart } from './branch-review-starts';
+import { hasUnlocatedVoiceBlockerAt, readVoiceOpenBlockersAt, withLedgerFileLock, type UnconsumedReviewStart } from './branch-review-starts';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { validatePersistedConvergenceState } from './review-convergence-log';
@@ -21,7 +21,7 @@ const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /
 const MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_VOICE_LOG_BYTES = 8 * 1024 * 1024;
 const GIT_ENV: Env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
 const DISALLOWED_ACTORS = new Set(['agent', 'bot', 'self', 'gstack', 'claude', 'codex', 'gemini', 'assistant', 'ai', 'llm', 'automation', 'auto']);
-const ALL_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']), VOICE_PASS_IDS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']), NATIVE_SOURCES = new Set(['in-host', 'claude']);
+const ALL_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']), VOICE_PASS_IDS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']), NATIVE_SOURCES = new Set(['in-host', 'claude']), isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && VOICE_PASS_IDS.has(r.log_skill)) || (typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)))));
 
 export type TaskHoldKind = 'ship_hold' | 'stop_owner_hold';
 export type TaskContinuityStatus = 'none' | 'verified_unchanged' | 'verified_changed' | 'ambiguous_fail_closed';
@@ -375,7 +375,6 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree);
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree) : null;
   const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
-  const isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && VOICE_PASS_IDS.has(r.log_skill)) || (typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)))));
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
   const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && lastFix.round_kind !== 'scoped' && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && (lastFix.status === 'clean' || (lastFix.status === 'issues_found' && lastFix.ruled_certifiable === true)) && lastFix.blocking_open.length === 0 && !lastFix.unlocated_blocking);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
@@ -427,17 +426,20 @@ export function evaluateTaskContinuity(
   if (rb.state === 'error') return emptyEval(rev, 'ambiguous_fail_closed', `branch_binding_unreadable: ${rb.reason}`, { task_id: claimedTask ?? null, active_holds: { ship_hold: null, stop_owner_hold: null, blocking_dispatch: true, blocking_ship: true }, decision: { review_action: 'blocked_by_hold', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false } });
   if (rb.state === 'none') return claimedTask ? emptyEval(rev, 'ambiguous_fail_closed', `unbound_branch_for_claimed_task (${claimedTask}): task name alone never transfers review continuity or approval`, { task_id: claimedTask }) : emptyEval(rev, 'none', 'no cross-branch task continuity binding for this branch');
   const baseRef = resolveBaseBranch(cwd, opts.base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
+  const curRels = branchRels(rev.branch), curConv = readSafeJson<Record<string, unknown>>(paths.stateRoot, path.join(paths.projectDir, curRels.convergence_rel)), curConvVal = curConv.ok ? validatePersistedConvergenceState(curConv.data, Date.now()) : null;
+  const curConvBlocked = (!curConv.ok && curConv.reason !== 'missing') || Boolean(curConvVal && (!curConvVal.ok || curConvVal.data.rollbackActive || curConvVal.data.priorStopLocked));
+  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || lAuthStops.some(x => isHardPermanentStopLock(x) || (isPreservedMachineLocalStopReason(x.reason) && (x.head === rev.head || x.tree === rev.tree)))); const lsSubClean = opts.localFullCleanAtHead === true || Boolean(ls.evidence.valid && lAuthRecs.some(r => !r.read_only && !isVoiceRec(r) && r.head === rev.head && r.tree === rev.tree && r.round_kind !== 'scoped' && (r.status === 'clean' || (r.status === 'issues_found' && r.ruled_certifiable === true)) && r.blocking_open.length === 0 && !r.unlocated_blocking)); const resC = (c: string) => { const h = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])?.toLowerCase() ?? ''; return { head: h, tree: h ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${h}^{tree}`])?.toLowerCase() ?? '' : '' }; }; const curLogAbs = path.join(paths.projectDir, curRels.review_log_rel), fCtx = { stateRoot: paths.stateRoot, cwd, base: baseRef }, bHex = sha256(rev.branch); const voiceTreeFail = !lsSubClean && (readVoiceOpenBlockersAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'amended-tree').length > 0 || hasUnlocatedVoiceBlockerAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'tree')); const recFail = lAuthRecs.some(r => r.tree === rev.tree && (r.head === rev.head ? (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)) : (!lsSubClean && (r.status === 'stopped' || r.unlocated_blocking || r.blocking_open.length > 0 || r.status === 'issues_found')))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || voiceTreeFail || recFail); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
   const v = loadBound(cwd, env, rev, rb.file, claimedTask);
   if (v.ok && v.origin) {
-    const ah = activeHoldsOf(v.gov.holds);
-    return emptyEval(rev, 'none', ah.blocking_dispatch ? 'stop_owner_hold active' : ah.blocking_ship ? 'ship_hold active' : 'origin branch owned by task continuity', {
-      task_id: v.task.task_id, current_merge_base: mb, current_diff_sha256: dsha, active_holds: ah,
-      decision: { review_action: ah.blocking_dispatch ? 'blocked_by_hold' : 'full_review_required', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false },
+    const ah = activeHoldsOf(v.gov.holds), bd = ah.blocking_dispatch || curConvBlocked || localState.stopLocked, bs = ah.blocking_ship || curConvBlocked || localState.open || localState.stopLocked;
+    return emptyEval(rev, 'none', bd ? (ah.stop_owner_hold && !curConvBlocked && !localState.stopLocked ? 'stop_owner_hold active' : 'persisted convergence rollback or stop lock active') : bs ? 'ship_hold active' : 'origin branch owned by task continuity', {
+      task_id: v.task.task_id, current_merge_base: mb, current_diff_sha256: dsha, active_holds: { ...ah, blocking_dispatch: bd, blocking_ship: bs },
+      decision: { review_action: bd ? 'blocked_by_hold' : 'full_review_required', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false },
     });
   }
   if (!v.ok || !mb || !dsha) {
     const isTamper = !v.ok && v.tamper;
-    const holds = { ship_hold: null as TaskHoldRecord | null, stop_owner_hold: null as TaskHoldRecord | null, blocking_dispatch: isTamper, blocking_ship: isTamper };
+    const holds = { ship_hold: null as TaskHoldRecord | null, stop_owner_hold: null as TaskHoldRecord | null, blocking_dispatch: isTamper || curConvBlocked || localState.stopLocked, blocking_ship: isTamper || curConvBlocked || localState.open || localState.stopLocked };
     let carried: CarriedPredecessorHistory | null = null;
     if (v.task) {
       const rg = verifyGovernance(v.task, env);
@@ -453,9 +455,6 @@ export function evaluateTaskContinuity(
   const { task, snap, gov } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree);
   carried.test_receipts = gov.receipts;
   const holds = activeHoldsOf(gov.holds);
-  const curConv = readSafeJson<Record<string, unknown>>(paths.stateRoot, path.join(paths.projectDir, branchRels(rev.branch).convergence_rel)), curConvVal = curConv.ok ? validatePersistedConvergenceState(curConv.data, Date.now()) : null;
-  const curConvBlocked = (!curConv.ok && curConv.reason !== 'missing') || Boolean(curConvVal && (!curConvVal.ok || curConvVal.data.rollbackActive || curConvVal.data.priorStopLocked));
-  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || lAuthStops.some(x => isHardPermanentStopLock(x) || (isPreservedMachineLocalStopReason(x.reason) && (x.head === rev.head || x.tree === rev.tree)))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || lAuthRecs.some(r => r.head === rev.head && r.tree === rev.tree && (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)))); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
   const localOpen = (opts.localHasOpen ?? false) || localState.open || localState.stopLocked || curConvBlocked;
   const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked || carried.persisted_convergence_rollback || curConvBlocked || localState.stopLocked;
   const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || carried.persisted_convergence_rollback || localOpen || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));

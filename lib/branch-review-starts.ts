@@ -720,6 +720,7 @@ export function readVoiceOpenBlockersAt(
   findingsCtx?: { stateRoot: string; cwd: string; base?: string },
   env: Env = process.env,
   branchId?: string,
+  matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
@@ -738,7 +739,7 @@ export function readVoiceOpenBlockersAt(
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    if (head !== rev.head || rowTree !== rev.tree) continue;
+    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
   }
@@ -752,6 +753,7 @@ export function hasUnlocatedVoiceBlockerAt(
   findingsCtx?: { stateRoot: string; cwd: string; base?: string },
   env: Env = process.env,
   branchId?: string,
+  matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
@@ -769,7 +771,7 @@ export function hasUnlocatedVoiceBlockerAt(
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    if (head !== rev.head || rowTree !== rev.tree) continue;
+    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     if (eff.failed || rowHasAnonymousOpenBlocker(eff.row, outsideDiff)) return true;
   }

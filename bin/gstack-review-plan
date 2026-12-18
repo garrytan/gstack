@@ -331,12 +331,16 @@ function main(): number {
     && !postReview && !has('--force')
     && plan.next.step === 'full'
   ) {
-    if (!predNeedsVoices) {
+    const targetedDispatches = plan.dispatches.filter(d => d.role === 'targeted');
+    if (!predNeedsVoices && targetedDispatches.length === 0) {
       plan.next = { step: 'done', reason: taskContinuity.reason };
       plan.dispatches = [];
+    } else if (!predNeedsVoices) {
+      plan.next = { step: 'targeted', reason: `${taskContinuity.reason} (targeted reader still required)` };
+      plan.dispatches = targetedDispatches;
     } else {
-      plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices still required)` };
-      plan.dispatches = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice'));
+      plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices${targetedDispatches.length > 0 ? ' + targeted reader' : ''} still required)` };
+      plan.dispatches = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice') || d.role === 'targeted');
     }
   } else if (taskContinuity?.status === 'ambiguous_fail_closed' && plan.next.step === 'done' && !branchSummary?.evidence.valid) {
     plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });

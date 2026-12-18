@@ -258,13 +258,18 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(renamedSummary?.unresolved_blockers).toEqual([]);
     expect(countManifests(fx.state)).toBe(0);
 
-    // gstack-review-plan avoids a gratuitous fresh full review
+    // gstack-review-plan avoids a gratuitous fresh full review (keeps only targeted reader for auth diff until --targeted-ran satisfies it)
     const planJson = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
     expect(planJson.status, String(planJson.stderr)).toBe(0);
     const plan = JSON.parse(String(planJson.stdout));
-    expect(plan.next.step).toBe('done');
-    expect(plan.dispatches).toEqual([]);
+    expect(plan.next.step).toBe('targeted');
+    expect(plan.dispatches.map((d: { role: string }) => d.role)).toEqual(['targeted']);
     expect(plan.task_continuity?.status).toBe('verified_unchanged');
+    const planDoneJson = fx.run('gstack-review-plan', ['--base', 'main', '--targeted-ran', String(plan.targeted.targeted_patch_id), '--json']);
+    expect(planDoneJson.status, String(planDoneJson.stderr)).toBe(0);
+    const planDone = JSON.parse(String(planDoneJson.stdout));
+    expect(planDone.next.step).toBe('done');
+    expect(planDone.dispatches).toEqual([]);
 
     const planText = fx.run('gstack-review-plan', ['--base', 'main']);
     expect(planText.status, String(planText.stderr)).toBe(0);
@@ -1251,6 +1256,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evDual.active_holds.blocking_ship).toBe(true);
     expect(inspectBoundContinuityOutsideRepo(labEnvD, dualSlug, 'feat/dual-v1').error).toContain('lab_stable_binding_conflict');
 
+  }, 120_000);
+
+  test('Case 9: local persisted locks, governance digest-first, listCost carry, postReview done, same-tree amend blockers, and targeted preservation', () => {
     // 8a: Local rev.branch persisted rollback / prior_r171_stop_locked MUST block verified_unchanged continuity, evaluateDispatchGate(done), and unresolvedCapStopAt
     const fxLocRb = makeFixture('feat/loc-rb-v1');
     fxLocRb.commitFile('src/lrb.ts', 'export const l = 1;\n', 'feat: l');
@@ -1350,5 +1358,70 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const gPrAtCap = evaluateDispatchGate(fxPrDone.dir, fxPrDone.env, { kind: 'plan', nextStep: 'done', postReview: true, base: 'main' })!;
     expect(gPrAtCap.allowed).toBe(true);
     expect(gPrAtCap.mode).toBe('non-round');
+
+    // 8f: Same-tree commit amend (H1 -> H2) on verified_unchanged successor MUST NOT bypass local Step-11 voice blockers or stopped/unlocated/empty-issues rows
+    const fxAm = makeFixture('feat/amend-voice-v1');
+    fxAm.commitFile('src/am.ts', 'export const am = 1;\n', 'feat: am');
+    seedThreeCleanRounds(fxAm, true);
+    expect(recordTaskSnapshot(fxAm.dir, fxAm.env, { taskId: 'TASK-AM', base: 'main' }).ok).toBe(true);
+    fxAm.git('checkout', '-qb', 'feat/amend-voice-v2');
+    expect(recordTaskBranchTransition(fxAm.dir, fxAm.env, { taskId: 'TASK-AM', fromBranch: 'feat/amend-voice-v1', toBranch: 'feat/amend-voice-v2', base: 'main' }).ok).toBe(true);
+    fxAm.logReview({ pass: 1, status: 'issues_found', converged: true, issues_found: 1, critical: 1, findings: [{ id: 'am-1', file: 'src/am.ts', line: 1, fingerprint: 'src/am.ts:1:bug', severity: 'CRITICAL', summary: 'bug', blocking: true, action: 'open' }], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    fxAm.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxAm.git('commit', '--amend', '-m', 'feat: am (amended same tree)');
+    const sumAm = readBranchRoundSummary(fxAm.dir, fxAm.env, { base: 'main' })!;
+    expect(sumAm.evidence.valid).toBe(false);
+    expect(sumAm.unresolved_blockers).toContain('src/am.ts:1:bug');
+    expect(sumAm.task_continuity?.active_holds.blocking_ship).toBe(true);
+    expect(sumAm.task_continuity?.decision.review_action).toBe('full_review_required');
+    expect(unresolvedCapStopAt(fxAm.dir, fxAm.env, { head: fxAm.head(), tree: fxAm.tree(), base: 'main' }).blocked).toBe(true);
+
+    // 8f2: Same-tree commit amend after local Step-11 empty-issues/unlocated row MUST also block
+    const fxAm2 = makeFixture('feat/amend-unloc-v1');
+    fxAm2.commitFile('src/am2.ts', 'export const am2 = 1;\n', 'feat: am2');
+    seedThreeCleanRounds(fxAm2, true);
+    expect(recordTaskSnapshot(fxAm2.dir, fxAm2.env, { taskId: 'TASK-AM2', base: 'main' }).ok).toBe(true);
+    fxAm2.git('checkout', '-qb', 'feat/amend-unloc-v2');
+    expect(recordTaskBranchTransition(fxAm2.dir, fxAm2.env, { taskId: 'TASK-AM2', fromBranch: 'feat/amend-unloc-v1', toBranch: 'feat/amend-unloc-v2', base: 'main' }).ok).toBe(true);
+    fxAm2.logReview({ pass: 1, status: 'issues_found', converged: true, issues_found: 1, critical: 1, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    fxAm2.git('commit', '--amend', '-m', 'feat: am2 (amended same tree)');
+    const sumAm2 = readBranchRoundSummary(fxAm2.dir, fxAm2.env, { base: 'main' })!;
+    expect(sumAm2.evidence.valid).toBe(false);
+    expect(sumAm2.task_continuity?.active_holds.blocking_ship).toBe(true);
+    expect(unresolvedCapStopAt(fxAm2.dir, fxAm2.env, { head: fxAm2.head(), tree: fxAm2.tree(), base: 'main' }).blocked).toBe(true);
+
+    // 8g: Non-tamper claimed_task_mismatch (--task WRONG) MUST NOT bypass local prior_r171_stop_locked / rollback on bound successor
+    const fxMis = makeFixture('feat/mis-lock-v1');
+    fxMis.commitFile('src/ml.ts', 'export const ml = 1;\n', 'feat: ml');
+    fxMis.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    expect(recordTaskSnapshot(fxMis.dir, fxMis.env, { taskId: 'TASK-ML', base: 'main' }).ok).toBe(true);
+    fxMis.git('checkout', '-qb', 'feat/mis-lock-v2');
+    expect(recordTaskBranchTransition(fxMis.dir, fxMis.env, { taskId: 'TASK-ML', fromBranch: 'feat/mis-lock-v1', toBranch: 'feat/mis-lock-v2', base: 'main' }).ok).toBe(true);
+    const mlSlug = branchRoundsPath(fxMis.dir, fxMis.env).slug;
+    const mlConvDir = path.join(fxMis.env.GSTACK_STATE_ROOT!, 'projects', mlSlug, 'review-convergence');
+    fs.mkdirSync(mlConvDir, { recursive: true });
+    fs.writeFileSync(path.join(mlConvDir, `${branchKey('feat/mis-lock-v2')}.json`), JSON.stringify({
+      schema_version: '2.0.0', pilot_config: { rollback_state: { active: false } }, lineage: { prior_r171_stop_locked: true },
+    }) + '\n');
+    const evMis = evaluateTaskContinuity(fxMis.dir, fxMis.env, { base: 'main', claimedTaskId: 'WRONG-TASK' })!;
+    expect(evMis.status).toBe('ambiguous_fail_closed');
+    expect(evMis.active_holds.blocking_dispatch).toBe(true);
+    expect(evMis.active_holds.blocking_ship).toBe(true);
+    expect(evMis.decision.review_action).toBe('blocked_by_hold');
+    expect(evaluateDispatchGate(fxMis.dir, fxMis.env, { kind: 'plan', nextStep: 'full', base: 'main', claimedTaskId: 'WRONG-TASK' })!.allowed).toBe(false);
+
+    // 8h: verified_unchanged gstack-review-plan MUST keep required role='targeted' reader when diff touches targeted class without --targeted-ran
+    const fxTarg = makeFixture('feat/targ-v1');
+    fs.mkdirSync(path.join(fxTarg.dir, 'lib'), { recursive: true });
+    fxTarg.commitFile('lib/branch-review-rounds.ts', 'export const gateTouch = 1;\n', 'feat: gate path');
+    seedThreeCleanRounds(fxTarg, true);
+    expect(recordTaskSnapshot(fxTarg.dir, fxTarg.env, { taskId: 'TASK-TARG', base: 'main' }).ok).toBe(true);
+    fxTarg.git('checkout', '-qb', 'feat/targ-v2');
+    expect(recordTaskBranchTransition(fxTarg.dir, fxTarg.env, { taskId: 'TASK-TARG', fromBranch: 'feat/targ-v1', toBranch: 'feat/targ-v2', base: 'main' }).ok).toBe(true);
+    const targPlan = fxTarg.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(targPlan.status).toBe(0);
+    const targJson = JSON.parse(String(targPlan.stdout));
+    expect(targJson.next.step).toBe('targeted');
+    expect(targJson.dispatches.some((d: { role: string }) => d.role === 'targeted')).toBe(true);
   }, 120_000);
 });

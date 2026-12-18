@@ -1280,15 +1280,17 @@ export function readBranchRoundSummary(
     && carriedSharedFileKeys.has(`${r.head}:${r.tree}:${r.round_kind}:${Boolean(r.read_only)}:${r.completed_at ?? r.started_at}`),
   );
   const foldedCarriedRecords = carried ? carried.records.map(r => ({ ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths] })) : [];
+  const foldedByLocalVoice = new Set<BranchReviewRound>();
   if (carried) {
     for (const r of records) {
       if (!isAuthoritativeForChannel(r, env) || isSharedLogDup(r) || !isLocalVoiceOnCarried(r)) continue;
       const target = [...foldedCarriedRecords].reverse().find(cr => !cr.read_only && !isStandaloneVoiceRow(cr) && ((cr.head === r.head && cr.tree === r.tree) || cr.tree === r.tree));
       if (!target) continue;
-      if (r.blocking_open.length > 0 || r.unlocated_blocking || r.status === 'issues_found') {
+      foldedByLocalVoice.add(target);
+      if (r.blocking_open.length > 0 || r.unlocated_blocking || r.status === 'issues_found' || r.status === 'stopped') {
         target.blocking_open = [...new Set([...target.blocking_open, ...r.blocking_open])];
         if (r.unlocated_blocking) target.unlocated_blocking = true;
-        target.status = 'issues_found';
+        if (target.status !== 'issues_found') target.status = r.status === 'stopped' ? 'stopped' : 'issues_found';
       }
       for (const p of r.evidence_paths) if (!target.evidence_paths.includes(p)) target.evidence_paths.push(p);
     }
@@ -1304,31 +1306,57 @@ export function readBranchRoundSummary(
   const effScoped = carried ? Math.max(carried.scoped + localUniqueFixRecords.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0) : scoped;
   const effRecords = carried ? (localUniqueRecords.length > 0 ? [...foldedCarriedRecords, ...localUniqueRecords] : [...foldedCarriedRecords]) : records;
   const effPreserved = carried ? [...new Set([...preserved_evidence, carried.review_log_path, carried.ledger_path, ...carried.lineage_logs.map(l => l.review_log_path)])].sort() : preserved_evidence;
+  const isUnchangedReuseCheck = Boolean(verifiedCarried && taskContinuity?.status === 'verified_unchanged' && !localFullCleanAtHead);
+  const isOpenBlocker = (b: string) => Boolean(b && b !== '?::' && !(canCheckApprovals && isFindingClosed(cwd, targetHead, b, getRuled(), getGated())));
   const openCarriedBlockers = carried && !localFullCleanAtHead
-    ? carried.unresolved_blockers.filter(b => !(canCheckApprovals && isFindingClosed(cwd, targetHead, b, getRuled(), getGated())))
+    ? carried.unresolved_blockers.filter(isOpenBlocker)
     : [];
-  const effBlockers = openCarriedBlockers.length > 0
-    ? [...new Set([...openCarriedBlockers, ...unresolved_blockers])].sort()
+  const latestCarriedSub = [...foldedCarriedRecords].reverse().find(r => !r.read_only && !isStandaloneVoiceRow(r));
+  const checkedCarried = [...new Set([...foldedByLocalVoice, ...(latestCarriedSub ? [latestCarriedSub] : [])])];
+  const sameTreeExtraBlockers = isUnchangedReuseCheck
+    ? [
+        ...checkedCarried.filter(r => r.tree === targetTree).flatMap(r => r.blocking_open),
+        ...localUniqueRecords.filter(r => isAuthoritativeForChannel(r, env) && r.tree === targetTree).flatMap(r => r.blocking_open),
+        ...readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'tree'),
+      ].filter(isOpenBlocker)
+    : [];
+  const effBlockers = (openCarriedBlockers.length > 0 || sameTreeExtraBlockers.length > 0)
+    ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
+  const sameTreeRecUnhealthy = (r: BranchReviewRound) => Boolean(
+    r.tree === targetTree && (
+      r.status === 'stopped'
+      || r.unlocated_blocking
+      || r.blocking_open.some(isOpenBlocker)
+      || (r.status === 'issues_found' && !(canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated())))
+    ),
+  );
+  const hasSameTreeUnchangedFail = Boolean(
+    isUnchangedReuseCheck && (
+      hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'tree')
+      || checkedCarried.some(sameTreeRecUnhealthy)
+      || localUniqueRecords.some(r => isAuthoritativeForChannel(r, env) && sameTreeRecUnhealthy(r))
+    ),
+  );
   const carriedUnlocatedActive = Boolean(carried?.unlocated_blocking && !localFullCleanAtHead);
   const carriedStartsActive = Boolean(carried && (carried.unconsumed_starts?.length ?? 0) > 0 && !localFullCleanAtHead);
   const sharedDupRemovedClean = Boolean(carried && evidence.valid && authCompleted.some(r => isSharedLogDup(r)) && !isLocalSubstantiveCleanAtHead(authCompleted.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r))).clean);
-  const effTaskContinuity = taskContinuity && carried && !localFullCleanAtHead && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0) && !taskContinuity.active_holds.blocking_ship
-    ? { ...taskContinuity, active_holds: { ...taskContinuity.active_holds, blocking_ship: true }, exact_head_approval: { ...taskContinuity.exact_head_approval, valid: false }, decision: { ...taskContinuity.decision, approval_transferred: false, ship_allowed: false } }
+  const effTaskContinuity = taskContinuity && carried && !localFullCleanAtHead && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0 || sameTreeExtraBlockers.length > 0 || hasSameTreeUnchangedFail) && (!taskContinuity.active_holds.blocking_ship || taskContinuity.decision.review_action === 'reuse_verified_review')
+    ? { ...taskContinuity, active_holds: { ...taskContinuity.active_holds, blocking_ship: true }, exact_head_approval: { ...taskContinuity.exact_head_approval, valid: false }, decision: { ...taskContinuity.decision, review_action: taskContinuity.decision.review_action === 'blocked_by_hold' ? 'blocked_by_hold' as const : 'full_review_required' as const, gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false } }
     : taskContinuity;
   const continuityBlocksReviewEvidence = Boolean(
     effTaskContinuity && (effTaskContinuity.active_holds.blocking_dispatch || (effTaskContinuity.status === 'ambiguous_fail_closed' && effTaskContinuity.active_holds.blocking_ship)),
   );
-  const baseEvidence = (effBlockers.length > 0 || carriedUnlocatedActive || carriedStartsActive || sharedDupRemovedClean || continuityBlocksReviewEvidence) && evidence.valid
-    ? { ...evidence, valid: false, reason: continuityBlocksReviewEvidence ? `TASK_CONTINUITY_HOLD: ${taskContinuity!.reason}` : carriedStartsActive ? 'carried predecessor unconsumed review starts remain pending' : sharedDupRemovedClean ? 'shared review-log clean row belongs to predecessor branch' : 'carried unresolved or unlocated predecessor blockers remain open' }
+  const baseEvidence = (effBlockers.length > 0 || carriedUnlocatedActive || carriedStartsActive || sharedDupRemovedClean || continuityBlocksReviewEvidence || hasSameTreeUnchangedFail) && evidence.valid
+    ? { ...evidence, valid: false, reason: continuityBlocksReviewEvidence ? `TASK_CONTINUITY_HOLD: ${taskContinuity!.reason}` : carriedStartsActive ? 'carried predecessor unconsumed review starts remain pending' : sharedDupRemovedClean ? 'shared review-log clean row belongs to predecessor branch' : 'carried or local unresolved/unlocated blockers remain open on this tree' }
     : evidence;
   const effEvidence: ExactRevisionEvidence = verifiedCarried
     && taskContinuity!.status === 'verified_unchanged'
-    && taskContinuity!.decision.review_action === 'reuse_verified_review'
+    && effTaskContinuity!.decision.review_action === 'reuse_verified_review'
     && !continuityBlocksReviewEvidence
     && !hasUnlocatedOpen
     && !hasLocalEmptyIssuesAtHead
-    && !foldedCarriedRecords.some(r => r.head === targetHead && r.tree === targetTree && r.status === 'issues_found' && r.blocking_open.length === 0)
+    && !hasSameTreeUnchangedFail
     && effBlockers.length === 0
     && !carriedUnlocatedActive
     && localUniqueFixRecords.length === 0
