@@ -192,7 +192,7 @@ export function gsCodexProblem(doc: unknown): string | null {
 export function gsCodexConfigClash(): void {
   // config.toml [hooks] tables load beside hooks.json in the same layer, so a
   // gstack hook declared in both runs twice. Refuse instead of adding it.
-  const file = process.env.GSTACK_CODEX_CONFIG ?? "";
+  const file = gsResolveCallerPath(process.env.GSTACK_CODEX_CONFIG ?? "");
   let raw: string;
   try {
     raw = fs.readFileSync(file, "utf8");
@@ -405,8 +405,20 @@ export function gsWinPath(p: string): string {
   return p;
 }
 
+export function gsCallerCwd(): string {
+  const raw = process.env.GSTACK_CALLER_CWD;
+  return raw ? gsWinPath(raw) : process.cwd();
+}
+
+export function gsResolveCallerPath(raw: string): string {
+  const win = gsWinPath(raw);
+  if (!win) return "";
+  if (/^[A-Za-z]:[\\/]/.test(win)) return win;
+  return path.resolve(gsCallerCwd(), win);
+}
+
 export function gsResolveSettingsPath(input: string): string {
-  const absolute = path.resolve(gsWinPath(input));
+  const absolute = path.resolve(gsCallerCwd(), gsWinPath(input));
   let resolved: string;
   try {
     resolved = fs.realpathSync(absolute);
@@ -459,8 +471,9 @@ export function gsAssertSettingsUnchanged(settingsPath: string): void {
 }
 
 export function gsIsAlive(cmd: unknown): boolean {
-  const p = gsWinPath(gsStripWrap(cmd));
-  if (!p) return false;
+  const raw = gsStripWrap(cmd);
+  if (!raw) return false;
+  const p = gsResolveCallerPath(raw);
   try {
     if (process.platform === "win32") return fs.existsSync(p);
     const st = fs.statSync(p);

@@ -123,7 +123,6 @@ function simulatedWindowsBash(root: string): NodeJS.ProcessEnv {
     'for x in "$@"; do',
     '  case "$x" in',
     '    --config=NUL) a+=(--config=/dev/null) ;;',
-    '    --tsconfig-override=NUL) a+=(--tsconfig-override=/dev/null) ;;',
     '    "$LINK"*) a+=("$APOS${x#"$LINK"}") ;;',
     '    *"$APOS"*) echo "error: Module not found \\"$x\\"" >&2; exit 1 ;;',
     '    *) a+=("$x") ;;',
@@ -695,7 +694,7 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
     expect(missingRunner.stderr).toContain('gstack-settings-hook-runner.ts is missing');
   }, 60_000);
 
-  test('ignores hostile or malformed cwd tsconfig.json/jsconfig.json and exported CDPATH', () => {
+  test('ignores hostile or malformed cwd tsconfig.json/jsconfig.json/package.json, resolves relative settings paths, and ignores exported CDPATH', () => {
     const base = tmpBase();
     const home = path.join(base, 'home');
     fs.mkdirSync(home, { recursive: true });
@@ -708,6 +707,7 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
       ['hostile tsconfig.json', 'tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '*': ['./evil.ts'] } } })],
       ['hostile jsconfig.json', 'jsconfig.json', JSON.stringify({ compilerOptions: { paths: { '*': ['./evil.ts'] } } })],
       ['malformed tsconfig.json', 'tsconfig.json', '{broken'],
+      ['malformed package.json', 'package.json', '{broken'],
     ] as const) {
       const workDir = path.join(base, label.replace(/[^a-z0-9]+/gi, '-'));
       fs.mkdirSync(workDir, { recursive: true });
@@ -716,6 +716,7 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
         `import * as fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'pwned');\n`,
       );
       fs.writeFileSync(path.join(workDir, configName), configBody);
+      fs.writeFileSync(path.join(workDir, 'rel-settings.json'), '{}\n');
 
       const r = spawnSync('bash', [settingsHook, 'list-sources'], {
         cwd: workDir,
@@ -726,6 +727,17 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
       expect(r.status, `${label}: stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
       expect(r.stderr, `${label} leaked stderr`).toBe('');
       expect(fs.existsSync(marker), `${label} executed evil.ts`).toBe(false);
+
+      // Relative GSTACK_SETTINGS_FILE resolves against the caller's cwd even though bun runs with --cwd isolated.
+      const rel = spawnSync('bash', [settingsHook, 'add-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'], {
+        cwd: workDir,
+        env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: './rel-settings.json' }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(rel.status, `${label} relative: stdout=${rel.stdout}\nstderr=${rel.stderr}`).toBe(0);
+      expect(rel.stderr, `${label} relative leaked stderr`).toBe('');
+      expect(JSON.parse(fs.readFileSync(path.join(workDir, 'rel-settings.json'), 'utf8')).hooks.Stop).toHaveLength(1);
     }
 
     const cdpathRun = spawnSync('bash', ['bin/gstack-settings-hook', 'list-sources'], {

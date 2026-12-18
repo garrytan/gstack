@@ -345,4 +345,28 @@ describe('settings hook preserves the resolved settings target', () => {
     const afterPrune = JSON.parse(fs.readFileSync(target, 'utf8'));
     expect(afterPrune.hooks.PostToolUse[0].hooks[0].command).toBe(liveHook);
   });
+
+  test('relative symlink hop inside a symlinked directory resolves physically past decoy sibling bin', () => {
+    const realRoot = path.join(root, 'real');
+    const realBin = path.join(realRoot, 'bin');
+    const realSub = path.join(realRoot, 'sub');
+    fs.mkdirSync(realBin, { recursive: true });
+    fs.mkdirSync(realSub, { recursive: true });
+    for (const f of ['gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts', 'gstack-lock.sh']) {
+      fs.copyFileSync(path.join(path.dirname(hook), f), path.join(realBin, f));
+    }
+    fs.chmodSync(path.join(realBin, 'gstack-settings-hook'), 0o755);
+    fs.symlinkSync('../bin/gstack-settings-hook', path.join(realSub, 'gstack-settings-hook'));
+
+    const aliasParent = path.join(root, 'a', 'b');
+    fs.mkdirSync(path.join(aliasParent, 'bin'), { recursive: true }); // decoy sibling bin without runner
+    fs.symlinkSync(realSub, path.join(aliasParent, 'sub'));
+
+    const r = spawnSync('bash', [path.join(aliasParent, 'sub', 'gstack-settings-hook'), 'list-sources'], {
+      env: env(),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+  });
 });

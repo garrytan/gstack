@@ -9,6 +9,7 @@ import {
   gsAssertSettingsTarget,
   gsAssertSettingsUnchanged,
   gsBaseOf,
+  gsCallerCwd,
   gsCodexConfigClash,
   gsCodexProblem,
   gsCodexSlot,
@@ -20,10 +21,12 @@ import {
   gsMain,
   gsOwnedRow,
   gsQuoteCmd,
+  gsResolveCallerPath,
   gsResolveSettingsPath,
   gsSettingsIdentity,
   gsStripWrap,
   gsTag,
+  gsWinPath,
   gsWriteIfChanged,
   setLoadedIdentity,
   type HookGroup,
@@ -453,9 +456,10 @@ function runListItems(): void {
 
 function runTrustStatus(): void {
   const loaded = gsLoadSettings(process.env.GSTACK_SETTINGS_PATH ?? "");
+  const codexCfg = gsResolveCallerPath(process.env.GSTACK_CODEX_CONFIG ?? "");
   let state: Record<string, { enabled?: boolean; trusted_hash?: unknown }> = {};
   try {
-    const cfg = Bun.TOML.parse(fs.readFileSync(process.env.GSTACK_CODEX_CONFIG ?? "", "utf8")) as {
+    const cfg = Bun.TOML.parse(fs.readFileSync(codexCfg, "utf8")) as {
       hooks?: { state?: Record<string, { enabled?: boolean; trusted_hash?: unknown }> };
     };
     state = (cfg && cfg.hooks && cfg.hooks.state) || {};
@@ -463,7 +467,7 @@ function runTrustStatus(): void {
     const e = err as NodeJS.ErrnoException | null;
     if (!e || e.code !== "ENOENT") {
       throw Object.assign(
-        new Error((process.env.GSTACK_CODEX_CONFIG ?? "") + " does not parse (" + (e && e.message) + ")"),
+        new Error(codexCfg + " does not parse (" + (e && e.message) + ")"),
         { gstackUnreadableSettings: true },
       );
     }
@@ -473,7 +477,7 @@ function runTrustStatus(): void {
   // where a symlinked hooks.json points: a CODEX_HOME that is set is
   // canonicalized (utils/home-dir find_codex_home), the default
   // $HOME/.codex is used as written.
-  const input = path.resolve(process.env.GSTACK_CODEX_HOOKS_INPUT ?? "");
+  const input = path.resolve(gsCallerCwd(), gsWinPath(process.env.GSTACK_CODEX_HOOKS_INPUT ?? ""));
   const keyFile = process.env.CODEX_HOME ? path.join(fs.realpathSync(path.dirname(input)), path.basename(input)) : input;
   const hooks = loaded.settings.hooks || {};
   for (const ev of Object.keys(hooks)) {
