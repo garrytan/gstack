@@ -163,7 +163,8 @@ export function makeMultiPassRepo(branch = 'feat-exact-head-clearing', repos?: F
         const decisions = mergedRows.map((row: any) => ({
           id: row.id,
           severity: row.label === 'CRITICAL' ? 'CRITICAL' : 'LOW',
-          status: row.label === 'CRITICAL' ? 'resolved' : 'open',
+          status: 'open',
+          ...(row.label === 'CRITICAL' ? {} : { disposition: 'open' }),
           reason: row.label === 'CRITICAL' ? 'blocking defect' : 'minor observation',
         }));
         writeJsonl(judged, decisions);

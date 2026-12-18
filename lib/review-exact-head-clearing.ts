@@ -51,8 +51,8 @@ function resolveCommit(root: string, ref: unknown): string | null {
 
 const safeRealpath = (p: string): string | null => { try { return fs.realpathSync(p); } catch { return null; } };
 
-interface PassFileEntry { idx: number; file: string; canonical: string; dirName: string; passNum: number; isVoices: boolean }
-interface LoadedEntry { entry: PassFileEntry; manifest: Manifest; events: LedgerEvent[]; folder: string; ledgerReal: string; passKey: string }
+interface PassFileEntry { idx: number; indices: number[]; file: string; canonical: string; dirName: string; passNum: number; isVoices: boolean }
+interface LoadedEntry { entry: PassFileEntry; manifest: Manifest; events: LedgerEvent[]; folder: string; ledgerReal: string; passKey: string; vRows?: readonly { kind: string; reader: string; status: string }[] }
 
 function parsePassDir(file: string): { dirName: string; passNum: number; isVoices: boolean } | null {
   const dirName = path.basename(path.dirname(path.resolve(file)));
@@ -78,23 +78,36 @@ const normalizedReaderExclude = (r: PassReader): string => {
   const raw = sl && typeof sl === 'object' ? (typeof sl.base?.exclude === 'string' ? sl.base.exclude : '') : r.exclude;
   return typeof raw === 'string' ? raw.trim() : '';
 };
-const readerRoleKey = (r: PassReader): string => (r.role === 'specialist' && r.name ? `specialist/${r.name}` : (r.role ?? r.reader.replace(/#\d+\/\d+$/, '')));
+const ledgerReaderName = (reader: string): string => /^(.+)#[2-9]\d*$/.exec(reader)?.[1] ?? reader;
+const readerRoleKey = (r: PassReader): string => (r.role === 'specialist' && r.name
+  ? `specialist/${r.name}`
+  : (r.role ?? (r.reader.startsWith('specialist/') ? r.reader.replace(/#\d+(?:\/\d+)?$/, '') : roleOf(r.reader))));
 
-function quarantinedEventIndices(evs: readonly LedgerEvent[]): Set<number> {
+function supersededEventIndices(evs: readonly LedgerEvent[], vRows?: readonly { kind: string; reader: string; status: string }[]): Set<number> {
   const cl = classifyLedgerEvents(evs);
+  const supBriefs = new Set((vRows ?? []).filter(r => r.kind === 'BRIEF' && r.status === 'SUPERSEDED').map(r => r.reader));
   const skip = new Set<number>();
   for (const ep of cl.episodes) {
-    if (!ep.quarantined) continue;
+    const isSup = ep.quarantined
+      || ep.refusalRetried
+      || (ep.cancelValid && !ep.lateAfterCancel && ep.next < evs.length)
+      || (ep.blockedValid && !ep.lateAfterBlocked && cl.episodes.some(q => q.at > ep.at && q.reader === ep.reader && q.clean))
+      || supBriefs.has(ep.label);
+    if (!isSup) continue;
     skip.add(ep.at);
     for (const s of ep.sent) skip.add(s.i);
     for (const o of ep.outputs) skip.add(o.i);
   }
-  for (const [idx, out] of cl.outputs) if (out.quarantined) skip.add(idx);
+  for (const [idx, out] of cl.outputs) {
+    if (out.quarantined || out.kind === 'superseded_quarantined' || out.kind === 'superseded_refusal' || out.kind === 'superseded_unavailable' || out.kind === 'voided_replaced') {
+      skip.add(idx);
+    }
+  }
   return skip;
 }
 
 function renderedExcludeDigest(evs: LedgerEvent[]): { ok: boolean; digest: string } {
-  const qEvs = quarantinedEventIndices(evs);
+  const qEvs = supersededEventIndices(evs);
   const digests = new Set<string>();
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i]!;
@@ -173,14 +186,21 @@ function exclusionsCompatible(
   if (latestKeySet.size !== 1 || priorPassKeys.some(pk => pk !== [...latestKeySet][0])) return false;
   for (const [role, priorEx] of priorReaderExcludes) {
     const direct = latestReaderExcludes.get(role);
-    if (direct !== undefined) { if (direct !== priorEx) return false; continue; }
+    if (direct !== undefined) {
+      if (direct !== priorEx) return false;
+      if (role === 'specialist-batched' && priorChecklists.has('red-team') && latestReaderExcludes.has('red-team') && latestReaderExcludes.get('red-team') !== priorEx) return false;
+      continue;
+    }
     if (role.startsWith('specialist/') && latestReaderExcludes.has('specialist-batched')) {
       if (latestReaderExcludes.get('specialist-batched') !== priorEx) return false;
       continue;
     }
     if (role === 'specialist-batched' && priorChecklists.size > 0) {
       for (const c of priorChecklists) {
-        if (latestReaderExcludes.get(`specialist/${c}`) !== priorEx) return false;
+        const latestEx = c === 'red-team'
+          ? (latestReaderExcludes.get('red-team') ?? latestReaderExcludes.get('specialist/red-team'))
+          : latestReaderExcludes.get(`specialist/${c}`);
+        if (latestEx !== priorEx) return false;
       }
       continue;
     }
@@ -229,7 +249,7 @@ function foldExecutedReaderCoverage(cov: PassCoverage, r: PassReader, renderedEv
 }
 
 function foldUnmanifestedPriorLedger(cov: PassCoverage, evs: LedgerEvent[], manifested: ReadonlySet<string>): void {
-  const qEvs = quarantinedEventIndices(evs);
+  const qEvs = supersededEventIndices(evs);
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i]!;
     if (qEvs.has(i) || (e.event !== 'rendered' && e.event !== 'output') || typeof e.reader !== 'string' || manifested.has(e.reader)) continue;
@@ -247,11 +267,13 @@ function foldUnmanifestedPriorLedger(cov: PassCoverage, evs: LedgerEvent[], mani
 
 function latestCoversPriorCoverage(prior: PassCoverage, latest: PassCoverage): boolean {
   if (!prior.roles.size || !latest.roles.size || (!prior.outsideDocsOnly && latest.outsideDocsOnly)) return false;
+  const checklistCovered = (c: string) => latest.checklists.has(c) || (c === 'red-team' && latest.roles.has('red-team'));
+  const fullChecklistCovered = (c: string) => latest.fullProfileBatchedChecklists.has(c) || (c === 'red-team' && latest.fullProfileRoles.has('red-team'));
   for (const role of prior.roles) {
     if (role === 'specialist-batched') {
       const ok = prior.checklists.size > 0 && (
-        (latest.roles.has('specialist-batched') && [...prior.checklists].every(c => latest.checklists.has(c)))
-        || [...prior.checklists].every(c => latest.roles.has(`specialist/${c}`))
+        (latest.roles.has('specialist-batched') && [...prior.checklists].every(checklistCovered))
+        || [...prior.checklists].every(c => latest.roles.has(`specialist/${c}`) || (c === 'red-team' && latest.roles.has('red-team')))
       );
       if (!ok) return false;
     } else if (role.startsWith('specialist/')) {
@@ -259,7 +281,7 @@ function latestCoversPriorCoverage(prior: PassCoverage, latest: PassCoverage): b
       if (!latest.roles.has(role) && !(latest.roles.has('specialist-batched') && latest.checklists.has(name))) return false;
     } else if (!latest.roles.has(role)) return false;
   }
-  for (const c of prior.checklists) if (!latest.checklists.has(c)) return false;
+  for (const c of prior.checklists) if (!checklistCovered(c)) return false;
   for (const c of prior.adversarialChecklists) {
     const covered = latest.adversarialChecklists.has(c) || (c === 'red-team' ? latest.roles.has('red-team') : (latest.checklists.has(c) || latest.roles.has(`specialist/${c}`)));
     if (!covered) return false;
@@ -272,8 +294,8 @@ function latestCoversPriorCoverage(prior: PassCoverage, latest: PassCoverage): b
   for (const audit of prior.auditReaders) if (!latest.auditReaders.has(audit)) return false;
   for (const fullRole of prior.fullProfileRoles) {
     if (fullRole === 'specialist-batched') {
-      const batchedOk = latest.fullProfileRoles.has('specialist-batched') && prior.fullProfileBatchedChecklists.size > 0 && [...prior.fullProfileBatchedChecklists].every(c => latest.fullProfileBatchedChecklists.has(c));
-      const indOk = prior.checklists.size > 0 && [...prior.checklists].every(c => latest.fullProfileRoles.has(`specialist/${c}`));
+      const batchedOk = latest.fullProfileRoles.has('specialist-batched') && prior.fullProfileBatchedChecklists.size > 0 && [...prior.fullProfileBatchedChecklists].every(fullChecklistCovered);
+      const indOk = prior.checklists.size > 0 && [...prior.checklists].every(c => latest.fullProfileRoles.has(`specialist/${c}`) || (c === 'red-team' && latest.fullProfileRoles.has('red-team')));
       if (!batchedOk && !indOk) return false;
     } else if (fullRole.startsWith('specialist/')) {
       const name = fullRole.slice('specialist/'.length);
@@ -283,7 +305,7 @@ function latestCoversPriorCoverage(prior: PassCoverage, latest: PassCoverage): b
   return true;
 }
 
-function verifiedPassArtifacts(evs: LedgerEvent[], folder: string): { ok: boolean; judgedFiles: string[]; mergedFiles: string[] } {
+function verifiedPassArtifacts(evs: LedgerEvent[], folder: string, vRows?: readonly { kind: string; reader: string; status: string }[]): { ok: boolean; judgedFiles: string[]; mergedFiles: string[] } {
   const fail = { ok: false, judgedFiles: [], mergedFiles: [] };
   const qIds = quarantinedIds(evs);
   const byJudged = new Map<string, LedgerEvent>();
@@ -310,7 +332,7 @@ function verifiedPassArtifacts(evs: LedgerEvent[], folder: string): { ok: boolea
       judgedMergedSet.add(safeM);
     }
   }
-  const qEvs = quarantinedEventIndices(evs);
+  const qEvs = supersededEventIndices(evs, vRows);
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i]!;
     if (e.event !== 'output' || qEvs.has(i)) continue;
@@ -326,10 +348,10 @@ function verifiedPassArtifacts(evs: LedgerEvent[], folder: string): { ok: boolea
   return { ok: true, judgedFiles, mergedFiles: [...mergedSet] };
 }
 
-function checkOutsideVoiceOutputEvents(evs: LedgerEvent[], executedReaders: ReadonlySet<string>): boolean {
+function checkOutsideVoiceOutputEvents(evs: LedgerEvent[], executedReaders: ReadonlySet<string>, vRows?: readonly { kind: string; reader: string; status: string }[]): boolean {
   const expected = [...executedReaders].filter(r => OUTSIDE_VOICE_BASE.has(roleOf(r)));
   if (!expected.length) return true;
-  const qEvs = quarantinedEventIndices(evs);
+  const qEvs = supersededEventIndices(evs, vRows);
   const byReader = new Map<string, LedgerEvent>();
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i]!;
@@ -363,8 +385,10 @@ function verifyLatestPass(
     if (resolveCommit(workdir, slot.manifest.diff_base) !== mergeBase) return null;
     let v: ReturnType<typeof verify>;
     try { v = verify(slot.ledgerReal); } catch { return null; }
-    if (!v.clean || v.voided > 0 || v.unavailable > 0 || v.cancelled > 0 || v.blocked.length > 0 || verifySlices(slot.events, v.rows).some(r => r.status !== 'MATCH')) return null;
-    const arts = verifiedPassArtifacts(slot.events, slot.folder);
+    if (!v.clean || v.unavailable > 0 || v.blocked.length > 0 || verifySlices(slot.events, v.rows).some(r => r.status !== 'MATCH')) return null;
+    if (v.rows.some(r => (r.kind === 'BRIEF' && r.status !== 'MATCH' && r.status !== 'SUPERSEDED') || (r.kind === 'OUTPUT' && r.status !== 'MATCH' && r.status !== 'SUPERSEDED' && r.status !== 'VOIDED'))) return null;
+    slot.vRows = v.rows;
+    const arts = verifiedPassArtifacts(slot.events, slot.folder, v.rows);
     const qIds = quarantinedIds(slot.events);
     if (!arts.ok || arts.judgedFiles.some(jf => !hasZeroBlockersInFindingsFile(jf, undefined, slot.folder)) || arts.mergedFiles.some(mf => mergedFileHasReopenedOrGate(mf, qIds, slot.folder))) return null;
     loaded.push(slot);
@@ -389,17 +413,26 @@ function verifyLatestPass(
       if (slotReaders.has(r.reader)) return null;
       slotReaders.set(r.reader, r);
       allExecutedReaders.push(r);
-      if (slot.entry.isVoices) voicesExecuted.add(r.reader);
+      if (slot.entry.isVoices) {
+        const lr = ledgerReaderName(r.reader);
+        voicesExecuted.add(r.reader);
+        voicesExecuted.add(lr);
+        if (OUTSIDE_VOICE_BASE.has(roleOf(lr))) {
+          const sliceSuf = /#\d+\/\d+$/.exec(lr)?.[0] ?? '';
+          voicesExecuted.add(`outside-voice${sliceSuf}`);
+        }
+      }
     }
     executedBySlot.set(slot, slotReaders);
   }
-  for (const dv of delegatedVoices) if (!voicesExecuted.has(dv)) return null;
+  for (const dv of delegatedVoices) if (!voicesExecuted.has(dv) && !voicesExecuted.has(ledgerReaderName(dv))) return null;
   if (!allExecutedReaders.length) return null;
 
   for (const slot of loaded) {
     const slotMap = executedBySlot.get(slot)!;
-    const executed = new Set<string>(slotMap.keys());
-    const qEvs = quarantinedEventIndices(slot.events);
+    const executedLedger = new Set<string>([...slotMap.keys()].flatMap(n => [n, ledgerReaderName(n)]));
+    const expectedOutsideLedger = new Set<string>([...slotMap.keys()].map(ledgerReaderName));
+    const qEvs = supersededEventIndices(slot.events, slot.vRows);
     const renderedByReader = new Map<string, LedgerEvent>();
     const outputByReader = new Map<string, LedgerEvent>();
     const readersDigests = new Set<string>();
@@ -410,18 +443,20 @@ function verifyLatestPass(
       if (PASS_BEARING_EVENTS.has(e.event) && e.pass !== undefined && !validPassTag(slot.entry, e.pass)) return null;
       if (typeof e.reader !== 'string') continue;
       if (e.event === 'rendered') {
-        if (parseTreeSha(e.tree) !== expectedTree || e.diff_slice || (!e.reader.startsWith('audit/') && !executed.has(e.reader))) return null;
+        if (parseTreeSha(e.tree) !== expectedTree || e.diff_slice || (!e.reader.startsWith('audit/') && !executedLedger.has(e.reader))) return null;
         if (typeof e.readers === 'string' && e.readers) readersDigests.add(e.readers);
         renderedByReader.set(e.reader, e);
       } else if (e.event === 'output') {
-        if (e.review !== true || (typeof e.unavailable === 'string' && e.unavailable.trim()) || (e.tree !== undefined && parseTreeSha(e.tree) !== expectedTree) || (!e.reader.startsWith('audit/') && !executed.has(e.reader))) return null;
+        if (e.review !== true || (typeof e.unavailable === 'string' && e.unavailable.trim()) || (e.tree !== undefined && parseTreeSha(e.tree) !== expectedTree) || (!e.reader.startsWith('audit/') && !executedLedger.has(e.reader))) return null;
         outputByReader.set(e.reader, e);
       }
     }
-    if (readersDigests.size > 1 || !checkOutsideVoiceOutputEvents(slot.events, executed)) return null;
+    if (readersDigests.size > 1 || !checkOutsideVoiceOutputEvents(slot.events, expectedOutsideLedger, slot.vRows)) return null;
     for (const [rName, r] of slotMap) {
-      const ren = renderedByReader.get(rName);
-      if (r.state !== 'collected' || !boundReaders.has(rName) || !ren || !outputByReader.has(rName)) return null;
+      const lr = ledgerReaderName(rName);
+      const ren = renderedByReader.get(rName) ?? renderedByReader.get(lr);
+      const outEv = outputByReader.get(rName) ?? outputByReader.get(lr);
+      if (r.state !== 'collected' || (!boundReaders.has(rName) && !boundReaders.has(lr)) || !ren || !outEv) return null;
       const effDiffBase = (ren.slice as Row | undefined)?.diff_base ?? ren.diff_base ?? r.diff_base ?? slot.manifest.diff_base;
       if (resolveCommit(workdir, effDiffBase) !== mergeBase) return null;
       foldExecutedReaderCoverage(coverage, r, ren, 'provide');
@@ -463,7 +498,9 @@ function hasOpenSiblingRowAtOrAfter(inRunRows: readonly Row[], latestRowTime: nu
 function priorSiblingHasGateOrReopened(inRunRows: readonly Row[], passNum: number, priorTrees: ReadonlySet<string>, priorCommit: string, runDirReal: string): boolean {
   for (const r of inRunRows) {
     if (!r || !NON_REVIEW_LOOP_SKILLS.has(String(r.skill))) continue;
-    const matches = r.pass === passNum || (priorCommit && typeof r.commit_full === 'string' && r.commit_full.toLowerCase() === priorCommit)
+    const rPass = positivePassNumber(r.pass);
+    const matches = rPass === undefined || rPass === passNum
+      || (priorCommit && typeof r.commit_full === 'string' && r.commit_full.toLowerCase() === priorCommit)
       || (parseTreeSha(r.tree) !== null && priorTrees.has(parseTreeSha(r.tree)!))
       || (parseTreeSha(r.review_binding?.start_wtree) !== null && priorTrees.has(parseTreeSha(r.review_binding?.start_wtree)!));
     if (!matches) continue;
@@ -510,24 +547,83 @@ function extractFindingFilePath(f: Row): string | null {
   return null;
 }
 
-function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>): LedgerBlocker[] {
-  const out = [...base];
-  const seenFiles = new Set<string>(base.map(b => b.locus?.replace(/:\d+$/, '') ?? '').filter(Boolean));
+function collectDisposedIds(findings: unknown): { deferredOutsideIds: Set<string>; notedNonBlockingIds: Set<string>; deferredOutsideFiles: Set<string> } {
+  const deferredOutsideIds = new Set<string>();
+  const notedNonBlockingIds = new Set<string>();
+  const deferredOutsideFiles = new Set<string>();
+  if (!Array.isArray(findings)) return { deferredOutsideIds, notedNonBlockingIds, deferredOutsideFiles };
+  const addId = (set: Set<string>, raw: unknown) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const s = raw.trim();
+    set.add(s);
+    const slash = s.indexOf('/');
+    if (slash > 0 && /^p\d+$/.test(s.slice(0, slash))) set.add(s.slice(slash + 1));
+  };
+  for (const f of findings) {
+    if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
+    const sev = rank(f.severity);
+    const isDefOut = f.action === 'deferred' && f.locus === 'outside' && f.blocking !== true;
+    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
+    if (isDefOut) {
+      addId(deferredOutsideIds, f.ledger_id);
+      addId(deferredOutsideIds, f.id);
+      if (!f.ledger_id && !f.id) {
+        const fp = extractFindingFilePath(f);
+        if (fp) deferredOutsideFiles.add(fp.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''));
+      }
+    } else if (isNotedNonBlk) {
+      addId(notedNonBlockingIds, f.ledger_id);
+      addId(notedNonBlockingIds, f.id);
+    }
+  }
+  return { deferredOutsideIds, notedNonBlockingIds, deferredOutsideFiles };
+}
+
+function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
+  const { deferredOutsideIds, notedNonBlockingIds, deferredOutsideFiles } = collectDisposedIds(priorRow.findings);
+  const isNoted = (id?: string, key?: string) => Boolean((id && notedNonBlockingIds.has(id)) || (key && notedNonBlockingIds.has(key)));
+  const isDefOut = (id?: string, key?: string, fp?: string | null) => Boolean(
+    (id && deferredOutsideIds.has(id)) || (key && deferredOutsideIds.has(key))
+    || (!id && !key && fp && deferredOutsideFiles.has(fp.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''))),
+  );
+  const out: LedgerBlocker[] = [];
+  const seenUndisposedFiles = new Set<string>();
+  let hasUndisposedPathless = false;
+  for (const b of base) {
+    if (isNoted(b.id, b.key)) continue;
+    const fp = b.locus?.replace(/:\d+$/, '') ?? null;
+    const defOut = isDefOut(b.id, b.key, fp) || Boolean(fp && deferredOutsideFiles.has(fp.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')));
+    if (defOut) deferredOutsideIds.add(b.key ?? b.id);
+    out.push(b);
+    if (!defOut) {
+      if (fp) seenUndisposedFiles.add(fp);
+      else hasUndisposedPathless = true;
+    }
+  }
   const addFrom = (list: readonly Row[]) => {
     for (const f of list) {
-      if (!f || typeof f !== 'object') continue;
-      if (f.duplicate_of) continue;
+      if (!f || typeof f !== 'object' || f.duplicate_of) continue;
+      const id = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
+      if (isNoted(id, undefined)) continue;
       const sev = rank(f.severity);
-      if (f.blocking !== true && (sev === null || sev < 4)) continue;
+      const defOutEntry = (f.action === 'deferred' && f.locus === 'outside' && f.blocking !== true) || isDefOut(id, undefined, extractFindingFilePath(f));
+      const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
+      if (!isBlocker && !defOutEntry) continue;
+      if (defOutEntry) { if (id) deferredOutsideIds.add(id); continue; }
       const fp = extractFindingFilePath(f);
-      if (fp && !seenFiles.has(fp)) { seenFiles.add(fp); out.push({ id: String(f.ledger_id ?? f.id ?? fp), locus: `${fp}:1` }); }
+      if (fp) {
+        if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: id ?? fp, locus: `${fp}:1` }); }
+      } else if (!hasUndisposedPathless) {
+        hasUndisposedPathless = true;
+        out.push({ id: id ?? 'pathless', locus: null });
+      }
     }
   };
   if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings);
   for (const jf of priorJudgedFiles) {
     try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows); } catch { /* already verified */ }
   }
-  return out;
+  return { blockers: out, deferredOutsideIds };
 }
 
 function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry[], ctx: PriorPassContext): string[] | null {
@@ -574,6 +670,7 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
     for (const r of activeManifestReaders(slot.manifest)) {
       if (!pe.isVoices && hasVoicesEntry && r.stage === 'voices' && r.state === 'planned') continue;
       manifested.add(r.reader);
+      manifested.add(ledgerReaderName(r.reader));
       priorEffectiveReaders.push({ reader: r, events: slot.events });
     }
     foldUnmanifestedPriorLedger(priorCoverage, slot.events, manifested);
@@ -581,10 +678,11 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
   }
 
   for (const { reader: r, events: evs } of priorEffectiveReaders) {
-    const qEvs = quarantinedEventIndices(evs);
+    const qEvs = supersededEventIndices(evs);
+    const lr = ledgerReaderName(r.reader);
     let ren: LedgerEvent | undefined;
     for (let i = evs.length - 1; i >= 0; i--) {
-      if (!qEvs.has(i) && evs[i]!.event === 'rendered' && evs[i]!.reader === r.reader) { ren = evs[i]!; break; }
+      if (!qEvs.has(i) && evs[i]!.event === 'rendered' && (evs[i]!.reader === r.reader || evs[i]!.reader === lr)) { ren = evs[i]!; break; }
     }
     foldExecutedReaderCoverage(priorCoverage, r, ren, 'require');
   }
@@ -594,28 +692,30 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
 
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
   if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return null;
-  const priorBlockers = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles);
+  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles);
   if (!hasRealCodeChangeSincePriorPass({
     workdir: ctx.workdir, baseRef: ctx.baseRef, priorCommit, expectedHead: ctx.expectedHead,
-    expectedTree: ctx.expectedTree, priorTrees, priorBlockers, latestManifests: ctx.latest.manifests,
+    expectedTree: ctx.expectedTree, priorTrees, priorBlockers, deferredOutsideIds, latestManifests: ctx.latest.manifests,
   })) return null;
   return latestCoversPriorCoverage(priorCoverage, ctx.latest.coverage) ? [...priorJudgedFiles] : null;
 }
 
 function collectPassEntries(files: readonly string[], ledgerPasses: readonly { fixCheck?: boolean }[]): PassFileEntry[] | null {
   const entries: PassFileEntry[] = [];
-  const seenCanon = new Set<string>();
+  const byCanon = new Map<string, PassFileEntry>();
   const seenDirName = new Map<string, string>();
   for (let i = 0; i < files.length; i++) {
     const parsed = parsePassDir(files[i]!);
     if (!parsed || ledgerPasses[i]?.fixCheck) continue;
     const canon = canonicalPath(path.resolve(files[i]!));
-    if (seenCanon.has(canon)) continue;
+    const existing = byCanon.get(canon);
+    if (existing) { existing.indices.push(i); continue; }
     const prev = seenDirName.get(parsed.dirName);
     if (prev !== undefined && prev !== canon) return null;
-    seenCanon.add(canon);
+    const entry: PassFileEntry = { idx: i, indices: [i], file: files[i]!, canonical: canon, ...parsed };
+    byCanon.set(canon, entry);
     seenDirName.set(parsed.dirName, canon);
-    entries.push({ idx: i, file: files[i]!, canonical: canon, ...parsed });
+    entries.push(entry);
   }
   return entries;
 }
@@ -648,7 +748,7 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   const latestPassNum = Math.max(...entries.map(e => e.passNum));
   if (inRunRows.some(r => r.skill === 'review' && (positivePassNumber(r.pass) === undefined || Number(r.pass) > latestPassNum))) return none();
   const latestEntries = entries.filter(e => e.passNum === latestPassNum);
-  if (!latestEntries.some(e => !e.isVoices) || latestEntries.some(e => (ledgers[e.idx]?.length ?? 0) > 0)) return none();
+  if (!latestEntries.some(e => !e.isVoices) || latestEntries.some(e => e.indices.some(idx => (ledgers[idx]?.length ?? 0) > 0))) return none();
 
   const latestRows = dedupedPassRows.filter(r => r.pass === latestPassNum);
   if (latestRows.length !== 1) return none();
@@ -690,7 +790,7 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
     const clearedJudged = canClearPriorPass(k, priorEntries, priorCtx);
     if (clearedJudged) {
       clearedPassNumbers.add(k);
-      for (const pe of priorEntries) clearedFileIndices.add(pe.idx);
+      for (const pe of priorEntries) for (const idx of pe.indices) clearedFileIndices.add(idx);
       for (const jf of clearedJudged) clearedFindingFiles.add(jf);
     }
   }
