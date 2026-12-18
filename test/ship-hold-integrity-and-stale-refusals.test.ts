@@ -1479,8 +1479,13 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
     const nonAgent = () => true;
 
     // Pending state-matrix cells (all 4 outcome='pending' transitions + standing/re-rejection):
-    // (a) pending alone does not activate a rejected hold
-    expect(activeRejectedShipHolds([baseRow('a-pend-1', '2026-12-17T01:00:00Z', { outcome: 'pending' })], nonAgent)).toEqual([]);
+    // (a) pending alone across all four scope/source classes does not activate a rejected hold
+    expect(activeRejectedShipHolds([
+      baseRow('a-pend-ship', '2026-12-17T01:00:00Z', { outcome: 'pending' }),
+      { ...baseRow('a-pend-auto', '2026-12-17T01:01:00Z', { outcome: 'pending' }), source: 'autoplan:run-1' },
+      { ...baseRow('a-pend-excl', '2026-12-17T01:02:00Z', { outcome: 'pending' }), scope: 'read_only_review abc123' },
+      { ...baseRow('a-pend-unrel', '2026-12-17T01:03:00Z', { outcome: 'pending' }), scope: 'spend_cap' },
+    ], nonAgent)).toEqual([]);
     // (b) rejected -> pending preserves the active rejected hold
     expect(activeRejectedShipHolds([
       baseRow('a-rej-1', '2026-12-17T01:00:00Z', { outcome: 'rejected' }),
