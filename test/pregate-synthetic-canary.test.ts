@@ -111,6 +111,18 @@ describe('synthetic-canary: unit invariants', () => {
     expect(extractFlaggedToken('API_KEY="\u200Bsynth_private_canary_001 ' + REAL_HIGH_ENTROPY + '"', 11)).toBeNull();
     expect(extractFlaggedToken('API_KEY="synth_private_canary_001\\"tail"', 10)).toBeNull();
     expect(extractFlaggedToken('API_KEY="synth_private_canary_001', 10)).toBeNull();
+
+    // Bearer mode allows at most one closing quote plus benign tail; rejects trailing concatenation or tokens.
+    const bearerOk = `const h = "${['Authorization:', 'Bearer', 'synth_private_canary_42'].join(' ')}";`;
+    expect(extractFlaggedToken(bearerOk, bearerOk.indexOf('synth_private_canary_42') + 1, true)).toBe('synth_private_canary_42');
+    const bearerConcat = `const h = "${['Authorization:', 'Bearer', 'synth_private_canary_42'].join(' ')}" + "${REAL_HIGH_ENTROPY}";`;
+    expect(extractFlaggedToken(bearerConcat, bearerConcat.indexOf('synth_private_canary_42') + 1, true)).toBeNull();
+
+    // Non-tail findings on match-dense long lines reject before invoking full-line normalization.
+    let normCalls = 0;
+    const denseLine = 'API_KEY=synth_private_canary_001 ' + 'x=1 '.repeat(2000);
+    expect(extractFlaggedToken(denseLine, 9, false, () => { normCalls++; return true; })).toBeNull();
+    expect(normCalls).toBe(0);
   });
 
   test('finding filter rejects HIGH, provider rules, env.value, engine.*, binary, and positionless findings', () => {
@@ -184,6 +196,7 @@ describe('synthetic-canary: end-to-end CLI PREGATE_SECRETS check', () => {
       ['zero-width prefix smuggling inside single string literal', { 'test/zwsp.ts': `const api_key = "\u200Bsynth_private_canary_001 ${REAL_HIGH_ENTROPY}";\n` }],
       ['fullwidth quote normalization smuggling in test/**', { 'test/nfkc.ts': `const api_key = \uFF02synth_private_canary_001 ${REAL_HIGH_ENTROPY}\uFF02;\n` }],
       ['HTML quote entity normalization smuggling in test/**', { 'test/entity.ts': `const api_key = &quot;synth_private_canary_001 ${REAL_HIGH_ENTROPY}&quot;;\n` }],
+      ['bearer header with trailing concatenated real secret in test/**', { 'test/bearer-concat.ts': `const h = "${['Authorization:', 'Bearer', 'synth_private_canary_42'].join(' ')}" + "${REAL_HIGH_ENTROPY}";\n` }],
     ];
 
     for (const [label, files] of cases) {

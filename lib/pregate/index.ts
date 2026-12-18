@@ -19,7 +19,7 @@ import { ARTIFACT_SCHEMAS, checkSchema, type PregateException, type PregateFile,
 import { wtreeFingerprint, type WtreeResult } from '../script-invocation';
 import { resolveStateRoot } from '../state-root';
 import { guardsCheck } from './checks/guards';
-import { findCarry, importedTestLines } from '../ci-carry';
+import { findCarry, importedTestLines, treeTwins } from '../ci-carry';
 import { clearHint, fromRunProfiles, lanesCheck, parseRemoteReport, REMOTE_GATE_LANE, remoteReportProblem, treeMismatch } from './checks/lanes';
 import { literalsCheck } from './checks/literals';
 import { policyFloorCheck } from './checks/policy-floor';
@@ -455,8 +455,8 @@ function readRunTree(repoRoot: string, sha: string | undefined, deps: RunDeps): 
 }
 
 function unprofiledStaleOrVeto(
-  run: ApiRun, id: number, workflow: string, matchedJobs: ApiJob[], fileHead: string | undefined,
-  sameTreeShadow: boolean, evidence: RunCheck, at: string,
+  run: ApiRun, id: number, workflows: string[], matchedJobs: ApiJob[], fileHead: string | undefined,
+  fileTree: string, sameTreeShadow: boolean, evidence: RunCheck, at: string,
 ): { reason: string } | null {
   const completed = matchedJobs.map(j => j.completed_at).filter((t): t is string => !!t).sort().pop();
   const finishedAt = completed ?? run.updated_at;
@@ -467,18 +467,31 @@ function unprofiledStaleOrVeto(
       return { reason: `run_stale — ${at} finished ${finishedAt}, more than ${DEFAULT_MAX_AGE_HOURS} h before now` };
     }
   }
-  const heads = [...new Set([run.head_sha, ...(fileHead ? [fileHead] : [])].filter(h => /^[0-9a-f]{40}$/.test(h)))];
-  for (const head of heads) {
-    let list: ApiRun[];
-    try { list = evidence.deps.runsForHead(workflow, head); }
-    catch (e: any) { return { reason: `api_error — reading ${workflow} runs on ${head.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
-    const newer = list.filter(r =>
-      !(r.id === id && r.run_attempt === run.run_attempt)
-      && (r.run_started_at ?? r.created_at ?? '') >= (run.created_at ?? '')
-      && !(r.status === 'completed' && UNPROFILED_QUIET.includes(r.conclusion ?? '')),
-    );
-    if (newer.length) {
-      return { reason: `newer_run_vetoes — newer run ${newer[0]!.id} of ${workflow} on ${head.slice(0, 12)} is ${newer[0]!.status === 'completed' ? newer[0]!.conclusion : newer[0]!.status}` };
+  let twins: string[] = [];
+  if (sameTreeShadow && fileHead) {
+    try { twins = treeTwins(evidence.deps, fileHead, fileTree); }
+    catch (e: any) { return { reason: `api_error — reading same-tree ancestors of ${fileHead.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  }
+  const heads = [...new Set([run.head_sha, ...(fileHead ? [fileHead] : []), ...twins].filter(h => /^[0-9a-f]{40}$/.test(h)))];
+  const runAt = Date.parse(run.created_at ?? '');
+  const isNewerOrUntimed = (r: ApiRun): boolean => {
+    const candAt = Date.parse(r.run_started_at || r.created_at || '');
+    if (!Number.isFinite(candAt) || !Number.isFinite(runAt)) return true;
+    return candAt >= runAt;
+  };
+  for (const workflow of [...new Set(workflows)]) {
+    for (const head of heads) {
+      let list: ApiRun[];
+      try { list = evidence.deps.runsForHead(workflow, head); }
+      catch (e: any) { return { reason: `api_error — reading ${workflow} runs on ${head.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
+      const newer = list.filter(r =>
+        !(r.id === id && r.run_attempt === run.run_attempt)
+        && !(r.status === 'completed' && UNPROFILED_QUIET.includes(r.conclusion ?? ''))
+        && isNewerOrUntimed(r),
+      );
+      if (newer.length) {
+        return { reason: `newer_run_vetoes — newer run ${newer[0]!.id} of ${workflow} on ${head.slice(0, 12)} is ${newer[0]!.status === 'completed' ? newer[0]!.conclusion : newer[0]!.status}` };
+      }
     }
   }
   return null;
@@ -530,7 +543,8 @@ function clearUnprofiledRunUrl(file: PregateFile, lane: string, target: PregateR
     if (!matchedJobs.some(j => j.conclusion === 'success')) return invalid(`caller_job_skipped — run ${id} attempt ${run.run_attempt} of ${caller.file} has no successful job named ${caller.jobs.map(n => `"${n} / ${jobName}"`).join(' or ')}, so ${target.workflow} did not run in it`, runsCaller);
     const red = matchedJobs.find(j => j.conclusion !== 'success' && j.conclusion !== 'skipped');
     if (red) return invalid(`job_not_success — ${at}'s ${red.name} job concluded ${red.conclusion}`, runsCaller);
-    if (sameTreeShadow && matchedJobs.some(j => j.conclusion === 'skipped')) return invalid(`job_skipped — ${at}'s called job was skipped; a same-tree run at another commit clears ${lane} only when every required job passed`, runsCaller);
+    const skipped = matchedJobs.find(j => j.conclusion === 'skipped');
+    if (skipped) return invalid(`job_skipped — ${at}'s ${skipped.name} job was skipped; ${caller.file} clears ${lane} only when every called job passed`, runsCaller);
   } else {
     const own = jobs.filter(j => new RegExp(`^${displayNamePattern(jobName)}(?: \\([^)]*\\))?$`).test(j.name));
     matchedJobs = own;
@@ -545,7 +559,7 @@ function clearUnprofiledRunUrl(file: PregateFile, lane: string, target: PregateR
       if (!whys.includes(null)) return invalid(`job_skipped — ${whys[0] ?? `${at}'s ${j.name} job was skipped, and no run profile on the base branch names it skippable behind a gate`}`, runsIt);
     }
   }
-  const staleOrVeto = unprofiledStaleOrVeto(run, id, runOf.file, matchedJobs, file.head, sameTreeShadow, evidence, at);
+  const staleOrVeto = unprofiledStaleOrVeto(run, id, [runOf.file, target.workflow], matchedJobs, file.head, file.tree, sameTreeShadow, evidence, at);
   if (staleOrVeto) return invalid(staleOrVeto.reason, fresh);
   let moved: string | null;
   try { moved = runChanged(evidence.deps, id, run.run_attempt); }

@@ -473,6 +473,79 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
       head_repository: { full_name: 'fx/fx' },
     };
     expect(unprofiledFail({ ...vetoBase, runsForHead: (_wf, sha) => (sha === wfHead ? [newerRed] : vetoBase.runsForHead(_wf, sha)) })).toContain('reason=newer_run_vetoes');
+
+    // Missing completion timestamp on a same-tree shadow run and runsForHead errors fail closed with api_error.
+    const noTsBase = makeDeps(repo, { event: 'push', head: wfShadow, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success' }] });
+    const noTsOrig = noTsBase.run;
+    expect(unprofiledFail({ ...noTsBase, run: id => ({ ...noTsOrig(id), updated_at: undefined }) })).toContain('reason=api_error');
+    expect(unprofiledFail({ ...vetoBase, runsForHead: () => { throw new Error('HTTP 500'); } })).toContain('reason=api_error');
+
+    // Reusable-workflow caller rejects mixed success/failure and mixed success/skipped matrix cells, and checks target.workflow vetoes.
+    fs.writeFileSync(
+      path.join(repo.work, '.github/workflows/reusable.yml'),
+      'name: Reusable\non:\n  workflow_call:\njobs:\n  job:\n    runs-on: macos-latest\n    steps:\n      - run: echo ok\n',
+    );
+    fs.writeFileSync(
+      path.join(repo.work, '.github/workflows/caller.yml'),
+      'name: Caller\non: [push, workflow_dispatch]\njobs:\n  native:\n    uses: ./.github/workflows/reusable.yml\n',
+    );
+    repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'add reusable caller');
+    const cHead = repo.git('rev-parse', 'HEAD');
+    const cTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const cShadow = repo.git('commit-tree', cTree, '-p', wfHead, '-m', 'caller shadow');
+    const callerFile: PregateFile = {
+      ...baseFile,
+      head: cHead,
+      tree: cTree,
+      requires_remote: [
+        { lane: 'reusable.yml/job', platform: 'macos', workflow: 'reusable.yml', job: 'job', tests: ['test/util.test.js'], receipt: null },
+      ],
+    };
+    const callerFail = (deps: RunDeps) => {
+      const d = clearDecision(
+        callerFile,
+        'reusable.yml/job',
+        { runUrl: 'https://github.com/fx/fx/actions/runs/501', evidence: { repo: 'fx/fx', profiles: {}, gateRuns: null, inventory: () => [], now: NOW, deps } },
+        repo.work,
+      );
+      return 'refused' in d ? d.message : 'CLEARED';
+    };
+    expect(callerFail(makeDeps(repo, {
+      event: 'push', head: cHead, workflow: 'caller.yml',
+      jobs: [{ name: 'native (a) / job', conclusion: 'success' }, { name: 'native (b) / job', conclusion: 'failure' }],
+    }))).toContain('reason=job_not_success');
+    expect(callerFail(makeDeps(repo, {
+      event: 'push', head: cHead, workflow: 'caller.yml',
+      jobs: [{ name: 'native (a) / job', conclusion: 'success' }, { name: 'native (b) / job', conclusion: 'skipped' }],
+    }))).toContain('reason=job_skipped');
+    expect(callerFail(makeDeps(repo, {
+      event: 'push', head: cShadow, workflow: 'caller.yml',
+      jobs: [{ name: 'native (a) / job', conclusion: 'success', completed_at: '2026-12-18T11:30:00Z' }, { name: 'native (b) / job', conclusion: 'skipped' }],
+    }))).toContain('reason=job_skipped');
+
+    // Newer red direct run on target.workflow (reusable.yml) vetoes an older green caller run.
+    const callerGreen = makeDeps(repo, {
+      event: 'push', head: cShadow, workflow: 'caller.yml',
+      jobs: [{ name: 'native / job', conclusion: 'success', completed_at: '2026-12-18T11:30:00Z' }],
+    });
+    const directRed: ApiRun = {
+      id: 1002,
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'failure',
+      event: 'push',
+      head_sha: cHead,
+      path: '.github/workflows/reusable.yml',
+      created_at: '2026-12-18T11:45:00Z',
+      updated_at: '2026-12-18T11:50:00Z',
+      repository: { full_name: 'fx/fx' },
+      head_repository: { full_name: 'fx/fx' },
+    };
+    expect(callerFail({
+      ...callerGreen,
+      runsForHead: (wf, sha) => (wf === 'reusable.yml' && sha === cHead ? [directRed] : callerGreen.runsForHead(wf, sha)),
+    })).toContain('reason=newer_run_vetoes');
   });
 
   test('CLI end-to-end: gstack-pregate --stage tests --from-run accepts green push run and fails closed on mismatched tree', () => {

@@ -91,37 +91,51 @@ export function isSyntheticTestCanaryToken(token: string): boolean {
  * or escaped, or when non-terminator syntax follows on the same line (blocking
  * `+` concatenation, fallback operators, raw-string tails, and trailing tokens).
  */
-export function extractFlaggedToken(lineText: string, col: number, allowBearerCloseQuote = false): string | null {
+const isLineUnchangedUnderNormalization = (lineText: string): boolean => normalizeWithMap(lineText).normalized === lineText;
+
+export function extractFlaggedToken(
+  lineText: string,
+  col: number,
+  allowBearerCloseQuote = false,
+  checkNormalized: (line: string) => boolean = isLineUnchangedUnderNormalization,
+): string | null {
   if (!Number.isInteger(col) || col < 1 || col > lineText.length) return null;
-  if (normalizeWithMap(lineText).normalized !== lineText) return null;
   const idx = col - 1;
   const tail = lineText.slice(idx, idx + PATTERN_WINDOW + 1);
   if (!tail) return null;
   const prev = idx > 0 ? lineText[idx - 1] : '';
+  let value: string;
   if (prev === '"' || prev === "'" || prev === '`') {
     const close = tail.indexOf(prev);
     if (close <= 0 || close > PATTERN_WINDOW || tail[close - 1] === '\\') return null;
-    const rest = lineText.slice(idx + close + 1);
-    if (!BENIGN_LINE_TAIL.test(rest)) return null;
-    return tail.slice(0, close);
+    const restStart = idx + close + 1;
+    if (lineText.length - restStart > PATTERN_WINDOW || !BENIGN_LINE_TAIL.test(lineText.slice(restStart))) return null;
+    value = tail.slice(0, close);
+  } else {
+    const m = /^[^\s"'`]+/.exec(tail);
+    if (!m || m[0].length > PATTERN_WINDOW) return null;
+    const restStart = idx + m[0].length;
+    if (lineText.length - restStart > PATTERN_WINDOW || !(allowBearerCloseQuote ? BENIGN_BEARER_TAIL : BENIGN_LINE_TAIL).test(lineText.slice(restStart))) return null;
+    value = m[0].replace(/[,;)}\]]+$/, '');
+    if (!value) return null;
   }
-  const m = /^[^\s"'`]+/.exec(tail);
-  if (!m || m[0].length > PATTERN_WINDOW) return null;
-  const rest = lineText.slice(idx + m[0].length);
-  if (!(allowBearerCloseQuote ? BENIGN_BEARER_TAIL : BENIGN_LINE_TAIL).test(rest)) return null;
-  const token = m[0].replace(/[,;)}\]]+$/, '');
-  return token || null;
+  if (!checkNormalized(lineText)) return null;
+  return value;
 }
 
 /** True only when a single redaction finding meets every path, rule, severity, and token invariant for a synthetic test canary. */
-export function isSyntheticTestCanaryFinding(finding: SyntheticCanaryFinding, repoRoot?: string): boolean {
+export function isSyntheticTestCanaryFinding(
+  finding: SyntheticCanaryFinding,
+  repoRoot?: string,
+  checkNormalized?: (line: string) => boolean,
+): boolean {
   if (finding.binary) return false;
   if (nonAllowlistable(finding.id)) return false;
   if (finding.severity !== 'MEDIUM' || finding.category !== 'secret') return false;
   if (!ELIGIBLE_IDS.has(finding.id)) return false;
   if (!isStrictTestFixturePath(finding.file, repoRoot)) return false;
   if (finding.lineText === undefined || !finding.col) return false;
-  const token = extractFlaggedToken(finding.lineText, finding.col, finding.id === 'auth.bearer');
+  const token = extractFlaggedToken(finding.lineText, finding.col, finding.id === 'auth.bearer', checkNormalized);
   return token !== null && isSyntheticTestCanaryToken(token);
 }
 
@@ -132,8 +146,16 @@ export function filterSyntheticTestCanaries<F extends SyntheticCanaryFinding>(
 ): { kept: F[]; allowlisted: F[] } {
   const kept: F[] = [];
   const allowlisted: F[] = [];
+  const normCache = new Map<string, boolean>();
+  const checkNormalized = (line: string): boolean => {
+    const cached = normCache.get(line);
+    if (cached !== undefined) return cached;
+    const ok = isLineUnchangedUnderNormalization(line);
+    normCache.set(line, ok);
+    return ok;
+  };
   for (const f of findings) {
-    if (isSyntheticTestCanaryFinding(f, repoRoot)) allowlisted.push(f);
+    if (isSyntheticTestCanaryFinding(f, repoRoot, checkNormalized)) allowlisted.push(f);
     else kept.push(f);
   }
   return { kept, allowlisted };
