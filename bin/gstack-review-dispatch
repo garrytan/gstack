@@ -1134,16 +1134,51 @@ function main(): number {
   if (cmd === 'stage-status') return stageStatus();
   if (cmd === 'resume') return resumeStage();
   if (['show', 'stage', 'chunk', 'mark', 'retry'].includes(cmd)) return passStep(cmd);
-  const ledger = flag('--ledger');
+  const mfForSent = cmd === 'sent' ? flag('--manifest') : undefined;
+  let preloadedManifest: Manifest | undefined;
+  if (mfForSent) preloadedManifest = readManifest(mfForSent);
+  const ledger = flag('--ledger') ?? preloadedManifest?.ledger;
   if (!ledger) { process.stderr.write(`gstack-review-dispatch ${cmd}: --ledger <file> is required\n`); return EXIT.usage; }
+  if (preloadedManifest && flag('--ledger') && canonicalPath(flag('--ledger')!) !== canonicalPath(preloadedManifest.ledger)) {
+    process.stderr.write(`gstack-review-dispatch sent: --ledger ${flag('--ledger')} does not match manifest ledger ${preloadedManifest.ledger}\n`);
+    return EXIT.fail;
+  }
   const sliceArg = flag('--slice');
   const slice = sliceArg?.match(/^([1-9]\d*)\/([1-9]\d*)$/);
   if (sliceArg !== undefined && (!slice || Number(slice[1]) > Number(slice[2]) || Number(slice[2]) > SLICE_CAP)) { process.stderr.write(`gstack-review-dispatch ${cmd}: --slice takes <i>/<k> with 1 <= i <= k <= ${SLICE_CAP}, got ${JSON.stringify(sliceArg)}\n`); return EXIT.usage; }
-  const reader = flag('--role') ? readerKey(flag('--role')!, flag('--name'), slice ? { index: Number(slice[1]), total: Number(slice[2]) } : undefined) : '';
+  let reader = flag('--role') ? readerKey(flag('--role')!, flag('--name'), slice ? { index: Number(slice[1]), total: Number(slice[2]) } : undefined) : '';
   if (cmd === 'sent') {
-    const sent = readFile(flag('--sent'), 'sent prompt');
-    if (!reader || sent === undefined) { process.stderr.write('gstack-review-dispatch sent: needs --role and --sent <file>\n'); return EXIT.usage; }
+    const mf = mfForSent;
+    const subagent = flag('--subagent') ?? flag('--path');
+    const treeFlag = flag('--tree');
+    const queued = args.includes('--queued');
+    if (mf && (!subagent || !subagent.trim() || /[\s\x00-\x1f\x7f]/.test(subagent))) {
+      process.stderr.write('gstack-review-dispatch sent: --manifest requires a valid --subagent <id> (or --path <id>) for atomic dispatch binding\n');
+      return EXIT.usage;
+    }
+    const sentFlagPath = flag('--sent');
+    if (!mf && (!reader || sentFlagPath === undefined)) { process.stderr.write('gstack-review-dispatch sent: needs --role and --sent <file>\n'); return EXIT.usage; }
+    if (mf && !reader && !flag('--reader')) { process.stderr.write('gstack-review-dispatch sent: --manifest needs --reader <id> or --role <role>\n'); return EXIT.usage; }
     return withFileLock(canonicalPath(ledger), () => {
+      let plan: Manifest | undefined;
+      let planReader: PassReader | undefined;
+      const manifestReaderKey = flag('--reader') ?? reader;
+      if (mf) {
+        plan = readManifest(mf);
+        planReader = plan.readers.find(x => x.reader === manifestReaderKey)
+          ?? (reader ? plan.readers.findLast(x => !x.quarantined && !x.superseded_by && x.role && readerKey(x.role, x.name, x.slice) === reader) : undefined);
+        if (!planReader) {
+          process.stderr.write(`gstack-review-dispatch sent: no reader ${manifestReaderKey} in manifest ${mf}\n`);
+          return EXIT.fail;
+        }
+        if (!reader) reader = planReader.role ? readerKey(planReader.role, planReader.name, planReader.slice) : planReader.reader;
+        if (!['rendered', 'intent'].includes(planReader.state)) {
+          process.stderr.write(`gstack-review-dispatch sent: ${planReader.reader} is in state ${planReader.state} in ${mf}; expected rendered or intent for atomic dispatch\n`);
+          return EXIT.fail;
+        }
+      }
+      const sent = readFile(sentFlagPath ?? planReader?.file, 'sent prompt');
+      if (!reader || sent === undefined) { process.stderr.write('gstack-review-dispatch sent: needs --role and --sent <file>\n'); return EXIT.usage; }
       const ledgerEvents = readLedger(ledger);
       if (ledgerEvents.some(e => e.event === 'rendered' && e.citation)) citationSend(checkoutRoot(), ledger, ledgerEvents);
       const blocked = activeBlocked(ledgerEvents, reader);
@@ -1156,9 +1191,24 @@ function main(): number {
         process.stderr.write(`gstack-review-dispatch sent: ${reader}'s latest brief was cancelled (${JSON.stringify(cancelled.reason)}); render a replacement brief before sending\n`);
         return EXIT.fail;
       }
-      const r = recordSent(ledger, reader, sent);
-      process.stdout.write(r.ok ? `BRIEF_SENT: reader=${reader} sha256=${r.sent} match\n`
-        : `BRIEF_MISMATCH: reader=${reader} rendered=${r.rendered ?? 'none'} sent=${r.sent} (dispatch the rendered file unchanged; this reader's review does not count)\n`);
+      const expectedTree = treeFlag ?? planReader?.tree ?? undefined;
+      const r = recordSent(ledger, reader, sent, {
+        ...(expectedTree !== undefined ? { tree: expectedTree } : {}),
+        ...(subagent !== undefined ? { subagent } : {}),
+        ...(planReader?.bytes !== undefined ? { expectedBytes: planReader.bytes } : {}),
+        ...(mf ? { atomic: true } : {}),
+      });
+      if (r.ok && mf && plan && planReader && subagent) {
+        markReader(plan, planReader.reader, queued ? 'queued' : 'created', {
+          path: subagent,
+          ...(r.tree ? { sent_tree: r.tree } : {}),
+          sent_brief_sha256: r.sent,
+        });
+        writeManifest(mf, plan);
+      }
+      const bindInfo = `${r.tree ? ` tree=${r.tree.slice(0, 12)}` : ''}${r.subagent ? ` subagent=${r.subagent}` : ''}${r.reason ? ` reason=${r.reason}` : ''}`;
+      process.stdout.write(r.ok ? `BRIEF_SENT: reader=${reader} sha256=${r.sent}${bindInfo} match\n`
+        : `BRIEF_MISMATCH: reader=${reader} rendered=${r.rendered ?? 'none'} sent=${r.sent}${bindInfo} (dispatch the rendered file unchanged; this reader's review does not count)\n`);
       return r.ok ? EXIT.ok : EXIT.fail;
     });
   }

@@ -33,7 +33,7 @@ set -euo pipefail
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 
 print_usage() {
-  echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] (--payload JSON | [--] JSON)   (flags may appear before or after JSON)'
+  echo 'Usage: gstack-review-log [--finish TOKEN] [--findings FILE] [--manifest FILE | --pass-dir DIR | --ledger FILE] [--payload JSON | [--] JSON]'
   echo '       gstack-review-log --start SKILL [--fix-range] [--reservation ID]'
   echo '       gstack-review-log --abort-start TOKEN [--reason TEXT]'
   echo '       gstack-review-log --skip-record --skill <name> --reason <reason>'
@@ -73,6 +73,12 @@ TOKEN=""
 HAS_FINISH=0
 FINDINGS=""
 HAS_FINDINGS=0
+MANIFEST=""
+HAS_MANIFEST=0
+PASS_DIR=""
+HAS_PASS_DIR=0
+LEDGER=""
+HAS_LEDGER=0
 START_SKILL=""
 START_FIX=""
 START_RESERVATION=""
@@ -196,7 +202,7 @@ case "$1" in
           ;;
         --findings)
           [ "$#" -ge 2 ] && [ "$HAS_FINDINGS" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--manifest|--manifest=*|--pass-dir|--pass-dir=*|--ledger|--ledger=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
           FINDINGS="$2"
           HAS_FINDINGS=1
           shift 2
@@ -209,9 +215,54 @@ case "$1" in
           HAS_FINDINGS=1
           shift
           ;;
+        --manifest)
+          [ "$#" -ge 2 ] && [ "$HAS_MANIFEST" -eq 0 ] || usage
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--manifest|--manifest=*|--pass-dir|--pass-dir=*|--ledger|--ledger=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
+          MANIFEST="$2"
+          HAS_MANIFEST=1
+          shift 2
+          ;;
+        --manifest=*)
+          [ "$HAS_MANIFEST" -eq 0 ] || usage
+          _val="${1#*=}"
+          [ -n "$_val" ] || usage
+          MANIFEST="$_val"
+          HAS_MANIFEST=1
+          shift
+          ;;
+        --pass-dir)
+          [ "$#" -ge 2 ] && [ "$HAS_PASS_DIR" -eq 0 ] || usage
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--manifest|--manifest=*|--pass-dir|--pass-dir=*|--ledger|--ledger=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
+          PASS_DIR="$2"
+          HAS_PASS_DIR=1
+          shift 2
+          ;;
+        --pass-dir=*)
+          [ "$HAS_PASS_DIR" -eq 0 ] || usage
+          _val="${1#*=}"
+          [ -n "$_val" ] || usage
+          PASS_DIR="$_val"
+          HAS_PASS_DIR=1
+          shift
+          ;;
+        --ledger)
+          [ "$#" -ge 2 ] && [ "$HAS_LEDGER" -eq 0 ] || usage
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--manifest|--manifest=*|--pass-dir|--pass-dir=*|--ledger|--ledger=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
+          LEDGER="$2"
+          HAS_LEDGER=1
+          shift 2
+          ;;
+        --ledger=*)
+          [ "$HAS_LEDGER" -eq 0 ] || usage
+          _val="${1#*=}"
+          [ -n "$_val" ] || usage
+          LEDGER="$_val"
+          HAS_LEDGER=1
+          shift
+          ;;
         --payload)
           [ "$#" -ge 2 ] && [ "$HAS_INPUT" -eq 0 ] || usage
-          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
+          case "$2" in ""|--finish|--finish=*|--findings|--findings=*|--manifest|--manifest=*|--pass-dir|--pass-dir=*|--ledger|--ledger=*|--payload|--payload=*|--help|--start|--abort-start|--abort-start=*|--skip-record|--check-shared-libs|--) usage ;; esac
           INPUT="$2"
           HAS_INPUT=1
           shift 2
@@ -244,7 +295,14 @@ case "$1" in
           ;;
       esac
     done
-    [ "$HAS_INPUT" -eq 1 ] || usage
+    if [ "$HAS_INPUT" -eq 0 ]; then
+      if [ "$HAS_MANIFEST" -eq 1 ] || [ "$HAS_PASS_DIR" -eq 1 ] || [ "$HAS_LEDGER" -eq 1 ]; then
+        INPUT="{}"
+        HAS_INPUT=1
+      else
+        usage
+      fi
+    fi
     ;;
 esac
 
@@ -449,7 +507,7 @@ fi
 # Caller values for the binding keys are dropped before stamping. A binding or
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
-STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" GSTACK_REVIEW_MANIFEST="$MANIFEST" GSTACK_REVIEW_PASS_DIR="$PASS_DIR" GSTACK_REVIEW_LEDGER="$LEDGER" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }

@@ -76,15 +76,55 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
  * ledger belongs to another run (a later run that wrote no ledger of its own, such as an unmetered start, sits behind it), so its late
  * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
+function runHasActiveReadersOrBlockers(stateRoot: string, run: string, inLab: boolean): boolean {
+  const sameRunId = (a: unknown, b: string) => typeof a === 'string' && a.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) === b.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
+  for (const project of dirs(path.join(stateRoot, 'projects'))) {
+    for (const file of files(path.join(project, 'review-rounds'), '.json')) {
+      const ledger = json(file);
+      if (!ledger) continue;
+      const stops: any[] = Array.isArray(ledger.stops) ? ledger.stops : [];
+      if (stops.some(s => isLabOriginatedRecord(s) === inLab && sameRunId(s?.run, run) && Array.isArray(s?.unresolved_blockers) && s.unresolved_blockers.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) {
+        return true;
+      }
+      const rounds: any[] = Array.isArray(ledger.rounds) ? ledger.rounds : [];
+      for (const r of rounds) {
+        if (!r || isLabOriginatedRecord(r) !== inLab || !sameRunId(r.run, run)) continue;
+        if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) {
+          return true;
+        }
+        if (r.status === 'in_progress' && !r.completed_at) {
+          const mf = typeof r.out === 'string' ? json(path.join(r.out, 'pass-manifest.json')) : null;
+          const readers: any[] = Array.isArray(mf?.readers) ? mf.readers : [];
+          const hasDispatched = readers.some(x => Boolean(x?.path || x?.output || x?.quarantined || (x?.state && x.state !== 'planned' && x.state !== 'rendered')));
+          if (hasDispatched) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const inLab = isLabSession(env);
   const read = readRunRecord(checkout, undefined, env);
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
   const run = read.record.run;
-  const mine = shipLedgers(stateRoot).find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
-  if (!mine) return null;
-  const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
-  return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(mine.file))} closed at ${mine.l.closed_at})` : null;
+  const ledgers = shipLedgers(stateRoot);
+  const closed = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
+  if (closed) {
+    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
+    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(closed.file))} closed at ${closed.l.closed_at})` : null;
+  }
+  const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.superseded_by);
+  if (superseded && !read.record.stop && !read.record.claim) {
+    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
+    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:superseded-budget (its budget ledger ${path.basename(path.dirname(superseded.file))} was superseded by ${superseded.l.superseded_by})` : null;
+  }
+  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, run, inLab)) {
+    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:stale-zero-reader' }, { env });
+    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:stale-zero-reader (owner process ${read.record.owner?.pid ?? 'unknown'} exited with zero active readers or unresolved blockers)` : null;
+  }
+  return null;
 }
 
 /** The first run that still holds upgrades, as "<kind> run <id> (<file>)", or undefined; ended lists what no longer holds and why. */

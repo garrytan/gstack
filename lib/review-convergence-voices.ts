@@ -10,7 +10,9 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { spawnSync } from "./spawn-sync";
+import { isAuthoritativeForChannel } from "./lab-provenance";
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentStopLock, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type DecisionPointInput, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot, type ShadowBranchLedger, type ShadowBranchStop, type ShadowBranchSummary } from "./review-convergence-types";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -299,4 +301,191 @@ export function isReceiptStopPermanentWithLedger(
   localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
   return r.mark === "stop" && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
+}
+
+const SHA40_RE = /^[0-9a-f]{40}$/i;
+
+export interface UnclearedAncestorBlockerEntry {
+  blocker: string;
+  stopHead: string;
+  stopTree: string;
+  stopAtMs: number;
+  isStrictAncestor: boolean;
+  isPreservedLocal: boolean;
+  reason: string;
+}
+
+function isGitAncestorStrict(cwd: string, ancestorSha: string, descendantSha: string, env: NodeJS.ProcessEnv): { ok: true; isAncestor: boolean } | { ok: false } {
+  const a = ancestorSha.trim().toLowerCase();
+  const d = descendantSha.trim().toLowerCase();
+  if (!SHA40_RE.test(a) || !SHA40_RE.test(d)) return { ok: true, isAncestor: false };
+  if (a === d) return { ok: true, isAncestor: true };
+  const r = spawnSync("git", ["-C", cwd, "merge-base", "--is-ancestor", a, d], {
+    encoding: "utf8",
+    timeout: 5_000,
+    env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  if (r.status === 0) return { ok: true, isAncestor: true };
+  if (r.status === 1) return { ok: true, isAncestor: false };
+  return { ok: false };
+}
+
+export function collectUnclearedAncestorStopBlockers(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  summary: ShadowBranchSummary,
+  ledger: ShadowBranchLedger,
+  isSupersededStop?: (s: ShadowBranchStop) => boolean,
+): { ok: true; entries: UnclearedAncestorBlockerEntry[] } | { ok: false; reason: string } {
+  const seenStops = new Set<string>();
+  const stops: ShadowBranchStop[] = [];
+  for (const s of [...ledger.stops, ...summary.stops]) {
+    if (!isAuthoritativeForChannel(s, env)) continue;
+    if (s.source === "cap-refusal" && isSupersededStop?.(s)) continue;
+    const key = `${s.at}|${s.head}|${s.tree}|${s.source}|${s.reason}|${(s.unresolved_blockers ?? []).join(",")}`;
+    if (seenStops.has(key)) continue;
+    seenStops.add(key);
+    stops.push(s);
+  }
+  const authCompleted = [...summary.records, ...ledger.rounds].filter((r) => {
+    if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;
+    if ((r as { voices_only?: boolean }).voices_only) return false;
+    return r.status === "clean" || r.status === "issues_found";
+  });
+  const head = summary.revision.head.toLowerCase();
+  const tree = summary.revision.tree.toLowerCase();
+  const entries: UnclearedAncestorBlockerEntry[] = [];
+  for (const s of stops) {
+    const real = (s.unresolved_blockers ?? []).map((b) => (typeof b === "string" ? b.trim() : "")).filter((b) => b && b !== "?::");
+    if (real.length === 0) continue;
+    const sHead = s.head.toLowerCase();
+    const sTree = s.tree.toLowerCase();
+    const sameTarget = sHead === head || (Boolean(tree) && sTree === tree);
+    let isStrictAncestor = false;
+    if (!sameTarget && SHA40_RE.test(sHead)) {
+      const anc = isGitAncestorStrict(cwd, sHead, head, env);
+      if (!anc.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${sHead.slice(0, 12)})` };
+      isStrictAncestor = anc.isAncestor;
+    }
+    if (!sameTarget && !isStrictAncestor) continue;
+    const stopMs = Date.parse(s.at);
+    let cleared = false;
+    if (Number.isFinite(stopMs)) {
+      for (const r of authCompleted) {
+        const rMs = Date.parse(r.completed_at ?? r.started_at);
+        if (!Number.isFinite(rMs) || rMs < stopMs) continue;
+        const isClean = r.status === "clean" && r.blocking_open.length === 0 && !r.unlocated_blocking;
+        if (sameTarget) {
+          if (r.head.toLowerCase() !== head || r.tree.toLowerCase() !== tree) continue;
+          if (isClean || (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason))) { cleared = true; break; }
+        } else if (isClean) {
+          const a1 = isGitAncestorStrict(cwd, sHead, r.head, env);
+          const a2 = isGitAncestorStrict(cwd, r.head, head, env);
+          if (!a1.ok || !a2.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${r.head.slice(0, 12)})` };
+          if (a1.isAncestor && a2.isAncestor) { cleared = true; break; }
+        }
+      }
+    }
+    if (cleared) continue;
+    const isPreservedLocal = isPreservedMachineLocalStopReason(s.reason);
+    for (const blocker of real) {
+      entries.push({ blocker, stopHead: sHead, stopTree: sTree, stopAtMs: stopMs, isStrictAncestor, isPreservedLocal, reason: s.reason });
+    }
+  }
+  return { ok: true, entries };
+}
+
+function findingIdentifiers(f: DecisionPointInput["rounds"][number]["findings"][number]): Set<string> {
+  const ids = new Set<string>();
+  const add = (v?: string | null) => {
+    if (typeof v !== "string") return;
+    const t = v.trim().toLowerCase();
+    if (!t) return;
+    ids.add(t);
+    if (t.startsWith("fp:")) ids.add(t.slice(3));
+  };
+  add(f.root_cause_id);
+  add(f.finding_id);
+  add(f.defect_fingerprint);
+  add(f.replaces_root_cause_id);
+  add(f.parent_root_cause_id);
+  add(f.split_from);
+  add(f.renamed_from);
+  return ids;
+}
+
+export function findUnaccountedAncestorBlockers(
+  summary: ShadowBranchSummary,
+  entries: readonly UnclearedAncestorBlockerEntry[],
+  rounds: readonly DecisionPointInput["rounds"][number][],
+): string[] {
+  const latest = rounds.at(-1);
+  const openIds = new Set<string>();
+  const openRefs = new Set<string>();
+  let latestOpenSubstantiveCount = 0;
+  for (const f of latest?.findings ?? []) {
+    if (f.classification !== "substantive_blocker") continue;
+    if (f.status !== "open" && f.status !== "reopened" && f.status !== "new_regression") continue;
+    latestOpenSubstantiveCount += 1;
+    for (const id of findingIdentifiers(f)) openIds.add(id);
+    const ref = f.evidence?.reproducer_ref?.trim().toLowerCase();
+    if (ref) openRefs.add(ref);
+  }
+  const latestRecordOpen = new Set<string>();
+  if (latest && latestOpenSubstantiveCount > 0) {
+    const lHead = latest.evaluated_head_sha.toLowerCase();
+    const lTree = (latest.evaluated_tree_sha ?? "").toLowerCase();
+    for (const r of summary.records) {
+      if (r.head.toLowerCase() === lHead && (!lTree || r.tree.toLowerCase() === lTree)) {
+        for (const b of r.blocking_open) if (b && b !== "?::") latestRecordOpen.add(b.trim().toLowerCase());
+      }
+    }
+  }
+  const isOpenAccounted = (b: string): boolean => {
+    const norm = b.trim().toLowerCase();
+    if (openIds.has(norm) || latestRecordOpen.has(norm)) return true;
+    const m = /^([^:]+:\d+):/.exec(norm);
+    return Boolean(m && openRefs.has(m[1]!));
+  };
+  const isVerifiedClosedFor = (norm: string, stopHead?: string, stopTree?: string, stopAtMs?: number): boolean => {
+    for (let i = rounds.length - 1; i >= 0; i -= 1) {
+      const r = rounds[i]!;
+      const rHead = r.evaluated_head_sha.toLowerCase();
+      const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();
+      const sameAsStop = Boolean(stopHead && rHead === stopHead && (!stopTree || !rTree || rTree === stopTree));
+      const rMs = Date.parse(r.evaluated_at_utc);
+      const closedHere = r.findings.some((f) => f.classification === "substantive_blocker" && f.status === "verified_closed" && findingIdentifiers(f).has(norm));
+      if (!closedHere) continue;
+      const reopenedLater = rounds.slice(i + 1).some((later) =>
+        later.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed" && findingIdentifiers(f).has(norm)),
+      );
+      if (reopenedLater) continue;
+      if (!stopHead || sameAsStop) return true;
+      if (Number.isFinite(stopAtMs) && Number.isFinite(rMs) && rMs >= stopAtMs!) return true;
+    }
+    return false;
+  };
+  const entryByNorm = new Map<string, UnclearedAncestorBlockerEntry[]>();
+  for (const e of entries) {
+    const k = e.blocker.toLowerCase();
+    const list = entryByNorm.get(k) ?? [];
+    list.push(e);
+    entryByNorm.set(k, list);
+  }
+  const unaccounted = new Set<string>();
+  for (const b of summary.unresolved_blockers) {
+    const trimmed = typeof b === "string" ? b.trim() : "";
+    if (!trimmed || trimmed === "?::" || isOpenAccounted(trimmed)) continue;
+    const norm = trimmed.toLowerCase();
+    const matchingStops = entryByNorm.get(norm);
+    const closedAll = matchingStops?.length
+      ? matchingStops.every((e) => isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs))
+      : isVerifiedClosedFor(norm);
+    if (!closedAll) unaccounted.add(trimmed);
+  }
+  for (const e of entries) {
+    if (isOpenAccounted(e.blocker)) continue;
+    if (!isVerifiedClosedFor(e.blocker.toLowerCase(), e.stopHead, e.stopTree, e.stopAtMs)) unaccounted.add(e.blocker);
+  }
+  return [...unaccounted].sort();
 }

@@ -62,13 +62,13 @@ export interface PassReader {
   docs_only?: true;
   /** Set when the stage's sweep found a fetch: the reply's new home under <out>/quarantine/; it is never merged, judged or returned. */
   quarantined?: { file: string; at: string };
-  path?: string; output?: string; error?: string; state_at?: string;
+  path?: string; output?: string; error?: string; state_at?: string; sent_tree?: string; sent_brief_sha256?: string;
   /** One slice of a reader whose kept diff is over the review ceiling (lib/review-slices.ts): reader R#i/k, its exclude, keep and excerpt cut to the slice. */
   slice?: Slice;
 }
 export interface Manifest {
   citation?: CitationProof;
-  version: 1; pass: string; out: string; ledger: string; merged: string; base: string; diff_base: string;
+  version: 1; pass: string; out: string; ledger: string; merged: string; base: string; diff_base: string; via?: string; review_scope?: 'frozen' | 'diff-plus-blocking' | 'all';
   stack: string; test_fw: string; learnings: string | null; checklist_root: string;
   next: string; plan_lines: string[]; readers: PassReader[]; before?: { tokens: number; credits: number };
   /** Step 11's own reading at its first dispatch, so its note never counts the pass's readers again. */
@@ -211,7 +211,7 @@ export function buildManifest(o: {
   if (new Set(readers.map(r => r.reader)).size !== readers.length) throw new BriefError('two readers share a key in this pass');
   const out = path.resolve(o.out);
   return {
-    version: 1, pass: o.pass, out, ledger: path.resolve(o.ledger), merged: path.join(out, 'merged.jsonl'), base: o.base, diff_base: o.diffBase,
+    version: 1, pass: o.pass, out, ledger: path.resolve(o.ledger), merged: path.join(out, 'merged.jsonl'), base: o.base, diff_base: o.diffBase, via: 'ship', review_scope: o.rangeBase ? 'diff-plus-blocking' : 'frozen',
     stack: detectStack(o.root), test_fw: detectTestFw(o.root), learnings: o.learnings ?? null, checklist_root: o.checklistRoot,
     next: o.next, plan_lines: o.planLines, readers, ...(o.voices ? { voices_only: true as const } : {}), ...(o.reviewExclude ? { review_exclude: o.reviewExclude } : {}), ...(o.disclosure ? { disclosure: o.disclosure } : {}), ...(o.readers ? { fetch_policy: o.readers } : {}),
     ...(o.fixCheck ? { fix_check: Object.fromEntries(Object.entries(o.fixCheck).filter(([, v]) => v).map(([k, v]) => [k, path.resolve(v as string)])) as unknown as FixCheckFiles } : {}),
@@ -428,16 +428,24 @@ export function chunkOf(text: string, index: number): string {
 }
 
 const NEXT_STATE: Record<ReaderState, ReaderState[]> = {
-  planned: [], rendered: ['intent', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['collected', 'failed'], collected: [], failed: [],
+  planned: [], rendered: ['intent', 'created', 'queued', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['collected', 'failed'], collected: [], failed: [],
 };
 
-/** Record one transition: intent before create, a subagent path with created or queued, never backward. */
-export function markReader(m: Manifest, reader: string, to: ReaderState, extra: { path?: string; output?: string; error?: string } = {}): PassReader {
+/** Record one transition: rendered moves directly to created/queued on atomic dispatch (intent kept for legacy manifests), requiring a subagent path with created or queued, never backward. */
+export function markReader(m: Manifest, reader: string, to: ReaderState, extra: { path?: string; output?: string; error?: string; sent_tree?: string; sent_brief_sha256?: string } = {}): PassReader {
   const r = m.readers.find(x => x.reader === reader);
   if (!r) throw new BriefError(`no reader ${reader} in pass ${m.pass}`);
   if (!NEXT_STATE[r.state].includes(to)) throw new BriefError(`${reader} is ${r.state}; it cannot become ${to}`);
   if ((to === 'created' || to === 'queued') && !extra.path && !r.path) throw new BriefError(`${reader} becomes ${to} only with its subagent path`);
-  Object.assign(r, { state: to, state_at: new Date().toISOString() }, extra.path ? { path: extra.path } : {}, extra.output ? { output: extra.output } : {}, extra.error ? { error: extra.error } : {});
+  Object.assign(
+    r,
+    { state: to, state_at: new Date().toISOString() },
+    extra.path ? { path: extra.path } : {},
+    extra.output ? { output: extra.output } : {},
+    extra.error ? { error: extra.error } : {},
+    extra.sent_tree ? { sent_tree: extra.sent_tree } : {},
+    extra.sent_brief_sha256 ? { sent_brief_sha256: extra.sent_brief_sha256 } : {},
+  );
   return r;
 }
 

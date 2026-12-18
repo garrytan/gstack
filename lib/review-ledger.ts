@@ -61,14 +61,92 @@ export function readLedger(ledger: string): LedgerEvent[] {
 }
 const lastRendered = (events: LedgerEvent[], reader: string) => [...events].reverse().find(e => e.event === 'rendered' && e.reader === reader);
 
-/** Compare a dispatched prompt with the brief rendered for that reader; records the sent event. */
-export function recordSent(ledger: string, reader: string, sentText: string): { ok: boolean; rendered: string | null; sent: string } {
+export interface SentBindingOptions {
+  tree?: string | null;
+  subagent?: string;
+  expectedBytes?: number;
+  atomic?: boolean;
+}
+
+function normalizeSentTreeSha(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const sha = raw.trim().split(/\s+/)[0] ?? '';
+  return /^[0-9a-f]{40,64}$/i.test(sha) ? sha.toLowerCase() : null;
+}
+
+function isValidSubagentId(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.trim().length > 0 && !/[\s\x00-\x1f\x7f]/.test(raw);
+}
+
+function isValidSentForRender(e: LedgerEvent, r: LedgerEvent): boolean {
+  const rSha = typeof r.sha256 === 'string' && r.sha256.length > 0 ? r.sha256 : null;
+  if (!rSha || e.sha256 !== rSha || e.match === false) return false;
+  if (e.brief_sha256 !== undefined && e.brief_sha256 !== rSha) return false;
+  if (typeof e.sent_bytes === 'number' && typeof r.bytes === 'number' && e.sent_bytes !== r.bytes) return false;
+  if (typeof e.sent_bytes === 'number' && typeof e.rendered_bytes === 'number' && e.sent_bytes !== e.rendered_bytes) return false;
+  const rTree = normalizeSentTreeSha(r.tree);
+  if (e.tree !== undefined) {
+    const eTree = normalizeSentTreeSha(e.tree);
+    if (!eTree || (rTree && eTree !== rTree)) return false;
+  }
+  if (e.atomic === true) {
+    if (!isValidSubagentId(e.subagent)) return false;
+    if (e.brief_sha256 !== rSha) return false;
+    if (rTree && normalizeSentTreeSha(e.tree) !== rTree) return false;
+  }
+  return true;
+}
+
+/**
+ * Compare a dispatched prompt with the brief rendered for that reader and record the sent event.
+ * When binding is supplied, strictly binds (tree, subagent, brief_sha256) and byte length so truncated
+ * or mismatched briefs always fail closed. brief_sha256 proves content identity ONLY and never certifies
+ * delivery or review completion.
+ */
+export function recordSent(
+  ledger: string,
+  reader: string,
+  sentText: string,
+  binding?: SentBindingOptions,
+): { ok: boolean; rendered: string | null; sent: string; tree: string | null; subagent?: string; sentBytes: number; renderedBytes?: number; reason?: string } {
   const r = lastRendered(readLedger(ledger), reader);
   const sent = promptHash(sentText);
+  const sentBytes = Buffer.byteLength(sentText, 'utf8');
   const rendered = typeof r?.sha256 === 'string' ? r.sha256 : null;
-  const ok = rendered === sent;
-  appendEvent(ledger, { event: 'sent', reader, sha256: sent, rendered, match: ok });
-  return { ok, rendered, sent };
+  const rTree = normalizeSentTreeSha(r?.tree);
+  const givenTree = binding?.tree !== undefined && binding.tree !== null ? normalizeSentTreeSha(binding.tree) : undefined;
+  let renderedBytes = typeof r?.bytes === 'number' ? r.bytes : binding?.expectedBytes;
+  if (renderedBytes === undefined && typeof r?.file === 'string') {
+    try { if (fs.existsSync(r.file)) renderedBytes = fs.statSync(r.file).size; } catch { /* ignore */ }
+  }
+  const shaOk = rendered !== null && rendered === sent;
+  const bytesOk = renderedBytes === undefined || sentBytes === renderedBytes;
+  const treeOk = givenTree === undefined ? true : (Boolean(givenTree) && (!rTree || givenTree === rTree));
+  const subagent = binding?.subagent?.trim();
+  const subagentOk = binding?.atomic ? isValidSubagentId(subagent) : (subagent === undefined || isValidSubagentId(subagent));
+  const boundTree = givenTree ?? rTree;
+  const reasons: string[] = [];
+  if (!shaOk) reasons.push('brief_sha256_mismatch');
+  if (!bytesOk) reasons.push(`truncated_or_resized_brief(${sentBytes}!=${renderedBytes})`);
+  if (!treeOk) reasons.push('tree_mismatch');
+  if (!subagentOk) reasons.push('invalid_subagent_binding');
+  const ok = shaOk && bytesOk && treeOk && subagentOk;
+  const reason = reasons.length ? reasons.join(',') : undefined;
+  appendEvent(ledger, {
+    event: 'sent',
+    reader,
+    sha256: sent,
+    brief_sha256: sent,
+    rendered,
+    ...(boundTree ? { tree: boundTree } : {}),
+    ...(subagent ? { subagent } : {}),
+    sent_bytes: sentBytes,
+    ...(renderedBytes !== undefined ? { rendered_bytes: renderedBytes } : {}),
+    ...(binding?.atomic ? { atomic: true } : {}),
+    match: ok,
+    ...(reason ? { mismatch_reason: reason } : {}),
+  });
+  return { ok, rendered, sent, tree: boundTree, ...(subagent ? { subagent } : {}), sentBytes, ...(renderedBytes !== undefined ? { renderedBytes } : {}), ...(reason ? { reason } : {}) };
 }
 
 /** Whether a reader's latest rendered episode was validly cancelled (terminal until a replacement render). */
@@ -1141,11 +1219,11 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > at && i < next && e.reader === reader);
     const sent = inside.filter(({ e }) => e.event === 'sent');
     let mismatched = 0, epVoided = 0;
-    for (const s of sent.filter(({ e }) => !hasRenderSha || e.sha256 !== r.sha256)) {
-      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && hasRenderSha && e.sha256 === r.sha256)));
+    for (const s of sent.filter(({ e }) => !hasRenderSha || !isValidSentForRender(e, r))) {
+      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && hasRenderSha && isValidSentForRender(e, r))));
       if (after?.e.event === 'sent') epVoided++; else mismatched++;
     }
-    const lastMatch = hasRenderSha ? [...sent].reverse().find(({ e }) => e.sha256 === r.sha256) : undefined;
+    const lastMatch = hasRenderSha ? [...sent].reverse().find(({ e }) => isValidSentForRender(e, r)) : undefined;
     const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
     const collected = outputs.some(({ e }) => hooks.isReviewed(e, r));
     const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));

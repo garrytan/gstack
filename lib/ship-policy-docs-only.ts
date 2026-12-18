@@ -28,6 +28,8 @@ export const DOCS_ONLY_DENY: readonly [RegExp, string][] = [
   [/(?:^|\/|[-_.])prompts?\.md$/i, 'prompt file'],
   [/\.tmpl$/i, 'template'],
   [/(?:^|\/)\.[^/]+\//, 'tool configuration directory'],
+  [/(?:^|\/)\.(?:gitleaks|trufflehog|secretlint|detect-secrets)[^/]*$/i, 'secret-scanner configuration'],
+  [/(?:^|\/)\.secrets\.baseline$/i, 'secret-scanner configuration'],
   [/(?:^|\/)(?:evals|inventory)\//, 'pinned results'],
   [/prereg/i, 'preregistration'],
   [/^changelog\.d\/README\.md$/i, 'fragment instructions'],

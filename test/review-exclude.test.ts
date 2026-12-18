@@ -420,12 +420,20 @@ describe('the receipt binds the selection the reviewers read', () => {
       const body = path.join(repo.root, 'body.md');
       const extra = [...targetedAtHead(repo)];
       if (basePolicy) {
-        const expected = writeReceipt(repo, body, extra).err.match(/field=review_exclude expected=([0-9a-f]{64}) /)?.[1];
-        expect(expected).toBeDefined();
-        extra.push('--review-exclude', expected!);
+        const probe = writeReceipt(repo, body, extra);
+        if (probe.status !== EXIT.ok) {
+          const expected = probe.err.match(/field=review_exclude expected=([0-9a-f]{64}) /)?.[1];
+          expect(expected).toBeDefined();
+          extra.push('--review-exclude', expected!);
+          const w = writeReceipt(repo, body, extra);
+          expect({ status: w.status, err: w.err }).toMatchObject({ status: EXIT.ok });
+        } else {
+          expect(probe.out + probe.err).toContain('REVIEW_EXCLUDE_AUTO:');
+        }
+      } else {
+        const w = writeReceipt(repo, body, extra);
+        expect({ status: w.status, err: w.err }).toMatchObject({ status: EXIT.ok });
       }
-      const w = writeReceipt(repo, body, extra);
-      expect({ status: w.status, err: w.err }).toMatchObject({ status: EXIT.ok });
       return { repo, body };
     };
     const bind = (repo: FixtureRepo, body: string) => {
@@ -516,12 +524,20 @@ describe('the receipt binds the selection the reviewers read', () => {
       const body = path.join(repo.root, 'body.md');
       const extra = [...targetedAtHead(repo)];
       if (basePolicy) {
-        const expected = writeReceipt(repo, body, extra).err.match(/field=review_exclude expected=([0-9a-f]{64}) /)?.[1];
-        expect(expected).toBeDefined();
-        extra.push('--review-exclude', expected!);
+        const probe = writeReceipt(repo, body, extra);
+        if (probe.status !== EXIT.ok) {
+          const expected = probe.err.match(/field=review_exclude expected=([0-9a-f]{64}) /)?.[1];
+          expect(expected).toBeDefined();
+          extra.push('--review-exclude', expected!);
+          const w = writeReceipt(repo, body, extra);
+          expect({ status: w.status, err: w.err }).toMatchObject({ status: EXIT.ok });
+        } else {
+          expect(probe.out + probe.err).toContain('REVIEW_EXCLUDE_AUTO:');
+        }
+      } else {
+        const w = writeReceipt(repo, body, extra);
+        expect({ status: w.status, err: w.err }).toMatchObject({ status: EXIT.ok });
       }
-      const w = writeReceipt(repo, body, extra);
-      expect({ status: w.status, err: w.err }).toMatchObject({ status: EXIT.ok });
       return { repo, body, recorded: receiptIn(body).review_exclude?.digest ?? 'none' };
     };
     const carry = (repo: FixtureRepo, body: string) => runBin(repo, 'gstack-ship-receipt', ['carry', '--body', body, '--base', 'main']);

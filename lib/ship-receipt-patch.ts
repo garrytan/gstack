@@ -15,6 +15,8 @@ import { isAuthoritativeForChannel } from './lab-provenance';
 import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from './ship-policy';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
+import { DOC_SECRET_LINE, SECRET_LINE, TOKEN_SECRET_LINE } from './review-risk';
+import { scan } from './redact-engine';
 
 function git(args: string[], cwd?: string): string | undefined {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
@@ -87,6 +89,32 @@ export function verifiedOutputs(repoRoot: string, base: string, pregateFile: str
 
 const HARNESS_MANIFEST = 'scripts/harness-version.json';
 const HARNESS_PIN = /^scripts\/harness-pins\/(.+)\.json$/;
+export const AUTO_CARRY_GENERATED_DOC_PATHS = ['docs/context-bill.md', 'docs/inventory.md', 'gstack/llms.txt'] as const;
+const AUTO_CARRY_GENERATED_DOC_SET = new Set<string>(AUTO_CARRY_GENERATED_DOC_PATHS);
+const MAX_AUTO_CARRY_DOC_BYTES = 2 * 1024 * 1024;
+
+function isSafeAutoCarryGeneratedDoc(repoRoot: string, from: string, to: string, p: string, bookkeeping: readonly string[]): boolean {
+  if (!AUTO_CARRY_GENERATED_DOC_SET.has(p)) return false;
+  if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
+  const toEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', p], repoRoot);
+  if (!toEntry || !toEntry.startsWith('100644 blob ')) return false;
+  const fromEntry = git(['--literal-pathspecs', 'ls-tree', from, '--', p], repoRoot);
+  if (fromEntry && !fromEntry.startsWith('100644 blob ')) return false;
+  const blobSha = toEntry.split(/\s+/)[2];
+  if (!blobSha || !/^[0-9a-f]{40,64}$/i.test(blobSha)) return false;
+  const size = git(['cat-file', '-s', blobSha], repoRoot);
+  if (!size || !/^\d+$/.test(size) || Number(size) > MAX_AUTO_CARRY_DOC_BYTES) return false;
+  const raw = spawnSync('git', ['cat-file', 'blob', blobSha], { cwd: repoRoot, timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_DOC_BYTES + 1024 });
+  if (raw.status !== 0 || !raw.stdout) return false;
+  const buf = raw.stdout;
+  if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return false;
+  const text = buf.toString('utf8');
+  const lines = text.split('\n');
+  if (lines.some(l => DOC_SECRET_LINE.some(re => re.test(l)) || SECRET_LINE.some(re => re.test(l)))) return false;
+  if (TOKEN_SECRET_LINE.some(re => re.test(text))) return false;
+  if (scan(text, { processEnv: {}, sourcePath: p }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW')) return false;
+  return true;
+}
 
 /**
  * A harness pin a base merge only re-recorded (GSTA-749, #4652): at both heads the pin's `blob` is its pinned file's blob,
@@ -111,15 +139,15 @@ function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: stri
   return !!pinnedA && !!pinnedB && blobA === pinnedA && blobB === pinnedB && JSON.stringify(restA) === JSON.stringify(restB);
 }
 
-export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[] }
-export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = []): ProductRules {
-  const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[]; bookkeeping: readonly string[] }
+export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = [], policyAbsent = false): ProductRules {
+  const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
   const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments };
-  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [] };
+  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [], bookkeeping: policy?.bookkeeping ?? [] };
 }
 export function productRules(repoRoot: string, base: string, outputs: readonly string[]): ProductRules {
   const load = loadPolicyFromBase(repoRoot, base);
-  return productRulesFromPolicy(isUnavailable(load) ? null : load.policy, outputs);
+  return productRulesFromPolicy(isUnavailable(load) ? null : load.policy, outputs, !isUnavailable(load) && load.source.kind === 'none');
 }
 
 /**
@@ -154,8 +182,8 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot);
   const sameEntry = (a: string, b: string, p: string) => { const x = entryAt(a, p); return x !== undefined && x === entryAt(b, p); };
   const ownStampOnly = (p: string) => !!branch?.touched.has(p) && stamped(p) && branch.sides.every(([a, b]) => sameEntry(a, b, p) || classify(p, a, b) === 'metadata');
-  const changed = changedRaw.split('\n').filter(Boolean).map(p => ({ path: p, class: ownStampOnly(p) ? 'metadata' as const : branch && rederivedHarnessPin(repoRoot, from, to, p, rules.extra) ? 'generated' as const : classify(p, from, to) }));
-  const repinned = changed.filter(c => c.class === 'generated' && HARNESS_PIN.test(c.path)).map(c => `:(exclude,literal)${c.path}`);
+  const changed = changedRaw.split('\n').filter(Boolean).map(p => ({ path: p, class: ownStampOnly(p) ? 'metadata' as const : branch && rederivedHarnessPin(repoRoot, from, to, p, rules.extra) ? 'generated' as const : isSafeAutoCarryGeneratedDoc(repoRoot, from, to, p, rules.bookkeeping) ? 'generated' as const : classify(p, from, to) }));
+  const repinned = changed.filter(c => c.class === 'generated' && (HARNESS_PIN.test(c.path) || AUTO_CARRY_GENERATED_DOC_SET.has(c.path))).map(c => `:(exclude,literal)${c.path}`);
   const excludeGlobs = (globs: readonly string[]) => globs.map(g => `:(exclude,glob)${g}`);
   const demoted = !branch ? changed.filter(c => c.class === 'product' && matchesAny(rules.metadata, c.path)).map(c => c.path)
     : [...branch.touched].filter(p => stamped(p) && (changed.some(c => c.path === p && c.class === 'product') || branch.sides.some(([a, b]) => blobAt(a, p) !== blobAt(b, p) && classify(p, a, b) === 'product')));

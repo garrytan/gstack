@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
+import { branchKey } from './approval-record';
+import { readLedger, verify as verifyReviewLedger } from './review-ledger';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
@@ -333,7 +335,229 @@ export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS
   }
 }
 
-export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
+export interface DispatchArtifactOptions {
+  manifestPath?: string;
+  passDir?: string;
+  ledgerPath?: string;
+}
+
+const VALID_SHIP_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
+const PASS_NUM_RE = /^p([1-9]\d*)$/i;
+const TREE_HEX_RE = /^[0-9a-f]{40,64}$/i;
+
+function normTreeSha(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const sha = raw.trim().split(/\s+/)[0] ?? '';
+  return TREE_HEX_RE.test(sha) ? sha.toLowerCase() : null;
+}
+
+function readRegularFileJson(filePath: string, label: string): Record<string, any> {
+  let st;
+  try { st = lstatSync(filePath); } catch (e: any) {
+    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${label} ${filePath}: ${e?.message ?? 'unreadable'}`));
+  }
+  if (!st.isFile() || st.isSymbolicLink()) {
+    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `${label} ${filePath}: must be a regular non-symlink file`));
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(filePath, 'utf8')); } catch (e: any) {
+    throw new ReviewLogError('ARTIFACT_INVALID_JSON', resultLine('review-log', 'ARTIFACT_INVALID_JSON', `${label} ${filePath}: invalid JSON (${e?.message ?? 'parse error'})`));
+  }
+  if (!record(parsed)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `${label} ${filePath}: expected a JSON object`));
+  }
+  return parsed;
+}
+
+function pathInsideDir(filePath: string, dirPath: string): boolean {
+  try {
+    const realDir = realpathSync(dirPath);
+    const realFile = realpathSync(filePath);
+    const rel = relative(realDir, realFile);
+    return Boolean(rel) && !rel.startsWith('..') && !rel.startsWith('/') && !/^[A-Za-z]:/.test(rel);
+  } catch {
+    return false;
+  }
+}
+
+function peekReviewStart(token: string, env: NodeJS.ProcessEnv): Record<string, any> | null {
+  if (!/^[0-9a-f-]{36}$/.test(token) || !env.GSTACK_REVIEW_DIR) return null;
+  const file = join(env.GSTACK_REVIEW_DIR, '.review-starts', `${token}.json`);
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!record(parsed) || isLabOriginatedRecord(parsed) !== isLabSession(env)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function discoverManifestFromBranchRounds(token: string, start: Record<string, any> | null, env: NodeJS.ProcessEnv): string | null {
+  const reviewDir = env.GSTACK_REVIEW_DIR;
+  const branch = (typeof start?.branch === 'string' && start.branch) || env.GSTACK_REVIEW_BRANCH || '';
+  if (!reviewDir || !branch) return null;
+  const roundsFile = join(reviewDir, 'review-rounds', `${branchKey(branch)}.json`);
+  let parsed: any;
+  try { parsed = JSON.parse(readFileSync(roundsFile, 'utf8')); } catch { return null; }
+  const rounds: any[] = Array.isArray(parsed?.rounds) ? parsed.rounds : [];
+  const startWtree = normTreeSha(start?.wtree);
+  const envTree = normTreeSha(env.GSTACK_STAMP_TREE);
+  const targetTree = startWtree ?? envTree;
+  const inLab = isLabSession(env);
+  for (let i = rounds.length - 1; i >= 0; i -= 1) {
+    const r = rounds[i];
+    if (!record(r) || typeof r.out !== 'string' || !r.out) continue;
+    if (isLabOriginatedRecord(r) !== inLab) continue;
+    const mfPath = join(r.out, 'pass-manifest.json');
+    if (!existsSync(mfPath)) continue;
+    let mf: any;
+    try { mf = JSON.parse(readFileSync(mfPath, 'utf8')); } catch { continue; }
+    if (!record(mf)) continue;
+    const logStarts = record(mf.log_starts) ? Object.values(mf.log_starts) : [];
+    if (token && logStarts.includes(token)) return mfPath;
+    if (targetTree && (normTreeSha(r.tree) === targetTree || normTreeSha(mf.bound_tree) === targetTree)) return mfPath;
+  }
+  return null;
+}
+
+function deriveFromDispatchArtifacts(
+  rec: Record<string, any>,
+  token: string,
+  env: NodeJS.ProcessEnv,
+  derivedRows: Record<string, any>[] | undefined,
+  opts: DispatchArtifactOptions,
+): Record<string, any> {
+  const explicit = Boolean(opts.manifestPath || opts.passDir || opts.ledgerPath);
+  const hasManualPayload = Object.keys(rec).some(k => k !== 'status_source');
+  const needsMeta = rec.via === undefined || rec.pass === undefined || rec.review_scope === undefined || rec.completed === undefined || rec.converged === undefined || rec.skill === undefined;
+  if (!explicit && (!needsMeta || !token || rec.completed === false || rec.status === 'stopped')) return rec;
+  const start = peekReviewStart(token, env);
+  let mfPath = opts.manifestPath
+    ? resolve(opts.manifestPath)
+    : opts.passDir
+      ? join(resolve(opts.passDir), 'pass-manifest.json')
+      : opts.ledgerPath
+        ? join(dirname(resolve(opts.ledgerPath)), 'pass-manifest.json')
+        : null;
+  if (!mfPath) {
+    mfPath = discoverManifestFromBranchRounds(token, start, env);
+    if (!mfPath) return rec;
+    if (hasManualPayload) {
+      try { return deriveFromVerifiedManifest(rec, token, env, derivedRows, mfPath, undefined); } catch (err) {
+        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH') throw err;
+        return rec;
+      }
+    }
+  }
+  return deriveFromVerifiedManifest(rec, token, env, derivedRows, mfPath, opts.ledgerPath);
+}
+
+function deriveFromVerifiedManifest(
+  rec: Record<string, any>,
+  token: string,
+  env: NodeJS.ProcessEnv,
+  derivedRows: Record<string, any>[] | undefined,
+  mfPath: string,
+  explicitLedgerPath: string | undefined,
+): Record<string, any> {
+  const start = peekReviewStart(token, env);
+  const mf = readRegularFileJson(mfPath, 'pass-manifest');
+  if (mf.version !== 1 || typeof mf.pass !== 'string' || !Array.isArray(mf.readers) || typeof mf.ledger !== 'string') {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: missing version=1, pass, ledger, or readers`));
+  }
+  const passMatch = PASS_NUM_RE.exec(mf.pass.trim());
+  if (!passMatch) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not p<N>`));
+  }
+  const passNum = Number(passMatch[1]);
+  const outDir = typeof mf.out === 'string' && mf.out.trim() ? resolve(mf.out) : dirname(mfPath);
+  const ledgerFile = explicitLedgerPath ? resolve(explicitLedgerPath) : resolve(mf.ledger);
+  let ledgerStat;
+  try { ledgerStat = lstatSync(ledgerFile); } catch (e: any) {
+    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `review-ledger ${ledgerFile}: ${e?.message ?? 'missing'}`));
+  }
+  if (!ledgerStat.isFile() || ledgerStat.isSymbolicLink() || !pathInsideDir(ledgerFile, outDir)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`));
+  }
+  const verified = verifyReviewLedger(ledgerFile);
+  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.cancelled > 0) {
+    const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'UNAVAILABLE', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} is incomplete or tampered (${badRows.join(', ') || `briefs=${verified.briefs}`})`));
+  }
+  const events = readLedger(ledgerFile);
+  const latestRendered = new Map<string, Record<string, any>>();
+  for (const e of events) if (e.event === 'rendered' && typeof e.reader === 'string') latestRendered.set(e.reader, e);
+  const skillName = typeof rec.skill === 'string' && rec.skill.trim() ? rec.skill.trim() : (typeof start?.skill === 'string' && start.skill.trim() ? start.skill.trim() : 'review');
+  const isVoicesSkill = mf.voices_only === true || (skillName !== 'review' && skillName !== 'review-fix-check');
+  const expectedTree = normTreeSha(start?.wtree) ?? normTreeSha(env.GSTACK_STAMP_TREE);
+  const activeReaders = (mf.readers as any[]).filter(r => record(r) && !r.quarantined && !r.superseded_by && !r.prompt_file);
+  const requiredReaders = activeReaders.filter(r => isVoicesSkill ? r.stage === 'voices' : (r.stage !== 'voices' || r.state !== 'planned'));
+  if (requiredReaders.length === 0) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: no active readers for ${skillName}`));
+  }
+  for (const r of requiredReaders) {
+    if (r.state !== 'collected') {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} is ${String(r.state)} (incomplete)`));
+    }
+    const rend = latestRendered.get(String(r.reader));
+    if (!rend || typeof r.sha256 !== 'string' || rend.sha256 !== r.sha256) {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`));
+    }
+    const rTree = normTreeSha(rend.tree) ?? normTreeSha(r.tree);
+    if (expectedTree && rTree && rTree !== expectedTree) {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} tree ${rTree.slice(0, 12)} does not match checkout ${expectedTree.slice(0, 12)}`));
+    }
+  }
+  const mergedFile = typeof mf.merged === 'string' && mf.merged.trim() ? resolve(mf.merged) : join(outDir, 'merged.jsonl');
+  let mergedHasLines = false;
+  if (existsSync(mergedFile)) {
+    const mStat = lstatSync(mergedFile);
+    if (!mStat.isFile() || mStat.isSymbolicLink() || !pathInsideDir(mergedFile, outDir)) {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `merged findings ${mergedFile}: must be a regular non-symlink file inside ${outDir}`));
+    }
+    mergedHasLines = readFileSync(mergedFile, 'utf8').trim().length > 0;
+  }
+  if (mergedHasLines && !events.some(e => e.event === 'judge' && e.ok === true)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing judge verification`));
+  }
+  const derivedVia = typeof mf.via === 'string' && mf.via.trim() ? mf.via.trim() : 'ship';
+  const rawScope = typeof mf.review_scope === 'string' && mf.review_scope.trim()
+    ? mf.review_scope.trim()
+    : (start?.scope === 'fix-range' || start?.fix_base !== undefined ? 'diff-plus-blocking' : 'frozen');
+  if (!VALID_SHIP_SCOPES.has(rawScope)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: invalid review_scope ${JSON.stringify(rawScope)}`));
+  }
+  const out = { ...rec };
+  if (out.skill === undefined) out.skill = skillName;
+  if (out.findings === undefined && !derivedRows && !mergedHasLines) out.findings = [];
+  if (mergedHasLines && !derivedRows && !Array.isArray(out.findings)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: merged.jsonl has findings; pass --findings <file> or findings array`));
+  }
+  const openBlocking = derivedRows
+    ? derivedRows.some(f => holdsOpen(f))
+    : (Array.isArray(out.findings) ? out.findings.some(f => holdsOpen(f)) : false);
+  const derivedMeta: Record<string, unknown> = {
+    via: derivedVia,
+    pass: passNum,
+    review_scope: rawScope,
+    completed: true,
+    converged: !openBlocking,
+  };
+  const conflicts: string[] = [];
+  for (const [k, val] of Object.entries(derivedMeta)) {
+    if (out[k] !== undefined && out[k] !== val) conflicts.push(`${k} claimed=${JSON.stringify(out[k])} verified=${JSON.stringify(val)}`);
+    else out[k] = val;
+  }
+  if (conflicts.length > 0) {
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch artifact disagrees with claimed metadata: ${conflicts.join('; ')}`));
+  }
+  if (out.status === undefined && !derivedRows) {
+    out.status = openBlocking ? 'issues_found' : 'clean';
+  }
+  return out;
+}
+
+export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string, artifactOpts?: DispatchArtifactOptions): Record<string, any> {
   if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
     throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
   }
@@ -345,6 +569,12 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // is consumed below: a rejected row must leave the token for the retry.
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
+  const effArtifacts: DispatchArtifactOptions = {
+    manifestPath: artifactOpts?.manifestPath ?? (env.GSTACK_REVIEW_MANIFEST || undefined),
+    passDir: artifactOpts?.passDir ?? (env.GSTACK_REVIEW_PASS_DIR || undefined),
+    ledgerPath: artifactOpts?.ledgerPath ?? (env.GSTACK_REVIEW_LEDGER || undefined),
+  };
+  rec = deriveFromDispatchArtifacts(rec, token, env, derived?.rows, effArtifacts);
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {

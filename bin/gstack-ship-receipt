@@ -9,7 +9,7 @@
  *                             [--pregate <pregate.json>] [--issues <json|@file>] [--approval <line>]... [--approval-run <dir>]...
  *                             [--base-red <pause.json>] [--outside-voice <OUTSIDE_VOICE_RECORD json|@file>]
  *                             [--ledger <review-ledger.jsonl>] [--out <file>] [--body <pr-body.md>] [--json]
- *   gstack-ship-receipt read --pr <n> [--repo <owner/repo>] [--check-prose] [--json]
+ *   gstack-ship-receipt read --pr <n> [--repo <owner/repo>] [--json]
  *   gstack-ship-receipt read --body <file> [--json]
  *   gstack-ship-receipt result (--pr <n> [--repo <owner/repo>] | --body <file>) [--head <sha>] [--out <dir>] [--json]
  *   gstack-ship-receipt census --repo <owner/repo> --since <tag|YYYY-MM-DD> [--cohort <file>] [--limit <n>] [--json]
@@ -74,7 +74,6 @@ import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
 import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
-import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
 import { resolveStateRoot } from '../lib/state-root';
 import { checkStageTreeCarry, stageTreeCarry } from '../lib/review-stage-carry';
 import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
@@ -100,8 +99,6 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       --base-red <pause.json> makes it conditional (gstack-base-red classify --pause)
   read --pr <n> [--repo <r>]          parse the block from the PR body through gh (RECEIPT_MISSING / RECEIPT_INVALID)
   read --body <file>                  parse the block from a file
-  read … --check-prose                also compare every counter the body quotes (passes=2, 1 deferred, passed: 41)
-                                      with the receipt's review_loop, gate and ci integers: RECEIPT_PROSE_MISMATCH (exit 1)
   result --pr <n> [--repo <r>] | --body <file> [--head <sha>] [--out <dir>]
                                       /ship's terminal line: binds the receipt to HEAD (QUEUE_RECEIPT_MISSING / QUEUE_RECEIPT_STALE),
                                       writes <state>/ship/runs/<utc>-<head12>/{ship-run.json,ship-receipt.md} and prints
@@ -944,16 +941,6 @@ function cmdRead(rest: string[], json: boolean): number {
     return EXIT.fail;
   }
   process.stderr.write(receiptSummaryLine(ex.receipt!) + '\n');
-  if (rest.includes('--check-prose')) {
-    const prose = checkReceiptProse(ex.receipt as unknown as Record<string, unknown>, body);
-    process.stderr.write(proseLine(prose) + '\n');
-    if (prose.mismatches.length) {
-      process.stderr.write(resultLineWithDocs('gstack-ship-receipt read', 'RECEIPT_PROSE_MISMATCH', prose.mismatches.map(m => `${m.field} body=${m.prose} receipt=${m.receipt}`).join(', ')) + '\n');
-      if (json) process.stdout.write(JSON.stringify({ found: true, valid: true, receipt: ex.receipt, prose }) + '\n');
-      return EXIT.fail;
-    }
-    if (json) { process.stdout.write(JSON.stringify({ found: true, valid: true, receipt: ex.receipt, prose }) + '\n'); return EXIT.ok; }
-  }
   process.stdout.write(json ? JSON.stringify(ex.receipt) + '\n' : renderReceiptBlock(ex.receipt!));
   return EXIT.ok;
 }
@@ -1340,9 +1327,17 @@ function gitVersionBelow(repoRoot: string, minimum: string): string | null {
 }
 
 type PregateField = { pregate: string; requires_remote?: string[]; flaky_exception?: ShipReceipt['flaky_exception'] };
-function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: string, base?: string): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
+function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: string, base?: string, opts?: { requireExactHead?: boolean }): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
   const v = verifyPregate(repoRoot, file, undefined, base);
   if (!v.ok) return { ok: false, errors: [{ code: v.code!, message: v.message ?? 'pregate is not current' }] };
+  if (opts?.requireExactHead && typeof file.head === 'string' && file.head.trim()) {
+    const pgHead = file.head.trim().toLowerCase();
+    const wantHead = head.toLowerCase();
+    const matches = pgHead === wantHead || (pgHead.length >= 12 && wantHead.length >= 12 && (wantHead.startsWith(pgHead) || pgHead.startsWith(wantHead)));
+    if (!matches) {
+      return { ok: false, errors: [{ code: 'PREGATE_STALE', message: `pregate.json head (${pgHead.slice(0, 12)}) does not match receipt head (${wantHead.slice(0, 12)})` }] };
+    }
+  }
   const foreign = exceptionConsumerProblem(file, head);
   if (foreign) return { ok: false, errors: [{ code: 'PREGATE_REMOTE_UNCLEARED', message: foreign }] };
   const remote = file.requires_remote ?? [];
@@ -1353,7 +1348,7 @@ function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: strin
 function pregateFieldFor(repoRoot: string, file: string, head: string, base?: string): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
   const read = readPregateFile(file);
   if (!read.file) return { ok: false, errors: read.errors.map(e => ({ code: e.code, message: `${e.message} at ${e.path}` })) };
-  return pregateFieldFromRecord(repoRoot, read.file, head, base);
+  return pregateFieldFromRecord(repoRoot, read.file, head, base, { requireExactHead: true });
 }
 
 /**
@@ -2482,7 +2477,7 @@ function cmdManifestHash(rest: string[], json: boolean): number {
 }
 
 function cmdVerify(rest: string[], json: boolean): number {
-  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--skill-file', '--overlay', '--root']);
+  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--head', '--skill-file', '--overlay', '--root']);
   if (missing.length > 0) {
     process.stderr.write(`gstack-ship-receipt verify: ${missing.join(', ')} requires a value\n`);
     return EXIT.usage;
@@ -2491,6 +2486,11 @@ function cmdVerify(rest: string[], json: boolean): number {
   const overlays = flags(rest, '--overlay');
   if (overlays.length > 0 && !skillFile) {
     process.stderr.write('gstack-ship-receipt verify: --overlay requires --skill-file\n');
+    return EXIT.usage;
+  }
+  const headArg = flag(rest, '--head');
+  if (headArg !== undefined && !/^[0-9a-f]{7,64}$/i.test(headArg)) {
+    process.stderr.write(`gstack-ship-receipt verify: --head must be a 7-64 hex commit sha (got ${JSON.stringify(headArg)})\n`);
     return EXIT.usage;
   }
   const rootDir = flag(rest, '--root');
@@ -2562,15 +2562,46 @@ function cmdVerify(rest: string[], json: boolean): number {
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
+  const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
   if (liveHead !== undefined) {
-    const recHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-    const matchesLive = recHead === liveHead || (recHead.length >= 12 && liveHead.startsWith(recHead));
+    const matchesLive = rawRecHead === liveHead || (rawRecHead.length >= 12 && liveHead.startsWith(rawRecHead));
     if (!matchesLive) {
       liveHeadMismatch.push({
         field: 'head',
         expected: liveHead,
         actual: receiptObj.head,
         reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match PR #${requestedPr} live head (${liveHead.slice(0, 12)})`,
+      });
+    }
+  }
+  if (headArg !== undefined) {
+    const expectedHead = headArg.toLowerCase();
+    const matchesArg = rawRecHead === expectedHead
+      || (rawRecHead.length >= 12 && expectedHead.length >= 12 && (expectedHead.startsWith(rawRecHead) || rawRecHead.startsWith(expectedHead)));
+    if (!matchesArg) {
+      liveHeadMismatch.push({
+        field: 'head',
+        expected: expectedHead,
+        actual: receiptObj.head,
+        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match expected --head (${expectedHead.slice(0, 12)})`,
+      });
+    }
+  }
+  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
+  const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
+    ? liveHead
+    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
+        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
+        : rawRecHead);
+  const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
+  if (verifyRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
+    const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], verifyRoot)?.toLowerCase() ?? null;
+    if (actualTree && (!recTreeStr || recTreeStr !== actualTree)) {
+      liveHeadMismatch.push({
+        field: 'head_tree',
+        expected: actualTree,
+        actual: receiptObj.head_tree,
+        reason: `receipt.head_tree (${String(receiptObj.head_tree ?? 'none')}) does not match commit ${recHeadStr.slice(0, 12)} tree (${actualTree.slice(0, 12)})`,
       });
     }
   }
@@ -2594,14 +2625,6 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (skillFile !== undefined) {
       legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
     }
-    const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
-    const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-    const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
-      ? liveHead
-      : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
-          ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
-          : rawRecHead);
-    const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
     const capStopLegacy = verifyRoot && recHeadStr
       ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
       : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
@@ -2618,14 +2641,6 @@ function cmdVerify(rest: string[], json: boolean): number {
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
   const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
-  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
-  const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-  const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
-    ? liveHead
-    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
-        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
-        : rawRecHead);
-  const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
   const capStopManifest = verifyRoot && recHeadStr
     ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
     : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });

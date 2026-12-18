@@ -301,25 +301,23 @@ describe('Markdown table cells starting with FAIL: are not receipt counters', ()
   });
 });
 
-describe('gstack-ship-receipt read --check-prose', () => {
-  const run = (body: string) => {
+describe('gstack-ship-receipt read removes --check-prose counter mirroring', () => {
+  const run = (body: string, extra: string[] = []) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-prose-'));
     const file = path.join(dir, 'body.md');
     fs.writeFileSync(file, body);
-    const r = spawnSync(BIN, ['read', '--body', file, '--check-prose', '--json'], { encoding: 'utf8', timeout: 60_000 });
+    const r = spawnSync(BIN, ['read', '--body', file, ...extra, '--json'], { encoding: 'utf8', timeout: 60_000 });
     fs.rmSync(dir, { recursive: true, force: true });
     return { status: r.status, out: r.stdout, err: r.stderr };
   };
 
-  test('a matching body exits 0 with the PROSE line and the receipt; a mismatch is RECEIPT_PROSE_MISMATCH exit 1', () => {
-    const good = run('Two passes: passes=2, deferred: 1.\n\n' + renderReceiptBlock(receipt));
-    expect(good.status).toBe(EXIT.ok);
-    expect(good.err).toContain('PROSE: 2 receipt counter claims in the body, all match');
-    expect(JSON.parse(good.out).prose).toEqual({ checked: 2, mismatches: [] });
-    const bad = run('Three passes: passes=3.\n\n' + renderReceiptBlock(receipt));
-    expect(bad.status).toBe(EXIT.fail);
-    expect(bad.err).toContain('PROSE: mismatch review_loop.passes body=3 receipt=2');
-    expect(bad.err).toMatch(/review_loop\.passes body=3 receipt=2.*\(RECEIPT_PROSE_MISMATCH; .*troubleshooting\.md#receipt-prose-mismatch\)/);
-    expect(JSON.parse(bad.out).prose.mismatches).toHaveLength(1);
+  test('read no longer enforces prose counter mirroring while still failing closed on invalid receipts', () => {
+    const variedProse = run('Three passes: passes=3, deferred=99.\n\n' + renderReceiptBlock(receipt), ['--check-prose']);
+    expect(variedProse.status).toBe(EXIT.ok);
+    expect(variedProse.err).not.toContain('RECEIPT_PROSE_MISMATCH');
+    expect(JSON.parse(variedProse.out).head).toBe(receipt.head);
+    const invalid = run('Three passes: passes=3.\n\n```gstack-ship-receipt\n{"schema_version":1,"head":"not-a-sha"}\n```\n', ['--check-prose']);
+    expect(invalid.status).toBe(EXIT.fail);
+    expect(invalid.err).toContain('RECEIPT_INVALID');
   });
 });

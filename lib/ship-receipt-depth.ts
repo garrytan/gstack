@@ -41,7 +41,7 @@ import { classifyFiles } from './tree-receipt';
 import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
-import { productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
+import { AUTO_CARRY_GENERATED_DOC_PATHS, productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
@@ -383,6 +383,12 @@ export function writeExcludeBinds(root: string, base: string, head: string, revi
   const given = flagged ?? 'none';
   const now = x.state === 'active' ? x.record.digest : 'none';
   if (now === given) return { ok: true };
+  if (x.state === 'active' && x.excluded.size === 0 && x.record.excluded === 0 && x.record.kept === 0 && x.record.applied.length === 0 && x.record.list_sha256 === EMPTY_LIST_SHA256 && (flagged === undefined || flagged === 'none')) {
+    return {
+      ok: true,
+      line: `REVIEW_EXCLUDE_AUTO: digest=${short(now)} excluded=0 (review_exclude_paths excludes zero changed files on this branch; auto-derived empty selection)`,
+    };
+  }
   if (flagged !== undefined && carryExcludeBinds(x, { review_exclude: reviewedRecord(root, base, x, given) })) return { ok: true, line: `REVIEW_EXCLUDE_POLICY_MOVED: reviewed=${short(given)} head=${short(now)} (the base policy changed since the review and gives the PR's files the same selection; the receipt records HEAD's)` };
   if (docsPost === undefined || x.state !== 'active') return allowRuled && flagged !== undefined && x.state !== 'refused' ? ruledExcludeBinds(root, base, head, review, given) : { ok: false };
   const tryRuled = () => (allowRuled && flagged !== undefined ? ruledExcludeBinds(root, base, head, review, given, docsPost, docsPre, docsRead) : { ok: false as const });
@@ -704,9 +710,32 @@ function lineHasDocsClaim(line: string): boolean {
   if (words.some(t => DOCS_CLAIM_WORDS.has(t) || AUTH_PATH_PREFIXES.some(a => t.startsWith(a)))) return true;
   return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));
 }
+/** Security/policy/secret-scanner paths that must always fail closed on HEAD advance and require fresh exact-head review. */
+export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
+  /(^|\/)\.gitleaks[^/]*$/i,
+  /(^|\/)\.trufflehog[^/]*$/i,
+  /(^|\/)\.secretlint[^/]*$/i,
+  /(^|\/)\.detect-secrets[^/]*$/i,
+  /(^|\/)\.secrets\.baseline$/i,
+  /(^|\/)\.github\/workflows\//i,
+  /(^|\/)\.gstack\/(?:ship-policy|pregate|generated)\.json$/i,
+  /(^|\/)(?:SKILL|AGENTS|CLAUDE)\.md$/i,
+];
+
+export function isSecurityLockedCarryPath(rel: string): boolean {
+  const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  return SECURITY_LOCKED_CARRY_PATTERNS.some(re => re.test(p));
+}
+
+const AUTO_CARRY_GENERATED_DOC_SET = new Set<string>(AUTO_CARRY_GENERATED_DOC_PATHS);
+export function isAutoCarryGeneratedDocPath(rel: string): boolean {
+  const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  return AUTO_CARRY_GENERATED_DOC_SET.has(p) && !isSecurityLockedCarryPath(p) && !isAgentProse(p) && !AGENT_SKILL_PROMPT_PATH.test(p) && !isGatePath(p);
+}
+
 function classifyDocsSlice(c: ReturnType<typeof collectCommit>, paths: readonly string[]): DocsChange['verdict'] {
   if (!paths.length) return 'plain';
-  if (!paths.every(p => classifyPath(p, c.root) === 'docs' && !AGENT_SKILL_PROMPT_PATH.test(p) && !isGatePath(p)) || c.perPath.some(p => p.binary && paths.includes(p.path)) || !!c.executables?.some(p => paths.includes(p))) return 'code';
+  if (!paths.every(p => classifyPath(p, c.root) === 'docs' && !AGENT_SKILL_PROMPT_PATH.test(p) && !isGatePath(p) && !isSecurityLockedCarryPath(p)) || c.perPath.some(p => p.binary && paths.includes(p.path)) || !!c.executables?.some(p => paths.includes(p))) return 'code';
   if (paths.some(p => isMoneyPath(p))) return 'claim';
   const added = Object.fromEntries(paths.map(p => [p, c.added?.[p] ?? []])), removed = Object.fromEntries(paths.map(p => [p, c.removed?.[p] ?? []]));
   const blocks = c.blocks ? Object.fromEntries(paths.flatMap(p => (c.blocks[p] ? [[p, c.blocks[p]!]] : []))) : undefined;
@@ -847,8 +876,34 @@ function pathExistsAt(root: string, rev: string, rel: string): boolean {
  * Fails closed on symlinks, executables, gitlinks, shebangs, binary/oversized/invalid fragments,
  * path traversal, README.md, edits to already-landed base fragments, and credential/secret content.
  */
-function changelogFragmentStamps(root: string, baseSha: string, from: string, since: string, head: string, policy: ShipPolicy): string[] {
-  const rawDir = policy.changelog_fragments?.dir;
+function plainSiblingDocsExcludedSince(root: string, base: string, from: string, since: string, exclude: ReadonlySet<string>, policy: ShipPolicy | null): string {
+  const diff = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', '-z', from, since], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (diff.status !== 0) return since;
+  const others = (diff.stdout ?? '').split('\0').filter(p => p && !exclude.has(p));
+  if (!others.length) return since;
+  for (const p of others) {
+    if (p === 'VERSION' || p.startsWith('agents-digest/')) return since;
+    if (policy && policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)) return since;
+    if (classifyPath(p, root) !== 'docs' || isSecurityLockedCarryPath(p) || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) return since;
+    const sinceBlob = regularBlobEntry(root, since, p);
+    if (!sinceBlob) return since;
+    const size = git(root, ['cat-file', '-s', sinceBlob]);
+    if (!size.ok || !/^\d+$/.test(size.out) || Number(size.out) > MAX_GENERATED_DOC_BYTES) return since;
+    const raw = spawnSync('git', ['cat-file', 'blob', sinceBlob], { cwd: root, timeout: 30_000, maxBuffer: MAX_GENERATED_DOC_BYTES + 1024 });
+    if (raw.status !== 0 || !raw.stdout) return since;
+    const buf = raw.stdout;
+    if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return since;
+    if (fragmentHasSecret(p, buf.toString('utf8'))) return since;
+  }
+  const c = collectCommit(root, from, since);
+  if (c.errors.length || classifyDocsSlice(c, others) !== 'plain') return since;
+  return ownChangeSince(root, base, from, since, others) ?? since;
+}
+
+function changelogFragmentStamps(root: string, base: string, baseSha: string, from: string, since: string, head: string, policy: ShipPolicy, policyAbsent: boolean): string[] {
+  const rawDir = policy.changelog_fragments?.dir ?? (policyAbsent ? 'changelog.d' : undefined);
   if (typeof rawDir !== 'string') return [];
   const fragDir = rawDir.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
   if (!fragDir || fragDir.split('/').some(seg => !seg || seg === '.' || seg === '..')) return [];
@@ -874,9 +929,11 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
   }
   if (!candidates.length) return [];
 
-  const rules = productRulesFromPolicy(policy);
+  const rules = productRulesFromPolicy(policy, [], policyAbsent);
+  const excludeSet = new Set<string>([...candidates.map(c => c.path), ...AUTO_CARRY_GENERATED_DOC_PATHS]);
+  const compareSince = plainSiblingDocsExcludedSince(root, base, from, since, excludeSet, policy);
   const fromPatch = productPatchAgainstBase(root, rules, baseSha, from);
-  const sincePatch = productPatchAgainstBase(root, rules, baseSha, since);
+  const sincePatch = productPatchAgainstBase(root, rules, baseSha, compareSince);
   if (typeof fromPatch !== 'string' || typeof sincePatch !== 'string' || fromPatch !== sincePatch) return [];
 
   const mbFrom = git(root, ['merge-base', baseSha, from]);
@@ -898,7 +955,8 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
     const buf = raw.stdout;
     if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') continue;
     const text = buf.toString('utf8');
-    if ('code' in parseFragment(p, text)) continue;
+    const textToValidate = policyAbsent ? text.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '') : text;
+    if ('code' in parseFragment(p, textToValidate)) continue;
     if (fragmentHasSecret(p, text)) continue;
     out.push(p);
   }
@@ -912,20 +970,75 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
  * merged with the base's (mergeChangelogs, as a base merge resolves it), so the released sections a base merge brings are not
  * counted as the PR's own change; an unmergeable pair keeps `from`'s and fails closed.
  */
+const MAX_GENERATED_DOC_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Pure non-security generated-doc updates (docs/context-bill.md, docs/inventory.md, gstack/llms.txt)
+ * after a verified review when product_patch_id against the base matches from.
+ * Fails closed on symlinks, executables, gitlinks, shebangs, binary/oversized content, bookkeeping
+ * paths, security-locked paths, and credential/secret leaks.
+ */
+function autoCarryGeneratedDocStamps(root: string, base: string, baseSha: string, from: string, since: string, head: string, policy: ShipPolicy | null, policyAbsent: boolean, fragmentStamps: readonly string[]): string[] {
+  const ns = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-status', '--no-renames', '-z', from, since], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (ns.status !== 0) return [];
+  const tokensZ = (ns.stdout ?? '').split('\0');
+  const candidates: Array<{ status: string; path: string }> = [];
+  for (let i = 0; i + 1 < tokensZ.length; i += 2) {
+    const status = tokensZ[i]!;
+    const p = tokensZ[i + 1]!;
+    if (!status || !p) continue;
+    if ((status !== 'A' && status !== 'M') || !isAutoCarryGeneratedDocPath(p)) continue;
+    if (policy && policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)) continue;
+    candidates.push({ status, path: p });
+  }
+  if (!candidates.length) return [];
+
+  const rules = productRulesFromPolicy(policy, [], policyAbsent);
+  const excludeSet = new Set<string>([...candidates.map(c => c.path), ...fragmentStamps]);
+  const compareSince = plainSiblingDocsExcludedSince(root, base, from, since, excludeSet, policy);
+  const fromPatch = productPatchAgainstBase(root, rules, baseSha, from);
+  const sincePatch = productPatchAgainstBase(root, rules, baseSha, compareSince);
+  if (typeof fromPatch !== 'string' || typeof sincePatch !== 'string' || fromPatch !== sincePatch) return [];
+
+  const out: string[] = [];
+  for (const { status, path: p } of candidates) {
+    const sinceBlob = regularBlobEntry(root, since, p);
+    const headBlob = regularBlobEntry(root, head, p);
+    if (!sinceBlob || !headBlob || sinceBlob !== headBlob) continue;
+    if (status === 'M' && !regularBlobEntry(root, from, p)) continue;
+    const size = git(root, ['cat-file', '-s', sinceBlob]);
+    if (!size.ok || !/^\d+$/.test(size.out) || Number(size.out) > MAX_GENERATED_DOC_BYTES) continue;
+    const raw = spawnSync('git', ['cat-file', 'blob', sinceBlob], { cwd: root, timeout: 30_000, maxBuffer: MAX_GENERATED_DOC_BYTES + 1024 });
+    if (raw.status !== 0 || !raw.stdout) continue;
+    const buf = raw.stdout;
+    if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') continue;
+    const text = buf.toString('utf8');
+    if (fragmentHasSecret(p, text)) continue;
+    out.push(p);
+  }
+  return out;
+}
+
 export function stampPathsSince(root: string, base: string, from: string, since: string, head: string): string[] {
   const { ref, sha } = writeBase(root, base);
   const load = sha ? loadPolicyAt(root, sha, ref) : null;
-  if (!sha || !load || isUnavailable(load) || load.errors.length) return [];
+  if (!sha || !load) return [];
+  if (isUnavailable(load) || load.errors.length) return [];
+  const policyAbsent = load.source.kind === 'none';
   const was = versionAtRef(root, from), now = versionAtRef(root, since);
   const hasWas = 'version' in was, hasNow = 'version' in now;
   const noVersionBump = (!hasWas && !hasNow) || (hasWas && hasNow && was.version === now.version);
-  const fragmentStamps = noVersionBump ? changelogFragmentStamps(root, sha, from, since, head, load.policy) : [];
-  if (!hasWas || !hasNow) return fragmentStamps;
+  const fragmentStamps = noVersionBump ? changelogFragmentStamps(root, base, sha, from, since, head, load.policy, policyAbsent) : [];
+  const generatedDocStamps = noVersionBump ? autoCarryGeneratedDocStamps(root, base, sha, from, since, head, load.policy, policyAbsent, fragmentStamps) : [];
+  const autoStamps = [...new Set([...fragmentStamps, ...generatedDocStamps])];
+  if (!hasWas || !hasNow) return autoStamps;
   const gated = (load.policy.changelog && baseMergedChangelogCommit(root, load.policy.changelog, sha, from, head)) || from;
   const d = spawnSync('git', ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', gated, since], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 });
   if (d.status !== 0) return [];
   const classified = classifyFiles(root, parseUnifiedDiff(d.stdout.replace(/\n$/, '')), gated, since, load.policy, now.rel, was.version, now.version, branchSides(root, ref, from, was.version)).filter(f => f.verdict === 'stamp').map(f => f.path);
-  return fragmentStamps.length ? [...new Set([...classified, ...fragmentStamps])] : classified;
+  return autoStamps.length ? [...new Set([...classified, ...autoStamps])] : classified;
 }
 
 /** A commit on `from` whose CHANGELOG is `from`'s merged with the base's at `head`'s merge base; null when the base did not change it since `from`'s merge base or the pair does not merge. */

@@ -239,14 +239,32 @@ function cmdSummary(rest: string[], json: boolean): number {
       summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
     }
   }
-  const reviewedTree = flag(rest, '--reviewed-tree');
-  if (reviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(reviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const rawReviewedTree = flag(rest, '--reviewed-tree');
+  if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
+  let reviewedTree: string | undefined = rawReviewedTree;
+  if (rawReviewedTree) {
+    const realCwd = fs.realpathSync(process.cwd());
+    const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], process.cwd()).out.trim().toLowerCase();
+    if (!liveHeadTree) {
+      reviewedTree = undefined;
+    } else if (liveHeadTree !== rawReviewedTree.toLowerCase()) {
+      const carry = checkStageTreeCarry({
+        workdir: process.cwd(),
+        base: resolvedBase,
+        recordedTree: `${rawReviewedTree} ${realCwd}`,
+        expectedTree: `${liveHeadTree} ${realCwd}`,
+        workdirClean: true,
+      });
+      if (!carry.ok) reviewedTree = undefined;
+    }
+  }
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: process.cwd(),
     ...(reviewedTree
       ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
-      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
+      : { base: resolvedBase, carryCheck: checkStageTreeCarry }),
   }) : null;
   if (runStages) {
     summary.review_complete = runStages.review_complete;
@@ -293,7 +311,6 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
-  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   let carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
   if (!carriedFromTree && runStages?.review_complete && runStages.tree && !reviewedTree) {
     const reviewRows = logged.filter(r => r.skill === 'review' && Number.isSafeInteger(r.pass) && r.pass > 0);

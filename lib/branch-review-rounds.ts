@@ -493,11 +493,49 @@ function isZeroReaderCancelledLedger(
     && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled');
 }
 
-function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; judgedClean?: boolean } {
+function isZeroReaderUnstartedManifest(
+  ledgerPath: string | undefined,
+  manifest: { readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>; log_starts?: Record<string, unknown>; sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }> } | null | undefined,
+  preloadedEvents?: readonly Record<string, any>[],
+): boolean {
+  if (!manifest || !Array.isArray(manifest.readers)) return false;
+  const events = preloadedEvents ?? (ledgerPath && fs.existsSync(ledgerPath) ? readLedgerEvents(ledgerPath) : []);
+  if (events.some(e => ['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked'].includes(String(e.event ?? '')))) return false;
+  const anyDispatchedInManifest = manifest.readers.some(
+    x => Boolean(x.quarantined) || Boolean(x.path) || Boolean(x.output) || (!!x.state && x.state !== 'planned' && x.state !== 'rendered'),
+  );
+  const hasLogStarts = Boolean(manifest.log_starts && Object.keys(manifest.log_starts).length > 0);
+  const hasSweeps = Boolean(
+    manifest.sweeps && Object.values(manifest.sweeps).some(s => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0)))),
+  );
+  return !anyDispatchedInManifest && !hasLogStarts && !hasSweeps;
+}
+
+function readMergedBlockingFingerprints(mergedPath: string | undefined): string[] {
+  if (!mergedPath || !fs.existsSync(mergedPath)) return [];
+  try {
+    const lines = fs.readFileSync(mergedPath, 'utf8').split('\n').filter(l => l.trim());
+    const out: string[] = [];
+    for (const line of lines) {
+      try {
+        const row = JSON.parse(line) as Record<string, unknown>;
+        const fp = typeof row.fingerprint === 'string' && row.fingerprint.trim()
+          ? row.fingerprint.trim()
+          : (typeof row.id === 'string' && row.id.trim() ? row.id.trim() : '');
+        if (fp && fp !== '?::') out.push(fp);
+      } catch { /* ignore malformed line */ }
+    }
+    return [...new Set(out)];
+  } catch {
+    return [];
+  }
+}
+
+function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; judgedClean?: boolean; zeroReaderUnstarted?: boolean; completedAt?: string; mergedOpen?: string[] } {
   if (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped') return { state: 'completed' };
   const manifestFile = r.out ? path.join(r.out, 'pass-manifest.json') : undefined;
   let manifest: {
-    readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown }>;
+    readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown; state_at?: string }>;
     log_starts?: Record<string, unknown>;
     sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }>;
   } | null = null;
@@ -510,11 +548,18 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
   }
+  let events: Record<string, any>[] | undefined;
   if (r.ledger && fs.existsSync(r.ledger)) {
-    const events = readLedgerEvents(r.ledger);
-    if (events.some(e => e.event === 'judge' && e.ok === true)) {
+    events = readLedgerEvents(r.ledger);
+    const judgeOk = [...events].reverse().find(e => e.event === 'judge' && e.ok === true);
+    if (judgeOk) {
       const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-      return { state: 'completed', judgedClean: mergedEmpty };
+      return {
+        state: 'completed',
+        judgedClean: mergedEmpty,
+        completedAt: typeof judgeOk.at === 'string' ? judgeOk.at : undefined,
+        ...(mergedEmpty ? {} : { mergedOpen: readMergedBlockingFingerprints(r.merged) }),
+      };
     }
     if (!r.completed_at && isZeroReaderCancelledLedger(r.ledger, manifest, events)) {
       return { state: 'cancelled_zero_readers' };
@@ -525,9 +570,16 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
     const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-    return { state: 'completed', judgedClean: mergedEmpty };
+    const latestAt = active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
+    return {
+      state: 'completed',
+      judgedClean: mergedEmpty,
+      completedAt: latestAt,
+      ...(mergedEmpty ? {} : { mergedOpen: readMergedBlockingFingerprints(r.merged) }),
+    };
   }
-  return { state: 'in_progress' };
+  const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && isZeroReaderUnstartedManifest(r.ledger, manifest, events);
+  return { state: 'in_progress', ...(zeroUnstarted ? { zeroReaderUnstarted: true } : {}) };
 }
 
 function isFindingClosed(cwd: string, head: string, finding: string, ruled: readonly RuledNote[], gated: readonly GateDisposition[]): boolean {
@@ -742,14 +794,40 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     }
   }
 
+  const runRead = readRunRecord(cwd, undefined, env);
+  const endedRunId = runRead.kind === 'record' && (runRead.record.state === 'finished' || runRead.record.state === 'abandoned') ? runRead.record.run : undefined;
   const records: BranchReviewRound[] = [];
   const retryable: BranchReviewRound[] = [];
-  for (const r of baseRecords) {
+  for (let idx = 0; idx < baseRecords.length; idx += 1) {
+    const r = baseRecords[idx]!;
     if (r.source === 'dispatch') {
       const inspected = inspectDispatchRound(r);
       if (inspected.state === 'cancelled_zero_readers') continue;
+      if (inspected.zeroReaderUnstarted) {
+        const runEnded = Boolean(endedRunId && r.run && sameRun(r.run, endedRunId));
+        const supersededByHead = !matchedIdx.has(idx)
+          && r.status === 'in_progress'
+          && !r.completed_at
+          && (!r.superseded_attempts || r.superseded_attempts.length === 0)
+          && !rev.dirty
+          && rev.wtree === rev.tree
+          && r.head !== rev.head
+          && r.tree !== rev.tree
+          && SHA40.test(r.head)
+          && isAncestor(cwd, r.head, rev.head);
+        if (runEnded || supersededByHead) continue;
+      }
       if (inspected.state === 'incomplete_retryable' && canRetryIncompleteRound(r, rev)) { retryable.push(r); continue; }
-      if (inspected.state === 'completed' && r.status === 'in_progress' && inspected.judgedClean) r.status = 'clean';
+      if (inspected.state === 'completed' && r.status === 'in_progress') {
+        if (inspected.judgedClean) {
+          r.status = 'clean';
+        } else {
+          r.status = 'issues_found';
+          if (r.blocking_open.length === 0 && inspected.mergedOpen?.length) r.blocking_open = [...inspected.mergedOpen];
+          else if (r.blocking_open.length === 0) r.unlocated_blocking = true;
+        }
+        if (!r.completed_at) r.completed_at = inspected.completedAt ?? r.started_at;
+      }
     }
     records.push(r);
   }
@@ -1150,16 +1228,37 @@ export function readBranchRoundSummary(
     : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
-    if (stop.head !== targetHead && stop.tree !== targetTree) continue;
-    const clearedLater = latestCompleted
-      && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
-      && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
-      && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
+    const sameTarget = stop.head === targetHead || (Boolean(targetTree) && stop.tree === targetTree);
+    const ancestorStop = !sameTarget && SHA40.test(stop.head) && isAncestor(cwd, stop.head, targetHead);
+    if (!sameTarget && !ancestorStop) continue;
+    const stopMs = Date.parse(stop.at);
+    let clearedLater = false;
+    if (sameTarget) {
+      clearedLater = Boolean(
+        latestCompleted
+        && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
+        && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= stopMs
+        && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found'))),
+      );
+    } else {
+      clearedLater = authCompleted.some(r => {
+        if (r.voices_only) return false;
+        const rMs = Date.parse(r.completed_at ?? r.started_at);
+        if (Number.isFinite(stopMs) && Number.isFinite(rMs) && rMs < stopMs) return false;
+        const onLineage = (r.head === stop.head || (SHA40.test(r.head) && isAncestor(cwd, stop.head, r.head)))
+          && (r.head === targetHead || (SHA40.test(r.head) && isAncestor(cwd, r.head, targetHead)));
+        if (!onLineage) return false;
+        return isCleanWithoutOpen(r) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && r.head !== stop.head && r.tree !== stop.tree && r.status === 'issues_found');
+      });
+    }
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(r => r.status === 'clean' || r.status === 'issues_found'), blockerCandidates, targetHead, targetTree, env);
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env)) blockerCandidates.add(b);
+  if (latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && isAncestor(cwd, latestSubstantive.head, targetHead)) {
+    for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: latestSubstantive.head, tree: latestSubstantive.tree }, c => resolveCommit(cwd, c, ''), fCtx, env)) blockerCandidates.add(b);
+  }
   const hasUnlocatedOpen = Boolean(
     hasStableUnlocatedOpen
     || (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
@@ -2230,7 +2329,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
 export function activeRunId(cwd: string, env: Env = process.env): string | undefined {
   const read = readRunRecord(cwd, undefined, env);
-  return read.kind === 'record' ? read.record.run : read.kind === 'legacy' ? read.run : undefined;
+  if (read.kind === 'legacy') return read.run;
+  if (read.kind === 'record' && (read.record.state === 'open' || read.record.state === 'stopped')) return read.record.run;
+  return undefined;
 }
 
 function activeOpenRunId(cwd: string, env: Env = process.env): string | undefined {
@@ -2666,6 +2767,36 @@ export function recordDispatchedRound(
     }
     if (gate.mode === 'resume') return { ok: true as const, gate };
     absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
+    const runRecordState = readRunRecord(cwd, undefined, env);
+    const endedRunForCleanup = runRecordState.kind === 'record' && (runRecordState.record.state === 'finished' || runRecordState.record.state === 'abandoned') ? runRecordState.record.run : undefined;
+    const inLabCleanup = isLabSession(env);
+    const reconciledById = new Map(summary.records.map(rec => [rec.id, rec]));
+    ledger.rounds = ledger.rounds.filter(existing => {
+      if (isLabOriginatedRecord(existing) !== inLabCleanup || existing.source !== 'dispatch') return true;
+      const matched = reconciledById.get(existing.id);
+      if (matched && existing.status === 'in_progress' && matched.status !== 'in_progress') {
+        existing.status = matched.status;
+        existing.blocking_open = [...matched.blocking_open];
+        if (matched.unlocated_blocking) existing.unlocated_blocking = true;
+        else delete existing.unlocated_blocking;
+        if (matched.completed_at) existing.completed_at = matched.completed_at;
+        return true;
+      }
+      const insp = inspectDispatchRound(existing);
+      if (insp.state === 'cancelled_zero_readers') return false;
+      if (insp.zeroReaderUnstarted && !matched?.completed_at && (!matched || matched.status === 'in_progress')) {
+        if (endedRunForCleanup && existing.run && sameRun(existing.run, endedRunForCleanup)) return false;
+      }
+      if (insp.state === 'completed' && existing.status === 'in_progress') {
+        existing.status = insp.judgedClean ? 'clean' : 'issues_found';
+        if (!insp.judgedClean) {
+          if (existing.blocking_open.length === 0 && insp.mergedOpen?.length) existing.blocking_open = [...insp.mergedOpen];
+          else if (existing.blocking_open.length === 0) existing.unlocated_blocking = true;
+        }
+        if (!existing.completed_at) existing.completed_at = insp.completedAt ?? existing.started_at;
+      }
+      return true;
+    });
 
     const outCanon = canonicalPath(opts.out);
     const ledgerCanon = canonicalPath(opts.ledger);

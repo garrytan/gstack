@@ -7,7 +7,7 @@
  * thread id against an owner-maintained thread cohort).
  */
 import { spawnSync } from './spawn-sync';
-import { ARTIFACT_SCHEMAS, checkSchema, type ShipReceipt, type ValidationError } from './headless-artifacts';
+import { ARTIFACT_SCHEMAS, checkSchema, ciBindingProblem, type ShipReceipt, type ValidationError } from './headless-artifacts';
 import { agentNotesOrBody, splitAgentNotes, withAgentNotes } from './agent-notes';
 import { approvalSummary } from './approval-citations';
 import { FRAGMENT_README } from './changelog-fragments';
@@ -78,6 +78,7 @@ export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown; run
 export function validateReceipt(receipt: unknown): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
+  const ciIssue = receipt && typeof receipt === 'object' ? ciBindingProblem((receipt as Record<string, unknown>).ci) : undefined; if (ciIssue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.ci', message: ciIssue });
   const issue = receipt && typeof receipt === 'object' ? receiptReviewProblem(receipt) : undefined;
   if (issue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: issue });
   const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;

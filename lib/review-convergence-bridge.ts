@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel } from "./lab-provenance";
-import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
+import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, type UnclearedAncestorBlockerEntry } from "./review-convergence-voices";
 import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
@@ -339,6 +339,18 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
+  const ancestorBlockers = collectUnclearedAncestorStopBlockers(cwd, env, summary, ledger, args.isSupersededStop);
+  if (!ancestorBlockers.ok) {
+    return {
+      allowed: false,
+      optedOut: false,
+      capMode,
+      stopReasons: ["ancestor_blocker_lineage_unverifiable"],
+      reason: `convergence fail-closed: ${ancestorBlockers.reason}`,
+      lines: [],
+    };
+  }
+
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
     summary,
     ledger,
@@ -360,63 +372,48 @@ export function evaluateLiveConvergenceGate(
   }
 
   const decision = evaluateConvergence(derived.input);
+  return finalizeLiveConvergenceDecision(env, capMode, summary, derived.input, decision, ancestorBlockers.entries, persisted.state, args);
+}
+
+function finalizeLiveConvergenceDecision(
+  env: Env,
+  capMode: ReviewCapModeResolution,
+  summary: ShadowBranchSummary,
+  input: DecisionPointInput,
+  decision: ConvergenceDecision,
+  ancestorEntries: readonly UnclearedAncestorBlockerEntry[],
+  persistedState: Record<string, unknown> | null,
+  args: { postConvergenceNewHead?: boolean; requireNewCommitForOpenBlockers?: boolean; nowMs?: number },
+): LiveConvergenceGateResult {
+  const remainingBlockers = [...new Set([...summary.unresolved_blockers.filter((b) => b && b !== "?::"), ...ancestorEntries.map((e) => e.blocker)])].sort();
+  if (remainingBlockers.length > 0 && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {
+    return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], reason: `convergence fail-closed: unresolved ancestor blockers remain (${remainingBlockers.join(", ")})`, lines: [] };
+  }
   if (isConvergenceContinuationDecision(decision)) {
+    const unaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds);
+    if (unaccounted.length > 0) {
+      return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], reason: `convergence fail-closed: unaccounted ancestor unresolved_blockers (${unaccounted.join(", ")})`, lines: [] };
+    }
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
       && decision.dedup_summary.previous_deduped_open_count === 0
       && decision.dedup_summary.deduped_open_substantive_count > 0
-      && (
-        summary.revision.head === derived.input.current_head_sha
-        || (Boolean(derived.input.current_tree_sha) && summary.revision.tree === derived.input.current_tree_sha)
-      );
+      && (summary.revision.head === input.current_head_sha || (Boolean(input.current_tree_sha) && summary.revision.tree === input.current_tree_sha));
     if (sameUnfixedReviewedHead) {
-      return {
-        allowed: false,
-        optedOut: false,
-        capMode,
-        decision,
-        stopReasons: ["unfixed_blockers_on_reviewed_head"],
-        reason: "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
-        lines: [],
-      };
+      return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unfixed_blockers_on_reviewed_head"], reason: "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass", lines: [] };
     }
     const roundNum = decision.next_allowed_round!;
     return {
-      allowed: true,
-      optedOut: false,
-      capMode,
-      convergenceRound: roundNum,
-      decision,
-      stopReasons: [],
+      allowed: true, optedOut: false, capMode, convergenceRound: roundNum, decision, stopReasons: [],
       reason: `convergence continuation admitted: round=${roundNum} decision=${decision.decision}`,
-      lines: [
-        `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}`,
-      ],
+      lines: [`CONVERGENCE_CONTINUE: branch=${summary.branch} round=${roundNum} decision=${decision.decision} head=${summary.revision.head.slice(0, 12)} open_prev=${decision.dedup_summary.previous_deduped_open_count ?? "none"} open_now=${decision.dedup_summary.deduped_open_substantive_count}`],
     };
   }
-
   if (args.postConvergenceNewHead === true) {
-    const admitted = evaluatePostConvergenceNewHeadAdmission(
-      env,
-      summary,
-      capMode,
-      decision,
-      derived.input.rounds.at(-1),
-      persisted.state,
-      args.nowMs ?? Date.now(),
-    );
+    const admitted = evaluatePostConvergenceNewHeadAdmission(env, summary, capMode, decision, input.rounds.at(-1), persistedState, args.nowMs ?? Date.now());
     if (admitted) return admitted;
   }
-
   const stopCodes = decision.stop_reasons.length > 0 ? decision.stop_reasons.join(",") : decision.decision;
-  return {
-    allowed: false,
-    optedOut: false,
-    capMode,
-    decision,
-    stopReasons: decision.stop_reasons,
-    reason: `convergence stopped (${decision.decision}: ${stopCodes})`,
-    lines: [],
-  };
+  return { allowed: false, optedOut: false, capMode, decision, stopReasons: decision.stop_reasons, reason: `convergence stopped (${decision.decision}: ${stopCodes})`, lines: [] };
 }
 
 function evaluatePostConvergenceNewHeadAdmission(
@@ -431,6 +428,7 @@ function evaluatePostConvergenceNewHeadAdmission(
   if (
     (decision.decision !== "converged_zero_blockers" && decision.decision !== "advisory_only_no_extra_pass")
     || decision.dedup_summary.deduped_open_substantive_count !== 0
+    || summary.unresolved_blockers.some((b) => b && b !== "?::")
   ) {
     return null;
   }
@@ -571,6 +569,15 @@ export function checkActiveConvergenceGuard(
       allowed: false,
       reason: preservedSameHeadStop.reason,
     };
+  }
+  const guardLedger = args.ledger ?? { branch: args.summary.branch, slug: args.summary.slug, rounds: args.summary.records, stops: args.summary.stops };
+  const guardAnc = collectUnclearedAncestorStopBlockers(cwd, env, args.summary, guardLedger, args.isSupersededStop);
+  if (!guardAnc.ok) {
+    return { allowed: false, reason: `ancestor blocker lineage unverifiable (${guardAnc.reason})` };
+  }
+  const preservedAncestorBlocker = guardAnc.entries.find((e) => e.isStrictAncestor && e.isPreservedLocal);
+  if (preservedAncestorBlocker) {
+    return { allowed: false, reason: `unresolved ancestor stop blocker (${preservedAncestorBlocker.blocker}) from ${preservedAncestorBlocker.stopHead.slice(0, 12)}: ${preservedAncestorBlocker.reason}` };
   }
   if (args.hostedError) {
     return {

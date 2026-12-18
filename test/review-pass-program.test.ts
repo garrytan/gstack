@@ -68,11 +68,13 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(h.creates.filter(c => c.title === 'ship x3p1 specialist-batched')).toHaveLength(1);
 
     const b = repo();
-    const h2 = host(b.dir, b.env, { createThrows: t => (t.endsWith('specialist-batched') ? 'before' : undefined) });
+    let failBeforeOnce = true;
+    const h2 = host(b.dir, b.env, { createThrows: t => (t.endsWith('specialist-batched') && failBeforeOnce ? (failBeforeOnce = false, 'before') : undefined) });
     const input2 = { ...input, out: path.join(b.dir, '.state/run/p1'), pass: 'x4p1' };
     expect(await runPass(h2, input2)).toContain('create lost before it ran');
     const again = await runPass(h2, input2);
-    expect(again).toContain('STOP: specialist-batched was being created when the last program ended and 0 subagents carry its title');
+    expect(again).toContain('NEXT: judge');
+    expect(h2.creates.filter(c => c.title === 'ship x4p1 specialist-batched')).toHaveLength(1);
   }, 240_000);
 
   test('a failed reader stops the pass before the Red Team; a reader refused at the cap is queued and started later', async () => {

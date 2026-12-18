@@ -339,6 +339,30 @@ export function jsonSchema(name: ArtifactName): Record<string, unknown> {
 
 export interface ValidationError { code: ResultCodeName; path: string; message: string }
 
+const CI_PASS_STATES = new Set(['passed', 'pass', 'success', 'green', 'ok']);
+
+export function ciBindingProblem(ci: unknown): string | undefined {
+  if (!ci || typeof ci !== 'object' || Array.isArray(ci)) return undefined;
+  const obj = ci as Record<string, unknown>;
+  const checks = obj.checks && typeof obj.checks === 'object' && !Array.isArray(obj.checks)
+    ? obj.checks as Record<string, unknown> : undefined;
+  for (const [src, keys] of [[obj, ['passed', 'failed', 'skipped', 'pending', 'pass', 'fail']], ...(checks ? [[checks, ['pass', 'fail', 'pending', 'skipped']] as const] : [])] as const) {
+    for (const k of keys) {
+      const v = src[k];
+      if (v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) return `ci.${k} must be a non-negative integer`;
+    }
+  }
+  const rawState = typeof obj.state === 'string' ? obj.state : (typeof obj.status === 'string' ? obj.status : undefined);
+  const state = rawState?.trim().toLowerCase();
+  if (state && CI_PASS_STATES.has(state)) {
+    const failed = (typeof obj.failed === 'number' ? obj.failed : 0) + (typeof obj.fail === 'number' ? obj.fail : 0) + (checks && typeof checks.fail === 'number' ? checks.fail : 0);
+    const pending = (typeof obj.pending === 'number' ? obj.pending : 0) + (checks && typeof checks.pending === 'number' ? checks.pending : 0);
+    if (failed > 0) return `ci reports state=${rawState} with failed=${failed}`;
+    if (pending > 0) return `ci reports state=${rawState} with pending=${pending}`;
+  }
+  return undefined;
+}
+
 function typeOf(v: unknown): string {
   if (v === null) return 'null';
   if (Array.isArray(v)) return 'array';
