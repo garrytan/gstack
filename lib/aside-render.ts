@@ -692,7 +692,11 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
         fs.writeFileSync(scriptFile, expr, 'utf8');
         return (await run(['eval', scriptFile, ...extra, ...T])).replace(/\n$/, '');
       } finally {
-        fs.rmSync(scriptFile, { force: true });
+        try {
+          fs.rmSync(scriptFile, { force: true, maxRetries: 3 });
+        } catch (cleanupErr) {
+          log.push(`eval script cleanup deferred: ${(cleanupErr as Error).message}`);
+        }
       }
     };
     // Poll until truthy. A throw inside the page (e.g. `window.later.ok` before

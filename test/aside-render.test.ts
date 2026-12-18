@@ -335,6 +335,17 @@ describe('aside-render: browse fallback — command builders (pure)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('staged browse eval script paths under SAFE_TMP_DIR satisfy validateReadPath on every platform', () => {
+    const checkDir = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
+    const checkFile = path.join(checkDir, 'eval-0.js');
+    try {
+      fs.writeFileSync(checkFile, '1 + 1', 'utf8');
+      expect(() => validateReadPath(checkFile)).not.toThrow();
+    } finally {
+      fs.rmSync(checkDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('aside-render: live fallback render (needs a browse binary)', () => {
@@ -934,6 +945,9 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
       eval: `file="$1"; shift; out=""
         while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; esac; shift; done
         if [ ! -f "$file" ]; then echo "missing eval file: $file" >&2; exit 1; fi
+        # Prove per-call cleanup ran before this call: only the active eval-*.js file may exist in workDir.
+        count=$(ls -1 "$(dirname "$file")"/eval-*.js 2>/dev/null | wc -l | tr -d ' ')
+        if [ "$count" != "1" ]; then echo "expected 1 eval script in workDir, found $count" >&2; exit 1; fi
         printf '%s\n' "$file" >> "$LOG.eval-paths"
         cp "$file" "$LOG.eval-copy"
         if [ -n "$out" ]; then printf 'big-out-bytes' > "$out"
@@ -972,16 +986,6 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
     for (const p of evalPaths) {
       expect(p.startsWith(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'))).toBe(true);
       expect(fs.existsSync(p)).toBe(false);
-    }
-
-    // Verify a file placed in SAFE_TMP_DIR/gstack-render-browse-* satisfies browse's validateReadPath security gate.
-    const checkDir = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
-    const checkFile = path.join(checkDir, 'eval-0.js');
-    try {
-      fs.writeFileSync(checkFile, bigExpr, 'utf8');
-      expect(() => validateReadPath(checkFile)).not.toThrow();
-    } finally {
-      fs.rmSync(checkDir, { recursive: true, force: true });
     }
 
     // Failure path: temp script file and staging dir are still cleaned up and the tab is closed.

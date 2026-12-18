@@ -479,8 +479,9 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
   window.scrollTo(0, 0);
   const vw = innerWidth;
   const key = Symbol.for('gstack.designLint.savedStyles');
-  const g = window as unknown as Record<symbol, WeakMap<Element, Map<string, [string, string]>>>;
+  const g = window as unknown as Record<symbol, WeakMap<Element, Map<string, [string, string, string]>>>;
   const store = g[key] || (g[key] = new WeakMap());
+  const shorthands: Record<string, string> = { '-webkit-text-stroke-width': '-webkit-text-stroke', 'text-decoration-color': 'text-decoration', 'outline-style': 'outline' };
   const els = items.map((item) => document.querySelector(item.path) as HTMLElement | null);
   els.forEach((el, i) => {
     if (!el || !el.style) return;
@@ -490,13 +491,19 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
       ? [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']]
       : [['outline-style', 'none'], ['box-shadow', 'none']];
     for (const [k, v] of props) {
-      if (!saved.has(k)) saved.set(k, [el.style.getPropertyValue(k), el.style.getPropertyPriority(k)]);
+      if (!saved.has(k)) {
+        const val = el.style.getPropertyValue(k);
+        const sh = !val ? shorthands[k] : '';
+        const shVal = sh ? el.style.getPropertyValue(sh) : '';
+        if (sh && shVal) saved.set(k, [sh, shVal, el.style.getPropertyPriority(sh)]);
+        else saved.set(k, [k, val, el.style.getPropertyPriority(k)]);
+      }
       el.style.setProperty(k, v, 'important');
     }
   });
   return items.map((item, i) => {
     const el = els[i];
-    if (!el) return null;
+    if (!el || !el.style) return null;
     if (item.kind === 'text') {
       const r = el.getBoundingClientRect();
       const x = Math.max(0, r.left), y = Math.max(0, r.top + scrollY);
@@ -511,7 +518,7 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
 // sloplint-render pixelBehind's restore
 export function glRestore(P: Probes, items: PixelItem[]): number {
   const key = Symbol.for('gstack.designLint.savedStyles');
-  const g = window as unknown as Record<symbol, WeakMap<Element, Map<string, [string, string]>>>;
+  const g = window as unknown as Record<symbol, WeakMap<Element, Map<string, [string, string, string]>>>;
   const store = g[key];
   let n = 0;
   for (const item of items) {
@@ -526,8 +533,14 @@ export function glRestore(P: Probes, items: PixelItem[]): number {
         const prev = saved.get(k);
         if (!prev) continue;
         saved.delete(k);
-        if (prev[0]) el.style.setProperty(k, prev[0], prev[1]);
-        else el.style.removeProperty(k);
+        if (prev[0] !== k) {
+          el.style.removeProperty(k);
+          el.style.setProperty(prev[0], prev[1], prev[2]);
+        } else if (prev[1]) {
+          el.style.setProperty(k, prev[1], prev[2]);
+        } else {
+          el.style.removeProperty(k);
+        }
       }
       if (saved.size === 0) store.delete(el);
     }

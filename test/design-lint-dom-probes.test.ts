@@ -122,9 +122,9 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
       return {
         getPropertyValue: (prop: string) => {
           if (decomposeStroke && prop === '-webkit-text-stroke') {
-            const w = map.get('-webkit-text-stroke-width')?.value || '';
-            const c = map.get('-webkit-text-stroke-color')?.value || '';
-            return w && c ? `${w} ${c}` : w || c;
+            const w = map.get('-webkit-text-stroke-width');
+            const c = map.get('-webkit-text-stroke-color');
+            return w && c && w.priority === c.priority ? `${w.value} ${c.value}` : '';
           }
           return map.get(prop)?.value ?? '';
         },
@@ -170,13 +170,44 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
       'outline-style': ['dashed', 'important'],
       'box-shadow': ['0 2px 4px black', ''],
     }, true);
+    // Simulate CSS Custom Properties Level 1 §3.1 pending-substitution shorthands:
+    // longhands return "" while shorthand holds var(...), and mutating a longhand clears the shorthand.
+    const makeVarShorthandEl = (initial: Record<string, [string, string]>) => {
+      const map = new Map<string, Entry>();
+      const shorthands: Record<string, string> = {
+        '-webkit-text-stroke-width': '-webkit-text-stroke',
+        'text-decoration-color': 'text-decoration',
+        'outline-style': 'outline',
+      };
+      for (const [k, [v, p]] of Object.entries(initial)) map.set(k, { value: v, priority: p });
+      return {
+        style: {
+          getPropertyValue: (prop: string) => map.get(prop)?.value ?? '',
+          getPropertyPriority: (prop: string) => map.get(prop)?.priority ?? '',
+          setProperty: (prop: string, value: string, priority = '') => {
+            if (shorthands[prop]) map.delete(shorthands[prop]);
+            map.set(prop, { value, priority });
+          },
+          removeProperty: (prop: string) => { const prev = map.get(prop)?.value ?? ''; map.delete(prop); return prev; },
+        },
+        getBoundingClientRect: () => ({ left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }),
+      };
+    };
+    const varEl = makeVarShorthandEl({
+      '-webkit-text-stroke': ['var(--stroke)', 'important'],
+      'text-decoration': ['var(--dec)', ''],
+      outline: ['var(--ring)', 'important'],
+    });
+    const stylelessEl = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 50, bottom: 20, width: 50, height: 20 }) };
 
-    const nodes: Record<string, ReturnType<typeof makeEl>> = {
+    const nodes: Record<string, unknown> = {
       '#text': textEl,
       '#stroke-color': strokeColorOnlyEl,
       '#jsdom': jsdomEl,
       '#plain': plainEl,
       '#ring': ringEl,
+      '#var': varEl,
+      '#nostyle': stylelessEl,
     };
     const fakeWin = {
       scrollTo: () => {},
@@ -188,12 +219,18 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     };
     const P = new Function('window', 'document', 'innerWidth', 'scrollY', 'return ' + installScript())(fakeWin, fakeDoc, 1280, 0);
 
+    // Calling restore before hide must not wipe existing inline styles, and missing/styleless elements yield null rects.
+    expect(P.restore(P, [{ path: '#text', kind: 'text' }, { path: '#missing', kind: 'text' }, { path: '#nostyle', kind: 'text' }])).toBe(1);
+    expect(textEl.style.getPropertyValue('color')).toBe('#777');
+    expect(P.hide(P, [{ path: '#missing', kind: 'text' }, { path: '#nostyle', kind: 'text' }])).toEqual([null, null]);
+
     const textItems = [
       { path: '#text', kind: 'text' },
       { path: '#text', kind: 'text' },
       { path: '#stroke-color', kind: 'text' },
       { path: '#jsdom', kind: 'text' },
       { path: '#plain', kind: 'text' },
+      { path: '#var', kind: 'text' },
     ];
     P.hide(P, textItems);
 
@@ -238,7 +275,15 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
       expect(plainEl.style.getPropertyPriority(k)).toBe('');
     }
 
-    const ringItems = [{ path: '#ring', kind: 'ring', pad: 4 }];
+    expect(varEl.style.getPropertyValue('-webkit-text-stroke')).toBe('var(--stroke)');
+    expect(varEl.style.getPropertyPriority('-webkit-text-stroke')).toBe('important');
+    expect(varEl.style.getPropertyValue('text-decoration')).toBe('var(--dec)');
+    expect(varEl.style.getPropertyPriority('text-decoration')).toBe('');
+    expect(varEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('');
+    expect(varEl.style.getPropertyValue('text-decoration-color')).toBe('');
+    expect(varEl.style.getPropertyValue('outline')).toBe('var(--ring)');
+
+    const ringItems = [{ path: '#ring', kind: 'ring', pad: 4 }, { path: '#var', kind: 'ring', pad: 4 }];
     P.hide(P, ringItems);
     expect(ringEl.style.getPropertyValue('outline-style')).toBe('none');
     expect(ringEl.style.getPropertyPriority('outline-style')).toBe('important');
@@ -253,6 +298,9 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     expect(ringEl.style.getPropertyPriority('box-shadow')).toBe('');
     expect(ringEl.style.getPropertyValue('color')).toBe('#222');
     expect(ringEl.style.getPropertyPriority('color')).toBe('important');
+    expect(varEl.style.getPropertyValue('outline')).toBe('var(--ring)');
+    expect(varEl.style.getPropertyPriority('outline')).toBe('important');
+    expect(varEl.style.getPropertyValue('outline-style')).toBe('');
   });
 });
 
@@ -485,7 +533,7 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
       '<!doctype html><html><body><p id="p" style="color: rgb(120, 120, 120) !important; text-shadow: 1px 1px 0px rgb(0, 0, 0); -webkit-text-stroke: 2px rgb(255, 0, 0) !important; text-decoration-color: rgb(10, 20, 30) !important; box-shadow: 0px 0px 0px 2px rgb(0, 85, 255) !important;">Sample</p></body></html>',
     );
     const choice = engine();
-    if (!choice.engine) return;
+    if (!choice.engine) throw new Error('expected browser engine: ' + choice.error);
     const runner = choice.engine === 'browse' ? (s: RenderSpec) => renderWithBrowse(s, choice.bin) : render;
     const res = await runner({
       file,
