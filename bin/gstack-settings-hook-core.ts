@@ -395,26 +395,53 @@ export function gsOwnedRow(cmd: unknown, event: string, matcher: string): KnownH
   return row;
 }
 
-export function gsWinPath(p: string): string {
+export function gsWinPath(p: string, platform: NodeJS.Platform = process.platform): string {
   // Git Bash writes MSYS-form paths (/c/Users/...) into settings.json, but
   // native bun resolves them drive-relative (C:\c\Users\...) -- translate for
   // fs calls only; stored commands keep the form the firing shell expects.
-  if (process.platform === "win32" && /^\/[A-Za-z]\//.test(p)) {
+  if (platform === "win32" && /^\/[A-Za-z]\//.test(p)) {
     return p.charAt(1) + ":" + p.slice(2);
   }
   return p;
 }
 
-export function gsCallerCwd(): string {
+export function gsCallerCwd(platform: NodeJS.Platform = process.platform): string {
   const raw = process.env.GSTACK_CALLER_CWD;
-  return raw ? gsWinPath(raw) : process.cwd();
+  if (!raw) return process.cwd();
+  if (platform === "win32" && /^\/[A-Za-z]$/.test(raw)) return raw.charAt(1) + ":/";
+  return gsWinPath(raw, platform);
 }
 
-export function gsResolveCallerPath(raw: string): string {
-  const win = gsWinPath(raw);
+export function gsResolveCallerPath(
+  raw: string,
+  platform: NodeJS.Platform = process.platform,
+  base: string = gsCallerCwd(platform),
+): string {
+  const win = gsWinPath(raw, platform);
   if (!win) return "";
-  if (path.isAbsolute(win) || /^[A-Za-z]:[\\/]/.test(win)) return win;
-  return path.resolve(gsCallerCwd(), win);
+  if (platform === "win32") {
+    if (/^[A-Za-z]:[\\/]/.test(win) || /^[\\/]{2}/.test(win)) return win;
+    const cwd = /^\/[A-Za-z]$/.test(base) ? base.charAt(1) + ":/" : gsWinPath(base, platform);
+    if (/^[\\/]/.test(win)) {
+      const rootMatch = cwd.match(/^([A-Za-z]:|[\\/]{2}[^\\/]+[\\/][^\\/]+)/);
+      return rootMatch ? rootMatch[1] + win : path.win32.resolve(cwd, win);
+    }
+    const driveRel = win.match(/^([A-Za-z]):(.*)$/);
+    if (driveRel) {
+      if (cwd.length >= 2 && cwd[1] === ":" && cwd[0].toLowerCase() === driveRel[1].toLowerCase()) {
+        if (!driveRel[2]) return cwd;
+        const sep = /[\\/]$/.test(cwd) ? "" : cwd.includes("/") && !cwd.includes("\\") ? "/" : "\\";
+        return cwd + sep + driveRel[2];
+      }
+      return win;
+    }
+    if (!cwd) return win;
+    const sep = /[\\/]$/.test(cwd) ? "" : cwd.includes("/") && !cwd.includes("\\") ? "/" : "\\";
+    return cwd + sep + win;
+  }
+  if (win.startsWith("/")) return win;
+  if (!base) return win;
+  return base + (base.endsWith("/") ? "" : "/") + win;
 }
 
 export function gsResolveSettingsPath(input: string): string {
