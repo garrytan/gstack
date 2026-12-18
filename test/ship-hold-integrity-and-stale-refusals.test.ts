@@ -17,6 +17,7 @@ import {
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
 import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { persist as persistQueueRecord, repoIdentity } from '../crew/lib/ship-queue-train-record';
@@ -2724,5 +2725,64 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     } finally {
       cleanupRestamp(forkFx.repo);
     }
+  }, 60_000);
+
+  test('same-HEAD persisted_state_corrupt_json is not shadowed by gstack-ship-receipt stop and live corrupt state fails closed until cleared', () => {
+    const fx = makeFixture('feat/corrupt-json-stop-shadow');
+    const stateFile = convergenceStatePath(fx.env, fx.slug, fx.branch);
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(stateFile, '{"pilot_config": {broken json');
+
+    fs.mkdirSync(path.dirname(fx.reviewLog), { recursive: true });
+    fs.appendFileSync(fx.reviewLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1,
+      commit: fx.c1.head.slice(0, 7), commit_full: fx.c1.head, tree: fx.c1.tree,
+      status: 'issues_found', completed: true, converged: false,
+      issues_found: 0, critical: 0, informational: 0, findings: [],
+      review_binding: { state: 'incomplete', start_wtree: fx.c1.tree, end_wtree: fx.c1.tree },
+      timestamp: '2026-12-17T10:00:00.000Z',
+    }) + '\n');
+    recordCapRefusal(fx.repo, fx.env, {
+      reason: 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json',
+      base: 'main',
+    });
+    const bodyPath = path.join(fx.root, 'pr-corrupt.md');
+    fs.writeFileSync(bodyPath, '## Summary\n\nCorrupt state test.\n');
+    const stopRes = fx.runBin(SHIP_RECEIPT, [
+      'stop', '--body', bodyPath, '--run', 'corrupt-stop-1',
+      '--since', '2026-12-17T00:00:00Z',
+      '--reason', 'PR_ROUND_CAP: convergence fail-closed: persisted_state_corrupt_json',
+    ]);
+    expect(stopRes.code, stopRes.err).toBe(0);
+    const bodyAfterStop = fs.readFileSync(bodyPath, 'utf8');
+
+    // 1. Live corrupt convergence-state.json blocks same-HEAD c1 even after cmdStop appends source:'stop'
+    const c1WhileCorrupt = unresolvedCapStopAt(fx.repo, fx.env, {
+      branch: fx.branch, head: fx.c1.head, body: bodyAfterStop, base: 'main',
+    });
+    expect(c1WhileCorrupt.blocked).toBe(true);
+    if (c1WhileCorrupt.blocked) expect(c1WhileCorrupt.reason).toContain('persisted_state_corrupt_json');
+
+    // 2. Live corrupt convergence-state.json also blocks c2 until the corrupt file on disk is repaired/removed
+    const c2 = fx.commit('src/corrupt-fix.ts', 'export const fixed = true;\n', 'follow-up c2');
+    const c2WhileCorrupt = unresolvedCapStopAt(fx.repo, fx.env, {
+      branch: fx.branch, head: c2.head, body: bodyAfterStop, base: 'main',
+    });
+    expect(c2WhileCorrupt.blocked).toBe(true);
+    if (c2WhileCorrupt.blocked) expect(c2WhileCorrupt.reason).toContain('persisted_state_corrupt_json');
+
+    // 3. Even after removing corrupt convergence-state.json, unreviewed same-HEAD c1 stays blocked (trailing source:'stop' cannot shadow c1 cap-refusal)
+    fs.rmSync(stateFile, { force: true });
+    const c1AfterRm = unresolvedCapStopAt(fx.repo, fx.env, {
+      branch: fx.branch, head: fx.c1.head, body: bodyAfterStop, base: 'main',
+    });
+    expect(c1AfterRm.blocked).toBe(true);
+
+    // 4. Clean follow-up c2 with healthy disk state unblocks cleanly
+    fx.appendCleanReview(c2, 2, '2026-12-17T12:00:00.000Z');
+    const c2Clean = unresolvedCapStopAt(fx.repo, fx.env, {
+      branch: fx.branch, head: c2.head, body: bodyAfterStop, base: 'main',
+    });
+    expect(c2Clean.blocked).toBe(false);
   }, 60_000);
 });

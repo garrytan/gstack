@@ -24,6 +24,7 @@ import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
+import { isPersistedRollbackActive } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
@@ -2809,6 +2810,19 @@ export function unresolvedCapStopAt(
   const getRuled = () => (ruledCache ??= canReadApprovals ? readRuledNotes(cwd, env, effectiveBranch) : []);
   const getGated = () => (gatedCache ??= canReadApprovals ? readGateDispositions(cwd, env, effectiveBranch) : []);
 
+  const liveSlug = summary?.slug ?? resolveSlug(cwd, env);
+  const liveBranch = summary?.branch ?? effectiveBranch;
+  if (liveBranch) {
+    const livePersisted = isPersistedRollbackActive(env, liveSlug, liveBranch);
+    if (livePersisted.active) {
+      return {
+        blocked: true,
+        reason: `persisted convergence state lock on ${liveBranch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${livePersisted.reason ?? 'persisted_rollback_active'})`,
+        blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+      };
+    }
+  }
+
   if (summary) {
     if (summary.external_prior_hard_stop_locked === true) {
       return {
@@ -2821,10 +2835,10 @@ export function unresolvedCapStopAt(
     const permanentStop = summary.stops
       .filter(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);
+    const sameRevStops = summary.stops
+      .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary, env));
     const preservedStop = !permanentStop
-      ? summary.stops
-          .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree)) && isPreservedMachineLocalStopReason(s.reason) && !isSupersededCapRefusal(s, stopRev, summary, env))
-          .at(-1)
+      ? sameRevStops.filter(s => isPreservedMachineLocalStopReason(s.reason)).at(-1)
       : undefined;
     if (preservedStop) {
       return {
@@ -2833,9 +2847,7 @@ export function unresolvedCapStopAt(
         blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
       };
     }
-    const latestStop = permanentStop ?? summary.stops
-      .filter(s => isAuthoritativeForChannel(s, env) && (s.head === head || (tree && s.tree === tree)) && !isSupersededCapRefusal(s, stopRev, summary, env))
-      .at(-1);
+    const latestStop = permanentStop ?? sameRevStops.at(-1);
     const latestIsPermanent = Boolean(permanentStop);
     const cleanAfterStop = !latestIsPermanent && Boolean(latestStop) && summary.records.some(
       r => isAuthoritativeForChannel(r, env) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
@@ -2865,7 +2877,9 @@ export function unresolvedCapStopAt(
           blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
         };
       }
-      if ((latestStop.source === 'cap-refusal' || (stopHadLegacyPlaceholder && summary.rounds >= summary.cap)) && !exactEvidenceValid && !allStopBlockersDispositioned) {
+      const hasSameRevCapRefusal = sameRevStops.some(s => s.source === 'cap-refusal');
+      const hasSameRevCorruptStop = sameRevStops.some(s => /persisted_state_corrupt_json/i.test(s.reason ?? ''));
+      if ((latestStop.source === 'cap-refusal' || hasSameRevCapRefusal || hasSameRevCorruptStop || (stopHadLegacyPlaceholder && summary.rounds >= summary.cap)) && !exactEvidenceValid && !allStopBlockersDispositioned) {
         const ruledClear = checkRuledEditsCapClear(cwd, env, summary, head, tree, opts);
         if (!ruledClear.cleared) {
           return {
