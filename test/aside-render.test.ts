@@ -1007,6 +1007,7 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
     const realRm = fs.rmSync;
     const leakedDirs = new Set<string>();
 
+    try {
     // Case 1: transient EBUSY on per-call eval-*.js only (workDir cleanup succeeds).
     {
       const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
@@ -1069,7 +1070,9 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
       }
     }
 
-    for (const d of leakedDirs) realRm(d, { recursive: true, force: true });
+    } finally {
+      for (const d of leakedDirs) realRm(d, { recursive: true, force: true });
+    }
   });
 
   test('"JS execution blocked" from the daemon → the cookie-import explanation with the $B stop remedy; the console hook degrades quietly', async () => {

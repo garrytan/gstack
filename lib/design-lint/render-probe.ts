@@ -479,22 +479,33 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
   window.scrollTo(0, 0);
   const vw = innerWidth;
   const key = Symbol.for('gstack.designLint.savedStyles');
-  const g = window as unknown as Record<symbol, WeakMap<Element, { raw: string | null; text: boolean; ring: boolean }>>;
+  type Saved = { raw: string | null; css: string; props: Array<[string, string, string, string]>; text: boolean; ring: boolean };
+  const g = window as unknown as Record<symbol, WeakMap<Element, Saved>>;
   const store = g[key] || (g[key] = new WeakMap());
+  const shorthands: Record<string, string> = { '-webkit-text-stroke-width': '-webkit-text-stroke', 'text-decoration-color': 'text-decoration', 'outline-style': 'outline' };
+  const allProps = ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color', 'outline-style', 'box-shadow'];
   const els = items.map((item) => document.querySelector(item.path) as HTMLElement | null);
   els.forEach((el, i) => {
     if (!el || !el.style) return;
     let entry = store.get(el);
     if (!entry) {
-      entry = { raw: el.getAttribute('style'), text: false, ring: false };
+      const props: Array<[string, string, string, string]> = allProps.map((k) => {
+        const val = el.style.getPropertyValue(k);
+        const sh = !val ? shorthands[k] : '';
+        const shVal = sh ? el.style.getPropertyValue(sh) : '';
+        return sh && shVal
+          ? [k, sh, shVal, el.style.getPropertyPriority(sh)]
+          : [k, k, val, el.style.getPropertyPriority(k)];
+      });
+      entry = { raw: el.getAttribute('style'), css: el.style.cssText, props, text: false, ring: false };
       store.set(el, entry);
     }
     const kind = items[i].kind === 'text' ? 'text' : 'ring';
     entry[kind] = true;
-    const props: Array<[string, string]> = kind === 'text'
+    const hideProps: Array<[string, string]> = kind === 'text'
       ? [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']]
       : [['outline-style', 'none'], ['box-shadow', 'none']];
-    for (const [k, v] of props) el.style.setProperty(k, v, 'important');
+    for (const [k, v] of hideProps) el.style.setProperty(k, v, 'important');
   });
   return items.map((item, i) => {
     const el = els[i];
@@ -513,7 +524,8 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
 // sloplint-render pixelBehind's restore
 export function glRestore(P: Probes, items: PixelItem[]): number {
   const key = Symbol.for('gstack.designLint.savedStyles');
-  const g = window as unknown as Record<symbol, WeakMap<Element, { raw: string | null; text: boolean; ring: boolean }>>;
+  type Saved = { raw: string | null; css: string; props: Array<[string, string, string, string]>; text: boolean; ring: boolean };
+  const g = window as unknown as Record<symbol, WeakMap<Element, Saved>>;
   const store = g[key];
   let n = 0;
   for (const item of items) {
@@ -523,8 +535,29 @@ export function glRestore(P: Probes, items: PixelItem[]): number {
     const kind = item.kind === 'text' ? 'text' : 'ring';
     if (entry && entry[kind]) {
       entry[kind] = false;
-      if (entry.raw === null) el.removeAttribute('style');
-      else el.setAttribute('style', entry.raw);
+      const before = el.style.cssText;
+      if (entry.raw === null) {
+        // Flush Blink's lazy dirty inline-style attribute before removing it so no phantom style="" remains.
+        el.getAttribute('style');
+        el.removeAttribute('style');
+      } else {
+        el.setAttribute('style', entry.raw);
+      }
+      const blocked = entry.raw === null
+        ? el.style.cssText !== ''
+        : (before !== entry.css && el.style.cssText === before);
+      if (blocked) {
+        for (const [k, target, val, pri] of entry.props) {
+          if (target !== k) {
+            el.style.removeProperty(k);
+            el.style.setProperty(target, val, pri);
+          } else if (val) {
+            el.style.setProperty(k, val, pri);
+          } else {
+            el.style.removeProperty(k);
+          }
+        }
+      }
       if (entry.text) {
         for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']] as const) {
           el.style.setProperty(k, v, 'important');

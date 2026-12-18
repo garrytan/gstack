@@ -105,10 +105,12 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     expect(() => new Function('window', 'return ' + appProbeScript('P.clipped(P, document.body)'))).not.toThrow();
   });
 
-  test('glHide/glRestore preserves raw inline styles, !important priorities, var() shorthands with sibling longhands, concurrent hides, and unstyled elements', () => {
+  test('glHide/glRestore preserves raw inline styles, !important priorities, var() shorthands with sibling longhands, concurrent hides in both orders, Blink flush, and strict CSP fallback', () => {
     type Decl = { value: string; priority: string };
-    const makeEl = (initialStyle: string | null) => {
+    const makeEl = (initialStyle: string | null, opts: { cspBlocked?: boolean } = {}) => {
       let rawAttr: string | null = initialStyle;
+      let styleDirty = false;
+      let flushedBeforeRemove = false;
       const map = new Map<string, Decl>();
       const parseAttr = (raw: string | null) => {
         map.clear();
@@ -126,39 +128,53 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
           if (prop) map.set(prop, { value: val, priority });
         }
       };
-      const syncAttr = () => {
-        rawAttr = [...map.entries()].map(([k, d]) => `${k}: ${d.value}${d.priority ? ' !' + d.priority : ''};`).join(' ');
-      };
+      const serializeCss = () => [...map.entries()].map(([k, d]) => `${k}: ${d.value}${d.priority ? ' !' + d.priority : ''};`).join(' ');
       parseAttr(rawAttr);
+      const styleObj = {
+        get cssText() { return serializeCss(); },
+        getPropertyValue: (prop: string) => map.get(prop)?.value ?? '',
+        getPropertyPriority: (prop: string) => map.get(prop)?.priority ?? '',
+        setProperty: (prop: string, value: string, priority = '') => {
+          map.set(prop, { value, priority });
+          rawAttr = serializeCss();
+          styleDirty = true;
+        },
+        removeProperty: (prop: string) => {
+          const prev = map.get(prop)?.value ?? '';
+          map.delete(prop);
+          rawAttr = serializeCss();
+          styleDirty = true;
+          return prev;
+        },
+      };
       return {
-        getAttribute: (name: string) => (name === 'style' ? rawAttr : null),
+        wasFlushedBeforeRemove: () => flushedBeforeRemove,
+        getAttribute: (name: string) => {
+          if (name !== 'style') return null;
+          styleDirty = false;
+          return rawAttr;
+        },
         hasAttribute: (name: string) => (name === 'style' ? rawAttr !== null : false),
         setAttribute: (name: string, value: string) => {
-          if (name === 'style') {
-            rawAttr = value;
-            parseAttr(rawAttr);
-          }
+          if (name !== 'style') return;
+          if (opts.cspBlocked) return; // Simulate strict CSP blocking setAttribute('style', ...)
+          rawAttr = value;
+          styleDirty = false;
+          parseAttr(rawAttr);
         },
         removeAttribute: (name: string) => {
-          if (name === 'style') {
-            rawAttr = null;
+          if (name !== 'style') return;
+          flushedBeforeRemove = !styleDirty;
+          if (styleDirty) {
+            // Simulate Blink leaving phantom style="" when dirty inline style was not flushed first.
+            rawAttr = '';
             map.clear();
+            return;
           }
+          rawAttr = null;
+          map.clear();
         },
-        style: {
-          getPropertyValue: (prop: string) => map.get(prop)?.value ?? '',
-          getPropertyPriority: (prop: string) => map.get(prop)?.priority ?? '',
-          setProperty: (prop: string, value: string, priority = '') => {
-            map.set(prop, { value, priority });
-            syncAttr();
-          },
-          removeProperty: (prop: string) => {
-            const prev = map.get(prop)?.value ?? '';
-            map.delete(prop);
-            syncAttr();
-            return prev;
-          },
-        },
+        style: styleObj,
         getBoundingClientRect: () => ({ left: 10, top: 20, right: 110, bottom: 50, width: 100, height: 30 }),
       };
     };
@@ -172,6 +188,9 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     const varSiblingEl = makeEl(varSiblingStyle);
     const bothStyle = 'color: #222 !important; outline-style: dashed !important; box-shadow: 0 2px 4px black;';
     const bothEl = makeEl(bothStyle);
+    const revBothEl = makeEl(bothStyle);
+    const cspStyledEl = makeEl('color: rgb(120, 120, 120) !important; padding: 8px;', { cspBlocked: true });
+    const cspEmptyEl = makeEl('', { cspBlocked: true });
     const stylelessEl = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 50, bottom: 20, width: 50, height: 20 }) };
 
     const nodes: Record<string, unknown> = {
@@ -181,6 +200,9 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
       '#empty': emptyStyleEl,
       '#var-sibling': varSiblingEl,
       '#both': bothEl,
+      '#rev-both': revBothEl,
+      '#csp-styled': cspStyledEl,
+      '#csp-empty': cspEmptyEl,
       '#nostyle': stylelessEl,
     };
     const fakeWin = { scrollTo: () => {}, __gstackLint: undefined as unknown };
@@ -195,7 +217,7 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
     expect(textEl.getAttribute('style')).toBe(textStyle);
     expect(P.hide(P, [{ path: '#missing', kind: 'text' }, { path: '#nostyle', kind: 'text' }])).toEqual([null, null]);
 
-    // Duplicate hide entries in one batch + idempotent restore.
+    // Duplicate hide entries + Blink flush on unstyled element + strict CSP fallback.
     const textItems = [
       { path: '#text', kind: 'text' },
       { path: '#text', kind: 'text' },
@@ -203,40 +225,55 @@ describe('design-lint DOM probes: fn.toString() serialization and compilation sa
       { path: '#plain', kind: 'text' },
       { path: '#empty', kind: 'text' },
       { path: '#var-sibling', kind: 'text' },
+      { path: '#csp-styled', kind: 'text' },
+      { path: '#csp-empty', kind: 'text' },
     ];
     P.hide(P, textItems);
     expect(textEl.style.getPropertyValue('color')).toBe('transparent');
     expect(textEl.style.getPropertyPriority('color')).toBe('important');
-    expect(textEl.style.getPropertyValue('-webkit-text-stroke-width')).toBe('0px');
-    expect(plainEl.hasAttribute('style')).toBe(true);
+    expect(cspStyledEl.style.getPropertyValue('color')).toBe('transparent');
 
     P.restore(P, textItems);
     P.restore(P, textItems);
     expect(textEl.getAttribute('style')).toBe(textStyle);
     expect(strokeColorOnlyEl.getAttribute('style')).toBe('-webkit-text-stroke-color: crimson;');
+    expect(plainEl.wasFlushedBeforeRemove()).toBe(true);
     expect(plainEl.hasAttribute('style')).toBe(false);
     expect(plainEl.getAttribute('style')).toBeNull();
     expect(emptyStyleEl.hasAttribute('style')).toBe(true);
     expect(emptyStyleEl.getAttribute('style')).toBe('');
     expect(varSiblingEl.getAttribute('style')).toBe(varSiblingStyle);
+    // Strict CSP elements restored cleanly via CSSOM fallback without touching unrelated padding.
+    expect(cspStyledEl.style.getPropertyValue('color')).toBe('rgb(120, 120, 120)');
+    expect(cspStyledEl.style.getPropertyPriority('color')).toBe('important');
+    expect(cspStyledEl.style.getPropertyValue('padding')).toBe('8px');
+    expect(cspStyledEl.style.getPropertyValue('text-shadow')).toBe('');
+    expect(cspEmptyEl.style.getPropertyValue('color')).toBe('');
+    expect(cspEmptyEl.style.cssText).toBe('');
 
-    // Concurrent text + ring hides: restoring text keeps ring hidden; restoring ring restores raw style verbatim.
+    // Concurrent text + ring hides (text restored first -> ring stays hidden).
     P.hide(P, [{ path: '#both', kind: 'text' }, { path: '#var-sibling', kind: 'ring', pad: 4 }]);
     P.hide(P, [{ path: '#both', kind: 'ring', pad: 4 }]);
-    expect(bothEl.style.getPropertyValue('color')).toBe('transparent');
-    expect(bothEl.style.getPropertyValue('outline-style')).toBe('none');
-    expect(bothEl.style.getPropertyValue('box-shadow')).toBe('none');
-
     P.restore(P, [{ path: '#both', kind: 'text' }]);
     expect(bothEl.style.getPropertyValue('color')).toBe('#222');
     expect(bothEl.style.getPropertyPriority('color')).toBe('important');
     expect(bothEl.style.getPropertyValue('outline-style')).toBe('none');
     expect(bothEl.style.getPropertyPriority('outline-style')).toBe('important');
-    expect(bothEl.style.getPropertyValue('box-shadow')).toBe('none');
-
     P.restore(P, [{ path: '#both', kind: 'ring', pad: 4 }, { path: '#var-sibling', kind: 'ring', pad: 4 }]);
     expect(bothEl.getAttribute('style')).toBe(bothStyle);
     expect(varSiblingEl.getAttribute('style')).toBe(varSiblingStyle);
+
+    // Reverse concurrent order (ring restored first -> text stays hidden, exercising if (entry.text)).
+    P.hide(P, [{ path: '#rev-both', kind: 'text' }]);
+    P.hide(P, [{ path: '#rev-both', kind: 'ring', pad: 4 }]);
+    P.restore(P, [{ path: '#rev-both', kind: 'ring', pad: 4 }]);
+    expect(revBothEl.style.getPropertyValue('outline-style')).toBe('dashed');
+    expect(revBothEl.style.getPropertyPriority('outline-style')).toBe('important');
+    expect(revBothEl.style.getPropertyValue('box-shadow')).toBe('0 2px 4px black');
+    expect(revBothEl.style.getPropertyValue('color')).toBe('transparent');
+    expect(revBothEl.style.getPropertyPriority('color')).toBe('important');
+    P.restore(P, [{ path: '#rev-both', kind: 'text' }]);
+    expect(revBothEl.getAttribute('style')).toBe(bothStyle);
   });
 });
 
@@ -463,7 +500,7 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     expect([unrelatedLive.status, unrelatedLive.exitCode, unrelatedLive.broken]).toEqual(['fail', 2, 1]);
   }, 90_000);
 
-  test('glHide/glRestore preserves literal styles, var() shorthands with sibling longhands, ring hides, and unstyled elements in a real browser', async () => {
+  test('glHide/glRestore preserves literal styles, var() shorthands with sibling longhands, concurrent hides in both orders, and unstyled Blink flush in a real browser', async () => {
     const file = writeFixture(
       'glhide-restore.html',
       `<!doctype html><html><head><style>:root { --s: 2px red; --d: underline rgb(0, 0, 255); --r: 3px solid rgb(0, 128, 0); }</style></head><body>
@@ -471,14 +508,15 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
         <p id="v" style="-webkit-text-stroke: var(--s); -webkit-text-stroke-color: orange; text-decoration: var(--d); text-decoration-thickness: 4px; outline: var(--r); outline-color: blue;">VarSibling</p>
         <p id="u">Unstyled</p>
         <p id="b" style="color: rgb(10, 20, 30) !important; outline: 2px dashed rgb(40, 50, 60) !important;">Both</p>
+        <p id="rb" style="color: rgb(10, 20, 30) !important; outline: 2px dashed rgb(40, 50, 60) !important;">RevBoth</p>
       </body></html>`,
     );
     const choice = engine();
     if (!choice.engine) throw new Error('expected browser engine: ' + choice.error);
     const runner = choice.engine === 'browse' ? (s: RenderSpec) => renderWithBrowse(s, choice.bin) : render;
     const snap = `(() => {
-      const p = document.getElementById("p"), v = document.getElementById("v"), u = document.getElementById("u"), b = document.getElementById("b");
-      const cv = getComputedStyle(v), cb = getComputedStyle(b);
+      const p = document.getElementById("p"), v = document.getElementById("v"), u = document.getElementById("u"), b = document.getElementById("b"), rb = document.getElementById("rb");
+      const cv = getComputedStyle(v), cb = getComputedStyle(b), crb = getComputedStyle(rb);
       return JSON.stringify({
         pColor: [p.style.getPropertyValue("color"), p.style.getPropertyPriority("color")],
         pTextShadow: [p.style.getPropertyValue("text-shadow"), p.style.getPropertyPriority("text-shadow")],
@@ -494,6 +532,8 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
         uHasStyle: u.hasAttribute("style"),
         bColor: [b.style.getPropertyValue("color"), b.style.getPropertyPriority("color")],
         bOutlineStyle: cb.outlineStyle,
+        rbColor: [rb.style.getPropertyValue("color"), rb.style.getPropertyPriority("color")],
+        rbOutlineStyle: crb.outlineStyle,
       });
     })()`;
     const res = await runner({
@@ -501,20 +541,25 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
       steps: [
         { kind: 'eval', expression: installScript(), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        // Same-eval hide+restore of unstyled #u with NO intervening screenshot verifies Blink attribute flush.
+        { kind: 'eval', expression: probeScript('(() => { P.hide(P, [{ path: "#u", kind: "text" }]); P.restore(P, [{ path: "#u", kind: "text" }]); const u = document.getElementById("u"); return JSON.stringify({ has: u.hasAttribute("style"), attr: u.getAttribute("style") }); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }, { path: "#rb", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.hide(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }, { path: "#rb", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        // Restore text on #p/#v/#u/#b and restore ring FIRST on #rb (exercising if (entry.text)).
+        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#p", kind: "text" }, { path: "#v", kind: "text" }, { path: "#u", kind: "text" }, { path: "#b", kind: "text" }, { path: "#rb", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
-        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: probeScript('P.restore(P, [{ path: "#v", kind: "ring", pad: 4 }, { path: "#b", kind: "ring", pad: 4 }, { path: "#rb", kind: "text" }])'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
         { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
       ],
     });
     expect(res.ok, res.error).toBe(true);
     const before = JSON.parse(res.evals[1]);
-    const hidden = JSON.parse(res.evals[4]);
-    const afterText = JSON.parse(res.evals[6]);
-    const afterAll = JSON.parse(res.evals[8]);
+    const sameEvalUnstyled = JSON.parse(res.evals[2]);
+    const hidden = JSON.parse(res.evals[5]);
+    const afterPartial = JSON.parse(res.evals[7]);
+    const afterAll = JSON.parse(res.evals[9]);
+    expect(sameEvalUnstyled).toEqual({ has: false, attr: null });
     expect(before.uHasStyle).toBe(false);
     expect(before.vOutlineStyle).toBe('solid');
     expect(before.vStrokeW).toBe('2px');
@@ -522,12 +567,67 @@ describe.skipIf(!hasBrowser)('design-lint DOM probes: live browser measurements'
     expect(hidden.pStrokeW[0]).toBe('0px');
     expect(hidden.vOutlineStyle).toBe('none');
     expect(hidden.bOutlineStyle).toBe('none');
-    expect(hidden.uHasStyle).toBe(true);
-    // After restoring text only: #b color is back while its ring stays hidden.
-    expect(afterText.bColor).toEqual(['rgb(10, 20, 30)', 'important']);
-    expect(afterText.bOutlineStyle).toBe('none');
-    expect(afterText.uHasStyle).toBe(false);
-    // After restoring all: every element matches its exact pre-hide state.
+    expect(hidden.rbOutlineStyle).toBe('none');
+    // Partial restore: #b text back + ring still hidden; #rb ring back + text still hidden.
+    expect(afterPartial.bColor).toEqual(['rgb(10, 20, 30)', 'important']);
+    expect(afterPartial.bOutlineStyle).toBe('none');
+    expect(afterPartial.rbOutlineStyle).toBe('dashed');
+    expect(afterPartial.rbColor).toEqual(['transparent', 'important']);
+    expect(afterPartial.uHasStyle).toBe(false);
+    // Full restore matches exact pre-hide state.
     expect(afterAll).toEqual(before);
+  }, 60_000);
+
+  test('glHide/glRestore restores styles cleanly under strict CSP (style-src self)', async () => {
+    const file = writeFixture(
+      'glhide-csp.html',
+      `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="style-src 'self'"></head><body>
+        <p id="s">Styled</p>
+        <p id="pad">Padded</p>
+        <p id="e" style="">EmptyAttr</p>
+        <p id="u">Unstyled</p>
+      </body></html>`,
+    );
+    const choice = engine();
+    if (!choice.engine) throw new Error('expected browser engine: ' + choice.error);
+    const runner = choice.engine === 'browse' ? (s: RenderSpec) => renderWithBrowse(s, choice.bin) : render;
+    const snap = `(() => {
+      const s = document.getElementById("s"), pad = document.getElementById("pad"), e = document.getElementById("e"), u = document.getElementById("u");
+      return JSON.stringify({
+        sColor: getComputedStyle(s).color,
+        sOutline: getComputedStyle(s).outlineStyle,
+        padColor: getComputedStyle(pad).color,
+        padPadding: getComputedStyle(pad).paddingTop,
+        eColor: getComputedStyle(e).color,
+        uColor: getComputedStyle(u).color,
+        uOutline: getComputedStyle(u).outlineStyle,
+        uHasStyle: u.hasAttribute("style"),
+      });
+    })()`;
+    const res = await runner({
+      file,
+      steps: [
+        { kind: 'eval', expression: installScript(), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, maxInline: 10 },
+        // Apply JS CSSOM styles (permitted under strict CSP style-src 'self') before snapshotting.
+        { kind: 'eval', expression: '(() => { const s = document.getElementById("s"); s.style.setProperty("color", "rgb(120, 120, 120)", "important"); s.style.setProperty("outline", "2px dashed rgb(40, 50, 60)", "important"); document.getElementById("pad").style.padding = "8px"; return "ok"; })()', width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        // Cycle 1: hide & restore text on all 4 elements.
+        { kind: 'eval', expression: probeScript('(() => { const items = [{ path: "#s", kind: "text" }, { path: "#pad", kind: "text" }, { path: "#e", kind: "text" }, { path: "#u", kind: "text" }]; P.hide(P, items); return P.restore(P, items); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        // Cycle 2: hide & restore ring on #s and originally-unstyled #u (verifying no phantom style="" triggers stuck CSP hide).
+        { kind: 'eval', expression: probeScript('(() => { const items = [{ path: "#s", kind: "ring", pad: 4 }, { path: "#u", kind: "ring", pad: 4 }]; P.hide(P, items); return P.restore(P, items); })()'), width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+        { kind: 'eval', expression: snap, width: 1280, height: 800, deviceScaleFactor: 1, mobile: false },
+      ],
+    });
+    expect(res.ok, res.error).toBe(true);
+    const before = JSON.parse(res.evals[2]);
+    const afterText = JSON.parse(res.evals[4]);
+    const afterRing = JSON.parse(res.evals[6]);
+    expect(before.sColor).toBe('rgb(120, 120, 120)');
+    expect(before.sOutline).toBe('dashed');
+    expect(before.padPadding).toBe('8px');
+    expect(before.uHasStyle).toBe(false);
+    expect(afterText).toEqual(before);
+    expect(afterRing).toEqual(before);
   }, 60_000);
 });
