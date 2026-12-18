@@ -2088,10 +2088,55 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const outDefRow = {
       skill: 'review', status: 'issues_open', status_source: 'derived',
       unresolved: 1, issues_found: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
-      findings: [{ id: 'other.ts:1:crit', path: 'other.ts', severity: 'CRITICAL', blocking: true, action: 'deferred' }],
+      findings: [{ id: 'other.ts:1:crit', path: 'other.ts', severity: 'CRITICAL', blocking: true, action: 'deferred', locus: 'outside', scope: 'defer' }],
     };
     expect(hasUnlocatedVoiceIssue(outDefRow, p => p === 'other.ts')).toBe(false);
     expect(rowOpenBlockers(outDefRow, p => p === 'other.ts')).toEqual([]);
+
+    // 11f. Pass-1 regressions: closed-token parity, scalar openCount, derived blocking_count/critical, null findings_file/findings_fixed
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'codex-review', status: 'issues_found', blocking_count: 1,
+      findings: [{ id: 'f1', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+    })).toBe(true);
+    for (const openTok of [{ action: 'auto-fixed' }, { status: 'auto-fixed' }, { disposition: 'closed' }, { disposition: 'verified_closed' }]) {
+      const rTok = { skill: 'codex-review', status: 'issues_found', blocking_count: 1, findings: [{ id: 'f1', severity: 'CRITICAL', blocking: true, ...openTok }] };
+      expect(rowOpenBlockers(rTok)).toEqual(['f1']);
+    }
+    expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'clean', findings: 5 })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'clean', findings: 5, findings_fixed: 2 })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({ skill: 'adversarial-review', via: 'ship', status: 'clean', findings: 5, findings_fixed: 2, critical: 0 })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({ skill: 'adversarial-review', via: 'ship', status: 'clean', findings: 4, critical: 0 })).toBe(false);
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'codex-review', status: 'issues_open', status_source: 'derived',
+      unresolved: 1, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 1, findings_resolved: 0,
+      blocking_count: 2, critical: 2,
+      findings: [{ id: 'n1', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+    })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'codex-review', status: 'clean', status_source: 'derived',
+      unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+      critical: 2,
+      findings: [{ id: 'n1', severity: 'INFORMATIONAL', blocking: false, status: 'fixed' }],
+    })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'unavailable', findings_file: null, findings_sha256: null })).toBe(false);
+    expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'stopped', findings_file: null })).toBe(false);
+    expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'clean', findings_fixed: null, findings: [] })).toBe(false);
+
+    // 11g. frontendConsistent guard: adding template-UI markup to an existing .ts file expands to full review
+    const fxFe = makeFixture('feat/fe-flip-v1');
+    fxFe.commitFile('src/view.ts', 'export function render(name: string): string { return name; }\n', 'feat: plain ts');
+    fxFe.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxFe.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxFe.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxFe.dir, fxFe.env, { taskId: 'TASK-FEFLIP', base: 'main' }).ok).toBe(true);
+    fxFe.git('checkout', '-qb', 'feat/fe-flip-v2');
+    expect(recordTaskBranchTransition(fxFe.dir, fxFe.env, { taskId: 'TASK-FEFLIP', fromBranch: 'feat/fe-flip-v1', toBranch: 'feat/fe-flip-v2', base: 'main' }).ok).toBe(true);
+    fxFe.commitFile('src/view.ts', 'export const render = (name: string) => html`<div class="card">${name}</div>`;\n', 'feat: add template html');
+    const fePlan = fxFe.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(fePlan.status, String(fePlan.stderr)).toBe(0);
+    const feJson = JSON.parse(String(fePlan.stdout));
+    expect(feJson.continuity_bounded_diff).toBe(false);
+    expect(feJson.task_continuity.decision.review_action).toBe('full_review_required');
     expect(hasUnlocatedVoiceIssue({
       skill: 'review', status: 'issues_open', status_source: 'derived',
       unresolved: 1, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 1, findings_resolved: 0,

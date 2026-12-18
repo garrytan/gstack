@@ -569,9 +569,10 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row._voice_blocking_open.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasOwnUnlocated = derivedFileFailed || scalarUnlocatedBlocking || hasUnlocatedVoiceIssue(effectiveRow, outsideDiff, { allowBareIssuesStatus: !isVoiceRow, stateRoot, cwd });
+    const voiceOpts = { allowBareIssuesStatus: !isVoiceRow, stateRoot, cwd };
+    const hasOwnUnlocated = derivedFileFailed || scalarUnlocatedBlocking || hasUnlocatedVoiceIssue(effectiveRow, outsideDiff, voiceOpts);
     const hasUnlocatedBlocking = hasOwnUnlocated || row._voice_unlocated_blocking === true;
-    const ownStatus = classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
+    const ownStatus = classifyReviewLogRowStatus(effectiveRow, open, outsideDiff, voiceOpts);
     const status = hasUnlocatedBlocking ? 'issues_found' : ownStatus;
     const isStep9CleanRow = !isVoiceRow && !hasOwnUnlocated && ownStatus === 'clean';
     const rowRuledCertifiable = row.completed === true
@@ -691,6 +692,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         const unionUnlocated = Boolean(target.unlocated_blocking || hasUnlocatedBlocking);
         target.status = unionOpen.length > 0 || unionUnlocated || target.status === 'issues_found' ? 'issues_found' : status;
         target.blocking_open = unionOpen;
+        if (!isStep9CleanRow || target.status !== 'clean') step9Clean.delete(target);
         if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
