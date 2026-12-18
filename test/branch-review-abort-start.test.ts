@@ -433,8 +433,28 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       f.git(['commit', '--allow-empty', '-q', '-m', 'empty-move-head']);
       const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
       expect(res.code).toBe(1);
+      expect(res.err).toContain('matches current tree');
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+    {
+      const f = makeFixture('feat/amended-head', 'empty');
+      const tok = f.startToken('review');
+      f.git(['commit', '--amend', '--allow-empty', '-q', '-m', 'amended-move-head']);
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code).toBe(1);
       expect(res.err).toContain('does not match HEAD');
       expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(true);
+    }
+    {
+      const f = makeFixture('feat/forward-ancestor-head', 'empty');
+      const tok = f.startToken('review');
+      // Strict-ancestor tree-changing forward commit supersedes the stale prior-HEAD zero-reader start
+      fs.writeFileSync(path.join(f.repo, 'app.ts'), 'export const v = 42;\n');
+      f.git(['add', 'app.ts']);
+      f.git(['commit', '-q', '-m', 'forward-ancestor-head']);
+      const res = f.runBin(REVIEW_LOG, ['--abort-start', tok]);
+      expect(res.code, res.err).toBe(0);
+      expect(fs.existsSync(path.join(f.startsDir, `${tok}.json`))).toBe(false);
     }
     {
       const f = makeFixture('feat/dirty-wtree', 'empty');

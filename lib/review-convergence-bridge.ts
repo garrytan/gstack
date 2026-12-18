@@ -24,6 +24,7 @@ import {
   TRANSIENT_OR_REVERSIBLE_REFUSAL_RE,
   computeActiveReviewSeconds,
   earliestRecordStartMs,
+  isPreservedMachineLocalStopReason,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
   resolveElapsedCapPolicy,
@@ -557,6 +558,20 @@ export function checkActiveConvergenceGuard(
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
+  const guardStops = args.ledger?.stops?.length ? args.ledger.stops : args.summary.stops;
+  const preservedSameHeadStop = guardStops.findLast(
+    s =>
+      isAuthoritativeForChannel(s, env)
+      && (s.head === args.summary.revision.head || (Boolean(args.summary.revision.tree) && s.tree === args.summary.revision.tree))
+      && isPreservedMachineLocalStopReason(s.reason)
+      && !(args.isSupersededStop?.(s)),
+  );
+  if (preservedSameHeadStop) {
+    return {
+      allowed: false,
+      reason: preservedSameHeadStop.reason,
+    };
+  }
   if (args.hostedError) {
     return {
       allowed: false,
@@ -575,9 +590,12 @@ export function checkActiveConvergenceGuard(
 
   const persisted = isPersistedRollbackActive(env, args.summary.slug, args.summary.branch, args.nowMs);
   if (persisted.active) {
+    const why = persisted.reason ?? "persisted_rollback_active";
     return {
       allowed: false,
-      reason: `persisted convergence rollback/corrupt state (${persisted.reason ?? "persisted_rollback_active"}); halting active convergence round`,
+      reason: why === "persisted_state_corrupt_json"
+        ? "persisted convergence corrupt state (persisted_state_corrupt_json); halting active convergence round"
+        : `persisted convergence rollback/corrupt state (${why}); halting active convergence round`,
     };
   }
 
