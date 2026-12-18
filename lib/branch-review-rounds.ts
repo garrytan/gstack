@@ -188,29 +188,148 @@ function probePath(p: string): 'exists' | 'absent' | 'unreadable' {
   }
 }
 
+function probeDirEntryKind(p: string): 'dir' | 'file' | 'absent' | 'unreadable' {
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(p);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unreadable';
+  }
+  if (!lstat.isSymbolicLink()) return lstat.isDirectory() ? 'dir' : 'file';
+  try {
+    return fs.statSync(p).isDirectory() ? 'dir' : 'file';
+  } catch {
+    return 'unreadable';
+  }
+}
+
+function probeAncestors(filePath: string, anchorRoots: readonly string[]): string | null {
+  const stopSet = new Set(anchorRoots.filter(Boolean).map(r => path.resolve(r)));
+  let cur = path.resolve(path.dirname(filePath));
+  for (let depth = 0; depth < 16; depth += 1) {
+    const state = probePath(cur);
+    if (state === 'unreadable') {
+      return `unreadable approval store ancestor ${cur} for ${path.basename(filePath)}`;
+    }
+    if (state === 'exists') {
+      try {
+        if (!fs.statSync(cur).isDirectory()) {
+          return `approval store ancestor ${cur} is not a directory`;
+        }
+      } catch {
+        return `unreadable approval store ancestor ${cur} for ${path.basename(filePath)}`;
+      }
+    }
+    if (stopSet.has(cur)) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function probeCapyDriveApprovalMirrors(
+  cwd: string,
+  env: Env,
+  slug: string,
+  branch: string,
+): { files: string[]; anchorRoots: string[] } | { error: string } {
+  if (env.GSTACK_CAPY !== '1' || env.GSTACK_APPROVALS_MIRROR === '0') {
+    return { files: [], anchorRoots: [] };
+  }
+  const drive = path.join(env.HOME || os.homedir(), '.capy', 'drive');
+  const tmpRoot = (() => { try { return fs.realpathSync(os.tmpdir()); } catch { return path.resolve(os.tmpdir()); } })();
+  const resolvedCwd = (() => { try { return fs.realpathSync(cwd); } catch { return path.resolve(cwd); } })();
+  const resolvedDrive = (() => { try { return fs.realpathSync(drive); } catch { return path.resolve(drive); } })();
+  const underTmp = (p: string) => p === tmpRoot || p.startsWith(tmpRoot + path.sep);
+  if (underTmp(resolvedCwd) && !underTmp(resolvedDrive)) {
+    return { files: [], anchorRoots: [] };
+  }
+  const driveState = probePath(drive);
+  if (driveState === 'absent') return { files: [], anchorRoots: [] };
+  if (driveState === 'unreadable') return { error: `unreadable Capy Drive directory ${drive}` };
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(drive);
+  } catch (err) {
+    return { error: `unreadable Capy Drive directory ${drive} (${err instanceof Error ? err.message : String(err)})` };
+  }
+  const files: string[] = [];
+  const anchorRoots: string[] = [drive];
+  const fileName = `${branchKey(branch)}.jsonl`;
+  const captainDirs: string[] = [];
+  for (const name of entries) {
+    if (name.startsWith('captain-')) {
+      const capPath = path.join(drive, name);
+      const kind = probeDirEntryKind(capPath);
+      if (kind === 'unreadable') return { error: `unreadable Captain Drive entry ${capPath}` };
+      if (kind === 'dir') captainDirs.push(capPath);
+    } else if (name.startsWith('project-user-')) {
+      const puPath = path.join(drive, name);
+      const kind = probeDirEntryKind(puPath);
+      if (kind === 'unreadable') return { error: `unreadable project-user Drive entry ${puPath}` };
+      if (kind === 'dir') {
+        const appDir = path.join(puPath, 'approvals');
+        const appState = probeDirEntryKind(appDir);
+        if (appState === 'unreadable' || appState === 'file') {
+          return { error: `unreadable approvals directory ${appDir}` };
+        }
+        if (appState === 'dir') {
+          anchorRoots.push(appDir);
+          files.push(path.join(appDir, slug, fileName));
+        }
+      }
+    }
+  }
+  if (captainDirs.length === 1) {
+    const appDir = path.join(captainDirs[0]!, 'approvals');
+    const appState = probeDirEntryKind(appDir);
+    if (appState === 'unreadable' || appState === 'file') {
+      return { error: `unreadable Captain approvals directory ${appDir}` };
+    }
+    if (appState === 'dir') {
+      anchorRoots.push(appDir);
+      files.push(path.join(appDir, slug, fileName));
+    }
+  }
+  return { files, anchorRoots };
+}
+
 function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env: Env): boolean {
   const file = `${branchKey(branch)}.jsonl`;
-  const primaryDir = path.join(stateRoot, 'projects', slug, 'approvals');
+  if (probePath(stateRoot) === 'unreadable') return true;
+  const projectsDir = path.join(stateRoot, 'projects');
+  const projState = probePath(projectsDir);
+  if (projState === 'unreadable') return true;
+  const slugDir = path.join(projectsDir, slug);
+  if (probePath(slugDir) === 'unreadable') return true;
+  const primaryDir = path.join(slugDir, 'approvals');
   if (probePath(primaryDir) === 'unreadable' || probePath(path.join(primaryDir, file)) !== 'absent') return true;
   if (env.GSTACK_APPROVALS_DIR) {
     const dirState = probePath(env.GSTACK_APPROVALS_DIR);
     if (dirState === 'unreadable') return true;
     if (dirState === 'exists') {
-      if (probePath(path.join(env.GSTACK_APPROVALS_DIR, slug, file)) !== 'absent') return true;
+      const envSlugDir = path.join(env.GSTACK_APPROVALS_DIR, slug);
+      if (probePath(envSlugDir) === 'unreadable' || probePath(path.join(envSlugDir, file)) !== 'absent') return true;
       try {
         for (const ent of fs.readdirSync(env.GSTACK_APPROVALS_DIR)) {
-          if (probePath(path.join(env.GSTACK_APPROVALS_DIR, ent, file)) !== 'absent') return true;
+          const entPath = path.join(env.GSTACK_APPROVALS_DIR, ent);
+          const entKind = probeDirEntryKind(entPath);
+          if (entKind === 'unreadable') return true;
+          if (entKind !== 'dir') continue;
+          if (probePath(path.join(entPath, file)) !== 'absent') return true;
         }
       } catch { return true; }
     }
   }
-  const projectsDir = path.join(stateRoot, 'projects');
-  const projState = probePath(projectsDir);
-  if (projState === 'unreadable') return true;
   if (projState === 'exists') {
     try {
       for (const ent of fs.readdirSync(projectsDir)) {
-        const entAppDir = path.join(projectsDir, ent, 'approvals');
+        const entPath = path.join(projectsDir, ent);
+        const entKind = probeDirEntryKind(entPath);
+        if (entKind === 'unreadable') return true;
+        if (entKind !== 'dir') continue;
+        const entAppDir = path.join(entPath, 'approvals');
         if (probePath(entAppDir) === 'unreadable' || probePath(path.join(entAppDir, file)) !== 'absent') return true;
       }
     } catch { return true; }
@@ -676,16 +795,16 @@ export function readAuthorizedReadOnlyReview(
 function readValidatedApprovalHoldRows(
   storeFiles: readonly string[],
   env: Env,
+  anchorRoots: readonly string[] = [],
 ): { rows: Array<ReturnType<typeof readRecord>['rows'][number]> } | { error: string } {
   const rows: Array<ReturnType<typeof readRecord>['rows'][number]> = [];
   const seenExact = new Set<string>();
   for (const file of storeFiles) {
     const fileState = probePath(file);
-    if (fileState === 'unreadable') return { error: `unreadable approval store path ${path.basename(file)}` };
+    if (fileState === 'unreadable') return { error: `unreadable approval store path ${file}` };
     if (fileState === 'absent') {
-      if (probePath(path.dirname(file)) === 'unreadable') {
-        return { error: `unreadable approval store directory for ${path.basename(file)}` };
-      }
+      const ancestorErr = probeAncestors(file, anchorRoots);
+      if (ancestorErr) return { error: ancestorErr };
       continue;
     }
     let raw: string;
@@ -702,11 +821,11 @@ function readValidatedApprovalHoldRows(
       try {
         parsed = JSON.parse(line);
       } catch (err) {
-        return { error: `corrupt JSONL line ${idx + 1} in ${path.basename(file)} (${err instanceof Error ? err.message : String(err)})` };
+        return { error: `corrupt JSONL at ${file}:${idx + 1} (${err instanceof Error ? err.message : String(err)}); inspect and repair or remove the malformed line` };
       }
       const row = parsed as Record<string, unknown> | null;
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
-        return { error: `malformed approval row at line ${idx + 1} in ${path.basename(file)}` };
+        return { error: `malformed approval row at ${file}:${idx + 1}; inspect and repair or remove the malformed line` };
       }
       if (typeof row.schema_version === 'number' && Number.isInteger(row.schema_version) && row.schema_version > 1) {
         continue;
@@ -718,7 +837,7 @@ function readValidatedApprovalHoldRows(
         || typeof row.recorded_at !== 'string'
         || typeof row.outcome !== 'string' || !VALID_APPROVAL_OUTCOMES.has(row.outcome)
       ) {
-        return { error: `malformed approval row at line ${idx + 1} in ${path.basename(file)}` };
+        return { error: `malformed approval row at ${file}:${idx + 1}; inspect and repair or remove the malformed line` };
       }
       const typed = row as unknown as ReturnType<typeof readRecord>['rows'][number];
       if (!isAuthoritativeForChannel(typed, env)) continue;
@@ -790,8 +909,20 @@ export function readActiveRejectedShipHolds(
       recorded_at: '',
     }];
   }
-  const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file].filter((f): f is string => Boolean(f)))];
-  const parsedRows = readValidatedApprovalHoldRows(storeFiles, env);
+  const capyMirrors = probeCapyDriveApprovalMirrors(cwd, env, loc.slug || slug, effectiveBranch);
+  if ('error' in capyMirrors) {
+    return [{
+      id: 'APPROVAL_RECORD_UNREADABLE',
+      scope: 'ship_hold',
+      by: 'approval-store',
+      ask: `approval store integrity check failed (${capyMirrors.error}); refusing to skip shipping hold check`,
+      words: capyMirrors.error,
+      recorded_at: '',
+    }];
+  }
+  const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file, ...capyMirrors.files].filter((f): f is string => Boolean(f)))];
+  const anchorRoots = [stateRoot, ...(env.GSTACK_APPROVALS_DIR ? [env.GSTACK_APPROVALS_DIR] : []), ...capyMirrors.anchorRoots];
+  const parsedRows = readValidatedApprovalHoldRows(storeFiles, env, anchorRoots);
   if ('error' in parsedRows) {
     return [{
       id: 'APPROVAL_RECORD_UNREADABLE',
@@ -812,6 +943,66 @@ export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[]
     .join('; ');
   const safeBranch = branch ? clean(branch) : '';
   return `explicit rejected shipping authorization hold active${safeBranch ? ` on branch=${safeBranch}` : ''} (${detail}; outcome=rejected)`;
+}
+
+export function checkOutsideRepoHoldsAndStops(
+  cwd: string,
+  env: Env = process.env,
+  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head?: string; body?: string } = {},
+): { blocked: true; reason: string; blockers: string[] } | { blocked: false } {
+  const holds = readActiveRejectedShipHolds(cwd, env, opts.branch, {
+    requireBranch: opts.requireBranch,
+    requireResolvedBranch: opts.requireResolvedBranch,
+  });
+  if (holds.length > 0) {
+    return { blocked: true, reason: formatRejectedShipHoldsReason(holds, opts.branch), blockers: [] };
+  }
+  const head = (opts.head ?? '').toLowerCase();
+  const permRun = receiptRuns(opts.body ?? '')
+    .filter(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }))
+    .at(-1);
+  if (permRun) {
+    return {
+      blocked: true,
+      reason: `permanent PR-body stop lock${head ? ` at ${head.slice(0, 12)}` : ''} (${permRun.reason ?? 'stop'}; stop_retroactive_unlock_forbidden)`,
+      blockers: [],
+    };
+  }
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
+  const effBranch = opts.branch?.trim() || '';
+  if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
+    const ledgerFile = path.join(resolveStateRoot(env), 'projects', envSlug, `${sanitizeReviewBranch(effBranch)}-review-rounds.json`);
+    if (fs.existsSync(ledgerFile)) {
+      const l = readBranchRoundLedger(ledgerFile, effBranch, envSlug);
+      if (l.external_prior_hard_stop_locked === true) {
+        return {
+          blocked: true,
+          reason: `permanent external PR stop lock on ${effBranch} (prior PR hard stop; stop_retroactive_unlock_forbidden)`,
+          blockers: [],
+        };
+      }
+      const authStops = l.stops.filter(s => isAuthoritativeForChannel(s, env));
+      const hardStop = authStops.filter(s => isHardPermanentStopLock(s)).at(-1);
+      if (hardStop) {
+        return {
+          blocked: true,
+          reason: `permanent stop lock on ${effBranch} (${hardStop.reason}; stop_retroactive_unlock_forbidden)`,
+          blockers: [],
+        };
+      }
+      if (head) {
+        const sameHeadPreserved = authStops.filter(s => s.head === head && isPreservedMachineLocalStopReason(s.reason)).at(-1);
+        if (sameHeadPreserved) {
+          return {
+            blocked: true,
+            reason: `preserved stop lock on ${effBranch} at ${head.slice(0, 12)} (${sameHeadPreserved.reason})`,
+            blockers: [],
+          };
+        }
+      }
+    }
+  }
+  return { blocked: false };
 }
 
 function buildExactEvidence(
@@ -942,7 +1133,7 @@ export function readBranchRoundSummary(
     : [];
   const isStaleZeroReaderStart = (start: { token: string; skill: string; head: string; tree: string; wtree: string }): boolean => {
     if (!ABORTABLE_START_SKILLS.has(start.skill)) return false;
-    if (rev.dirty || rev.wtree !== rev.tree || start.head === rev.head) return false;
+    if (rev.dirty || rev.wtree !== rev.tree || start.head === rev.head || start.tree === rev.tree || start.wtree === rev.tree) return false;
     if (!isAncestor(cwd, start.head, rev.head)) return false;
     const actualStartTree = git(cwd, ['rev-parse', '--verify', '--quiet', `${start.head}^{tree}`])?.toLowerCase();
     if (!actualStartTree || actualStartTree !== start.tree) return false;
@@ -2100,10 +2291,11 @@ export function recordExternalPrHistory(cwd: string, env: Env = process.env, opt
       const s = readBranchRoundSummary(cwd, env, { branch: opts.branch });
       if (!s) return { ok: false as const, error: 'unable to resolve exact branch revision' };
       const l = readBranchRoundLedger(s.file, s.branch, s.slug);
+      const hadExternalStopLock = l.external_prior_stop_locked === true;
       let dirty = absorbExternalPrior(l, s, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last, unmatchedRounds: opts.unmatchedRounds, unmatchedFull: opts.unmatchedFull }, env);
       if (opts.hasStopLock === true && !l.external_prior_stop_locked) { l.external_prior_stop_locked = true; dirty = true; }
       if (opts.hasHardStopLock === true && l.external_prior_hard_stop_locked !== true) { l.external_prior_hard_stop_locked = true; dirty = true; }
-      else if (opts.authoritativeHardStopCheck === true && opts.hasHardStopLock === false && l.external_prior_hard_stop_locked === undefined) { l.external_prior_hard_stop_locked = false; dirty = true; }
+      else if (opts.authoritativeHardStopCheck === true && opts.hasHardStopLock === false && l.external_prior_hard_stop_locked === undefined && (!hadExternalStopLock || opts.hasStopLock === true)) { l.external_prior_hard_stop_locked = false; dirty = true; }
       if (dirty) writeBranchRoundLedger(s.file, l, env);
       return { ok: true as const };
     }));
@@ -2124,8 +2316,9 @@ function setReconciledExternalPrior(
       const nextExtR = Math.max(0, opts.unmatchedRounds, nextExtF);
       const prevR = l.external_prior_rounds ?? 0;
       const prevF = l.external_prior_full ?? 0;
-      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && opts.hasHardStopLock !== true && l.external_prior_stop_locked === true && l.external_prior_hard_stop_locked !== true;
-      const setHardFalse = opts.authoritativeHardStopCheck === true && opts.hasHardStopLock === false && l.external_prior_hard_stop_locked === undefined;
+      const hadExternalStopLock = l.external_prior_stop_locked === true;
+      const clearStop = opts.clearLegacyStopLock === true && opts.hasStopLock !== true && opts.hasHardStopLock !== true && hadExternalStopLock && l.external_prior_hard_stop_locked !== true;
+      const setHardFalse = opts.authoritativeHardStopCheck === true && opts.hasHardStopLock === false && l.external_prior_hard_stop_locked === undefined && (!hadExternalStopLock || opts.hasStopLock === true);
       const stopDirty = (opts.hasStopLock === true && !l.external_prior_stop_locked) || (opts.hasHardStopLock === true && l.external_prior_hard_stop_locked !== true) || setHardFalse || clearStop;
       if (nextExtR !== prevR || nextExtF !== prevF || stopDirty) {
         if (nextExtR > 0) l.external_prior_rounds = nextExtR;
@@ -3012,6 +3205,7 @@ export function abortZeroReaderReviewStart(
         if (!isAncestor(repoTop, startHead, rev.head)) return fail(`start token ${token} head ${startHead.slice(0, 12)} does not match HEAD ${rev.head.slice(0, 12)} and is not an ancestor`);
         const actualStartTree = git(repoTop, ['rev-parse', '--verify', '--quiet', `${startHead}^{tree}`])?.toLowerCase();
         if (!actualStartTree || actualStartTree !== startTree) return fail(`start token ${token} tree ${startTree.slice(0, 12)} does not match ancestor commit ${startHead.slice(0, 12)} tree`);
+        if (startTree === rev.tree || startWtree === rev.tree) return fail(`start token ${token} matches current tree ${rev.tree.slice(0, 12)}; make a tree-changing commit or finish the active start instead of aborting`);
         abortCheckRev = { ...rev, head: startHead, tree: startTree, wtree: startWtree, dirty: startWtree !== startTree };
       }
 

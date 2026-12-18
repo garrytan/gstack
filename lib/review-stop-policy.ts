@@ -251,8 +251,9 @@ export function activeRejectedShipHolds(
   });
   const active = new Map<string, RejectedShipHold>();
   for (const { row, parsed } of indexed) {
-    if (typeof row.source === "string" && /^autoplan:/i.test(row.source.trim())) continue;
+    const src = typeof row.source === "string" ? row.source.trim() : "";
     const scope = typeof row.scope === "string" ? row.scope.trim() : "";
+    if (/^autoplan:.+@gate_rev=\d+$/i.test(src) && /^the reviewed plan \(sha256 [0-9a-f]+\)/i.test(scope)) continue;
     if (!isShippingHoldScope(scope)) continue;
     const key = scope.toLowerCase().replace(/[\s_-]+/g, "_");
     if (row.outcome === "rejected") {
@@ -265,7 +266,7 @@ export function activeRejectedShipHolds(
         recorded_at: row.recorded_at,
       });
     } else if (row.outcome === "approved") {
-      if (!Number.isFinite(parsed)) continue;
+      if (!Number.isFinite(parsed) || /^autoplan:/i.test(src)) continue;
       const by = typeof row.by === "string" ? row.by.trim() : "";
       const words = typeof row.words === "string" ? row.words.trim() : "";
       if (by && isHumanActor(by) && words && !row.words_by) {

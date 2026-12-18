@@ -430,7 +430,8 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
     }
     return { blocked: false as const };
   })();
-  const waveHold = receipt.ok && prBranch?.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, prBranch, ctx.remote ?? 'origin') : null;
+  const waveBranch = prBranch || (!hasHeadRefNameKey ? git(ctx.repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).out.trim() : '');
+  const waveHold = receipt.ok && waveBranch.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, waveBranch, ctx.remote ?? 'origin', undefined, { requirePinnedHead: true }) : null;
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const hint = conflictHint(info.mergeable, ci, info.headRefName, info.isCrossRepository === true, head);

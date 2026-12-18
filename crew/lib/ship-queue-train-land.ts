@@ -148,12 +148,12 @@ async function mergeAt(ctx: QueueContext, s: Slot, head: string, base: string): 
   if (target.baseRefName && target.baseRefName !== ctx.base) return retargeted(s, target.baseRefName, ctx.base);
   const mergeStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: target.headRefName, requireBranch: true, head: s.pin, body: target.body ?? '', base: ctx.base });
   if (mergeStop.blocked) {
-    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    if (s.lock.held?.lock.phase !== 'merging' && s.lock.held?.lock.phase !== 'pushing') s.lock.effect = false;
     return outRefused({ code: 'QUEUE_NOT_READY', message: mergeStop.reason }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', s.run);
   }
   const mergeWaveHold = checkWaveConstituentHolds(s.env, target.headRefName);
   if (mergeWaveHold) {
-    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    if (s.lock.held?.lock.phase !== 'merging' && s.lock.held?.lock.phase !== 'pushing') s.lock.effect = false;
     return outRefused(mergeWaveHold, s.lines, 'resolve the active owner shipping hold or stop lock before merging', s.run);
   }
   let args = ['pr', 'merge', pr, '--rebase', '--match-head-commit', head];
@@ -369,12 +369,12 @@ async function landSlot(ctx: QueueContext, s: Slot, chain: Link[], o: TrainLandO
   if (info.baseRefName && info.baseRefName !== ctx.base) return retargeted(s, info.baseRefName, ctx.base);
   const slotStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
   if (slotStop.blocked) {
-    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    if (s.lock.held?.lock.phase !== 'merging' && s.lock.held?.lock.phase !== 'pushing') s.lock.effect = false;
     return outRefused({ code: 'QUEUE_NOT_READY', message: slotStop.reason }, s.lines, 'resolve the active owner shipping hold or stop lock before merging', run);
   }
   const slotWaveHold = checkWaveConstituentHolds(env, info.headRefName);
   if (slotWaveHold) {
-    if (s.lock.held?.lock.phase !== 'merging') s.lock.effect = false;
+    if (s.lock.held?.lock.phase !== 'merging' && s.lock.held?.lock.phase !== 'pushing') s.lock.effect = false;
     return outRefused(slotWaveHold, s.lines, 'resolve the active owner shipping hold or stop lock before merging', run);
   }
   const post = postMergeChecks(env);

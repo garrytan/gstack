@@ -11,6 +11,7 @@ import {
   readBranchRoundSummary,
   recordCapRefusal,
   recordDispatchedRound,
+  recordExternalPrHistory,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
 import { formatCapEscalationLines, isSupersededCapRefusal } from '../lib/branch-review-starts';
@@ -212,7 +213,9 @@ function makeFixture(branch: string, opts: { withPolicy?: boolean } = {}): Fixtu
   };
 }
 
-describe('tamper and integrity stops stay fail-closed across follow-up commits', () => {
+const describePosix = describe.skipIf(process.platform === 'win32');
+
+describePosix('tamper and integrity stops stay fail-closed across follow-up commits', () => {
   test('anti-hindsight and counter-reset stops remain hard permanent locks without explicit_human_stop', () => {
     const integrityReasons = [
       'stop_anti_hindsight_violation',
@@ -278,7 +281,7 @@ describe('tamper and integrity stops stay fail-closed across follow-up commits',
   }, 60_000);
 });
 
-describe('rejected shipping authorization approvals remain fail-closed across commits', () => {
+describePosix('rejected shipping authorization approvals remain fail-closed across commits', () => {
   test('gstack-approvals --scope ship_hold --outcome rejected blocks receipt write and review plan across c2 and survives abort-start', () => {
     const f = makeFixture('feat/owner-ship-hold');
     const addRes = f.runBin(APPROVALS, [
@@ -369,7 +372,7 @@ describe('rejected shipping authorization approvals remain fail-closed across co
   }, 30_000);
 });
 
-describe('stale prior-HEAD zero-reader review starts do not deadlock fresh HEADs', () => {
+describePosix('stale prior-HEAD zero-reader review starts do not deadlock fresh HEADs', () => {
   test('advancing from orphan zero-reader start on c1 to clean c2 unblocks plan and allows abort-start cleanup', () => {
     const f = makeFixture('feat/stale-start-advance');
     const startRes = f.runBin(REVIEW_LOG, ['--start', 'review']);
@@ -454,7 +457,7 @@ describe('stale prior-HEAD zero-reader review starts do not deadlock fresh HEADs
   }, 60_000);
 });
 
-describe('old persisted c1 machine-local refusals do not hard-lock fresh cleanly-reviewed c2', () => {
+describePosix('old persisted c1 machine-local refusals do not hard-lock fresh cleanly-reviewed c2', () => {
   test('persisted_state_corrupt_json, derived stop_retroactive_unlock_forbidden, stop_churning, stop_objective_cost_ceiling, and soft_stop_refusal unblock clean c2', () => {
     const cases: Array<{ name: string; stop: Record<string, unknown> }> = [
       {
@@ -519,7 +522,7 @@ describe('old persisted c1 machine-local refusals do not hard-lock fresh cleanly
   }, 60_000);
 });
 
-describe('protected shipping integrity checks and explicit holds remain fail-closed', () => {
+describePosix('protected shipping integrity checks and explicit holds remain fail-closed', () => {
   test('all 7 shipping integrity checks and explicit_human_stop / stop_critical_defect remain strictly fail-closed', () => {
     const f = makeFixture('feat/integrity-controls');
     const c2 = f.commit('src/app.ts', 'export const v = 2;\n', 'c2');
@@ -613,7 +616,7 @@ describe('protected shipping integrity checks and explicit holds remain fail-clo
   }, 60_000);
 });
 
-describe('cross-cutting stop propagation, ceiling parity, and hold verification controls', () => {
+describePosix('cross-cutting stop propagation, ceiling parity, and hold verification controls', () => {
   test('propagated external hard stop, dual cost+elapsed ceiling, and active corrupt-JSON guard classify accurately', () => {
     // 1. gstack-ship-receipt stop preserves external_prior_hard_stop_locked with prior_r171_stop_locked
     const f = makeFixture('feat/ext-hard-stop-propagate');
@@ -907,11 +910,15 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
     expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason: legacyHoldStop, rounds: 1 })).toBe(false);
     expect(isPermanentReceiptStop({ mark: 'stop', reason: legacyHoldStop, review_loop: { passes: 1 } })).toBe(false);
 
-    // autoplan:-sourced rejected row is ignored, and invalid/NaN timestamps do not crash or invert valid rows
-    const autoplanRej = activeRejectedShipHolds([
+    // Generated importAutoplan plan-decision rows are ignored, while explicit ship_hold rows with autoplan: source remain fail-closed
+    const generatedAutoplanRej = activeRejectedShipHolds([
+      { id: 'ap-plan-rej', scope: 'the reviewed plan (sha256 deadbeef1234), 1 recommendation(s) changed: ship_hold policy', outcome: 'rejected', by: 'Owner', words: 'no', source: 'autoplan:run-2@gate_rev=1', ask: 'Approve the plan', recorded_at: '2026-12-17T10:00:00Z' },
+    ], () => true);
+    expect(generatedAutoplanRej).toEqual([]);
+    const explicitAutoplanSourceHold = activeRejectedShipHolds([
       { id: 'ap-rej', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'no', source: 'autoplan:run-2', ask: 'ship?', recorded_at: '2026-12-17T10:00:00Z' },
     ], () => true);
-    expect(autoplanRej).toEqual([]);
+    expect(explicitAutoplanSourceHold.map(h => h.id)).toEqual(['ap-rej']);
     // Unparseable timestamps fail closed: corrupt rejected row stays active, and corrupt approved row cannot clear a valid hold
     const nanRej = activeRejectedShipHolds([
       { id: 'nan-1', scope: 'ship_hold', outcome: 'rejected', by: 'Owner', words: 'hold', ask: 'ship?', recorded_at: 'not-a-date' },
@@ -1985,18 +1992,47 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
         },
       } as any);
 
-      // 1. Wave constituent head mismatch (live head !== frozen c.head) fails closed with QUEUE_WAVE_MOVED
+      // 1. Wave constituent checks: requirePinnedHead refuses moved constituent (ready), land allows clean moved constituent (waveSettle) while blocking stopped frozen c.head and released/superseded/fork/retargeted waves
       const repoId = repoIdentity(fx.repo.work);
+      const frozenPin = 'a'.repeat(40);
       persistQueueRecord(fx.repo.work, [{
         schema: 1, kind: 'wave', repo_key: repoId.key, nonce: 'wmove1', base: 'main',
         base_sha: fx.repo.git('rev-parse', 'origin/main'), area: 'core', branch: 'wave/wmove1',
         head: aHead, state: 'built', conflict: null, effects: [],
-        constituents: [{ pr: '40', head: 'a'.repeat(40), area: 'core', merge_commit: aHead }],
+        constituents: [{ pr: '40', head: frozenPin, area: 'core', merge_commit: aHead }],
         created_at: '2026-12-17T00:00:00Z', updated_at: '2026-12-17T00:00:00Z',
       } as any], { remote: 'origin' });
-      const movedWave = checkWaveConstituentHoldsForContext(makeCtx(), 'wave/wmove1', 'origin', repoId.keys);
-      expect(movedWave?.code).toBe('QUEUE_WAVE_MOVED');
-      expect(movedWave?.message).toContain('moved from frozen pin');
+      const movedWaveReady = checkWaveConstituentHoldsForContext(makeCtx(), 'wave/wmove1', 'origin', repoId.keys, { requirePinnedHead: true });
+      expect(movedWaveReady?.code).toBe('QUEUE_WAVE_MOVED');
+      expect(movedWaveReady?.message).toContain('moved from frozen pin');
+      // Clean moved constituent passes at land time (waveSettle handles moved-after-freeze PRs)
+      expect(checkWaveConstituentHoldsForContext(makeCtx(), 'wave/wmove1', 'origin', repoId.keys)).toBeNull();
+      // Fork or retargeted constituent fails closed at land time
+      const forkWave = checkWaveConstituentHoldsForContext(makeCtx(args => {
+        if (args[0] === 'pr' && args[1] === 'view' && args[2] === '40') {
+          const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+          return { ok: true, out: JSON.stringify({ ...JSON.parse(r.stdout), isCrossRepository: true }), err: '' };
+        }
+        return null;
+      }), 'wave/wmove1', 'origin', repoId.keys);
+      expect(forkWave?.code).toBe('QUEUE_TRAIN_UNTRUSTED');
+      const retargetWave = checkWaveConstituentHoldsForContext(makeCtx(args => {
+        if (args[0] === 'pr' && args[1] === 'view' && args[2] === '40') {
+          const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+          return { ok: true, out: JSON.stringify({ ...JSON.parse(r.stdout), baseRefName: 'other-base' }), err: '' };
+        }
+        return null;
+      }), 'wave/wmove1', 'origin', repoId.keys);
+      expect(retargetWave?.code).toBe('QUEUE_WAVE_MOVED');
+      // Released wave fails closed with QUEUE_WAVE_MOVED
+      persistQueueRecord(fx.repo.work, [{
+        schema: 1, kind: 'wave', repo_key: repoId.key, nonce: 'wrel1', base: 'main',
+        base_sha: fx.repo.git('rev-parse', 'origin/main'), area: 'core', branch: 'wave/wrel1',
+        head: aHead, state: 'released', conflict: null, effects: [],
+        constituents: [{ pr: '40', head: aHead, area: 'core', merge_commit: aHead }],
+        created_at: '2026-12-17T00:00:00Z', updated_at: '2026-12-17T00:01:00Z',
+      } as any], { remote: 'origin' });
+      expect(checkWaveConstituentHoldsForContext(makeCtx(), 'wave/wrel1', 'origin', repoId.keys)?.code).toBe('QUEUE_WAVE_MOVED');
 
       // 2. Standalone land re-fetches PR body after waitChecks and catches a mid-wait PR-body permanent stop
       const journalDir = path.join(fx.repo.work, '.gstack', 'tmp', 'ship-queue', 'land');
@@ -2048,6 +2084,58 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
       const lockAfter = readLock(fx.repo.work, 'origin');
       expect(lockAfter.state).toBe('held');
       if (lockAfter.state === 'held') expect(lockAfter.lock.phase).toBe('pushing');
+
+      // 4. Non-dryRun landDirect() re-fetches PR body pre-merge TOCTOU and aborts without merging while releasing the land lock
+      const directFx = trainFixture({ ...TRAIN_POLICY, merge: 'direct', release_tool: null, release_outputs: [], min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } });
+      try {
+        wrapLand(directFx);
+        const bHead = fragmentPr(directFx, '41', '- #41 landDirect toctou\n');
+        directFx.write(d => { Object.assign(d.prs['41'] as any, { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }); });
+        const directEnv: Record<string, string> = {
+          ...process.env as Record<string, string>,
+          ...directFx.repo.env,
+          ...directFx.env,
+          GSTACK_STATE_ROOT: directFx.state,
+          GSTACK_APPROVALS_MIRROR: '0',
+          GSTACK_CAPY: '0',
+        };
+        delete directEnv.GSTACK_PROJECT_SLUG;
+        delete directEnv.GSTACK_APPROVALS_DIR;
+        process.env.GSTACK_STATE_ROOT = directFx.state;
+        let directViewCalls = 0;
+        let directMergeCalled = false;
+        const directCtx = {
+          repoRoot: directFx.repo.work,
+          base: 'main',
+          remote: 'origin',
+          gh: (args: string[]) => {
+            if (args[0] === 'pr' && args[1] === 'merge') { directMergeCalled = true; return { ok: false, out: '', err: 'unexpected merge' }; }
+            if (args[0] === 'pr' && args[1] === 'view' && args[2] === '41') {
+              directViewCalls += 1;
+              const r = spawnSync('gh', args, { cwd: directFx.repo.work, encoding: 'utf8', timeout: 30_000, env: directEnv });
+              if (directViewCalls >= 2) {
+                const obj = JSON.parse(r.stdout);
+                const withStop = String(obj.body ?? '').replace(
+                  /(```gstack-ship-receipt[\s\S]*?\n```)/,
+                  '$1\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'direct-toctou-stop', head: bHead, mark: 'stop', reason: 'stop_anti_hindsight_violation: mid-land direct stop' }) + '\n```',
+                );
+                return { ok: true, out: JSON.stringify({ ...obj, body: withStop }), err: '' };
+              }
+              return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+            }
+            const r = spawnSync('gh', args, { cwd: directFx.repo.work, encoding: 'utf8', timeout: 30_000, env: directEnv });
+            return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+          },
+        } as any;
+        const directToctou = landDirect(directCtx, { pr: '41', pin: bHead });
+        expect(directViewCalls, JSON.stringify(directToctou)).toBeGreaterThanOrEqual(2);
+        expect(directMergeCalled).toBe(false);
+        expect(directToctou.ok).toBe(false);
+        expect(directToctou.failure?.message).toContain('stop_retroactive_unlock_forbidden');
+        expect(readLock(directFx.repo.work, 'origin').state).toBe('released');
+      } finally {
+        cleanupRestamp(directFx.repo);
+      }
     } finally {
       if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
       if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
@@ -2055,6 +2143,218 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
       if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
       if (prevApprovalsDir === undefined) delete process.env.GSTACK_APPROVALS_DIR; else process.env.GSTACK_APPROVALS_DIR = prevApprovalsDir;
       cleanupRestamp(fx.repo);
+    }
+  }, 60_000);
+
+  test('Pass 7 hardening: ancestor dangling symlinks, Capy Drive mirrors, verify --root isolation, outside-repo holds, write --pr live stop, recordExternalPrHistory guard, empty/dirty-tree stale starts, autoplan add guard, and trainLand pushing lock', async () => {
+    // 1. Dangling symlinks on approval-store ancestors fail closed; stray .DS_Store file does not
+    const fx = makeFixture('feat/p7-hardening');
+    const slug = 'p7-slug';
+    const baseEnv: Record<string, string> = { ...fx.env, GSTACK_PROJECT_SLUG: slug, GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '0' };
+    delete baseEnv.GSTACK_APPROVALS_DIR;
+    fs.mkdirSync(path.join(fx.state, 'projects'), { recursive: true });
+    fs.writeFileSync(path.join(fx.state, 'projects', '.DS_Store'), 'junk');
+    expect(readActiveRejectedShipHolds(fx.repo, baseEnv, fx.branch)).toEqual([]);
+
+    const extDir = path.join(fx.root, 'ext-approvals');
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.symlinkSync(path.join(fx.root, 'no-such-target'), path.join(extDir, slug));
+    expect(readActiveRejectedShipHolds(fx.repo, { ...baseEnv, GSTACK_APPROVALS_DIR: extDir }, fx.branch)[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+
+    const danglingExt = path.join(fx.root, 'dangling-ext');
+    fs.symlinkSync(path.join(fx.root, 'no-such-dir'), danglingExt);
+    expect(readActiveRejectedShipHolds(fx.repo, { ...baseEnv, GSTACK_APPROVALS_DIR: danglingExt }, fx.branch)[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+
+    const s2 = path.join(fx.root, 'state-dangling-slug');
+    fs.mkdirSync(path.join(s2, 'projects'), { recursive: true });
+    fs.symlinkSync(path.join(fx.root, 'missing-slug-target'), path.join(s2, 'projects', slug));
+    expect(readActiveRejectedShipHolds(fx.repo, { ...baseEnv, GSTACK_STATE_ROOT: s2, GSTACK_HOME: s2 }, fx.branch)[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+
+    const s3 = path.join(fx.root, 'state-dangling-projects');
+    fs.mkdirSync(s3, { recursive: true });
+    fs.symlinkSync(path.join(fx.root, 'missing-projects-target'), path.join(s3, 'projects'));
+    expect(readActiveRejectedShipHolds(fx.repo, { ...baseEnv, GSTACK_STATE_ROOT: s3, GSTACK_HOME: s3 }, fx.branch)[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+
+    // 2. Capy Drive mirrors (GSTACK_CAPY=1): broken captain-*/approvals or broken project-user-* fail closed
+    const capyHome = path.join(fx.root, 'capy-home');
+    const capyDrive = path.join(capyHome, '.capy', 'drive');
+    fs.mkdirSync(path.join(capyDrive, 'captain-minder'), { recursive: true });
+    fs.symlinkSync(path.join(fx.root, 'broken-cap-approvals'), path.join(capyDrive, 'captain-minder', 'approvals'));
+    const capyEnv = { ...baseEnv, HOME: capyHome, GSTACK_CAPY: '1', GSTACK_APPROVALS_MIRROR: '1' };
+    expect(readActiveRejectedShipHolds(fx.repo, capyEnv, fx.branch)[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+    fs.unlinkSync(path.join(capyDrive, 'captain-minder', 'approvals'));
+    fs.symlinkSync(path.join(fx.root, 'broken-pu'), path.join(capyDrive, 'project-user-other'));
+    expect(readActiveRejectedShipHolds(fx.repo, capyEnv, fx.branch)[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+    fs.unlinkSync(path.join(capyDrive, 'project-user-other'));
+
+    // 3. gstack-approvals add refuses --source autoplan:...
+    const addAuto = fx.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold', '--outcome', 'rejected',
+      '--by', 'Owner', '--ask', 'Hold?', '--words', 'hold', '--source', 'autoplan:run-1',
+    ], { env: baseEnv });
+    expect(addAuto.code).not.toBe(0);
+    expect(addAuto.out + addAuto.err).toContain('APPROVAL_RECORD_INVALID');
+
+    // 4. Empty commit and committing exact dirty review tree do NOT silently clear AMBIGUOUS_REVIEW_START
+    const fxEmpty = makeFixture('feat/p7-empty-commit-start');
+    const tokEmpty = fxEmpty.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+    fxEmpty.git(['commit', '--allow-empty', '-q', '-m', 'empty-commit']);
+    const sumEmpty = readBranchRoundSummary(fxEmpty.repo, fxEmpty.env);
+    expect(sumEmpty?.unconsumed_starts.map(s => s.token)).toContain(tokEmpty);
+    const gateEmpty = evaluateDispatchGate(fxEmpty.repo, fxEmpty.env, { kind: 'plan', nextStep: 'full', pass: 0, last: 'none', blockingOpen: false, base: 'main' });
+    expect(gateEmpty?.allowed).toBe(false);
+
+    const fxDirty = makeFixture('feat/p7-dirty-commit-start');
+    fs.writeFileSync(path.join(fxDirty.repo, 'app.ts'), 'export const dirtyReview = 1;\n');
+    const tokDirty = fxDirty.runBin(REVIEW_LOG, ['--start', 'review']).out.trim();
+    fxDirty.git(['add', 'app.ts']);
+    fxDirty.git(['commit', '-q', '-m', 'commit-same-dirty-tree']);
+    const sumDirty = readBranchRoundSummary(fxDirty.repo, fxDirty.env);
+    expect(sumDirty?.unconsumed_starts.map(s => s.token)).toContain(tokDirty);
+
+    // 5. recordExternalPrHistory preserves opaque external_prior_stop_locked=true
+    const fxExt = makeFixture('feat/p7-ext-lock');
+    expect(recordExternalPrHistory(fxExt.repo, fxExt.env, { hasStopLock: true }).ok).toBe(true);
+    expect(recordExternalPrHistory(fxExt.repo, fxExt.env, { hasStopLock: false, hasHardStopLock: false, authoritativeHardStopCheck: true }).ok).toBe(true);
+    const gateExt = evaluateDispatchGate(fxExt.repo, fxExt.env, { kind: 'plan', nextStep: 'done', pass: 0, last: 'none', blockingOpen: false, base: 'main' });
+    expect(gateExt?.allowed).toBe(false);
+
+    // 6. cmdVerify --root <non-git-skill-dir> succeeds on clean receipt, and --root <other-git-repo> still enforces cwd project hold
+    fx.appendCleanReview(fx.c1, 1, '2026-12-17T10:00:00.000Z');
+    const bodyPath = path.join(fx.root, 'p7-clean-body.md');
+    fs.writeFileSync(bodyPath, '## Summary\n\nClean body.\n');
+    const writeClean = fx.runBin(SHIP_RECEIPT, [
+      'write', '--pr', '55', '--base', 'main', '--version', '1.0.0', '--run', 'p7-clean', '--body', bodyPath,
+    ], { env: baseEnv });
+    expect(writeClean.code, writeClean.err).toBe(0);
+    const nonGitSkillRoot = path.join(fx.root, 'non-git-skill-root');
+    fs.mkdirSync(nonGitSkillRoot, { recursive: true });
+    const verNonGit = runScriptSync(SHIP_RECEIPT, ['verify', '--root', nonGitSkillRoot, '--body', bodyPath], {
+      cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: baseEnv,
+    });
+    expect(verNonGit.status, verNonGit.stderr).toBe(0);
+
+    const holdDir = path.join(fx.root, 'live-holds');
+    fs.mkdirSync(holdDir, { recursive: true });
+    const envWithHold: Record<string, string> = { ...baseEnv, GSTACK_APPROVALS_DIR: holdDir };
+    const addH = fx.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold', '--outcome', 'rejected', '--by', 'Owner', '--ask', 'Hold p7?', '--words', 'hold p7',
+    ], { env: envWithHold });
+    expect(addH.code, addH.err).toBe(0);
+    const otherRepo = makeFixture('feat/other-clean');
+    otherRepo.git(['checkout', '-q', 'main']);
+    const verCrossRepo = fx.runBin(SHIP_RECEIPT, ['verify', '--root', otherRepo.repo, '--body', bodyPath], { env: envWithHold });
+    expect(verCrossRepo.code).not.toBe(0);
+    expect(verCrossRepo.out + verCrossRepo.err).toContain('ship_hold');
+
+    const fakeBin = path.join(fx.root, 'fake-gh-p7');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const ghData = path.join(fx.root, 'gh-p7.json');
+    const cleanBodyText = fs.readFileSync(bodyPath, 'utf8');
+    fs.writeFileSync(ghData, JSON.stringify({ body: cleanBodyText, headRefOid: fx.c1.head, headRefName: fx.branch }));
+    fs.writeFileSync(path.join(fakeBin, 'gh'), '#!/bin/sh\ncat \'' + ghData + '\'\n', { mode: 0o755 });
+    const outsideGhEnv = { ...envWithHold, PATH: fakeBin + ':' + (envWithHold.PATH ?? process.env.PATH ?? '') };
+    const outRes = runScriptSync(SHIP_RECEIPT, ['result', '--pr', '55', '--head', fx.c1.head], {
+      cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: outsideGhEnv,
+    });
+    expect(outRes.status).not.toBe(0);
+    expect(outRes.stdout + outRes.stderr).toContain('ship_hold');
+    const outVer = runScriptSync(SHIP_RECEIPT, ['verify', '--pr', '55'], {
+      cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: outsideGhEnv,
+    });
+    expect(outVer.status).not.toBe(0);
+    expect(outVer.stdout + outVer.stderr).toContain('ship_hold');
+
+    fs.writeFileSync(ghData, JSON.stringify({ body: cleanBodyText, headRefOid: fx.c1.head, headRefName: '' }));
+    const outEmptyRes = runScriptSync(SHIP_RECEIPT, ['result', '--pr', '55', '--head', fx.c1.head], {
+      cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: outsideGhEnv,
+    });
+    expect(outEmptyRes.status).not.toBe(0);
+    expect(outEmptyRes.stdout + outEmptyRes.stderr).toContain('MISSING_BRANCH_NAME');
+
+    // 7. gstack-ship-receipt write --pr 55 fetches live PR body and refuses when live PR has hard permanent stop
+    const fxWrite = makeFixture('feat/p7-write-live-stop');
+    fxWrite.appendCleanReview(fxWrite.c1, 1, '2026-12-17T10:00:00.000Z');
+    const freshBody = path.join(fxWrite.root, 'fresh-body.md');
+    fs.writeFileSync(freshBody, '## Summary\n\nClean fresh body.\n');
+    const liveStopBody = '## Summary\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'live-hard-stop', head: fxWrite.c1.head, mark: 'stop', reason: 'stop_critical_defect: live stop', explicit_human_stop: true }) + '\n```\n';
+    const wFakeBin = path.join(fxWrite.root, 'fake-gh-write');
+    fs.mkdirSync(wFakeBin, { recursive: true });
+    const wGhData = path.join(fxWrite.root, 'gh-write.json');
+    fs.writeFileSync(wGhData, JSON.stringify({ body: liveStopBody, headRefOid: fxWrite.c1.head, headRefName: fxWrite.branch }));
+    fs.writeFileSync(path.join(wFakeBin, 'gh'), '#!/bin/sh\ncat \'' + wGhData + '\'\n', { mode: 0o755 });
+    const wBlocked = fxWrite.runBin(SHIP_RECEIPT, [
+      'write', '--pr', '55', '--base', 'main', '--version', '1.0.0', '--run', 'p7-write-new', '--body', freshBody,
+    ], { env: { ...fxWrite.env, PATH: wFakeBin + ':' + (fxWrite.env.PATH ?? process.env.PATH ?? '') } });
+    expect(wBlocked.code).not.toBe(0);
+    expect(wBlocked.out + wBlocked.err).toContain('stop_retroactive_unlock_forbidden');
+
+    // 8. trainLand refusal on active ship_hold preserves a resumed 'pushing' lock instead of releasing it
+    const tfx = trainFixture({ ...TRAIN_POLICY, release_tool: null, release_outputs: [], min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } });
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
+    const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
+    const prevCapy = process.env.GSTACK_CAPY;
+    const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+    const prevApprovalsDir = process.env.GSTACK_APPROVALS_DIR;
+    try {
+      wrapLand(tfx);
+      const tHead = fragmentPr(tfx, '22', '- #22 train pushing lock\n');
+      const tEnv: Record<string, string> = {
+        ...process.env as Record<string, string>,
+        ...tfx.repo.env,
+        ...tfx.env,
+        GSTACK_STATE_ROOT: tfx.state,
+        GSTACK_APPROVALS_MIRROR: '0',
+        GSTACK_CAPY: '0',
+      };
+      delete tEnv.GSTACK_PROJECT_SLUG;
+      delete tEnv.GSTACK_APPROVALS_DIR;
+      process.env.GSTACK_STATE_ROOT = tfx.state;
+      process.env.GSTACK_APPROVALS_MIRROR = '0';
+      process.env.GSTACK_CAPY = '0';
+      delete process.env.GSTACK_PROJECT_SLUG;
+      delete process.env.GSTACK_APPROVALS_DIR;
+
+      tfx.write(d => { d.rules['evals.yml'] = GREEN_GATE; });
+      const buildRes = runTrainQueue(tfx, ['train', 'build', '--prs', '22@' + tHead]);
+      expect(buildRes.status, buildRes.err).toBe(0);
+      const nonceMatch = /TRAIN:\s+(\S+)/.exec(buildRes.out);
+      expect(nonceMatch).not.toBeNull();
+      const nonce = nonceMatch![1]!;
+      expect(runTrainQueue(tfx, ['train', 'verdict', '--train', nonce]).status).toBe(0);
+      const addHold22 = runScriptSync(APPROVALS, [
+        'add', '--branch', 'pr-22', '--scope', 'ship_hold', '--outcome', 'rejected',
+        '--by', 'Owner', '--ask', 'Hold #22?', '--words', 'hold pr-22',
+      ], { cwd: tfx.repo.work, encoding: 'utf8', timeout: 30_000, env: tEnv });
+      expect(addHold22.status, addHold22.stderr).toBe(0);
+
+      const curL = readLock(tfx.repo.work, 'origin');
+      expect(writeLock(tfx.repo.work, curL.sha, {
+        pr: '22', holder: os.hostname() + ':' + process.pid, started_at: new Date().toISOString(),
+        phase: 'pushing', train: nonce, slot: 1, journal: 'train/' + nonce + '/slot-1',
+      }, 'origin').ok).toBe(true);
+      const tCtx = {
+        repoRoot: tfx.repo.work,
+        base: 'main',
+        remote: 'origin',
+        gh: (args: string[]) => {
+          const r = spawnSync('gh', args, { cwd: tfx.repo.work, encoding: 'utf8', timeout: 30_000, env: tEnv });
+          return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+        },
+      } as any;
+      const tRes = await trainLand(tCtx, { pr: '22', train: nonce });
+      expect(tRes.status).toBe('refused');
+      expect(tRes.failure?.message).toContain('ship_hold');
+      const lockAfterTrain = readLock(tfx.repo.work, 'origin');
+      expect(lockAfterTrain.state).toBe('held');
+      if (lockAfterTrain.state === 'held') expect(lockAfterTrain.lock.phase).toBe('pushing');
+    } finally {
+      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
+      if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
+      if (prevCapy === undefined) delete process.env.GSTACK_CAPY; else process.env.GSTACK_CAPY = prevCapy;
+      if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+      if (prevApprovalsDir === undefined) delete process.env.GSTACK_APPROVALS_DIR; else process.env.GSTACK_APPROVALS_DIR = prevApprovalsDir;
+      cleanupRestamp(tfx.repo);
     }
   }, 60_000);
 });

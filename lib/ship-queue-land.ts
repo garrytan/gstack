@@ -501,12 +501,12 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
         if (!driftOf) lock.release();
         return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${freshInfo.baseRefName}, not ${ctx.base}` }, run);
       }
-      const postWaitStop = unresolvedCapStopAt(root, process.env, { branch: freshInfo.headRefName || j.branch, requireBranch: true, head: j.reviewed_pin, body: freshInfo.body ?? '', base: ctx.base });
+      const postWaitStop = unresolvedCapStopAt(root, process.env, { branch: freshInfo.headRefName, requireBranch: true, head: j.reviewed_pin, body: freshInfo.body ?? '', base: ctx.base });
       if (postWaitStop.blocked) {
         if (!driftOf) lock.release();
         return fail(lines, { code: 'QUEUE_NOT_READY', message: postWaitStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' }, run);
       }
-      const postWaitWaveHold = checkWaveConstituentHoldsForContext(ctx, j.branch, ctx.remote ?? 'origin', keys);
+      const postWaitWaveHold = checkWaveConstituentHoldsForContext(ctx, freshInfo.headRefName || j.branch, ctx.remote ?? 'origin', keys);
       if (postWaitWaveHold) {
         if (!driftOf) lock.release();
         return fail(lines, postWaitWaveHold, run);
