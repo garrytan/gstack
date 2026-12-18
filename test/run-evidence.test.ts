@@ -795,5 +795,14 @@ describe.skipIf(process.platform === 'win32')('ghRunDeps.runsForHead fallback ov
       expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
       expect(failStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
     });
+
+    const fullPage1 = Array.from({ length: 100 }, (_, i): ApiRun => ({ ...base.run, id: 300 + i, head_sha: OTHER }));
+    const tornStub = stubGh({ filtered: [], pages: [fullPage1, 'fail'] });
+    withStub(tornStub.dir, () => {
+      const d = ghRunDeps(REPO, tornStub.dir);
+      expect(() => d.runsForHead('test.yml', HEAD)).toThrow(/HTTP 502/);
+      expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
+      expect(tornStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
+    });
   });
 });

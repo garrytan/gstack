@@ -457,7 +457,7 @@ function readRunTree(repoRoot: string, sha: string | undefined, deps: RunDeps): 
 const HTTP_404 = /\bHTTP 404\b|\b404\b.*Not Found/i;
 
 function unprofiledStaleOrVeto(
-  run: ApiRun, id: number, primaryWorkflow: string, secondaryWorkflow: string | undefined, matchedJobs: ApiJob[],
+  run: ApiRun, id: number, primaryWorkflow: string, secondaryWorkflows: string[], matchedJobs: ApiJob[],
   fileHead: string | undefined, fileTree: string, sameTreeShadow: boolean, evidence: RunCheck, repoRoot: string, at: string,
 ): { reason: string } | null {
   const completed = matchedJobs.map(j => j.completed_at).filter((t): t is string => !!t).sort().pop();
@@ -492,7 +492,9 @@ function unprofiledStaleOrVeto(
     return candAt >= runAt;
   };
   const targets: Array<{ workflow: string; allow404: boolean }> = [{ workflow: primaryWorkflow, allow404: false }];
-  if (secondaryWorkflow && secondaryWorkflow !== primaryWorkflow) targets.push({ workflow: secondaryWorkflow, allow404: true });
+  for (const secondary of [...new Set(secondaryWorkflows)]) {
+    if (secondary && secondary !== primaryWorkflow) targets.push({ workflow: secondary, allow404: true });
+  }
   for (const { workflow, allow404 } of targets) {
     let seenOk = false;
     for (const head of heads) {
@@ -579,7 +581,8 @@ function clearUnprofiledRunUrl(file: PregateFile, lane: string, target: PregateR
       if (!whys.includes(null)) return invalid(`job_skipped — ${whys[0] ?? `${at}'s ${j.name} job was skipped, and no run profile on the base branch names it skippable behind a gate`}`, runsIt);
     }
   }
-  const staleOrVeto = unprofiledStaleOrVeto(run, id, runOf.file, caller && runOf.file !== target.workflow ? target.workflow : undefined, matchedJobs, file.head, file.tree, sameTreeShadow, evidence, repoRoot, at);
+  const secondaryWorkflows = [target.workflow, ...callers.map(c => c.file)].filter(w => w !== runOf.file);
+  const staleOrVeto = unprofiledStaleOrVeto(run, id, runOf.file, secondaryWorkflows, matchedJobs, file.head, file.tree, sameTreeShadow, evidence, repoRoot, at);
   if (staleOrVeto) return invalid(staleOrVeto.reason, fresh);
   let moved: string | null;
   try { moved = runChanged(evidence.deps, id, run.run_attempt); }
@@ -620,10 +623,15 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const base = profilesBase ?? resolveBaseBranch(repoRoot);
   const recorded = baseBranchOf(file.base);
   if (recorded && recorded !== base) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${recorded}, but run profiles come from origin/${base}; ${lane} stays uncleared`, fix: profilesBase ? `clear without --base, which reads the record's own base origin/${recorded}; or rerun gstack-pregate --base ${base}, then clear again` : baseMismatchFix(repoRoot, base, recorded) };
+  let vetoHeads: string[] = file.head ? [file.head] : [];
+  if (file.head && check.deps.ancestors) {
+    try { vetoHeads = [...new Set([file.head, ...treeTwins(check.deps, file.head, file.tree, true)])]; }
+    catch (e: any) { return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=api_error — reading same-tree ancestors of ${file.head.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}; ${lane} stays uncleared` }; }
+  }
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;
-    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true }));
+    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads, now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true }));
     return verdicts.get(key)!;
   };
   const missingProfile = names.find(name => !check.profiles[name]);

@@ -47,7 +47,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { sha256Hex, writeReceipt } from './egress-receipt';
-import { ghSpawnSync } from './gh-poll';
+import { ghSpawnSync, pollDelayMs } from './gh-poll';
 import { runBashSync } from './script-invocation';
 
 /**
@@ -447,11 +447,33 @@ export type FromRunVerdict = { ok: true; evidence: RunEvidence; receipt: string 
  * it verifies against (the base branch's profiles for this machine's OS whose workflow holds a local lane), with `head` as a further veto
  * head. The run must have tested exactly this tree (no stamp-only substitution) and list the files it ran.
  */
+/** Same-tree ancestors of `head` (up to `max` commits), failing closed when `strict` is true. */
+export function sameTreeAncestors(deps: RunDeps, head: string, tree: string, strict = false, max = 20): string[] {
+  if (strict && !deps.ancestors) throw new Error(`ancestors lookup unavailable for ${head.slice(0, 12)}`);
+  const list = deps.ancestors?.(head, max) ?? [];
+  const out: string[] = [];
+  for (const sha of list) {
+    if (sha === head) continue;
+    const t = deps.commitTree(sha);
+    if (t === null) {
+      if (strict) throw new Error(`commit tree unreadable for ancestor ${sha.slice(0, 12)}`);
+      continue;
+    }
+    if (t === tree) out.push(sha);
+  }
+  return out;
+}
+
 export function verifyFromRun(src: RunSource, ref: string, names: string[], tree: string, head: string): FromRunVerdict {
   if (!names.length) return { ok: false, reason: 'no_profile', detail: 'the base branch declares no run_profiles entry for this machine\'s OS whose workflow holds a lane this machine runs (gstack\'s ci-reuse/free-tests, for example)' };
+  let vetoHeads: string[] = SHA.test(head) ? [head] : [];
+  if (SHA.test(head) && src.deps.ancestors) {
+    try { vetoHeads = [...new Set([head, ...sameTreeAncestors(src.deps, head, tree, true)])]; }
+    catch (e) { return { ok: false, reason: 'api_error', detail: `reading same-tree ancestors of ${head.slice(0, 12)} failed: ${String((e as Error)?.message ?? e).slice(0, 300)}` }; }
+  }
   const refusals: Array<{ reason: string; detail: string }> = [];
   for (const name of names) {
-    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads: SHA.test(head) ? [head] : [], now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch: true });
+    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads, now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch: true });
     if (!v.ok) { refusals.push({ reason: v.reason, detail: `${name}: ${v.detail}` }); continue; }
     const e = v.evidence;
     if (e.tree !== tree) return { ok: false, reason: 'tree_mismatch', detail: `run ${e.run_id} tested tree ${e.tree.slice(0, 12)}, not this tree ${tree.slice(0, 12)}` };
@@ -586,42 +608,41 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const parseLines = <T>(raw: string): T[] => raw.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as T);
   const all = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', '--paginate', p, '--jq', `.${key}[]`]));
   const onePage = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', p, '--jq', `.${key}[]`]));
-  // Memoize unfiltered fallback pages as one workflow-level monotonic snapshot (well below waitForRun's 60 s poll floor)
-  // so page p is never fresher than page p+1 across a multi-page walk.
-  const RECENT_PAGE_CACHE_TTL_MS = 15_000;
+  // Memoize complete unfiltered fallback walks as one workflow-level monotonic snapshot (capped well below the active poll floor)
+  // so page p is never fresher than page p+1 and a mid-walk error never leaves a torn snapshot cached.
   const recentWorkflowCache = new Map<string, { at: number; pages: Map<number, ApiRun[]> }>();
+  const cacheTtlMs = () => Math.min(5_000, Math.floor(pollDelayMs(0, () => 0) / 2));
   return {
     run: id => json<ApiRun>(`repos/${repo}/actions/runs/${id}`),
     runsForHead: (workflow, sha) => {
       const wf = encodeURIComponent(workflow);
-      let walkSnap: { at: number; pages: Map<number, ApiRun[]> } | undefined;
-      return runsForHeadWithFallback(
+      let walkSnap: { at: number; pages: Map<number, ApiRun[]>; fresh: boolean } | undefined;
+      const hits = runsForHeadWithFallback(
         () => all<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?head_sha=${encodeURIComponent(sha)}&per_page=${RUNS_FALLBACK_PER_PAGE}`, 'workflow_runs'),
         page => {
           if (!walkSnap) {
             const nowMs = performance.now();
-            const existing = recentWorkflowCache.get(wf);
-            if (existing && nowMs >= existing.at && nowMs - existing.at < RECENT_PAGE_CACHE_TTL_MS) {
-              walkSnap = existing;
+            const ttl = cacheTtlMs();
+            const existing = ttl > 0 ? recentWorkflowCache.get(wf) : undefined;
+            if (existing && nowMs >= existing.at && nowMs - existing.at < ttl) {
+              walkSnap = { at: existing.at, pages: existing.pages, fresh: false };
             } else {
-              walkSnap = { at: nowMs, pages: new Map() };
-              recentWorkflowCache.set(wf, walkSnap);
+              walkSnap = { at: nowMs, pages: new Map(), fresh: true };
             }
           }
           const cached = walkSnap.pages.get(page);
           if (cached) return cached;
-          try {
-            const runs = onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs');
-            walkSnap.pages.set(page, runs);
-            return runs;
-          } catch (err) {
-            if (walkSnap.pages.size === 0 && recentWorkflowCache.get(wf) === walkSnap) recentWorkflowCache.delete(wf);
-            throw err;
-          }
+          const runs = onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs');
+          walkSnap.pages.set(page, runs);
+          return runs;
         },
         sha,
         { repo, workflow },
       );
+      if (walkSnap?.fresh && walkSnap.pages.size > 0 && cacheTtlMs() > 0) {
+        recentWorkflowCache.set(wf, { at: walkSnap.at, pages: walkSnap.pages });
+      }
+      return hits;
     },
     // A long rerun attempt's 100-job page can outlast a proxy's ~10 s cutoff (GST-2215): read 50 per page, and after a 5xx read the whole list once more at 25. A failed page throws, so a partial list never counts.
     jobs: (id, attempt) => {

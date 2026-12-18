@@ -37,7 +37,7 @@ import type { PregateCheck, PregateFile } from './headless-artifacts';
 import { spawnSync } from './spawn-sync';
 import { pollDelayMs } from './gh-poll';
 import { explicitPath } from './test-paths';
-import { isAllowedReuseEvent, normalPath, runChanged, runInventory, runReceiptFields, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
+import { isAllowedReuseEvent, normalPath, runChanged, runInventory, runReceiptFields, sameTreeAncestors, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
 
 export type CarryRefusal = 'dirty_tree' | 'no_profile' | 'no_run' | 'no_verified_run' | 'tree_mismatch' | 'no_tests'
   | 'inventory_failed' | 'inventory_empty' | 'inventory_uncovered' | 'inventory_skipped' | 'run_changed' | 'tree_changed' | 'api_error';
@@ -63,19 +63,7 @@ const newestFirst = (a: ApiRun, b: ApiRun) => (b.created_at ?? '').localeCompare
  * first, HEAD itself left out. Each is checked with git rev-parse <sha>^{tree}; a run's own record never makes a commit one of these.
  */
 export function treeTwins(deps: RunDeps, head: string, tree: string, strict = false): string[] {
-  if (strict && !deps.ancestors) throw new Error(`ancestors lookup unavailable for ${head.slice(0, 12)}`);
-  const list = deps.ancestors?.(head, TWIN_DEPTH) ?? [];
-  const out: string[] = [];
-  for (const sha of list) {
-    if (sha === head) continue;
-    const t = deps.commitTree(sha);
-    if (t === null) {
-      if (strict) throw new Error(`commit tree unreadable for ancestor ${sha.slice(0, 12)}`);
-      continue;
-    }
-    if (t === tree) out.push(sha);
-  }
-  return out;
+  return sameTreeAncestors(deps, head, tree, strict, TWIN_DEPTH);
 }
 
 /** The line naming each carried run that ran at a commit other than HEAD, or undefined when every run ran at HEAD. */
@@ -118,7 +106,7 @@ function newestVerified(src: RunSource, name: string, profile: RunProfile, heads
 export function findCarry(src: RunSource, o: { profiles: string[]; head: string; tree: string; wtree: () => string | null; inventory?: () => string[] | { error: string }; jobs?: string[]; perFile?: boolean; allowEventMismatch?: boolean;
   importers?: (missing: string[], listed: string[]) => string[]; excepted?: { files: string[]; approval: string }[] }): CarryVerdict {
   const jobs = o.jobs ?? [];
-  const allowEventMismatch = o.allowEventMismatch ?? true;
+  const allowEventMismatch = o.allowEventMismatch ?? false;
   let covered: number | undefined;
   let remainder: string[] = [];
   let excused: string[] = [];

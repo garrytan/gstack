@@ -159,7 +159,7 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
       if (v.ok) expect(v.evidence.tree).toBe(tree);
     }
 
-    // findCarry accepts green push/workflow_dispatch runs even when profile declares pull_request only.
+    // findCarry preserves profile.events by default and accepts cross-event green runs when allowEventMismatch is opted in (as gstack-pregate does).
     for (const event of ['workflow_dispatch', 'push'] as const) {
       const src: RunSource = {
         repo: 'fx/fx',
@@ -167,12 +167,21 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
         now: NOW,
         deps: makeDeps(repo, { event, head }),
       };
+      const strictDefault = findCarry(src, {
+        profiles: ['ci/free'],
+        head,
+        tree,
+        wtree: () => tree,
+        inventory: () => ['test/util.test.js'],
+      });
+      expect([event, strictDefault.ok]).toEqual([event, false]);
       const carried = findCarry(src, {
         profiles: ['ci/free'],
         head,
         tree,
         wtree: () => tree,
         inventory: () => ['test/util.test.js'],
+        allowEventMismatch: true,
       });
       expect([event, carried.ok]).toEqual([event, true]);
     }
@@ -620,6 +629,46 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
         return callerGreen.runsForHead(wf, sha);
       },
     })).toContain('reason=api_error');
+
+    // Same-tree ancestor twin vetoes verifyFromRun and clearByRuns; ancestor lookup error fails closed.
+    const fromTwinBase = makeDeps(repo, { event: 'push', head: shadow, workflow: 'free-tests.yml' });
+    const twinSha = repo.git('commit-tree', tree, '-p', before, '-m', 'twin-for-from-run');
+    const twinRed: ApiRun = {
+      ...newerRed,
+      id: 1003,
+      head_sha: twinSha,
+      path: '.github/workflows/free-tests.yml',
+    };
+    const fromVetoed = verifyFromRun(
+      {
+        repo: 'fx/fx',
+        profiles: { 'ci/free': PR_ONLY_PROFILE },
+        now: NOW,
+        deps: {
+          ...fromTwinBase,
+          ancestors: () => [head, twinSha],
+          runsForHead: (wf, sha) => (sha === twinSha ? [twinRed] : fromTwinBase.runsForHead(wf, sha)),
+        },
+      },
+      '501',
+      ['ci/free'],
+      tree,
+      head,
+    );
+    expect(fromVetoed.ok ? 'ok' : fromVetoed.reason).toBe('newer_run_vetoes');
+    const fromErr = verifyFromRun(
+      {
+        repo: 'fx/fx',
+        profiles: { 'ci/free': PR_ONLY_PROFILE },
+        now: NOW,
+        deps: { ...fromTwinBase, ancestors: () => { throw new Error('git rev-list failed'); } },
+      },
+      '501',
+      ['ci/free'],
+      tree,
+      head,
+    );
+    expect(fromErr.ok ? 'ok' : fromErr.reason).toBe('api_error');
 
     // Strict treeTwins fails closed when deps.ancestors is unavailable.
     expect(() => treeTwins({ ...vetoBase, ancestors: undefined }, wfHead, wfTree, true)).toThrow(/ancestors lookup unavailable/);
