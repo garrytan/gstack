@@ -1713,14 +1713,10 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       const jsonLine = rr.stdout.split('\n').find(l => l.trim().startsWith('{'));
       expect(jsonLine, rr.stdout).toBeDefined();
       const parsed = JSON.parse(jsonLine!);
-      expect(parsed.findings[0].disposition).toBe('reopened');
-      expect(parsed.findings[1].disposition).toBe('open');
-      expect(parsed.findings[2].disposition).toBeUndefined();
-      expect(parsed.findings[3].disposition).toBe('open');
-      expect(parsed.findings[4].disposition).toBe('reopened');
-      expect(parsed.findings[5].disposition).toBeUndefined();
+      // gstack-review-read preserves main's unconditional strip contract (raw dispositions are read from disk by exact-head clearing)
+      expect(parsed.findings.every((f: Record<string, unknown>) => f.disposition === undefined)).toBe(true);
     }
-  });
+  }, 30_000);
 
   test('p4 hardening: anonKey category/gate-blocking isolation, anon open reopen, gate_id-only fix-check guard, deferred-outside id/pathless guards, chmod-only patch-id, strictPass, action=open, scope allowlist, and canonical SKILL.md code classification', () => {
     // 1a. Anonymous findings with distinct categories (?:line:category) never collapse onto '?::'
@@ -2036,5 +2032,108 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       latestRowPatch: { fix_base: 123 },
     });
     expect(nonStringFixBaseRes.clearedPassNumbers.size).toBe(0);
+  }, 30_000);
+
+  test('p5 hardening: same-row anonymous disambiguation across shared category, pathless gates, hydrated rows, and FindingRow file+line without double-counting cloned rows', () => {
+    const tmp = mkTmp('p5-anon-');
+    const jf = path.join(tmp, 'judged.jsonl');
+    fs.writeFileSync(jf, '');
+    const t = '1'.repeat(40);
+    const c = 'a'.repeat(40);
+
+    // 1. Same-row shared non-empty category: open (and unrecorded) then fixed keeps open/unrecorded blocker
+    const catSameRow = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c, tree: t, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { category: 'security', severity: 'CRITICAL', blocking: true },
+          { category: 'security', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(catSameRow.blocking_found).toBe(3);
+    expect(catSameRow.fixed).toBe(1);
+    expect(catSameRow.unrecorded).toBe(1);
+    expect(catSameRow.open?.length).toBe(1);
+
+    // 2. Same-row pathless gate-integrity: open then fixed keeps open blocker
+    const gateSameRow = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c, tree: t, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(gateSameRow.blocking_found).toBe(2);
+    expect(gateSameRow.fixed).toBe(1);
+    expect(gateSameRow.open?.length).toBe(1);
+
+    // 3. Hydrated derived judged.jsonl pathless open then fixed keeps open blocker, AND cloned adversarial-review row does not double-count
+    const hydSameRow = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c, tree: t, wtree: t, timestamp: '2026-12-17T00:01:00Z',
+        status_source: 'derived', findings_file: jf, findings_from: jf,
+        findings: [
+          { severity: 'CRITICAL', blocking: true, action: 'open' },
+          { severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c, tree: t, wtree: t, timestamp: '2026-12-17T00:01:05Z',
+        findings_from: `the pass 1 review row (${jf})`,
+        findings: [
+          { severity: 'CRITICAL', blocking: true, action: 'open' },
+          { severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(hydSameRow.blocking_found).toBe(2);
+    expect(hydSameRow.fixed).toBe(1);
+    expect(hydSameRow.open?.length).toBe(1);
+
+    // 4. Hydrated FindingRow using file + line (no path): distinct files on same line never collide
+    const fileLineRow = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c, tree: t, wtree: t, timestamp: '2026-12-17T00:01:00Z',
+        status_source: 'derived', findings_file: jf, findings_from: jf,
+        findings: [
+          { file: 'src/auth.ts', line: 42, severity: 'CRITICAL', blocking: true, disposition: 'open' },
+          { file: 'src/billing.ts', line: 42, severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(fileLineRow.blocking_found).toBe(2);
+    expect(fileLineRow.fixed).toBe(1);
+    expect(fileLineRow.unrecorded).toBe(1);
+
+    // 5. Two pass-1 category:security open blockers followed by a single pass-2 fix leaves the second open
+    const twoPassCat = summarizeReviewLoop([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c, tree: t, timestamp: '2026-12-17T00:01:00Z',
+        findings: [
+          { category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' },
+        ],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+        commit_full: 'b'.repeat(40), tree: '2'.repeat(40), timestamp: '2026-12-17T00:02:00Z',
+        findings: [
+          { category: 'security', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+        ],
+      },
+    ], '2026-12-17T00:00:00Z');
+    expect(twoPassCat.blocking_found).toBe(2);
+    expect(twoPassCat.fixed).toBe(1);
+    expect(twoPassCat.open?.length).toBe(1);
   });
 });

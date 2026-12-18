@@ -648,7 +648,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       || (Boolean(options?.clearedPassNumbers?.size) && voicesRowMatchesParentReview(row, loopRows, { clearedPassNumbers: options?.clearedPassNumbers }));
     const rowIsClearedHydrated = Boolean(hydratedFile && rowInClearedPass && options?.clearedFindingFiles?.has(hydratedFile));
     const rowFindings = Array.isArray(row.findings) ? row.findings : [];
-    const seenInRow = new Set<string>();
+    const seenInRowCount = new Map<string, number>();
     for (let findingIdx = 0; findingIdx < rowFindings.length; findingIdx++) {
       const f = rowFindings[findingIdx];
       if (!f || typeof f !== 'object') continue;
@@ -667,17 +667,23 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ? [...seen].find(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by))?.[0]
         : undefined;
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
-      const baseAnon = findingIdentity(f);
+      const fileFallback = !f.path && typeof f.file === 'string' && f.file.trim() ? f.file.trim() : undefined;
+      const baseAnon = fileFallback ? [fileFallback, f.line ?? '', f.category ?? ''].join(':') : findingIdentity(f);
       const anonReopen = isReopenedFinding(f) && f.blocking !== false;
       const anonBlk = (typeof f.blocking === 'boolean' ? f.blocking : (f.severity !== undefined ? rowBlocks(f) : (f.action === 'fixed' || f.action === 'auto-fixed' || anonReopen))) || anonReopen;
-      const anonKey = isGateFinding(f)
+      const anonBase = isGateFinding(f)
         ? `${baseAnon}:gate:${typeof f.gate === 'string' ? f.gate.trim() : ''}:${typeof f.gate_id === 'string' ? f.gate_id.trim() : ''}:${anonBlk ? 'blk' : 'note'}`
-        : (anonBlk ? (!hydratedFile && baseAnon === '?::' && seenInRow.has('?::') ? `anon:r${rowIdx}:f${findingIdx}` : baseAnon) : `${baseAnon}:note`);
+        : (anonBlk ? baseAnon : `${baseAnon}:note`);
+      let anonKey = anonBase;
+      if (!hasConcreteId) {
+        const occ = (seenInRowCount.get(anonBase) ?? 0) + 1;
+        seenInRowCount.set(anonBase, occ);
+        if (occ > 1) anonKey = `${anonBase}#${occ}`;
+      }
       const id = resolvedLedgerId
         ?? (unboundBareId
           ? (rowPass !== undefined && curFp ? `bare:p${rowPass}:${unboundBareId}:${curFp}` : `bare:r${rowIdx}:f${findingIdx}:${unboundBareId}`)
-          : (hasConcreteId ? (same ?? baseAnon) : anonKey));
-      seenInRow.add(id);
+          : (hasConcreteId ? (same ?? findingIdentity(f)) : anonKey));
       const prior = qualifiedLedgerId ? demoteConflictingLegacy(id, seen.get(id), f, curFp, seen, [deferred, noted, fixed], unbound, rowIdx, findingIdx) : seen.get(id);
       const classified = typeof f.blocking === 'boolean';
       const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy)
