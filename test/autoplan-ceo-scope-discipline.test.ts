@@ -16,8 +16,10 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { RESULT_FORMAT } from '../lib/autoplan-prompts';
+import { RESULT_FORMAT, writePrompts } from '../lib/autoplan-prompts';
+import { parseReply, type GateList } from '../lib/gate-list';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { autoplan, env as runnerEnv, readRun, resultOf } from './helpers/autoplan-run-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -375,32 +377,172 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       expect(text, `${label}: Section 5 must not contain bare missing defensive checks trigger`).not.toContain(
         'Under-engineering: happy-path fragility or missing defensive checks.',
       );
-      expect(text, `${label}: Section 5 must bound under-engineering to new/changed/broken paths and ban speculative hardening`).toMatch(
-        /Under-engineering: demonstrated happy-path fragility or missing checks on new, changed, or broken paths \(never invent speculative defensive hardening on already-working untouched modules; surface optional hardening as opt-in only\)/i,
+      expect(text, `${label}: Section 5 must bound under-engineering to new/changed/broken paths and ban speculative hardening on verified no-op evaluations`).toMatch(
+        /Under-engineering: demonstrated happy-path fragility or missing checks on new, changed, or broken paths \(never invent speculative defensive hardening on untouched working modules during a verified no-op evaluation; surface optional hardening as opt-in only\)/i,
       );
       expect(text, `${label}: Section 6 must forbid speculative tests on untouched working modules for a verified no-op`).toMatch(
         /On a verified no-op where existing behavior already passes its contract and tests with zero demonstrated failure, do not invent extra tests on untouched working modules/i,
       );
     }
 
-    // Blind dual-voice and unattended gstack-autoplan reviewer prompts also carry the rule
+    // Unattended gstack-autoplan reviewer prompts (via RESULT_FORMAT, writePrompts, and autoplan/DRIVER.md)
     const resultFmt = flat(RESULT_FORMAT('eng', 'abc', '/tmp/r.md'));
-    expect(resultFmt, 'RESULT_FORMAT must carry verified-working no-op rule').toMatch(
-      /existing working capability needs a rewrite\/refactor and verification shows it passes its contract and tests with zero demonstrated failure, zero source edits \(a strict no-op\) is a complete outcome/i,
+    expect(resultFmt, 'RESULT_FORMAT must keep optional hardening out of gstack-findings fence on verified no-ops').toMatch(
+      /do not put speculative defensive hardening or extra tests on untouched working modules into the gstack-findings fence \(mention genuinely valuable optional hardening in prose only and emit an empty fence when nothing is broken/i,
     );
     expect(resultFmt, 'RESULT_FORMAT must keep demonstrated bug repairs complete').toMatch(
-      /when verification demonstrates a real bug, failing test, or violated contract, flag the defect, root cause, and focused regression test/i,
+      /when verification demonstrates a real bug, failing test, or violated contract, file the defect, root cause, and focused regression test in the fence/i,
     );
     const driverText = flat(read('autoplan/DRIVER.md'));
     expect(driverText, 'autoplan/DRIVER.md must embed updated RESULT_FORMAT').toMatch(
-      /zero source edits \(a strict no-op\) is a complete outcome/i,
+      /do not put speculative defensive hardening or extra tests on untouched working modules into the gstack-findings fence/i,
     );
-    const snapshotText = flat(read('bin/gstack-autoplan-snapshot.ts'));
-    expect(snapshotText, 'NATIVE_REVIEWS.ceo must carry verified-working no-op rule').toMatch(
-      /zero source edits \(a strict no-op\) is complete — surface optional hardening as opt-in only, never required scope/i,
-    );
-    expect(snapshotText, 'NATIVE_REVIEWS.eng must carry verified-working no-op rule').toMatch(
-      /zero source edits \(a strict no-op\) is complete — do not flag speculative defensive hardening or extra tests on untouched working modules/i,
-    );
+
+    const promptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-scope-prompts-'));
+    try {
+      const snapPath = path.join(promptDir, 'plan.md');
+      fs.writeFileSync(snapPath, '# Evaluate existing module\n\n## Implementation plan\n\nCheck if module needs rewrite.\n');
+      const written = writePrompts({
+        phase: 'eng',
+        snapshot: { nativePrompt: 'Native eng prompt', snapshotPath: snapPath, sha256: 'a'.repeat(64) },
+        outDir: promptDir,
+        priorConsensus: [],
+      });
+      for (const [role, file] of [
+        ['native', written.native],
+        ['outside', written.outside],
+      ] as const) {
+        const content = flat(fs.readFileSync(file, 'utf8'));
+        expect(content, `writePrompts ${role} must include verified-working no-op rule`).toMatch(
+          /zero source edits \(a strict no-op\) is a complete outcome/i,
+        );
+        expect(content, `writePrompts ${role} must keep optional hardening in prose only`).toMatch(
+          /mention genuinely valuable optional hardening in prose only and emit an empty fence when nothing is broken/i,
+        );
+      }
+    } finally {
+      fs.rmSync(promptDir, { recursive: true, force: true });
+    }
+  });
+
+  test('unattended gstack-autoplan gate keeps p1 approve as-is on prose-only optional hardening (empty fence) while surfacing real bugs for repair', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-scope-gate-'));
+    try {
+      const planPath = path.join(tmp, 'PLAN.md');
+      fs.writeFileSync(
+        planPath,
+        [
+          '# Evaluate existing parser module',
+          '',
+          '## Implementation plan',
+          '',
+          "### Owner's words",
+          '- Owner, day 0: "Evaluate whether lib/parser.ts needs a rewrite; if it already satisfies its contract and tests, leave it untouched." → does it',
+          '',
+          'Verify lib/parser.ts contract and test suite; make zero source edits if everything passes cleanly.',
+          '',
+          '## Review record',
+          '',
+        ].join('\n'),
+      );
+
+      const e = runnerEnv({ GSTACK_CAPY: '' });
+      const submitVoices = (
+        outDir: string,
+        phase: 'ceo' | 'eng',
+        body: string,
+        findings: Array<Record<string, unknown>>,
+      ) => {
+        const run = readRun(outDir);
+        const ph = run.phases[phase];
+        const snap = ph.snapshot as string;
+        const voices: Array<{ voice: 'native' | 'outside'; model: string }> = [
+          { voice: 'native', model: 'google/gemini-4-neon' },
+          ...(ph.outside?.status === 'disabled' ? [] : [{ voice: 'outside' as const, model: 'anthropic/claude-opus-5-5' }]),
+        ];
+        for (const { voice, model } of voices) {
+          const promptPath = path.join(outDir, `${phase}-${voice}-prompt.md`);
+          const promptText = fs.readFileSync(promptPath, 'utf8');
+          expect(flat(promptText), `${phase}-${voice} prompt must carry prose-only optional hardening rule`).toMatch(
+            /mention genuinely valuable optional hardening in prose only and emit an empty fence when nothing is broken/i,
+          );
+          const draft = promptText.match(/^DRAFT CODE: ([0-9a-f]{64}|none)/m)?.[1] ?? 'none';
+          const resFile = resultOf(outDir, phase, voice);
+          fs.writeFileSync(
+            resFile,
+            [
+              `INPUT: ${phase} ${snap}`,
+              `DRAFT: ${draft}`,
+              body,
+              '```gstack-findings',
+              ...findings.map(f => JSON.stringify(f)),
+              '```',
+              '',
+            ].join('\n'),
+          );
+          const sub = autoplan(
+            ['submit', '--out', outDir, '--phase', phase, '--voice', voice, '--result', resFile, '--model', model, '--attempt', ph[voice].attempt, '--runner', 'host-subagent'],
+            { env: e },
+          );
+          expect(sub.status, sub.stderr || sub.stdout).toBe(0);
+        }
+      };
+
+      // (a) Verified working no-op: optional hardening in prose only + empty gstack-findings fence
+      const noopOut = path.join(tmp, 'run-noop');
+      expect(autoplan(['next', '--out', noopOut, '--plan', planPath, '--no-ui', '--no-dx'], { env: e }).status).toBe(0);
+      submitVoices(
+        noopOut,
+        'ceo',
+        'Verified existing parser contract and tests pass with zero failures. Optional hardening (prose only, out of scope): extra bounds clamping if callers later widen inputs.',
+        [],
+      );
+      expect(autoplan(['next', '--out', noopOut], { env: e }).status).toBe(0);
+      submitVoices(
+        noopOut,
+        'eng',
+        'Verified lib/parser.ts tests pass with zero failures; zero source edits needed. Optional hardening (prose only): strict header length cap.',
+        [],
+      );
+      expect(autoplan(['next', '--out', noopOut], { env: e }).status).toBe(0);
+      const noopGate = JSON.parse(fs.readFileSync(path.join(noopOut, 'gate.json'), 'utf8')) as GateList;
+      const noopP1 = noopGate.items.find(i => i.id === 'p1');
+      expect(noopP1?.recommended).toBe('a');
+      expect(noopP1?.options.find(o => o.key === 'a')?.changes_plan).toBeFalsy();
+      expect(noopGate.items.filter(i => i.id !== 'p1')).toEqual([]);
+      const noopRec = parseReply('rec', noopGate);
+      expect(noopRec.error).toBeUndefined();
+      expect(noopRec.choices).toEqual([{ id: 'p1', chosen: 'a', kind: 'approval', how: 'recommended' }]);
+
+      // (b) Demonstrated real bug: High finding in gstack-findings fence surfaces repair and flips p1 to b
+      const bugOut = path.join(tmp, 'run-bug');
+      expect(autoplan(['next', '--out', bugOut, '--plan', planPath, '--no-ui', '--no-dx'], { env: e }).status).toBe(0);
+      submitVoices(bugOut, 'ceo', 'Scope confirmed: verify parser and repair any demonstrated bug.', []);
+      expect(autoplan(['next', '--out', bugOut], { env: e }).status).toBe(0);
+      submitVoices(
+        bugOut,
+        'eng',
+        'Verification reproduced a real parser failure on empty header lines.',
+        [
+          {
+            id: 'F1',
+            severity: 'High',
+            title: 'Empty header line throws unhandled TypeError in lib/parser.ts',
+            file: 'lib/parser.ts',
+            line: 42,
+            fix: 'Fix the empty-header parse branch and add a focused regression test.',
+          },
+        ],
+      );
+      expect(autoplan(['next', '--out', bugOut], { env: e }).status).toBe(0);
+      const bugGate = JSON.parse(fs.readFileSync(path.join(bugOut, 'gate.json'), 'utf8')) as GateList;
+      const bugFindingItem = bugGate.items.find(i => i.id !== 'p1');
+      expect(bugFindingItem).toBeDefined();
+      expect(bugFindingItem?.recommended).toBe('a');
+      expect(bugFindingItem?.options.find(o => o.key === 'a')?.changes_plan).toBe(true);
+      expect(bugGate.items.find(i => i.id === 'p1')?.recommended).toBe('b');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -74,7 +74,7 @@ Be expansive when deciding what to build. Be precise when executing the decision
 
 ## Scope gate (small-feature check)
 
-Interactive only (`SESSION_KIND: interactive`); skip if `unattended` (`gstack-autoplan next --kind feature`), `spawned`, `headless`, `--ceo-only`, `--full`, or explicit full-pipeline run. Estimate touched files from plan/diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
+Interactive only (`SESSION_KIND: interactive`); skip when `SESSION_KIND` is `unattended` (`gstack-autoplan next --kind feature`), `spawned`, `headless`, or `--ceo-only`/`--full`/explicit full run. Estimate touched files from plan/diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
 - A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=complete run=-`
 - B) Run the full `/autoplan` pipeline
 
