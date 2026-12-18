@@ -154,26 +154,33 @@ done
 # --status is read-only: no bun, no build, no writes (docs/ADDING_A_HOST.md).
 # _status_link_target_abs PATH — canonicalize a symlink target (dir or file).
 _status_link_target_abs() {
-  local link="$1" dest d b d_real
-  if [ -d "$link" ] && d_real="$(cd "$link" 2>/dev/null && pwd -P)"; then
+  local link="$1" dest pdir d b d_real
+  if [ -d "$link" ] && d_real="$(CDPATH="" cd -P -- "$link" 2>/dev/null && pwd -P)"; then
     printf '%s\n' "$d_real"
     return 0
   fi
   dest="$(readlink "$link" 2>/dev/null || true)"
   [ -n "$dest" ] || return 1
   while [ "$dest" != "/" ] && [ "${dest%/}" != "$dest" ]; do dest="${dest%/}"; done
-  case "$dest" in /*) ;; *) dest="$(dirname "$link")/$dest" ;; esac
+  case "$dest" in
+    /*) ;;
+    *)
+      pdir="$(dirname "$link")"
+      pdir="$(CDPATH="" cd -P -- "$pdir" 2>/dev/null && pwd -P)" || pdir="$(dirname "$link")"
+      dest="${pdir%/}/$dest" ;;
+  esac
   d="${dest%/*}"; [ -n "$d" ] || d="/"
   b="${dest##*/}"
-  if d_real="$(cd "$d" 2>/dev/null && pwd -P)"; then printf '%s\n' "${d_real%/}/$b"; else printf '%s\n' "$dest"; fi
+  if d_real="$(CDPATH="" cd -P -- "$d" 2>/dev/null && pwd -P)"; then printf '%s\n' "${d_real%/}/$b"; else printf '%s\n' "$dest"; fi
 }
 _status_path_under() {
   local p="$1" base="$2" base_real
   [ -n "$base" ] && [ "$base" != "-" ] && [ "$base" != "committed" ] || return 1
+  case "/$p/" in */../*) return 1 ;; esac
   while [ "$base" != "/" ] && [ "${base%/}" != "$base" ]; do base="${base%/}"; done
   [ "$base" = "/" ] && return 1
   case "$p" in "$base"|"$base"/*) return 0 ;; esac
-  if base_real="$(cd "$base" 2>/dev/null && pwd -P)"; then
+  if base_real="$(CDPATH="" cd -P -- "$base" 2>/dev/null && pwd -P)"; then
     while [ "$base_real" != "/" ] && [ "${base_real%/}" != "$base_real" ]; do base_real="${base_real%/}"; done
     [ "$base_real" = "/" ] && return 1
     case "$p" in "$base_real"|"$base_real"/*) return 0 ;; esac
@@ -182,6 +189,7 @@ _status_path_under() {
 }
 _status_target_is_gstack() {
   local t="$1" root="$2" src="$3" render="${4:-}" ck _sub
+  case "/$t/" in */../*) return 1 ;; esac
   _status_path_under "$t" "$src" && return 0
   _status_path_under "$t" "$root" && return 0
   _status_path_under "$t" "$render" && return 0
@@ -189,10 +197,12 @@ _status_target_is_gstack() {
   [ -n "${GSTACK_USER_RENDER_DIR:-}" ] && _status_path_under "$t" "$GSTACK_USER_RENDER_DIR" && return 0
   ck="${t%/*/SKILL.md}"
   if [ "$ck" != "$t" ] && [ -f "$ck/VERSION" ] && [ -f "$ck/setup" ] && [ -f "$ck/bin/gstack-relink" ]; then return 0; fi
+  ck="${t%/*}"
+  if [ "$ck" != "$t" ] && [ -f "$ck/VERSION" ] && [ -f "$ck/setup" ] && [ -f "$ck/bin/gstack-relink" ]; then return 0; fi
   for _sub in .agents .factory .opencode .cursor .copilot .agy .gemini-cli .kiro; do
     case "$t" in
       *"/$_sub/skills/"*)
-        ck="${t%%/"$_sub"/skills/*}"
+        ck="${t%/$_sub/skills/*}"
         if [ -f "$ck/VERSION" ] && [ -f "$ck/setup" ] && [ -f "$ck/bin/gstack-relink" ]; then return 0; fi ;;
     esac
   done
@@ -204,12 +214,12 @@ _status_target_is_gstack() {
 _status_skill_dir_is_gstack() {
   local dir="$1" root="$2" src="$3" render="${4:-}" t head8k
   if [ "$dir" = "$root" ] || [ "$dir" -ef "$root" ]; then return 0; fi
-  if [ -f "$dir/.gstack-owned" ]; then return 0; fi
   if [ -L "$dir" ]; then
     t="$(_status_link_target_abs "$dir")" || return 1
     _status_target_is_gstack "$t" "$root" "$src" "$render"
     return $?
   fi
+  if [ -f "$dir/.gstack-owned" ]; then return 0; fi
   if [ -L "$dir/SKILL.md" ]; then
     t="$(_status_link_target_abs "$dir/SKILL.md")" || return 1
     _status_target_is_gstack "$t" "$root" "$src" "$render"

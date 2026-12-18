@@ -603,7 +603,7 @@ describe.skipIf(process.platform === 'win32')('setup --status: ignores non-gstac
     return { tmp, home, state, src, claudeDest, claudeRoot, codexDest, codexRoot };
   }
 
-  function runStatus(f: StatusFixture) {
+  function runStatus(f: StatusFixture, extraEnv: Record<string, string> = {}) {
     const r = spawnSync('bash', [path.join(ROOT, 'setup'), '--status'], {
       cwd: f.home,
       encoding: 'utf8',
@@ -614,6 +614,7 @@ describe.skipIf(process.platform === 'win32')('setup --status: ignores non-gstac
         GSTACK_STATE_ROOT: f.state,
         CLAUDE_CONFIG_DIR: path.join(f.home, '.claude'),
         CODEX_HOME: path.join(f.home, '.codex'),
+        ...extraEnv,
       },
     });
     return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -738,6 +739,132 @@ describe.skipIf(process.platform === 'win32')('setup --status: ignores non-gstac
       expect(r.stdout).toContain('gstack/SKILL.md names $GSTACK_ROOT/missing-router-target/SKILL.md');
     } finally {
       fs.rmSync(f4.tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('relative SKILL.md symlinks without .gstack-owned, symlinked skills dir, CDPATH, and dangling .. traversal resolve physically', () => {
+    const f = mkStatusFixture();
+    try {
+      // Remove .gstack-owned so ownership relies strictly on the relative SKILL.md symlink.
+      fs.unlinkSync(path.join(f.claudeDest, 'qa', '.gstack-owned'));
+      fs.unlinkSync(path.join(f.claudeDest, 'qa', 'SKILL.md'));
+      fs.symlinkSync(path.relative(path.join(f.claudeDest, 'qa'), path.join(f.src, 'qa', 'SKILL.md')), path.join(f.claudeDest, 'qa', 'SKILL.md'));
+
+      // External skill via relative symlink and sibling-prefix dir (${src}-other/ext) must be skipped.
+      const siblingExt = `${f.src}-other/ext`;
+      fs.mkdirSync(siblingExt, { recursive: true });
+      fs.writeFileSync(path.join(siblingExt, 'SKILL.md'), '---\nname: ext\n---\nRead `/no/such/sibling/SKILL.md`\n');
+      fs.mkdirSync(path.join(f.claudeDest, 'ext-rel'), { recursive: true });
+      fs.symlinkSync(path.relative(path.join(f.claudeDest, 'ext-rel'), path.join(siblingExt, 'SKILL.md')), path.join(f.claudeDest, 'ext-rel', 'SKILL.md'));
+
+      // External dir symlink whose target contains a stale/copied .gstack-owned must still be skipped (-L before -f).
+      const copiedOwned = path.join(f.tmp, 'dotfiles', 'stale-owned');
+      fs.mkdirSync(copiedOwned, { recursive: true });
+      fs.writeFileSync(path.join(copiedOwned, '.gstack-owned'), f.src + '\n');
+      fs.writeFileSync(path.join(copiedOwned, 'SKILL.md'), '---\nname: stale-owned\n---\nRead `/missing/foreign/SKILL.md`\n');
+      fs.symlinkSync(copiedOwned, path.join(f.claudeDest, 'stale-owned'));
+
+      // Dangling SKILL.md symlink with .. traversal under $src must not claim external sections/*.md.
+      fs.mkdirSync(path.join(f.claudeDest, 'dangling-ext', 'sections'), { recursive: true });
+      fs.symlinkSync(path.join(f.src, 'nonexistent', '..', '..', 'dotfiles', 'ext', 'SKILL.md'), path.join(f.claudeDest, 'dangling-ext', 'SKILL.md'));
+      fs.writeFileSync(path.join(f.claudeDest, 'dangling-ext', 'sections', 'helper.md'), 'Read `/missing/dangling/SKILL.md`\n');
+
+      // Healthy owned qa + all foreign cases pass cleanly.
+      const ok = runStatus(f, { CDPATH: `:${f.tmp}` });
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+      expect(ok.stdout).toContain('claude global: router is a real file; section links: 1 checked, all resolve');
+
+      // Symlinked skills directory (~/.claude/skills -> dotfiles/claude/skills) with a relative symlink
+      // where the logical path (~/gstack/...) also exists must resolve physically via cd -P.
+      const physSkills = path.join(f.tmp, 'dotfiles', 'claude', 'skills');
+      fs.mkdirSync(path.join(physSkills, 'gstack'), { recursive: true });
+      fs.writeFileSync(path.join(physSkills, 'gstack', 'SKILL.md'), GENERATED('gstack'));
+      fs.mkdirSync(path.join(physSkills, 'qa'), { recursive: true });
+      const physCheckout = path.join(f.tmp, 'dotfiles', 'gstack');
+      fs.mkdirSync(path.join(physCheckout, 'qa'), { recursive: true });
+      fs.writeFileSync(path.join(physCheckout, 'qa', 'SKILL.md'), '---\nname: qa\n---\nRead `$GSTACK_ROOT/broken-phys-rel/SKILL.md`\n');
+      fs.symlinkSync('../../../gstack/qa/SKILL.md', path.join(physSkills, 'qa', 'SKILL.md'));
+      // Decoy directory at the logical '..' resolution path so logical cd would hit the wrong place.
+      fs.mkdirSync(path.join(f.home, 'gstack', 'qa'), { recursive: true });
+      const symDest = path.join(f.home, '.claude', 'sym-skills');
+      fs.symlinkSync(physSkills, symDest);
+      const symRows = [
+        ['claude', 'global', '-', symDest, path.join(symDest, 'gstack'), physCheckout, '1.113.0.0', 'false', 'committed', '2026-12-18T00:00:00Z'].join('\t'),
+      ].join('\n') + '\n';
+      const origTsv = fs.readFileSync(path.join(f.state, 'installs.tsv'), 'utf8');
+      fs.writeFileSync(path.join(f.state, 'installs.tsv'), symRows);
+      const symRes = runStatus(f, { CDPATH: `:${f.tmp}` });
+      expect(symRes.status).toBe(1);
+      expect(symRes.stdout).toContain('qa/SKILL.md names $GSTACK_ROOT/broken-phys-rel/SKILL.md');
+      fs.writeFileSync(path.join(f.state, 'installs.tsv'), origTsv);
+
+      // Breaking the owned relative-symlinked qa skill fails closed.
+      fs.writeFileSync(
+        path.join(f.src, 'qa', 'SKILL.md'),
+        GENERATED('qa') + 'Read `$GSTACK_ROOT/broken-rel-owned/SKILL.md`\n',
+      );
+      const broken = runStatus(f, { CDPATH: `:${f.tmp}` });
+      expect(broken.status).toBe(1);
+      expect(broken.stdout).toContain('qa/SKILL.md names $GSTACK_ROOT/broken-rel-owned/SKILL.md');
+    } finally {
+      fs.rmSync(f.tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('render-dir, GSTACK_USER_RENDER_DIR, project-vendored checkout, and legacy whole-dir Claude symlink fail closed on broken links', () => {
+    const f = mkStatusFixture();
+    try {
+      // 1. Column-9 render dir and GSTACK_USER_RENDER_DIR skills fail closed.
+      const col9Render = path.join(f.tmp, 'render-col9');
+      const userRender = path.join(f.tmp, 'render-user');
+      fs.mkdirSync(path.join(col9Render, 'review'), { recursive: true });
+      fs.mkdirSync(path.join(userRender, 'ship'), { recursive: true });
+      fs.writeFileSync(path.join(col9Render, 'review', 'SKILL.md'), '---\nname: review\n---\nRead `$GSTACK_ROOT/broken-col9/SKILL.md`\n');
+      fs.writeFileSync(path.join(userRender, 'ship', 'SKILL.md'), '---\nname: ship\n---\nRead `$GSTACK_ROOT/broken-user-render/SKILL.md`\n');
+      fs.mkdirSync(path.join(f.claudeDest, 'review'), { recursive: true });
+      fs.symlinkSync(path.join(col9Render, 'review', 'SKILL.md'), path.join(f.claudeDest, 'review', 'SKILL.md'));
+      fs.mkdirSync(path.join(f.claudeDest, 'ship'), { recursive: true });
+      fs.symlinkSync(path.join(userRender, 'ship', 'SKILL.md'), path.join(f.claudeDest, 'ship', 'SKILL.md'));
+
+      // 2. Project-vendored checkout (<proj>/.agents/skills/gstack/.agents/skills/gstack-vendored) with different registry src.
+      const vendoredRoot = path.join(f.tmp, 'proj', '.agents', 'skills', 'gstack');
+      fs.mkdirSync(path.join(vendoredRoot, 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(vendoredRoot, '.agents', 'skills', 'gstack-vendored'), { recursive: true });
+      fs.writeFileSync(path.join(vendoredRoot, 'VERSION'), '1.113.0.0\n');
+      fs.writeFileSync(path.join(vendoredRoot, 'setup'), '#!/usr/bin/env bash\n');
+      fs.writeFileSync(path.join(vendoredRoot, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      fs.writeFileSync(
+        path.join(vendoredRoot, '.agents', 'skills', 'gstack-vendored', 'SKILL.md'),
+        '---\nname: gstack-vendored\n---\nRead `$GSTACK_ROOT/broken-vendored/SKILL.md`\n',
+      );
+      fs.symlinkSync(path.join(vendoredRoot, '.agents', 'skills', 'gstack-vendored'), path.join(f.codexDest, 'gstack-vendored'));
+
+      // 3. Legacy whole-directory Claude symlink pointing into an alternate gstack checkout.
+      const altCheckout = path.join(f.tmp, 'alt-checkout');
+      fs.mkdirSync(path.join(altCheckout, 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(altCheckout, 'legacy-qa'), { recursive: true });
+      fs.writeFileSync(path.join(altCheckout, 'VERSION'), '1.113.0.0\n');
+      fs.writeFileSync(path.join(altCheckout, 'setup'), '#!/usr/bin/env bash\n');
+      fs.writeFileSync(path.join(altCheckout, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+      fs.writeFileSync(
+        path.join(altCheckout, 'legacy-qa', 'SKILL.md'),
+        '---\nname: legacy-qa\n---\nRead `$GSTACK_ROOT/broken-legacy-dir/SKILL.md`\n',
+      );
+      fs.symlinkSync(path.join(altCheckout, 'legacy-qa'), path.join(f.claudeDest, 'legacy-qa'));
+
+      // Update Claude registry row to include column-9 render dir.
+      const rows = [
+        ['claude', 'global', '-', f.claudeDest, f.claudeRoot, f.src, '1.113.0.0', 'false', col9Render, '2026-12-18T00:00:00Z'].join('\t'),
+        ['codex', 'global', '-', f.codexDest, f.codexRoot, f.src, '1.113.0.0', 'true', 'committed', '2026-12-18T00:00:00Z'].join('\t'),
+      ].join('\n') + '\n';
+      fs.writeFileSync(path.join(f.state, 'installs.tsv'), rows);
+
+      const r = runStatus(f, { GSTACK_USER_RENDER_DIR: userRender });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('claude global: router is a real file; section links: 3 of 4 broken');
+      expect(r.stdout).toContain('codex global: router is a real file; section links: 1 of 2 broken (first: gstack-vendored/SKILL.md names $GSTACK_ROOT/broken-vendored/SKILL.md)');
+    } finally {
+      fs.rmSync(f.tmp, { recursive: true, force: true });
     }
   });
 });
