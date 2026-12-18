@@ -22,7 +22,7 @@ Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/
 **Optional `.gstack/e2e.json` headless E2E digital-twin suites:** If the repo commits `.gstack/e2e.json` (and `enforce` is not `"off"`), run each declared suite through `~/.claude/skills/gstack/bin/gstack-e2e-receipt`:
 - `enforce: "fail-closed"`: pass each suite as a blocking Step 5 `--lane` running `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite>` (map that exact command in `origin/<base>`'s `.gstack/pregate.json` `ship_lanes_from` for CI carry across clean machines; a missing run reports `E2E_MISSING_RUN`, exit 4).
 - `enforce: "advisory"` (default when `.gstack/e2e.json` exists): run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite> --advisory` outside the blocking `--lane` list and save its printed `RECEIPT_PATH` and `sha=<sha12>` for Step 19.
-- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, fix the root cause and rerun once; park if a second run still fails. Never delete or hand-edit a receipt to pass. Repos without `.gstack/e2e.json` skip this block completely.
+- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, treat the failure as an engineering lead: diagnose whether the implementation, digital-twin/evaluator, assumption, or evidence failed (preserving the original failure), apply the smallest in-scope fix or simplification, and rerun cleanly; stop only on unprogressing churn (failing scenario or violation count fails to shrink, or the same root cause recurs after testing its premise), missing access, or an explicit user hold (never ship red, weaken the suite, or delete/hand-edit a receipt to pass). Repos without `.gstack/e2e.json` skip this block completely.
 
 <a id="ci-carry"></a>
 **CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact
@@ -107,7 +107,7 @@ rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never 
 pushed base merge); all green rewrites the receipt without `--base-red` and runs
 Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
 
-**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, skipped, or base-red and paused), continue to Step 6.
+**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. Continue to Step 6 only if all failures were resolved to green (fixed and verified) or classified base-red and paused by Step 5 `gstack-base-red classify --pause`. If a non-paused pre-existing failure was TODOed, assigned, or explicitly waived in T3/T4, **STOP and park** here — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If all pass:** Report each lane's pass count (or `count unavailable`) in one line and continue to Step 6.
 
