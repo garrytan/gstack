@@ -590,7 +590,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-501', kind: 'ship_hold', reason: 'test', by: 'agent' }).ok).toBe(false);
     expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-501', kind: 'ship_hold', reason: 'test', by: 'claude' }).ok).toBe(false);
     expect(recordExactHeadApproval(fx.dir, fx.env, { taskId: 'TASK-501', scope: 'ship', by: 'bot' }).ok).toBe(false);
-    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-501', kind: 'ship_hold', reason: 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', by: 'maintainer-alice' }).ok).toBe(false);
+    const syntheticKey = ['sk', 'ant', 'api03', 'A'.repeat(95)].join('-');
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-501', kind: 'ship_hold', reason: syntheticKey, by: 'maintainer-alice' }).ok).toBe(false);
 
     // Spoofed outside_* fields on skill=review MUST be stripped by bindReview and NEVER grant outside_voice_covered
     fx.logReview({
@@ -765,6 +766,40 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(sumVB.evidence.valid).toBe(false);
     expect(sumVB.task_continuity?.active_holds.blocking_ship).toBe(true);
     expect(unresolvedCapStopAt(fxVB.dir, fxVB.env, { branch: 'feat/voice-blocker-v2', head: fxVB.head(), base: 'main' }).blocked).toBe(true);
+
+    // 6d: Unconsumed review start token on predecessor MUST block continuity reuse with AMBIGUOUS_REVIEW_START until reconciled
+    const fxUS = makeFixture('feat/unconsumed-v1');
+    fxUS.commitFile('src/us.ts', 'export const us = 1;\n', 'feat: us');
+    fxUS.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fxUS.logReview({ status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxUS.logReview({ status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    const startRun = fxUS.run('gstack-review-log', ['--start', 'review']);
+    expect(startRun.status, String(startRun.stderr)).toBe(0);
+    const startTok = String(startRun.stdout).trim();
+    expect(startTok.length).toBeGreaterThan(0);
+    expect(recordTaskSnapshot(fxUS.dir, fxUS.env, { taskId: 'TASK-US', base: 'main' }).ok).toBe(true);
+    fxUS.git('checkout', '-qb', 'feat/unconsumed-v2');
+    expect(recordTaskBranchTransition(fxUS.dir, fxUS.env, { taskId: 'TASK-US', fromBranch: 'feat/unconsumed-v1', toBranch: 'feat/unconsumed-v2', base: 'main' }).ok).toBe(true);
+    const evUS = evaluateTaskContinuity(fxUS.dir, fxUS.env, { base: 'main' })!;
+    expect(evUS.decision.review_action).toBe('full_review_required');
+    expect(evUS.decision.ship_allowed).toBe(false);
+    expect(evUS.active_holds.blocking_ship).toBe(true);
+    expect(evUS.carried_history?.unconsumed_starts?.length).toBe(1);
+    const sumUS = readBranchRoundSummary(fxUS.dir, fxUS.env, { base: 'main' })!;
+    expect(sumUS.unconsumed_starts).toHaveLength(1);
+    const planUS = JSON.parse(String(fxUS.run('gstack-review-plan', ['--base', 'main', '--json']).stdout));
+    expect(planUS.next.step).toBe('stop');
+    expect(planUS.next.reason).toContain('AMBIGUOUS_REVIEW_START');
+    // Reconciling the interrupted start on predecessor and refreshing snapshot/transition unblocks continuity cleanly
+    fxUS.git('checkout', '-q', 'feat/unconsumed-v1');
+    const finUS = fxUS.run('gstack-review-log', ['--finish', startTok, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, status: 'clean', converged: true, completed: true, review_scope: 'frozen', issues_found: 0, critical: 0, findings: [], commit: fxUS.head() })]);
+    expect(finUS.status, String(finUS.stderr)).toBe(0);
+    expect(recordTaskSnapshot(fxUS.dir, fxUS.env, { taskId: 'TASK-US', base: 'main' }).ok).toBe(true);
+    fxUS.git('checkout', '-qb', 'feat/unconsumed-v3');
+    expect(recordTaskBranchTransition(fxUS.dir, fxUS.env, { taskId: 'TASK-US', fromBranch: 'feat/unconsumed-v1', toBranch: 'feat/unconsumed-v3', base: 'main' }).ok).toBe(true);
+    const evUSRecovered = evaluateTaskContinuity(fxUS.dir, fxUS.env, { base: 'main' })!;
+    expect(evUSRecovered.decision.review_action).toBe('reuse_verified_review');
+    expect(JSON.parse(String(fxUS.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('done');
 
     // 6d: Predecessor convergence predCost/predWall & local persisted curRev sum cleanly
     const fxPc = makeFixture('feat/predcost-v1');

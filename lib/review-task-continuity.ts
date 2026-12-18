@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { withLedgerFileLock } from './branch-review-starts';
+import { withLedgerFileLock, type UnconsumedReviewStart } from './branch-review-starts';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { validatePersistedConvergenceState } from './review-convergence-log';
@@ -41,7 +41,7 @@ export interface CarriedPredecessorHistory {
   predecessor_branch: string; review_log_path: string; ledger_path: string; lineage_logs: Array<{ branch: string; review_log_path: string; convergence_path: string }>;
   rounds: number; full: number; scoped: number; external_prior_rounds: number; external_prior_full: number; records: BranchReviewRound[]; unresolved_blockers: string[]; unlocated_blocking: boolean; findings_closed: number;
   permanent_stop_locked: boolean; hard_stop_locked: boolean; persisted_convergence_rollback: boolean; costs: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
-  test_receipts: TaskTestReceipt[]; native_voice_covered: boolean; outside_voice_covered: boolean; voice_covered: boolean; latest_reviewed_head: string | null; latest_reviewed_tree: string | null; latest_certified: boolean;
+  test_receipts: TaskTestReceipt[]; unconsumed_starts?: UnconsumedReviewStart[]; native_voice_covered: boolean; outside_voice_covered: boolean; voice_covered: boolean; latest_reviewed_head: string | null; latest_reviewed_tree: string | null; latest_certified: boolean;
 }
 export interface TaskContinuityEvaluation {
   status: TaskContinuityStatus; reason: string; task_id: string | null; predecessor_branch: string | null; predecessor_head: string | null; predecessor_tree: string | null; predecessor_merge_base: string | null;
@@ -387,8 +387,8 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
     external_prior_rounds: s?.external_prior_rounds ?? 0, external_prior_full: s?.external_prior_full ?? 0, records: authRecs, unresolved_blockers: [...new Set(s?.unresolved_blockers ?? [])].sort(), unlocated_blocking: unloc,
     findings_closed: vc.findingsClosed, permanent_stop_locked: permStop, hard_stop_locked: hardStop, persisted_convergence_rollback: convCorrupt || Boolean(vd?.rollbackActive),
     costs: { review_cost_usd: Number(revUsd.toFixed(4)), implementation_cost_usd: Number(implUsd.toFixed(4)), total_cost_usd: Number((revUsd + implUsd).toFixed(4)), elapsed_wall_seconds: Math.round(wallSec) },
-    test_receipts: [], native_voice_covered: nativeVoice, outside_voice_covered: outsideVoice, voice_covered: nativeVoice && outsideVoice,
-    latest_reviewed_head: s?.evidence.reviewed_head ?? null, latest_reviewed_tree: s?.evidence.reviewed_tree ?? null, latest_certified: Boolean(s?.evidence.valid && hasFullCleanAtSnap),
+    test_receipts: [], unconsumed_starts: s?.unconsumed_starts ?? [], native_voice_covered: nativeVoice, outside_voice_covered: outsideVoice, voice_covered: nativeVoice && outsideVoice,
+    latest_reviewed_head: s?.evidence.reviewed_head ?? null, latest_reviewed_tree: s?.evidence.reviewed_tree ?? null, latest_certified: Boolean(s?.evidence.valid && hasFullCleanAtSnap && !(s?.unconsumed_starts?.length)),
   };
 }
 const emptyEval = (rev: ExactRevision, status: TaskContinuityStatus, reason: string, extra: Partial<TaskContinuityEvaluation> = {}): TaskContinuityEvaluation => ({
@@ -456,7 +456,7 @@ export function evaluateTaskContinuity(
       const rg = verifyGovernance(v.task, env);
       if (rg.ok) { const ah = activeHoldsOf(rg.holds); holds.ship_hold = ah.ship_hold; holds.stop_owner_hold = ah.stop_owner_hold; holds.blocking_dispatch ||= ah.blocking_dispatch; holds.blocking_ship ||= ah.blocking_ship; }
       else { holds.blocking_dispatch = true; holds.blocking_ship = true; }
-      if (v.snap) try { carried = readPredecessorEvidence(cwd, env, rev.slug, v.snap, baseRef, rev.branch, rev.head, rev.tree); if (carried.permanent_stop_locked || carried.persisted_convergence_rollback) { holds.blocking_dispatch = true; holds.blocking_ship = true; } if (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking)) holds.blocking_ship = true; } catch { holds.blocking_dispatch = true; holds.blocking_ship = true; }
+      if (v.snap) try { carried = readPredecessorEvidence(cwd, env, rev.slug, v.snap, baseRef, rev.branch, rev.head, rev.tree); if (carried.permanent_stop_locked || carried.persisted_convergence_rollback) { holds.blocking_dispatch = true; holds.blocking_ship = true; } if (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0)) holds.blocking_ship = true; } catch { holds.blocking_dispatch = true; holds.blocking_ship = true; }
     }
     return emptyEval(rev, 'ambiguous_fail_closed', !v.ok ? v.reason : `unable_to_resolve_current_merge_base_or_diff (${baseRef})`, {
       task_id: !v.ok ? v.taskId : v.task.task_id, current_merge_base: mb, current_diff_sha256: dsha, carried_history: carried, active_holds: holds,
@@ -467,7 +467,7 @@ export function evaluateTaskContinuity(
   carried.test_receipts = gov.receipts;
   const holds = activeHoldsOf(gov.holds);
   const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked;
-  const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking));
+  const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
   const exactContent = !rev.dirty && rev.tree === snap.tree && mb === snap.merge_base && dsha === snap.diff_sha256;
   const exactHead = exactContent && rev.head === snap.head;
   const latestByCmd = new Map<string, TaskTestReceipt>(); for (const r of gov.receipts) latestByCmd.set(r.command, r);
