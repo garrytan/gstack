@@ -223,15 +223,11 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       const n = flat(text);
       expect(n, label).not.toContain('Stop without asking approval if the pilot missed a bar');
-      expect(n, label).toContain('Stop without asking full-run approval on `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
-      expect(n, label).toContain('release unstarted attempts (keeping settled records and artifacts intact and never reusing `--out`)');
-      expect(n, label).toContain('re-pilot into a fresh `--out <new-outdir>`');
-      expect(n, label).not.toContain('(new preregistration if bars or arms change)');
-      expect(n, label).toContain('tasks/fixtures, decoys, scoring/grader, or stop rules change — never lower a bar to manufacture a pass');
-      expect(n, label).toContain('Before calling `pilot start` again');
-      expect(n, label).toContain('cumulative `worst_case` (`spent + reserved + unknown`) across all prior pilots');
-      expect(n, label).toContain('cumulative prior pilot worst_case + next pilot dry-run estimated reservation');
-      expect(n, label).toContain('exceed the preregistered `<=10%` per-arm pilot share');
+      expect(n, label).toContain('Stop without asking full-run approval on a missed pilot bar, `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
+      expect(n, label).toContain('pilot release --out <outdir> --attempt <attempt-id>');
+      expect(n, label).toContain('never abandon the goal blindly and never lower a bar to manufacture a pass');
+      expect(n, label).toContain('keep the failed pilot record and artifacts intact');
+      expect(n, label).toContain('return to the owner/Step 1 to start a fresh eval (new preregistration, fresh `--out`, `selftest`/`dry-run`, and explicit remaining budget accounting for prior pilot `worst_case` spend)');
       expect(n, label).toContain('treat it as an engineering lead');
     }
 
