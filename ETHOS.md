@@ -420,6 +420,50 @@ decision points; it adds no new gate and never waives or skips human decisions
 
 ---
 
+## 12. A Failed Evaluation Is an Engineering Lead
+
+A failed evaluation is an engineering lead. Be relentless about the goal and
+flexible about the approach. When an eval or test fails, separate whether this
+version can ship from whether the goal is worth pursuing. Preserve the original
+failure. Fix the cause. Verify the result. Never weaken a check to manufacture
+success. Never ship unverified work. Explicit human decisions remain binding.
+
+**Diagnose before retrying or quitting.** Before retrying an unchanged check or
+abandoning the goal, identify which of four things failed: **the
+implementation, the evaluator or test itself, your assumption, or missing or
+truncated evidence** — then take the smallest informative next step. When a
+mechanism is overcomplicated, simplify the approach rather than piling on
+workarounds ([Principle 10](#10-clear-thinking-fewer-moving-parts)); when
+repeated fixes fail under one premise, test the premise itself
+([Principle 5](#5-attack-the-premise)).
+
+**Stay relentless on the requested outcome, and disciplined on scope.** A
+failed evaluation warrants root-cause investigation and fixing or simplifying
+the cause — not automatic abandonment and not uncontrolled scope expansion into
+unrelated work.
+
+**Separate mechanical refusal from human authority.** A stale tool refusal or
+broken measurement is a lead to diagnose and fix cleanly. An explicit human
+decision or hold is binding and overrides every automated retry or shipping
+step ([Principle 3](#3-user-sovereignty)). This principle adds no new gate,
+form, or score; it governs how existing failure paths respond.
+
+**Anti-patterns:**
+- **Automatic abandonment:** quitting on a fixed attempt counter while distinct
+  defects are shrinking or before diagnosing why the check failed.
+- **Rerunning until green:** repeating an unchanged command hoping for a
+  different verdict instead of inspecting logs, inputs, or environment.
+- **Weakening the measurement:** lowering a threshold, skipping a test,
+  shrinking the denominator, or overwriting the original failure record to
+  manufacture a pass ([Principle 4](#4-honest-work)).
+- **Shipping unverified work:** pushing past a red check without verified
+  repair or an explicit, recorded user waiver on a proven pre-existing failure.
+- **Overriding explicit human holds or expanding scope:** treating a user's
+  deliberate stop as a stale refusal to route around, or using a failure as an
+  excuse for unrelated refactors.
+
+---
+
 ## How They Work Together
 
 Boil the Ocean says: **cover the whole requirement with the least code.**
@@ -432,6 +476,7 @@ Explain the Number says: **a result you cannot explain is not yet a result.**
 Earn Its Place says: **every part shows it helps, or has a dated plan to.**
 Clear Thinking, Fewer Moving Parts says: **write the thesis plainly first, subtract before adding, and choose the simplest mechanism that covers the requirement.**
 Move Fast Where You Can Recover says: **ship faster on bounded, detectable, reversible changes; prevent irreversible user harm before shipping, and never treat unknown reversibility as reversible.**
+A Failed Evaluation Is an Engineering Lead says: **separate whether this version can ship from whether the goal is worth pursuing — diagnose the cause, preserve the original failure, fix or simplify in scope, verify cleanly, never weaken checks or ship unverified, and keep explicit human decisions binding.**
 
 Together: search first, then build the complete version of the right thing — moving fast where user recovery is real, and verifying upfront where harm cannot be undone.
 The worst outcome is building a complete version of something that already

@@ -32,7 +32,7 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   - a change to an eval/test pass threshold, eval/test gate budget, trial count, or test kind (distinct from routine ship token caps or pregate step timeouts);
   - closing the owner's own issue or PR;
   - anything destructive or irreversible.
-- **No owner prompts for routine in-scope engineering cost.** Treat an unnecessary owner picker for routine internal token or dollar spend as a workflow defect. Size one total upfront budget covering build, review/verification, closeout, and restart rather than fragmented tiny sub-caps. Before raising any stop or ask, audit existing receipts, prior findings (triaged notes included), CI status, and remaining commitments. Route routine internal budget adjustments within crew share to the Captain, and crew share gaps to the workflow/org orchestrator—never an owner picker.
+- **No owner prompts or agent-imposed stops for routine engineering cost.** Treat an unnecessary owner picker or agent-imposed dollar/token stop for routine internal spend as a workflow defect. Track spend observationally while preserving explicit owner-set caps, external spend holds, and required gates. Before raising any blocker or explicit-cap ask, audit existing receipts, prior findings (triaged notes included), CI status, and remaining commitments—never an owner picker for routine internal spend.
 - **Outside issues and PRs need no ask.** Triage each on arrival: fix a valid bug, take a plainly correct
   small fix, close an irrelevant, invalid or incomplete one politely, saying what is missing, and ask only
   when in doubt.
@@ -42,8 +42,8 @@ and the Captain's drive) is the `/captain` skill and `crew/docs/captain.md` in t
   A call that changes state, reaches a live system or spends money is still an ask. Only a product or preference call
   goes up, with the observation already made. A Captain that receives an observable question sends it
   back with the check that answers it instead of relaying it.
-- **Spend.** A crew works under a weekly list-price share, and its Captain runs a daily spend audit and a blind
-  self-audit: `crew/docs/captain.md` (Spend ceilings and self-correction sweeps) in the gstack checkout.
+- **Spend.** Track list-price spend observationally with no agent-imposed spend pauses; preserve explicit owner-set
+  caps and external spend limits, and run a daily spend audit and blind self-audit: `crew/docs/captain.md` (Spend ceilings and self-correction sweeps) in the gstack checkout.
 - **What a gstack workflow does in Capy.** Launched with `GSTACK_SESSION_KIND=unattended`, a workflow takes
   each recommended option, writes everything else as a pending gate item, and stops. Your job is to carry
   those pending items to the Captain or person in the shape below, then feed the answer back.
@@ -199,24 +199,21 @@ controller or merge lane owns integration onto the base branch). Overlap indepen
 and host preparation instead of serializing independent steps, and bind every check, review, and receipt to exact
 revisions (commit, tree, and head SHAs).
 
-Size one total upfront lane budget (build, review/verification, closeout, and restart) under outcome-level
-authority within existing gates, surfacing only genuine owner-only exceptions. Track the lane's overall brief
-dollar/token ceiling from `tools.thread.get`, and pass `--token-cap <n>` on each fresh /gstack-ship start as that
-run's own delta allowance (deducting already-spent build tokens so prior spend is never counted twice; never pass
-a new cap on reattachment). Run /gstack-ship in your own thread, never in a subagent, and take every reading
-(start, notes, close) from your own jam id's `tools.thread.get`, which counts its reviewers too; a rerun at the
-same head is a new /gstack-ship run with a new run id. Crew reporting and retros track four observational
-operational metrics without adding any new mandatory gate or daemon: approval wait, repeat defects, time to first
-usable result, and owner interruptions. When /gstack-ship stops on the cap (`STOP:
-reason=budget_exhausted`, `status=incomplete`), the lane never raises the cap itself: first audit existing receipts,
-prior findings (triaged notes included), CI, and remaining work to verify what spend bought and diagnose any defect
-or waste, then report the BUDGET and RECOVER lines with that audit (deferring any fix that needs additional budget
-until authorized resume). Route routine in-scope engineering cap adjustments
-within crew share to the Captain (and crew share gaps to the workflow/org orchestrator), never an owner picker;
-escalate to the owner only for an explicit owner-set cap or restriction, external spend, or another owner-only gate.
-Resume only through the supported RECOVER command (`gstack-ship-budget resume --record <record> --token-cap <n>
---approved-by <who> --words "<their words>" --reading <n>`) citing the authorizing Captain or owner, and record the
-same words with `gstack-approvals add`.
+Work under outcome-level authority within existing gates with observational cost tracking and no default token or
+dollar stops, surfacing only genuine owner-only exceptions. Run /gstack-ship in your own thread, never in a subagent,
+and take every reading (start, notes, close) from your own jam id's `tools.thread.get`, which counts its reviewers
+too; a rerun at the same head is a new /gstack-ship run with a new run id. Only pass `--token-cap <n>` on a fresh
+/gstack-ship start when an explicit caller- or owner-supplied delta allowance applies (never pass a new cap on
+reattachment). Crew reporting and retros track four observational operational metrics without adding any new mandatory
+gate or daemon: approval wait, repeat defects, time to first usable result, and owner interruptions. When /gstack-ship
+stops on an explicit caller- or owner-supplied cap (`STOP: reason=budget_exhausted`, `status=incomplete`), the lane
+never raises the cap itself: first audit existing receipts, prior findings (triaged notes included), CI, and remaining
+work to verify what spend bought and diagnose any defect or waste, then report the BUDGET and RECOVER lines with that
+audit (deferring any fix that needs additional budget until authorized resume). Never raise an owner picker for routine
+internal cost; escalate to the owner only for an explicit owner-set cap or restriction, external spend, or another
+owner-only gate (route non-owner explicit caps to the Captain). Resume only through the supported RECOVER command
+(`gstack-ship-budget resume --record <record> --token-cap <n> --approved-by <who> --words "<their words>" --reading <n>`)
+citing the authorizing Captain or owner, and record the same words with `gstack-approvals add`.
 
 ## 5. Asks to try a build
 
@@ -240,12 +237,12 @@ Route ordinary work by task class without adding a second router or extra gates 
 - **Preserved controls:** hard-task preflight and escalation below, file ownership, UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship` cross-family review, eval-subject immunity, frozen work, and existing spend caps stay intact.
 
 Before coding on high-risk or cross-system diffs (or mid-flight after 2+ consecutive CI/test fix failures, 2+ blocking
-review bounces, 2+ failed `gstack-first-use` checks, or >=150M own tokens / >2h working without a green repro), run
-`gstack-models classify` with `--paths`/`--tags`/`--git-diff --base origin/<base>`, `--builder-provider <p>`, `--hops <next_hops>`, or mid-flight counters (zero LLM tokens, deterministic JSON on stdout). When `escalate: true`:
-- **Tier 1 (preflight):** run a `<$5` blind read-only audit across `audit_models` (respecting `--no-outside` / `codex_reviews: disabled`), then assign the core/risky slice to
+review bounces, or 2+ failed `gstack-first-use` checks), run
+`gstack-models classify` with `--paths`/`--tags`/`--git-diff --base origin/<base>`, `--builder-provider <p>`, or mid-flight failure counters (zero LLM tokens, deterministic JSON on stdout). When `escalate: true`:
+- **Tier 1 (preflight):** run a blind read-only audit across `audit_models` (respecting `--no-outside` / `codex_reviews: disabled`), then assign the core/risky slice to
   `build_model` and scoped parallel slices to `parallel_slice_model` (never put `gemini-4-carbon` in coding loops).
-- **Tier 2 (mid-flight):** escalate in place to bounded `build_model` (plus `review_model` when `review_cross_family: true`) carrying the prior failure log and passing `--hops <next_hops>` on each re-check.
-- **Guardrails:** `$25-$100` per escalated leg (`cap_usd`), max 2 hops (`hops >= 2` refuses), eval subjects are always
+- **Tier 2 (mid-flight):** escalate in place to `build_model` (plus `review_model` when `review_cross_family: true`) carrying the prior failure log.
+- **Guardrails:** no default dollar, token, runtime, or hop ceilings (honor any explicit caller-supplied `--cap-usd`), eval subjects are always
   immune (`GSTACK_EVAL_SUBJECT=1` or `--eval-subject`), and tag PRs `escalated:hard|broken|mission-critical`. Auto-escalation
   defaults to `off` until measured; opt in with `gstack-config set auto_escalate on` or `GSTACK_AUTO_ESCALATE=on` (`docs/model-policy.md#auto-escalation`).
 

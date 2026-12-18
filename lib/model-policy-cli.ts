@@ -25,8 +25,6 @@ import {
   classifyModel,
   detectAvailableProviders,
   ESCALATION_AUDIT_BUDGET_USD,
-  ESCALATION_CAP_MAX_USD,
-  ESCALATION_CAP_MIN_USD,
   MAX_ESCALATION_HOPS,
   normalizeBuilderProviderName,
   parseEscalationJson,
@@ -121,7 +119,7 @@ Classify (zero-LLM-token deterministic JSON on stdout):
     [--tag <t>] [--tags <a,b>] [--red-main] [--prod] [--p0]
     [--ci-failures <n>] [--review-bounces <n>] [--first-use-failures <n>]
     [--tokens <n>|--tokens-m <n>] [--hours <n>] [--green-repro]
-    [--hops <n>] [--cap-usd <25..100>] [--providers <list>]
+    [--hops <n>] [--cap-usd <usd>] [--providers <list>]
     [--builder-provider <p>] [--eval-subject] [--input <path|->] [--json]
 
 Settings (gstack-config set|unset <key>):
@@ -451,7 +449,7 @@ function escalationRoleResult(
     auto_escalate_source: autoEscalate.source,
     ...plan,
     audit_budget_usd: ESCALATION_AUDIT_BUDGET_USD,
-    cap_usd_range: [ESCALATION_CAP_MIN_USD, ESCALATION_CAP_MAX_USD] as const,
+    cap_usd_range: null,
     max_hops: MAX_ESCALATION_HOPS,
   };
   if (json) {
@@ -463,10 +461,10 @@ function escalationRoleResult(
   }
   const lines = [
     `escalation: auto_escalate=${autoEscalate.value} (${autoEscalate.source}) mode=${plan.provider_mode} providers=${plan.providers.join(',')}`,
-    `  audit_models (<$${ESCALATION_AUDIT_BUDGET_USD} blind read-only): ${plan.audit_models.join(', ')}`,
+    `  audit_models (blind read-only, no default dollar ceiling): ${plan.audit_models.join(', ')}`,
     `  build_model: ${plan.build_model}${plan.parallel_slice_model ? ` (parallel slices: ${plan.parallel_slice_model} ${plan.parallel_slice_reasoning})` : ''}`,
     `  review_model: ${plan.review_model ?? 'none'}`,
-    `  guardrails: cap $${ESCALATION_CAP_MIN_USD}-$${ESCALATION_CAP_MAX_USD}/leg, max_hops=${MAX_ESCALATION_HOPS}, eval-subject immune`,
+    `  guardrails: no default cap or hop ceiling (explicit --cap-usd honored), eval-subject immune`,
     `(${OFFLINE_NOTE})`,
   ];
   return { code: 0, stdout: lines.join('\n') + '\n', stderr: '' };
@@ -565,9 +563,6 @@ function parseClassifyArgs(args: string[]): ParsedClassifyArgs | ModelsCliResult
       if (value === null) return usage('--cap-usd needs a value', jsonFlag);
       const parsed = parseNonNegativeNumber(value, name);
       if ('error' in parsed) return usage(parsed.error, jsonFlag);
-      if (parsed.value < ESCALATION_CAP_MIN_USD || parsed.value > ESCALATION_CAP_MAX_USD) {
-        return usage(`--cap-usd must be between ${ESCALATION_CAP_MIN_USD} and ${ESCALATION_CAP_MAX_USD}`, jsonFlag);
-      }
       cliOverrides.capUsd = parsed.value;
     } else if (name === '--providers' || name === '--provider') {
       if (value === null) return usage(`${name} needs a value`, jsonFlag);

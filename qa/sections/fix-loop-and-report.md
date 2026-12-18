@@ -107,6 +107,16 @@ Use the component's name and native extension in auto-incrementing `{name}.regre
 Set N to max number + 1, starting at 1; never replace an existing file.
 Keep valid red regressions; narrowly correct a proved fixture/test error or report the unresolved bug.
 
+### Re-test & Failure-as-Lead Rule (8c)
+
+Re-run the failing regression test, original failing probe, and adjacent happy path.
+On failure, treat it as an engineering lead: diagnose whether the implementation,
+probe/test, assumption, or missing evidence failed, then apply the smallest in-scope
+fix or simplification without weakening valid regressions. Revert and mark deferred
+only on non-progressing churn (failing check/test count fails to shrink, or the same
+root cause recurs after testing its premise) or an unresolved blocker; never override
+an explicit user hold.
+
 ### Commit Template (8d)
 
 ```bash

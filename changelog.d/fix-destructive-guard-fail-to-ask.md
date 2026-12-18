@@ -1,2 +1,0 @@
-### Fixed
-- Switch the Claude Code and Codex destructive-command guard hooks (`hosts/claude/hooks/destructive-guard-hook*`, `hosts/codex/hooks/codex-destructive-guard-hook*`) from silent fail-open to fail-to-ask on unexpected hook, empty/malformed-input, runtime, or classifier failures: interactive sessions prompt for confirmation (or block-to-ask on Codex), headless/unattended/SDK sessions emit a `systemMessage` warning, normal benign commands still pass silently, and `destructive_guard: off` remains silent.
