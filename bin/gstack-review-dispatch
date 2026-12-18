@@ -811,8 +811,11 @@ function pass(): number {
     return resolved;
   })();
   const requested = explicitBase ?? continuityDiffBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
-  const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status !== 0;
-  if (p.continuity_bounded_diff === true && (!continuityDiffBase || baseMerged)) {
+  const ancStatus = !!requested && !!mergeBase && requested !== mergeBase
+    ? spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status
+    : 0;
+  const baseMerged = ancStatus === 1;
+  if (p.continuity_bounded_diff === true && (!continuityDiffBase || ancStatus !== 0)) {
     throw new BriefError('continuity-bounded diff base failed dispatch verification or base moved since snapshot; rerun without continuity-bounded narrowing');
   }
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);

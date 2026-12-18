@@ -564,7 +564,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row._voice_blocking_open.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || hasUnlocatedVoiceIssue(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
+    const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || hasUnlocatedVoiceIssue(effectiveRow, outsideDiff, { allowBareIssuesStatus: !isVoiceRow }) || row._voice_unlocated_blocking === true;
     const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')

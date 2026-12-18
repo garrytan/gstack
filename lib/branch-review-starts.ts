@@ -119,8 +119,14 @@ const VOICE_COUNT_KEYS = [
   'findings_total', 'informational', 'unrecorded',
 ] as const;
 
-export function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
+export function hasUnlocatedVoiceIssue(
+  row: Record<string, any>,
+  outsideDiff?: (p: string) => boolean,
+  opts?: { allowBareIssuesStatus?: boolean },
+): boolean {
   if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
+  const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const isCleanStatus = rawSt === 'clean' || rawSt === 'passed';
   const scalarFindings = typeof row.findings === 'number' && Number.isFinite(row.findings) && row.findings >= 0;
   if (row.findings !== undefined && row.findings !== null && !Array.isArray(row.findings) && !scalarFindings) return true;
   for (const key of VOICE_COUNT_KEYS) {
@@ -128,20 +134,26 @@ export function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (
     if (val === undefined || val === null) continue;
     if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return true;
   }
+  if (scalarFindings && row.findings > 0) {
+    const allowedCleanScalar = row.skill === 'adversarial-review' && isCleanStatus && row.critical === 0;
+    if (!allowedCleanScalar) return true;
+  }
   const rawFindings: unknown[] = Array.isArray(row.findings) ? row.findings : [];
   const list: Record<string, any>[] = [];
   for (const item of rawFindings) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
     list.push(item as Record<string, any>);
   }
-  const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   let recordedInfo = 0;
   let recordedNonInfo = 0;
-  let openTotal = 0;
+  let allBlocking = 0;
   let openBlocking = 0;
   let allCrit = 0;
   let openCrit = 0;
   for (const f of list) {
+    const hasGate = (typeof f.gate === 'string' && f.gate.trim().length > 0)
+      || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0);
+    const blocks = findingBlocks(f) || hasGate;
     const isOpen = isFindingOpenLocal(f, outsideDiff);
     const hasRec = isOpen
       || (typeof f.disposition === 'string' && f.disposition.trim().length > 0)
@@ -150,30 +162,37 @@ export function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (
     const sev = typeof f.severity === 'string' ? f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
     const isCrit = sev === 'critical' || sev === 'p0';
     const isInfoSev = sev === 'informational' || sev === 'info' || sev === 'low' || sev === 'p3' || sev === 'note' || sev === 'nit';
-    const isInfoOnly = !findingBlocks(f) && !isCrit && (isInfoSev || (f.advisory === true && !sev));
+    const isInfoOnly = !blocks && !isCrit && (isInfoSev || (f.advisory === true && !sev));
     if (hasRec) {
       if (isInfoOnly) recordedInfo += 1;
       else recordedNonInfo += 1;
     }
+    if (blocks) allBlocking += 1;
     if (isCrit) allCrit += 1;
-    if (!isOpen) continue;
-    openTotal += 1;
-    if (!findingBlocks(f)) continue;
+    if (!isOpen || !blocks) continue;
     openBlocking += 1;
     if (isCrit) openCrit += 1;
   }
   if (typeof row.unrecorded === 'number' && row.unrecorded > 0) return true;
   if (typeof row.critical === 'number' && row.critical > allCrit) return true;
   if (typeof row.critical_gaps === 'number' && row.critical_gaps > openCrit) return true;
-  if (typeof row.blocking_count === 'number' && row.blocking_count > openBlocking) return true;
+  if (typeof row.blocking_count === 'number' && row.blocking_count > allBlocking) return true;
   if (typeof row.blocking_found === 'number' && row.blocking_found > recordedNonInfo) return true;
-  if (typeof row.findings_open === 'number' && row.findings_open > openTotal) return true;
-  if (typeof row.unresolved === 'number' && row.unresolved > openTotal) return true;
-  if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
-  const infoCount = typeof row.informational === 'number' ? row.informational : recordedInfo;
-  if (typeof row.issues_found === 'number' && (row.issues_found - infoCount) > recordedNonInfo) return true;
+  if (typeof row.findings_open === 'number' && row.findings_open > openBlocking) return true;
+  if (typeof row.unresolved === 'number' && row.unresolved > openBlocking) return true;
+  if (typeof row.issues_open === 'number' && row.issues_open > openBlocking) return true;
+  if (typeof row.issues_found === 'number') {
+    if (isCleanStatus) {
+      if (row.issues_found > recordedInfo + recordedNonInfo) return true;
+      if ((row.issues_found - recordedInfo) > recordedNonInfo) return true;
+    } else {
+      const infoCount = typeof row.informational === 'number' ? row.informational : recordedInfo;
+      if ((row.issues_found - infoCount) > recordedNonInfo) return true;
+    }
+  }
   if (typeof row.findings_total === 'number' && row.findings_total > list.length) return true;
-  if (rawSt === 'issues_open' && openTotal === 0 && rowOpenBlockers(row, outsideDiff).length === 0) return true;
+  if (rawSt === 'issues_open' && openBlocking === 0 && rowOpenBlockers(row, outsideDiff).length === 0) return true;
+  if (opts?.allowBareIssuesStatus && rawSt === 'issues_found' && row.findings === undefined) return false;
   return rawSt === 'issues_found' && list.length === 0 && rowOpenBlockers(row, outsideDiff).length === 0;
 }
 
@@ -183,7 +202,10 @@ export function classifyReviewLogRowStatus(
   outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-  const hasDerivedOpen = hasUnlocatedVoiceIssue(row, outsideDiff);
+  const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
+    || (typeof row.unresolved === 'number' && row.unresolved > 0)
+    || (typeof row.issues_open === 'number' && row.issues_open > 0)
+    || hasUnlocatedVoiceIssue(row, outsideDiff);
   if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
   const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
