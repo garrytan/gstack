@@ -82,14 +82,23 @@ inspect transcripts before taking any manual action:
 | `RUNAWAY_INPUT:`, `FETCH_FAILED:` | That thread wasn't read: fetch it again and rerun; never count it as OK. |
 
 No `RUNAWAY:` or `SWEEP:` line means the scan failed, never that the crew is clean. Never stop a `/gstack-ship`
-reader mid-run or archive a thread holding open PRs; act on concrete evidence of a stuck loop or wasted wakes, never
-on a token or age number alone.
+reader mid-run or archive a thread holding open PRs; act on concrete evidence of a stuck loop, non-progressing
+churn, or wasted wakes, never on a token, age, or round count alone.
 
 ## 2. Stop a stuck subagent (on evidence)
 
 Your own: `tools.subagent.stop({ paths: ["<path>"] })`, and record the concrete failure or loop observed. A crew
 thread's subagent: send that thread one message describing the observed stall or loop and asking it to stop
-Subagent `<path>`. Its PR stays open; a fresh subagent with the run directory picks the work up if it is still needed.
+Subagent `<path>`. Its PR stays open and its run directory and failure logs stay intact.
+
+**Treat a failed evaluation or stopped run as an engineering lead (ETHOS Principle 12).** Separate whether this
+attempt can ship or keep running from whether the goal is worth pursuing. Preserve the original failure record,
+then diagnose which cause failed before restarting or shelving: **product bug** (implementation), **eval bug**
+(evaluator, check, or fixture), **wrong premise** (shared false assumption — falsify it first), or **missing
+evidence** (missing or truncated logs/inputs/env). Hand the follow-up the diagnosis and the smallest in-scope next
+step (next informative test, simplification, or redesign), then verify cleanly. Never auto-abandon a valid goal,
+rerun an unchanged failure until green, weaken a check, ship unverified work prematurely, expand into unrelated
+refactors, or override an explicit human decision or hold.
 
 ## 3. Rotate a standing thread manually
 
@@ -119,9 +128,12 @@ Put the lines that apply into every brief you write:
   review work cleanly (convergence policy governs review rounds; never impose an arbitrary round cap).
 - **Keep standing threads clean.** An automation gets a fresh thread per run that archives itself, or a slower
   schedule, instead of waking a standing thread unnecessarily.
+- **Diagnose before retrying.** Never rerun an unchanged failing run until green; preserve the original failure
+  and diagnose product bug vs eval bug vs wrong premise vs missing evidence first.
 - **Crew threads keep their PR to the end:** never close or hand off mid-PR on token count.
 
 ## Report
 
 Paste the `RUNAWAY:`, `RUNAWAY_INPUT:` and `SWEEP:` lines verbatim, then one line per thread or subagent inspected:
-observed cause and any action taken (stopped path, rotated successor code, deferred until clean point, or no action).
+observed cause (for stopped or failed runs: product bug, eval bug, wrong premise, or missing evidence + next
+informative step) and action taken (stopped path, rotated successor code, deferred until clean point, or no action).
