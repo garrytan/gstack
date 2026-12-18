@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { branchKey } from '../lib/approval-record';
 import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
@@ -1008,5 +1009,43 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', reviewCostUsd: Number.NaN }).ok).toBe(false);
     expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', implCostUsd: Number.POSITIVE_INFINITY }).ok).toBe(false);
     expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', elapsedWallSeconds: -1 }).ok).toBe(false);
+
+    // 7p: Predecessor #5620 rejected_ship_holds carry across continuity transition (even with no local approvals file on renamed branch) and clear on later human approval
+    const fxRh = makeFixture('feat/rej-hold-v1');
+    fxRh.commitFile('src/rh.ts', 'export const rh = 1;\n', 'feat: rh');
+    seedThreeCleanRounds(fxRh, true);
+    const rhSlug = branchRoundsPath(fxRh.dir, fxRh.env).slug;
+    const rhApprDir = path.join(fxRh.env.GSTACK_STATE_ROOT!, 'projects', rhSlug, 'approvals');
+    fs.mkdirSync(rhApprDir, { recursive: true });
+    const rhKey = branchKey('feat/rej-hold-v1');
+    const rejRow = {
+      schema_version: 1, id: 'a-rej-hold-1', scope: 'ship_hold', outcome: 'rejected',
+      by: 'Garry Tan', words: 'Hold shipping until follow-up verification', ask: 'ship this branch?',
+      recorded_at: '2026-12-18T01:00:00.000Z',
+    };
+    fs.writeFileSync(path.join(rhApprDir, `${rhKey}.jsonl`), JSON.stringify(rejRow) + '\n');
+    expect(recordTaskSnapshot(fxRh.dir, fxRh.env, { taskId: 'TASK-RH', base: 'main' }).ok).toBe(true);
+    fxRh.git('checkout', '-qb', 'feat/rej-hold-v2');
+    expect(recordTaskBranchTransition(fxRh.dir, fxRh.env, { taskId: 'TASK-RH', fromBranch: 'feat/rej-hold-v1', toBranch: 'feat/rej-hold-v2', base: 'main' }).ok).toBe(true);
+    const sumRhBlocked = readBranchRoundSummary(fxRh.dir, fxRh.env, { base: 'main' })!;
+    expect(sumRhBlocked.rejected_ship_holds.length).toBe(1);
+    expect(sumRhBlocked.rejected_ship_holds[0]!.id).toBe('a-rej-hold-1');
+    expect(sumRhBlocked.task_continuity?.active_holds.blocking_ship).toBe(true);
+    expect(sumRhBlocked.task_continuity?.decision.ship_allowed).toBe(false);
+    const gateRhBlocked = evaluateDispatchGate(fxRh.dir, fxRh.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
+    expect(gateRhBlocked.allowed).toBe(false);
+    expect(gateRhBlocked.liveShipHoldRefusal).toBe(true);
+    // Later human approval on feat/rej-hold-v2 clears the carried hold cleanly
+    const rhKey2 = branchKey('feat/rej-hold-v2');
+    const clearRow = {
+      schema_version: 1, id: 'a-clr-hold-2', scope: 'ship_hold', outcome: 'approved',
+      by: 'Garry Tan', words: 'Verified and cleared to ship', ask: 'clear ship hold?',
+      recorded_at: '2026-12-18T02:00:00.000Z',
+    };
+    fs.writeFileSync(path.join(rhApprDir, `${rhKey2}.jsonl`), JSON.stringify(clearRow) + '\n');
+    const sumRhCleared = readBranchRoundSummary(fxRh.dir, fxRh.env, { base: 'main' })!;
+    expect(sumRhCleared.rejected_ship_holds.length).toBe(0);
+    const gateRhCleared = evaluateDispatchGate(fxRh.dir, fxRh.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
+    expect(gateRhCleared.allowed).toBe(true);
   }, 120_000);
 });

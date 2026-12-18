@@ -19,14 +19,16 @@ import { mergeChangelogs, parseChangelog } from './changelog-check';
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { fragmentSlug, readFragments } from './changelog-fragments';
 import { restamp, versionAtRef } from './restamp';
-import { acquireLandLock, lockLabel, readLock, writeLock, type LandLockPhase } from '../crew/lib/ship-queue-land-lock';
+import { acquireLandLock, lockLabel, ownsLock, readLock, writeLock, type LandLockPhase } from '../crew/lib/ship-queue-land-lock';
 import { matchesAny, type ShipPolicy } from './ship-policy';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { QUEUE_DIR_REL, git, writeJsonAtomic, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { landPlan } from './plan-record';
 import { landMessage, mergeArgs, messageLines } from './squash-message';
 import { withAgentNotes } from './agent-notes';
+import { unresolvedCapStopAt } from './branch-review-rounds';
 import { bindShippedReceipt } from './ship-receipt-depth';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { TERMINAL_STATES, freezeLockCleared, loadReady, loadTrain, rebuildFromNotes, repoIdentity } from '../crew/lib/ship-queue-train-record';
 
 export { LAND_LOCK_REF } from '../crew/lib/ship-queue-land-lock';
@@ -361,6 +363,30 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
   const readyNote = loadReady(keys, o.pr, pin);
   if (!readyNote) return fail(lines, { code: 'QUEUE_NOT_READY', message: `no READY receipt for #${o.pr} at the pin ${pin.slice(0, 12)}; ready checks the pregate and full_e2e evidence land merges on`, fix: `run gstack-ship-queue ready --pr ${o.pr}` }, run);
   if (!mergedResume) {
+    const releaseOwnedPreLock = () => {
+      if (o.dryRun) return;
+      const remote = ctx.remote ?? 'origin';
+      const cur = readLock(root, remote);
+      if (cur.state !== 'held' || !ownsLock(cur.lock, { pr: o.pr }, run)) return;
+      if (cur.lock.phase !== 'waiting' || cur.lock.drift_of) return;
+      if (writeLock(root, cur.sha, { released: true, by: holder, at: now().toISOString() }, remote).ok) {
+        lines.push('LOCK: released');
+      }
+    };
+    const landStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
+    if (landStop.blocked) {
+      releaseOwnedPreLock();
+      return fail(lines, {
+        code: 'QUEUE_NOT_READY',
+        message: landStop.reason,
+        fix: 'resolve the active owner shipping hold or stop lock before merging',
+      }, run);
+    }
+    const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin', keys);
+    if (waveHold) {
+      releaseOwnedPreLock();
+      return fail(lines, waveHold, run);
+    }
     const plan = landPlan({ env: process.env, policyValue: policy.plan_record, record: readyNote.plan, body: info.body ?? '' });
     if (plan.line) lines.push(plan.line);
     if (plan.failure) return fail(lines, plan.failure, run);
@@ -462,6 +488,29 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
       const msg = message(j.reviewed_pin);
       if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: MESSAGE_FIX }, run);
       lines.push(...messageLines(msg));
+      const freshInfo = prInfo(ctx, o.pr);
+      if ('code' in freshInfo) {
+        if (!driftOf) lock.release();
+        return fail(lines, freshInfo, run);
+      }
+      if (freshInfo.state !== 'OPEN') {
+        if (!driftOf) lock.release();
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${freshInfo.state}` }, run);
+      }
+      if (freshInfo.baseRefName && freshInfo.baseRefName !== ctx.base) {
+        if (!driftOf) lock.release();
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${freshInfo.baseRefName}, not ${ctx.base}` }, run);
+      }
+      const postWaitStop = unresolvedCapStopAt(root, process.env, { branch: freshInfo.headRefName, requireBranch: true, head: j.reviewed_pin, body: freshInfo.body ?? '', base: ctx.base });
+      if (postWaitStop.blocked) {
+        if (!driftOf) lock.release();
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: postWaitStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' }, run);
+      }
+      const postWaitWaveHold = checkWaveConstituentHoldsForContext(ctx, freshInfo.headRefName || j.branch, ctx.remote ?? 'origin', keys);
+      if (postWaitWaveHold) {
+        if (!driftOf) lock.release();
+        return fail(lines, postWaitWaveHold, run);
+      }
       const fm = setLock('merging');
       if (fm) return fail(lines, fm, run);
       const m = ctx.gh(mergeArgs(o.pr, j.stamp_commit!, msg));

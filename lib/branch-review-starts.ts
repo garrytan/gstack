@@ -18,7 +18,7 @@ import { isOpenFinding } from './headless-artifacts';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentConvergenceStop, isTransientOrReversibleStop } from './review-convergence-types';
+import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -788,6 +788,7 @@ export function matchesAdmittedOut(targetOut: string | undefined, roundOut: stri
 
 export interface UnconsumedReviewStart {
   token: string; file: string; skill: string; wtree: string; started_at: string;
+  head?: string; tree?: string;
   repo?: string; branch: string;
 }
 
@@ -874,6 +875,7 @@ export function isSelfDeadlockCapRefusal(
   stop: { source: string; head: string; tree: string; reason: string; unresolved_blockers: readonly string[] },
   rev: { head: string; tree: string },
 ): boolean {
+  if (isPermanentConvergenceStop(stop) || isPreservedMachineLocalStopReason(stop.reason)) return false;
   return stop.source === 'cap-refusal'
     && stop.head === rev.head
     && stop.tree === rev.tree
@@ -901,11 +903,11 @@ export function isSupersededCapRefusal(
   env: Env = process.env,
 ): boolean {
   if (stop.source !== 'cap-refusal') return false;
-  if (isPermanentConvergenceStop(stop)) return false;
+  if (isPermanentConvergenceStop(stop) || isPreservedMachineLocalStopReason(stop.reason)) return false;
   const isReversibleOrAttempt = isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason);
   if (!isReversibleOrAttempt && stop.unresolved_blockers.some(b => b && b !== '?::')) return false;
   if (stop.head !== rev.head || stop.tree !== rev.tree) return false;
-  if (state.rounds < state.cap) return true;
+  if (state.rounds < state.cap && !isMachineLocalRefusalReason(stop.reason)) return true;
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   return state.records.some(r => {
@@ -967,8 +969,11 @@ function manifestLogStartTokens(manifestFile?: string): string[] {
 export function readUnconsumedStarts(
   cwd: string,
   env: Env,
-  rev: { branch: string; slug: string },
+  rev: { branch: string; slug: string; head?: string; tree?: string; wtree?: string; dirty?: boolean },
   recordedOuts: readonly (string | undefined)[],
+  opts?: {
+    isStaleZeroReaderStart?: (start: { token: string; skill: string; head: string; tree: string; wtree: string }) => boolean;
+  },
 ): UnconsumedReviewStart[] {
   const startsDir = path.join(resolveStateRoot(env), 'projects', rev.slug, '.review-starts');
   if (!fs.existsSync(startsDir)) return [];
@@ -996,10 +1001,29 @@ export function readUnconsumedStarts(
       if (branch && branch !== rev.branch) continue;
       if (repo && canonicalPath(repo) !== cwdCanon) continue;
       if (skill && !START_SKILLS.has(skill)) continue;
+      const parsedHead = typeof parsed.head === 'string' && SHA40_RE.test(parsed.head.trim()) ? parsed.head.trim().toLowerCase() : undefined;
+      const parsedTree = typeof parsed.tree === 'string' && SHA40_RE.test(parsed.tree.trim()) ? parsed.tree.trim().toLowerCase() : undefined;
+      const parsedWtree = typeof parsed.wtree === 'string' && SHA40_RE.test(parsed.wtree.trim()) ? parsed.wtree.trim().toLowerCase() : undefined;
+      const startedAt = typeof parsed.started_at === 'string' && parsed.started_at.trim() ? parsed.started_at.trim() : undefined;
+      const isSymlink = (() => { try { return fs.lstatSync(full).isSymbolicLink(); } catch { return true; } })();
+      if (
+        suffix === '.json'
+        && !isSymlink
+        && skill === 'review'
+        && Boolean(repo) && Boolean(branch) && Boolean(startedAt)
+        && parsedHead && parsedTree && parsedWtree
+        && rev.head && rev.tree && rev.wtree && !rev.dirty && rev.wtree === rev.tree
+        && parsedHead !== rev.head
+        && opts?.isStaleZeroReaderStart?.({ token, skill, head: parsedHead, tree: parsedTree, wtree: parsedWtree })
+      ) {
+        continue;
+      }
       out.push({
         token, file: full, skill: skill || 'unknown',
         wtree: typeof parsed.wtree === 'string' ? parsed.wtree.toLowerCase() : 'unknown',
         started_at: typeof parsed.started_at === 'string' ? parsed.started_at : 'unknown',
+        ...(parsedHead ? { head: parsedHead } : {}),
+        ...(parsedTree ? { tree: parsedTree } : {}),
         ...(repo ? { repo } : {}), branch: branch || rev.branch,
       });
     } catch {
@@ -1028,12 +1052,13 @@ export function isInFlightPass1Start(
   stopsCount: number,
   unconsumedStarts: readonly UnconsumedReviewStart[],
   currentWtree: string,
-  opts: { kind: string; pass?: number; last?: string },
+  opts: { kind: string; pass?: number; last?: string; currentHead?: string },
 ): boolean {
   if (opts.kind !== 'plan' || rounds !== 0 || stopsCount !== 0) return false;
   if ((opts.pass ?? 0) !== 0 || (opts.last && opts.last !== 'none')) return false;
   if (unconsumedStarts.length !== 1) return false;
   const s = unconsumedStarts[0]!;
+  if (opts.currentHead && s.head && s.head !== opts.currentHead) return false;
   return s.skill === 'review' && s.wtree === currentWtree && !s.file.endsWith('.aborting.json');
 }
 

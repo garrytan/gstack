@@ -1,0 +1,1 @@
+- Separate explicit shipping holds and tamper/integrity stops from stale machine-local refusals: enforce rejected `ship_hold` approvals across commits, keep anti-hindsight and counter-reset stops permanently locked, supersede stale prior-HEAD zero-reader review starts on ancestor commits, and keep persisted machine-local refusals from locking clean follow-up revisions.
