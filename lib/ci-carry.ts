@@ -37,7 +37,7 @@ import type { PregateCheck, PregateFile } from './headless-artifacts';
 import { spawnSync } from './spawn-sync';
 import { pollDelayMs } from './gh-poll';
 import { explicitPath } from './test-paths';
-import { normalPath, runChanged, runInventory, runReceiptFields, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
+import { isAllowedReuseEvent, normalPath, runChanged, runInventory, runReceiptFields, sameTreeAncestors, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
 
 export type CarryRefusal = 'dirty_tree' | 'no_profile' | 'no_run' | 'no_verified_run' | 'tree_mismatch' | 'no_tests'
   | 'inventory_failed' | 'inventory_empty' | 'inventory_uncovered' | 'inventory_skipped' | 'run_changed' | 'tree_changed' | 'api_error';
@@ -62,8 +62,8 @@ const newestFirst = (a: ApiRun, b: ApiRun) => (b.created_at ?? '').localeCompare
  * The commits among HEAD's newest ancestors whose tree git reads as `tree` (a base merge that changed no file, GST-3019), newest
  * first, HEAD itself left out. Each is checked with git rev-parse <sha>^{tree}; a run's own record never makes a commit one of these.
  */
-export function treeTwins(deps: RunDeps, head: string, tree: string): string[] {
-  return (deps.ancestors?.(head, TWIN_DEPTH) ?? []).filter(sha => sha !== head && deps.commitTree(sha) === tree);
+export function treeTwins(deps: RunDeps, head: string, tree: string, strict = false): string[] {
+  return sameTreeAncestors(deps, head, tree, strict, TWIN_DEPTH);
 }
 
 /** The line naming each carried run that ran at a commit other than HEAD, or undefined when every run ran at HEAD. */
@@ -78,16 +78,16 @@ export function carriedFromLine(runs: RunEvidence[], head: string): string | und
  * candidate's reason, newest first. A newer red or running run on any of them vetoes. A docs-only skipped run at another
  * commit is owed nothing only when HEAD itself is docs-only against the base too.
  */
-function newestVerified(src: RunSource, name: string, profile: RunProfile, heads: string[], jobs: string[]): { ok: true; evidence: RunEvidence } | CarryRefused {
+function newestVerified(src: RunSource, name: string, profile: RunProfile, heads: string[], jobs: string[], allowEventMismatch: boolean): { ok: true; evidence: RunEvidence } | CarryRefused {
   if (jobs.length) profile = { ...profile, jobs: [...new Set([...profile.jobs, ...jobs])] };
-  const listed = heads.flatMap(h => src.deps.runsForHead(profile.workflow, h)).filter(r => profile.events.includes(r.event)).sort(newestFirst).slice(0, CANDIDATES);
+  const listed = heads.flatMap(h => src.deps.runsForHead(profile.workflow, h)).filter(r => allowEventMismatch ? isAllowedReuseEvent(r.event) : profile.events.includes(r.event)).sort(newestFirst).slice(0, CANDIDATES);
   const twins = heads.slice(1).map(h => h.slice(0, 12));
   if (!listed.length) return no('no_run', `no ${profile.workflow} run (${profile.events.join(', ')}) on ${heads[0]!.slice(0, 12)}${twins.length ? ` or on ${twins.join(', ')}, which git reads as the same tree` : ''} yet`);
   const refusals: string[] = [];
   const notMoved: string[] = [];
   const docsOnly = src.docsOnly && ((sha: string) => src.docsOnly!(sha) && (sha === heads[0] || src.docsOnly!(heads[0]!)));
   for (const run of listed) {
-    const v = verifyRun(src.deps, { repo: src.repo, runRef: String(run.id), profileName: name, profile, vetoHeads: heads, now: src.now, unchanged: src.unchanged, docsOnly, dispatchable: src.dispatchable?.(profile), onlyBaseMoved: src.onlyBaseMoved });
+    const v = verifyRun(src.deps, { repo: src.repo, runRef: String(run.id), profileName: name, profile, vetoHeads: heads, now: src.now, unchanged: src.unchanged, docsOnly, dispatchable: src.dispatchable?.(profile), onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch });
     if (v.ok) return v;
     refusals.push(`run ${run.id}: ${v.reason}${v.reason === 'rerun_malformed' || v.reason === 'tree_log_unbound' || (v.reason === 'artifact_missing' && profile.tree_log_step) ? ` (${v.detail})` : ''}${v.fix ? ` (the pull request's base moved after the run; fix: ${v.fix})` : ''}`);
     if (v.notMoved) notMoved.push(`run ${run.id} tested a merge onto a newer base, but it does not count for the head: ${v.notMoved} (docs/pregate.md#base-moved-carry)`);
@@ -103,9 +103,10 @@ function newestVerified(src: RunSource, name: string, profile: RunProfile, heads
  * are exactly one grant's files, they come back as `excepted` (with that grant's `exceptedBy`) for the caller to preflight here
  * with the per_file runner instead of refusing the lane (GST-1595).
  */
-export function findCarry(src: RunSource, o: { profiles: string[]; head: string; tree: string; wtree: () => string | null; inventory?: () => string[] | { error: string }; jobs?: string[]; perFile?: boolean;
+export function findCarry(src: RunSource, o: { profiles: string[]; head: string; tree: string; wtree: () => string | null; inventory?: () => string[] | { error: string }; jobs?: string[]; perFile?: boolean; allowEventMismatch?: boolean;
   importers?: (missing: string[], listed: string[]) => string[]; excepted?: { files: string[]; approval: string }[] }): CarryVerdict {
   const jobs = o.jobs ?? [];
+  const allowEventMismatch = o.allowEventMismatch ?? false;
   let covered: number | undefined;
   let remainder: string[] = [];
   let excused: string[] = [];
@@ -119,7 +120,7 @@ export function findCarry(src: RunSource, o: { profiles: string[]; head: string;
     for (const name of o.profiles) {
       const profile = src.profiles[name];
       if (!profile) return no('no_profile', `${name} is not a run_profiles name on the base branch`);
-      const v = newestVerified(src, name, profile, heads, jobs);
+      const v = newestVerified(src, name, profile, heads, jobs, allowEventMismatch);
       if (!v.ok) return v;
       runs.push(v.evidence);
     }
