@@ -113,21 +113,40 @@ export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff
   return false;
 }
 
+const VOICE_COUNT_KEYS = ['critical', 'critical_gaps', 'blocking_count', 'findings_open', 'unresolved', 'issues_open', 'issues_found', 'findings_total'] as const;
+
 function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
+  const scalarFindings = typeof row.findings === 'number' && Number.isFinite(row.findings) && row.findings >= 0;
+  if (row.findings !== undefined && !Array.isArray(row.findings) && !scalarFindings) return true;
+  for (const key of VOICE_COUNT_KEYS) {
+    const val = row[key];
+    if (val === undefined) continue;
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return true;
+  }
+  const rawFindings: unknown[] = Array.isArray(row.findings) ? row.findings : [];
+  const list: Record<string, any>[] = [];
+  for (const item of rawFindings) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+    list.push(item as Record<string, any>);
+  }
   const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-  const list = Array.isArray(row.findings)
-    ? row.findings.filter((f: unknown): f is Record<string, any> => Boolean(f && typeof f === 'object'))
-    : [];
+  let recordedTotal = 0;
   let openTotal = 0;
   let openBlocking = 0;
   let allCrit = 0;
   let openCrit = 0;
   for (const f of list) {
+    const isOpen = isFindingOpenLocal(f, outsideDiff);
+    const hasRec = isOpen
+      || (typeof f.disposition === 'string' && f.disposition.trim().length > 0)
+      || (typeof f.action === 'string' && f.action.trim().length > 0)
+      || (typeof f.status === 'string' && f.status.trim().length > 0);
+    if (hasRec) recordedTotal += 1;
     const sev = typeof f.severity === 'string' ? f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
     const isCrit = sev === 'critical' || sev === 'p0';
     if (isCrit) allCrit += 1;
-    if (!isFindingOpenLocal(f, outsideDiff)) continue;
+    if (!isOpen) continue;
     openTotal += 1;
     if (!findingBlocks(f)) continue;
     openBlocking += 1;
@@ -138,7 +157,11 @@ function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (p: stri
   if (typeof row.blocking_count === 'number' && row.blocking_count > openBlocking) return true;
   if (typeof row.findings_open === 'number' && row.findings_open > openTotal) return true;
   if (typeof row.unresolved === 'number' && row.unresolved > openTotal) return true;
-  return (rawSt === 'issues_found' || rawSt === 'issues_open') && list.length === 0 && rowOpenBlockers(row, outsideDiff).length === 0;
+  if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
+  if (typeof row.issues_found === 'number' && row.issues_found > recordedTotal) return true;
+  if (typeof row.findings_total === 'number' && row.findings_total > list.length) return true;
+  if (rawSt === 'issues_open' && openTotal === 0 && rowOpenBlockers(row, outsideDiff).length === 0) return true;
+  return rawSt === 'issues_found' && list.length === 0 && rowOpenBlockers(row, outsideDiff).length === 0;
 }
 
 export function classifyReviewLogRowStatus(
@@ -147,8 +170,7 @@ export function classifyReviewLogRowStatus(
   outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-  const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
-    || (typeof row.unresolved === 'number' && row.unresolved > 0);
+  const hasDerivedOpen = hasUnlocatedVoiceIssue(row, outsideDiff);
   if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
   const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';

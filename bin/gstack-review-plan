@@ -39,7 +39,7 @@ import { loadPolicyAt } from '../lib/ship-policy-at';
 import { loadReaders, readersLine } from '../lib/review-fetch';
 import { policySelection, selectFor } from '../lib/review-selection';
 import { effectiveReaders, READERS_POLICY_DEFAULT } from '../lib/ship-policy-readers';
-import { classifyDiff, classifyPath, depthFor, diffCommand, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, unconsumedData, FULL_PASS_CAP, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
+import { classifyDiff, classifyPath, depthFor, diffCommand, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, unconsumedData, FULL_PASS_CAP, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type DiffClass, type History } from '../lib/review-depth';
 import { classList, targetedBriefSha, targetedClasses, targetedPatchId } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
@@ -251,7 +251,7 @@ function main(): number {
   const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const curNumbers = scanNumbers(kept(added));
   const branchCleanForBounded = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.unconsumed_starts.length === 0 && branchSummary.rejected_ship_holds.length === 0 && branchSummary.full < FULL_PASS_CAP && branchSummary.rounds < FULL_PASS_CAP)) && !has('--blocking-open') && effectivePriorFull < FULL_PASS_CAP && effectivePriorRounds < FULL_PASS_CAP;
-  const continuityRangeBase = !rangeBase && !postReview && !has('--force') && !floor && declared.length === 0 && !has('--critical-found') && pass === 0 && last === 'none' && branchCleanForBounded
+  const continuityRangeBase = !rangeBase && !postReview && !has('--force') && !has('--no-continuity-bounded') && !floor && declared.length === 0 && !has('--critical-found') && pass === 0 && last === 'none' && branchCleanForBounded
     && taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && taskContinuity.decision.verified_diff_base
     ? taskContinuity.decision.verified_diff_base
     : undefined;
@@ -291,8 +291,24 @@ function main(): number {
       if (continuityRangeBase && !rangeBase) {
         const deltaTargeted = targetedClasses({ ...commit, scope: rangeScope, gateTagged: rangeGateTags, ...(active ? { excluded: active.excluded } : {}) });
         const deltaNumbers = scanNumbers(kept(commit.added)).publishes || scanNumbers(kept(commit.removed)).publishes;
+        const deltaRawModes = git(['-c', 'diff.submodule=short', 'diff', '--raw', '-z', '--no-renames', '--no-abbrev', resolved, own]);
+        const plainModesOnly = (() => {
+          if (deltaRawModes === null) return false;
+          const parts = deltaRawModes.split('\0');
+          const ok = new Set(['000000', '100644']);
+          let count = 0;
+          for (let i = 0; i + 1 < parts.length; i += 2) {
+            const meta = parts[i]!;
+            if (!meta) break;
+            if (!meta.startsWith(':')) return false;
+            const [om, nm] = meta.slice(1).split(' ');
+            if (!ok.has(om ?? '') || !ok.has(nm ?? '')) return false;
+            count++;
+          }
+          return count > 0;
+        })();
         const deltaSafe = Boolean(
-          !fixRange.error && !fixRange.touched_gate && fixRange.runtime_lines !== null && fixRange.runtime_lines > 0
+          plainModesOnly && !fixRange.error && !fixRange.touched_gate && fixRange.runtime_lines !== null && fixRange.runtime_lines > 0
           && range.class !== 'gate' && range.risk.length === 0 && (rangeGateTags ?? 0) === 0
           && deltaTargeted.classes.length === 0 && !deltaNumbers && collected.mergeBase,
         );
@@ -303,7 +319,7 @@ function main(): number {
           const predTagged = predGateRaw && predGateTags !== null
             ? new Set((predGateRaw.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }))
             : null;
-          const predExclusion: Exclusion = !baseSha || !predCollected.mergeBase ? { state: 'none' } : reviewExclude({ root, baseSha, ref, mergeBase: predCollected.mergeBase, perPath: predCollected.perPath, added: predCollected.added, removed: predCollected.removed, executables: predCollected.executables, classRoot: predCollected.root, gateTagged: predTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') });
+          const predExclusion: Exclusion = !baseSha || !predCollected.mergeBase ? { state: 'none' } : reviewExclude({ root, baseSha, ref, mergeBase: predCollected.mergeBase, head: resolved, perPath: predCollected.perPath, added: predCollected.added, removed: predCollected.removed, executables: predCollected.executables, classRoot: predCollected.root, gateTagged: predTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') });
           const predActive = predExclusion.state === 'active' ? predExclusion : null;
           const predHydrated = predCollected.errors.length === 0 && predExclusion.state !== 'refused'
             && (!predCollected.mergeBase || hydrateRemoved(root, [predCollected.mergeBase, resolved], predCollected, predActive?.excluded));
@@ -315,29 +331,39 @@ function main(): number {
             const predKeptAdded = predActive ? Object.fromEntries(Object.entries(predCollected.added).filter(([p]) => !predActive.excluded.has(p))) : predCollected.added;
             const predNumbers = scanNumbers(predKeptAdded);
             const depthRank: Record<Depth, number> = { light: 0, standard: 1, full: 2 };
+            const classRank: Record<DiffClass, number> = { docs: 0, tests: 1, code: 2, gate: 3 };
             const curDepth = depthFor({ cls: curClass.class, runtimeLines: curClass.runtimeLines ?? 0, errors: curClass.errors, risk: curClass.risk });
             const predDepth = depthFor({ cls: predClass.class, runtimeLines: predClass.runtimeLines ?? 0, errors: predClass.errors, risk: predClass.risk });
             const deltaPaths = new Set(commit.paths);
+            const stripSpec = (s: string) => s.replace(/^:\(top,literal\)/, '');
+            const fullKeepOf = (ex: typeof active) => {
+              const exSet = new Set((ex?.excerpt ?? []).map(stripSpec));
+              return new Set((ex?.keep ?? []).map(stripSpec).filter(p => !exSet.has(p)));
+            };
             const activeCodeOf = (col: typeof collected, excl: ReadonlySet<string> | undefined) => new Set(col.paths.filter(p => !excl?.has(p) && (col.executables.includes(p) || (!unconsumedData(col, p) && classifyPath(p, col.root) !== 'docs'))));
             const curActiveCode = activeCodeOf(collected, active?.excluded);
             const predActiveCode = activeCodeOf(predCollected, predActive?.excluded);
-            const predKeep = new Set(predActive?.keep ?? []);
+            const curKeptPaths = (active?.kept ?? []).map(k => k.path);
+            const predKeptPaths = new Set((predActive?.kept ?? []).map(k => k.path));
+            const curFullKeep = fullKeepOf(active);
+            const predFullKeep = fullKeepOf(predActive);
             const predExec = new Set(predCollected.executables);
             const predRisk = new Set(predClass.risk);
             const predTargetedSet = new Set(predTargeted.classes);
             const noPromotion = !predClass.errors.length && !curClass.errors.length
               && exclusion.state === predExclusion.state
               && [...curActiveCode].every(p => deltaPaths.has(p) || predActiveCode.has(p))
-              && (active?.keep ?? []).every(p => deltaPaths.has(p) || predKeep.has(p))
+              && curKeptPaths.every(p => deltaPaths.has(p) || predKeptPaths.has(p))
+              && [...curFullKeep].every(p => deltaPaths.has(p) || predFullKeep.has(p))
               && collected.executables.every(p => deltaPaths.has(p) || predExec.has(p))
               && commit.executables.every(p => predExec.has(p))
               && collected.paths.every(p => deltaPaths.has(p) || active?.excluded.has(p) || !predActive?.excluded.has(p))
               && depthRank[curDepth] <= depthRank[predDepth]
-              && (curClass.class !== 'gate' || predClass.class === 'gate')
+              && classRank[curClass.class] <= classRank[predClass.class]
               && curClass.risk.every(r => predRisk.has(r))
               && targeted.classes.every(c => predTargetedSet.has(c))
               && (gateTagged ?? 0) <= (predGateTags ?? 0)
-              && (!curNumbers.publishes || (predNumbers.publishes && curNumbers.fingerprint === predNumbers.fingerprint));
+              && (!curNumbers.publishes || (Boolean(taskContinuity?.carried_history?.outside_voice_covered) && predNumbers.publishes && curNumbers.fingerprint === predNumbers.fingerprint));
             continuityBoundedReady = noPromotion;
             if (noPromotion) continuityPredDepth = predDepth;
           }
@@ -499,6 +525,12 @@ function main(): number {
     }
   }
   const gateScan = { tagged: gateTagged, head };
+  const emittedContinuity = taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && !continuityBoundedReady
+    ? { ...taskContinuity, reason: `${taskContinuity.reason}; expanded to full review by planner`, decision: { ...taskContinuity.decision, review_action: 'full_review_required' as const, verified_diff_base: undefined, gratuitous_full_review_avoided: false } }
+    : taskContinuity;
+  const effectiveGateLines = emittedContinuity && emittedContinuity !== taskContinuity && branchGate
+    ? branchGate.lines.map(l => l.startsWith('TASK_CONTINUITY: ') ? formatTaskContinuityLine(emittedContinuity) : l)
+    : (branchGate?.lines ?? []);
   const branchCapJson = branchGate && hasBranchState ? {
     branch_round_cap: {
       branch: branchSummary.branch,
@@ -520,16 +552,13 @@ function main(): number {
       preserved_evidence: branchSummary.preserved_evidence,
       unresolved_blockers: branchSummary.unresolved_blockers,
       unconsumed_starts: branchSummary.unconsumed_starts,
-      lines: branchGate.lines,
+      lines: effectiveGateLines,
     },
     review_evidence: branchSummary.evidence,
   } : {};
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const emittedContinuity = taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && !continuityBoundedReady
-      ? { ...taskContinuity, reason: `${taskContinuity.reason}; expanded to full review by planner`, decision: { ...taskContinuity.decision, review_action: 'full_review_required' as const, verified_diff_base: undefined, gratuitous_full_review_avoided: false } }
-      : taskContinuity;
     const payload = JSON.stringify({ ...rest, ...branchCapJson, ...(emittedContinuity ? { task_continuity: emittedContinuity } : {}), continuity_bounded_diff: continuityBoundedReady, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
@@ -558,14 +587,11 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  const emittedContinuityText = taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && !continuityBoundedReady
-    ? { ...taskContinuity, reason: `${taskContinuity.reason}; expanded to full review by planner`, decision: { ...taskContinuity.decision, review_action: 'full_review_required' as const, verified_diff_base: undefined, gratuitous_full_review_avoided: false } }
-    : taskContinuity;
-  if (emittedContinuityText && emittedContinuityText.status !== 'none') {
-    const tcLine = formatTaskContinuityLine(emittedContinuityText);
-    if (!branchGate?.lines.includes(tcLine)) out.push(tcLine);
+  if (emittedContinuity && emittedContinuity.status !== 'none') {
+    const tcLine = formatTaskContinuityLine(emittedContinuity);
+    if (!effectiveGateLines.includes(tcLine)) out.push(tcLine);
   }
-  if (branchGate?.lines.length) out.push(...branchGate.lines);
+  if (effectiveGateLines.length) out.push(...effectiveGateLines);
   if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
   out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
   for (const e of plan.errors) out.push(`DEPTH_ERROR: ${e.code} input=${e.input} detail=${e.detail}; fix: ${e.repair}${e.result ? ` (${e.result})` : ''}`);

@@ -726,9 +726,12 @@ function pass(): number {
   const preHistory = parsePlanHistoryArgs(planArgs);
   const hydratedPass = hydrateOrRefuse('pass', preRoot, base, preHistory);
   if (!hydratedPass) return EXIT.refused;
-  const effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
+  const basePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
     ? withPriorPlanArgs(planArgs, hydratedPass.priorRounds, hydratedPass.priorFull)
     : planArgs;
+  const effectivePlanArgs = flag('--diff-base') && !basePlanArgs.includes('--no-continuity-bounded')
+    ? [...basePlanArgs, '--no-continuity-bounded']
+    : basePlanArgs;
   const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
@@ -809,6 +812,9 @@ function pass(): number {
   })();
   const requested = explicitBase ?? continuityDiffBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
+  if (p.continuity_bounded_diff === true && (!continuityDiffBase || baseMerged)) {
+    throw new BriefError('continuity-bounded diff base failed dispatch verification or base moved since snapshot; rerun without continuity-bounded narrowing');
+  }
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
   const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
   if (!diffBase) throw new BriefError(`no merge base between ${base} and HEAD`);
