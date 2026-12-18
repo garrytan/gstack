@@ -100,12 +100,16 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     const qaClaude = read('qa/SKILL.md');
     expect(Buffer.byteLength(qaClaude, 'utf8')).toBeLessThanOrEqual(10_500);
     expect(qaClaude).not.toContain('fail → 1 retry, else revert.');
-    expect(qaClaude).toContain('Rerun; fail → diagnose impl/eval, fix/simplify, else revert.');
+    expect(qaClaude).toContain('Rerun regression/probe/happy path; fail → diagnose; churn→revert.');
     expect(qaClaude).toContain('### 8f. Self-Regulation');
 
     const qaCodex = readCodex('.agents/skills/gstack-qa/SKILL.md');
     expect(qaCodex).not.toContain('fail → 1 retry, else revert.');
-    expect(qaCodex).toContain('Rerun; fail → diagnose impl/eval, fix/simplify, else revert.');
+    expect(qaCodex).toContain('Rerun regression/probe/happy path; fail → diagnose; churn→revert.');
+
+    const qaFixLoop = flat(read('qa/sections/fix-loop-and-report.md'));
+    expect(qaFixLoop).toContain('### Re-test & Failure-as-Lead Rule (8c)');
+    expect(qaFixLoop).toContain('never override an explicit user hold');
   });
 
   test('completion status and test failure triage replace automatic abandonment and casual skip wording', () => {
@@ -215,8 +219,9 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     expect(shipPolicy).toContain('Convergence-gated rounds by default; two rounds is the cap under `fixed2` opt-out');
 
     const skillsDoc = flat(read('docs/skills.md'));
-    expect(skillsDoc).not.toContain('and review rounds past 2 per PR.');
+    expect(skillsDoc).not.toContain('It stops after five runs or when the same failure comes back twice');
     expect(skillsDoc).not.toContain('rather than a subagent, two review rounds,');
+    expect(skillsDoc).toContain('check convergence state before stopping a converging loop');
     expect(skillsDoc).toContain('convergence-gated review loops');
   });
 });

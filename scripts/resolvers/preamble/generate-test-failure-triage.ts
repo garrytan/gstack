@@ -54,12 +54,14 @@ Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the sa
 - Continue with the workflow.
 
 **If "Add as P0 TODO":**
+- Confirm the failure is proven pre-existing (not in-branch), cite that proof, and record the unverified gap in output and PR body (Step 16 \`finish\` still requires green lanes or verified \`--base-red\`).
 - If \`TODOS.md\` exists, add the entry following the format in \`review/TODOS-format.md\` (or \`.claude/skills/review/TODOS-format.md\`).
 - If \`TODOS.md\` does not exist, create it with the standard header and add the entry.
 - Entry should include: title, the error output, which branch it was noticed on, and priority P0.
 - Continue with the workflow — treat the pre-existing failure as non-blocking.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
+- Confirm the failure is proven pre-existing (not in-branch), cite that proof, and record the unverified gap in output and PR body (Step 16 \`finish\` still requires green lanes or verified \`--base-red\`).
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
   \`\`\`bash
   # Who last touched the failing test?

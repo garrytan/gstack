@@ -228,7 +228,7 @@ Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/
 **Optional `.gstack/e2e.json` headless E2E digital-twin suites:** If the repo commits `.gstack/e2e.json` (and `enforce` is not `"off"`), run each declared suite through `~/.claude/skills/gstack/bin/gstack-e2e-receipt`:
 - `enforce: "fail-closed"`: pass each suite as a blocking Step 5 `--lane` running `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite>` (map that exact command in `origin/<base>`'s `.gstack/pregate.json` `ship_lanes_from` for CI carry across clean machines; a missing run reports `E2E_MISSING_RUN`, exit 4).
 - `enforce: "advisory"` (default when `.gstack/e2e.json` exists): run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite> --advisory` outside the blocking `--lane` list and save its printed `RECEIPT_PATH` and `sha=<sha12>` for Step 19.
-- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, treat the failure as an engineering lead: diagnose whether the implementation, digital-twin/evaluator, assumption, or evidence failed (preserving the original failure), apply the smallest in-scope fix or simplification, and rerun cleanly; stop only on unprogressing churn, missing access, or an explicit user hold (never ship red, weaken the suite, or delete/hand-edit a receipt to pass). Repos without `.gstack/e2e.json` skip this block completely.
+- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, treat the failure as an engineering lead: diagnose whether the implementation, digital-twin/evaluator, assumption, or evidence failed (preserving the original failure), apply the smallest in-scope fix or simplification, and rerun cleanly; stop only on unprogressing churn (failing scenario or violation count fails to shrink, or the same root cause recurs after testing its premise), missing access, or an explicit user hold (never ship red, weaken the suite, or delete/hand-edit a receipt to pass). Repos without `.gstack/e2e.json` skip this block completely.
 
 <a id="ci-carry"></a>
 **CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact
@@ -337,12 +337,14 @@ Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the sa
 - Continue with the workflow.
 
 **If "Add as P0 TODO":**
+- Confirm the failure is proven pre-existing (not in-branch), cite that proof, and record the unverified gap in output and PR body (Step 16 `finish` still requires green lanes or verified `--base-red`).
 - If `TODOS.md` exists, add the entry following the format in `review/TODOS-format.md` (or `.claude/skills/review/TODOS-format.md`).
 - If `TODOS.md` does not exist, create it with the standard header and add the entry.
 - Entry should include: title, the error output, which branch it was noticed on, and priority P0.
 - Continue with the workflow — treat the pre-existing failure as non-blocking.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
+- Confirm the failure is proven pre-existing (not in-branch), cite that proof, and record the unverified gap in output and PR body (Step 16 `finish` still requires green lanes or verified `--base-red`).
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
   ```bash
   # Who last touched the failing test?
@@ -422,7 +424,7 @@ rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never 
 pushed base merge); all green rewrites the receipt without `--base-red` and runs
 Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
 
-**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, skipped, or base-red and paused), continue to Step 6.
+**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, explicitly waived, or base-red and paused), continue to Step 6.
 
 **If all pass:** Report each lane's pass count (or `count unavailable`) in one line and continue to Step 6.
 
