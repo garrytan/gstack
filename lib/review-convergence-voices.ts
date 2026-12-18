@@ -494,6 +494,8 @@ export function findUnaccountedAncestorBlockers(
     for (const id of findingIdentifiers(f)) openIds.add(id);
   }
   const isOpenAccounted = (b: string): boolean => openIds.has(b.trim().toLowerCase());
+  const targetHead = typeof summary.revision?.head === "string" ? summary.revision.head.trim().toLowerCase() : "";
+  const targetTree = typeof summary.revision?.tree === "string" ? summary.revision.tree.trim().toLowerCase() : "";
   const isVerifiedClosedFor = (norm: string, stopHead?: string, stopTree?: string, stopAtMs?: number, isStrictAncestor?: boolean): boolean => {
     const sTree = typeof stopTree === "string" && stopTree.trim() ? stopTree.trim().toLowerCase() : "";
     const sHead = typeof stopHead === "string" && stopHead.trim() ? stopHead.trim().toLowerCase() : "";
@@ -510,14 +512,19 @@ export function findUnaccountedAncestorBlockers(
       if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
       const rTree = typeof r.evaluated_tree_sha === "string" ? r.evaluated_tree_sha.trim().toLowerCase() : "";
       if (isStrictAncestor ? (!sTree || !rTree || rTree === sTree) : (sTree && (!rTree || rTree === sTree))) continue;
+      if (!isStrictAncestor && sTree && targetTree && targetTree === sTree) continue;
       if (sHead) {
         const rHead = typeof r.evaluated_head_sha === "string" ? r.evaluated_head_sha.trim().toLowerCase() : "";
         if (!rHead) continue;
         if (isStrictAncestor) {
           if (rHead === sHead) continue;
           if (gitOpts?.cwd) {
-            const anc = isGitAncestorStrict(gitOpts.cwd, sHead, rHead, gitOpts.env ?? process.env);
-            if (!anc.ok || !anc.isAncestor) continue;
+            const anc1 = isGitAncestorStrict(gitOpts.cwd, sHead, rHead, gitOpts.env ?? process.env);
+            if (!anc1.ok || !anc1.isAncestor) continue;
+            if (targetHead && rHead !== targetHead) {
+              const anc2 = isGitAncestorStrict(gitOpts.cwd, rHead, targetHead, gitOpts.env ?? process.env);
+              if (!anc2.ok || !anc2.isAncestor) continue;
+            }
           }
         }
       }

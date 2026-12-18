@@ -2352,12 +2352,24 @@ function cmdStop(rest: string[]): number {
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
   const stopSinceMs = Date.parse(since);
   const stopOpen = new Map<string, string>();
+  const foundHeadLower = found.head.toLowerCase();
+  const foundTreeLower = found.tree.toLowerCase();
   for (const row of stopRows) {
     if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
-    const rawRowTree = row.tree ?? row.wtree ?? row.review_binding?.start_wtree;
+    const rawRowTree = row.wtree ?? row.review_binding?.start_wtree ?? row.tree;
     const rowTree = typeof rawRowTree === 'string' && rawRowTree.trim() ? rawRowTree.trim().toLowerCase() : '';
+    const rawRowCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
+      ? row.commit_full.trim().toLowerCase()
+      : (typeof row.commit === 'string' && row.commit.trim() ? row.commit.trim().toLowerCase() : '');
+    const resolvedRowCommit = !rawRowCommit
+      ? ''
+      : (rawRowCommit === foundHeadLower
+          ? foundHeadLower
+          : (/^[0-9a-f]{7,64}$/i.test(rawRowCommit) ? (git(['rev-parse', '--verify', '--quiet', `${rawRowCommit}^{commit}`], repoRoot)?.toLowerCase() ?? null) : null));
+    const rowOnFoundLineage = resolvedRowCommit === ''
+      || (resolvedRowCommit !== null && (resolvedRowCommit === foundHeadLower || git(['merge-base', '--is-ancestor', resolvedRowCommit, found.head], repoRoot) !== undefined));
     const rowVerified = row.review_binding?.state === 'verified';
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
@@ -2367,7 +2379,7 @@ function cmdStop(rest: string[]): number {
       const openNow = isFindingOpenLocal(f as Record<string, any>);
       if (!openNow) {
         const openedTree = stopOpen.get(fid);
-        if (rowVerified && openedTree && rowTree && rowTree !== openedTree) {
+        if (rowVerified && rowOnFoundLineage && openedTree && rowTree && rowTree !== openedTree && foundTreeLower !== openedTree) {
           stopOpen.delete(fid);
         }
       } else if (blocks) {
