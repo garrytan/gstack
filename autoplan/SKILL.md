@@ -74,7 +74,7 @@ Be expansive when deciding what to build. Be precise when executing the decision
 
 ## Scope gate (small-feature check)
 
-Interactive sessions only (`SESSION_KIND: interactive`); skip when `SESSION_KIND` is `unattended` (`gstack-autoplan next --kind feature`), `spawned`, or `headless`, or on `--ceo-only`, `--full`, or explicit full-pipeline runs. Estimate touched files from the plan or diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
+Interactive only (`SESSION_KIND: interactive`); skip when `SESSION_KIND` is `unattended` (`gstack-autoplan next --kind feature`), `spawned`, `headless`, or `--ceo-only`/`--full`/explicit full run. Estimate touched files from plan/diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
 - A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=complete run=-`
 - B) Run the full `/autoplan` pipeline
 
@@ -98,11 +98,11 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ## The 6 Decision Principles & Classification
 
-1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Scoped fixes** (deliver agreed outcome + root fixes; no unsolicited extras/TODOs) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
+1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Scoped fixes** (deliver agreed outcome + real bug/root fixes & tests; verified-working rewrite review = zero edits, no speculative hardening, no unsolicited extras/TODOs) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
 
-- **Mechanical:** one clearly right answer; auto-decide silently.
+- **Mechanical:** one clear answer; auto-decide silently.
 - **Taste:** close approaches, optional extras (surface without auto-adding or writing TODOs), or Crossfire (Codex) disagreements; surface as `d<n>` at Phase 4.
-- **User Challenge:** both voices challenge direction or wrong premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
+- **User Challenge:** both voices challenge direction/premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
 - **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
 
 ## Sequential Execution — MANDATORY
@@ -135,4 +135,4 @@ Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if develop
 STOP after Eng closes; read `sections/gate-and-completion.md` (unattended: Read `sections/unattended.md` and settle the gate).
 > **STOP.** Before preparing the Phase 4 Final Approval Gate and review logs, Read `~/.claude/skills/gstack/autoplan/sections/gate-and-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
-After reading that section, write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse with `gstack-gate parse` (`rec`/`all` takes recommendations; `as-is` keeps original plan), and log approvals.
+Then write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse via `gstack-gate parse` (`rec`/`all` = recommendations; `as-is` = original plan), and log approvals.

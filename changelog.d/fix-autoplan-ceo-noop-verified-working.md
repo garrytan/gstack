@@ -1,0 +1,2 @@
+### Fixed
+- Stop `/autoplan` and `/plan-ceo-review` from inventing speculative defensive hardening (extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules) when evaluating an already-working capability whose contract and tests pass with zero demonstrated failure, making zero source edits a complete first-class outcome while keeping demonstrated-bug repairs complete and CEO strategic exploration opt-in and expansive.

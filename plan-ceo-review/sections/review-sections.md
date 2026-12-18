@@ -532,7 +532,7 @@ the user still decides each proposal in 0G.
 ### 0G. Mode-Specific Analysis
 In expansion modes, extend 0F's pending list.
 
-**Scope discipline across modes:** Be expansive when deciding what to build. Be precise when executing the decision. Fix everything necessary to deliver the agreed outcome, including defects introduced along the way. Leave unrelated improvements alone. Keep CEO-mode exploration expansive (challenge premises, think years ahead, identify bigger outcomes, set priorities, assign bounded work, supervise, and protect the product through integration — never drop or shrink requested user capabilities in the name of simplicity), while ensuring workers accept only the named user outcome, required invariants, and necessary deep root fixes/safeguards, surfacing optional adjacent extras without building, blocking, or writing unsolicited `TODOS.md` entries.
+**Scope discipline across modes:** Be expansive when deciding what to build. Be precise when executing the decision. Fix everything necessary to deliver the agreed outcome, including defects introduced along the way. Leave unrelated improvements alone. Keep CEO-mode exploration expansive (challenge premises, think years ahead, identify bigger outcomes, set priorities, assign bounded work, supervise, and protect the product through integration — never drop or shrink requested user capabilities in the name of simplicity), while ensuring workers accept only the named user outcome, required invariants, and necessary deep root fixes/safeguards, surfacing genuine strategic opportunities or optional defensive hardening as opt-in proposals without building, blocking, or writing unsolicited `TODOS.md` entries. When asked to evaluate whether an existing working capability needs a rewrite/refactor and verification confirms it already satisfies its contract and tests with zero demonstrated failure, **zero source edits (a strict no-op)** is a complete, first-class outcome — do not invent speculative defensive hardening (extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules) solely to make a change. When verification demonstrates a real bug, failing test, or violated contract, fix the defect, its necessary root cause, and a focused regression test completely.
 
 **For SCOPE EXPANSION:**
 1. **10x check:** Challenge the premise, think years ahead, and describe 10x user value for 2x effort.
@@ -549,8 +549,8 @@ For both expansion modes, ask separately for each proposed addition, in turn, no
 
 **For HOLD SCOPE** — run this:
 1. Complexity check: at more than 8 files or more than 2 new classes/services, challenge whether fewer moving parts achieve the same goal without dropping requested capabilities.
-2. Find the smallest sufficient change for the named user outcome (test existing behavior first: reuse working paths or repair a broken existing path rather than duplicating it); flag work deferrable without blocking it.
-3. Keep stated invariants, requested user capabilities, and acceptance criteria; necessary deep root fixes and safeguards to meet them are in scope, while unrequested adjacent features and unsolicited `TODOS.md` entries are not.
+2. Find the smallest sufficient change for the named user outcome (test existing behavior first: reuse working paths or repair a broken existing path rather than duplicating it); when verification confirms existing behavior already satisfies its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is a complete outcome — flag work deferrable without blocking it.
+3. Keep stated invariants, requested user capabilities, and acceptance criteria; when verification demonstrates a real bug, failing test, or violated contract, necessary deep root fixes, safeguards, and focused regression tests are in scope, while speculative defensive hardening on untouched working modules, unrequested adjacent features, and unsolicited `TODOS.md` entries are not.
 
 **For SCOPE REDUCTION:** propose minimum scope and resolve each proposed deferral
 with the defer/keep menu below; retain the rest.
@@ -921,12 +921,12 @@ Evaluate:
 * Error handling patterns. (Cross-reference with Section 2 — this section reviews the patterns; Section 2 maps the specifics.)
 * Missing edge cases: nil, empty, 429/timeouts and boundary values.
 * Over-engineering: abstractions for problems that do not exist yet.
-* Under-engineering: happy-path fragility or missing defensive checks.
+* Under-engineering: demonstrated happy-path fragility or missing checks on new, changed, or broken paths (never invent speculative defensive hardening on untouched working modules during a verified no-op evaluation; surface optional hardening as opt-in only).
 * Cyclomatic complexity. Flag any new method that branches more than 5 times. Propose a refactor.
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 6: Test Review
-Carry requested or approved coverage forward, including directly determined tests, without re-asking. For an unresolved test-method choice or additional verification scope/depth, name the distinct regression existing tests miss and resolve that choice through 0D before prescribing it. An approved runtime contract alone does not choose extra verification scope.
+Carry requested or approved coverage forward, including directly determined tests, without re-asking. For an unresolved test-method choice or additional verification scope/depth, name the distinct regression existing tests miss and resolve that choice through 0D before prescribing it. An approved runtime contract alone does not choose extra verification scope. On a verified no-op where existing behavior already passes its contract and tests with zero demonstrated failure, do not invent extra tests on untouched working modules — record zero new test changes and surface optional coverage only as opt-in.
 
 Make a complete diagram of every new thing this plan introduces:
 new UX flows, data flows, codepaths, background jobs/async work,
