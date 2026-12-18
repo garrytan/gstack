@@ -1,0 +1,2 @@
+### Fixed
+- **Principle 11 changelog guard after release-stamp folding:** Updated `test/principle-10-simplicity.test.ts` so the Principle 11 changelog check reads `changelog.d/feat-ethos-move-fast-where-recoverable.md` while unfolded and falls back to the folded Principle 11 entry in `CHANGELOG.md` once a release stamp removes `changelog.d/*.md`, preserving both required-text and forbidden-identifier checks across release stamps.
