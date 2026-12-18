@@ -71,7 +71,11 @@ This pass is static; defer product probes to Step 9.2.1.
 
 1. Read `~/.claude/skills/gstack/review/checklist.md`. If unreadable, **STOP** and report the error.
 
-2. Before reading the diff, run `~/.claude/skills/gstack/bin/gstack-review-log --start review` and save REVIEW_START (under a token cap, reserve with `gstack-ship-budget check` and add `--reservation <id>`). Then run `git diff origin/<base>` (`git diff $RANGE_BASE` from pass 2 on) and read non-ignored untracked source files (`git ls-files --others --exclude-standard`).
+2. Capture `REVIEW_START` before reading the diff, in this exact order:
+   - **When running through `gstack-review-dispatch`:** first run `~/.claude/skills/gstack/bin/gstack-review-dispatch pass --base <base> --out <dir> --pass <id>` (with the plan flags after `--`, creating `<dir>/pass-manifest.json`) BEFORE taking a start token — taking `--start review` before `pass` causes `pass`/`render` to refuse with `AMBIGUOUS_REVIEW_START` (if taken early with zero dispatched readers, recover via `gstack-review-log --abort-start "$REVIEW_START"` without consuming a round).
+   - Run `~/.claude/skills/gstack/bin/gstack-review-log --start review` and save `REVIEW_START` (under a token cap, reserve with `gstack-ship-budget check` and add `--reservation <id>`).
+   - If `pass-manifest.json` was created, bind the token via `~/.claude/skills/gstack/bin/gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"` so later stages (`stage --stage red-team|voices`, `resume`) see it as bound instead of refusing with `AMBIGUOUS_REVIEW_START`.
+   - Then run `git diff origin/<base>` (`git diff $RANGE_BASE` from pass 2 on) and read non-ignored untracked source files (`git ls-files --others --exclude-standard`).
 
    Every pass captures a full token (no `--fix-range`), so the record binds the whole tree even when reviewers read only the range.
 
