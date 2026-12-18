@@ -136,7 +136,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       expect(text, label).not.toContain('rerun once; park if a second run still fails');
       expect(text, label).not.toContain('fixed, TODOed, assigned, skipped,');
-      expect(text, label).toContain('fixed, TODOed, assigned, explicitly waived,');
+      expect(text, label).toContain('TODOed, assigned, or explicitly waived in T3/T4, **STOP and park**');
       expect(text, label).toContain('failing scenario or violation count fails to shrink, or the same root cause recurs after testing its premise');
       expect(text, label).toContain('treat the failure as an engineering lead');
       expect(text, label).toContain('explicit user hold');
@@ -153,7 +153,8 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       expect(text, label).not.toContain('Skip — I know about this, ship anyway');
       expect(text, label).not.toContain('finish` still requires green lanes or verified `--base-red');
       expect(text, label).toContain('Separate whether this version can ship from whether the goal is worth pursuing');
-      expect(text, label).toContain('commit the fix, and re-run from Step 5 on the new HEAD until green');
+      expect(text, label).toContain('re-run Step 5 / focused checks until green (staging and committing only the verified fix files when ready)');
+      expect(text, label).toContain('**STOP and park** before Step 6');
       expect(text, label).toContain('failing test count fails to shrink, or the same root cause recurs after testing its premise');
       expect(text, label).toContain('Explicitly waive this verified pre-existing failure');
       expect(text, label).toContain('gstack-ship-release finish` requires green/FRESH lanes');
@@ -183,7 +184,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       expect(n, label).not.toContain('`FAIL`: fix the code under test.');
       expect(n, label).not.toContain('Stop after 5 runs');
       expect(n, label).toContain('Never weaken, skip, delete or edit a test');
-      expect(n, label).toContain('failing check count stops shrinking, or the same root cause recurs after testing its premise');
+      expect(n, label).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
       expect(n, label).toContain('treat the failure as an engineering lead');
       expect(n, label).toContain('Never override an explicit user hold.');
     }
@@ -222,10 +223,13 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     ] as const) {
       const n = flat(text);
       expect(n, label).not.toContain('Stop without asking approval if the pilot missed a bar');
-      expect(n, label).toContain('Stop without asking full-run approval on `status=budget_exhausted` or `verdict=exceeds`');
-      expect(n, label).toContain('preserve the failed pilot record untouched');
+      expect(n, label).toContain('Stop without asking full-run approval on `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
+      expect(n, label).toContain('release unstarted attempts while keeping the failed pilot directory untouched');
       expect(n, label).toContain('re-pilot into a fresh `--out <new-outdir>`');
-      expect(n, label).toContain('`--cap` reduced by the failed pilot\'s settled spend');
+      expect(n, label).not.toContain('(new preregistration if bars or arms change)');
+      expect(n, label).toContain('tasks/fixtures, decoys, scoring/grader, or stop rules change — never lower a bar to manufacture a pass');
+      expect(n, label).toContain('cumulative `worst_case` (`spent + reserved + unknown`) across all prior pilots');
+      expect(n, label).toContain('exceeds the preregistered `<=10%` pilot share');
       expect(n, label).toContain('treat it as an engineering lead');
     }
 
@@ -239,7 +243,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
 
     const skillsDoc = flat(read('docs/skills.md'));
     expect(skillsDoc).not.toContain('It stops after five runs or when the same failure comes back twice');
-    expect(skillsDoc).toContain('failing check count stops shrinking, or the same root cause recurs after testing its premise');
+    expect(skillsDoc).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
     expect(skillsDoc).not.toContain('rather than a subagent, two review rounds,');
     expect(skillsDoc).toContain('check convergence state before stopping a converging loop');
     expect(skillsDoc).toContain('convergence-gated review loops');

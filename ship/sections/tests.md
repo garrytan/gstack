@@ -307,7 +307,7 @@ For each failing test:
 
 ### Step T2: Handle in-branch failures
 
-Separate whether this version can ship from whether the goal is worth pursuing: do not ship while in-branch failures are red, and do not abandon the goal without diagnosis. Diagnose whether the implementation, test/evaluator, assumption, or missing evidence failed; preserve the original failure, take the smallest in-scope fix or simplification (avoiding unrelated work), never weaken a valid check to manufacture a pass, commit the fix, and re-run from Step 5 on the new HEAD until green before continuing. Hold and escalate on non-progressing churn (failing test count fails to shrink, or the same root cause recurs after testing its premise), missing access, an unresolved premise, or an explicit user hold.
+Separate whether this version can ship from whether the goal is worth pursuing: do not ship while in-branch failures are red, and do not abandon the goal without diagnosis. Diagnose whether the implementation, test/evaluator, assumption, or missing evidence failed; preserve the original failure, take the smallest in-scope fix or simplification (avoiding unrelated work), never weaken a valid check to manufacture a pass, and re-run Step 5 / focused checks until green (staging and committing only the verified fix files when ready) before continuing. Hold and escalate on non-progressing churn (failing test count fails to shrink, or the same root cause recurs after testing its premise), missing access, an unresolved premise, or an explicit user hold.
 
 ### Step T3: Handle pre-existing failures
 
@@ -317,34 +317,34 @@ Check `REPO_MODE` from the preamble output.
 
 Ask with AskUserQuestion in the AskUserQuestion Format. List each failure with file:line and a brief error description, say the failures appear pre-existing (not caused by this branch), and say that in a solo repo nobody else will fix them. Options, with A recommended because the context is fresh:
 - A) Investigate and fix now (human: ~2-4h / CC: ~15min) — Completeness 10/10
-- B) Add as P0 TODO — fix after this branch lands — Completeness 7/10
-- C) Explicitly waive this verified pre-existing failure (records unverified gap in PR body; never waives in-branch failures) — Completeness 3/10
+- B) Add as P0 TODO — record and pause before shipping (`gstack-ship-release finish` requires green/FRESH lanes) — Completeness 7/10
+- C) Explicitly waive this verified pre-existing failure — record unverified gap and pause (never waives in-branch failures; `finish` requires green/FRESH lanes or a Step 5 base-red pause) — Completeness 3/10
 
 **If REPO_MODE is `collaborative` or `unknown`:**
 
 Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the same way, and say that in a collaborative repo these may be someone else's responsibility. Options, with B recommended so the person who broke it fixes it:
 - A) Investigate and fix now anyway — Completeness 10/10
-- B) Blame + assign GitHub issue to the author — Completeness 9/10
-- C) Add as P0 TODO — Completeness 7/10
-- D) Explicitly waive this verified pre-existing failure (records unverified gap in PR body; never waives in-branch failures) — Completeness 3/10
+- B) Blame + assign GitHub issue to the author — record and pause before shipping — Completeness 9/10
+- C) Add as P0 TODO — record and pause before shipping — Completeness 7/10
+- D) Explicitly waive this verified pre-existing failure — record unverified gap and pause (never waives in-branch failures; `finish` requires green/FRESH lanes or a Step 5 base-red pause) — Completeness 3/10
 
 ### Step T4: Execute the chosen action
 
 **If "Investigate and fix now":**
 - One read-only root-cause pass. If the cause is still unclear, reproduce it with a focused failing test and trace it to the root cause before the fix.
-- Fix the pre-existing failure.
-- Commit the fix separately from the branch's changes: `git commit -m "fix: pre-existing test failure in <test-file>"`
+- Fix the pre-existing failure and verify the suite is green.
+- Commit only the verified fix separately from the branch's changes: `git commit -m "fix: pre-existing test failure in <test-file>"`
 - Continue with the workflow.
 
 **If "Add as P0 TODO":**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output and PR body (note: `gstack-ship-release finish` requires green/FRESH lanes; only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output and PR body (`gstack-ship-release finish` requires green/FRESH lanes; only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
 - If `TODOS.md` exists, add the entry following the format in `review/TODOS-format.md` (or `.claude/skills/review/TODOS-format.md`).
 - If `TODOS.md` does not exist, create it with the standard header and add the entry.
 - Entry should include: title, the error output, which branch it was noticed on, and priority P0.
-- Continue with the workflow — treat the pre-existing failure as non-blocking.
+- **STOP and park** before Step 6 — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output and PR body (note: `gstack-ship-release finish` requires green/FRESH lanes; only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output and PR body (`gstack-ship-release finish` requires green/FRESH lanes; only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
   ```bash
   # Who last touched the failing test?
@@ -392,11 +392,11 @@ esac && rm "$TITLE_FILE" "$BODY_FILE"
 ```
 
 - If neither CLI is available or `--assignee`/`-a` fails (user not in org, etc.), create the issue without assignee and note who should look at it in the body.
-- Continue with the workflow.
+- **STOP and park** before Step 6 — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If "Explicitly waive this verified pre-existing failure":**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and note that `gstack-ship-release finish` requires green/FRESH lanes (only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
-- Record an explicit unverified gap in output and PR body: "Unverified / waived pre-existing failure: <test-name> (evidence: <pre-existing proof>)"
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record an explicit unverified gap in output and PR body: "Unverified / waived pre-existing failure: <test-name> (evidence: <pre-existing proof>)".
+- **STOP and park** before Step 6 — `gstack-ship-release finish` requires green/FRESH lanes (only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
 
 **Red base (before T3).** When T1 calls every failure likely pre-existing,
 prove it before asking: write `.gstack/tmp/base-red.json` with your file-write tool
@@ -424,7 +424,7 @@ rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never 
 pushed base merge); all green rewrites the receipt without `--base-red` and runs
 Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
 
-**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, explicitly waived, or base-red and paused), continue to Step 6.
+**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. Continue to Step 6 only if all failures were resolved to green (fixed and verified) or classified base-red and paused by Step 5 `gstack-base-red classify --pause`. If a non-paused pre-existing failure was TODOed, assigned, or explicitly waived in T3/T4, **STOP and park** here — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If all pass:** Report each lane's pass count (or `count unavailable`) in one line and continue to Step 6.
 

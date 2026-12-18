@@ -31,9 +31,13 @@ const GIT_ROUTING_VARS = new Set([
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_COMMON_DIR',
 ]);
-const BASE_ENV = Object.fromEntries(
-  Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_') && !GIT_ROUTING_VARS.has(k)),
-) as Record<string, string>;
+const BASE_ENV: Record<string, string> = {
+  ...(Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_') && !GIT_ROUTING_VARS.has(k)),
+  ) as Record<string, string>),
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 
 interface TraceEvent {
   kind: 'command' | 'edit' | 'report';
