@@ -304,18 +304,19 @@ function mkPureFinding(id: string, rc: string, severity: Finding["severity"], st
 }
 
 describe("Unified stop permanence policy, clock-skew alignment, D1 parity & convergence regression matrix (T1-T20)", () => {
-  test("T1 (risk_corrected_retry): R2 stops on concrete hazard; R3 on H2 resolves hazard and succeeds cleanly (local & hosted)", () => {
+  test("T1 (dead risk_escalation removed + prior stop_risk_escalation compatibility): converging R2 ignores dead risk_escalation_detected and prior hosted stop_risk_escalation does not lock", () => {
     const s = seedConvergingTwoRounds("feat/t1-risk-retry", { r2RiskEscalation: true });
     const gH1 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: s.fx.readSummary(), ledger: s.fx.readLedger(), nowMs: s.nowMs });
-    expect(gH1.allowed).toBe(false);
-    expect(gH1.decision?.decision).toBe("stop_risk_escalation");
+    expect(gH1.allowed).toBe(true);
+    expect(gH1.decision?.decision).toBe("allow_converging_continue");
+    expect(gH1.decision?.can_ship).toBe(false);
 
-    const refusalReason = `PR_ROUND_CAP: branch=${s.fx.branch} rounds=2/2 (${gH1.reason})`;
+    // Historical stop_risk_escalation cap-refusal on local ledger / hosted PR body still stays attempt-scoped (does not lock H2)
+    const refusalReason = `PR_ROUND_CAP: branch=${s.fx.branch} rounds=2/2 (stop_risk_escalation)`;
     branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: refusalReason });
     const prBody = mkPrStopBody({ head: s.h2, tree: s.t2, run: "t1-stop", reason: refusalReason });
 
-    // Commit H2 (next revision) and complete R3 resolving the hazard while converging 2 -> 1 low blocker
-    const c3 = s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 resolve hazard");
+    const c3 = s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 continue");
     const ts3 = new Date(s.nowMs - 10_000).toISOString();
     const r3Findings: FindingSpec[] = [
       { ...s.r1Findings[4]!, action: "closed", status: "verified_closed", severity: "medium", evidence: { ...s.r1Findings[4]!.evidence, revision_sha: c3.head } },
@@ -338,13 +339,13 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(hostedGate?.convergenceRound).toBe(4);
   }, 30_000);
 
-  test("T2 (risk_negative_control): persisting concrete hazard on H2 still stops with stop_risk_escalation without permanent lock", () => {
+  test("T2 (dead risk_escalation stays non-blocking on H2 while unresolved blockers keep can_ship=false)", () => {
     const s = seedConvergingTwoRounds("feat/t2-risk-neg", { r2RiskEscalation: true });
     const gH1 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: s.fx.readSummary(), ledger: s.fx.readLedger(), nowMs: s.nowMs });
-    expect(gH1.decision?.decision).toBe("stop_risk_escalation");
-    branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: `PR_ROUND_CAP: (${gH1.reason})` });
+    expect(gH1.allowed).toBe(true);
+    expect(gH1.decision?.decision).toBe("allow_converging_continue");
 
-    const c3 = s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 hazard persists");
+    const c3 = s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 flag persists");
     const ts3 = new Date(s.nowMs - 10_000).toISOString();
     const r3Findings: FindingSpec[] = [
       { ...s.r1Findings[4]!, action: "closed", status: "verified_closed", severity: "medium", evidence: { ...s.r1Findings[4]!.evidence, revision_sha: c3.head } },
@@ -358,9 +359,9 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const sum = s.fx.readSummary();
     expect(hasAuthoritativePriorStopLock(led, sum.stops)).toBe(false);
     const gH2 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: sum, ledger: led, nowMs: s.nowMs });
-    expect(gH2.allowed).toBe(false);
-    expect(gH2.decision?.decision).toBe("stop_risk_escalation");
-    expect(gH2.stopReasons).toContain("risk_escalation_detected");
+    expect(gH2.allowed).toBe(true);
+    expect(gH2.decision?.decision).toBe("allow_converging_continue");
+    expect(gH2.decision?.can_ship).toBe(false);
   }, 30_000);
 
   test("T3 (lineage_corrected_retry): R2 stops on lineage error; repairing metadata preserving cumulative totals lets H2 succeed (local & hosted)", () => {
@@ -626,24 +627,21 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(r5Res.decision).toBe("allow_converging_continue");
     expect(r5Res.next_allowed_round).toBe(6);
 
-    // 7b: Explicit persisted max_rounds=2 stops R2; lifting/raising lets H2 succeed (local & hosted)
+    // 7b: Persisted max_rounds=2 no longer imposes hard_stop_after_r4; historical hard_stop_after_r4 records remain attempt-scoped
     const s = seedConvergingTwoRounds("feat/t7-max-rounds-retry");
     const stateFile = convergenceStatePath(s.fx.env, s.fx.slug, s.fx.branch);
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 2 } }) + "\n");
 
     const gH1 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: s.fx.readSummary(), ledger: s.fx.readLedger(), nowMs: s.nowMs });
-    expect(gH1.allowed).toBe(false);
-    expect(gH1.decision?.decision).toBe("hard_stop_after_r4");
+    expect(gH1.allowed).toBe(true);
+    expect(gH1.decision?.decision).toBe("allow_converging_continue");
 
-    const refusalReason = `PR_ROUND_CAP: branch=${s.fx.branch} rounds=2/2 (${gH1.reason})`;
+    const refusalReason = `PR_ROUND_CAP: branch=${s.fx.branch} rounds=2/2 (hard_stop_after_r4)`;
     branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: refusalReason });
     const prBody = mkPrStopBody({ head: s.h2, tree: s.t2, run: "t7-stop", reason: refusalReason });
 
-    // Commit H2 and lift explicit limit (max_rounds: null)
-    s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 max_rounds lifted");
-    fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: null } }) + "\n");
-
+    s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 after legacy hard_stop_after_r4");
     const localGate = branchRounds.evaluateDispatchGate(s.fx.repoDir, s.fx.env, { kind: "pass", nextStep: "full", base: "main" });
     expect(localGate?.allowed, localGate?.reason).toBe(true);
     expect(localGate?.mode).toBe("convergence-continue");
@@ -654,31 +652,25 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(hostedGate?.mode).toBe("convergence-continue");
   }, 30_000);
 
-  test("T8 (max_rounds_negative_control): persisting explicit finite max_rounds still stops H2 in evaluator and active guard without permanent lock", () => {
+  test("T8 (max_rounds_removed): persisted legacy max_rounds=2 no longer halts H2 in evaluator or active guard", () => {
     const s = seedConvergingTwoRounds("feat/t8-max-rounds-neg");
     const stateFile = convergenceStatePath(s.fx.env, s.fx.slug, s.fx.branch);
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 2 } }) + "\n");
 
-    const gH1 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: s.fx.readSummary(), ledger: s.fx.readLedger(), nowMs: s.nowMs });
-    expect(gH1.decision?.decision).toBe("hard_stop_after_r4");
-    branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: `PR_ROUND_CAP: (${gH1.reason})` });
-
-    // Commit H2 while keeping explicit max_rounds=2
-    s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 cap still set");
+    s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 with legacy max_rounds");
     const led = s.fx.readLedger();
     const sum = s.fx.readSummary();
     expect(hasAuthoritativePriorStopLock(led, sum.stops)).toBe(false);
 
     const gH2 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: sum, ledger: led, nowMs: s.nowMs });
-    expect(gH2.allowed).toBe(false);
-    expect(gH2.decision?.decision).toBe("hard_stop_after_r4");
+    expect(gH2.allowed).toBe(true);
+    expect(gH2.decision?.decision).toBe("allow_converging_continue");
 
     const activeGuard = checkActiveConvergenceGuard(s.fx.repoDir, s.fx.env, {
       summary: sum, ledger: led, effectiveRound: 3, cleanUnchangedTree: true, nowMs: s.nowMs,
     });
-    expect(activeGuard.allowed).toBe(false);
-    expect(activeGuard.reason).toContain("exceeds persisted max_rounds=2");
+    expect(activeGuard.allowed).toBe(true);
   }, 30_000);
 
   test("T9 (parity_d2_local_hosted_bridge): all 4 D2 categories & attempt-scoped config typos return false identically across local, hosted, bridge, and shadow", () => {
@@ -908,20 +900,30 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const s = seedConvergingTwoRounds("feat/t12-history-preserved");
     const stateFile = convergenceStatePath(s.fx.env, s.fx.slug, s.fx.branch);
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-    fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 2 } }) + "\n");
+    const predStopped = new Date(s.nowMs - 300_000).toISOString();
+    const pred = {
+      pr_ref: "garrytan/gstack#5012",
+      head_sha: "1".repeat(40),
+      rounds_used: 1,
+      cumulative_cost_usd: 10,
+      wall_time_seconds: 600,
+      stopped_at_utc: predStopped,
+    };
+    // Trigger attempt-scoped stop_lineage_violation (missing supersedes_ref, without counter reset)
+    fs.writeFileSync(stateFile, JSON.stringify({ lineage: { predecessor_attempts: [pred] } }) + "\n");
 
     const gH1 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: s.fx.readSummary(), ledger: s.fx.readLedger(), nowMs: s.nowMs });
-    expect(gH1.decision?.decision).toBe("hard_stop_after_r4");
+    expect(gH1.decision?.decision).toBe("stop_lineage_violation");
     branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: `PR_ROUND_CAP: (${gH1.reason})` });
 
     const priorStopsSnapshot = structuredClone(s.fx.readLedger().stops);
     const priorLogSnapshot = fs.readFileSync(s.fx.reviewLogPath(), "utf8");
     expect(priorStopsSnapshot.length).toBe(1);
-    expect(priorStopsSnapshot[0]!.reason).toContain("hard_stop_after_r4");
+    expect(priorStopsSnapshot[0]!.reason).toContain("stop_lineage_violation");
 
-    // Lift explicit cap, commit H2, and admit Round 3 via recordDispatchedRound
+    // Repair lineage supersedes_ref, commit H2, and admit Round 3 via recordDispatchedRound
     s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 corrected retry");
-    fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: null } }) + "\n");
+    fs.writeFileSync(stateFile, JSON.stringify({ lineage: { supersedes_ref: "garrytan/gstack#5012", material_redesign_declared: true, material_redesign_rationale: "Repaired lineage metadata on H2", architectural_delta_summary: "Delta on H2", predecessor_attempts: [pred] } }) + "\n");
     const outDir = path.join(s.fx.root, "out-p3");
     fs.mkdirSync(outDir, { recursive: true });
     const rec = branchRounds.recordDispatchedRound(s.fx.repoDir, s.fx.env, {
@@ -1154,16 +1156,19 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(gateCfg12.decision?.decision).toBe("stop_objective_elapsed_ceiling");
     fs.rmSync(stateFile, { force: true });
 
-    // Negative control: genuine active execution >= 24h (completed rounds summing to 25h) still halts
+    // Default config: genuine active execution >= 24h (25h) stays observational and continues; explicit 24h caller cap still halts
     const longLed = structuredClone(led);
     longLed.rounds[0]!.started_at = new Date(nowMs - 30 * 3600_000).toISOString();
     longLed.rounds[0]!.completed_at = new Date(nowMs - 17 * 3600_000).toISOString();
     longLed.rounds[1]!.started_at = new Date(nowMs - 13 * 3600_000).toISOString();
     longLed.rounds[1]!.completed_at = new Date(nowMs - 1 * 3600_000).toISOString();
     const longSum = { ...sum, records: longLed.rounds };
-    const gateRunaway = evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary: longSum, ledger: longLed, nowMs });
-    expect(gateRunaway.allowed).toBe(false);
-    expect(gateRunaway.decision?.decision).toBe("stop_objective_elapsed_ceiling");
+    const gateLongDefault = evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary: longSum, ledger: longLed, nowMs });
+    expect(gateLongDefault.allowed).toBe(true);
+    expect(gateLongDefault.decision?.objective_totals.objective_elapsed_hours).toBeGreaterThanOrEqual(24);
+    const gateLongExplicit = evaluateLiveConvergenceGate(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, { summary: longSum, ledger: longLed, nowMs });
+    expect(gateLongExplicit.allowed).toBe(false);
+    expect(gateLongExplicit.decision?.decision).toBe("stop_objective_elapsed_ceiling");
   }, 30_000);
 
   test("T17 (Bug 5 + critical-blocker invariant — same-tier high falling severity permits continue; newly discovered CRITICAL stays independently blocking for can_ship; real escalation halts)", () => {
@@ -1220,7 +1225,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(resCrit.gate_results.zero_unresolved_critical).toBe(false);
     expect(resCrit.gate_results.falling_severity).toBe(false);
 
-    // Negative control 1: real severity tier escalation (4 medium -> 3 closed + 1 new high, rank 2 -> 3) stops on severity_not_falling
+    // Advisory signal 1: severity tier escalation (4 medium -> 4 closed + 1 new high) emits non-blocking advisory while keeping can_ship=false
     const r1FourMed = [1, 2, 3, 4].map((n) => mkF(`m1-${n}`, `rc-m${n}`, "medium", "open", h1));
     const r2EscHigh = [
       mkF("m2-c1", "rc-m1", "medium", "verified_closed", h2),
@@ -1230,16 +1235,19 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       mkF("m2-new-h", "rc-new-h", "high", "open", h2),
     ];
     const resEsc = evaluateConvergence(baseEval(r1FourMed, r2EscHigh));
-    expect(resEsc.allow_continue).toBe(false);
-    expect(resEsc.decision).toBe("stop_captain_rescope");
-    expect(resEsc.stop_reasons).toContain("severity_not_falling");
+    expect(resEsc.allow_continue).toBe(true);
+    expect(resEsc.can_ship).toBe(false);
+    expect(resEsc.gate_results.falling_severity).toBe(false);
+    expect(resEsc.advisory_signals).toContain("severity_not_falling");
 
-    // Negative control 2: flat/rising weightedSeverity (1 high + 3 low [w=6] -> 3 low closed + 1 existing high + 1 new high [w=6]) stops on severity_not_falling
+    // Advisory signal 2: flat/rising weightedSeverity (1 high + 3 low -> 3 low closed + 1 existing high + 1 new high) emits non-blocking advisory
     const r1Flat = [mkF("f1-h", "rc-fh", "high", "open", h1), mkF("f1-l1", "rc-fl1", "low", "open", h1), mkF("f1-l2", "rc-fl2", "low", "open", h1), mkF("f1-l3", "rc-fl3", "low", "open", h1)];
     const r2Flat = [mkF("f2-h", "rc-fh", "high", "open", h2), mkF("f2-c1", "rc-fl1", "low", "verified_closed", h2), mkF("f2-c2", "rc-fl2", "low", "verified_closed", h2), mkF("f2-c3", "rc-fl3", "low", "verified_closed", h2), mkF("f2-nh", "rc-fnh", "high", "open", h2)];
     const resFlat = evaluateConvergence(baseEval(r1Flat, r2Flat));
-    expect(resFlat.allow_continue).toBe(false);
-    expect(resFlat.stop_reasons).toContain("severity_not_falling");
+    expect(resFlat.allow_continue).toBe(true);
+    expect(resFlat.can_ship).toBe(false);
+    expect(resFlat.gate_results.falling_severity).toBe(false);
+    expect(resFlat.advisory_signals).toContain("severity_not_falling");
   });
 
   test("T18 (Bugs 6 & 9 — descendant read_only_review past prior-commit blockers and echoed cap-refusal stop + negative controls)", () => {
@@ -1388,10 +1396,10 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(resSameVoices.allow_continue).toBe(false);
     expect(resSameVoices.can_ship).toBe(false);
     expect(resSameVoices.decision).toBe("stop_captain_rescope");
-    expect(resSameVoices.stop_reasons).toContain("closures_not_greater_than_new");
-    expect(resSameVoices.stop_reasons).toContain("severity_not_falling");
+    expect(resSameVoices.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(resSameVoices.advisory_signals).toContain("severity_not_falling");
 
-    // Case (c): Safety controls — critical defect, serious regression, prior-clean voice, custom voice name, omitted roles, and Step-9 churn all still halt
+    // Case (c): Safety controls — critical defect, prior-clean voice, custom voice name, omitted roles, and Step-9 churn still halt; serious regression surfaces advisory while keeping can_ship=false
     const resFirstTimeCrit = evaluateConvergence(mkEval([
       r1Snap,
       { ...r2Snap, findings: [...r2Expanded.slice(0, 11), mkF("r2-adv-crit", "rc-adv-crit", "critical", "open", h2, { voice: "adversarial-native" })] },
@@ -1404,8 +1412,9 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       r1Snap,
       { ...r2Snap, findings: [...r2Expanded.slice(0, 11), mkF("r2-adv-reg", "rc-adv-reg", "high", "new_regression", h2, { voice: "adversarial-native", reg: true })] },
     ]));
-    expect(resFirstTimeReg.allow_continue).toBe(false);
-    expect(resFirstTimeReg.decision).toBe("stop_severe_regression");
+    expect(resFirstTimeReg.allow_continue).toBe(true);
+    expect(resFirstTimeReg.can_ship).toBe(false);
+    expect(resFirstTimeReg.advisory_signals).toContain("serious_regression_detected");
 
     // Voice already ran cleanly in R1 -> NOT first-time in R2 -> 7 -> 8 stops
     const resAlreadyRan = evaluateConvergence(mkEval([
@@ -2426,7 +2435,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     ], nowMs);
     expect(overnightControlSec).toBe(120);
 
-    // Mere silence does NOT establish abandonment: single silent tail in_progress 25h old STILL hits 24h ceiling
+    // Mere silence does NOT establish abandonment: single silent tail in_progress 25h old accrues 25h; continues by default and hits explicit 24h owner ceiling
     const silentTailRecords = [
       { id: "r1-tail", round_kind: "full" as const, source: "dispatch" as const, head: or2.head, tree: or2.tree, wtree: or2.tree, started_at: t25hAgo, status: "in_progress" as const, blocking_open: [], evidence_paths: [] },
     ];
@@ -2435,12 +2444,17 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       v: 1, branch: fxOrph.branch, slug: fxOrph.slug, updated_at: tNowIso,
       rounds: silentTailRecords, stops: [],
     }, null, 2) + "\n");
-    const tailGuard = checkActiveConvergenceGuard(fxOrph.repoDir, fxOrph.env, {
+    const tailGuardDefault = checkActiveConvergenceGuard(fxOrph.repoDir, fxOrph.env, {
       summary: fxOrph.readSummary(), ledger: fxOrph.readLedger(),
       effectiveRound: 3, cleanUnchangedTree: true, nowMs,
     });
-    expect(tailGuard.allowed).toBe(false);
-    expect(tailGuard.reason).toContain("reached ceiling (24h)");
+    expect(tailGuardDefault.allowed).toBe(true);
+    const tailGuardExplicit = checkActiveConvergenceGuard(fxOrph.repoDir, { ...fxOrph.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, {
+      summary: fxOrph.readSummary(), ledger: fxOrph.readLedger(),
+      effectiveRound: 3, cleanUnchangedTree: true, nowMs,
+    });
+    expect(tailGuardExplicit.allowed).toBe(false);
+    expect(tailGuardExplicit.reason).toContain("reached ceiling (24h)");
 
     // Unfinalized tail judgedClean round awaiting Step 11: reconcileRounds keeps completed_at unset (preserving Step-11 manifest finality) while computeActiveReviewSeconds STILL accrues [started_at, nowMs]
     const jcDir = path.join(fxOrph.root, "judged-clean-pass");
@@ -2540,7 +2554,8 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     ];
     expect(computeActiveReviewSeconds(runawayRecords, nowMs)).toBeGreaterThanOrEqual(24 * 3600);
     fs.writeFileSync(fxOrph.ledgerPath(), JSON.stringify({ v: 1, branch: fxOrph.branch, slug: fxOrph.slug, updated_at: tNowIso, rounds: runawayRecords, stops: [] }, null, 2) + "\n");
-    expect(checkActiveConvergenceGuard(fxOrph.repoDir, fxOrph.env, { summary: fxOrph.readSummary(), ledger: fxOrph.readLedger(), effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxOrph.repoDir, fxOrph.env, { summary: fxOrph.readSummary(), ledger: fxOrph.readLedger(), effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
+    expect(checkActiveConvergenceGuard(fxOrph.repoDir, { ...fxOrph.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, { summary: fxOrph.readSummary(), ledger: fxOrph.readLedger(), effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
 
     // Explicit human stop still keeps full blocking authority even on clean non-tail orphan ledger
     fs.writeFileSync(fxOrph.ledgerPath(), JSON.stringify({
@@ -2921,7 +2936,9 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       { id: "r2", round_kind: "full", source: "dispatch", head: rc2.head, tree: rc2.tree, wtree: rc2.tree, started_at: new Date(nowMs - 24.8 * 3600_000).toISOString(), completed_at: new Date(nowMs - 24.8 * 3600_000 + 360_000).toISOString(), status: "issues_found", blocking_open: ["rt-2"], evidence_paths: [] },
       { id: "r3", round_kind: "full", source: "dispatch", pass_id: "p3", out: r3FailDir, ledger: path.join(r3FailDir, "review-ledger.jsonl"), head: rc3.head, tree: rc3.tree, wtree: rc3.tree, started_at: r3StartIso, status: "in_progress", convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [] },
     ], []);
-    const retBlocked = branchRounds.evaluateDispatchGate(fxRet.repoDir, fxRet.env, { base: "main", kind: "pass", nextStep: "full" });
+    const retDefault = branchRounds.evaluateDispatchGate(fxRet.repoDir, fxRet.env, { base: "main", kind: "pass", nextStep: "full" });
+    expect(retDefault?.allowed).toBe(true);
+    const retBlocked = branchRounds.evaluateDispatchGate(fxRet.repoDir, { ...fxRet.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, { base: "main", kind: "pass", nextStep: "full" });
     expect(retBlocked?.allowed).toBe(false);
     expect(retBlocked?.reason).toContain("reached ceiling (24h)");
     const r3ShortDir = path.join(fxRet.root, "p3-short-fail");
@@ -2961,7 +2978,9 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       ],
       stops: [],
     }, null, 2));
-    const mfRes24 = branchRounds.evaluateDispatchGate(fxMf.repoDir, fxMf.env, { base: "main", kind: "pass", manifestPath: mfPath, out: mfDir, passId: "p3" });
+    const mfResDefault = branchRounds.evaluateDispatchGate(fxMf.repoDir, fxMf.env, { base: "main", kind: "pass", manifestPath: mfPath, out: mfDir, passId: "p3" });
+    expect(mfResDefault?.allowed).toBe(true);
+    const mfRes24 = branchRounds.evaluateDispatchGate(fxMf.repoDir, { ...fxMf.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, { base: "main", kind: "pass", manifestPath: mfPath, out: mfDir, passId: "p3" });
     expect(mfRes24?.allowed).toBe(false);
     expect(mfRes24?.reason).toContain("reached ceiling (24h)");
     const mfResCap2 = branchRounds.evaluateDispatchGate(fxMf.repoDir, { ...fxMf.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "2" }, { base: "main", kind: "stage", stage: "specialists", manifestPath: mfPath, out: mfDir });

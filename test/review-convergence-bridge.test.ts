@@ -2,9 +2,9 @@
  * End-to-end and unit regressions for wiring live objective USD spend from
  * lib/capy-review-pass.js into gstack-review-dispatch / review-convergence-bridge.
  *
- * Value: protects=Pass 3+ convergence halts at $150.00 list USD with stop_objective_cost_ceiling
- *   and continues at $149.99 (negative control) even when input.record/input.jam are omitted,
- *   stage dispatch halts if spend crosses $150 mid-pass, and ReviewLogError raises
+ * Value: protects=Pass 3+ convergence halts at an explicit caller cost ceiling ($150.00) with stop_objective_cost_ceiling // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+ *   while uncapped default cost stays observational and continues at $149.99 (negative control) even when input.record/input.jam are omitted,
+ *   stage dispatch halts if spend crosses the explicit cap mid-pass, and ReviewLogError raises
  *   REVIEW_FINISH_TOKEN_MISSING for tokenless completed /ship review rows;
  *   fails_when=cumulative_cost_usd stays $0.00 in production because capy-review-pass.js never
  *   forwards thread.get cost.dollars into gstack-review-dispatch, $149.99 falsely stops, or
@@ -226,18 +226,25 @@ function setupConvergingBranch(branch: string) {
 }
 
 describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError', () => {
-  test('evaluateStatelessContinuationPolicy stops at $150.00 list USD and continues at $149.99', () => {
+  test('evaluateStatelessContinuationPolicy enforces explicit caller cost cap and stays uncapped by default', () => {
     const baseEnv: NodeJS.ProcessEnv = { GSTACK_REVIEW_CAP_MODE: 'convergence' };
+    const uncappedDefault = evaluateStatelessContinuationPolicy(
+      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '150', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+      { nextPass: 3 },
+    );
+    expect(uncappedDefault.allowed).toBe(true);
+    expect(uncappedDefault.step).toBe('full');
+
     const atCeiling = evaluateStatelessContinuationPolicy(
-      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '150', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' },
+      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '150', GSTACK_OBJECTIVE_MAX_COST_USD: '150', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       { nextPass: 3 },
     );
     expect(atCeiling.allowed).toBe(false);
     expect(atCeiling.step).toBe('stop');
-    expect(atCeiling.reason).toContain('$150.00');
+    expect(atCeiling.reason).toContain('$150.00'); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
 
     const belowCeiling = evaluateStatelessContinuationPolicy(
-      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '149.99', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' },
+      { ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '149.99', GSTACK_OBJECTIVE_MAX_COST_USD: '150', GSTACK_OBJECTIVE_CHARGED_COST_USD: '3.83' }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       { nextPass: 3 },
     );
     expect(belowCeiling.allowed).toBe(true);
@@ -269,11 +276,11 @@ describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError',
   });
 });
 
-describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js -> gstack-review-dispatch $150 objective cost ceiling', () => {
-  test('Pass 3 stops at $150.00 list USD with stop_objective_cost_ceiling and zero subagents dispatched (even without input.record/input.jam)', async () => {
-    const fx = setupConvergingBranch('feat/cost-ceiling-stop-150');
-    const h = host(fx.repoDir, fx.env);
-    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$150.00', charged_dollars: '$3.83' } }) as never;
+describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js -> gstack-review-dispatch explicit objective cost ceiling', () => {
+  test('Pass 3 stops at explicit caller cost cap with stop_objective_cost_ceiling and zero subagents dispatched (even without input.record/input.jam)', async () => {
+    const fx = setupConvergingBranch('feat/cost-ceiling-stop-cap');
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$150.00', charged_dollars: '$3.83' } }) as never; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
 
     const out = path.join(fx.root, 'out-p3');
     const res = await runPass(h, {
@@ -293,7 +300,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(shadow.length).toBeGreaterThanOrEqual(1);
     const last = shadow.at(-1)!;
     expect(last.cost.observed).toBe(true);
-    expect(last.cost.decision_point_cumulative_list_usd).toBe(150);
+    expect(last.cost.decision_point_cumulative_list_usd).toBe(150); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(last.cost.decision_point_cumulative_charged_usd).toBe(3.83);
   }, 180_000);
 
@@ -323,9 +330,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBe(3.83);
   }, 180_000);
 
-  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses $150.00 even with cost.tokens absent', async () => {
+  test('Mid-pass ceiling: Pass 3 admitted at $145.00 halts before staging red-team when spend crosses explicit caller cap even with cost.tokens absent', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-midpass-stage');
-    const h = host(fx.repoDir, fx.env);
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     let call = 0;
     h.tools.thread.get = async () => {
       call++;
@@ -370,9 +377,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(shadow.at(-1)!.cost.decision_point_cumulative_charged_usd).toBeNull();
   }, 180_000);
 
-  test('Poll-resume ceiling: when spend crosses $150 while Call 1 subagent is still running, Call 2 stops active subagents cleanly', async () => {
+  test('Poll-resume ceiling: when spend crosses explicit caller cap while Call 1 subagent is still running, Call 2 stops active subagents cleanly', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-poll-resume-stop');
-    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { hang: () => true }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     let spend = '$145.00';
     h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
 
@@ -411,7 +418,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
 
   test('Intent reconciliation on PR_ROUND_CAP: stops live subagent matched by title and marks intent reader failed', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-intent-stop');
-    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { hang: () => true }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     let spend = '$145.00';
     h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
 
@@ -1322,7 +1329,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
 
   test('Ambiguous intent titles on PR_ROUND_CAP leave unrelated subagents untouched and report unresolved intents', async () => {
     const fx = setupConvergingBranch('feat/cost-ceiling-ambiguous-intent');
-    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { hang: () => true }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     let spend = '$145.00';
     h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
 
@@ -1376,7 +1383,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     red.title = 'ship p3 red-team-owned-path';
     delete red.path;
     fs.writeFileSync(mfPath, JSON.stringify(mfOwned));
-    const hOwned = host(fx.repoDir, fx.env, { hang: () => true });
+    const hOwned = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { hang: () => true }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     hOwned.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$155.00', charged_dollars: '$3.83' } }) as never;
     hOwned.tools.subagent.list = async () => ({ tasks: [{ path: '2', title: 'ship p3 red-team-owned-path', status: 'working' }], total: 1 }) as never;
     const resOwned = await runPass(hOwned, {
@@ -1390,9 +1397,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(hOwned.stops).toEqual([]);
   }, 180_000);
 
-  test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at $155', async () => {
+  test('Non-canonical pass id (pass-3), relative ledger, and branch name containing PR_HISTORY_UNAVAILABLE still stop active subagents at explicit cap', async () => {
     const fx = setupConvergingBranch('fix/PR_HISTORY_UNAVAILABLE-guard');
-    const h = host(fx.repoDir, fx.env, { hang: () => true });
+    const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { hang: () => true }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     let spend = '$145.00';
     h.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: spend, charged_dollars: '$3.83' } }) as never;
 

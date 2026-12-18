@@ -341,10 +341,10 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     ], c4!.head, c4!.tree));
     expect(conv.allow_continue).toBe(false);
     expect(conv.decision).toBe("stop_captain_rescope");
-    expect(conv.stop_reasons).toContain("closures_not_greater_than_new");
-    expect(conv.stop_reasons).toContain("severity_not_falling");
+    expect(conv.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(conv.advisory_signals).toContain("severity_not_falling");
 
-    // 4. Reopening a previously-closed medium defect after prevOpen === 0 on a new HEAD must still stop as resolved_defect_recurred
+    // 4. Reopening a previously-closed medium defect after prevOpen === 0 on a new HEAD surfaces non-blocking advisory while keeping can_ship=false
     const recurConv = evaluateConvergence(mkConvergenceInput([
       {
         round_number: 1, pr_ref: "example/repo#42", evaluated_head_sha: c1!.head, evaluated_tree_sha: c1!.tree, evaluated_at_utc: t0,
@@ -374,9 +374,11 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         }],
       },
     ], c3!.head, c3!.tree));
-    expect(recurConv.allow_continue).toBe(false);
-    expect(recurConv.decision).toBe("stop_captain_rescope");
-    expect(recurConv.stop_reasons).toEqual(["resolved_defect_recurred"]);
+    expect(recurConv.allow_continue).toBe(true);
+    expect(recurConv.can_ship).toBe(false);
+    expect(recurConv.decision).toBe("allow_converging_continue");
+    expect(recurConv.stop_reasons).toEqual([]);
+    expect(recurConv.advisory_signals).toContain("resolved_defect_recurred");
   });
 
   test("negative controls: blocks fixed2 opt-out, permanent stop lock, dirty tree, unfixed reviewed HEAD, same HEAD, empty tree, blockingOpen, external rounds, and hard convergence stops", () => {
@@ -472,8 +474,10 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         }],
       },
     ], c4!.head, c4!.tree));
-    expect(regStop.allow_continue).toBe(false);
-    expect(regStop.decision).toBe("stop_severe_regression");
+    expect(regStop.allow_continue).toBe(true);
+    expect(regStop.can_ship).toBe(false);
+    expect(regStop.decision).toBe("allow_converging_continue");
+    expect(regStop.advisory_signals).toContain("serious_regression_detected");
 
     const driftStop = evaluateConvergence(mkConvergenceInput([
       { round_number: 1, pr_ref: "example/repo#42", evaluated_head_sha: c3!.head, evaluated_tree_sha: c3!.tree, evaluated_at_utc: t1, scope_drift_detected: false, findings: [] },
@@ -574,7 +578,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(isPermanentStopLock({ source: "cap-refusal", reason: gate?.reason, rounds: 2 })).toBe(true);
     }
 
-    // 2. Zero-blocker clean pass marked with risk_escalation_detected=true refuses with attempt-scoped stop_risk_escalation
+    // 2. Dead risk_escalation_detected flag no longer blocks post-convergence new-HEAD fix pass admission
     {
       const fx = initTestRepo();
       const [c1, c2] = fx.commits;
@@ -594,17 +598,19 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         mkVerifiedRow({ pass: 2, head: c2!.head, tree: c2!.tree, ts: t1, status: "clean", findings: [], risk_escalation_detected: true }),
       ].map((r) => JSON.stringify(r)).join("\n") + "\n");
       const gate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
-      expect(gate?.allowed).toBe(false);
-      expect(gate?.reason).toContain("stop_risk_escalation");
-      expect(isAttemptScopedStopReason(gate?.reason)).toBe(true);
+      expect(gate?.allowed).toBe(true);
+      expect(isAttemptScopedStopReason("stop_risk_escalation")).toBe(true);
     }
 
-    // 3. Cost and elapsed ceiling breaches on post-convergence new-HEAD halt the current pass (not converged_zero_blockers):
+    // 3. Default cost is uncapped; explicit caller cost and elapsed ceiling breaches on post-convergence new-HEAD halt the current pass (not converged_zero_blockers):
     // cost ceiling is a machine-local refusal while elapsed ceiling stays a permanent stop lock
     {
       const fx = initTestRepo();
       seedVerifiedCleanR3(fx.repo, fx.env, fx.commits);
-      const costGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, { kind: "pass", base: "main" });
+      const defaultCostGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, { kind: "pass", base: "main" });
+      expect(defaultCostGate?.allowed).toBe(true);
+
+      const costGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { kind: "pass", base: "main" }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       expect(costGate?.allowed).toBe(false);
       expect(costGate?.reason).not.toContain("converged_zero_blockers");
       expect(isMachineLocalRefusalReason(costGate?.reason)).toBe(true);
@@ -675,8 +681,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(afGate?.reason).toContain("must be fixed in a new commit");
     }
 
-    // 4c. Tainted R1 (clean but scope_drift_detected or risk_escalation_detected) cannot waive churn/severity checks on R2 -> R3
-    for (const flag of ["scope_drift_detected", "risk_escalation_detected"] as const) {
+    // 4c. Tainted R1 with scope_drift_detected stays fail-closed on R2 -> R3; dead risk_escalation_detected no longer blocks
+    for (const [flag, expectedAllowed] of [["scope_drift_detected", false], ["risk_escalation_detected", true]] as const) {
       const fx = initTestRepo();
       const [d1, d2] = fx.commits;
       const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
@@ -698,7 +704,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         }),
       ].map((r) => JSON.stringify(r)).join("\n") + "\n");
       const taintedGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
-      expect(taintedGate?.allowed, flag).toBe(false);
+      expect(taintedGate?.allowed, flag).toBe(expectedAllowed);
     }
 
     // 5. advisory_only_no_extra_pass positive path + persisted policy refusals + non-clean Step-11 voice + trailing read_only + empty/same/non-ancestor HEAD
@@ -733,7 +739,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       const stateFile = convergenceStatePath(fx.env, sum.slug, "feat/post-ci-fix");
       fs.mkdirSync(path.dirname(stateFile), { recursive: true });
       fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { max_rounds: 2, pilot_enabled: true, review_cap_mode: "convergence" } }));
-      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(true);
 
       fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { pilot_enabled: true, review_cap_mode: "fixed2" } }));
       expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
