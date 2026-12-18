@@ -113,6 +113,8 @@ export type BaseMove = { ok: true; base: string } | { ok: false; why: string };
 
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_EVENTS = ['push', 'workflow_dispatch', 'pull_request'];
+/** True only for GitHub Actions events whose head_sha tests the branch/commit tree directly or via PR merge. */
+export const isAllowedReuseEvent = (event: string | undefined): boolean => typeof event === 'string' && RUN_EVENTS.includes(event);
 const PROFILE_KEYS = ['workflow', 'events', 'jobs', 'artifact', 'max_age_hours', 'os', 'skippable', 'tree_log_step'];
 const WORKFLOW_FILE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
 const NAME = /^[A-Za-z0-9_.\/-]{1,128}$/;
@@ -207,7 +209,7 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     if ((run.head_repository?.full_name ?? '').toLowerCase() !== o.repo.toLowerCase()) return fail('fork_run', `${at} ran for ${run.head_repository?.full_name ?? 'an unknown repository'}, not ${o.repo}`);
     if (run.path !== `.github/workflows/${p.workflow}`) return fail('workflow_mismatch', `${at} ran ${run.path ?? 'an unknown workflow'}, not .github/workflows/${p.workflow}`);
     const crossEvent = !p.events.includes(run.event);
-    if (crossEvent && (!o.allowEventMismatch || run.event === 'pull_request_target')) return fail('event_mismatch', `${at} is a ${run.event} run; ${o.profileName} accepts ${p.events.join(', ')}`);
+    if (crossEvent && (!o.allowEventMismatch || !isAllowedReuseEvent(run.event))) return fail('event_mismatch', `${at} is a ${run.event || '(missing)'} run; ${o.profileName} accepts ${p.events.join(', ')}`);
     if (run.status !== 'completed') return fail('run_in_progress', `${at} is ${run.status}`);
     if (run.conclusion !== 'success') return fail('run_not_success', `${at} concluded ${run.conclusion}`);
     if (!SHA.test(run.head_sha)) return fail('api_error', `${at} has no head commit`);

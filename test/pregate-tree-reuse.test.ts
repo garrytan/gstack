@@ -368,6 +368,26 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
         deps: makeDeps(repo, { event: 'pull_request_target', head }),
         expectReason: 'event_mismatch',
       },
+      {
+        name: 'workflow_run refused by RUN_EVENTS allowlist',
+        deps: makeDeps(repo, { event: 'workflow_run', head }),
+        expectReason: 'event_mismatch',
+      },
+      {
+        name: 'schedule refused by RUN_EVENTS allowlist',
+        deps: makeDeps(repo, { event: 'schedule', head }),
+        expectReason: 'event_mismatch',
+      },
+      {
+        name: 'merge_group refused by RUN_EVENTS allowlist',
+        deps: makeDeps(repo, { event: 'merge_group', head }),
+        expectReason: 'event_mismatch',
+      },
+      {
+        name: 'empty event refused by RUN_EVENTS allowlist',
+        deps: makeDeps(repo, { event: '', head }),
+        expectReason: 'event_mismatch',
+      },
     ];
 
     for (const c of failCases) {
@@ -427,8 +447,32 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
     expect(unprofiledFail(makeDeps(repo, { event: 'push', head: wfHead, workflow: 'mac.yml', repoName: 'other/repo', jobs: [{ name: 'mac', conclusion: 'success' }] }))).toContain('reason=other_repository');
     expect(unprofiledFail(makeDeps(repo, { event: 'push', head: wfHead, workflow: 'mac.yml', headRepoName: 'fork/fx', jobs: [{ name: 'mac', conclusion: 'success' }] }))).toContain('reason=fork_run');
     expect(unprofiledFail(makeDeps(repo, { event: 'pull_request_target', head: wfHead, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success' }] }))).toContain('reason=event_mismatch');
+    expect(unprofiledFail(makeDeps(repo, { event: 'workflow_run', head: wfHead, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success' }] }))).toContain('reason=event_mismatch');
+    expect(unprofiledFail(makeDeps(repo, { event: 'schedule', head: wfShadow, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success' }] }))).toContain('reason=event_mismatch');
     expect(unprofiledFail(makeDeps(repo, { event: 'pull_request', head: wfShadow, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success' }] }))).toContain('reason=head_mismatch');
     expect(unprofiledFail(makeDeps(repo, { event: 'push', head: wfShadow, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'skipped' }] }))).toContain('reason=job_skipped');
+
+    // Stale shadow run (> 24h old) fails closed with run_stale.
+    const staleBase = makeDeps(repo, { event: 'push', head: wfShadow, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success', completed_at: '2026-10-01T10:00:00Z' }] });
+    const staleOrig = staleBase.run;
+    expect(unprofiledFail({ ...staleBase, run: id => ({ ...staleOrig(id), created_at: '2026-10-01T09:00:00Z', updated_at: '2026-10-01T10:00:00Z' }) })).toContain('reason=run_stale');
+
+    // Newer failed run on file.head vetoes green same-tree shadow run.
+    const vetoBase = makeDeps(repo, { event: 'push', head: wfShadow, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success', completed_at: '2026-12-18T11:30:00Z' }] });
+    const newerRed: ApiRun = {
+      id: 999,
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'failure',
+      event: 'push',
+      head_sha: wfHead,
+      path: '.github/workflows/mac.yml',
+      created_at: '2026-12-18T11:45:00Z',
+      updated_at: '2026-12-18T11:50:00Z',
+      repository: { full_name: 'fx/fx' },
+      head_repository: { full_name: 'fx/fx' },
+    };
+    expect(unprofiledFail({ ...vetoBase, runsForHead: (_wf, sha) => (sha === wfHead ? [newerRed] : vetoBase.runsForHead(_wf, sha)) })).toContain('reason=newer_run_vetoes');
   });
 
   test('CLI end-to-end: gstack-pregate --stage tests --from-run accepts green push run and fails closed on mismatched tree', () => {

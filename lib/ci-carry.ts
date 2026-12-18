@@ -37,7 +37,7 @@ import type { PregateCheck, PregateFile } from './headless-artifacts';
 import { spawnSync } from './spawn-sync';
 import { pollDelayMs } from './gh-poll';
 import { explicitPath } from './test-paths';
-import { normalPath, runChanged, runInventory, runReceiptFields, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
+import { isAllowedReuseEvent, normalPath, runChanged, runInventory, runReceiptFields, uncoveredFiles, verifyRun, type ApiRun, type RunDeps, type RunEvidence, type RunProfile, type RunSource } from './run-evidence';
 
 export type CarryRefusal = 'dirty_tree' | 'no_profile' | 'no_run' | 'no_verified_run' | 'tree_mismatch' | 'no_tests'
   | 'inventory_failed' | 'inventory_empty' | 'inventory_uncovered' | 'inventory_skipped' | 'run_changed' | 'tree_changed' | 'api_error';
@@ -80,7 +80,7 @@ export function carriedFromLine(runs: RunEvidence[], head: string): string | und
  */
 function newestVerified(src: RunSource, name: string, profile: RunProfile, heads: string[], jobs: string[], allowEventMismatch: boolean): { ok: true; evidence: RunEvidence } | CarryRefused {
   if (jobs.length) profile = { ...profile, jobs: [...new Set([...profile.jobs, ...jobs])] };
-  const listed = heads.flatMap(h => src.deps.runsForHead(profile.workflow, h)).filter(r => allowEventMismatch ? r.event !== 'pull_request_target' : profile.events.includes(r.event)).sort(newestFirst).slice(0, CANDIDATES);
+  const listed = heads.flatMap(h => src.deps.runsForHead(profile.workflow, h)).filter(r => allowEventMismatch ? isAllowedReuseEvent(r.event) : profile.events.includes(r.event)).sort(newestFirst).slice(0, CANDIDATES);
   const twins = heads.slice(1).map(h => h.slice(0, 12));
   if (!listed.length) return no('no_run', `no ${profile.workflow} run (${profile.events.join(', ')}) on ${heads[0]!.slice(0, 12)}${twins.length ? ` or on ${twins.join(', ')}, which git reads as the same tree` : ''} yet`);
   const refusals: string[] = [];

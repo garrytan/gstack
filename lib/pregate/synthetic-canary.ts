@@ -9,12 +9,16 @@
  *   `engine.*` findings are never allowlisted here.
  * - The file path must live strictly under `test/` with no traversal segments,
  *   backslashes, NUL bytes, or symlinks on disk.
+ * - The scanned line must be unchanged under `normalizeWithMap` (no zero-width
+ *   characters, HTML quote entities, or NFKC spoofing characters).
  * - The entire extracted value at the finding column must carry an explicit
  *   synthetic/test/fixture canary prefix followed by a short, low-entropy
- *   identifier suffix; arbitrary or appended tokens fail closed.
+ *   identifier suffix, and the remainder of the line after the token (and its
+ *   closing quote) may contain only benign container/statement terminators.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { normalizeWithMap } from '../redact-engine';
 import { displayPath, PATTERN_WINDOW } from './allowlist';
 import { nonAllowlistable } from './config';
 
@@ -33,6 +37,9 @@ const SYNTHETIC_TEST_CANARY_PREFIX =
 
 const SYNTHETIC_TEST_CANARY_SUFFIX =
   /^(?:\d{1,16}(?:[_-]\d{1,8})?|[0-9a-f]{1,12}|[a-z]{1,10}\d{0,4}|[A-Z]{1,10}\d{0,4})$/;
+
+const BENIGN_LINE_TAIL = /^[\s,;)}\]]*$/;
+const BENIGN_BEARER_TAIL = /^(?:["'`])?[\s,;)}\]]*$/;
 
 export interface SyntheticCanaryFinding {
   id: string;
@@ -78,9 +85,15 @@ export function isSyntheticTestCanaryToken(token: string): boolean {
   return SYNTHETIC_TEST_CANARY_SUFFIX.test(suffix);
 }
 
-/** Extract the complete value token starting at 1-based `col` on `lineText`, failing closed if unclosed or past the window. */
-export function extractFlaggedToken(lineText: string, col: number): string | null {
+/**
+ * Extract the complete value token starting at 1-based `col` on `lineText`.
+ * Fails closed when normalization alters `lineText`, when quotes are unclosed
+ * or escaped, or when non-terminator syntax follows on the same line (blocking
+ * `+` concatenation, fallback operators, raw-string tails, and trailing tokens).
+ */
+export function extractFlaggedToken(lineText: string, col: number, allowBearerCloseQuote = false): string | null {
   if (!Number.isInteger(col) || col < 1 || col > lineText.length) return null;
+  if (normalizeWithMap(lineText).normalized !== lineText) return null;
   const idx = col - 1;
   const tail = lineText.slice(idx, idx + PATTERN_WINDOW + 1);
   if (!tail) return null;
@@ -88,11 +101,16 @@ export function extractFlaggedToken(lineText: string, col: number): string | nul
   if (prev === '"' || prev === "'" || prev === '`') {
     const close = tail.indexOf(prev);
     if (close <= 0 || close > PATTERN_WINDOW || tail[close - 1] === '\\') return null;
+    const rest = lineText.slice(idx + close + 1);
+    if (!BENIGN_LINE_TAIL.test(rest)) return null;
     return tail.slice(0, close);
   }
-  const m = /^[^\s"'`,;)}\]]+/.exec(tail);
+  const m = /^[^\s"'`]+/.exec(tail);
   if (!m || m[0].length > PATTERN_WINDOW) return null;
-  return m[0];
+  const rest = lineText.slice(idx + m[0].length);
+  if (!(allowBearerCloseQuote ? BENIGN_BEARER_TAIL : BENIGN_LINE_TAIL).test(rest)) return null;
+  const token = m[0].replace(/[,;)}\]]+$/, '');
+  return token || null;
 }
 
 /** True only when a single redaction finding meets every path, rule, severity, and token invariant for a synthetic test canary. */
@@ -103,7 +121,7 @@ export function isSyntheticTestCanaryFinding(finding: SyntheticCanaryFinding, re
   if (!ELIGIBLE_IDS.has(finding.id)) return false;
   if (!isStrictTestFixturePath(finding.file, repoRoot)) return false;
   if (finding.lineText === undefined || !finding.col) return false;
-  const token = extractFlaggedToken(finding.lineText, finding.col);
+  const token = extractFlaggedToken(finding.lineText, finding.col, finding.id === 'auth.bearer');
   return token !== null && isSyntheticTestCanaryToken(token);
 }
 
