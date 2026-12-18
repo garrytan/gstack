@@ -805,4 +805,16 @@ describe.skipIf(process.platform === 'win32')('ghRunDeps.runsForHead fallback ov
       expect(tornStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
     });
   });
+
+  test('verifyRun with ghRunDeps.ancestors and API-backed commitTree succeeds when run.head_sha is absent from a shallow local checkout (ci-tree-reuse wiring)', () => {
+    const shallowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-ev-shallow-'));
+    dirs.push(shallowDir);
+    const base = world();
+    const gh = ghRunDeps(REPO, shallowDir);
+    const v = verifyRun(
+      { ...deps(base), ancestors: gh.ancestors },
+      { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW },
+    );
+    expect(v.ok ? v.evidence.tree : v.detail).toBe(TREE);
+  });
 });

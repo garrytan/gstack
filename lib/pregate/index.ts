@@ -626,7 +626,7 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;
-    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head && /^[0-9a-f]{40}$/.test(file.head) ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true }));
+    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head && /^[0-9a-f]{40}$/.test(file.head) ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true, expandVetoAncestors: true }));
     return verdicts.get(key)!;
   };
   const missingProfile = names.find(name => !check.profiles[name]);
