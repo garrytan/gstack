@@ -37,6 +37,7 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
     expectOrdered(
       claudeItem2,
       [
+        'gstack-ship-budget check',
         'gstack-review-dispatch pass --base <base> --out <dir> --pass <id>',
         'gstack-review-log --start review',
         'gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"',
@@ -46,7 +47,12 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
     );
     expectTokens(
       claudeItem2,
-      ['AMBIGUOUS_REVIEW_START', 'gstack-review-log --abort-start "$REVIEW_START"', '--reservation <id>'],
+      [
+        'AMBIGUOUS_REVIEW_START',
+        'gstack-review-log --abort-start "$REVIEW_START"',
+        'gstack-ship-budget release',
+        '--reservation <id>',
+      ],
       'ship/sections/review-army.md Step 9 item 2',
     );
 
@@ -55,7 +61,8 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
     expectOrdered(
       claudeAdvIntro,
       [
-        'pass --voices',
+        'gstack-ship-budget check',
+        'run `pass --voices`',
         'BEFORE taking `--start adversarial-review`',
         'gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start voices:adversarial-review --token <token>',
         'voices:adversarial-review#2',
@@ -91,6 +98,7 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
       expectOrdered(
         codexItem2,
         [
+          'gstack-ship-budget check',
           'gstack-review-dispatch pass --base <base> --out <dir> --pass <id>',
           'gstack-review-log --start review',
           'gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"',
@@ -268,5 +276,60 @@ describe.skipIf(IS_WIN)('CLI contract backing Step 9 & Step 11 dispatch-before-s
     const markedVoices = runBin('gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']);
     expect(markedVoices.status, markedVoices.stderr).toBe(0);
     expect(markedVoices.stdout).toContain('STAGE: voices rendered=2');
+  }, 120_000);
+
+  // Value: protects=standalone Step 11 pass --voices manifests obey the exact same dispatch-before-start
+  //   and mark --log-start contract as reused Step 9 manifests; fails_when=taking --start adversarial-review
+  //   before pass --voices stops refusing or standalone pass --voices -> --start -> mark fails to stage voices;
+  //   seam=bin/gstack-review-dispatch (--voices) + bin/gstack-review-log
+  test('standalone Step 11 pass --voices refuses early --start and stages voices after pass --voices -> --start -> mark', () => {
+    // 1. Negative control: taking --start adversarial-review before pass --voices refuses AMBIGUOUS_REVIEW_START
+    //    (and --abort-start refuses non-review starts, making pass-first order mandatory in Step 11).
+    const bad = setupFixtureRepo();
+    const earlyVoice = bad.runBin('gstack-review-log', ['--start', 'adversarial-review']);
+    expect(earlyVoice.status, earlyVoice.stderr).toBe(0);
+    const earlyVoiceToken = earlyVoice.stdout.trim();
+
+    const earlyVoicesOut = path.join(bad.stateRoot, 'voices-early');
+    const refusedVoicesPass = bad.runBin('gstack-review-dispatch', [
+      'pass', '--voices', '--base', 'main', '--out', earlyVoicesOut, '--pass', 'p1-voices', '--', '--gate-tagged', '0', '--depth-floor', 'full',
+    ]);
+    expect(refusedVoicesPass.status).toBe(3);
+    expect(refusedVoicesPass.stdout + refusedVoicesPass.stderr).toContain('AMBIGUOUS_REVIEW_START');
+    expect(fs.existsSync(path.join(earlyVoicesOut, 'pass-manifest.json'))).toBe(false);
+
+    const refusedAbort = bad.runBin('gstack-review-log', ['--abort-start', earlyVoiceToken]);
+    expect(refusedAbort.status).toBe(1);
+    expect(refusedAbort.stdout + refusedAbort.stderr).toContain('ABORT_START_REFUSED');
+
+    // 2. Documented Step 11 standalone order: pass --voices -> --start adversarial-review -> mark --log-start -> stage.
+    const ok = setupFixtureRepo();
+    const voicesOut = path.join(ok.stateRoot, 'voices-ok');
+    const voicesMf = path.join(voicesOut, 'pass-manifest.json');
+    const okVoicesPass = ok.runBin('gstack-review-dispatch', [
+      'pass', '--voices', '--base', 'main', '--out', voicesOut, '--pass', 'p1-voices', '--', '--gate-tagged', '0', '--depth-floor', 'full',
+    ]);
+    expect(okVoicesPass.status, okVoicesPass.stderr).toBe(0);
+    expect(fs.existsSync(voicesMf)).toBe(true);
+
+    const v1 = ok.runBin('gstack-review-log', ['--start', 'adversarial-review']);
+    const v2 = ok.runBin('gstack-review-log', ['--start', 'adversarial-review']);
+    expect(v1.status, v1.stderr).toBe(0);
+    expect(v2.status, v2.stderr).toBe(0);
+
+    const unmarked = ok.runBin('gstack-review-dispatch', ['stage', '--manifest', voicesMf, '--stage', 'voices']);
+    expect(unmarked.status).toBe(3);
+    expect(unmarked.stdout + unmarked.stderr).toContain('AMBIGUOUS_REVIEW_START');
+
+    expect(ok.runBin('gstack-review-dispatch', [
+      'mark', '--manifest', voicesMf, '--log-start', 'voices:adversarial-review', '--token', v1.stdout.trim(),
+    ]).status).toBe(0);
+    expect(ok.runBin('gstack-review-dispatch', [
+      'mark', '--manifest', voicesMf, '--log-start', 'voices:adversarial-review#2', '--token', v2.stdout.trim(),
+    ]).status).toBe(0);
+
+    const staged = ok.runBin('gstack-review-dispatch', ['stage', '--manifest', voicesMf, '--stage', 'voices']);
+    expect(staged.status, staged.stderr).toBe(0);
+    expect(staged.stdout).toContain('STAGE: voices rendered=2');
   }, 120_000);
 });
