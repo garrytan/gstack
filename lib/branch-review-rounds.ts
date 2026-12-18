@@ -806,7 +806,7 @@ export function readBranchRoundSummary(
     : unresolved_blockers;
   const carriedUnlocatedActive = Boolean(carried?.unlocated_blocking && !localFullCleanAtHead);
   const carriedStartsActive = Boolean(carried && (carried.unconsumed_starts?.length ?? 0) > 0 && !localFullCleanAtHead);
-  const sharedDupRemovedClean = Boolean(carried && evidence.valid && !isLocalSubstantiveCleanAtHead(localUniqueFixRecords).clean);
+  const sharedDupRemovedClean = Boolean(carried && evidence.valid && authCompleted.some(r => isSharedLogDup(r)) && !isLocalSubstantiveCleanAtHead(authCompleted.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r))).clean);
   const effTaskContinuity = taskContinuity && carried && !localFullCleanAtHead && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0) && !taskContinuity.active_holds.blocking_ship
     ? { ...taskContinuity, active_holds: { ...taskContinuity.active_holds, blocking_ship: true }, exact_head_approval: { ...taskContinuity.exact_head_approval, valid: false }, decision: { ...taskContinuity.decision, approval_transferred: false, ship_allowed: false } }
     : taskContinuity;

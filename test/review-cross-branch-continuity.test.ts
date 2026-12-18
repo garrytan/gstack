@@ -868,7 +868,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evLB.decision.review_action).toBe('full_review_required');
     expect(evLB.decision.ship_allowed).toBe(false);
 
-    // 6d: Predecessor convergence predCost/predWall & local persisted curRev sum cleanly
+    // 7g: Predecessor lineage (predecessor_attempts, closed_root_cause_ids, prior_stopped_attempt_exists) carries deduplicated with ZERO double-counting
     const fxPc = makeFixture('feat/predcost-v1');
     seedThreeCleanRounds(fxPc);
     const pcSlug = branchRoundsPath(fxPc.dir, fxPc.env).slug;
@@ -877,25 +877,59 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     fs.writeFileSync(convFile, JSON.stringify({
       lineage: {
         current_pr_review_cost_usd: 50, current_pr_implementation_cost_usd: 10, current_pr_elapsed_wall_seconds: 600,
-        predecessor_attempts: [{ review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200 }],
+        prior_stopped_attempt_exists: true,
+        predecessor_attempts: [{ pr_ref: 'pr#102', rounds_used: 2, review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200, closed_root_cause_ids: ['rc-closed-1'], preserved_reproducers: ['repro-1'] }],
       },
     }));
     expect(recordTaskSnapshot(fxPc.dir, fxPc.env, { taskId: 'TASK-PC', base: 'main' }).ok).toBe(true);
     fxPc.git('checkout', '-qb', 'feat/predcost-v2');
     expect(recordTaskBranchTransition(fxPc.dir, fxPc.env, { taskId: 'TASK-PC', fromBranch: 'feat/predcost-v1', toBranch: 'feat/predcost-v2', base: 'main' }).ok).toBe(true);
     const evPc = evaluateTaskContinuity(fxPc.dir, fxPc.env, { base: 'main' })!;
-    expect(evPc.carried_history?.costs.total_cost_usd).toBeGreaterThanOrEqual(110);
-    expect(evPc.carried_history?.costs.elapsed_wall_seconds).toBeGreaterThanOrEqual(1800);
+    expect(evPc.carried_history?.costs.total_cost_usd).toBe(60);
+    expect(evPc.carried_history?.costs.elapsed_wall_seconds).toBe(600);
     const sumPc = readBranchRoundSummary(fxPc.dir, fxPc.env, { base: 'main' })!;
     const derPc = deriveAuthoritativeConvergenceInput(fxPc.dir, fxPc.env, {
       summary: sumPc,
       ledger: { branch: sumPc.branch, slug: sumPc.slug, rounds: sumPc.records, stops: sumPc.stops },
       base: 'main',
-      persistedState: { lineage: { current_pr_review_cost_usd: 60, current_pr_implementation_cost_usd: 0, current_pr_elapsed_wall_seconds: 300 } },
+      persistedState: {
+        lineage: {
+          current_pr_review_cost_usd: 60, current_pr_implementation_cost_usd: 0, current_pr_elapsed_wall_seconds: 300,
+          predecessor_attempts: [{ pr_ref: 'pr#102', rounds_used: 2, review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200 }],
+        },
+      },
       priorStopLocked: false,
     });
     expect(derPc.ok).toBe(true);
-    expect(derPc.input?.lineage.current_pr_review_cost_usd).toBeGreaterThanOrEqual(150);
-    expect(derPc.input?.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(2100);
+    expect(derPc.input?.lineage.predecessor_attempts).toHaveLength(1);
+    expect(derPc.input?.lineage.predecessor_attempts[0]?.closed_root_cause_ids).toContain('rc-closed-1');
+    expect(derPc.input?.lineage.prior_stopped_attempt_exists).toBe(true);
+    const totalCostPc = (derPc.input?.lineage.current_pr_review_cost_usd ?? 0) + (derPc.input?.lineage.current_pr_implementation_cost_usd ?? 0) + (derPc.input?.lineage.predecessor_attempts ?? []).reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
+    const totalWallPc = (derPc.input?.lineage.current_pr_elapsed_wall_seconds ?? 0) + (derPc.input?.lineage.predecessor_attempts ?? []).reduce((a, p) => a + p.elapsed_wall_seconds, 0);
+    expect(totalCostPc).toBe(170);
+    expect(totalWallPc).toBe(2100);
+
+    // 7h: Pass 1 clean followed by Pass 2 stopped + clean pass-2 voice MUST NOT certify reuse
+    const fxP2S = makeFixture('feat/p2-stopped-v1');
+    fxP2S.commitFile('src/p2s.ts', 'export const p2s = 1;\n', 'feat: p2s');
+    fxP2S.logReview({ pass: 1, status: 'clean', converged: true, completed: true, findings: [] });
+    fxP2S.logReview({ pass: 2, status: 'stopped', converged: false, completed: true, findings: [] });
+    fxP2S.logReview({ pass: 2, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    expect(recordTaskSnapshot(fxP2S.dir, fxP2S.env, { taskId: 'TASK-P2S', base: 'main' }).ok).toBe(true);
+    fxP2S.git('checkout', '-qb', 'feat/p2-stopped-v2');
+    expect(recordTaskBranchTransition(fxP2S.dir, fxP2S.env, { taskId: 'TASK-P2S', fromBranch: 'feat/p2-stopped-v1', toBranch: 'feat/p2-stopped-v2', base: 'main' }).ok).toBe(true);
+    expect(evaluateTaskContinuity(fxP2S.dir, fxP2S.env, { base: 'main' })!.decision.review_action).toBe('full_review_required');
+
+    // 7i: Clean read_only verification round on transitioned changed branch preserves evidence.valid=true
+    const fxRO = makeFixture('feat/ro-trans-v1');
+    fxRO.commitFile('src/ro.ts', 'export const ro = 1;\n', 'feat: ro');
+    fxRO.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    expect(recordTaskSnapshot(fxRO.dir, fxRO.env, { taskId: 'TASK-RO', base: 'main' }).ok).toBe(true);
+    fxRO.git('checkout', '-qb', 'feat/ro-trans-v2');
+    expect(recordTaskBranchTransition(fxRO.dir, fxRO.env, { taskId: 'TASK-RO', fromBranch: 'feat/ro-trans-v1', toBranch: 'feat/ro-trans-v2', base: 'main' }).ok).toBe(true);
+    fxRO.commitFile('src/ro.ts', 'export const ro = 2;\n', 'feat: ro v2');
+    fxRO.logReview({ pass: 1, status: 'clean', converged: true, read_only: true, findings: [] });
+    const sumRO = readBranchRoundSummary(fxRO.dir, fxRO.env, { base: 'main' })!;
+    expect(sumRO.evidence.valid).toBe(true);
   }, 90_000);
 });

@@ -475,51 +475,69 @@ function mapLogFindingsForRound(
   return { ok: true, findings: mapped, openMap: nextOpen };
 }
 
+export function collectMergedPredecessorAttempts(
+  states: ReadonlyArray<Record<string, unknown> | null | undefined>,
+  defaultStoppedAtIso: string,
+  requireRoundsUsed = true,
+): { ok: true; preds: PredecessorAttempt[] } | { ok: false; reason: string } {
+  const byKey = new Map<string, PredecessorAttempt>();
+  for (const st of states) {
+    const rawLin = st && isPlainObj(st.lineage) ? st.lineage : null;
+    const rawPreds = Array.isArray(rawLin?.predecessor_attempts) ? rawLin!.predecessor_attempts : [];
+    for (let idx = 0; idx < rawPreds.length; idx++) {
+      const item = rawPreds[idx];
+      if (!isPlainObj(item)) return { ok: false, reason: "invalid_predecessor_attempt" };
+      const rawR = typeof item.rounds_used === "number" ? item.rounds_used : typeof item.rounds_completed === "number" ? item.rounds_completed : (requireRoundsUsed ? NaN : 0);
+      const elapsedSec = typeof item.elapsed_wall_seconds === "number" ? item.elapsed_wall_seconds : typeof item.wall_time_seconds === "number" ? item.wall_time_seconds : 0;
+      const revUsd = typeof item.review_cost_usd === "number" ? item.review_cost_usd : typeof item.cumulative_cost_usd === "number" ? item.cumulative_cost_usd : 0;
+      const implUsd = typeof item.implementation_cost_usd === "number" ? item.implementation_cost_usd : 0;
+      if (!Number.isInteger(rawR) || rawR < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) return { ok: false, reason: "invalid_predecessor_metrics" };
+      const prRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : `pred-${idx + 1}`;
+      const preserved = Array.isArray(item.preserved_reproducers) ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+      const predHead = typeof item.head_sha === "string" && item.head_sha.trim() ? item.head_sha.trim().toLowerCase() : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim() ? item.terminal_head_sha.trim().toLowerCase() : "0".repeat(40);
+      const rawDisp = typeof item.disposition === "string" ? item.disposition.trim() : "implementation_rejected";
+      const disposition: StopDisposition = rawDisp === "temporarily_blocked" || rawDisp === "objective_invalidated" ? rawDisp : "implementation_rejected";
+      const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null ? item.stopped_at_utc.trim() : defaultStoppedAtIso;
+      const closedIds = Array.isArray(item.closed_root_cause_ids) ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
+      const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop) ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
+      const key = `${prRef}:${predHead}`, prev = byKey.get(key);
+      if (prev) {
+        prev.rounds_used = Math.max(prev.rounds_used, rawR); prev.elapsed_wall_seconds = Math.max(prev.elapsed_wall_seconds, elapsedSec);
+        prev.review_cost_usd = Math.max(prev.review_cost_usd, revUsd); prev.implementation_cost_usd = Math.max(prev.implementation_cost_usd, implUsd);
+        prev.preserved_reproducers = [...new Set([...prev.preserved_reproducers, ...preserved])];
+        if (closedIds?.length) prev.closed_root_cause_ids = [...new Set([...(prev.closed_root_cause_ids ?? []), ...closedIds])];
+        if (openAtStop?.length) prev.open_root_cause_ids_at_stop = [...new Set([...(prev.open_root_cause_ids_at_stop ?? []), ...openAtStop])];
+      } else byKey.set(key, { pr_ref: prRef, head_sha: predHead, rounds_used: rawR, elapsed_wall_seconds: elapsedSec, review_cost_usd: revUsd, implementation_cost_usd: implUsd, disposition, preserved_reproducers: preserved, ...(closedIds ? { closed_root_cause_ids: closedIds } : {}), ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}), stopped_at_utc: stoppedAt });
+    }
+  }
+  return { ok: true, preds: [...byKey.values()] };
+}
+
 function mergeMonotonicLineage(
   env: Env, summary: ShadowBranchSummary, ledger: ShadowBranchLedger, persistedState: Record<string, unknown> | null,
   earliestMs: number, nowMs: number, priorStopLocked: boolean, prNumber?: number | null,
-  predOverrides?: { maxHours: number | null; startedMs: number | null },
+  predOverrides?: { maxHours: number | null; startedMs: number | null; predStates?: Record<string, unknown>[] },
 ): { ok: true; lineage: ObjectiveLineage } | { ok: false; reason: string } {
   const persistedVal = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (persistedVal && !persistedVal.ok) return { ok: false, reason: persistedVal.reason };
   const pData = persistedVal ? persistedVal.data : null;
   const rawLin = persistedState && isPlainObj(persistedState.lineage) ? persistedState.lineage : null;
-  const rawPreds = Array.isArray(rawLin?.predecessor_attempts) ? rawLin!.predecessor_attempts : [];
-  const preds: PredecessorAttempt[] = [];
-  for (const item of rawPreds) {
-    if (!isPlainObj(item)) return { ok: false, reason: "invalid_predecessor_attempt" };
-    const roundsUsed = typeof item.rounds_used === "number" ? item.rounds_used : typeof item.rounds_completed === "number" ? item.rounds_completed : NaN;
-    const elapsedSec = typeof item.elapsed_wall_seconds === "number" ? item.elapsed_wall_seconds : typeof item.wall_time_seconds === "number" ? item.wall_time_seconds : 0;
-    const revUsd = typeof item.review_cost_usd === "number" ? item.review_cost_usd : typeof item.cumulative_cost_usd === "number" ? item.cumulative_cost_usd : 0;
-    const implUsd = typeof item.implementation_cost_usd === "number" ? item.implementation_cost_usd : 0;
-    if (!Number.isInteger(roundsUsed) || roundsUsed < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) return { ok: false, reason: "invalid_predecessor_metrics" };
-    const prRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : `pred-${preds.length + 1}`;
-    const preserved = Array.isArray(item.preserved_reproducers) ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
-    const predHead = typeof item.head_sha === "string" && item.head_sha.trim() ? item.head_sha.trim().toLowerCase() : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim() ? item.terminal_head_sha.trim().toLowerCase() : "0".repeat(40);
-    const rawDisp = typeof item.disposition === "string" ? item.disposition.trim() : "implementation_rejected";
-    const disposition: StopDisposition = rawDisp === "temporarily_blocked" || rawDisp === "objective_invalidated" ? rawDisp : "implementation_rejected";
-    const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null ? item.stopped_at_utc.trim() : new Date(Math.min(earliestMs, nowMs)).toISOString();
-    const closedIds = Array.isArray(item.closed_root_cause_ids) ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
-    const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop) ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
-    preds.push({ pr_ref: prRef, head_sha: predHead, rounds_used: roundsUsed, elapsed_wall_seconds: elapsedSec, review_cost_usd: revUsd, implementation_cost_usd: implUsd, disposition, preserved_reproducers: preserved, ...(closedIds ? { closed_root_cause_ids: closedIds } : {}), ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}), stopped_at_utc: stoppedAt });
-  }
-
-  let inheritedReproducers: string[] | undefined;
-  if (Array.isArray(rawLin?.inherited_reproducers)) {
-    const out: string[] = [];
-    for (const item of rawLin!.inherited_reproducers) {
-      if (typeof item === "string" && item.trim()) {
-        out.push(item.trim());
-      } else if (isPlainObj(item) && typeof item.id === "string" && item.id.trim()) {
-        if (item.present === false || item.passing === false) {
-          if (item.required === true) return { ok: false, reason: "missing_inherited_reproducers" };
-          continue;
-        }
-        out.push(item.id.trim());
+  const predLins = (predOverrides?.predStates ?? []).map((s) => (isPlainObj(s.lineage) ? s.lineage : null)).filter((x): x is Record<string, unknown> => x !== null);
+  const predsRes = collectMergedPredecessorAttempts([...(predOverrides?.predStates ?? []), persistedState], new Date(Math.min(earliestMs, nowMs)).toISOString(), true);
+  if (!predsRes.ok) return predsRes;
+  const preds = predsRes.preds;
+  const inhOut: string[] = [];
+  for (const lin of [...predLins, ...(rawLin ? [rawLin] : [])]) {
+    if (!Array.isArray(lin.inherited_reproducers)) continue;
+    for (const item of lin.inherited_reproducers) {
+      if (typeof item === "string" && item.trim()) inhOut.push(item.trim());
+      else if (isPlainObj(item) && typeof item.id === "string" && item.id.trim()) {
+        if (item.present === false || item.passing === false) { if (item.required === true) return { ok: false, reason: "missing_inherited_reproducers" }; continue; }
+        inhOut.push(item.id.trim());
       }
     }
-    inheritedReproducers = out;
   }
+  const inheritedReproducers = [...new Set(inhOut)];
 
   const rawStartMs = pData?.startedMs !== null && pData?.startedMs !== undefined ? (predOverrides?.startedMs !== null && predOverrides?.startedMs !== undefined ? Math.min(pData.startedMs, predOverrides.startedMs) : pData.startedMs) : (predOverrides?.startedMs ?? null);
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
@@ -542,23 +560,25 @@ function mergeMonotonicLineage(
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
   const residualWallSec = Math.max(0, liveElapsedSec - predWall), envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
   const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
-  const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd) ? rawLin.claimed_cumulative_cost_usd : undefined;
-  const claimedWall = typeof rawLin?.claimed_cumulative_elapsed_wall_seconds === "number" && Number.isFinite(rawLin.claimed_cumulative_elapsed_wall_seconds) ? rawLin.claimed_cumulative_elapsed_wall_seconds : undefined;
+  const allLins = [...(rawLin ? [rawLin] : []), ...predLins];
+  const minNum = (k: string) => { const vs = allLins.map((l) => l[k]).filter((v): v is number => typeof v === "number" && Number.isFinite(v)); return vs.length ? Math.min(...vs) : undefined; };
+  const firstStr = (k: string) => { for (const l of allLins) if (typeof l[k] === "string" && (l[k] as string).trim()) return (l[k] as string).trim(); return null; };
+  const claimedCost = minNum("claimed_cumulative_cost_usd"), claimedWall = minNum("claimed_cumulative_elapsed_wall_seconds"), claimedRounds = minNum("claimed_cumulative_rounds");
   const lineage: ObjectiveLineage = {
-    objective_id: typeof rawLin?.objective_id === "string" && rawLin.objective_id.trim() ? rawLin.objective_id.trim() : `${summary.slug}:${summary.branch}`,
-    owner_captain: typeof rawLin?.owner_captain === "string" && rawLin.owner_captain.trim() ? rawLin.owner_captain.trim() : "captain",
+    objective_id: firstStr("objective_id") ?? `${summary.slug}:${summary.branch}`,
+    owner_captain: firstStr("owner_captain") ?? "captain",
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
-    supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
+    supersedes_ref: firstStr("supersedes_ref"),
     objective_started_at_utc: new Date(startMs).toISOString(),
     current_pr_elapsed_wall_seconds: Math.max(residualWallSec, branchWallSec, Math.max(rawElapsedSec, localActiveSec) + carriedWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
-    material_redesign_declared: rawLin?.material_redesign_declared === true,
-    material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
-    architectural_delta_summary: typeof rawLin?.architectural_delta_summary === "string" ? rawLin.architectural_delta_summary : null,
-    inherited_reproducers: inheritedReproducers ?? [],
-    prior_r171_stop_locked: priorStopLocked || rawLin?.prior_r171_stop_locked === true || ledger.external_prior_stop_locked === true,
-    prior_stopped_attempt_exists: rawLin?.prior_stopped_attempt_exists === true || undefined,
-    claimed_cumulative_rounds: typeof rawLin?.claimed_cumulative_rounds === "number" ? rawLin.claimed_cumulative_rounds : undefined,
+    material_redesign_declared: allLins.some((l) => l.material_redesign_declared === true),
+    material_redesign_rationale: firstStr("material_redesign_rationale"),
+    architectural_delta_summary: firstStr("architectural_delta_summary"),
+    inherited_reproducers: inheritedReproducers,
+    prior_r171_stop_locked: priorStopLocked || allLins.some((l) => l.prior_r171_stop_locked === true) || ledger.external_prior_stop_locked === true,
+    prior_stopped_attempt_exists: allLins.some((l) => l.prior_stopped_attempt_exists === true) || undefined,
+    claimed_cumulative_rounds: claimedRounds,
     ...(claimedCost !== undefined ? { claimed_cumulative_cost_usd: claimedCost } : {}), ...(claimedWall !== undefined ? { claimed_cumulative_elapsed_wall_seconds: claimedWall } : {}),
   };
   return { ok: true, lineage };
@@ -729,11 +749,13 @@ export function deriveAuthoritativeConvergenceInput(
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   let pilotEnabled = persistedCheck ? persistedCheck.data.pilotEnabled : true, capMode: "convergence" | "fixed2" = persistedCheck ? persistedCheck.data.capMode : "convergence", rollbackActive = persistedCheck ? persistedCheck.data.rollbackActive : false;
   let maxRounds: number | null = persistedCheck ? persistedCheck.data.maxRounds : null, maxCost: number | null = persistedCheck ? persistedCheck.data.maxCost : null, maxHours: number | null = persistedCheck ? persistedCheck.data.maxHours : null, predStartedMs: number | null = null, predPriorStopLocked = args.priorStopLocked;
+  const predStates: Record<string, unknown>[] = [];
   for (const pred of summary.carried_lineage_logs ?? []) {
     const pr = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
     if (pr.active) return { ok: false, reason: pr.reason ?? "persisted_rollback_active" };
     const pv = pr.state ? validatePersistedConvergenceState(pr.state, nowMs) : null;
     if (pv && !pv.ok) return { ok: false, reason: pv.reason };
+    if (pr.state) predStates.push(pr.state);
     const pd = pv?.data; if (!pd) continue;
     if (pd.rollbackActive) rollbackActive = true; if (!pd.pilotEnabled) pilotEnabled = false; if (pd.capMode === "fixed2") capMode = "fixed2"; if (pd.priorStopLocked) predPriorStopLocked = true;
     if (pd.maxRounds !== null) maxRounds = maxRounds === null ? pd.maxRounds : Math.min(maxRounds, pd.maxRounds);
@@ -741,7 +763,7 @@ export function deriveAuthoritativeConvergenceInput(
     if (pd.maxHours !== null) maxHours = maxHours === null ? pd.maxHours : Math.min(maxHours, pd.maxHours);
     if (pd.startedMs !== null) predStartedMs = predStartedMs === null ? pd.startedMs : Math.min(predStartedMs, pd.startedMs);
   }
-  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs });
+  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates });
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const elapsedPolicy = resolveElapsedCapPolicy(env, maxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
