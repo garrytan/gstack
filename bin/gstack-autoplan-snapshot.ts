@@ -48,7 +48,7 @@ reviewing this plan. You have NOT seen any prior review. Evaluate:
 3. What's the 6-month regret scenario — what will look foolish?
 4. What alternatives were dismissed without sufficient analysis?
 5. What's the competitive risk — could someone else solve this first/better?
-For each finding: what's wrong, severity (critical/high/medium), and the fix.`,
+For each finding: what's wrong, severity (critical/high/medium), and the fix. On a rewrite/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is complete — surface optional hardening as opt-in only, never required scope.`,
   design: `You are an independent senior product designer
 reviewing this plan. You have NOT seen any prior review. Evaluate:
 1. Information hierarchy: what does the user see first, second, third? Is it right?
@@ -72,7 +72,7 @@ reviewing this plan. You have NOT seen any prior review. Evaluate:
 3. Tests: What's missing from the test plan? What would break at 2am Friday?
 4. Security: New attack surface? Auth boundaries? Input validation?
 5. Hidden complexity: What looks simple but isn't?
-For each finding: what's wrong, severity, and the fix.`
+For each finding: what's wrong, severity, and the fix. On a rewrite/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is complete — do not flag speculative defensive hardening or extra tests on untouched working modules (flag demonstrated bugs, root causes, and focused regression tests completely).`
 };
 
 /** The section headings outside code fences, in order (the runner's PLAN_SECTIONS_INVALID diagnosis reads these). */

@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { RESULT_FORMAT } from '../lib/autoplan-prompts';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -247,11 +248,11 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       'autoplan/SKILL.md',
       '.agents/skills/gstack-autoplan/SKILL.md',
     )) {
-      expect(text, `${label}: P2 must preserve required-repair path for demonstrated bugs`).toMatch(
-        /2\. \*\*Scoped fixes\*\*.*fix demonstrated bugs \+ root causes\/tests/i,
+      expect(text, `${label}: P2 must keep deliver agreed outcome and required-repair path`).toMatch(
+        /2\. \*\*Scoped fixes\*\* \(deliver agreed outcome \+ real bug\/root fixes & tests/i,
       );
-      expect(text, `${label}: P2 must make zero edits explicit on verified working code`).toMatch(
-        /verified working code = zero edits, no speculative hardening, no unsolicited extras\/TODOs/i,
+      expect(text, `${label}: P2 must scope zero edits to verified-working rewrite review`).toMatch(
+        /verified-working rewrite review = zero edits, no speculative hardening, no unsolicited extras\/TODOs/i,
       );
     }
 
@@ -272,6 +273,12 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       expect(text, `${label}: missing opt-in CEO surfacing for strategic opportunities and optional hardening`).toMatch(
         /Surface genuinely high-value strategic opportunities or optional defensive hardening to the lead\/user as opt-in `?TASTE DECISION`? \(`?d<n>`?\) proposals/i,
       );
+      expect(text, `${label}: ceo-phase no-provisional-apply must cover speculative defensive hardening`).toMatch(
+        /never provisionally apply optional adjacent extras into accepted scope or `?TODOS\.md`?, nor speculative defensive hardening on verified working code/i,
+      );
+      expect(text, `${label}: ceo-phase inline outside voice must carry verified-working no-op rule`).toMatch(
+        /rewrite\/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits \(a strict no-op\) is complete/i,
+      );
     }
 
     for (const { label, text } of variants(
@@ -280,7 +287,10 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       '.agents/skills/gstack-autoplan/sections/eng-phase.md',
     )) {
       expect(text, `${label}: missing strict no-op rule in eng execution precision`).toMatch(
-        /already-working capability whose contract and tests pass with zero demonstrated failure, \*\*zero source edits \(a strict no-op\)\*\* is a complete, first-class outcome/i,
+        /existing working capability needs a rewrite\/refactor and verification confirms it already satisfies its contract and tests with zero demonstrated failure, \*\*zero source edits \(a strict no-op\)\*\* is a complete, first-class outcome/i,
+      );
+      expect(text, `${label}: eng-phase inline outside voice must carry verified-working no-op rule`).toMatch(
+        /rewrite\/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits \(a strict no-op\) is complete — do not flag speculative defensive hardening/i,
       );
       expect(text, `${label}: missing ban on speculative defensive hardening in eng phase`).toMatch(
         /do not invent speculative defensive hardening \(extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules\) solely to make a change/i,
@@ -307,10 +317,33 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
     }
 
     for (const { label, text } of variants(
+      'autoplan/sections/intake-and-preflight.md.tmpl',
+      'autoplan/sections/intake-and-preflight.md',
+      '.agents/skills/gstack-autoplan/sections/intake-and-preflight.md',
+    )) {
+      expect(text, `${label}: intake auto-decide must exempt speculative defensive hardening on verified working code`).toMatch(
+        /never auto-take speculative defensive hardening on verified working code/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/phase-close.md.tmpl',
+      'autoplan/sections/phase-close.md',
+      '.agents/skills/gstack-autoplan/sections/phase-close.md',
+    )) {
+      expect(text, `${label}: phase-close must not provisionally apply speculative defensive hardening`).toMatch(
+        /nor speculative defensive hardening on verified working code/i,
+      );
+    }
+
+    for (const { label, text } of variants(
       'autoplan/sections/gate-and-completion.md.tmpl',
       'autoplan/sections/gate-and-completion.md',
       '.agents/skills/gstack-autoplan/sections/gate-and-completion.md',
     )) {
+      expect(text, `${label}: gate must govern optional defensive hardening surfaced as d<n>`).toMatch(
+        /same rule governs any optional defensive hardening surfaced as `?d<n>`?/i,
+      );
       expect(text, `${label}: gate must prevent bulk rec from auto-adding speculative hardening`).toMatch(
         /never auto-adds unrequested extras or speculative hardening/i,
       );
@@ -342,12 +375,32 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       expect(text, `${label}: Section 5 must not contain bare missing defensive checks trigger`).not.toContain(
         'Under-engineering: happy-path fragility or missing defensive checks.',
       );
-      expect(text, `${label}: Section 5 must bound under-engineering to changed/broken paths and ban speculative hardening`).toMatch(
-        /Under-engineering: demonstrated happy-path fragility or missing checks on changed or broken paths \(never invent speculative defensive hardening on already-working untouched modules; surface optional hardening as opt-in only\)/i,
+      expect(text, `${label}: Section 5 must bound under-engineering to new/changed/broken paths and ban speculative hardening`).toMatch(
+        /Under-engineering: demonstrated happy-path fragility or missing checks on new, changed, or broken paths \(never invent speculative defensive hardening on already-working untouched modules; surface optional hardening as opt-in only\)/i,
       );
       expect(text, `${label}: Section 6 must forbid speculative tests on untouched working modules for a verified no-op`).toMatch(
         /On a verified no-op where existing behavior already passes its contract and tests with zero demonstrated failure, do not invent extra tests on untouched working modules/i,
       );
     }
+
+    // Blind dual-voice and unattended gstack-autoplan reviewer prompts also carry the rule
+    const resultFmt = flat(RESULT_FORMAT('eng', 'abc', '/tmp/r.md'));
+    expect(resultFmt, 'RESULT_FORMAT must carry verified-working no-op rule').toMatch(
+      /existing working capability needs a rewrite\/refactor and verification shows it passes its contract and tests with zero demonstrated failure, zero source edits \(a strict no-op\) is a complete outcome/i,
+    );
+    expect(resultFmt, 'RESULT_FORMAT must keep demonstrated bug repairs complete').toMatch(
+      /when verification demonstrates a real bug, failing test, or violated contract, flag the defect, root cause, and focused regression test/i,
+    );
+    const driverText = flat(read('autoplan/DRIVER.md'));
+    expect(driverText, 'autoplan/DRIVER.md must embed updated RESULT_FORMAT').toMatch(
+      /zero source edits \(a strict no-op\) is a complete outcome/i,
+    );
+    const snapshotText = flat(read('bin/gstack-autoplan-snapshot.ts'));
+    expect(snapshotText, 'NATIVE_REVIEWS.ceo must carry verified-working no-op rule').toMatch(
+      /zero source edits \(a strict no-op\) is complete — surface optional hardening as opt-in only, never required scope/i,
+    );
+    expect(snapshotText, 'NATIVE_REVIEWS.eng must carry verified-working no-op rule').toMatch(
+      /zero source edits \(a strict no-op\) is complete — do not flag speculative defensive hardening or extra tests on untouched working modules/i,
+    );
   });
 });
