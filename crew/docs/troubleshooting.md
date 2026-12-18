@@ -640,6 +640,18 @@ not written.
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
 
+<a id="review-finish-token-missing"></a>
+### `REVIEW_FINISH_TOKEN_MISSING`
+
+**Meaning.** `gstack-review-log` received a completed `/ship` review row
+(`skill: "review"`, `via: "ship"`, `completed: true`) without a `--finish <token>`
+argument. Without the matching start token from `gstack-review-log --start review`,
+the logger cannot bind the reviewed working tree, which would leave an uncaptured
+row that breaks convergence verification and Step 11.5. Nothing was written.
+
+**Fix.** Pass `--finish <token>` using the UUID printed by `gstack-review-log --start review`
+(or stored in `pass-manifest.json` under `log_starts`) and rerun `gstack-review-log`.
+
 <a id="gate-rev-stale"></a>
 ### `GATE_REV_STALE`
 

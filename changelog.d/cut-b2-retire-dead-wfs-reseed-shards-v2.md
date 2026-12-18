@@ -1,3 +1,0 @@
-- Retired the one-off `measure-journal-read.yml` workflow and redundant `pr-title-sync.yml` workflow while keeping `bin/gstack-pr-title-rewrite.sh` and `crew/scripts/measure-journal-read.ts` intact.
-- Refreshed `scripts/free-test-durations.json` with measured durations for all previously unseeded Linux test files so CI shard packing stays balanced.
-- Updated `ciAtHead` in `lib/ship-queue.ts` (via `lib/ci-advisory.ts`) to treat learning-only CI observers and ordinary pull-request no-op eval summary wrappers as advisory while keeping all required branch checks, security workflows, bot checks, and paid eval dispatch gates blocking.
