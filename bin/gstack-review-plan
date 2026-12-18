@@ -246,21 +246,32 @@ function main(): number {
   const tiersSetting = runScriptSync(path.join(binDir, 'gstack-config'), ['get', 'review_effort_tiers'], { encoding: 'utf8', timeout: 15_000 });
   const auditEffort = has('--no-tiers') || (tiersSetting.stdout ?? '').trim() === 'off' ? 'host' : 'light';
   const { added, diffLines, paths, deleted, stampOnly, perPath, registry } = collected;
+  const postReview = has('--post-review');
+  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  const branchCleanForBounded = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.unconsumed_starts.length === 0 && branchSummary.rejected_ship_holds.length === 0)) && !has('--blocking-open');
+  const continuityRangeBase = !rangeBase && !postReview && !has('--force') && pass === 0 && last === 'none' && branchCleanForBounded
+    && taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && taskContinuity.decision.verified_diff_base
+    ? taskContinuity.decision.verified_diff_base
+    : undefined;
+  const effectiveRangeBase = rangeBase ?? continuityRangeBase;
   let fixRange: { base: string; runtime_lines: number | null; error?: string; touched_gate?: true; ruled?: string[] } | undefined;
+  let continuityBoundedReady = false;
   let routed: ReturnType<typeof ruledEdits> | null = null;
   let ruledAll = false;
   let stamps = new Set<string>();
   let own: string | null = null;
-  if (rangeBase) {
-    const unread = (error: string) => ({ base: rangeBase, runtime_lines: null, error });
-    const resolved = git(['rev-parse', '--verify', '--quiet', `${rangeBase}^{commit}`])?.trim();
+  if (effectiveRangeBase) {
+    const unread = (error: string) => ({ base: effectiveRangeBase, runtime_lines: null, error });
+    const resolved = git(['rev-parse', '--verify', '--quiet', `${effectiveRangeBase}^{commit}`])?.trim();
     if (!resolved) fixRange = unread('not a commit in this repository');
     else if (git(['merge-base', '--is-ancestor', resolved, 'HEAD']) === null) fixRange = unread('not an ancestor of HEAD');
     else if (git(['diff', '--quiet', 'HEAD', '--']) === null || collected.untracked.length) fixRange = unread('uncommitted or untracked edits: commit the fixes first');
     else if (!(own = ownChangeSince(root, ref, resolved, 'HEAD'))) fixRange = unread('git could not build the PR\'s own change since the range base');
     else {
       const commit = collectCommit(root, resolved, own);
-      const range = classifyDiff({ ...commit, registry, scope: scopeOf([resolved, '--head', own]), gateTagged: gateTagsOf(['--commit', own]), ...riskPaths, ...(active ? { excluded: active.excluded } : {}) });
+      const rangeScope = scopeOf([resolved, '--head', own]);
+      const rangeGateTags = gateTagsOf(['--commit', own]);
+      const range = classifyDiff({ ...commit, registry, scope: rangeScope, gateTagged: rangeGateTags, ...riskPaths, ...(active ? { excluded: active.excluded } : {}) });
       const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
       stamps = edits.length ? new Set(stampPathsSince(root, ref, resolved, own, head)) : stamps;
       const toRule = commit.paths.filter(p => !stamps.has(p) && !active?.excluded.has(p));
@@ -270,21 +281,31 @@ function main(): number {
       ruledAll = !!routed && routed.ruled.size === toRule.length && !tagsBeyond(routed.ruled);
       fixRange = range.errors.length ? unread([...range.errors.slice(0, 5).map(e => `${e.code} ${e.input}`), ...(range.errors.length > 5 ? [`+${range.errors.length - 5} more`] : [])].join('; '))
         : !commit.paths.length ? unread('the fix range is empty: commit the fix after the range base (a base merge alone is not the PR\'s own change)')
-        : ruledAll ? { base: rangeBase, runtime_lines: 0, ruled: [...routed!.ruled.keys()].sort() }
-        : { base: rangeBase, runtime_lines: range.runtimeLines, ...(range.class === 'gate' ? { touched_gate: true as const } : {}) };
+        : ruledAll ? { base: effectiveRangeBase, runtime_lines: 0, ruled: [...routed!.ruled.keys()].sort() }
+        : { base: effectiveRangeBase, runtime_lines: range.runtimeLines, ...(range.class === 'gate' ? { touched_gate: true as const } : {}) };
+      if (continuityRangeBase && !rangeBase) {
+        const deltaTargeted = targetedClasses({ ...commit, scope: rangeScope, gateTagged: rangeGateTags, ...(active ? { excluded: active.excluded } : {}) });
+        continuityBoundedReady = Boolean(
+          !fixRange.error && !fixRange.touched_gate && fixRange.runtime_lines !== null && fixRange.runtime_lines > 0
+          && range.class !== 'gate' && range.risk.length === 0 && (rangeGateTags ?? 0) === 0
+          && deltaTargeted.classes.length === 0,
+        );
+        if (!continuityBoundedReady) fixRange = undefined;
+      }
     }
   }
   const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const patch = collected.mergeBase ? targetedPatchId(process.cwd(), collected.mergeBase) : 'none';
   const brief = targetedBriefSha();
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
-  const postReview = has('--post-review');
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
+    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || Boolean(continuityBoundedReady && taskContinuity?.carried_history?.voice_covered), reviewedNumbers: flag('--reviewed-numbers'),
   };
-  const planHistoryInput = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
+  const planHistoryInput = continuityBoundedReady
+    ? { priorRounds: Math.max(0, effectivePriorRounds - 1), priorFull: Math.max(0, effectivePriorFull - 1), fullPasses: 1, last: 'full' as const, fixedBlocking: false, fixedBelow: true, blockingOpen: false, touchedGate: false, pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview: false }
+    : { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
   let plan = planReview({
     ...planBaseInput,
     history: planHistoryInput,
@@ -319,7 +340,6 @@ function main(): number {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
-  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
   const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
   const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
   const predNeedsVoices = needsNativeVoice || needsOutsideVoice;

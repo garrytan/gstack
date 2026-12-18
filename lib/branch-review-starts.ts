@@ -113,6 +113,17 @@ export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff
   return false;
 }
 
+function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
+  if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
+  const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const hasFindingsArray = Array.isArray(row.findings) && row.findings.length > 0;
+  const scalarIssue = rawSt === 'issues_found' || rawSt === 'issues_open'
+    || (typeof row.critical === 'number' && row.critical > 0)
+    || (typeof row.findings_open === 'number' && row.findings_open > 0)
+    || (typeof row.unresolved === 'number' && row.unresolved > 0);
+  return scalarIssue && !hasFindingsArray && rowOpenBlockers(row, outsideDiff).length === 0;
+}
+
 export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
@@ -624,7 +635,7 @@ export function readShipReviewRows(
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row, outsideDiff)) mergedVoiceAnonBlocking.add(cov.key);
+      if (vEff.failed || hasUnlocatedVoiceIssue(vEff.row, outsideDiff)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -773,7 +784,7 @@ export function hasUnlocatedVoiceBlockerAt(
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
     if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    if (eff.failed || rowHasAnonymousOpenBlocker(eff.row, outsideDiff)) return true;
+    if (eff.failed || hasUnlocatedVoiceIssue(eff.row, outsideDiff)) return true;
   }
   return false;
 }
