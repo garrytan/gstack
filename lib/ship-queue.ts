@@ -414,16 +414,22 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   const prBranch = typeof info.headRefName === 'string' && info.headRefName.trim() ? info.headRefName.trim() : undefined;
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
   const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
-  const capStop = receipt.ok
-    ? unresolvedCapStopAt(ctx.repoRoot, process.env, {
+  const capStop = (() => {
+    if (!receipt.ok) return { blocked: false as const };
+    const heads = [head, ...(receipt.receipt.head.toLowerCase() !== head.toLowerCase() ? [receipt.receipt.head] : [])];
+    for (const h of heads) {
+      const check = unresolvedCapStopAt(ctx.repoRoot, process.env, {
         branch: prBranch,
         requireBranch: hasHeadRefNameKey,
         requireResolvedBranch: true,
-        head,
+        head: h,
         body: info.body ?? '',
         base: ctx.base,
-      })
-    : { blocked: false as const };
+      });
+      if (check.blocked) return check;
+    }
+    return { blocked: false as const };
+  })();
   const waveHold = receipt.ok && prBranch?.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, prBranch, ctx.remote ?? 'origin') : null;
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);

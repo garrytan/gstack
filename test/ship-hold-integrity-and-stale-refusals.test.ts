@@ -1859,4 +1859,202 @@ describe('cross-cutting stop propagation, ceiling parity, and hold verification 
       cleanupRestamp(fx.repo);
     }
   }, 60_000);
+
+  test('approval store probePath, v2+ tolerance, cross-store id isolation, cmdCarry from-stop, cmdStop tree parity, and cmdVerify --root', () => {
+    const fx = makeFixture('feature/p6-store-and-receipt');
+    const rec = fx.runBin(APPROVALS, [
+      'add', '--scope', 'ship_hold', '--outcome', 'approved',
+      '--by', 'Owner', '--ask', 'Init?', '--words', 'approved',
+    ]);
+    expect(rec.code, rec.err).toBe(0);
+    const appDir = path.join(fx.projDir, 'approvals');
+    const jsonlFile = fs.readdirSync(appDir).find(f => f.endsWith('.jsonl'))!;
+    const jsonlPath = path.join(appDir, jsonlFile);
+    const validLine = fs.readFileSync(jsonlPath, 'utf8');
+
+    // 1. Future schema_version=2 row is forward-compatible and does not block the branch
+    fs.writeFileSync(jsonlPath, validLine + JSON.stringify({ schema_version: 2, id: 'a-v2', future_field: true }) + '\n');
+    expect(readActiveRejectedShipHolds(fx.repo, fx.env, fx.branch, { requireBranch: true })).toEqual([]);
+
+    // 2. Non-canonical outcome ('REJECTED') on schema_version=1 fails closed with APPROVAL_RECORD_UNREADABLE
+    fs.writeFileSync(jsonlPath, JSON.stringify({ schema_version: 1, id: 'a-bad', scope: 'ship_hold', outcome: 'REJECTED', recorded_at: '2026-12-17T00:00:00Z', by: 'Owner', ask: 'a', words: 'w' }) + '\n');
+    const badOut = readActiveRejectedShipHolds(fx.repo, fx.env, fx.branch, { requireBranch: true });
+    expect(badOut.length).toBe(1);
+    expect(badOut[0]!.id).toBe('APPROVAL_RECORD_UNREADABLE');
+
+    // 3. Dangling symlink in approval store fails closed instead of silently returning []
+    fs.rmSync(jsonlPath, { force: true });
+    fs.symlinkSync(path.join(fx.root, 'missing-target.jsonl'), jsonlPath);
+    const dangling = readActiveRejectedShipHolds(fx.repo, fx.env, fx.branch, { requireBranch: true });
+    expect(dangling.length).toBe(1);
+    expect(dangling[0]!.id).toBe('APPROVAL_RECORD_UNREADABLE');
+    fs.rmSync(jsonlPath, { force: true });
+
+    // 4. Local non-rejected row sharing id with mirrored rejected ship_hold cannot mask the mirrored hold
+    const mirrorDir = path.join(fx.root, 'mirror-approvals');
+    const mirrorSlugDir = path.join(mirrorDir, fx.slug);
+    fs.mkdirSync(mirrorSlugDir, { recursive: true });
+    const sharedId = 'a-shared-id-1';
+    fs.writeFileSync(path.join(mirrorSlugDir, jsonlFile), JSON.stringify({
+      schema_version: 1, id: sharedId, date: '2026-12-17', scope: 'ship_hold', outcome: 'rejected',
+      by: 'Owner', ask: 'Hold?', words: 'hold this PR', pending: 'none', source: 'manual', branch: fx.branch, recorded_at: '2026-12-17T01:00:00Z',
+    }) + '\n');
+    fs.writeFileSync(jsonlPath, JSON.stringify({
+      schema_version: 1, id: sharedId, date: '2026-12-17', scope: 'unrelated_note', outcome: 'pending',
+      by: 'Owner', ask: 'Note?', words: 'pending note', pending: 'none', source: 'manual', branch: fx.branch, recorded_at: '2026-12-17T02:00:00Z',
+    }) + '\n');
+    const envWithMirror = { ...fx.env, GSTACK_APPROVALS_DIR: mirrorDir, GSTACK_APPROVALS_MIRROR: '1', GSTACK_CAPY: '1' };
+    const crossHolds = readActiveRejectedShipHolds(fx.repo, envWithMirror, fx.branch, { requireBranch: true });
+    expect(crossHolds.map(h => h.id)).toEqual([sharedId]);
+    fs.rmSync(jsonlPath, { force: true });
+    fs.rmSync(mirrorDir, { recursive: true, force: true });
+
+    // 5. cmdCarry (from !== head) blocks carrying receipt past a preserved stop on from, cmdStop matches empty commit by tree, and cmdVerify --root enforces body stop from outside repo
+    const t1 = '2026-12-17T09:00:00Z';
+    fx.appendCleanReview(fx.c1, 1, t1);
+    const receiptBody = path.join(fx.root, 'carry-body.md');
+    expect(fx.writeCleanReceipt(fx.c1, receiptBody).code).toBe(0);
+    fx.writeLedger(
+      [{ id: 'p1', round_kind: 'full', head: fx.c1.head, tree: fx.c1.tree, wtree: fx.c1.tree, started_at: t1, completed_at: t1, status: 'clean', blocking_open: [], evidence_paths: [], source: 'dispatch' }],
+      [{ at: '2026-12-17T09:05:00Z', head: fx.c1.head, tree: fx.c1.tree, wtree: fx.c1.tree, rounds: 1, cap: 2, reason: 'stop_churning: repeated churn on from head', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal', soft_stop_refusal: true }],
+    );
+    // Empty commit preserves tree -> cmdStop still propagates stop_churning
+    fx.git(['commit', '--allow-empty', '-m', 'empty amend']);
+    const stopBody = path.join(fx.root, 'stop-empty.md');
+    fs.writeFileSync(stopBody, '# PR\n');
+    const stopEmptyRes = fx.runBin(SHIP_RECEIPT, ['stop', '--body', stopBody, '--run', 'r-empty', '--since', '2026-12-17T08:55:00Z']);
+    expect(stopEmptyRes.code, stopEmptyRes.err).toBe(0);
+    expect(receiptRuns(fs.readFileSync(stopBody, 'utf8')).at(-1)?.reason).toContain('stop_churning');
+
+    // Non-product test-only commit advances head/tree -> cmdCarry MUST still refuse because from head has preserved stop
+    fx.git(['update-ref', 'refs/remotes/origin/main', 'main']);
+    fx.commit('test/non-product.test.ts', 'export const ok = true;\n', 'test-only change');
+    const carryRes = fx.runBin(SHIP_RECEIPT, ['carry', '--body', receiptBody, '--dry-run']);
+    expect(carryRes.code).toBe(3);
+    expect(carryRes.err).toContain('RECEIPT_CARRY_REFUSED');
+    expect(carryRes.err).toContain('stop_churning');
+
+    // cmdVerify invoked from outside the repo with --root honors PR-body permanent stop
+    const origText = fs.readFileSync(receiptBody, 'utf8');
+    const stoppedVerifyBody = path.join(fx.root, 'verify-stopped.md');
+    fs.writeFileSync(stoppedVerifyBody, origText.replace(
+      /(```gstack-ship-receipt[\s\S]*?\n```)/,
+      '$1\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'perm-1', head: fx.c1.head, mark: 'stop', reason: 'stop_anti_hindsight_violation: tamper' }) + '\n```',
+    ));
+    const outsideVerify = runScriptSync(SHIP_RECEIPT, ['verify', '--root', fx.repo, '--body', stoppedVerifyBody], {
+      cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: fx.env,
+    });
+    expect(outsideVerify.status).not.toBe(0);
+    expect(outsideVerify.stderr + outsideVerify.stdout).toContain('stop_retroactive_unlock_forbidden');
+  }, 60_000);
+
+  test('wave head-mismatch fails closed, land & landDirect re-fetch PR body pre-merge TOCTOU, and pre-lock refusal preserves pushing lock', () => {
+    const fx = trainFixture({ ...TRAIN_POLICY, release_tool: null, release_outputs: [], min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } });
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
+    const prevApprovalsMirror = process.env.GSTACK_APPROVALS_MIRROR;
+    const prevCapy = process.env.GSTACK_CAPY;
+    const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+    const prevApprovalsDir = process.env.GSTACK_APPROVALS_DIR;
+    try {
+      wrapLand(fx);
+      const aHead = fragmentPr(fx, '40', '- #40 p6 test\n');
+      const holdEnv: Record<string, string> = {
+        ...process.env as Record<string, string>,
+        ...fx.repo.env,
+        ...fx.env,
+        GSTACK_STATE_ROOT: fx.state,
+        GSTACK_APPROVALS_MIRROR: '0',
+        GSTACK_CAPY: '0',
+      };
+      delete holdEnv.GSTACK_PROJECT_SLUG;
+      delete holdEnv.GSTACK_APPROVALS_DIR;
+      process.env.GSTACK_STATE_ROOT = fx.state;
+      process.env.GSTACK_APPROVALS_MIRROR = '0';
+      process.env.GSTACK_CAPY = '0';
+      delete process.env.GSTACK_PROJECT_SLUG;
+      delete process.env.GSTACK_APPROVALS_DIR;
+
+      const makeCtx = (extraGh?: (args: string[]) => { ok: boolean; out: string; err: string } | null) => ({
+        repoRoot: fx.repo.work,
+        base: 'main',
+        remote: 'origin',
+        gh: (args: string[]) => {
+          if (extraGh) { const ov = extraGh(args); if (ov) return ov; }
+          const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+          return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+        },
+      } as any);
+
+      // 1. Wave constituent head mismatch (live head !== frozen c.head) fails closed with QUEUE_WAVE_MOVED
+      const repoId = repoIdentity(fx.repo.work);
+      persistQueueRecord(fx.repo.work, [{
+        schema: 1, kind: 'wave', repo_key: repoId.key, nonce: 'wmove1', base: 'main',
+        base_sha: fx.repo.git('rev-parse', 'origin/main'), area: 'core', branch: 'wave/wmove1',
+        head: aHead, state: 'built', conflict: null, effects: [],
+        constituents: [{ pr: '40', head: 'a'.repeat(40), area: 'core', merge_commit: aHead }],
+        created_at: '2026-12-17T00:00:00Z', updated_at: '2026-12-17T00:00:00Z',
+      } as any], { remote: 'origin' });
+      const movedWave = checkWaveConstituentHoldsForContext(makeCtx(), 'wave/wmove1', 'origin', repoId.keys);
+      expect(movedWave?.code).toBe('QUEUE_WAVE_MOVED');
+      expect(movedWave?.message).toContain('moved from frozen pin');
+
+      // 2. Standalone land re-fetches PR body after waitChecks and catches a mid-wait PR-body permanent stop
+      const journalDir = path.join(fx.repo.work, '.gstack', 'tmp', 'ship-queue', 'land');
+      fs.mkdirSync(journalDir, { recursive: true });
+      const baseSha = fx.repo.git('rev-parse', 'origin/main');
+      fs.writeFileSync(path.join(journalDir, '40.json'), JSON.stringify({
+        schema_version: 1, pr: '40', branch: 'pr-40', reviewed_pin: aHead,
+        last_pushed_head: aHead, stamp_commit: aHead, stamp_tree: fx.repo.git('rev-parse', aHead + '^{tree}'),
+        base_sha: baseSha, version: '1.2.4.0', date: '2026-12-17', restamps: 0, phase: 'pushed',
+      }));
+      let prViewCalls = 0;
+      let mergeCalled = false;
+      const landToctou = land(makeCtx(args => {
+        if (args[0] === 'pr' && args[1] === 'merge') { mergeCalled = true; return { ok: false, out: '', err: 'unexpected merge' }; }
+        if (args[0] === 'pr' && args[1] === 'view' && args[2] === '40') {
+          prViewCalls += 1;
+          const r = spawnSync('gh', args, { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+          if (prViewCalls >= 2) {
+            const obj = JSON.parse(r.stdout);
+            const withStop = String(obj.body ?? '').replace(
+              /(```gstack-ship-receipt[\s\S]*?\n```)/,
+              '$1\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'mid-wait-stop', head: aHead, mark: 'stop', reason: 'stop_anti_hindsight_violation: mid-wait stop' }) + '\n```',
+            );
+            return { ok: true, out: JSON.stringify({ ...obj, body: withStop }), err: '' };
+          }
+          return { ok: r.status === 0, out: r.stdout ?? '', err: r.stderr ?? '' };
+        }
+        return null;
+      }), { pr: '40' });
+      expect(prViewCalls, JSON.stringify(landToctou)).toBeGreaterThanOrEqual(2);
+      expect(mergeCalled).toBe(false);
+      expect(landToctou.ok).toBe(false);
+      expect(landToctou.failure?.message).toContain('stop_retroactive_unlock_forbidden');
+      expect(readLock(fx.repo.work, 'origin').state).toBe('released');
+
+      // 3. Pre-lock refusal in standalone land preserves an active 'pushing' lock (releases only 'waiting')
+      const addHold40 = runScriptSync(APPROVALS, [
+        'add', '--branch', 'pr-40', '--scope', 'ship_hold', '--outcome', 'rejected',
+        '--by', 'Owner', '--ask', 'Hold #40?', '--words', 'hold pr-40',
+      ], { cwd: fx.repo.work, encoding: 'utf8', timeout: 30_000, env: holdEnv });
+      expect(addHold40.status, addHold40.stderr).toBe(0);
+      const lockCur = readLock(fx.repo.work, 'origin');
+      expect(writeLock(fx.repo.work, lockCur.sha, {
+        pr: '40', holder: 'other-proc:99', started_at: '2026-12-17T00:00:00Z', phase: 'pushing', journal: '.gstack/tmp/ship-queue/land/40.json',
+      }, 'origin').ok).toBe(true);
+      const pushingRes = land(makeCtx(), { pr: '40' });
+      expect(pushingRes.ok).toBe(false);
+      expect(pushingRes.failure?.message).toContain('ship_hold');
+      const lockAfter = readLock(fx.repo.work, 'origin');
+      expect(lockAfter.state).toBe('held');
+      if (lockAfter.state === 'held') expect(lockAfter.lock.phase).toBe('pushing');
+    } finally {
+      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
+      if (prevApprovalsMirror === undefined) delete process.env.GSTACK_APPROVALS_MIRROR; else process.env.GSTACK_APPROVALS_MIRROR = prevApprovalsMirror;
+      if (prevCapy === undefined) delete process.env.GSTACK_CAPY; else process.env.GSTACK_CAPY = prevCapy;
+      if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+      if (prevApprovalsDir === undefined) delete process.env.GSTACK_APPROVALS_DIR; else process.env.GSTACK_APPROVALS_DIR = prevApprovalsDir;
+      cleanupRestamp(fx.repo);
+    }
+  }, 60_000);
 });

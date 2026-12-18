@@ -469,6 +469,15 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: 'rewrite the PR title or the opening lines of its body, or pass land --body-file <file> with the plain lines to use; then rerun land' });
     lines.push(...messageLines(msg));
     if (o.dryRun) return { ok: true, run, lines: [...lines, `DRY-RUN: nothing merged (would run gh pr merge ${o.pr} --${msg.method} --match-head-commit ${o.pin} with the SUBJECT and BODY above)`] };
+    const liveInfo = view(ctx, o.pr);
+    if ('code' in liveInfo) return fail(lines, liveInfo);
+    if (liveInfo.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${liveInfo.state}` });
+    if (liveInfo.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head moved to ${liveInfo.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
+    if (liveInfo.baseRefName && liveInfo.baseRefName !== ctx.base) return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${liveInfo.baseRefName}, not ${ctx.base}` });
+    const preMergeStop = unresolvedCapStopAt(root, process.env, { branch: liveInfo.headRefName, requireBranch: true, head: o.pin, body: liveInfo.body ?? '', base: ctx.base });
+    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
+    const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, liveInfo.headRefName, remote, keys);
+    if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     if (o.repair) {
       if (!rebuildFromNotes(root, remote).fetched) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch refs/notes/gstack-trains under the land lock, so the freeze's repair slot cannot be read; nothing merged`, fix: 'fix the fetch, then rerun land' });
       const frozen = activeFreeze(keys);
@@ -482,11 +491,6 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       }
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
-
-    const preMergeStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: o.pin, body: info.body ?? '', base: ctx.base });
-    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
-    const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
-    if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     const lost = held!.set('merging');
     if (lost) return fail(lines, lost);
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));

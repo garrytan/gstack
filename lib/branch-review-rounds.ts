@@ -172,22 +172,46 @@ function claimSlugForWrite(cwd: string, env: Env): string {
   return slugFromEnvironment(resolveStateRoot(env), cwd, { scope: 'repository', env }) || resolveSlug(cwd, env);
 }
 
+const VALID_APPROVAL_OUTCOMES = new Set(['approved', 'rejected', 'pending', 'standing']);
+
+function probePath(p: string): 'exists' | 'absent' | 'unreadable' {
+  try {
+    fs.lstatSync(p);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unreadable';
+  }
+  try {
+    fs.statSync(p);
+    return 'exists';
+  } catch {
+    return 'unreadable';
+  }
+}
+
 function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env: Env): boolean {
   const file = `${branchKey(branch)}.jsonl`;
-  if (fs.existsSync(path.join(stateRoot, 'projects', slug, 'approvals', file))) return true;
-  if (env.GSTACK_APPROVALS_DIR && fs.existsSync(env.GSTACK_APPROVALS_DIR)) {
-    if (fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, slug, file))) return true;
-    try {
-      for (const ent of fs.readdirSync(env.GSTACK_APPROVALS_DIR)) {
-        if (fs.existsSync(path.join(env.GSTACK_APPROVALS_DIR, ent, file))) return true;
-      }
-    } catch { return true; }
+  const primaryDir = path.join(stateRoot, 'projects', slug, 'approvals');
+  if (probePath(primaryDir) === 'unreadable' || probePath(path.join(primaryDir, file)) !== 'absent') return true;
+  if (env.GSTACK_APPROVALS_DIR) {
+    const dirState = probePath(env.GSTACK_APPROVALS_DIR);
+    if (dirState === 'unreadable') return true;
+    if (dirState === 'exists') {
+      if (probePath(path.join(env.GSTACK_APPROVALS_DIR, slug, file)) !== 'absent') return true;
+      try {
+        for (const ent of fs.readdirSync(env.GSTACK_APPROVALS_DIR)) {
+          if (probePath(path.join(env.GSTACK_APPROVALS_DIR, ent, file)) !== 'absent') return true;
+        }
+      } catch { return true; }
+    }
   }
   const projectsDir = path.join(stateRoot, 'projects');
-  if (fs.existsSync(projectsDir)) {
+  const projState = probePath(projectsDir);
+  if (projState === 'unreadable') return true;
+  if (projState === 'exists') {
     try {
       for (const ent of fs.readdirSync(projectsDir)) {
-        if (fs.existsSync(path.join(projectsDir, ent, 'approvals', file))) return true;
+        const entAppDir = path.join(projectsDir, ent, 'approvals');
+        if (probePath(entAppDir) === 'unreadable' || probePath(path.join(entAppDir, file)) !== 'absent') return true;
       }
     } catch { return true; }
   }
@@ -649,6 +673,64 @@ export function readAuthorizedReadOnlyReview(
  * and only clears a hold when a later genuine non-gstack owner approval in the owner's
  * own words explicitly approves the same scope.
  */
+function readValidatedApprovalHoldRows(
+  storeFiles: readonly string[],
+  env: Env,
+): { rows: Array<ReturnType<typeof readRecord>['rows'][number]> } | { error: string } {
+  const rows: Array<ReturnType<typeof readRecord>['rows'][number]> = [];
+  const seenExact = new Set<string>();
+  for (const file of storeFiles) {
+    const fileState = probePath(file);
+    if (fileState === 'unreadable') return { error: `unreadable approval store path ${path.basename(file)}` };
+    if (fileState === 'absent') {
+      if (probePath(path.dirname(file)) === 'unreadable') {
+        return { error: `unreadable approval store directory for ${path.basename(file)}` };
+      }
+      continue;
+    }
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+    const rawLines = raw.split('\n');
+    for (let idx = 0; idx < rawLines.length; idx += 1) {
+      const line = rawLines[idx]!;
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch (err) {
+        return { error: `corrupt JSONL line ${idx + 1} in ${path.basename(file)} (${err instanceof Error ? err.message : String(err)})` };
+      }
+      const row = parsed as Record<string, unknown> | null;
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        return { error: `malformed approval row at line ${idx + 1} in ${path.basename(file)}` };
+      }
+      if (typeof row.schema_version === 'number' && Number.isInteger(row.schema_version) && row.schema_version > 1) {
+        continue;
+      }
+      if (
+        row.schema_version !== 1
+        || typeof row.id !== 'string' || !row.id.trim()
+        || typeof row.scope !== 'string'
+        || typeof row.recorded_at !== 'string'
+        || typeof row.outcome !== 'string' || !VALID_APPROVAL_OUTCOMES.has(row.outcome)
+      ) {
+        return { error: `malformed approval row at line ${idx + 1} in ${path.basename(file)}` };
+      }
+      const typed = row as unknown as ReturnType<typeof readRecord>['rows'][number];
+      if (!isAuthoritativeForChannel(typed, env)) continue;
+      const dedupKey = JSON.stringify([typed.id, typed.scope, typed.outcome, typed.recorded_at, typed.by ?? '', typed.words ?? '', typed.source ?? '', (typed as any).words_by ?? '']);
+      if (seenExact.has(dedupKey)) continue;
+      seenExact.add(dedupKey);
+      rows.push(typed);
+    }
+  }
+  return { rows };
+}
+
 export function readActiveRejectedShipHolds(
   cwd: string,
   env: Env = process.env,
@@ -708,71 +790,19 @@ export function readActiveRejectedShipHolds(
       recorded_at: '',
     }];
   }
-  const storeFiles = [...new Set([loc.file, loc.mirror, ...(loc.read_also ?? [])].filter((f): f is string => Boolean(f)))];
-  for (const file of storeFiles) {
-    if (!fs.existsSync(file)) continue;
-    let raw: string;
-    try {
-      raw = fs.readFileSync(file, 'utf8');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return [{
-        id: 'APPROVAL_RECORD_UNREADABLE',
-        scope: 'ship_hold',
-        by: 'approval-store',
-        ask: `approval store read failed (${msg}); refusing to skip shipping hold check`,
-        words: msg,
-        recorded_at: '',
-      }];
-    }
-    const rawLines = raw.split('\n');
-    for (let idx = 0; idx < rawLines.length; idx += 1) {
-      const line = rawLines[idx]!;
-      if (!line.trim()) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch (err) {
-        const detail = `corrupt JSONL line ${idx + 1} in ${path.basename(file)} (${err instanceof Error ? err.message : String(err)})`;
-        return [{
-          id: 'APPROVAL_RECORD_UNREADABLE',
-          scope: 'ship_hold',
-          by: 'approval-store',
-          ask: `approval store integrity check failed (${detail}); refusing to skip shipping hold check`,
-          words: detail,
-          recorded_at: '',
-        }];
-      }
-      const row = parsed as Record<string, unknown> | null;
-      if (!row || typeof row !== 'object' || Array.isArray(row) || row.schema_version !== 1 || typeof row.id !== 'string' || !row.id.trim()) {
-        const detail = `malformed approval row at line ${idx + 1} in ${path.basename(file)}`;
-        return [{
-          id: 'APPROVAL_RECORD_UNREADABLE',
-          scope: 'ship_hold',
-          by: 'approval-store',
-          ask: `approval store integrity check failed (${detail}); refusing to skip shipping hold check`,
-          words: detail,
-          recorded_at: '',
-        }];
-      }
-    }
-  }
-  let rows: ReturnType<typeof readRecord>['rows'];
-  try {
-    rows = readRecord(loc).rows;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+  const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file].filter((f): f is string => Boolean(f)))];
+  const parsedRows = readValidatedApprovalHoldRows(storeFiles, env);
+  if ('error' in parsedRows) {
     return [{
       id: 'APPROVAL_RECORD_UNREADABLE',
       scope: 'ship_hold',
       by: 'approval-store',
-      ask: `approval store read failed (${msg}); refusing to skip shipping hold check`,
-      words: msg,
+      ask: `approval store integrity check failed (${parsedRows.error}); refusing to skip shipping hold check`,
+      words: parsedRows.error,
       recorded_at: '',
     }];
   }
-  const authRows = rows.filter(r => isAuthoritativeForChannel(r, env));
-  return activeRejectedShipHolds(authRows, by => !isGstackActor(by));
+  return activeRejectedShipHolds(parsedRows.rows, by => !isGstackActor(by));
 }
 
 export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[], branch?: string): string {
@@ -835,7 +865,7 @@ function buildExactEvidence(
 
 export function readBranchRoundSummary(
   cwd: string, env: Env = process.env,
-  opts: { branch?: string; head?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; externalStopLocked?: boolean; externalHardStopLocked?: boolean; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean } = {},
+  opts: { branch?: string; head?: string; tree?: string; prBody?: string; base?: string; priorRounds?: number; priorFull?: number; unmatchedRounds?: number; unmatchedFull?: number; externalStopLocked?: boolean; externalHardStopLocked?: boolean; pass?: number; last?: 'none' | 'full'; includeRunPasses?: boolean } = {},
 ): BranchRoundSummary | null {
   const rev = readExactRevision(cwd, env, opts.branch);
   if (!rev) return null;
@@ -878,9 +908,10 @@ export function readBranchRoundSummary(
     for (const b of authCompleted[i]!.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
+  const optTree = opts.tree && SHA40.test(opts.tree) ? opts.tree.toLowerCase() : '';
   const targetTree = targetHead === rev.head
     ? rev.tree
-    : (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase() || rev.tree;
+    : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
@@ -2517,7 +2548,7 @@ export function unresolvedCapStopAt(
 ): CapStopCheck {
   const head = opts.head.toLowerCase();
   const tree = (opts.tree ?? git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '').toLowerCase();
-  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, prBody: opts.body, base: opts.base });
+  const summary = readBranchRoundSummary(cwd, env, { branch: opts.branch, head, ...(tree ? { tree } : {}), prBody: opts.body, base: opts.base });
   const effectiveBranch = summary?.branch ?? opts.branch;
   const holdBranch = (opts.requireBranch || opts.requireResolvedBranch) ? opts.branch : effectiveBranch;
   const rejectedHolds = (!opts.requireBranch && !opts.requireResolvedBranch && summary && summary.rejected_ship_holds.length > 0)
@@ -2549,7 +2580,7 @@ export function unresolvedCapStopAt(
         blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
       };
     }
-    const stopRev = { head, tree: tree || summary.revision.tree };
+    const stopRev = { head, tree: tree || (head === summary.revision.head ? summary.revision.tree : '') };
     const permanentStop = summary.stops
       .filter(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, stopRev, summary, env))
       .at(-1);

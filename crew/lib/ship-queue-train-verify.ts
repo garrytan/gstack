@@ -273,8 +273,11 @@ export async function verifyTrain(ctx: QueueContext, o: { pr: string; train: str
   if (!stampOnly.same) return stopped(env, t, 'QUEUE_TRAIN_MOVED', `#${o.pr} moved past its pinned head ${t.slots[i]!.head.slice(0, 12)} and is not T${after.index} modulo stamps (${head.slice(0, 12)}: ${stampOnly.detail}; against the pin it ${pinned.detail})`, main, lines, !o.noFetch);
   const info = prInfo(ctx, o.pr);
   if ('error' in info) return outRefused({ code: 'QUEUE_PROOF_MISSING', message: info.error }, lines, `${Q} verify --pr ${o.pr} --train ${t.nonce}`, run);
-  const verifyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: t.slots[i]!.head, body: info.body ?? '', base: ctx.base });
-  if (verifyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: verifyStop.reason }, lines, 'resolve the active owner shipping hold or stop lock before merging', run);
+  const verifyHeads = [t.slots[i]!.head, ...(head.toLowerCase() !== t.slots[i]!.head.toLowerCase() ? [head] : [])];
+  for (const h of verifyHeads) {
+    const verifyStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: h, body: info.body ?? '', base: ctx.base });
+    if (verifyStop.blocked) return outRefused({ code: 'QUEUE_NOT_READY', message: verifyStop.reason }, lines, 'resolve the active owner shipping hold or stop lock before merging', run);
+  }
   const waveHold = checkWaveConstituentHolds(env, info.headRefName);
   if (waveHold) return outRefused(waveHold, lines, 'resolve the active owner shipping hold in gstack-approvals before merging', run);
   const shipped = bindReceipt(info.body, o.pr, [t.slots[i]!.head, head]);

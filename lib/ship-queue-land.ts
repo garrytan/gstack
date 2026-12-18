@@ -368,7 +368,7 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
       const remote = ctx.remote ?? 'origin';
       const cur = readLock(root, remote);
       if (cur.state !== 'held' || !ownsLock(cur.lock, { pr: o.pr }, run)) return;
-      if (cur.lock.phase === 'drift' || cur.lock.drift_of || cur.lock.phase === 'merging') return;
+      if (cur.lock.phase !== 'waiting' || cur.lock.drift_of) return;
       if (writeLock(root, cur.sha, { released: true, by: holder, at: now().toISOString() }, remote).ok) {
         lines.push('LOCK: released');
       }
@@ -488,7 +488,20 @@ export function land(ctx: QueueContext, o: LandOptions): StepOutput {
       const msg = message(j.reviewed_pin);
       if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: MESSAGE_FIX }, run);
       lines.push(...messageLines(msg));
-      const postWaitStop = unresolvedCapStopAt(root, process.env, { branch: j.branch, requireBranch: true, head: j.reviewed_pin, body: info.body ?? '', base: ctx.base });
+      const freshInfo = prInfo(ctx, o.pr);
+      if ('code' in freshInfo) {
+        if (!driftOf) lock.release();
+        return fail(lines, freshInfo, run);
+      }
+      if (freshInfo.state !== 'OPEN') {
+        if (!driftOf) lock.release();
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${freshInfo.state}` }, run);
+      }
+      if (freshInfo.baseRefName && freshInfo.baseRefName !== ctx.base) {
+        if (!driftOf) lock.release();
+        return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${freshInfo.baseRefName}, not ${ctx.base}` }, run);
+      }
+      const postWaitStop = unresolvedCapStopAt(root, process.env, { branch: freshInfo.headRefName || j.branch, requireBranch: true, head: j.reviewed_pin, body: freshInfo.body ?? '', base: ctx.base });
       if (postWaitStop.blocked) {
         if (!driftOf) lock.release();
         return fail(lines, { code: 'QUEUE_NOT_READY', message: postWaitStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' }, run);

@@ -142,7 +142,21 @@ export function checkWaveConstituentHoldsForContext(
   for (const c of w.constituents) {
     const info = prInfo(ctx, c.pr);
     if ('error' in info) return { code: 'QUEUE_PROOF_MISSING', message: `wave ${w.nonce}: #${c.pr}: ${info.error}` };
-    const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+    if (info.state !== 'OPEN') {
+      return {
+        code: 'QUEUE_WAVE_MOVED',
+        message: `wave ${w.nonce}: #${c.pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`,
+        fix: `drop #${c.pr} or rebuild wave ${w.nonce}`,
+      };
+    }
+    if (info.headRefOid !== c.head) {
+      return {
+        code: 'QUEUE_WAVE_MOVED',
+        message: `wave ${w.nonce}: #${c.pr} moved from frozen pin ${c.head.slice(0, 12)} to ${info.headRefOid.slice(0, 12)}`,
+        fix: `drop #${c.pr} or rebuild wave ${w.nonce} at its current head`,
+      };
+    }
+    const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: c.head, body: info.body ?? '', base: ctx.base });
     if (stop.blocked) {
       return {
         code: 'QUEUE_NOT_READY',
