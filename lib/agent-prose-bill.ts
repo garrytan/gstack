@@ -38,8 +38,10 @@ import {
   ALL_TIERS,
   collectDocsFromGitRef,
   computeProseDiff,
+  findGitignoredDirs,
   findGitignoredFiles,
   IGNORED_DIRS,
+  isGitignoredDir,
   isIgnoredRelPath,
   makeEscapeFinding,
   markSymlinkDeduplication,
@@ -390,6 +392,7 @@ function collectDocsFromFs(
   const seenPaths = new Set<string>();
   const seenEscapes = new Set<string>();
   const walkedFiles: string[] = [];
+  const gitignoredDirs = findGitignoredDirs(rootReal);
   const budget = { entries: 0, bytesRead: 0, symlinkDirs: 0, depthWarned: false };
 
   const onWarning = (msg: string) => { warnings.push(msg); };
@@ -462,6 +465,7 @@ function collectDocsFromFs(
       const absPath = path.join(dirAbs, entry.name);
 
       if (entry.isDirectory()) {
+        if (isGitignoredDir(relPosix, gitignoredDirs)) continue;
         let realDir: string;
         try {
           realDir = fs.realpathSync(absPath);
@@ -471,6 +475,7 @@ function collectDocsFromFs(
           onTruncated(msg);
           continue;
         }
+        if (isInsideRoot(rootReal, realDir) && isGitignoredDir(toPosix(path.relative(rootReal, realDir)), gitignoredDirs)) continue;
         if (!ancestors.has(realDir)) {
           ancestors.add(realDir);
           walk(absPath, relPosix, depth + 1, ancestors);
@@ -482,7 +487,7 @@ function collectDocsFromFs(
         const inspected = inspectPathWithinRoot(rootReal, absPath, relPosix, onEscape, onWarning);
         if (inspected.kind === "dir") {
           const targetRel = toPosix(path.relative(rootReal, inspected.realPath));
-          if (isIgnoredRelPath(targetRel) || ancestors.has(inspected.realPath)) continue;
+          if (isIgnoredRelPath(targetRel) || isGitignoredDir(targetRel, gitignoredDirs) || ancestors.has(inspected.realPath)) continue;
           if (++budget.symlinkDirs > MAX_SYMLINK_DIRS) {
             if (budget.symlinkDirs === MAX_SYMLINK_DIRS + 1) {
               const msg = `Walk reached ${MAX_SYMLINK_DIRS} symlinked-directory cap.`;
