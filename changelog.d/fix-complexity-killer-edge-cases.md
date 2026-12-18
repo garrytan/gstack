@@ -1,2 +1,0 @@
-### Fixed
-- **Complexity Killer backstop, pure-lint, and monorepo git scoping:** Fail backstop selection closed whenever any workflow fails YAML parsing, gate displayed workflow backstops on referenced workflow keys, include workflow, job, and step environment blocks in harm inspection while rejecting environment overrides, containers, services, `pull_request_target`, and write permissions from pure-lint classification, and scope subdirectory `--root` git history via `git rev-parse --show-prefix` without changing repository-root runs.

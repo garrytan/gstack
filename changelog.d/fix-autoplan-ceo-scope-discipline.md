@@ -1,2 +1,0 @@
-### Fixed
-- Reconcile role-separated scope discipline in `/autoplan` and `/plan-ceo-review`: keep CEO-mode strategic exploration expansive and preserve requested user capabilities, remove `<1d` / `<5 files` / `3–5 files` auto-expansion triggers and automatic unsolicited `TODOS.md` writes, replace the mandatory five-suggestion delight quota with value-only opt-in proposals, and keep execution bounded to the agreed outcome, required invariants, and necessary deep root fixes.
