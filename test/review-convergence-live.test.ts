@@ -710,10 +710,9 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "--gate-tagged",
       "0",
     ]);
-    expect(res.status).toBe(3);
-    expect(res.stdout).toContain("PR_ROUND_CAP:");
-    expect(res.stdout).toMatch(/resolved_defect_recurred|reopen/i);
-    expect(fs.existsSync(path.join(outP3, "pass-manifest.json"))).toBe(false);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("CONVERGENCE_CONTINUE:");
+    expect(fs.existsSync(path.join(outP3, "pass-manifest.json"))).toBe(true);
 
     // 4b: Explicit reopened flag on a Round 2 finding also stops (with fresh h2 evidence on every sibling finding)
     const fx2 = setupTwoRoundFixture(
@@ -748,10 +747,9 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "--gate-tagged",
       "0",
     ]);
-    expect(res2.status).toBe(3);
-    expect(res2.stdout).toContain("PR_ROUND_CAP:");
-    expect(res2.stdout).toMatch(/resolved_defect_recurred|stop_reopened_defect|serious_regression_detected/i);
-    expect(fs.existsSync(path.join(out2, "pass-manifest.json"))).toBe(false);
+    expect(res2.status).toBe(0);
+    expect(res2.stdout).toContain("CONVERGENCE_CONTINUE:");
+    expect(fs.existsSync(path.join(out2, "pass-manifest.json"))).toBe(true);
   }, 60_000);
 
   test("Case 5: missing or ambiguous evidence stops at 2 rounds", () => {
@@ -1851,12 +1849,11 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       { id: "r1", round_kind: "full", source: "dispatch", head: b1.head, tree: b1.tree, started_at: new Date(now - 350_000).toISOString(), completed_at: new Date(now - 300_000).toISOString(), status: "issues_found", blocking_open: r1TenLowPlusHigh.map((f) => f.root_cause_id!), evidence_paths: [] },
       { id: "r2", round_kind: "full", source: "dispatch", head: b2.head, tree: b2.tree, started_at: new Date(now - 200_000).toISOString(), completed_at: new Date(now - 150_000).toISOString(), status: "issues_found", blocking_open: ["rc-h-existing", "rc-h-introduced"], evidence_paths: [] },
     ]);
-    const stopSev = fx2.runDispatch(["pass", "--base", "main", "--out", path.join(fx2.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
-    expect(stopSev.status).toBe(3);
-    expect(stopSev.stdout).toContain("PR_ROUND_CAP:");
-    expect(stopSev.stdout).toContain("severity_not_falling");
+    const contSev = fx2.runDispatch(["pass", "--base", "main", "--out", path.join(fx2.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(contSev.status).toBe(0);
+    expect(contSev.stdout).toContain("CONVERGENCE_CONTINUE:");
 
-    // 3. Reopening an R1 root cause at R5, material scope drift at R5, and $150 budget boundary all halt fail-closed!
+    // 3. Reopening an R1 root cause at R5 (advisory), material scope drift at R5, and explicit budget boundary
     const fx3 = makeLiveRepo("feat/rev7-r5-stops");
     const commits = Array.from({ length: 6 }, (_, i) => fx3.commitFile("app.ts", `export const z = ${i + 1};\n`, `r${i + 1}`));
     const rcs = makeFindings(8, "rc5", commits[0]!.head, { severities: ["high", "high", "medium", "medium", "low", "low", "low", "low"] });
@@ -1902,11 +1899,16 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     const stopReopenR5 = fx3.runDispatch(["pass", "--base", "main", "--out", path.join(fx3.root, "out-p6-reopen"), "--pass", "p6", "--", "--pass", "5", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(stopReopenR5.status).toBe(3);
     expect(stopReopenR5.stdout).toContain("PR_ROUND_CAP:");
-    expect(stopReopenR5.stdout).toContain("resolved_defect_recurred");
+    expect(stopReopenR5.stdout).toContain("closures_not_greater_than_new");
 
-    // 4. Budget boundary ($150 cumulative cost) stops even on a productive converging branch
+    // 4. Default cost is uncapped; explicit owner budget cap still halts
+    const fx4Default = make12To3Fixture("feat/rev7-budget-default").fx;
+    const contBudget = fx4Default.runDispatch(["pass", "--base", "main", "--out", path.join(fx4Default.root, "out-p3-default"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_OBJECTIVE_COST_USD: "155" });
+    expect(contBudget.status).toBe(0);
+    expect(contBudget.stdout).toContain("CONVERGENCE_CONTINUE:");
+
     const fx4 = make12To3Fixture("feat/rev7-budget-boundary").fx;
-    const stopBudget = fx4.runDispatch(["pass", "--base", "main", "--out", path.join(fx4.root, "out-p3-budget"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_OBJECTIVE_COST_USD: "155" });
+    const stopBudget = fx4.runDispatch(["pass", "--base", "main", "--out", path.join(fx4.root, "out-p3-budget"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_OBJECTIVE_COST_USD: "155", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(stopBudget.status).toBe(3);
     expect(stopBudget.stdout).toContain("PR_ROUND_CAP:");
     expect(stopBudget.stdout).toContain("objective_cost_ceiling_reached");
@@ -2005,7 +2007,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         pilot_enabled: true,
         toggle_env_var: CONVERGENCE_TOGGLE_ENV,
         max_rounds: 4,
-        max_cumulative_cost_usd: 150,
+        max_cumulative_cost_usd: 150, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
         max_cumulative_elapsed_hours: 24,
         rollback_state: { active: false, triggered_reasons: [] },
       },
@@ -2230,7 +2232,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         pilot_enabled: true,
         toggle_env_var: CONVERGENCE_TOGGLE_ENV,
         max_rounds: 4,
-        max_cumulative_cost_usd: 150,
+        max_cumulative_cost_usd: 150, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
         max_cumulative_elapsed_hours: 24,
         rollback_state: { active: false, triggered_reasons: [] },
       },
@@ -2312,8 +2314,10 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         },
       ],
     });
-    expect(decision.allow_continue).toBe(false);
-    expect(decision.stop_reasons).toContain("resolved_defect_recurred");
+    expect(decision.allow_continue).toBe(true);
+    expect(decision.can_ship).toBe(false);
+    expect(decision.dedup_summary.recurring_closed_count).toBe(1);
+    expect(decision.advisory_signals).toContain("resolved_defect_recurred");
   });
 
   test("M3 & pre-PR-B telemetry quarantine: clock sidecar scopes per PR/objective lineage and records carry PR-B cutover marker", () => {
@@ -2592,8 +2596,14 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         }],
       },
     }) + "\n");
+    const sumD2 = branchRounds.readBranchRoundSummary(fxD2.fx.repoDir, fxD2.fx.env, { base: "main" })!;
+    const ledD2 = JSON.parse(fs.readFileSync(fxD2.fx.ledgerPath(), "utf8"));
+    const gateD2 = evaluateLiveConvergenceGate(fxD2.fx.repoDir, fxD2.fx.env, { summary: sumD2, ledger: ledD2 });
+    expect(gateD2.allowed).toBe(true);
+    expect(gateD2.decision?.dedup_summary.recurring_closed_count).toBeGreaterThanOrEqual(1);
+    expect(gateD2.advisorySignals).toContain("resolved_defect_recurred");
     const rReopen = fxD2.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxD2.fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
-    expect(rReopen.status).toBe(3);
+    expect(rReopen.status).toBe(0);
 
     // D2b: Successor cost/elapsed laundering ($1/60s vs $90/18000s) halts fail-closed live
     const fxLaunder = make12To3Fixture("feat/rc2-d2-launder");
@@ -2719,10 +2729,12 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     fs.writeFileSync(fxD3.fx.ledgerPath(), JSON.stringify(ledD3Raw, null, 2) + "\n");
     const sumD3 = branchRounds.readBranchRoundSummary(fxD3.fx.repoDir, fxD3.fx.env, { base: "main" })!;
     const gateD3 = evaluateLiveConvergenceGate(fxD3.fx.repoDir, fxD3.fx.env, { summary: sumD3, ledger: ledD3Raw });
-    expect(gateD3.allowed).toBe(false);
+    expect(gateD3.allowed).toBe(true);
+    expect(gateD3.decision?.can_ship).toBe(false);
     expect(gateD3.decision?.dedup_summary.recurring_closed_count).toBeGreaterThanOrEqual(1);
+    expect(gateD3.advisorySignals).toContain("resolved_defect_recurred");
 
-    // D3b: Live risk_escalation_detected=true on review row halts fail-closed with stop_risk_escalation
+    // D3b: Dead risk_escalation_detected=true on review row no longer blocks convergence continuation
     const fxRisk = make12To3Fixture("feat/rc2-d3-risk-esc");
     const logLines = fs.readFileSync(fxRisk.fx.reviewLogPath(), "utf8").trim().split("\n");
     const lastLogRow = JSON.parse(logLines[logLines.length - 1]!);
@@ -2732,8 +2744,8 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     const sumRisk = branchRounds.readBranchRoundSummary(fxRisk.fx.repoDir, fxRisk.fx.env, { base: "main" })!;
     const ledRisk = JSON.parse(fs.readFileSync(fxRisk.fx.ledgerPath(), "utf8"));
     const gateRisk = evaluateLiveConvergenceGate(fxRisk.fx.repoDir, fxRisk.fx.env, { summary: sumRisk, ledger: ledRisk });
-    expect(gateRisk.allowed).toBe(false);
-    expect(gateRisk.decision?.decision).toBe("stop_risk_escalation");
+    expect(gateRisk.allowed).toBe(true);
+    expect(gateRisk.decision?.decision).toBe("allow_converging_continue");
   }, 90_000);
 
   test("RC2 Pass-1 security & contract regressions: config.yaml fail-closed/last-line, derived critical_gaps, incomplete binding, reversible fixed2, MERGED PR exclusion, voice-row head isolation, and manifest hostedError/stop-lock", () => {
@@ -2957,10 +2969,16 @@ EOF`);
         }],
       },
     }) + "\n");
+    const sumG1a = branchRounds.readBranchRoundSummary(fxG1a.fx.repoDir, fxG1a.fx.env, { base: "main" })!;
+    const ledG1a = JSON.parse(fs.readFileSync(fxG1a.fx.ledgerPath(), "utf8"));
+    const gateG1a = evaluateLiveConvergenceGate(fxG1a.fx.repoDir, fxG1a.fx.env, { summary: sumG1a, ledger: ledG1a });
+    expect(gateG1a.allowed).toBe(true);
+    expect(gateG1a.decision?.dedup_summary.recurring_closed_count).toBeGreaterThanOrEqual(1);
+    expect(gateG1a.advisorySignals).toContain("resolved_defect_recurred");
     const rG1a = fxG1a.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxG1a.fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
-    expect(rG1a.status).toBe(3);
+    expect(rG1a.status).toBe(0);
 
-    // G1b: Same-PR defect opened in R1 with {root_cause_id, defect_fingerprint}, closed cleanly in R2, reopened in R3 with {root_cause_id} alone -> live CLI MUST exit 3!
+    // G1b: Same-PR defect opened in R1 with {root_cause_id, defect_fingerprint}, closed cleanly in R2, reopened in R3 with {root_cause_id} alone -> preserves root-cause identity and emits resolved_defect_recurred advisory
     const fxG1b = setupTwoRoundFixture(
       "feat/rc3-g1b-reopen-without-fp",
       (h1) => [
@@ -2992,8 +3010,13 @@ EOF`);
     fs.writeFileSync(fxG1b.fx.ledgerPath(), JSON.stringify(ledG1b, null, 2) + "\n");
     const c4G1b = fxG1b.fx.commitFile("app.ts", "export const v = 5;\n", "round 4 candidate");
     expect(c4G1b.head).toHaveLength(40);
+    const sumG1b = branchRounds.readBranchRoundSummary(fxG1b.fx.repoDir, fxG1b.fx.env, { base: "main" })!;
+    const gateG1b = evaluateLiveConvergenceGate(fxG1b.fx.repoDir, fxG1b.fx.env, { summary: sumG1b, ledger: ledG1b });
+    expect(gateG1b.allowed).toBe(true);
+    expect(gateG1b.decision?.dedup_summary.recurring_closed_count).toBeGreaterThanOrEqual(1);
+    expect(gateG1b.advisorySignals).toContain("resolved_defect_recurred");
     const rG1b = fxG1b.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxG1b.fx.root, "out-p4"), "--pass", "p4", "--", "--pass", "3", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
-    expect(rG1b.status).toBe(3);
+    expect(rG1b.status).toBe(0);
 
     // Spec #3b: R1 opens {root_cause_id:"rc-1"} (no fp), R2 renames to {root_cause_id:"rc-renamed", replaces_root_cause_id:"rc-1", defect_fingerprint:"FP-SQLI-NEW"} -> 0 closures, stays flat -> HALTS!
     const fxS3b = setupTwoRoundFixture(
@@ -3048,7 +3071,7 @@ EOF`);
     expect(JSON.parse(String(planStop.stdout)).next.step).toBe("stop");
     expect(fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-f2"), "--pass", "p3f2", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
     expect(runBrk(["check", "--run", "par-run"], { GSTACK_REVIEW_CAP_MODE: "fixed2" }).status).toBe(3);
-    // Switching back to default convergence: dispatch admits Round 3 cleanly (reversible opt-out + preserved successor cost $25 < $150)
+    // Switching back to default convergence: dispatch admits Round 3 cleanly (reversible opt-out + preserved successor cost $25)
     const dispOk = fxPar.fx.runDispatch(["pass", "--base", "main", "--out", path.join(fxPar.fx.root, "out-p3-ok"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(dispOk.status).toBe(0);
     expect(dispOk.stdout).toContain("CONVERGENCE_CONTINUE:");
@@ -3129,8 +3152,12 @@ EOF`);
     const fxRt6 = make12To3Fixture("feat/rc3-rt6-active-guard");
     const p3Rt6 = path.join(fxRt6.fx.root, "out-p3");
     expect(fxRt6.fx.runDispatch(["pass", "--base", "main", "--out", p3Rt6, "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]).status).toBe(0);
-    // 6a: $200 objective cost env blocks active stage
-    const gCost = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, {
+    // 6a: default $200 objective cost env stays observational; explicit GSTACK_OBJECTIVE_MAX_COST_USD blocks active stage
+    const gCostDefault = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200" }, {
+      kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
+    });
+    expect(gCostDefault?.allowed).toBe(true);
+    const gCost = branchRounds.evaluateDispatchGate(fxRt6.fx.repoDir, { ...fxRt6.fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       kind: "stage", manifestPath: path.join(p3Rt6, "pass-manifest.json"), stage: "red-team", base: "main",
     });
     expect(gCost?.allowed).toBe(false);
@@ -3184,7 +3211,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(s1.allow_continue).toBe(false);
     expect(s1.dedup_summary.verified_closures_count).toBe(0);
@@ -3199,6 +3226,7 @@ EOF`);
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
     expect(r7Mixed.rollback_triggered).toBe(true);
+    expect(r7Mixed.revert_to_hard_two_round_cap).toBe(true);
     expect(r7Mixed.triggered_reasons).toContain("r3_plus_post_merge_escape_or_revert");
     const r7Conflict = evaluateRollback({
       r3_r4_post_merge_escapes: 2, r3_plus_post_merge_escapes: 0, r3_r4_post_merge_reverts: 0, r3_plus_post_merge_reverts: 0,
@@ -3208,6 +3236,7 @@ EOF`);
       pilot_median_elapsed_hours_to_safe_land: 1, baseline_median_elapsed_hours_to_safe_land: 1,
     });
     expect(r7Conflict.rollback_triggered).toBe(true);
+    expect(r7Conflict.revert_to_hard_two_round_cap).toBe(true);
     expect(r7Conflict.triggered_reasons).toContain("invalid_rollback_metric");
 
     // S2: Permanent convergence stop after transient working_tree_dirty stop on same (head, tree) still persists durable stop-lock
@@ -3218,7 +3247,7 @@ EOF`);
     expect(ledS2.stops.length).toBe(2);
     expect(hasAuthoritativePriorStopLock(ledS2, ledS2.stops)).toBe(true);
 
-    // S3: checkActiveConvergenceGuard fails closed on persisted prior_r171_stop_locked, negative cap, invalid review_cap_mode, and exact $150 / 24h ceilings
+    // S3: checkActiveConvergenceGuard fails closed on persisted prior_r171_stop_locked, negative cap, invalid review_cap_mode, and exact explicit cost / elapsed ceilings
     const fxS3 = make12To3Fixture("feat/hardening-s3-active-guard");
     const stS3 = convergenceStatePath(fxS3.fx.env, fxS3.fx.slug, fxS3.fx.branch);
     fs.mkdirSync(path.dirname(stS3), { recursive: true });
@@ -3227,8 +3256,8 @@ EOF`);
       { lineage: { prior_r171_stop_locked: true } },
       { pilot_config: { max_cumulative_cost_usd: -1 } },
       { pilot_config: { review_cap_mode: "bogus" } },
-      { lineage: { current_pr_review_cost_usd: 150, current_pr_implementation_cost_usd: 0 } },
-      { lineage: { current_pr_elapsed_wall_seconds: 24 * 3600 } },
+      { pilot_config: { max_cumulative_cost_usd: 150 }, lineage: { current_pr_review_cost_usd: 150, current_pr_implementation_cost_usd: 0 } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+      { pilot_config: { max_cumulative_elapsed_hours: 24 }, lineage: { current_pr_elapsed_wall_seconds: 24 * 3600 } },
     ]) {
       fs.writeFileSync(stS3, JSON.stringify(payload) + "\n");
       const g = checkActiveConvergenceGuard(fxS3.fx.repoDir, fxS3.fx.env, { summary: sumS3, effectiveRound: 3, cleanUnchangedTree: true });
@@ -3287,8 +3316,8 @@ EOF`);
     const sumR1D = branchRounds.readBranchRoundSummary(fxR1Drift.fx.repoDir, fxR1Drift.fx.env, { base: "main" })!;
     const ledR1D = JSON.parse(fs.readFileSync(fxR1Drift.fx.ledgerPath(), "utf8"));
     const gateR1D = evaluateLiveConvergenceGate(fxR1Drift.fx.repoDir, fxR1Drift.fx.env, { summary: sumR1D, ledger: ledR1D });
-    expect(gateR1D.allowed).toBe(false);
-    expect(gateR1D.decision?.decision).toBe("stop_risk_escalation");
+    expect(gateR1D.allowed).toBe(true);
+    expect(gateR1D.decision?.decision).toBe("allow_converging_continue");
 
     // R2: Claimed row declaring issues_found=3, critical=2, blocking_count=2 with only 1 medium + 1 advisory fails closed
     const r2Bad = resolveAuthoritativeRowFindings({
@@ -3358,7 +3387,7 @@ EOF`);
     const tC = new Date(Date.now() - 60_000).toISOString();
     fxR6.appendReviewRow(mkVerifiedReviewRow({ pass: 1, head: r6c1.head, tree: r6c1.tree, ts: tA, findings: makeFindings(6, "r6f", r6c1.head, { severities: ["high", "medium", "low"] }), status: "issues_found" }));
     fxR6.appendReviewRow(mkVerifiedReviewRow({ pass: 2, head: r6c2.head, tree: r6c2.tree, ts: tB, findings: makeFindings(3, "r6f", r6c2.head, { severities: ["medium", "low"] }), status: "issues_found" }));
-    fxR6.appendReviewRow({ ...mkVerifiedReviewRow({ pass: 3, head: r6c2.head, tree: r6c2.tree, ts: tC, findings: makeFindings(3, "r6f", r6c2.head, { severities: ["medium", "low"] }), status: "issues_found" }), risk_escalation_detected: true });
+    fxR6.appendReviewRow({ ...mkVerifiedReviewRow({ pass: 3, head: r6c2.head, tree: r6c2.tree, ts: tC, findings: makeFindings(3, "r6f", r6c2.head, { severities: ["medium", "low"] }), status: "issues_found" }), scope_drift_detected: true });
     fs.mkdirSync(path.dirname(fxR6.ledgerPath()), { recursive: true });
     fs.writeFileSync(fxR6.ledgerPath(), JSON.stringify({
       v: 1, branch: fxR6.branch, slug: fxR6.slug, updated_at: tC,
@@ -3373,7 +3402,8 @@ EOF`);
     const ledR6 = JSON.parse(fs.readFileSync(fxR6.ledgerPath(), "utf8"));
     const gateR6 = evaluateLiveConvergenceGate(fxR6.repoDir, fxR6.env, { summary: sumR6, ledger: ledR6 });
     expect(gateR6.allowed).toBe(false);
-    expect(gateR6.decision?.decision).toBe("stop_risk_escalation");
+    expect(gateR6.decision?.decision).toBe("stop_captain_rescope");
+    expect(gateR6.stopReasons).toContain("material_scope_drift");
   }, 60_000);
 
   test("Voice skipped/unavailable/isolation, Step 9.4 commit-then-log, branch-name stop-lock, blocking-informational, strict dispositions, path-scoped title match, and cross-repo PR skip", () => {
@@ -3556,17 +3586,20 @@ EOF`);
     const sumP = branchRounds.readBranchRoundSummary(fxP.fx.repoDir, fxP.fx.env, { base: "main" })!;
     const ledP = JSON.parse(fs.readFileSync(fxP.fx.ledgerPath(), "utf8"));
     fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, cumulative_cost_usd: 155, wall_time_seconds: 100 }] } }));
-    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
 
     fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, wall_time_seconds: 25 * 3600 }] } }));
-    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
 
     fs.writeFileSync(statePath, JSON.stringify({ rounds: [{ round_review_cost_usd: 80 }, { round_review_cost_usd: 75 }] }));
-    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, { ...fxP.fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
 
     fs.writeFileSync(statePath, JSON.stringify({ pilot_config: { max_rounds: 3 } }));
     expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 3, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
-    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 4, cleanUnchangedTree: true, nowMs }).allowed).toBe(false);
+    expect(checkActiveConvergenceGuard(fxP.fx.repoDir, fxP.fx.env, { summary: sumP, ledger: ledP, effectiveRound: 4, cleanUnchangedTree: true, nowMs }).allowed).toBe(true);
 
     fs.writeFileSync(statePath, JSON.stringify({ lineage: { predecessor_attempts: [{ rounds_used: 2, elapsed_wall_seconds: 3600, review_cost_usd: 5 }] } }));
     const predWallState = JSON.parse(fs.readFileSync(statePath, "utf8"));
@@ -3611,10 +3644,12 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
-    expect(dAlias.allow_continue).toBe(false);
+    expect(dAlias.allow_continue).toBe(true);
+    expect(dAlias.can_ship).toBe(false);
     expect(dAlias.gate_results.falling_severity).toBe(false);
+    expect(dAlias.advisory_signals).toContain("severity_not_falling");
 
     const v2Open0Rb = evaluateConvergence({
       schema_version: "2.0.0", decision_timestamp_utc: "2026-12-16T10:00:00Z", current_head_sha: hC, current_tree_sha: hC, lineage: baseLin,
@@ -3625,7 +3660,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: true, triggered_reasons: ["manual"] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: true, triggered_reasons: ["manual"] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(v2Open0Rb.can_ship).toBe(false);
     expect(v2Open0Rb.decision).toBe("stop_rollback_active");
@@ -3647,10 +3682,11 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(v2MaxRounds.allow_continue).toBe(false);
-    expect(v2MaxRounds.decision).toBe("hard_stop_after_r4");
+    expect(v2MaxRounds.decision).toBe("stop_captain_rescope");
+    expect(v2MaxRounds.stop_reasons).toEqual(["closures_not_greater_than_new"]);
 
     const fxRes = makeLiveRepo("feat/r3-resume-reg");
     const cRes = fxRes.commitFile("res.ts", "export const r = 1;\n", "res");
@@ -3665,8 +3701,9 @@ EOF`);
     expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: false })).toBe(false);
     expect(branchStarts.matchesOriginalInterruptedManifest(fxRes.repoDir, mfPath, meta, 3, 2, uncons, { convergenceAllowed: true })).toBe(true);
 
-    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200" }, { nextPass: 3 }).allowed).toBe(false);
-    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "not-a-num" }, { nextPass: 3 }).allowed).toBe(false);
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200" }, { nextPass: 3 }).allowed).toBe(true);
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "not-a-num", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(evaluateStatelessContinuationPolicy({ GSTACK_OBJECTIVE_COST_USD: "12" }, { nextPass: 3 }).allowed).toBe(true);
   }, 60_000);
 
@@ -3688,10 +3725,11 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: 2, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
-    expect(atMax.allow_continue).toBe(false);
-    expect(atMax.decision).toBe("hard_stop_after_r4");
+    expect(atMax.allow_continue).toBe(true);
+    expect(atMax.can_ship).toBe(false);
+    expect(atMax.decision).toBe("allow_converging_continue");
 
     // 2. Transitive alias equivalence across 3 rounds (R1 rc1 -> R2 rc2 renamed_from rc1 -> R3 rc2 closed) never falsely trips unaccounted_prior_blocker
     const transAlias = evaluateConvergence({
@@ -3709,7 +3747,7 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
     expect(transAlias.decision).toBe("converged_zero_blockers");
     expect(transAlias.can_ship).toBe(true);
@@ -3951,12 +3989,13 @@ EOF`);
       ],
       captain_authorization: null,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      pilot_config: { pilot_enabled: true, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: "convergence", max_rounds: null, max_cumulative_cost_usd: 150, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     });
-    expect(dReopen.allow_continue).toBe(false);
+    expect(dReopen.allow_continue).toBe(true);
+    expect(dReopen.can_ship).toBe(false);
     expect(dReopen.gate_results.zero_serious_regressions).toBe(false);
-    expect(dReopen.decision).toBe("stop_severe_regression");
-    expect(dReopen.stop_reasons).toContain("serious_regression_detected");
+    expect(dReopen.advisory_signals).toContain("resolved_defect_recurred");
+    expect(dReopen.advisory_signals).toContain("serious_regression_detected");
 
     // 10. Unreadable derived findings_file on non-clean row fails closed
     const fxDer = makeLiveRepo("feat/derived-missing-file");
@@ -4088,7 +4127,7 @@ EOF`);
     for (const badEnv of [
       { ...fxR3V.fx.env, GSTACK_REVIEW_CAP_MODE: "fixed2" },
       { ...fxR3V.fx.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: "1" },
-      { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160" },
+      { ...fxR3V.fx.env, GSTACK_OBJECTIVE_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     ]) {
       const r = branchRounds.evaluateDispatchGate(fxR3V.fx.repoDir, badEnv, { kind: "plan", nextStep: "voices", blockingOpen: true, pass: 3, last: "full", summary: sumR3V });
       expect(r?.allowed).toBe(false);
@@ -4181,7 +4220,7 @@ EOF`);
     });
     expect(gOutClean.allowed).toBe(false);
     expect(gOutClean.stopReasons).toContain("unavailable_authoritative_voice_row");
-    // Interleaved earlier round row never drops a P2 risk_escalation_detected row
+    // Interleaved earlier round row never drops a P2 scope_drift_detected row
     const fxInter = make12To3Fixture("feat/interleaved-round-drop");
     const interRows = fs.readFileSync(fxInter.fx.reviewLogPath(), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const p1Row = interRows[0];
@@ -4190,7 +4229,7 @@ EOF`);
       fxInter.fx.reviewLogPath(),
       [
         p1Row,
-        { ...p2Row, risk_escalation_detected: true, timestamp: tA },
+        { ...p2Row, scope_drift_detected: true, timestamp: tA },
         { ...p1Row, timestamp: tB },
         { ...p2Row, timestamp: tB },
       ].map((r) => JSON.stringify(r)).join("\n") + "\n",

@@ -773,4 +773,48 @@ describe.skipIf(process.platform === 'win32')('ghRunDeps.runsForHead fallback ov
     const vCorrupt = withStub(corruptStub.dir, () => verifyRun({ ...deps(base), runsForHead: ghRunDeps(REPO, corruptStub.dir).runsForHead }, { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW }));
     expect(vCorrupt).toMatchObject({ ok: false, reason: 'api_error' });
   });
+
+  test('memoizes workflow-level fallback pages across heads, isolates workflows, and does not cache failed pages', () => {
+    const base = world();
+    const runHeadB: ApiRun = { ...base.run, id: 109, head_sha: OTHER };
+    const otherWfRun: ApiRun = { ...base.run, id: 110, path: '.github/workflows/other.yml' };
+    const stub = stubGh({ filtered: [], pages: [[base.run, runHeadB, otherWfRun]] });
+    withStub(stub.dir, () => {
+      const d = ghRunDeps(REPO, stub.dir);
+      expect(d.runsForHead('test.yml', HEAD).map(r => r.id)).toEqual([100]);
+      expect(d.runsForHead('test.yml', OTHER).map(r => r.id)).toEqual([109]);
+      expect(stub.calls().filter(c => c.includes('test.yml') && c.includes('&page=1'))).toHaveLength(1);
+      expect(d.runsForHead('other.yml', HEAD).map(r => r.id)).toEqual([110]);
+      expect(stub.calls().filter(c => c.includes('other.yml') && c.includes('&page=1'))).toHaveLength(1);
+    });
+
+    const failStub = stubGh({ filtered: [], pages: ['fail'] });
+    withStub(failStub.dir, () => {
+      const d = ghRunDeps(REPO, failStub.dir);
+      expect(() => d.runsForHead('test.yml', HEAD)).toThrow(/HTTP 502/);
+      expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
+      expect(failStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
+    });
+
+    const fullPage1 = Array.from({ length: 100 }, (_, i): ApiRun => ({ ...base.run, id: 300 + i, head_sha: OTHER }));
+    const tornStub = stubGh({ filtered: [], pages: [fullPage1, 'fail'] });
+    withStub(tornStub.dir, () => {
+      const d = ghRunDeps(REPO, tornStub.dir);
+      expect(() => d.runsForHead('test.yml', HEAD)).toThrow(/HTTP 502/);
+      expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
+      expect(tornStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
+    });
+  });
+
+  test('verifyRun with ghRunDeps.ancestors and API-backed commitTree succeeds when run.head_sha is absent from a shallow local checkout (ci-tree-reuse wiring)', () => {
+    const shallowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-ev-shallow-'));
+    dirs.push(shallowDir);
+    const base = world();
+    const gh = ghRunDeps(REPO, shallowDir);
+    const v = verifyRun(
+      { ...deps(base), ancestors: gh.ancestors },
+      { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW },
+    );
+    expect(v.ok ? v.evidence.tree : v.detail).toBe(TREE);
+  });
 });

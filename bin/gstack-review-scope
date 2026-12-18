@@ -26,6 +26,7 @@ import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
+import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
@@ -225,23 +226,11 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
-  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
   const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
-  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
-  if (capStop.blocked) {
-    process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
-    if (capStop.blockers.length) {
-      const existing = new Set((summary.open ?? []).map((b: any) => (typeof b === 'string' ? b : b?.fingerprint ?? b?.id)));
-      const mergedOpen = [...(summary.open ?? [])];
-      for (const id of capStop.blockers) if (!existing.has(id)) mergedOpen.push({ id, fingerprint: id });
-      summary.open = mergedOpen;
-      summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
-    }
-  }
+  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   const rawReviewedTree = flag(rest, '--reviewed-tree');
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
-  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   let reviewedTree: string | undefined = rawReviewedTree;
   if (rawReviewedTree) {
     const realCwd = fs.realpathSync(process.cwd());
@@ -266,6 +255,31 @@ function cmdSummary(rest: string[], json: boolean): number {
       ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
       : { base: resolvedBase, carryCheck: checkStageTreeCarry }),
   }) : null;
+  let exactHeadClearing = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
+  if (files.length && scopeRoot && scopeHead && runStages) {
+    try {
+      exactHeadClearing = computeExactHeadClearedPasses({
+        workdir: scopeRoot, head: scopeHead, base: resolvedBase, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree,
+      });
+    } catch { /* fail closed to no clearing and keep standard summary refusals */ }
+  }
+  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
+    clearedFileIndices: exactHeadClearing.clearedFileIndices,
+    clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
+    clearedPassNumbers: exactHeadClearing.clearedPassNumbers,
+    runDirReal: exactHeadClearing.runDirReal ?? resolveEffectiveRunDir(run, files),
+  });
+  const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
+  if (capStop.blocked) {
+    process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
+    if (capStop.blockers.length) {
+      const existing = new Set((summary.open ?? []).map((b: any) => (typeof b === 'string' ? b : b?.fingerprint ?? b?.id)));
+      const mergedOpen = [...(summary.open ?? [])];
+      for (const id of capStop.blockers) if (!existing.has(id)) mergedOpen.push({ id, fingerprint: id });
+      summary.open = mergedOpen;
+      summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
+    }
+  }
   if (runStages) {
     summary.review_complete = runStages.review_complete;
     summary.review_tree = runStages.tree;
