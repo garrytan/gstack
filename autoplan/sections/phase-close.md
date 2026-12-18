@@ -16,7 +16,8 @@ SKILL.md at each exit; they have no separate phase-close.md file.
    ephemeral state root skips the analytics append with a printed line).
 2. **Reconcile accepted requirements.** Record every accepted behavior, condition,
    test and manual checklist in this phase's accepted block. Taste remains
-   provisional; User Challenges preserve the original requirements. A `None`
+   provisional for approach choices (never provisionally apply optional adjacent
+   extras into accepted scope or `TODOS.md`); User Challenges preserve the original requirements. A `None`
    record must explain why the implementation remains unchanged. Keep the
    amendment checkpoint fixed for this invocation, including after compaction.
 3. **Prepare this phase's close packet.** Run with the exit's phase/checkpoint:

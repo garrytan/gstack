@@ -7,6 +7,7 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 - Structural issues (missing states, broken hierarchy, layout restructuring within the planned UI surface): auto-fix (P5); cross-surface scope changes stay USER CHALLENGE
 - Aesthetic/taste issues: mark TASTE DECISION
 - Design system alignment: auto-fix if DESIGN.md exists and fix is obvious
+- TODOS.md: never auto-write unsolicited TODOS.md entries for unrequested adjacent ideas; record only deferrals explicitly approved by the user (or note "None").
 - Dual voices: always run BOTH Claude subagent AND Codex if available (P6).
 
   **Bind phase input:** Run; use `snapshotPath` as `<DESIGN_INPUT>` for both voices:
