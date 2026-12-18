@@ -7,6 +7,7 @@ import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
+import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
@@ -429,22 +430,16 @@ function hardProblem(loop: Row): string | undefined {
   if (loop.refusal) return String(loop.refusal);
 }
 
-function dedupePassRows(rows: Row[]): Row[] {
-  const byKey = new Map<string, Row>();
-  rows.filter(r => r.skill === 'review').forEach((r, i) => {
-    const head = r.commit_full ?? r.commit;
-    const key = head ? JSON.stringify([r.pass ?? null, head, r.review_binding?.started_at ?? r.timestamp ?? '']) : `#${i}`;
-    if (byKey.has(key)) byKey.delete(key);
-    byKey.set(key, r);
-  });
-  return [...byKey.values()];
+function dedupePassRows(rows: Row[], runDirReal?: string): Row[] {
+  return dedupeVerifiedCleanPassRows(rows, { runDirReal, keyByChannel: true });
 }
 
 export function evaluateReviewRun(input: RunInput) {
   const { summary } = input;
   const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
-  const passes = dedupePassRows(rows);
+  const runDirReal = resolveEffectiveRunDir(input.run, input.files);
+  const passes = dedupePassRows(rows, runDirReal);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
   if (!passes.length) {
