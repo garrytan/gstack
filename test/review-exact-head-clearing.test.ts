@@ -53,8 +53,8 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     expect(res.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
     const out = JSON.parse(res.out);
     expect(out.passes).toBe(3);
-    expect(out.blocking_found).toBe(21);
-    expect(out.fixed).toBe(21);
+    expect(out.blocking_found).toBe(22);
+    expect(out.fixed).toBe(22);
     expect(out.unrecorded).toBeUndefined();
     expect(out.refusal).toBeUndefined();
     expect(fs.readFileSync(f.log, 'utf8')).toBe(logBefore);
@@ -134,8 +134,8 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     expect(res.status, res.err).toBe(EXIT.ok);
     expect(res.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
     const out = JSON.parse(res.out);
-    expect(out.blocking_found).toBe(21);
-    expect(out.fixed).toBe(21);
+    expect(out.blocking_found).toBe(22);
+    expect(out.fixed).toBe(22);
     expect(out.unrecorded).toBeUndefined();
   });
 
@@ -167,7 +167,7 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     expect(res.status).toBe(EXIT.refused);
     expect(res.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
     const out = JSON.parse(res.out);
-    expect(out.unrecorded).toBe(4);
+    expect(out.unrecorded).toBe(5);
   });
 
   test('docs-only --findings derived pass clears when every cited doc file is edited (no phantom pathless blocker)', () => {
@@ -199,8 +199,8 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     expect(res.status, res.err).toBe(EXIT.ok);
     expect(res.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
     const out = JSON.parse(res.out);
-    expect(out.blocking_found).toBe(1);
-    expect(out.fixed).toBe(1);
+    expect(out.blocking_found).toBe(2);
+    expect(out.fixed).toBe(2);
     expect(out.unrecorded).toBeUndefined();
 
     // Negative control: editing a different doc file (docs/other.md) does not clear a blocker on docs/guide.md
