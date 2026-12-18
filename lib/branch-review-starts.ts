@@ -116,12 +116,29 @@ export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff
 function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
   const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-  const hasFindingsArray = Array.isArray(row.findings) && row.findings.length > 0;
-  const scalarIssue = rawSt === 'issues_found' || rawSt === 'issues_open'
-    || (typeof row.critical === 'number' && row.critical > 0)
-    || (typeof row.findings_open === 'number' && row.findings_open > 0)
-    || (typeof row.unresolved === 'number' && row.unresolved > 0);
-  return scalarIssue && !hasFindingsArray && rowOpenBlockers(row, outsideDiff).length === 0;
+  const list = Array.isArray(row.findings)
+    ? row.findings.filter((f: unknown): f is Record<string, any> => Boolean(f && typeof f === 'object'))
+    : [];
+  let openTotal = 0;
+  let openBlocking = 0;
+  let allCrit = 0;
+  let openCrit = 0;
+  for (const f of list) {
+    const sev = typeof f.severity === 'string' ? f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
+    const isCrit = sev === 'critical' || sev === 'p0';
+    if (isCrit) allCrit += 1;
+    if (!isFindingOpenLocal(f, outsideDiff)) continue;
+    openTotal += 1;
+    if (!findingBlocks(f)) continue;
+    openBlocking += 1;
+    if (isCrit) openCrit += 1;
+  }
+  if (typeof row.critical === 'number' && row.critical > allCrit) return true;
+  if (typeof row.critical_gaps === 'number' && row.critical_gaps > openCrit) return true;
+  if (typeof row.blocking_count === 'number' && row.blocking_count > openBlocking) return true;
+  if (typeof row.findings_open === 'number' && row.findings_open > openTotal) return true;
+  if (typeof row.unresolved === 'number' && row.unresolved > openTotal) return true;
+  return (rawSt === 'issues_found' || rawSt === 'issues_open') && list.length === 0 && rowOpenBlockers(row, outsideDiff).length === 0;
 }
 
 export function classifyReviewLogRowStatus(
@@ -668,7 +685,7 @@ export function readShipReviewRows(
     for (const rawR of group) {
       const eff = resolveRowFindingsIfDerived(rawR, findingsCtx);
       const r = eff.row;
-      if (eff.failed) { anyFailed = true; anyIssues = true; allClean = false; }
+      if (eff.failed || hasUnlocatedVoiceIssue(r, outsideDiff)) { anyFailed = true; anyIssues = true; allClean = false; }
       const open = rowOpenBlockers(r, outsideDiff);
       const cls = eff.failed ? 'issues_found' : classifyReviewLogRowStatus(r, open, outsideDiff);
       if (cls === 'issues_found') anyIssues = true;
