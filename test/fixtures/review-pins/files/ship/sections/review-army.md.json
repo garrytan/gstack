@@ -1,1 +1,4 @@
-{"sha":"ec5452174ccc2e64cc29ff46e590f32ac9ee82b4cf5a2171db6405594b3ca1d1","replay":"review-pass1-targeted-ordering"}
+{
+  "sha": "5098db84eeb0ee318e9adeb6459a997927ccbc8f4c2918040ef4ec6517077995",
+  "replay": "minimal-3-question-review-advisory"
+}
