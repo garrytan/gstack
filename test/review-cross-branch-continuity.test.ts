@@ -1189,5 +1189,40 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(emptyCost.status).toBe(2);
     const missingCost = fxVd.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-VD', '--review-cost']);
     expect(missingCost.status).toBe(2);
+
+    // 7z1: Corrupt predecessor ledger fails closed without throwing (both rejected on fresh snapshot and handled cleanly on post-transition corruption)
+    const fxCor = makeFixture('feat/cor-led-v1');
+    fxCor.commitFile('src/cor.ts', 'export const cor = 1;\n', 'feat: cor');
+    seedThreeCleanRounds(fxCor, true);
+    const corLoc = branchRoundsPath(fxCor.dir, fxCor.env, 'feat/cor-led-v1');
+    fs.mkdirSync(path.dirname(corLoc.file), { recursive: true });
+    fs.writeFileSync(corLoc.file, '{corrupt json');
+    expect(recordTaskSnapshot(fxCor.dir, fxCor.env, { taskId: 'TASK-COR-1', base: 'main' }).ok).toBe(false);
+    fs.unlinkSync(corLoc.file);
+    expect(recordTaskSnapshot(fxCor.dir, fxCor.env, { taskId: 'TASK-COR-2', base: 'main' }).ok).toBe(true);
+    fxCor.git('checkout', '-qb', 'feat/cor-led-v2');
+    expect(recordTaskBranchTransition(fxCor.dir, fxCor.env, { taskId: 'TASK-COR-2', fromBranch: 'feat/cor-led-v1', toBranch: 'feat/cor-led-v2', base: 'main' }).ok).toBe(true);
+    fs.writeFileSync(corLoc.file, '{corrupt json');
+    const evCor = evaluateTaskContinuity(fxCor.dir, fxCor.env, { base: 'main' })!;
+    expect(evCor.status).toBe('ambiguous_fail_closed');
+    expect(evCor.active_holds.blocking_dispatch).toBe(true);
+    expect(evCor.active_holds.blocking_ship).toBe(true);
+
+    // 7z2: Lab reader MUST enforce stable holds added AFTER lab task file was written
+    const fxLabH = makeFixture('feat/lab-hold-v1');
+    fxLabH.commitFile('src/lh.ts', 'export const lh = 1;\n', 'feat: lh');
+    seedThreeCleanRounds(fxLabH, true);
+    expect(recordTaskSnapshot(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', base: 'main' }).ok).toBe(true);
+    fxLabH.git('checkout', '-qb', 'feat/lab-hold-v2');
+    expect(recordTaskBranchTransition(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', fromBranch: 'feat/lab-hold-v1', toBranch: 'feat/lab-hold-v2', base: 'main' }).ok).toBe(true);
+    const labEnvH: NodeJS.ProcessEnv = { ...fxLabH.env, GSTACK_TOOL_CHANNEL: 'lab' };
+    expect(recordTaskTestReceipt(fxLabH.dir, labEnvH, { taskId: 'TASK-LH', base: 'main', command: 'bun test', status: 'pass' }).ok).toBe(true);
+    expect(recordTaskHold(fxLabH.dir, fxLabH.env, { taskId: 'TASK-LH', kind: 'stop_owner_hold', reason: 'Stable freeze', by: 'Garry Tan' }).ok).toBe(true);
+    const evLabH = evaluateTaskContinuity(fxLabH.dir, labEnvH, { base: 'main' })!;
+    expect(evLabH.active_holds.blocking_dispatch).toBe(true);
+    expect(evLabH.active_holds.blocking_ship).toBe(true);
+    expect(evLabH.decision.review_action).toBe('blocked_by_hold');
+    const lhSlug = branchRoundsPath(fxLabH.dir, fxLabH.env).slug;
+    expect(inspectBoundContinuityOutsideRepo(labEnvH, lhSlug, 'feat/lab-hold-v2').holdReason).toContain('stop_owner_hold');
   }, 120_000);
 });

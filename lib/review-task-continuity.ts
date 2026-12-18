@@ -124,27 +124,33 @@ function fileShaOrNull(rootDir: string, filePath: string, env: Env, opts: { filt
 const hashTagged = (tag: string, p: unknown) => sha256(`gstack-continuity-${tag}:v1\0${canonicalJson(p)}`);
 const hashGov = (kind: string, tid: string, p: unknown) => sha256(`gstack-continuity-${kind}:v1\0${tid}\0${canonicalJson(p)}`);
 const readableFile = (labPath: string, stablePath: string, env: Env) => { if (!isLabSession(env)) return labPath; const ls = lstatSafe(labPath); return !ls.exists && ls.enoent ? stablePath : labPath; };
-
+const mergeBy = <T>(a: readonly T[] | undefined, b: readonly T[] | undefined, key: (x: T) => string): T[] => { const seen = new Set<string>(), out: T[] = []; for (const x of [...(a ?? []), ...(b ?? [])]) { const k = key(x); if (!seen.has(k)) { seen.add(k); out.push(x); } } return out; };
+const mergeTasks = (st: TaskContinuityRecord, lab: TaskContinuityRecord): TaskContinuityRecord => ({
+  ...lab, created_at: st.created_at || lab.created_at, snapshots: mergeBy(st.snapshots, lab.snapshots, s => s?.snapshot_digest ?? canonicalJson(s)), transitions: mergeBy(st.transitions, lab.transitions, t => t?.lineage_digest ?? canonicalJson(t)),
+  test_receipts: mergeBy(st.test_receipts, lab.test_receipts, r => r?.receipt_sha256 ?? canonicalJson(r)), exact_head_approvals: mergeBy(st.exact_head_approvals, lab.exact_head_approvals, a => a?.approval_sha256 ?? canonicalJson(a)),
+  holds: mergeBy(st.holds, lab.holds, h => h?.hold_sha256 ?? canonicalJson(h)).sort((a, b) => { const ta = Date.parse(a?.cleared_at ?? a?.set_at ?? '') || 0, tb = Date.parse(b?.cleared_at ?? b?.set_at ?? '') || 0; return ta !== tb ? ta - tb : (a?.active ? 1 : 0) - (b?.active ? 1 : 0); }),
+});
+function loadTaskRecord(paths: ReturnType<typeof continuityPaths>, taskId: string, slug: string, env: Env): { ok: true; data: TaskContinuityRecord } | { ok: false; reason: string } {
+  const valid = (d: TaskContinuityRecord) => isAuthoritativeForChannel(d, env) && d.v === 1 && d.task_id === taskId && d.slug === slug;
+  const r = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.taskFile(taskId));
+  if (!isLabSession(env)) return !r.ok ? r : valid(r.data) ? r : { ok: false, reason: 'identity_mismatch' };
+  const s = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.stableTaskFile(taskId));
+  if ((!r.ok && r.reason !== 'missing') || (!s.ok && s.reason !== 'missing')) return !r.ok && r.reason !== 'missing' ? r : s;
+  if ((r.ok && !valid(r.data)) || (s.ok && !valid(s.data))) return { ok: false, reason: 'identity_mismatch' };
+  return r.ok && s.ok ? { ok: true, data: mergeTasks(s.data, r.data) } : r.ok ? r : s.ok ? s : { ok: false, reason: 'missing' };
+}
 function mutateTask<T>(cwd: string, env: Env, taskId: string, fn: (task: TaskContinuityRecord, paths: ReturnType<typeof continuityPaths>, slug: string) => T): { ok: true; value: T; taskFile: string } | { ok: false; error: string } {
   if (!isValidTaskId(taskId) || hasSecret(taskId, env)) return { ok: false, error: 'invalid or secret-like task_id' };
   const slug = claimSlug(cwd, env), paths = continuityPaths(env, slug), tf = paths.taskFile(taskId);
   if (!isSafeUnderRoot(paths.stateRoot, tf)) return { ok: false, error: `unsafe continuity path: ${tf}` };
   try {
     const value = withLedgerFileLock(tf, () => {
-      const now = new Date().toISOString(), loaded = readSafeJson<TaskContinuityRecord>(paths.stateRoot, tf);
+      const now = new Date().toISOString(), loaded = loadTaskRecord(paths, taskId, slug, env);
       let task: TaskContinuityRecord;
-      if (loaded.ok) { if (loaded.data.v !== 1 || loaded.data.task_id !== taskId || loaded.data.slug !== slug) throw new Error('corrupt task continuity record'); task = loaded.data; }
-      else if (loaded.reason === 'missing') {
-        const st = isLabSession(env) ? readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.stableTaskFile(taskId)) : null;
-        if (st && !st.ok && st.reason !== 'missing') throw new Error(`cannot read stable task record: ${st.reason}`);
-        if (st?.ok && (st.data.v !== 1 || st.data.task_id !== taskId || st.data.slug !== slug)) throw new Error('corrupt stable task record');
-        const seed = st?.ok ? st.data : null;
-        task = { v: 1, task_id: taskId, slug, created_at: seed?.created_at || now, updated_at: now, snapshots: [...(seed?.snapshots ?? [])], transitions: [...(seed?.transitions ?? [])], test_receipts: [...(seed?.test_receipts ?? [])], holds: [...(seed?.holds ?? [])], exact_head_approvals: [...(seed?.exact_head_approvals ?? [])], ...stampToolProvenance(env) };
-      } else throw new Error(`cannot read task continuity record: ${loaded.reason}`);
-      const out = fn(task, paths, slug);
-      task.updated_at = now;
-      writeSafeJsonAtomic(paths.stateRoot, tf, task);
-      return out;
+      if (loaded.ok) task = { ...loaded.data, snapshots: [...loaded.data.snapshots], transitions: [...loaded.data.transitions], test_receipts: [...loaded.data.test_receipts], holds: [...loaded.data.holds], exact_head_approvals: [...loaded.data.exact_head_approvals], ...stampToolProvenance(env) };
+      else if (loaded.reason === 'missing') task = { v: 1, task_id: taskId, slug, created_at: now, updated_at: now, snapshots: [], transitions: [], test_receipts: [], holds: [], exact_head_approvals: [], ...stampToolProvenance(env) };
+      else throw new Error(`cannot read task continuity record: ${loaded.reason}`);
+      const out = fn(task, paths, slug); task.updated_at = now; writeSafeJsonAtomic(paths.stateRoot, tf, task); return out;
     });
     return { ok: true, value, taskFile: tf };
   } catch (e) { return { ok: false, error: (e as Error).message }; }
@@ -179,7 +185,8 @@ function buildSnapshot(cwd: string, env: Env, branch: string, base: string | und
   const rels = branchRels(branch), bid = sha256(branch);
   const rSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.review_log_rel), env, { filterJsonl: true, branchFilterId: bid }), lSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.ledger_rel), env, { filterLedger: true });
   const cSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.convergence_rel), env), aSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.approvals_rel), env, { filterJsonl: true });
-  if (!rSha.ok || !lSha.ok || !cSha.ok || !aSha.ok) return { ok: false, error: 'unsafe or unreadable predecessor review artifact' };
+  const ledValid = readSafeJson<BranchRoundLedger>(paths.projectDir, path.join(paths.projectDir, rels.ledger_rel));
+  if (!rSha.ok || !lSha.ok || !cSha.ok || !aSha.ok || (!ledValid.ok && ledValid.reason !== 'missing')) return { ok: false, error: 'unsafe, corrupt, or unreadable predecessor review artifact' };
   if (!rSha.sha && !lSha.sha) return { ok: false, error: `branch ${branch} has no review artifacts to snapshot` };
   const costHints = (opts.reviewCostUsd !== undefined || opts.implCostUsd !== undefined || opts.elapsedWallSeconds !== undefined) ? { ...(opts.reviewCostUsd !== undefined ? { review_cost_usd: opts.reviewCostUsd } : {}), ...(opts.implCostUsd !== undefined ? { implementation_cost_usd: opts.implCostUsd } : {}), ...(opts.elapsedWallSeconds !== undefined ? { elapsed_wall_seconds: opts.elapsedWallSeconds } : {}) } : undefined;
   const payload: Omit<TaskSnapshotPointer, 'snapshot_digest' | 'snapshot_id'> = { branch, slug, head: rev.head, tree: rev.tree, merge_base: mb, base_ref: baseRef, diff_sha256: dsha, ...(rev.dirty ? { dirty: true } : {}), source_digests: { ...rels, review_log_sha256: rSha.sha, ledger_sha256: lSha.sha, convergence_sha256: cSha.sha, approvals_sha256: aSha.sha }, ...(costHints ? { cost_hints: costHints } : {}), captured_at: new Date().toISOString(), ...stampToolProvenance(env) };
@@ -252,7 +259,7 @@ export function recordTaskBranchTransition(cwd: string, env: Env = process.env, 
         let snap = [...(task.snapshots ?? [])].reverse().find(s => s && typeof s === 'object' && s.branch === fromBranch && isAuthoritativeForChannel(s, env)) ?? null;
         const cap = buildSnapshot(cwd, env, fromBranch, opts.base, { ...costs, allowMissingRef: true });
         const hasNewCosts = (opts.reviewCostUsd ?? 0) > (snap?.cost_hints?.review_cost_usd ?? 0) || (opts.implCostUsd ?? 0) > (snap?.cost_hints?.implementation_cost_usd ?? 0) || (opts.elapsedWallSeconds ?? 0) > (snap?.cost_hints?.elapsed_wall_seconds ?? 0);
-        if (cap.ok) { snap = cap.snapshot; task.snapshots.push(snap); } else if (!snap || !/^unable to resolve revision for /.test(cap.error) || hasNewCosts) throw new Error(cap.error);
+        if (cap.ok) { snap = cap.snapshot; task.snapshots.push(snap); } else if (!snap || !/^(?:unable to read git revision for |predecessor branch .+ not found and has no verified commit)/.test(cap.error) || hasNewCosts) throw new Error(cap.error);
         const now = new Date().toISOString();
         const trP: Omit<TaskBranchTransition, 'lineage_digest' | 'transition_id'> = { from_branch: fromBranch, to_branch: toBranch, snapshot_id: snap.snapshot_id, snapshot_digest: snap.snapshot_digest, from_head: snap.head, from_tree: snap.tree, from_merge_base: snap.merge_base, from_diff_sha256: snap.diff_sha256, to_head_at_bind: toRev.head, to_tree_at_bind: toRev.tree, recorded_at: now, ...stampToolProvenance(env) };
         const lin = hashTagged('transition', { ...trP, slug }), transition: TaskBranchTransition = { ...trP, transition_id: `tr-${lin.slice(0, 16)}`, lineage_digest: lin };
@@ -356,7 +363,8 @@ function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs
 }
 function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: TaskSnapshotPointer, baseRef: string, curBranch: string, curHead: string, curTree: string): CarriedPredecessorHistory {
   const paths = continuityPaths(env, slug), rels = branchRels(snap.branch), logAbs = path.join(paths.projectDir, rels.review_log_rel), ledAbs = path.join(paths.projectDir, rels.ledger_rel), convAbs = path.join(paths.projectDir, rels.convergence_rel);
-  const s = readBranchRoundSummary(cwd, env, { branch: snap.branch, head: snap.head, base: baseRef, skipContinuity: true }), ledCheck = readSafeJson<BranchRoundLedger>(paths.stateRoot, ledAbs), ledCorrupt = !ledCheck.ok && ledCheck.reason !== 'missing';
+  const ledCheck = readSafeJson<BranchRoundLedger>(paths.stateRoot, ledAbs); let ledCorrupt = !ledCheck.ok && ledCheck.reason !== 'missing', s: ReturnType<typeof readBranchRoundSummary> = null;
+  if (!ledCorrupt) { try { s = readBranchRoundSummary(cwd, env, { branch: snap.branch, head: snap.head, base: baseRef, skipContinuity: true }); } catch { s = null; ledCorrupt = true; } }
   const convCheck = readSafeJson<Record<string, unknown>>(paths.stateRoot, convAbs), convVal = convCheck.ok ? validatePersistedConvergenceState(convCheck.data, Date.now()) : null, convCorrupt = (!convCheck.ok && convCheck.reason !== 'missing') || Boolean(convVal && !convVal.ok), vd = convVal?.ok ? convVal.data : null;
   const authStops = (s?.stops ?? []).filter(x => isAuthoritativeForChannel(x, env)), authRecs = (s?.records ?? []).filter(x => isAuthoritativeForChannel(x, env));
   const preservedAtCur = curTree === snap.tree && authStops.some(x => isPreservedMachineLocalStopReason(x.reason) && (x.head === snap.head || x.tree === snap.tree));
@@ -370,13 +378,9 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && lastFix.round_kind !== 'scoped' && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && (lastFix.status === 'clean' || (lastFix.status === 'issues_found' && lastFix.ruled_certifiable === true)) && lastFix.blocking_open.length === 0 && !lastFix.unlocated_blocking);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
   return {
-    predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }],
-    rounds: fixRecs.length + (s?.external_prior_rounds ?? 0), full: fixRecs.filter(r => r.round_kind === 'full').length + (s?.external_prior_full ?? 0), scoped: fixRecs.filter(r => r.round_kind === 'scoped').length,
-    external_prior_rounds: s?.external_prior_rounds ?? 0, external_prior_full: s?.external_prior_full ?? 0, records: authRecs, stops: authStops, unresolved_blockers: [...new Set(s?.unresolved_blockers ?? [])].sort(), unlocated_blocking: unloc,
-    findings_closed: vc.findingsClosed, permanent_stop_locked: permStop, hard_stop_locked: hardStop, persisted_convergence_rollback: convCorrupt || Boolean(vd?.rollbackActive),
-    costs: { review_cost_usd: Number(revUsd.toFixed(4)), implementation_cost_usd: Number(implUsd.toFixed(4)), total_cost_usd: Number((revUsd + implUsd).toFixed(4)), elapsed_wall_seconds: Math.round(wallSec) },
-    test_receipts: [], unconsumed_starts: s?.unconsumed_starts ?? [], native_voice_covered: nativeVoice, outside_voice_covered: outsideVoice, voice_covered: nativeVoice && outsideVoice,
-    latest_reviewed_head: s?.evidence.reviewed_head ?? null, latest_reviewed_tree: s?.evidence.reviewed_tree ?? null, latest_certified: Boolean(s?.evidence.valid && hasFullCleanAtSnap && !(s?.unconsumed_starts?.length)),
+    predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }], rounds: fixRecs.length + (s?.external_prior_rounds ?? 0), full: fixRecs.filter(r => r.round_kind === 'full').length + (s?.external_prior_full ?? 0), scoped: fixRecs.filter(r => r.round_kind === 'scoped').length,
+    external_prior_rounds: s?.external_prior_rounds ?? 0, external_prior_full: s?.external_prior_full ?? 0, records: authRecs, stops: authStops, unresolved_blockers: [...new Set(s?.unresolved_blockers ?? [])].sort(), unlocated_blocking: unloc, findings_closed: vc.findingsClosed, permanent_stop_locked: permStop, hard_stop_locked: hardStop, persisted_convergence_rollback: convCorrupt || Boolean(vd?.rollbackActive),
+    costs: { review_cost_usd: Number(revUsd.toFixed(4)), implementation_cost_usd: Number(implUsd.toFixed(4)), total_cost_usd: Number((revUsd + implUsd).toFixed(4)), elapsed_wall_seconds: Math.round(wallSec) }, test_receipts: [], unconsumed_starts: s?.unconsumed_starts ?? [], native_voice_covered: nativeVoice, outside_voice_covered: outsideVoice, voice_covered: nativeVoice && outsideVoice, latest_reviewed_head: s?.evidence.reviewed_head ?? null, latest_reviewed_tree: s?.evidence.reviewed_tree ?? null, latest_certified: Boolean(s?.evidence.valid && hasFullCleanAtSnap && !(s?.unconsumed_starts?.length)),
   };
 }
 const emptyEval = (rev: ExactRevision, status: TaskContinuityStatus, reason: string, extra: Partial<TaskContinuityEvaluation> = {}): TaskContinuityEvaluation => ({
@@ -387,8 +391,7 @@ function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, 
   const paths = continuityPaths(env, rev.slug), bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bindFile);
   if (!bRes.ok) return { ok: false as const, reason: `branch_binding_unreadable: ${bRes.reason}`, taskId: claimedTask ?? null, tamper: true, task: null, snap: null };
   const b = bRes.data; if (!isAuthoritativeForChannel(b, env)) return { ok: false as const, reason: 'lab_binding_non_authoritative', taskId: b.task_id ?? null, tamper: !bindFile.endsWith('.lab.json'), task: null, snap: null };
-  const tRes = b.slug === rev.slug && b.branch === rev.branch && isValidTaskId(b.task_id) ? readSafeJson<TaskContinuityRecord>(paths.stateRoot, readableFile(paths.taskFile(b.task_id), paths.stableTaskFile(b.task_id), env)) : null;
-  const task = tRes?.ok && isAuthoritativeForChannel(tRes.data, env) && tRes.data.v === 1 && tRes.data.task_id === b.task_id && tRes.data.slug === rev.slug ? tRes.data : null;
+  const tRes = b.slug === rev.slug && b.branch === rev.branch && isValidTaskId(b.task_id) ? loadTaskRecord(paths, b.task_id, rev.slug, env) : null, task = tRes?.ok ? tRes.data : null;
   const snap = task && b.origin !== true ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.slug === rev.slug && s.branch?.trim() && s.branch !== rev.branch && isAuthoritativeForChannel(s, env)) ?? null : null;
   const { binding_sha256, ...bRest } = b;
   if (b.v !== 1 || b.slug !== rev.slug || b.branch !== rev.branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return { ok: false as const, reason: 'branch_binding_digest_mismatch', taskId: b.task_id ?? null, tamper: true, task, snap };
@@ -448,7 +451,7 @@ export function evaluateTaskContinuity(
   const { task, snap, gov } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree);
   carried.test_receipts = gov.receipts;
   const holds = activeHoldsOf(gov.holds);
-  const localOpen = opts.localHasOpen ?? (() => { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); return Boolean(ls && (ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || ls.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && (r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0))))); })();
+  const localOpen = opts.localHasOpen ?? (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); return Boolean(ls && (ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || ls.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && (r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0))))); } catch { return true; } })();
   const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked || carried.persisted_convergence_rollback;
   const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || carried.persisted_convergence_rollback || localOpen || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
   const exactContent = !rev.dirty && rev.tree === snap.tree && mb === snap.merge_base && dsha === snap.diff_sha256;
@@ -463,15 +466,9 @@ export function evaluateTaskContinuity(
   const action = blockingDispatch ? 'blocked_by_hold' : (exactContent && predClean) ? 'reuse_verified_review' : 'full_review_required';
   const reason = blockingDispatch ? stopWhy : exactContent ? (predClean ? `verified identical task ${task.task_id} (${snap.branch} -> ${rev.branch}): ${carried.rounds} verified round(s) retained on unchanged tree+diff` : `verified task ${task.task_id} unchanged on ${rev.branch} but predecessor has unreviewed head, open blockers, or unverified status`) : `verified task ${task.task_id} changed (${changedFiles.length} file(s), dirty=${rev.dirty}, base_moved=${mb !== snap.merge_base}): retaining ${carried.rounds} prior round(s) and blockers; full review and fresh approval required`;
   return {
-    status: exactContent ? 'verified_unchanged' : 'verified_changed', reason, task_id: task.task_id,
-    predecessor_branch: snap.branch, predecessor_head: snap.head, predecessor_tree: snap.tree, predecessor_merge_base: snap.merge_base,
-    current_branch: rev.branch, current_head: rev.head, current_tree: rev.tree, current_merge_base: mb, current_diff_sha256: dsha,
-    exact_head_matches: exactHead, exact_content_matches: exactContent, carried_history: carried, changed_files: changedFiles,
-    active_holds: { ship_hold: holds.ship_hold, stop_owner_hold: holds.stop_owner_hold, blocking_dispatch: blockingDispatch, blocking_ship: blockingShip },
-    exact_head_approval: { present: Boolean(latestAppr), valid: apprValid, approved_head: latestAppr?.approved_head ?? null, approved_tree: latestAppr?.approved_tree ?? null, approval_id: latestAppr?.approval_id ?? null, requires_refresh: Boolean(latestAppr && !apprValid), reason: apprReason },
-    mandatory_fresh_checks: exactContent
-      ? { required: !receiptsFresh || !exactHead, test_receipts_fresh: receiptsFresh, missing_or_stale_receipts: staleIds, required_checks: [...(!receiptsFresh ? ['tests'] : []), ...(latestAppr && !apprValid ? ['refresh_exact_head_approval'] : [])] }
-      : { required: true, test_receipts_fresh: receiptsFresh, missing_or_stale_receipts: staleIds, required_checks: ['full_review', 'tests', ...(latestAppr && !apprValid ? ['refresh_exact_head_approval'] : [])] },
+    status: exactContent ? 'verified_unchanged' : 'verified_changed', reason, task_id: task.task_id, predecessor_branch: snap.branch, predecessor_head: snap.head, predecessor_tree: snap.tree, predecessor_merge_base: snap.merge_base, current_branch: rev.branch, current_head: rev.head, current_tree: rev.tree, current_merge_base: mb, current_diff_sha256: dsha, exact_head_matches: exactHead, exact_content_matches: exactContent, carried_history: carried, changed_files: changedFiles,
+    active_holds: { ship_hold: holds.ship_hold, stop_owner_hold: holds.stop_owner_hold, blocking_dispatch: blockingDispatch, blocking_ship: blockingShip }, exact_head_approval: { present: Boolean(latestAppr), valid: apprValid, approved_head: latestAppr?.approved_head ?? null, approved_tree: latestAppr?.approved_tree ?? null, approval_id: latestAppr?.approval_id ?? null, requires_refresh: Boolean(latestAppr && !apprValid), reason: apprReason },
+    mandatory_fresh_checks: exactContent ? { required: !receiptsFresh || !exactHead, test_receipts_fresh: receiptsFresh, missing_or_stale_receipts: staleIds, required_checks: [...(!receiptsFresh ? ['tests'] : []), ...(latestAppr && !apprValid ? ['refresh_exact_head_approval'] : [])] } : { required: true, test_receipts_fresh: receiptsFresh, missing_or_stale_receipts: staleIds, required_checks: ['full_review', 'tests', ...(latestAppr && !apprValid ? ['refresh_exact_head_approval'] : [])] },
     decision: { review_action: action, gratuitous_full_review_avoided: action === 'reuse_verified_review', approval_transferred: exactContent && apprValid && exactHead, ship_allowed: exactContent && apprValid && predClean && receiptsFresh && !blockingShip },
   };
 }
@@ -484,7 +481,7 @@ export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch
   const b = bRes.data, { binding_sha256, ...bRest } = b;
   if (!isAuthoritativeForChannel(b, env)) return bf.endsWith('.lab.json') ? { predecessorBranch: null, holdReason: null } : { predecessorBranch: null, holdReason: null, error: 'continuity_binding_non_authoritative' };
   if (b.v !== 1 || b.slug !== slug || b.branch !== branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return { predecessorBranch: null, holdReason: null, error: 'continuity_binding_digest_mismatch' };
-  const tRes = readSafeJson<TaskContinuityRecord>(paths.stateRoot, readableFile(paths.taskFile(b.task_id), paths.stableTaskFile(b.task_id), env)), task = tRes.ok && isAuthoritativeForChannel(tRes.data, env) && tRes.data.v === 1 && tRes.data.task_id === b.task_id && tRes.data.slug === slug ? tRes.data : null;
+  const tRes = loadTaskRecord(paths, b.task_id, slug, env), task = tRes.ok ? tRes.data : null;
   if (!task) return { predecessorBranch: null, holdReason: null, error: `task_record_invalid: ${tRes.ok ? 'identity_mismatch' : tRes.reason}` };
   const gov = verifyGovernance(task, env); if (!gov.ok) return { predecessorBranch: null, holdReason: null, error: gov.reason };
   const ah = activeHoldsOf(gov.holds), holdReason = ah.stop_owner_hold ? 'TASK_CONTINUITY_HOLD (stop_owner_hold): stop_owner_hold active' : ah.ship_hold ? 'TASK_CONTINUITY_HOLD (ship_hold): ship_hold active' : null;
