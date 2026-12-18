@@ -57,7 +57,7 @@ export function findingId(f: Record<string, any>): string {
 export function findingBlocks(f: Record<string, any>): boolean {
   if (f.blocking === true) return true;
   if (f.blocking === false || f.advisory === true) return false;
-  return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+  return (isRank4(f.severity) || isRank4(f.severity_tier)) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
 export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p: string) => boolean) | undefined {
@@ -131,6 +131,8 @@ export function hasUnlocatedVoiceBlocker(
     if (v !== undefined && v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) return true;
   }
   if (typeof row.unrecorded === 'number' && row.unrecorded > 0) return true;
+  const isDerived = row.status_source === 'derived';
+  if ((row.findings_file != null || row.findings_sha256 != null) && !findingsCtx) return true;
   const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   const clean = rawSt === 'clean' || rawSt === 'passed' || (rawSt === 'completed' && (String(row.gate ?? '').toLowerCase() === 'passed' || row.converged === true));
   if (clean) {
@@ -141,7 +143,7 @@ export function hasUnlocatedVoiceBlocker(
   const hasArray = Array.isArray(row.findings) && row.findings.length > 0;
   if (!hasArray) {
     if (rawSt === 'issues_found' || rawSt === 'issues_open') return true;
-    for (const k of VOICE_BLOCKER_COUNT_KEYS) {
+    for (const k of [...VOICE_BLOCKER_COUNT_KEYS, 'issues_found', 'findings_total'] as const) {
       if (typeof row[k] === 'number' && row[k] > 0) return true;
     }
     if (typeof row.findings === 'number') {
@@ -152,40 +154,58 @@ export function hasUnlocatedVoiceBlocker(
         if (!(fixed !== undefined && fixed >= row.findings) && !allowedCleanScalar) return true;
       }
     }
-    if (row.findings_file != null && !findingsCtx) return true;
-    if (clean) {
+    if (clean || isDerived) {
       const cleanRow: Record<string, unknown> = { ...row };
       for (const k of VOICE_ALL_COUNT_KEYS) if (cleanRow[k] === null) delete cleanRow[k];
       if (cleanRow.findings === null) delete cleanRow.findings;
+      if (clean && rawSt === 'completed' && typeof cleanRow.findings !== 'number') cleanRow.status = 'clean';
       if (!resolveAuthoritativeRowFindings(cleanRow, findingsCtx?.stateRoot ?? '', findingsCtx?.cwd ?? '').ok) return true;
     }
     return false;
   }
-  if (clean && ((typeof row.issues_found === 'number' && row.issues_found > row.findings.length) || (typeof row.findings_total === 'number' && row.findings_total > row.findings.length))) return true;
-  const isDerived = row.status_source === 'derived';
+  if (isDerived && row.findings_file == null && row.findings_sha256 == null) {
+    const derivedRow: Record<string, unknown> = { ...row };
+    for (const k of VOICE_ALL_COUNT_KEYS) if (derivedRow[k] === null) delete derivedRow[k];
+    if (!resolveAuthoritativeRowFindings(derivedRow, '', '').ok) return true;
+  }
   let openTotal = 0;
   let openBlocking = 0;
   let openCrit = 0;
   let allBlocking = 0;
   let allCrit = 0;
+  let verifiedOutsideOpen = 0;
+  let verifiedOutsideCrit = 0;
   for (const f of row.findings) {
-    if (!f || typeof f !== 'object') continue;
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
     const blocks = findingBlocks(f);
     const crit = isRank4(f.severity) || isRank4(f.severity_tier);
-    if (blocks) allBlocking += 1;
-    if (crit) allCrit += 1;
-    if (!isFindingOpenLocal(f, outsideDiff)) continue;
-    openTotal += 1;
-    if (blocks) { openBlocking += 1; if (crit) openCrit += 1; }
+    if (blocks) { allBlocking += 1; if (crit) allCrit += 1; }
+    if (isFindingOpenLocal(f, outsideDiff)) {
+      openTotal += 1;
+      if (blocks) { openBlocking += 1; if (crit) openCrit += 1; }
+    } else if (isDerived) {
+      const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+      const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
+      const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+      if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, outsideDiff)) {
+        verifiedOutsideOpen += 1;
+        if (crit) verifiedOutsideCrit += 1;
+      }
+    }
   }
+  const infoUnlisted = !clean && openBlocking > 0 && typeof row.informational === 'number'
+    ? Math.max(0, row.informational - (row.findings.length - allBlocking))
+    : 0;
+  if (typeof row.issues_found === 'number' && row.issues_found > row.findings.length + infoUnlisted) return true;
+  if (typeof row.findings_total === 'number' && row.findings_total > row.findings.length + infoUnlisted) return true;
   if (typeof row.blocking_count === 'number' && row.blocking_count > openBlocking) return true;
   if (typeof row.blocking_found === 'number' && row.blocking_found > allBlocking) return true;
   if (typeof row.critical === 'number' && row.critical > allCrit) return true;
-  if (!isDerived && typeof row.critical_gaps === 'number' && row.critical_gaps > openCrit) return true;
-  if (!isDerived && typeof row.findings_open === 'number' && row.findings_open > openTotal) return true;
-  if (!isDerived && typeof row.unresolved === 'number' && row.unresolved > openTotal) return true;
+  if (typeof row.critical_gaps === 'number' && row.critical_gaps > openCrit + verifiedOutsideCrit) return true;
+  if (typeof row.findings_open === 'number' && row.findings_open > openTotal + verifiedOutsideOpen) return true;
+  if (typeof row.unresolved === 'number' && row.unresolved > openTotal + verifiedOutsideOpen) return true;
   if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
-  if (!isDerived && rawSt === 'issues_open' && openTotal === 0) return true;
+  if (rawSt === 'issues_open' && openTotal + verifiedOutsideOpen === 0) return true;
   return false;
 }
 

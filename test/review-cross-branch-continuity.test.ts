@@ -2170,7 +2170,38 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       findings: [{ id: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'auto-fixed' }],
     })).toEqual([]);
 
-    // 11i. Bounded-delta negative & changelog tests: untouched main file fails closed, docs-only delta fails closed, changelog.d PR avoids extra red-team
+    // Pass-1 regressions on hasUnlocatedVoiceBlocker & findingBlocks:
+    // non-clean issues_found/findings_total overflow, non-object/array findings, derived CRITICAL blocking:false, severity_tier critical, completed+gate passed
+    expect(hasUnlocatedVoiceBlocker({ status: 'issues_found', issues_found: 2, findings: [{ id: 'n1', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({ status: 'completed', converged: false, issues_found: 2, findings: [] })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({ status: 'issues_found', findings: ['CRITICAL'] })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({ status: 'issues_found', findings: [null] })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({ status: 'issues_open', findings_open: 1, unresolved: 1, issues_open: 1, findings: [[]] })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_open', status_source: 'derived',
+      critical_gaps: 1, findings_open: 1, unresolved: 1, issues_found: 1, findings_total: 1, findings_resolved: 0,
+      findings: [{ id: 'crit-noted-1', severity: 'CRITICAL', action: 'noted', blocking: false }],
+    })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'adversarial-review', status: 'issues_found', critical: 1,
+      findings: [{ id: 'adv-1', severity: 'CRITICAL', blocking: false, status: 'open' }],
+    })).toBe(true);
+    expect(rowOpenBlockers({
+      skill: 'adversarial-review', status: 'issues_found', critical: 1,
+      findings: [{ id: 'tier-crit-1', severity: 'HIGH', severity_tier: 'critical', status: 'open' }],
+    })).toEqual(['tier-crit-1']);
+    expect(hasUnlocatedVoiceBlocker({ skill: 'adversarial-review', via: 'ship', status: 'completed', gate: 'passed', findings: [] })).toBe(false);
+    expect(hasUnlocatedVoiceBlocker({ skill: 'adversarial-review', via: 'ship', status: 'completed', converged: true })).toBe(false);
+
+    // Standalone Step 11 voice row (no Step 9 row) with unlocated blocker fails closed
+    const fxSoloV = makeFixture('feat/p2-standalone-voice-unloc');
+    fxSoloV.commitFile('src/solo.ts', 'export const solo = 1;\n', 'feat: solo');
+    fxSoloV.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 2, findings: [{ id: 'n1', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    const soloSum = readBranchRoundSummary(fxSoloV.dir, fxSoloV.env, { base: 'main' })!;
+    expect(soloSum.records.at(-1)?.unlocated_blocking).toBe(true);
+    expect(soloSum.evidence.valid).toBe(false);
+
+    // 11i. Bounded-delta negative & changelog tests: untouched main file (src/base.ts), dirty worktree, amended non-ancestor v2, docs-only delta, changelog.d PR
     const fxMainTouch = makeFixture('feat/p2-untouched-main-v1');
     fxMainTouch.commitFile('src/existing.ts', 'export const x = 1;\n', 'feat: existing');
     fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
@@ -2179,10 +2210,33 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(recordTaskSnapshot(fxMainTouch.dir, fxMainTouch.env, { taskId: 'TASK-UNTOUCHED', base: 'main' }).ok).toBe(true);
     fxMainTouch.git('checkout', '-qb', 'feat/p2-untouched-main-v2');
     expect(recordTaskBranchTransition(fxMainTouch.dir, fxMainTouch.env, { taskId: 'TASK-UNTOUCHED', fromBranch: 'feat/p2-untouched-main-v1', toBranch: 'feat/p2-untouched-main-v2', base: 'main' }).ok).toBe(true);
-    fxMainTouch.commitFile('src/app.ts', 'export const app = 2;\n', 'fix: touch pre-existing main file');
+    fxMainTouch.commitFile('src/base.ts', 'export const base = 2;\n', 'fix: touch pre-existing main file');
+    const untouchedEv = evaluateTaskContinuity(fxMainTouch.dir, fxMainTouch.env, { base: 'main' })!;
+    expect(untouchedEv.decision.review_action).toBe('targeted_diff_review');
     const untouchedPlan = fxMainTouch.run('gstack-review-plan', ['--base', 'main', '--json']);
     expect(untouchedPlan.status, String(untouchedPlan.stderr)).toBe(0);
-    expect(JSON.parse(String(untouchedPlan.stdout)).continuity_bounded_diff).toBe(false);
+    const untouchedJson = JSON.parse(String(untouchedPlan.stdout));
+    expect(untouchedJson.continuity_bounded_diff).toBe(false);
+    expect(untouchedJson.task_continuity.decision.review_action).toBe('full_review_required');
+
+    // Dirty tracked worktree and amended non-ancestor commit both fail closed to full review
+    const fxDirtyAm = makeFixture('feat/p2-dirty-amend-v1');
+    fxDirtyAm.commitFile('src/da.ts', 'export const da = 1;\n', 'feat: da');
+    fxDirtyAm.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxDirtyAm.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxDirtyAm.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxDirtyAm.dir, fxDirtyAm.env, { taskId: 'TASK-DA', base: 'main' }).ok).toBe(true);
+    fxDirtyAm.git('checkout', '-qb', 'feat/p2-dirty-amend-v2');
+    expect(recordTaskBranchTransition(fxDirtyAm.dir, fxDirtyAm.env, { taskId: 'TASK-DA', fromBranch: 'feat/p2-dirty-amend-v1', toBranch: 'feat/p2-dirty-amend-v2', base: 'main' }).ok).toBe(true);
+    fxDirtyAm.commitFile('src/da.ts', 'export const da = 2;\n', 'fix: da2');
+    fs.writeFileSync(path.join(fxDirtyAm.dir, 'src/da.ts'), 'export const da = 99;\n');
+    const dirtyEv = evaluateTaskContinuity(fxDirtyAm.dir, fxDirtyAm.env, { base: 'main' })!;
+    expect(dirtyEv.decision.review_action).toBe('full_review_required');
+    fxDirtyAm.git('checkout', '--', 'src/da.ts');
+    fxDirtyAm.git('reset', '--soft', 'HEAD~2');
+    fxDirtyAm.git('commit', '-m', 'squash: non-ancestor rewrite');
+    const amendEv = evaluateTaskContinuity(fxDirtyAm.dir, fxDirtyAm.env, { base: 'main' })!;
+    expect(amendEv.decision.review_action).toBe('full_review_required');
 
     const fxDocDelta = makeFixture('feat/p2-doc-delta-v1');
     fxDocDelta.commitFile('src/code.ts', 'export const c = 1;\n', 'feat: code');
