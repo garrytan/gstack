@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promptHash } from '../lib/review-brief-check';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   cleanup,
@@ -346,5 +347,52 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const res = decoyRepo.summarize();
     expect(res.status).toBe(EXIT.refused);
     expect(JSON.parse(res.out).unrecorded).toBe(1);
+  });
+
+  test('CLI fails closed on judge-rejected p1/judged.jsonl and on blocking:false survivor folding a blocking CRITICAL', () => {
+    // a. Judge-rejected p1/judged.jsonl downgrading CRITICAL to LOW + zero code fix + same-tree Pass 2 clean MUST refuse (RT-5c4d054-1)
+    const rejRepo = makeMultiPassRepo('feat-judge-rej', repos);
+    rejRepo.dispatchPass({ passNum: 1, roles: FAST_ROLES, blockersByRole: { 'red-team': 1 }, logMode: 'derived', converged: false });
+    const p1LedgerPath = path.join(rejRepo.run, 'p1', 'review-ledger.jsonl');
+    const p1JudgedPath = path.join(rejRepo.run, 'p1', 'judged.jsonl');
+    fs.writeFileSync(p1JudgedPath, `${JSON.stringify({ id: 'red-team#1', severity: 'LOW', blocking: false, action: 'noted', status: 'open' })}\n`);
+    const ledgerLines = readJsonlLines(p1LedgerPath);
+    const jEvt = [...ledgerLines].reverse().find((e: any) => e.event === 'judge');
+    if (jEvt) jEvt.ok = false;
+    writeJsonl(p1LedgerPath, ledgerLines);
+    const logRows = readJsonlLines(rejRepo.log);
+    const r1 = logRows.find((x: any) => x.skill === 'review' && x.pass === 1);
+    delete r1.findings_sha256;
+    writeJsonl(rejRepo.log, logRows);
+    rejRepo.dispatchPass({ passNum: 2, roles: FAST_ROLES, logMode: 'derived', converged: true });
+    const rejRes = rejRepo.summarize();
+    expect(rejRes.status).toBe(EXIT.refused);
+    expect(JSON.parse(rejRes.out).unrecorded).toBeGreaterThanOrEqual(1);
+
+    // b. blocking:false survivor folding a blocking:true CRITICAL MUST refuse even after judge ok:true (RT-5c4d054-2 / AN-5C4-2)
+    const foldRepo = makeMultiPassRepo('feat-fold-bad-target', repos);
+    foldRepo.dispatchPass({
+      passNum: 1, roles: FAST_ROLES, blockersByRole: { 'specialist-batched': 1, 'red-team': 1 }, logMode: 'derived', converged: false,
+    });
+    const fp1Judged = path.join(foldRepo.run, 'p1', 'judged.jsonl');
+    const fp1Ledger = path.join(foldRepo.run, 'p1', 'review-ledger.jsonl');
+    const foldLines = [
+      { id: 'specialist-batched#1', file: 'worker.ts', line: 1, category: 'security', severity: 'CRITICAL', blocking: false, action: 'noted', status: 'open' },
+      { id: 'red-team#1', file: 'worker.ts', line: 1, category: 'security', severity: 'CRITICAL', blocking: true, status: 'open', duplicate_of: 'specialist-batched#1' },
+    ];
+    const foldText = foldLines.map(x => JSON.stringify(x)).join('\n') + '\n';
+    fs.writeFileSync(fp1Judged, foldText);
+
+    const flRows = readJsonlLines(fp1Ledger);
+    const fj = [...flRows].reverse().find((e: any) => e.event === 'judge');
+    if (fj) { fj.ok = true; fj.judged_sha256 = promptHash(foldText); fj.folded = 1; }
+    writeJsonl(fp1Ledger, flRows);
+    const flLog = readJsonlLines(foldRepo.log);
+    const fr1 = flLog.find((x: any) => x.skill === 'review' && x.pass === 1);
+    delete fr1.findings_sha256;
+    writeJsonl(foldRepo.log, flLog);
+    const foldRes = foldRepo.summarize();
+    expect(foldRes.status).toBe(EXIT.refused);
+    expect(JSON.parse(foldRes.out).unrecorded).toBeGreaterThanOrEqual(1);
   });
 });

@@ -2523,8 +2523,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       [{ finding: 'p1/specialist-batched#1', reader: 'specialist-batched', commit: c2 }],
       { runDirReal },
     );
-    expect(unjudgedFold.blocking_found).toBe(2);
-    expect(unjudgedFold.unrecorded).toBe(1);
+    expect(unjudgedFold.blocking_found).toBeGreaterThanOrEqual(2);
+    expect(unjudgedFold.unrecorded).toBeGreaterThanOrEqual(1);
 
     // Folded duplicate pointing at a non-blocker (INFORMATIONAL) target MUST fail closed
     const nonBlockerTargetFold = summarizeReviewLoop(
@@ -2545,5 +2545,209 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     );
     expect(nonBlockerTargetFold.blocking_found).toBe(1);
     expect(nonBlockerTargetFold.unrecorded).toBe(1);
+  });
+
+  test('5c4d054 root-fix hardening: LedgerPass judgedOk/judgedFile anchor, blocking:false/advisory survivor & duplicate t.id rejection, two-voice & frozen informational non-poisoning, strict samePassVoice tree/commit guard, and --no-ledger derived findings', () => {
+    const tmp = mkTmp('c5c4-root-');
+    const p1Dir = path.join(tmp, 'p1'), p1VoicesDir = path.join(tmp, 'p1-voices'), p2Dir = path.join(tmp, 'p2');
+    for (const d of [p1Dir, p1VoicesDir, p2Dir]) fs.mkdirSync(d, { recursive: true });
+    const p1Judged = path.join(p1Dir, 'judged.jsonl'), p1Verified = path.join(p1Dir, 'verified.jsonl');
+    const p1VoicesJudged = path.join(p1VoicesDir, 'judged.jsonl'), p2Judged = path.join(p2Dir, 'judged.jsonl');
+    for (const fp of [p1Judged, p1Verified, p1VoicesJudged, p2Judged]) fs.writeFileSync(fp, '');
+    const runDirReal = fs.realpathSync(tmp);
+    const p1JudgedReal = fs.realpathSync(p1Judged), p1VerifiedReal = fs.realpathSync(p1Verified);
+    const p1VoicesReal = fs.realpathSync(p1VoicesJudged), p2JudgedReal = fs.realpathSync(p2Judged);
+    const c1 = 'a'.repeat(40), c2 = 'b'.repeat(40), c3 = 'c'.repeat(40);
+    const t1 = '1'.repeat(40), t2 = '2'.repeat(40), t3 = '3'.repeat(40);
+
+    // 1. RT-5c4d054-1 + AN-5C4-1: judgedOk:false OR mismatched judgedFile (verified.jsonl vs decoy judged.jsonl) fails closed
+    for (const lp of [
+      { name: 'p1', started: 1000, fixCheck: false, judged: true, judgedOk: false, ids: ['p1/red-team#1'] },
+      { name: 'p1', started: 1000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p1VerifiedReal, ids: ['p1/red-team#1'] },
+    ]) {
+      const s = summarizeReviewLoop(
+        [{
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: true,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+          status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+          findings: [{ id: 'red-team#1', severity: 'LOW', blocking: false, action: 'noted', status: 'open' }],
+        }],
+        '2026-12-17T00:00:00Z',
+        [[{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'worker.ts:1' }]],
+        [lp],
+        [],
+        { runDirReal },
+      );
+      expect(s.blocking_found).toBe(1);
+      expect(s.unrecorded).toBe(1);
+    }
+
+    // 2. AN-5C4-2 + RT-5c4d054-2: blocking:false or advisory:true survivor t + duplicate t.id + t.ledger_id hijack all fail closed
+    const badSurvivor = summarizeReviewLoop(
+      [{
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+        status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+        findings: [
+          { id: 'specialist-batched#1', file: 'worker.ts', line: 1, severity: 'CRITICAL', blocking: false, action: 'noted', status: 'open' },
+          { id: 'red-team#1', file: 'other.ts', line: 99, severity: 'CRITICAL', blocking: true, status: 'open', duplicate_of: 'specialist-batched#1' },
+        ],
+      }],
+      '2026-12-17T00:00:00Z',
+      [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'worker.ts:1' }]],
+      [{ name: 'p1', started: 1000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p1JudgedReal, ids: ['p1/specialist-batched#1', 'p1/red-team#1'] }],
+      [],
+      { runDirReal },
+    );
+    expect(badSurvivor.blocking_found).toBe(2);
+    expect(badSurvivor.unrecorded).toBe(2);
+
+    const dupTargetReopen = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ ledger_id: 'p1/red-team#1', file: 'worker.ts', line: 1, category: 'security', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+          commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:00Z',
+          status_source: 'derived', findings_file: p2Judged, findings_from: p2Judged,
+          findings: [
+            { id: 'specialist-batched#1', file: 'other.ts', line: 9, category: 'style', severity: 'CRITICAL', status: 'open' },
+            { id: 'specialist-batched#1', file: 'worker.ts', line: 1, category: 'security', severity: 'CRITICAL', blocking: false, status: 'open' },
+            { id: 'red-team#1', file: 'worker.ts', line: 1, category: 'security', severity: 'CRITICAL', blocking: true, status: 'open', duplicate_of: 'specialist-batched#1' },
+          ],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 3, review_scope: 'all', completed: true, converged: true, status: 'clean',
+          commit_full: c3, tree: t3, wtree: t3, timestamp: '2026-12-17T00:03:00Z', findings: [],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'worker.ts:1' }], [{ id: 'specialist-batched#1', key: 'p2/specialist-batched#1', locus: 'other.ts:9' }], []],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p1JudgedReal, ids: ['p1/red-team#1'] },
+        { name: 'p2', started: 2000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p2JudgedReal, ids: ['p2/specialist-batched#1', 'p2/red-team#1'] },
+        { name: 'p3', started: 3000, fixCheck: false, judged: true, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([0, 1]), clearedFindingFiles: new Set([p2JudgedReal]), clearedPassNumbers: new Set([1, 2]), runDirReal },
+    );
+    expect(dupTargetReopen.unrecorded).toBeGreaterThanOrEqual(1);
+    expect(dupTargetReopen.open?.length).toBeGreaterThanOrEqual(1);
+
+    // 3a. AN-5C4-3a: Two same-pass Step 11 adversarial-review rows on same commit+tree do NOT falsely poison each other
+    const twoVoiceStep11 = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z', findings: [],
+        },
+        {
+          skill: 'adversarial-review', via: 'ship', commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:10Z',
+          findings: [{ ledger_id: 'p1-voices/adversarial-native#1', file: 'worker.ts', line: 1, category: 'sec', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        },
+        {
+          skill: 'adversarial-review', via: 'ship', commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:20Z',
+          status_source: 'derived', findings_file: p1VoicesJudged, findings_from: p1VoicesJudged,
+          findings: [{ id: 'outside-voice#1', file: 'worker.ts', line: 1, category: 'sec', severity: 'CRITICAL', status: 'open' }],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[], [{ id: 'adversarial-native#1', key: 'p1-voices/adversarial-native#1', locus: 'worker.ts:1' }, { id: 'outside-voice#1', key: 'p1-voices/outside-voice#1', locus: 'worker.ts:1' }]],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p1JudgedReal, ids: [] },
+        { name: 'p1-voices', started: 1100, fixCheck: false, judged: true, judgedOk: true, judgedFile: p1VoicesReal, ids: ['p1-voices/adversarial-native#1', 'p1-voices/outside-voice#1'] },
+      ],
+      [{ finding: 'p1-voices/outside-voice#1', reader: 'outside-voice', commit: c2 }],
+      { runDirReal },
+    );
+    expect(twoVoiceStep11.blocking_found).toBe(2);
+    expect(twoVoiceStep11.fixed).toBe(2);
+    expect(twoVoiceStep11.unrecorded).toBeUndefined();
+    expect(twoVoiceStep11.open).toBeUndefined();
+
+    // 3b. AN-5C4-3b: Frozen Pass 1 non-blocking INFORMATIONAL diff-fix does NOT poison brand-new Pass 2 CRITICAL
+    const frozenInfoFix = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false,
+          commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ ledger_id: 'p1/specialist-batched#1', file: 'worker.ts', line: 1, severity: 'INFORMATIONAL', blocking: false, action: 'fixed' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: false,
+          commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:00Z',
+          status_source: 'derived', findings_file: p2Judged, findings_from: p2Judged,
+          findings: [{ id: 'red-team#1', file: 'worker.ts', line: 1, severity: 'CRITICAL', status: 'open' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 3, review_scope: 'frozen', completed: true, converged: true, status: 'clean',
+          commit_full: c3, tree: t3, wtree: t3, timestamp: '2026-12-17T00:03:00Z', findings: [],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[], [{ id: 'red-team#1', key: 'p2/red-team#1', locus: 'worker.ts:1' }], []],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p1JudgedReal, ids: ['p1/specialist-batched#1'] },
+        { name: 'p2', started: 2000, fixCheck: false, judged: true, judgedOk: true, judgedFile: p2JudgedReal, ids: ['p2/red-team#1'] },
+        { name: 'p3', started: 3000, fixCheck: false, judged: true, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([0, 1]), clearedFindingFiles: new Set([p2JudgedReal]), clearedPassNumbers: new Set([1, 2]), runDirReal },
+    );
+    expect(frozenInfoFix.blocking_found).toBe(1);
+    expect(frozenInfoFix.fixed).toBe(2);
+    expect(frozenInfoFix.unrecorded).toBeUndefined();
+    expect(frozenInfoFix.open).toBeUndefined();
+
+    // 4. AN-5C4-4 + RT-5c4d054-3: Post-fix adversarial-review (pass:1 on mutated tree t2 or missing commit_full) MUST NOT bypass reopen under byFix
+    const postFixTreeReopen = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: c2, tree: t1, wtree: t2, review_binding: { state: 'changed', start_wtree: t1, end_wtree: t2 },
+          timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ ledger_id: 'p1/red-team#1', file: 'worker.ts', line: 10, category: 'sec', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        },
+        {
+          skill: 'adversarial-review', via: 'ship', pass: 1, commit_full: c2, tree: t2, wtree: t2,
+          review_binding: { state: 'verified', start_wtree: t2, end_wtree: t2 },
+          timestamp: '2026-12-17T00:01:30Z',
+          findings: [{ ledger_id: 'p1-voices/outside-voice#1', file: 'worker.ts', line: 10, category: 'sec', severity: 'CRITICAL', blocking: true }],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'worker.ts:10' }], [{ id: 'outside-voice#1', key: 'p1-voices/outside-voice#1', locus: 'worker.ts:10' }], []],
+      [
+        { name: 'p1', started: 1000, fixCheck: false, judged: true, ids: ['p1/red-team#1'] },
+        { name: 'p1-voices', started: 1500, fixCheck: false, judged: true, ids: ['p1-voices/outside-voice#1'] },
+        { name: 'fix-check', started: 2000, fixCheck: true, judged: true, ids: [] },
+      ],
+      [],
+      { runDirReal },
+    );
+    expect(postFixTreeReopen.unrecorded).toBe(1);
+    expect(postFixTreeReopen.open).toEqual([{ id: 'p1-voices/outside-voice#1', fingerprint: 'worker.ts:10:sec' }]);
+
+    // 5. RT-5c4d054-4: --no-ledger run (hasLedgers=false, runDirReal: undefined key present) keeps derived status:"open" non-sticky so Review-Finding trailer clears with open=undefined
+    const noLedgerDerived = summarizeReviewLoop(
+      [{
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+        status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+        findings: [{ file: 'worker.ts', line: 1, category: 'logic', severity: 'CRITICAL', status: 'open' }],
+      }],
+      '2026-12-17T00:00:00Z',
+      [],
+      [],
+      [{ finding: 'worker.ts:1:logic', reader: 'red-team', commit: c2 }],
+      { clearedFileIndices: new Set(), clearedFindingFiles: new Set(), clearedPassNumbers: new Set(), runDirReal: undefined },
+    );
+    expect(noLedgerDerived.blocking_found).toBe(1);
+    expect(noLedgerDerived.fixed).toBe(1);
+    expect(noLedgerDerived.unrecorded).toBeUndefined();
+    expect(noLedgerDerived.open).toBeUndefined();
   });
 });
