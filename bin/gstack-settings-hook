@@ -442,9 +442,16 @@ function gsCodexTrimSlots(groups) {
   while (groups.length > 0 && groups[groups.length - 1] && groups[groups.length - 1].gsSlot === true) groups.pop();
   return groups;
 }
-function gsHadBashPrefix(c) { return String(c == null ? "" : c).trim().indexOf("bash ") === 0; }
+var GS_UNSET_BASH_ENV = "env -u BASH_ENV ";
+function gsHadUnsetBashEnv(c) { return String(c == null ? "" : c).trim().indexOf(GS_UNSET_BASH_ENV) === 0; }
+function gsHadBashPrefix(c) {
+  var s = String(c == null ? "" : c).trim();
+  if (s.indexOf(GS_UNSET_BASH_ENV) === 0) s = s.slice(GS_UNSET_BASH_ENV.length).trim();
+  return s.indexOf("bash ") === 0;
+}
 function gsStripWrap(c) {
   var s = String(c == null ? "" : c).trim();
+  if (s.indexOf(GS_UNSET_BASH_ENV) === 0) s = s.slice(GS_UNSET_BASH_ENV.length).trim();
   if (s.indexOf("bash ") === 0) s = s.slice(5).trim();
   if (s.length >= 2 && s.charAt(0) === "\"" && s.charAt(s.length - 1) === "\"") {
     // Unescape the gsQuoteCmd form so a re-pointed escaped command is still
@@ -542,18 +549,21 @@ function gsIsAlive(cmd) {
     return !(code === "ENOENT" || code === "ENOTDIR");
   }
 }
-function gsQuoteCmd(target, hadBash) {
+function gsQuoteCmd(target, hadBash, hadUnsetBashEnv) {
   // Shell-metacharacter hardening: Claude Code and Codex both run the command
   // string through a shell, so any path character outside the plain set
   // (letters, digits, non-ASCII, and _ @ % + = : , . / -) is wrapped in double
   // quotes, with $, backtick (x60 -- written as an escape so the prelude itself
   // stays backtick-free), quote and backslash escaped. A bare ( or & is a
   // syntax error, exit 2, which Codex reads as a block on every event.
+  // When env -u BASH_ENV precedes a path containing =, POSIX env would treat
+  // the path as NAME=VALUE and print the environment unless bash sits between.
+  var useBash = !!hadBash || (!!hadUnsetBashEnv && target.indexOf("=") !== -1);
   var needsQuote = /[^A-Za-z0-9_@%+=:,.\/\x2d\u0080-\uffff]/.test(target);
   var quoted = needsQuote
     ? "\"" + target.replace(/[\\"$\x60]/g, function (ch) { return "\\" + ch; }) + "\""
     : target;
-  return (hadBash ? "bash " : "") + quoted;
+  return (hadUnsetBashEnv ? GS_UNSET_BASH_ENV : "") + (useBash ? "bash " : "") + quoted;
 }
 function gsRotateBackups(settingsPath, keep) {
   // Backup files are change-gated but unbounded across months of setups --
@@ -890,7 +900,7 @@ case "$ACTION" in
       // through the same round-trip the healer uses so metachar paths are
       // registered in the escaped-quoted form from the start (a caller-side
       // quoting step would drift per call site).
-      const cmdNorm = gsQuoteCmd(gsStripWrap(cmd), gsHadBashPrefix(cmd));
+      const cmdNorm = gsQuoteCmd(gsStripWrap(cmd), gsHadBashPrefix(cmd), gsHadUnsetBashEnv(cmd));
       const hookEntry = { type: "command", command: cmdNorm };
       if (GS_CODEX && commandWindows) {
         if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(commandWindows)) {
@@ -1190,7 +1200,7 @@ case "$ACTION" in
               if (row && root && !(ptOptout && PT_SOURCES[row.source])) {
                 const target = root + "/" + row.relpath;
                 if (gsIsAlive(target)) {
-                  const newCmd = gsQuoteCmd(target, gsHadBashPrefix(cmdRaw));
+                  const newCmd = gsQuoteCmd(target, gsHadBashPrefix(cmdRaw), gsHadUnsetBashEnv(cmdRaw));
                   if (h.command !== newCmd) {
                     if (GS_CODEX && (h.commandWindows !== undefined || h.command_windows !== undefined)) {
                       if (gsIsAlive(cmdRaw)) {

@@ -2,7 +2,7 @@
 name: runaway-stopper
 preamble-tier: 1
 version: 0.1.0
-description: "Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats. Use for: find runaway threads, stop runaway jobs. (gstack)"
+description: "Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely. Use for: find runaway threads, stop runaway jobs. (gstack)"
 triggers:
   - find runaway threads
   - stop runaway jobs
@@ -57,26 +57,28 @@ DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome
 ```
 - Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
-# /runaway-stopper: detect, stop, prevent
+# /runaway-stopper: observe, diagnose, stop safely
 
 Needs Capy's thread and subagent tools; without them, say so and stop (`gstack-runaway scan` still reads saved
-files). Step 1 only reads. Stop only your own subagents; only a Captain rotates and archives, and only threads in
-its own crew (R39). An org sweep runs Step 1 everywhere and sends each finding to the owning Captain; threads
-outside every crew are left alone. For a crew over ~15 threads or the org sweep, run Step 1 from an automation
-with a fresh thread per run that sets `captain` below (it is in no crew), writes the lines to the Captain's
-drive, archives itself, and messages the Captain on a ROTATE, STOP, REPORT or RUNAWAY_INPUT line.
+files). Step 1 is purely read-only and observational: it imposes no default token, age, empty-wake, or review-round
+stop ceilings. Stop only your own subagents on concrete evidence of a stall or runaway loop; only a Captain rotates
+and archives, and only threads in its own crew. An org sweep runs Step 1 everywhere and sends observational findings
+to the owning Captain; threads outside every crew are left alone. For a crew over ~15 threads or an org sweep, run
+Step 1 from an automation with a fresh thread per run that sets `captain` below (it is in no crew), writes the
+telemetry lines to the Captain's drive, archives itself, and messages the Captain on a `RUNAWAY_INPUT` error or
+evidence-backed stall.
 
-## 1. Detect
+## 1. Detect (observational telemetry)
 
 Fetch and scan in one execute program (`timeout_seconds: 900`), so nothing large enters your context:
 
 ```js
-const pages = 3; // 1 for an org sweep; empty_wake needs 20+ turns, else it prints "unmeasured"
+const pages = 3; // 1 for an org sweep; empty_wake uses the last 40 turns when transcript items exist
 const max = Math.floor(240 / (pages + 1)); // threads per program, under the 256-call limit
 const cursor = undefined; // the previous program's NEXT_CURSOR, to continue a large sweep
 const dir = "/home/user/.capy/work/runaway/" + crypto.randomUUID();
 const captain = undefined; // from an automation thread: the Captain's code
-const standing = []; // codes that may rotate
+const standing = []; // codes eligible for manual rotation when idle
 const list = await tools.thread.list({ ...(captain ? { captain } : { scope: "crew" }), status: ["working", "waiting", "idle"], limit: Math.min(100, max), cursor }); // org sweep: scope "all"
 await tools.capy.write({ path: `${dir}/crew.json`, content: JSON.stringify({ items: list.items.map(t => t.code) }) });
 const codes = [...list.items.map(t => t.code), ...(cursor ? [] : [captain ?? "this"])].slice(0, max);
@@ -104,49 +106,51 @@ return scan.output + (failed.length ? "\nFETCH_FAILED: " + failed.join(" ") : ""
 A lane with nested subagents can also write `tools.subagent.list()` to `<code>.subagents.json` in that directory:
 it lists the whole tree, where thread.get lists 200 rows at most (`own` is then an upper bound).
 
-Limits (org rule R70, amended 2026-11-09, token lines halved because Capy's token counts read about half from
-2026-11-15): a standing thread that wakes on every event (a merge lane, a watcher, an automation's standing thread)
-rotates past 250M own tokens (total minus subagents) or 3 days active (working, waiting, or a turn in the last 24
-hours), warn at 200M. A crew thread keeps its PR until it merges or closes, never rotated mid-PR on a token count;
-past 500M own tokens it checks in with its Captain once. Open or unknown PRs block rotation
-(R91). A subagent past 50M: stop and look. Empty wakes past 25% of the
-last 40 turns (warm-wait check-ins left out). Review rounds past 2 per PR. `cold_extra_spend` and `empty_spend` are the shares of spend that
-cold starts (after the 5-minute cache lapsed) and empty wakes cost; `scan --wakes` prices each wake. Act on each line:
+`gstack-runaway scan` emits observational telemetry only (`verdict=OK`) — never automatic stop, rotate, warn, or
+check-in flags based on token counts, thread age, empty-wake ratio, or review round counts. Review the telemetry
+fields directly (`own`, `total`, `credits`, `age_days`, `active`, `empty_wake`, `max_rounds`, `review_subagents`,
+`wakes`, `cold_wakes`, `empty_wakes`, `cold_extra_spend`, `empty_spend`; `scan --wakes` prices each wake) and
+inspect transcripts before taking any manual action:
 
 | Line | Do |
 |---|---|
-| `FLAG: ROTATE` | A standing thread: Step 3. |
-| `FLAG: CHECK_IN` | Hear its one check-in; never rotate it. |
-| `FLAG: REPORT` | A Captain over a limit: report it, never rotate it (Garry decides Captain rotation). |
-| `FLAG: STOP` | Step 2. |
-| `FLAG: LOOK` | A finished subagent past 50M: find why (reused for several runs? full-depth review?) and fix that cause from Step 4. |
-| `FLAG: WARN` | Tell the thread the Step 4 rule it breaks, once. |
-| `DEFER:` | Mid-/ship, mid-merge or holding a PR: act on nothing; rescan once that ends. |
+| `RUNAWAY:` | Observational metrics per thread, sorted by largest `own` tokens first. Inspect threads with genuine stalls, loops, or waste. |
+| `WAKE:` | Per-wake cost breakdown when `--wakes` is passed. |
 | `RUNAWAY_INPUT:`, `FETCH_FAILED:` | That thread wasn't read: fetch it again and rerun; never count it as OK. |
 
-No `RUNAWAY:` or `SWEEP:` line means the scan failed, never that the crew is clean. `DEFER:` holds a rotation, and
-a stop of a /gstack-ship reader mid-run, or of a subagent that holds one (the run's own cap stops it); stopping any other
-subagent goes ahead.
+No `RUNAWAY:` or `SWEEP:` line means the scan failed, never that the crew is clean. Never stop a `/gstack-ship`
+reader mid-run or archive a thread holding open PRs; act on concrete evidence of a stuck loop, non-progressing
+churn, or wasted wakes, never on a token, age, or round count alone.
 
-## 2. Stop a subagent
+## 2. Stop a stuck subagent (on evidence)
 
-Your own: `tools.subagent.stop({ paths: ["<path>"] })`, and record the reason: "<tokens> > 50M (R70), <what it was
-doing>". A crew thread's subagent: send that thread one message, "Stop Subagent <path>: <tokens> > 50M (R70)." Its
-PR stays open; a fresh subagent with the run directory picks the work up if it is still needed.
+Your own: `tools.subagent.stop({ paths: ["<path>"] })`, and record the concrete failure or loop observed. A crew
+thread's subagent: send that thread one message describing the observed stall or loop and asking it to stop
+Subagent `<path>`. Its PR stays open and its run directory and failure logs stay intact.
 
-## 3. Rotate a thread
+**Treat a failed evaluation or stopped run as an engineering lead (ETHOS Principle 12).** Separate whether this
+attempt can ship or keep running from whether the goal is worth pursuing. Preserve the original failure record,
+then diagnose which cause failed before restarting or shelving: **product bug** (implementation), **eval bug**
+(evaluator, check, or fixture), **wrong premise** (shared false assumption — falsify it first), or **missing
+evidence** (missing or truncated logs/inputs/env). Hand the follow-up the diagnosis and the smallest in-scope next
+step (next informative test, simplification, or redesign), then verify cleanly. Never auto-abandon a valid goal,
+rerun an unchanged failure until green, weaken a check, ship unverified work prematurely, expand into unrelated
+refactors, or override an explicit human decision or hold.
 
-Rotate only a standing thread, and only at a clean point: no `DEFER:`, no READY of that thread waiting on you, no merge in flight for its PR.
-1. Tell it: "Rotation (R70). Start nothing new; stop your working and waiting subagents, or list each with its run
+## 3. Rotate a standing thread manually
+
+Rotate only a standing thread (a merge lane, watcher, or automation's standing thread), never a crew thread mid-PR,
+and only at a clean point: no open or unknown PRs, no READY of that thread waiting on you, no merge in flight for its PR.
+1. Tell it: "Manual rotation. Start nothing new; stop your working and waiting subagents, or list each with its run
    directory; write handoffs/<code>-rotation.md from gstack's `runaway-stopper/templates/rotation-handoff.md` and
    reply with its path."
-2. Start the successor in your crew from `runaway-stopper/templates/successor-brief.md` (a lane asks its Captain,
-   R68). Its first act subscribes to each open PR in the handoff (`tools.capy.subscribe`, a pull source), so CI,
+2. Start the successor in your crew from `runaway-stopper/templates/successor-brief.md` (a lane asks its Captain).
+   Its first act subscribes to each open PR in the handoff (`tools.capy.subscribe`, a pull source), so CI,
    reviews and merges wake it instead of the old thread.
-3. Leave the old thread unarchived while it holds an open PR (R91); archive it once every PR merges or closes,
+3. Leave the old thread unarchived while it holds an open PR; archive it once every PR merges or closes,
    through `gstack-archive-check thread`.
 
-## 4. Prevent
+## 4. Prevent waste
 
 Put the lines that apply into every brief you write:
 - **One wait.** Register one `wait` on every pending operation (`return_when: "all"` when you need them all).
@@ -156,14 +160,17 @@ Put the lines that apply into every brief you write:
 - **Compact returns.** A program returns only the lines the next step needs; big output goes to a file under
   ~/.capy/work and you read the part you need.
 - **/gstack-ship runs in the PR's own thread.** The thread follows `ship/DRIVER.md` itself and starts only the reviewers as
-  subagents; it never starts a subagent to run /gstack-ship. Raising a brief's `--token-cap` needs the owner's words.
-- **Two review rounds.** Reader and review rounds stop at 2 per PR (R51), and every reader's title names the PR
-  (`#<n>`) so the scan can count them.
-- **Rotate standing roles** at 250M own tokens or 3 days. An automation gets a fresh thread per run that archives
-  itself, or a slower schedule, instead of waking a standing thread.
-- **Crew threads keep their PR to the end:** no token stop mid-PR; one Captain check-in past 500M own tokens.
+  subagents; it never starts a subagent to run /gstack-ship. Raising an explicit brief `--token-cap` needs authorization.
+- **Name the PR on every reader.** Include `#<n>` in every review subagent title so observational scans can attribute
+  review work cleanly (convergence policy governs review rounds; never impose an arbitrary round cap).
+- **Keep standing threads clean.** An automation gets a fresh thread per run that archives itself, or a slower
+  schedule, instead of waking a standing thread unnecessarily.
+- **Diagnose before retrying.** Never rerun an unchanged failing run until green; preserve the original failure
+  and diagnose product bug vs eval bug vs wrong premise vs missing evidence first.
+- **Crew threads keep their PR to the end:** never close or hand off mid-PR on token count.
 
 ## Report
 
-Paste the `RUNAWAY:`, `FLAG:`, `DEFER:`, `RUNAWAY_INPUT:` and `SWEEP:` lines verbatim, then one line per flag:
-stopped (path), rotated (successor code), deferred (until what) or told (thread).
+Paste the `RUNAWAY:`, `RUNAWAY_INPUT:` and `SWEEP:` lines verbatim, then one line per thread or subagent inspected:
+observed cause (for stopped or failed runs: product bug, eval bug, wrong premise, or missing evidence + next
+informative step) and action taken (stopped path, rotated successor code, deferred until clean point, or no action).

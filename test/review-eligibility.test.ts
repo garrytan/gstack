@@ -641,6 +641,193 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     expect(codeRes.err).toContain('REVIEW_TREE_MISMATCH');
     expect(JSON.parse(codeRes.out).review_complete).toBe(false);
   }, 120_000);
+
+  test('superseded pre-resume unavailable outside-voice output clears review-scope summary and ship-receipt write while unsuperseded unavailable still fails closed', () => {
+    const setupTimedOutOutsideVoice = (f: Fixture) => {
+      const cli = (...args: string[]) => f.ok('review-dispatch', ...args);
+      const dir = f.primary;
+      const manifest = path.join(dir, 'pass-manifest.json');
+      const ledger = f.ledger;
+      const merged = path.join(dir, 'merged.jsonl');
+      const judged = f.judged;
+
+      cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '0');
+
+      const runCleanReader = (role: string, subIdx: number, body: string) => {
+        const reader = json(manifest).readers.find((r: any) => r.role === role);
+        expect(reader, `missing planned reader ${role}`).toBeTruthy();
+        cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'intent');
+        cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'created', '--path', String(subIdx));
+        const who = ['--ledger', ledger, '--role', role, ...(reader.name ? ['--name', reader.name] : [])];
+        cli('sent', ...who, '--sent', reader.file);
+        const outPath = path.join(dir, `${role}-${subIdx}.md`);
+        fs.writeFileSync(outPath, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=0\n\n${body}\n`);
+        cli('collect', ...who, '--output', outPath, '--merged', merged, '--manifest', manifest);
+        cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
+      };
+
+      runCleanReader('specialist-batched', 1, 'NO FINDINGS');
+      cli('stage', '--manifest', manifest, '--stage', 'red-team');
+      runCleanReader('red-team', 2, 'NO FINDINGS');
+      cli('stage', '--manifest', manifest, '--stage', 'voices');
+      runCleanReader('adversarial-native', 3, 'NO FINDINGS\nRecommendation: Ship as-is.');
+
+      const ov1 = json(manifest).readers.find((r: any) => r.reader === 'outside-voice');
+      cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'intent');
+      cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'created', '--path', '4');
+      cli('sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', ov1.file);
+      const timeoutOut = path.join(dir, 'outside-voice-timeout.txt');
+      fs.writeFileSync(timeoutOut, 'subagent timed out after 20m\n');
+      cli('collect', '--ledger', ledger, '--role', 'outside-voice', '--output', timeoutOut, '--merged', merged, '--manifest', manifest,
+        '--unavailable', 'subagent timed out after 20m',
+        '--outside-model', 'anthropic/claude-opus-5-5', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon');
+      cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'failed', '--error', 'timeout');
+      return { cli, dir, manifest, ledger, merged, judged };
+    };
+
+    const fUnresumed = fixture();
+    const u = setupTimedOutOutsideVoice(fUnresumed);
+    u.cli('judge', '--ledger', u.ledger, '--merged', u.merged, '--judged', u.judged);
+    u.cli('verify', '--ledger', u.ledger, '--outside-voice-out', path.join(fUnresumed.run, 'voice.json'));
+    fUnresumed.ok('review-log', '--finish', fUnresumed.start(), '--findings', u.judged, JSON.stringify(pass));
+    fUnresumed.ok('review-log', '--finish', fUnresumed.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: [] }));
+    const unresumed = fUnresumed.summarize();
+    expect(unresumed.status).toBe(3);
+    expect(unresumed.err).toContain('REVIEW_STAGES_INCOMPLETE');
+    const pUnresumed = pipeline(fUnresumed);
+    const unresumedReceipt = pUnresumed.issue();
+    expect(unresumedReceipt.status, unresumedReceipt.err + unresumedReceipt.out).toBe(3);
+    expect(unresumedReceipt.err).toContain('RECEIPT_REVIEW_INCOMPLETE');
+
+    const f = fixture();
+    const s = setupTimedOutOutsideVoice(f);
+    const resumed = s.cli('resume', '--manifest', s.manifest, '--reader', 'outside-voice');
+    expect(resumed).toContain('STAGE_RESUME: reader=outside-voice');
+    const ov2 = json(s.manifest).readers.find((r: any) => r.reader === 'outside-voice');
+    s.cli('mark', '--manifest', s.manifest, '--reader', ov2.reader, '--state', 'intent');
+    s.cli('mark', '--manifest', s.manifest, '--reader', ov2.reader, '--state', 'created', '--path', '5');
+    s.cli('sent', '--ledger', s.ledger, '--role', 'outside-voice', '--sent', ov2.file);
+    const resumedOut = path.join(s.dir, 'outside-voice-resumed.md');
+    fs.writeFileSync(resumedOut, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=0\n\nRecommendation: Ship as-is.\n`);
+    s.cli('collect', '--ledger', s.ledger, '--role', 'outside-voice', '--output', resumedOut, '--merged', s.merged, '--manifest', s.manifest,
+      '--outside-model', 'anthropic/claude-opus-5-5', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon');
+    s.cli('mark', '--manifest', s.manifest, '--reader', ov2.reader, '--state', 'collected');
+    s.cli('judge', '--ledger', s.ledger, '--merged', s.merged, '--judged', s.judged);
+
+    const verified = s.cli('verify', '--ledger', s.ledger, '--manifest', s.manifest, '--outside-voice-out', path.join(f.run, 'voice.json'));
+    expect(verified).toContain('VERIFY: clean');
+    expect(verified).toContain('REVIEW_STAGES: complete=yes');
+    expect(verified).toContain('unavailable=1');
+
+    f.ok('review-log', '--finish', f.start(), '--findings', s.judged, JSON.stringify(pass));
+    f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: [] }));
+
+    const recoveredSummary = f.summarize();
+    expect(recoveredSummary.status, recoveredSummary.err + recoveredSummary.out).toBe(0);
+    expect(recoveredSummary.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
+    expect(json(f.summary)).toMatchObject({ passes: 1, review_complete: true, blocking_found: 0 });
+    const p = pipeline(f);
+    const issued = p.issue();
+    expect(issued.status, issued.err + issued.out).toBe(0);
+    expect(extractReceipt(p.text()).receipt!.outside_voice?.status).toBe('completed');
+    p.verify();
+  }, 120_000);
+
+  test('superseded inline cyber_policy_refused returned_refusal clears review-scope summary and ship-receipt write after planCyberRetry while unsuperseded fails closed', () => {
+    const setupInlineCyberRefusal = (f: Fixture) => {
+      const cli = (...args: string[]) => f.ok('review-dispatch', ...args);
+      const dir = f.primary;
+      const manifest = path.join(dir, 'pass-manifest.json');
+      const ledger = f.ledger;
+      const merged = path.join(dir, 'merged.jsonl');
+      const judged = f.judged;
+
+      cli('pass', '--base', 'main', '--out', dir, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '0');
+
+      const runCleanReader = (role: string, subIdx: number, body: string) => {
+        const reader = json(manifest).readers.find((r: any) => r.role === role);
+        expect(reader, `missing planned reader ${role}`).toBeTruthy();
+        cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'intent');
+        cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'created', '--path', String(subIdx));
+        const who = ['--ledger', ledger, '--role', role, ...(reader.name ? ['--name', reader.name] : [])];
+        cli('sent', ...who, '--sent', reader.file);
+        const outPath = path.join(dir, `${role}-${subIdx}.md`);
+        fs.writeFileSync(outPath, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=0\n\n${body}\n`);
+        cli('collect', ...who, '--output', outPath, '--merged', merged, '--manifest', manifest);
+        cli('mark', '--manifest', manifest, '--reader', reader.reader, '--state', 'collected');
+      };
+
+      runCleanReader('specialist-batched', 1, 'NO FINDINGS');
+      cli('stage', '--manifest', manifest, '--stage', 'red-team');
+      runCleanReader('red-team', 2, 'NO FINDINGS');
+      cli('stage', '--manifest', manifest, '--stage', 'voices');
+      runCleanReader('adversarial-native', 3, 'NO FINDINGS\nRecommendation: Ship as-is.');
+
+      fs.writeFileSync(path.join(dir, 'voice-models.json'), JSON.stringify({
+        laneModel: 'google/gemini-4-neon',
+        readers: {
+          'adversarial-native': { model_id: 'google/gemini-4-neon' },
+          'outside-voice': { model_id: 'openai/gpt-5.4' },
+        },
+      }));
+
+      const ov1 = json(manifest).readers.find((r: any) => r.reader === 'outside-voice');
+      cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'intent');
+      cli('mark', '--manifest', manifest, '--reader', ov1.reader, '--state', 'created', '--path', '4');
+      cli('sent', '--ledger', ledger, '--role', 'outside-voice', '--sent', ov1.file);
+      const refusalOut = path.join(dir, 'outside-voice-refusal.txt');
+      fs.writeFileSync(refusalOut, 'OpenAI key declined the request: cyber_policy: cannot review this security-sensitive change.\n');
+      const collectedRefusal = f.call('review-dispatch', 'collect', '--ledger', ledger, '--role', 'outside-voice', '--output', refusalOut, '--merged', merged, '--manifest', manifest,
+        '--outside-model', 'openai/gpt-5.4', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon');
+      expect(collectedRefusal.status).toBe(1);
+      expect(collectedRefusal.out).toContain('kind=returned_refusal');
+      expect(collectedRefusal.out).toContain('refusal_code=cyber_policy_refused');
+      return { cli, dir, manifest, ledger, merged, judged, refusalOut };
+    };
+
+    const fBlocked = fixture();
+    const b = setupInlineCyberRefusal(fBlocked);
+    b.cli('judge', '--ledger', b.ledger, '--merged', b.merged, '--judged', b.judged);
+    fBlocked.ok('review-log', '--finish', fBlocked.start(), '--findings', b.judged, JSON.stringify(pass));
+    fBlocked.ok('review-log', '--finish', fBlocked.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: [] }));
+    const blockedSummary = fBlocked.summarize();
+    expect(blockedSummary.status).toBe(3);
+    expect(blockedSummary.err).toContain('REVIEW_STAGES_INCOMPLETE');
+
+    const f = fixture();
+    const s = setupInlineCyberRefusal(f);
+    const plannedRetry = s.cli('retry', '--manifest', s.manifest, '--reader', 'outside-voice', '--error-file', s.refusalOut);
+    expect(plannedRetry).toContain('RETRY: reader=outside-voice/opus-read-only');
+    s.cli('stage', '--manifest', s.manifest, '--stage', 'voices');
+    const retryReader = json(s.manifest).readers.find((r: any) => r.reader === 'outside-voice/opus-read-only');
+    expect(retryReader, 'missing planned retry reader outside-voice/opus-read-only').toBeTruthy();
+    s.cli('mark', '--manifest', s.manifest, '--reader', retryReader.reader, '--state', 'intent');
+    s.cli('mark', '--manifest', s.manifest, '--reader', retryReader.reader, '--state', 'created', '--path', '5');
+    s.cli('sent', '--ledger', s.ledger, '--role', 'outside-voice', '--name', retryReader.name, '--sent', retryReader.file);
+    const retryOut = path.join(s.dir, 'outside-voice-retry.md');
+    fs.writeFileSync(retryOut, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=0\n\nRecommendation: Ship as-is.\n`);
+    s.cli('collect', '--ledger', s.ledger, '--role', 'outside-voice', '--name', retryReader.name, '--output', retryOut, '--merged', s.merged, '--manifest', s.manifest,
+      '--outside-model', 'anthropic/claude-opus-5-5', '--outside-provider', 'host-subagent', '--native-model', 'google/gemini-4-neon');
+    s.cli('mark', '--manifest', s.manifest, '--reader', retryReader.reader, '--state', 'collected');
+    s.cli('judge', '--ledger', s.ledger, '--merged', s.merged, '--judged', s.judged);
+
+    const verified = s.cli('verify', '--ledger', s.ledger, '--manifest', s.manifest, '--outside-voice-out', path.join(f.run, 'voice.json'));
+    expect(verified).toContain('VERIFY: clean');
+    expect(verified).toContain('REVIEW_STAGES: complete=yes');
+
+    f.ok('review-log', '--finish', f.start(), '--findings', s.judged, JSON.stringify(pass));
+    f.ok('review-log', '--finish', f.ok('review-log', '--start', 'adversarial-review'), JSON.stringify({ ...pass, skill: 'adversarial-review', review_scope: undefined, findings: [] }));
+
+    const recoveredSummary = f.summarize();
+    expect(recoveredSummary.status, recoveredSummary.err + recoveredSummary.out).toBe(0);
+    expect(recoveredSummary.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
+    expect(json(f.summary)).toMatchObject({ passes: 1, review_complete: true, blocking_found: 0 });
+    const p = pipeline(f);
+    const issued = p.issue();
+    expect(issued.status, issued.err + issued.out).toBe(0);
+    expect(extractReceipt(p.text()).receipt!.outside_voice?.status).toBe('completed');
+    p.verify();
+  }, 120_000);
 });
 
 describe('extractReceipt prior-run aggregation by run ID', () => {
@@ -904,8 +1091,9 @@ describe('evaluateReviewRun carried stage tree eligibility', () => {
     const fullTree = `${tree} ${ROOT}`;
     const fullReported = `${reportedTree} ${ROOT}`;
     fs.writeFileSync(file, [
-      JSON.stringify({ event: 'rendered', reader: 'specialist:batched', tree: fullTree }),
-      JSON.stringify({ event: 'output', reader: 'specialist:batched', tree: fullTree, reported_tree: fullReported, tree_ok: true }),
+      JSON.stringify({ event: 'rendered', reader: 'specialist:batched', sha256: 'carry-sha', tree: fullTree }),
+      JSON.stringify({ event: 'sent', reader: 'specialist:batched', sha256: 'carry-sha' }),
+      JSON.stringify({ event: 'output', reader: 'specialist:batched', review: true, ids: [], tree: fullTree, reported_tree: fullReported, tree_ok: true }),
     ].join('\n') + '\n');
     return file;
   };
@@ -1056,6 +1244,985 @@ describe('evaluateReviewRun carried stage tree eligibility', () => {
     }))).toEqual({ refusal: 'REVIEW_SUBSTANTIVE_MISSING' });
   });
 });
+
+describe('evaluateReviewRun superseded unavailable, refusal, and voided output rows', () => {
+  const T1 = '1'.repeat(40);
+  const T2 = '2'.repeat(40);
+  const T3 = '3'.repeat(40);
+  const ROOT = '/tmp/unavail-eval-repo';
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  const full = (tree: string) => `${tree} ${ROOT}`;
+  const makeRow = (passNum: number, tree: string, overrides: Record<string, unknown> = {}) => ({
+    skill: 'review',
+    via: 'ship',
+    pass: passNum,
+    review_scope: 'frozen',
+    completed: true,
+    converged: true,
+    tree,
+    wtree: tree,
+    review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: '2026-12-17T10:00:00Z' },
+    findings: [],
+    ...overrides,
+  });
+
+  const writeLedger = (events: Record<string, unknown>[], dirName = 'p1') => {
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-unavail-eval-'));
+    tempDirs.push(runDir);
+    const dir = path.join(runDir, dirName);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'review-ledger.jsonl');
+    fs.writeFileSync(file, events.map(e => JSON.stringify(e)).join('\n') + '\n');
+    return file;
+  };
+
+  const evalWith = (
+    events: Record<string, unknown>[],
+    opts: { tree?: string; carriedFromTree?: string; rowTree?: string; dirName?: string } = {},
+  ) => {
+    const summaryTree = opts.tree ?? T1;
+    const rowTree = opts.rowTree ?? summaryTree;
+    const file = writeLedger(events, opts.dirName ?? 'p1');
+    return evaluateReviewRun({
+      summary: {
+        passes: 1,
+        blocking_found: 0,
+        deferred: 0,
+        noted: 0,
+        fixed: 0,
+        scope: 'frozen',
+        review_complete: true,
+        review_tree: full(summaryTree),
+      },
+      rows: [makeRow(1, rowTree)],
+      files: [file],
+      since: '2026-12-17T09:00:00Z',
+      base: 'main',
+      unlogged: [],
+      blockers: 0,
+      allowLegacy: false,
+      ...(opts.carriedFromTree ? { carriedFromTree: opts.carriedFromTree } : {}),
+    });
+  };
+
+  const rs = (reader: string, sha: string, tree = T1, extra: Record<string, unknown> = {}) => [
+    { event: 'rendered', reader, sha256: sha, tree: full(tree), ...extra },
+    { event: 'sent', reader, sha256: sha },
+  ];
+  const cleanOut = (reader: string, tree = T1, extra: Record<string, unknown> = {}) => ({
+    event: 'output', reader, review: true, tree: full(tree), reported_tree: full(tree), tree_ok: true, ids: [], ...extra,
+  });
+
+  test('passes when pre-resume unavailable, cyber_policy retry, or same-episode VOIDED replaced_by_a_review rows are validly superseded', () => {
+    // 1. Standard resume recovery: Attempt 1 unavailable (no tree/reported_tree) -> stage-resumed -> Attempt 2 bound cleanly.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout after 20m', ids: [] },
+      { event: 'stage-resumed', pass: 'p1', reader: 'outside-voice', stage: 'voices', tree: full(T1), attempt: 1 },
+      ...rs('outside-voice', 'sha-2'),
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 2. Pre-resume unavailable emitted by collect() for wrong-tree outside-voice clears once superseded.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, unavailable: 'reviewed another tree: reported T2, expected T1', ids: [] },
+      ...rs('outside-voice', 'sha-2'),
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 3. Bounded retry chain (1-hop and 2-hop retry_of) supersedes prior unavailable outputs.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, unavailable: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+      { event: 'output', reader: 'outside-voice/opus-read-only', review: false, unavailable: 'timeout', ids: [] },
+      ...rs('outside-voice/gemini-4-carbon', 'sha-3', T1, { retry_of: 'outside-voice/opus-read-only' }),
+      cleanOut('outside-voice/gemini-4-carbon'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 4. Inline cyber_policy_refused returned_refusal (tree-less and tree-bearing) clears after retry chain or unchained outside-voice replacement.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+      cleanOut('outside-voice/opus-read-only'),
+    ])).toEqual({ mode: 'strict' });
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+      cleanOut('outside-voice/opus-read-only'),
+    ])).toEqual({ mode: 'strict' });
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/astra', 'sha-2'),
+      cleanOut('outside-voice/astra'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 5. Same-episode verbatim resend (VOIDED replaced_by_a_review parity with verify()) clears outside-voice AND native returned_refusal (tree-less & tree-bearing) and wrong-tree non-review.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] },
+      { event: 'sent', reader: 'outside-voice', sha256: 'sha-1' },
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      { event: 'sent', reader: 'outside-voice', sha256: 'sha-1' },
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+    expect(evalWith([
+      ...rs('red-team', 'sha-1'),
+      { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      { event: 'sent', reader: 'red-team', sha256: 'sha-1' },
+      cleanOut('red-team'),
+    ])).toEqual({ mode: 'strict' });
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, tree: full(T1), reported_tree: full(T2), tree_ok: false, ids: [] },
+      { event: 'sent', reader: 'outside-voice', sha256: 'sha-1' },
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 6. Clean episode-3 recovery after a quarantined episode 2 and voided mismatched send before matching send.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+      ...rs('outside-voice', 'sha-2'),
+      cleanOut('outside-voice'),
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      { event: 'rendered', reader: 'outside-voice', sha256: 'sha-3', tree: full(T1) },
+      { event: 'sent', reader: 'outside-voice', sha256: 'sha-wrong' },
+      { event: 'sent', reader: 'outside-voice', sha256: 'sha-3' },
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 7. Quarantined cyber_policy episode 1 followed by clean same-reader episode 2 clears (quarantineStage rerun).
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ...rs('outside-voice', 'sha-2'),
+      cleanOut('outside-voice'),
+    ])).toEqual({ mode: 'strict' });
+
+    // 8. Superseded unavailable row also clears during active carriedFromTree (T1 -> T2) and p1-voices ledger dir.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1'),
+      { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+      ...rs('outside-voice', 'sha-2'),
+      cleanOut('outside-voice'),
+    ], { tree: T2, carriedFromTree: T1, rowTree: T1, dirName: 'p1-voices' })).toEqual({ mode: 'strict' });
+  });
+
+  test('handles cross-pass, native-refusal cross-pass, split-ledger, slice completeness, and symlink safety cleanly', () => {
+    const evalMulti = (
+      ledgers: Array<{ dirName: string; events: Record<string, unknown>[] }>,
+      rows: Record<string, unknown>[],
+      summaryTree: string,
+    ) => {
+      const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-unavail-multi-'));
+      tempDirs.push(runDir);
+      const files = ledgers.map(({ dirName, events }) => {
+        const dir = path.join(runDir, dirName);
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, 'review-ledger.jsonl');
+        fs.writeFileSync(file, events.map(e => JSON.stringify(e)).join('\n') + '\n');
+        return file;
+      });
+      return evaluateReviewRun({
+        summary: {
+          passes: rows.length,
+          blocking_found: 0,
+          deferred: 0,
+          noted: 0,
+          fixed: 0,
+          scope: 'frozen',
+          review_complete: true,
+          review_tree: full(summaryTree),
+        },
+        rows,
+        files,
+        since: '2026-12-17T09:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+      });
+    };
+
+    const p1Row = makeRow(1, T1, { converged: false, review_binding: { state: 'changed', start_wtree: T1, end_wtree: T2, started_at: '2026-12-17T10:00:00Z' } });
+    const p2Row = makeRow(2, T2);
+
+    // 1. 2-pass: p1-voices unavailable timeout on T1 superseded by clean p2-voices on T2.
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+
+    // 2. 2-pass: p1-voices outside-voice AND p1 native returned_refusal (tree-less & tree-bearing) superseded by clean p2.
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+    expect(evalMulti([
+      { dirName: 'p1', events: [...rs('red-team', 's1', T1), { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] }] },
+      { dirName: 'p2', events: [...rs('red-team', 's2', T2), cleanOut('red-team', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+
+    // 3. 2-pass negative: p1 failure fails closed if scoped p2 omits that reader/role or runs a different named specialist.
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2', events: [...rs('specialist-batched', 's2', T2), cleanOut('specialist-batched', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] }] },
+      { dirName: 'p2', events: [...rs('specialist-batched', 's2', T2), cleanOut('specialist-batched', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([
+      { dirName: 'p1', events: [...rs('specialist/security', 's1', T1), { event: 'output', reader: 'specialist/security', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] }] },
+      { dirName: 'p2', events: [...rs('specialist/testing', 's2', T2), cleanOut('specialist/testing', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 4. 3-pass run: p1 failure superseded by clean intermediate p2 clears even when latest p3 is a scoped pass omitting outside-voice.
+    const p2MidRow = makeRow(2, T2, { converged: false, review_binding: { state: 'changed', start_wtree: T2, end_wtree: T3, started_at: '2026-12-17T10:10:00Z' } });
+    const p3Row = makeRow(3, T3);
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
+      { dirName: 'p3', events: [...rs('specialist-batched', 's3', T3), cleanOut('specialist-batched', T3)] },
+    ], [p1Row, p2MidRow, p3Row], T3)).toEqual({ mode: 'strict' });
+
+    // 5. Cross-pass slice guard: partial sliced p2 (even matching #2/2 without #1/2!), huge denominator, and malformed slices ALL fail closed; complete #1/2 + #2/2 clears.
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice#2/2', 's1', T1), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice#2/2', 's2', T2), cleanOut('outside-voice#2/2', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice#2/2', 's1', T1), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice#1/2', 's2', T2), cleanOut('outside-voice#1/2', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice#1/2', 's2', T2), cleanOut('outside-voice#1/2', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    for (const badSlice of ['outside-voice#1/999999999', 'outside-voice#0/2', 'outside-voice#3/2', 'outside-voice#1/1', 'outside-voice#bad']) {
+      expect(evalMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [...rs(badSlice, 's2', T2), cleanOut(badSlice, T2)] },
+      ], [p1Row, p2Row], T2), badSlice).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    }
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice#2/2', 's1', T1), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice#1/2', 's2a', T2), cleanOut('outside-voice#1/2', T2), ...rs('outside-voice#2/2', 's2b', T2), cleanOut('outside-voice#2/2', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice#1/2', 's2a', T2), cleanOut('outside-voice#1/2', T2), ...rs('outside-voice#2/2', 's2b', T2), cleanOut('outside-voice#2/2', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+
+    // 6. Quarantined p1-voices failure (e.g. FETCH_RERUN_SPENT) recovers cleanly on a fresh p2-voices pass.
+    expect(evalMulti([
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }, { event: 'quarantined', reader: 'outside-voice', ids: [] }] },
+      { dirName: 'p2-voices', events: [...rs('outside-voice', 's2', T2), cleanOut('outside-voice', T2)] },
+    ], [p1Row, p2Row], T2)).toEqual({ mode: 'strict' });
+
+    // 7. Same-pass split ledgers: p1 unavailable -> p1-voices clean passes; older/missing-at/pre-target 2-hop/duplicate-path fail closed.
+    expect(evalMulti([
+      { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:05:00Z' }), cleanOut('outside-voice', T1)] },
+    ], [makeRow(1, T1)], T1)).toEqual({ mode: 'strict' });
+    expect(evalMulti([
+      { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), cleanOut('outside-voice', T1)] },
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:05:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+    ], [makeRow(1, T1)], T1)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([
+      { dirName: 'p1', events: [...rs('outside-voice', 's1', T1), cleanOut('outside-voice', T1)] },
+      { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:05:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+    ], [makeRow(1, T1)], T1)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    expect(evalMulti([
+      { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:05:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      { dirName: 'p1-voices', events: [
+        ...rs('outside-voice/opus-read-only', 'sr1', T1, { retry_of: 'outside-voice', at: '2026-12-17T10:00:00Z' }),
+        ...rs('outside-voice/gemini-4-carbon', 'sr2', T1, { retry_of: 'outside-voice/opus-read-only', at: '2026-12-17T10:06:00Z' }),
+        cleanOut('outside-voice/gemini-4-carbon', T1),
+      ] },
+    ], [makeRow(1, T1)], T1)).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 8. Duplicate identical paths in input.files cannot let an earlier clean output supersede a later failure in the same file.
+    const dupFile = writeLedger([
+      ...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }),
+      cleanOut('outside-voice', T1),
+      ...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:05:00Z' }),
+      { event: 'output', reader: 'outside-voice', review: false, unavailable: 'late timeout', ids: [] },
+    ]);
+    expect(evaluateReviewRun({
+      summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T1) },
+      rows: [makeRow(1, T1)],
+      files: [dupFile, dupFile],
+      since: '2026-12-17T09:00:00Z',
+      base: 'main',
+      unlogged: [],
+      blockers: 0,
+      allowLegacy: false,
+    })).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+
+    // 9. Symlink poisoning (non-pass / voided dir before real pass dir) and cross-dir aliases fail closed without throwing.
+    if (process.platform !== 'win32') {
+      const symDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sym-elig-'));
+      tempDirs.push(symDir);
+      const realP1Dir = path.join(symDir, 'p1');
+      const miscDir = path.join(symDir, 'misc');
+      const voidedDir = path.join(symDir, 'p2');
+      const voicesDir = path.join(symDir, 'p1-voices');
+      fs.mkdirSync(realP1Dir, { recursive: true });
+      fs.mkdirSync(miscDir, { recursive: true });
+      fs.mkdirSync(voidedDir, { recursive: true });
+      fs.mkdirSync(voicesDir, { recursive: true });
+      const badP1 = path.join(realP1Dir, 'review-ledger.jsonl');
+      fs.writeFileSync(badP1, [...rs('outside-voice', 's1', T3), cleanOut('outside-voice', T3)].map(e => JSON.stringify(e)).join('\n') + '\n');
+      const miscLink = path.join(miscDir, 'review-ledger.jsonl');
+      const voidedLink = path.join(voidedDir, 'review-ledger.jsonl');
+      const voicesLink = path.join(voicesDir, 'review-ledger.jsonl');
+      fs.symlinkSync(badP1, miscLink);
+      fs.symlinkSync(badP1, voidedLink);
+      fs.symlinkSync(badP1, voicesLink);
+
+      // Earlier non-pass symlink MUST NOT poison seenFiles to skip validating p1.
+      expect(evaluateReviewRun({
+        summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T1) },
+        rows: [makeRow(1, T1)],
+        files: [miscLink, badP1],
+        since: '2026-12-17T09:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+      })).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+      // Earlier voided-dir symlink MUST NOT poison seenFiles to skip validating p1.
+      expect(evaluateReviewRun({
+        summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T1), voided: ['pass p2: voided'] },
+        rows: [makeRow(1, T1)],
+        files: [voidedLink, badP1],
+        since: '2026-12-17T09:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+      })).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+
+      // Cross-dir active symlink alias (p1 + p1-voices -> same canonical file) MUST fail closed with REVIEW_EVIDENCE_AMBIGUOUS.
+      const cleanP1 = path.join(realP1Dir, 'clean.jsonl');
+      fs.writeFileSync(cleanP1, [...rs('outside-voice', 's1', T1), cleanOut('outside-voice', T1)].map(e => JSON.stringify(e)).join('\n') + '\n');
+      fs.rmSync(badP1);
+      fs.renameSync(cleanP1, badP1);
+      expect(evaluateReviewRun({
+        summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T1) },
+        rows: [makeRow(1, T1)],
+        files: [badP1, voicesLink],
+        since: '2026-12-17T09:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+      })).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+
+      // Dangling symlink does not throw realpathSync ENOENT.
+      const danglingLink = path.join(symDir, 'p3', 'review-ledger.jsonl');
+      fs.mkdirSync(path.dirname(danglingLink), { recursive: true });
+      fs.symlinkSync(path.join(symDir, 'missing-target.jsonl'), danglingLink);
+      expect(evaluateReviewRun({
+        summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T1) },
+        rows: [makeRow(1, T1)],
+        files: [badP1, danglingLink],
+        since: '2026-12-17T09:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+      })).toEqual({ refusal: 'REVIEW_EVIDENCE_AMBIGUOUS' });
+    }
+  });
+
+  test('fails closed on unsuperseded unavailable/refusal rows and invalid supersession attempts', () => {
+    const cases: Array<[string, Record<string, unknown>[]]> = [
+      ['unsuperseded unavailable without tree', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+      ]],
+      ['unavailable appearing after an earlier valid bound output', [
+        ...rs('outside-voice', 'sha-1'),
+        cleanOut('outside-voice'),
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'late timeout', ids: [] },
+      ]],
+      ['different outside-voice slice cannot supersede failed slice', [
+        ...rs('outside-voice#1/2', 'sha-1'),
+        { event: 'output', reader: 'outside-voice#1/2', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice#2/2', 'sha-2'),
+        cleanOut('outside-voice#2/2'),
+      ]],
+      ['non-outside-voice reader cannot supersede outside-voice even with retry_of', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('adversarial-native', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('adversarial-native'),
+      ]],
+      ['non-outside-voice unavailable output cannot be skipped even with later bound output', [
+        ...rs('red-team', 'sha-1'),
+        { event: 'output', reader: 'red-team', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('red-team', 'sha-2'),
+        cleanOut('red-team'),
+      ]],
+      ['later output with review=false cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice', T1, { review: false }),
+      ]],
+      ['later quarantined output cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+        { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ]],
+      ['later output after cancel in same episode cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'cancelled', reader: 'outside-voice', reason: 'stopped', rendered: 'sha-2' },
+        cleanOut('outside-voice'),
+      ]],
+      ['later output after cancel without rendered field still fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'cancelled', reader: 'outside-voice', reason: 'stopped' },
+        cleanOut('outside-voice'),
+      ]],
+      ['later output after blocked before output cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'blocked', reader: 'outside-voice', kind: 'pre_dispatch_incompatible', reason: 'bad', brief_sha: 'sha-2' },
+        cleanOut('outside-voice'),
+      ]],
+      ['later output after quarantined before output cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'quarantined', reader: 'outside-voice', ids: [] },
+        cleanOut('outside-voice'),
+      ]],
+      ['trailing verbatim sent after clean superseding output fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-2' },
+      ]],
+      ['earlier output before first matching sent in superseding episode fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        { event: 'rendered', reader: 'outside-voice', sha256: 'sha-2', tree: full(T1) },
+        cleanOut('outside-voice'),
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-2' },
+        cleanOut('outside-voice'),
+      ]],
+      ['output collected between mismatched sent and later matching sent fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        { event: 'rendered', reader: 'outside-voice', sha256: 'sha-2', tree: full(T1) },
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-wrong' },
+        cleanOut('outside-voice'),
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-2' },
+        cleanOut('outside-voice'),
+      ]],
+      ['unvoided mismatched sent after superseding output fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-wrong' },
+      ]],
+      ['later output with incomplete_input cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice', T1, { incomplete_input: 'missing diff' }),
+      ]],
+      ['later output with blocked_kind cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice', T1, { blocked_kind: 'pre_dispatch_incompatible' }),
+      ]],
+      ['later output with tree_ok=false and matching reported_tree cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice', T1, { tree_ok: false }),
+      ]],
+      ['unrendered target unavailable row fails closed even with later bound output', [
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['target unavailable row after cancel fails closed even with later bound output', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'cancelled', reader: 'outside-voice', reason: 'stopped', rendered: 'sha-1' },
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['target unavailable row after blocked fails closed even with later bound output', [
+        { event: 'rendered', reader: 'outside-voice', sha256: 'sha-1', tree: full(T1) },
+        { event: 'blocked', reader: 'outside-voice', kind: 'pre_dispatch_incompatible', reason: 'bad', brief_sha: 'sha-1' },
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-1' },
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['target unavailable row without matching sent fails closed', [
+        { event: 'rendered', reader: 'outside-voice', sha256: 'sha-1', tree: full(T1) },
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['later bound output without matching sent fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        { event: 'rendered', reader: 'outside-voice', sha256: 'sha-2', tree: full(T1) },
+        { event: 'sent', reader: 'outside-voice', sha256: 'sha-wrong' },
+        cleanOut('outside-voice'),
+      ]],
+      ['pre-episode retry render cannot supersede later episode failure', [
+        ...rs('outside-voice', 'sha-1'),
+        ...rs('outside-voice/opus-read-only', 'sha-r', T1, { retry_of: 'outside-voice' }),
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['2-hop retry chain anchored before target episode cannot supersede later episode failure', [
+        ...rs('outside-voice', 'sha-1'),
+        ...rs('outside-voice/opus-read-only', 'sha-r1', T1, { retry_of: 'outside-voice' }),
+        ...rs('outside-voice', 'sha-2'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice/gemini-4-carbon', 'sha-r2', T1, { retry_of: 'outside-voice/opus-read-only' }),
+        cleanOut('outside-voice/gemini-4-carbon'),
+      ]],
+      ['cyclic retry_of fails closed without hanging', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice/a', 'sha-2', T1, { retry_of: 'outside-voice/b' }),
+        ...rs('outside-voice/b', 'sha-3', T1, { retry_of: 'outside-voice/a' }),
+        cleanOut('outside-voice/b'),
+      ]],
+      ['non-outside-voice intermediate retry_of fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('adversarial-native', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'adversarial-native' }),
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['same-reader new render cannot supersede tree-less or tree-bearing cyber_policy_refused returned_refusal', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['same-episode refusal without verbatim resend fails closed', [
+        ...rs('red-team', 'sha-1'),
+        { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+        cleanOut('red-team'),
+      ]],
+      ['unsuperseded tree-bearing returned_refusal fails closed even on matching tree', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      ]],
+      ['unsuperseded native tree-bearing returned_refusal fails closed even on matching tree', [
+        ...rs('red-team', 'sha-1'),
+        { event: 'output', reader: 'red-team', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      ]],
+      ['unavailable row with non-array ids fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: 'bad' },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['same-reader resume cannot supersede unavailable cyber_policy_refused', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'cyber_policy_refused', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['non-cyber_policy returned_refusal cannot be superseded by a retry chain', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'review_refused', ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['native reader returned_refusal cannot be superseded even with cyber_policy_refused retry', [
+        ...rs('specialist-batched', 'sha-1'),
+        { event: 'output', reader: 'specialist-batched', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'specialist-batched' }),
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['target quarantined after failed output without same-reader replacement fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        { event: 'quarantined', reader: 'outside-voice', ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['unavailable output carrying findings cannot be skipped', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: ['outside-voice#1'] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['contradictory review=true with unavailable fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: true, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['whitespace-only unavailable fails closed', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: '   ', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['later output with mismatched tree cannot supersede unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice', T1, { reported_tree: full(T2), tree_ok: false }),
+      ]],
+      ['same-family outside-voice output cannot supersede prior unavailable', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice/same-family', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('outside-voice/same-family', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+      ]],
+    ];
+    // Quarantined episode in p1 cannot be cleared by a same-pass sibling ledger (p1-voices).
+    {
+      const f1 = writeLedger([
+        ...rs('outside-voice', 'sha-1', T1, { at: '2026-12-17T10:00:00Z' }),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ], 'p1');
+      const f2 = writeLedger([
+        ...rs('outside-voice', 'sha-2', T1, { at: '2026-12-17T10:05:00Z' }),
+        cleanOut('outside-voice', T1),
+      ], 'p1-voices');
+      const res = evaluateReviewRun({
+        summary: { passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T1) },
+        rows: [makeRow(1, T1)],
+        files: [f1, f2],
+        since: '2026-12-17T09:00:00Z',
+        base: 'main',
+        unlogged: [],
+        blockers: 0,
+        allowLegacy: false,
+      });
+      expect(res.refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    }
+    // Superseded quarantined output carrying a foreign tree still fails closed with REVIEW_TREE_MISMATCH.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      { event: 'output', reader: 'outside-voice', review: false, tree: full(T2), reported_tree: full(T2), tree_ok: true, ids: [] },
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ...rs('outside-voice', 'sha-2', T1),
+      cleanOut('outside-voice', T1),
+    ]).refusal).toContain('REVIEW_TREE_MISMATCH');
+
+    for (const [label, events] of cases) {
+      expect(evalWith(events), label).toEqual({ refusal: 'REVIEW_STAGES_INCOMPLETE' });
+    }
+
+    // Real fetch-quarantined review: true output in p1 cannot clear when scoped p2 omits that reader, and clears once p2 re-runs it cleanly.
+    {
+      const f1 = writeLedger([
+        ...rs('red-team', 'sha-1', T1),
+        cleanOut('red-team', T1),
+        { event: 'quarantined', reader: 'red-team', ids: [] },
+      ], 'p1');
+      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      const f2Clean = writeLedger([...rs('red-team', 'sha-3', T2), cleanOut('red-team', T2)], 'p2');
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Omit],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      }).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Clean],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      })).toEqual({ mode: 'strict' });
+    }
+
+    // review: true output with sameFamilyOutput or incomplete_input fails closed in evaluateReviewRun().
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      cleanOut('outside-voice', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      cleanOut('red-team', T1, { incomplete_input: 'missing diff' }),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+
+    // Well-formed not_reviewed (incomplete_input / missing clean marker) in p1 recovers cleanly on p2, fails closed if omitted or single-pass.
+    {
+      const f1 = writeLedger([
+        ...rs('red-team', 'sha-1', T1),
+        { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      ], 'p1');
+      const f2Clean = writeLedger([...rs('red-team', 'sha-2', T2), cleanOut('red-team', T2)], 'p2');
+      const f2Omit = writeLedger([...rs('specialist-batched', 'sha-2', T2), cleanOut('specialist-batched', T2)], 'p2');
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Clean],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      })).toEqual({ mode: 'strict' });
+      expect(evaluateReviewRun({
+        summary: { passes: 2, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(T2) },
+        rows: [makeRow(1, T1), makeRow(2, T2)],
+        files: [f1, f2Omit],
+        since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false, carriedFromTree: T1,
+      }).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    }
+
+    // Quarantine -> cyber_policy_refused -> planCyberRetry (retry_of: 'outside-voice#2') clears in evaluateReviewRun().
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      cleanOut('outside-voice', T1),
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ...rs('outside-voice', 'sha-2', T1),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+      ...rs('outside-voice/opus-read-only', 'sha-3', T1, { retry_of: 'outside-voice#2' }),
+      cleanOut('outside-voice/opus-read-only', T1),
+    ])).toEqual({ mode: 'strict' });
+
+    // Split-ledger boundaries: cyber_policy_refused requireRetry, split mid-chain multi-hop, directional equal-timestamp, slice mismatch, p01 ignored, mixed-model p2 slices rejected.
+    {
+      const mkMulti = (specs: Array<{ dirName: string; events: Record<string, unknown>[] }>, rows: ReturnType<typeof makeRow>[], summaryTree = T1) => {
+        const files = specs.map(s => writeLedger(s.events, s.dirName));
+        return evaluateReviewRun({
+          summary: { passes: rows.length, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', review_complete: true, review_tree: full(summaryTree) },
+          rows, files, since: '2026-12-17T09:00:00Z', base: 'main', unlogged: [], blockers: 0, allowLegacy: false,
+          ...(summaryTree !== T1 ? { carriedFromTree: T1 } : {}),
+        });
+      };
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice/opus-read-only', 's2', T1, { retry_of: 'outside-voice', at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice/opus-read-only', T1)] },
+      ], [makeRow(1, T1)])).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1', events: [
+          ...rs('outside-voice/codex', 's1', T1, { at: '2026-12-17T10:00:00Z' }),
+          { event: 'output', reader: 'outside-voice/codex', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+          ...rs('outside-voice/opus-read-only', 's2', T1, { retry_of: 'outside-voice/codex', at: '2026-12-17T10:01:00Z' }),
+          { event: 'output', reader: 'outside-voice/opus-read-only', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+        ] },
+        { dirName: 'p1-voices', events: [
+          ...rs('outside-voice/gemini-4-carbon', 's3', T1, { retry_of: 'outside-voice/opus-read-only', at: '2026-12-17T10:02:00Z' }),
+          cleanOut('outside-voice/gemini-4-carbon', T1),
+        ] },
+      ], [makeRow(1, T1)])).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:00:00Z' }), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)])).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), cleanOut('outside-voice', T1)] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice#1/2', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice#1/2', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p1-voices', events: [...rs('outside-voice/opus#2/2', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice/opus#2/2', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1', events: [...rs('outside-voice', 's1', T1, { at: '2026-12-17T10:00:00Z' }), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p01', events: [...rs('outside-voice', 's2', T1, { at: '2026-12-17T10:01:00Z' }), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_EVIDENCE_AMBIGUOUS');
+      expect(mkMulti([
+        { dirName: 'p0', events: [...rs('outside-voice', 's1', T1), cleanOut('outside-voice', T1)] },
+      ], [makeRow(1, T1)]).refusal).toBe('REVIEW_EVIDENCE_AMBIGUOUS');
+      // Mixed-model unrelated half-slices in p2 still fail closed, while sliced p2 planCyberRetry clears p1 outside-voice unavailable.
+      expect(mkMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [...rs('outside-voice/a#1/2', 's2a', T2), cleanOut('outside-voice/a#1/2', T2), ...rs('outside-voice/b#2/2', 's2b', T2), cleanOut('outside-voice/b#2/2', T2)] },
+      ], [makeRow(1, T1), makeRow(2, T2)], T2).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+      expect(mkMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [
+          ...rs('outside-voice#1/2', 's2a', T2), cleanOut('outside-voice#1/2', T2),
+          ...rs('outside-voice#2/2', 's2b', T2), { event: 'output', reader: 'outside-voice#2/2', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [] },
+          ...rs('outside-voice/opus-read-only#2/2', 's2c', T2, { retry_of: 'outside-voice#2/2' }), cleanOut('outside-voice/opus-read-only#2/2', T2),
+        ] },
+      ], [makeRow(1, T1), makeRow(2, T2)], T2)).toEqual({ mode: 'strict' });
+      expect(mkMulti([
+        { dirName: 'p1-voices', events: [...rs('outside-voice', 's1', T1), { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] }] },
+        { dirName: 'p2-voices', events: [
+          ...rs('outside-voice#1/2', 's2a', T2), cleanOut('outside-voice#1/2', T2),
+          ...rs('outside-voice#2/2', 's2b', T2), { event: 'output', reader: 'outside-voice#2/2', review: false, unavailable: 'timeout', ids: [] },
+          ...rs('outside-voice/opus-read-only#2/2', 's2c', T2, { retry_of: 'outside-voice#2/2' }), cleanOut('outside-voice/opus-read-only#2/2', T2),
+        ] },
+      ], [makeRow(1, T1), makeRow(2, T2)], T2)).toEqual({ mode: 'strict' });
+    }
+
+    // Omitted or non-boolean review outputs (unrendered, wrong-send, null/string review, non-array ids) fail closed.
+    expect(evalWith([
+      { event: 'output', reader: 'red-team', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      { event: 'rendered', reader: 'red-team', sha256: 'sha-1', tree: full(T1) },
+      { event: 'sent', reader: 'red-team', sha256: 'sha-wrong' },
+      { event: 'output', reader: 'red-team', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: null, tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: 'false', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: 'bad' },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+
+    // Unrendered disqualified outputs, unsent/mismatched-send review:true outputs, single-pass not_reviewed, and mismatched-tree quarantined/not_reviewed fail closed.
+    expect(evalWith([
+      cleanOut('outside-voice', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      { event: 'rendered', reader: 'red-team', sha256: 'sha-1', tree: full(T1) },
+      { event: 'sent', reader: 'red-team', sha256: 'sha-wrong' },
+      cleanOut('red-team', T1),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      cleanOut('red-team', T1, { reported_tree: full(T2), tree_ok: false }),
+      { event: 'quarantined', reader: 'red-team', ids: [] },
+      ...rs('red-team', 'sha-2', T1),
+      cleanOut('red-team', T1),
+    ]).refusal).toBe('REVIEW_TREE_MISMATCH');
+    expect(evalWith([
+      ...rs('red-team', 'sha-1', T1),
+      { event: 'output', reader: 'red-team', review: false, incomplete_input: 'missing diff', tree: full(T2), reported_tree: full(T2), tree_ok: true, ids: [] },
+    ]).refusal).toBe('REVIEW_TREE_MISMATCH');
+    // Same-family quarantined or cyber_policy_refused outputs stay invalid even if rerun/retried cleanly.
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      cleanOut('outside-voice', T1, { outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } }),
+      { event: 'quarantined', reader: 'outside-voice', ids: [] },
+      ...rs('outside-voice', 'sha-2', T1),
+      cleanOut('outside-voice', T1),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+    expect(evalWith([
+      ...rs('outside-voice', 'sha-1', T1),
+      { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', ids: [], outside: { provider: 'google', model: 'gemini', family: 'google', native_family: 'google' } },
+      ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+      cleanOut('outside-voice/opus-read-only', T1),
+    ]).refusal).toBe('REVIEW_STAGES_INCOMPLETE');
+  });
+
+  test('fails closed with REVIEW_TREE_MISMATCH on missing or mismatched tree in active/final review outputs', () => {
+    const cases: Array<[string, Record<string, unknown>[]]> = [
+      ['active output missing tree/reported_tree', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: true, ids: [] },
+      ]],
+      ['active output with mismatched reported_tree', [
+        ...rs('outside-voice', 'sha-1'),
+        cleanOut('outside-voice', T1, { reported_tree: full(T2) }),
+      ]],
+      ['active output with tree_ok=false', [
+        ...rs('outside-voice', 'sha-1'),
+        cleanOut('outside-voice', T1, { tree_ok: false }),
+      ]],
+      ['active output on wrong tree', [
+        ...rs('outside-voice', 'sha-1'),
+        cleanOut('outside-voice', T3),
+      ]],
+      ['inline cyber_policy_refused returned_refusal carrying wrong tree fails with REVIEW_TREE_MISMATCH', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', tree: full(T3), reported_tree: full(T3), tree_ok: true, ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['tree-less returned_refusal carrying forged tree_ok=false fails with REVIEW_TREE_MISMATCH', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', tree_ok: false, ids: [] },
+        ...rs('outside-voice/opus-read-only', 'sha-2', T1, { retry_of: 'outside-voice' }),
+        cleanOut('outside-voice/opus-read-only'),
+      ]],
+      ['unavailable row carrying forged tree/reported_tree/tree_ok fails with REVIEW_TREE_MISMATCH even if superseded', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', tree: full(T3), reported_tree: full(T2), tree_ok: false, ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['unsuperseded unavailable carrying unexpected matching tree/reported_tree fails with REVIEW_TREE_MISMATCH', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', tree: full(T1), reported_tree: full(T1), tree_ok: true, ids: [] },
+      ]],
+      ['non-unavailable review=false output with mismatched tree and new render (not same-episode resend) fails with REVIEW_TREE_MISMATCH', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, tree: full(T1), reported_tree: full(T2), tree_ok: false, ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+      ['superseded outside-voice does not mask mismatched tree on another active reader', [
+        ...rs('outside-voice', 'sha-1'),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+        ...rs('red-team', 'sha-3'),
+        cleanOut('red-team', T1, { reported_tree: full(T2), tree_ok: false }),
+      ]],
+      ['pre-resume rendered brief on stale tree still fails closed even after clean resume output', [
+        ...rs('outside-voice', 'sha-1', T3),
+        { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timeout', ids: [] },
+        ...rs('outside-voice', 'sha-2'),
+        cleanOut('outside-voice'),
+      ]],
+    ];
+
+    for (const [label, events] of cases) {
+      expect(evalWith(events), label).toEqual({ refusal: 'REVIEW_TREE_MISMATCH' });
+    }
+  });
+});
+
 
 describe.skipIf(process.platform === 'win32')('checkReviewSummary whole-PR security clearing, cap-stop, and base resolution', () => {
   test('clears a fixed ledger-identified security blocker via clearByReview and fails closed on post-review cap-stop', () => {

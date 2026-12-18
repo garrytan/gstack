@@ -64,7 +64,7 @@ describe('/captain skill', () => {
     expect(doc).toMatch(/^## Spend ceilings and self-correction sweeps$/m);
     expect(doc).toMatch(/^\| 5 \| [^\n]*\(#spend-ceilings-and-self-correction-sweeps\)/m);
     const flatDoc = doc.replace(/\s+/g, ' ');
-    for (const s of ['never a billed or charged figure', 'starts no new threads until the week resets', 'zero-sum', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
+    for (const s of ['never a billed or charged figure', 'no agent-imposed weekly-share pauses', 'explicit owner-set caps', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
     const ceiling = read('captain/templates/spend-ceiling.md');
     expect(ceiling, 'archived threads count toward the week').toContain('updated_since: WEEK_RESET, include_archived: true');
     expect(ceiling).toContain('BASELINE_TAKEN');
@@ -221,7 +221,7 @@ describe('/captain skill', () => {
       'tools.drive.history({ location })',
     ]) expect(card, entry).toContain(entry);
     const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'twice the crew\'s median lane spend', '`handoffs/<code>/next.md`']) expect(doc, s).toContain(s);
+    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'no agent-imposed dollar/token stops', 'explicit owner-set caps']) expect(doc, s).toContain(s);
     expect(read('captain/templates/brief.md')).toMatch(/^Read: <[^>]+>$/m);
   });
 
@@ -232,5 +232,26 @@ describe('/captain skill', () => {
     for (const l of links) expect(fs.existsSync(path.resolve(ROOT, 'crew', 'docs', l)), l).toBe(true);
     for (const f of ['README.md', 'AGENTS.md', 'docs/skills.md', 'SKILL.md.tmpl', 'docs/PROJECT_STRUCTURE.md']) expect(read(f), f).toMatch(/\/captain\b/);
     expect(read('README.md')).toContain('crew/docs/captain.md');
+  });
+
+  // Value: protects=external PR intake policy consistency so no maintainer doc, PR template, CREW template, or /captain skill still permits direct-merging external docs-only PRs or fetching external fork refs;
+  //   fails_when=any of the synced public contribution docs or runtime /captain skill reintroduces a docs-only direct-merge shortcut, fork-ref fetch command, or drops human-maintainer exception gating;
+  //   why_new=existing captain-skill tests check Rule 1..24 headers and plan-first exemptions but never guard Rule 18's external contribution policy across docs and templates;
+  //   seam=none
+  test('external contribution docs and /captain skill retire docs-only direct-merge shortcuts across every copy', () => {
+    const files = [
+      'CONTRIBUTING.md',
+      'crew/docs/captain.md',
+      'captain/SKILL.md',
+      'captain/templates/CREW.md',
+      '.github/PULL_REQUEST_TEMPLATE.md',
+      'docs/review-policy.md',
+      'crew/docs/recommended-harness.md',
+    ];
+    for (const rel of files) {
+      const text = read(rel).replace(/\s+/g, ' ');
+      expect(text, rel).not.toMatch(/docs-only PR for people merges as it is|unless it changes only docs people read|Narrow exceptions apply only to explicitly trusted maintainers|direct merges happen only for explicitly trusted maintainers|other than docs-only PRs for people|git fetch origin \+pull\/<n>\/head:refs\/contrib\/<n>/i);
+      expect(text, rel).toMatch(/human maintainer/i);
+    }
   });
 });

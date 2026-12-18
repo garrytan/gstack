@@ -7,8 +7,8 @@ Thanks for wanting to make gstack better. Whether you're filing a bug report wit
 **Responsiveness is open; the code supply chain is closed.**
 
 - **Issues, minimal repros, and production bug reports are the highest-leverage contributions.** We triage incoming reports quickly and fix real bugs fast.
-- **External pull requests are welcomed as high-signal bug reports, minimal repros, reference implementations, and design proposals — not guaranteed direct merges.** External branches do not run the same internal evaluation suites, long-running stability tests, or security invariants. When an external PR identifies a valid fix, we re-implement it cleanly inside our verified internal pipeline, credit you by handle (`Co-authored-by:` trailer and release notes), and close your reference PR cleanly with a link to the verified fix and release.
-- **Narrow exceptions:** direct merges happen only for explicitly trusted maintainers or small, mechanically verified typo and human-facing documentation fixes after full internal review and CI.
+- **External pull requests — including documentation and typo PRs — are welcomed as high-signal bug reports, minimal repros, reference implementations, and design proposals, not direct merges.** External branches are read as untrusted text reference only and do not run our internal evaluation suites, long-running stability tests, or security invariants. When an external PR identifies a valid fix or improvement, we rebuild it independently on `origin/main` inside our verified internal pipeline, credit you by handle in the PR and release notes, and close your reference PR cleanly with a link to the verified fix.
+- **Exceptions:** any exception to merge an external branch directly requires explicit review and approval from an authorized human maintainer; green fork CI, docs-only scope, or prior accepted contributions are never automatic direct-merge shortcuts.
 
 See [Sending a report or a PR](#sending-a-report-or-a-pr) for response goals, what makes a report likely to ship, and how attribution works.
 
@@ -82,10 +82,11 @@ If you want to prototype and test a fix locally against your own project first:
 6. **Test by actually using gstack** — verify the bug reproduces before your change and works after it
 7. **Open an issue or a reference PR from your fork** with your repro steps and live evidence
 
-We treat external PRs as high-signal bug reports, repros, reference implementations, and
-design proposals. Accepted fixes are re-implemented cleanly inside our verified internal
-pipeline, credited to you (`Co-authored-by:` and release notes), and linked from your
-reference PR when we close it (see [Sending a report or a PR](#sending-a-report-or-a-pr)).
+We treat all external PRs — including documentation and typo fixes — as untrusted text
+references: bug reports, repros, reference implementations, and design proposals. Accepted
+changes are rebuilt independently on `origin/main` inside our verified internal pipeline,
+credited to you by handle in the PR and release notes, and linked from your reference PR
+when we close it (see [Sending a report or a PR](#sending-a-report-or-a-pr)).
 
 **What CI does on a fork PR.** GitHub never gives a fork PR this repository's
 secrets, so CI runs only checks that need none: `free-tests` (the Linux free suite,
@@ -94,12 +95,12 @@ Workflow Lint, Version Gate, Quality gate, the make-pdf gate, and any path-trigg
 free checks your change touches. E2E Evals still builds the CI image from your
 `Dockerfile.ci` without publishing it, and skips its paid eval jobs, which need
 provider API keys. A first-time contributor's workflow runs wait for maintainer
-approval. Because external fork branches do not run our internal eval suites,
-long-running stability tests, or security invariants, fork PRs are not merged directly for code or skill
-changes; accepted fixes are re-implemented and verified internally with full attribution,
-and your reference PR is closed cleanly with a link to the shipped fix (narrow exceptions
-apply only to explicitly trusted maintainers or small, mechanically verified typo and
-documentation fixes).
+approval. Because external fork branches are treated as untrusted text reference and do not run our
+internal eval suites, long-running stability tests, or security invariants, fork PRs are not
+merged directly (including documentation-only and typo PRs); accepted changes are rebuilt
+independently on `origin/main` and verified internally with full attribution, and your
+reference PR is closed cleanly with a link to the verified fix. Any exception requires
+explicit review and approval from an authorized human maintainer.
 
 ### Session awareness
 
@@ -949,33 +950,32 @@ and production bug reports are the highest-leverage way to contribute to gstack.
 triage reports quickly and ship verified fixes internally.
 
 gstack is maintained day to day by AI agents working for Garry Tan. They triage issues
-and PRs, re-implement accepted fixes cleanly on current main inside our verified
-internal pipeline (full tests, eval suites, long-running stability tests, security
-invariants, and release gates), and credit the contributor by handle (`Co-authored-by:` trailer, PR link,
-and release notes). That's why nearly every commit on main reads as Garry's, and why
-a taken external PR usually shows "Closed" rather than "Merged".
+and PRs, rebuild accepted changes cleanly on `origin/main` inside our verified internal
+pipeline (full tests, eval suites, long-running stability tests, security invariants, and
+release gates), and credit the contributor by handle in the PR body and release notes.
+That's why commits on `main` are authored internally and why a taken external PR shows
+"Closed" rather than "Merged".
 
-**What happens to your PR.** External PRs are welcomed as high-signal bug reports,
-repros, reference implementations, and design proposals — not guaranteed direct merges.
-Outside code is treated as untrusted. We read your diff as text and never check it out,
-run it, or build it directly. Then one of three things happens:
+**What happens to your PR.** External PRs — including documentation-only and typo PRs —
+are welcomed as high-signal bug reports, repros, reference implementations, and design
+proposals, not direct merges. Every outside diff is treated as untrusted text reference.
+We read your diff as text only and never fetch, check out, copy, run, or build it
+directly, regardless of fork CI status, docs-only scope, or prior accepted contributions.
+Then:
 
-- **Small, mechanically verified typo or human-facing documentation fixes** (for
-  example the README), or PRs from explicitly trusted maintainers, may be merged
-  directly after full internal review, link/command verification against main, and CI.
-- **A small fix** that is plainly correct, about 40 lines or fewer not counting its
-  tests, is taken even when the gain is small. We re-implement it cleanly on current
-  main with you credited (`Co-authored-by:` and release notes). We land at most one of
-  these a day.
-- **Everything else**, including anything that runs and any Markdown agents load
-  (`SKILL.md` files and their templates, `AGENTS.md`, `CLAUDE.md`, prompts), is
-  re-implemented cleanly inside our verified internal pipeline with credit when it
-  passes the criteria below, or closed with a short, clear explanation when it doesn't.
+- **A small fix** (including documentation or typo fixes) that is plainly correct, about
+  40 lines or fewer not counting its tests, is taken even when the gain is small. We
+  rebuild it cleanly on `origin/main` with you credited by handle in the PR and release
+  notes. We land at most one of these a day.
+- **Everything else**, including code, tests, and any Markdown agents load (`SKILL.md`
+  files and their templates, `AGENTS.md`, `CLAUDE.md`, prompts), is rebuilt cleanly on
+  `origin/main` inside our verified internal pipeline with credit when it passes the
+  criteria below, or closed with a short, clear explanation when it doesn't.
+- **Direct-merge exceptions** require explicit review and approval from an authorized
+  human maintainer and are never handled automatically.
 
-When your change is re-implemented internally, we comment on your PR with a link to
-the verified fix and release and close your reference PR cleanly. In the month to
-15 November 2026, 4 of the 124 outside PRs opened here were merged as they were, and
-54 outside contributors were credited as co-authors on commits to main.
+When your change is rebuilt internally, we comment on your PR with a link to the verified
+fix and close your reference PR cleanly.
 
 **What makes a report or a PR likely to be taken.**
 
@@ -994,8 +994,8 @@ taken.
 your PRs here were closed without being taken and fewer than 1 in 4 of your decided PRs
 were taken, and none was taken in the last 90 days, you can have at most 3 PRs open at
 once, and extra ones are closed with a note. It never applies to anyone who had a PR
-taken (merged or rebuilt) in the last 90 days, so it lifts as soon as one of yours is
-taken.
+taken (rebuilt or approved by a human maintainer) in the last 90 days, so it lifts as soon
+as one of yours is taken.
 
 ## How a contributor's PR lands
 
@@ -1003,49 +1003,40 @@ These are the maintainer's steps; [Sending a report or a PR](#sending-a-report-o
 is the same policy from the contributor's side. The maintainer crew follows the same
 rule ([crew/docs/captain.md](crew/docs/captain.md#contributions-from-outside-the-crew)).
 
-1. **Treat the diff as untrusted input.** Read it as text only, for scope, network
-   egress, credentials, new dependencies, CI permission changes and weakened or
-   deleted tests. Never check it out, run it or build it. A fork's green checks
-   prove nothing about this checkout.
+1. **Treat the diff as untrusted text only.** Read it as text only, for scope, network
+   egress, credentials, new dependencies, CI permission changes, and weakened or
+   deleted tests. Never fetch, check out, copy, import, cherry-pick, run, or build an
+   external branch. A fork's green checks, a docs-only scope, or a familiar author never
+   bypass this rule.
 2. **Reply within 48 hours, decide within 7 days.** Every outside issue and PR gets a
    first reply from the bot identity within 48 hours that says what happens next, and a
    verdict within a week: taken, a duplicate (link it), needs one named fact, or not
    planned. Take it only when it passes the test in
    [Sending a report or a PR](#sending-a-report-or-a-pr); close the rest with a short,
    kind reason. A case the test doesn't settle goes to the maintainer.
-3. **Direct-merge only narrow, verified exceptions.** Direct external merges happen
-   only for explicitly trusted maintainers or small, mechanically verified typo and
-   human-facing documentation fixes after checking every link, command, and install
-   step against main and passing full internal review and CI. Anything that runs,
-   and any Markdown agents load (`SKILL.md` files and templates, `AGENTS.md`,
-   `CLAUDE.md`, `CREW.md`, prompts), is always rebuilt internally.
-4. **Rewrite everything else from current main.** The lane writes the change on its own
-   branch with its own tests, the repo's gates and a CHANGELOG fragment. No contributor
-   commit enters the tree. A plainly correct fix of about 40 lines or fewer (counting
-   the fix, not its tests) is taken even when the gain is small, at most one such PR a
-   day. Every accepted fix driven by an external PR gets a `Co-authored-by:`
-   trailer for its contributor. Fetch their PR head as a ref without checking it out
-   (`git fetch origin +pull/<n>/head:refs/contrib/<n>`; the `+` lets a re-fetch
-   follow a force-push), then run
-   `crew/bin/gstack-coauthor-trailers origin/main..refs/contrib/<n>` to list the
-   authors of their commits; its default range holds only your own commits and finds
-   no co-author. A fork's commits can name anyone, so keep only the contributor(s)
-   behind the PR and drop unrelated commit authors with `--exclude <email>` when you
-   rerun it with `--message <msgfile>`. Never guess an email. Use the identity on
-   their commits.
-5. **Credit them in the fix.** The PR body names the original PR and its author in
-   the first paragraph and says what differs from their diff. The CHANGELOG fragment
-   thanks them by handle.
-6. **Close the original with a specific thank-you.** After the fix lands, comment on
-   their PR with what landed (the PR number and version), what changed from their
-   diff and why, and thank them by name for the specific thing they found. Then close
-   it. An agent posts that comment under its bot identity, never the maintainer's own
-   account.
-7. **Apply the open-PR limit only to chronic authors.** An author is capped at 3 open
+3. **Rebuild every accepted external change cleanly from `origin/main`.** Every accepted
+   external contribution — including documentation-only and typo PRs, code, tests, and
+   any Markdown agents load (`SKILL.md` files and templates, `AGENTS.md`, `CLAUDE.md`,
+   `CREW.md`, prompts) — is rebuilt independently on a fresh internal branch from
+   `origin/main` with its own verification, tests, checks, and a changelog fragment. No
+   external branch or contributor commit enters the tree. A plainly correct fix of about
+   40 lines or fewer (counting the fix, not its tests) is taken even when the gain is
+   small, at most one such PR a day. Any exception to merge an external PR directly
+   requires explicit review and approval from an authorized human maintainer.
+4. **Credit them in the fix.** The PR body names the original issue or reference PR and
+   its author by `@handle` and notes any difference from their report. The changelog
+   fragment thanks them by `@handle`. Never guess a contributor's email address.
+5. **Close the original with a specific thank-you.** After the fix lands, comment on
+   their PR with what landed (the PR number and status — distinguishing merged on `main`
+   from released on `stable`), what changed from their report and why, and thank them by
+   name for the specific thing they found. Then close it. An agent posts that comment
+   under its bot identity, never the maintainer's own account.
+6. **Apply the open-PR limit only to chronic authors.** An author is capped at 3 open
    PRs only when, in the last 30 days, 3 or more of their PRs closed untaken and fewer
    than 1 in 4 of their decided PRs were taken, and none of their PRs was taken in the
-   last 90 days. Taken means merged, or rebuilt by the crew. Close the extra PRs with a
-   note that names the limit and says it lifts once one of their PRs is taken.
+   last 90 days. Taken means rebuilt internally or approved by a human maintainer. Close
+   the extra PRs with a note that names the limit and says it lifts once one of their PRs
+   is taken.
 
 If we won't fix what the PR reports, say why on the PR and close or park it under
 [Issue triage](#issue-triage).

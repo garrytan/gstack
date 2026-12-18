@@ -1,1 +1,0 @@
-- Add offline per-host default-model smoke guards, a skill permission manifest check with contributor checklist guidance, and clarify Step 6 relay scope in `test/helpers/autoplan-guard-pty.ts`.

@@ -1,0 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+import { gstackLabMain } from '../lib/gstack-lab';
+
+process.exitCode = await gstackLabMain(process.argv.slice(2));

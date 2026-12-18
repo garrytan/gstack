@@ -23,6 +23,7 @@ const SESSION_KIND_INVENTORY: Record<string, string> = {
   'bin/gstack-skill-start': 'unknown-kind note (:99-101) and SPAWNED_OVERRIDE (:205-206); _NO_HUMAN keys on the resolved kind (:107-108)',
   'bin/gstack-install-verdict.sh': 'admission: spawned refuses only with GSTACK_CAPY=1 (:117)',
   'lib/codex-persistent.ts': 'persistent guardrail suppresses unattended/spawned sessions (:347)',
+  'lib/gstack-lab.ts': 'isolates CLAUDE_CONFIG_DIR automatically in unattended/spawned/headless lab sessions (:576)',
   'lib/install-verdict.ts': 'the TypeScript twin of the same admission rule (:183-188)',
   'bin/gstack-plan-reality': 'records the kind (:58)',
   'bin/gstack-ship-receipt': 'records the kind (:143, :322)',

@@ -400,6 +400,7 @@ gstack_result_anchor() {
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'spawn-output-incomplete' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'receipt-review-incomplete' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'stage-resume-stale-tree' ;;
+    REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'review-finish-token-missing' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'approval-record-invalid' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'approval-ruling-run-open' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'approval-record-secret' ;;
@@ -475,6 +476,9 @@ gstack_result_anchor() {
     CEO_ONLY_NO_GATE) printf '%s' 'ceo-only-no-gate' ;;
     SHADOW_BEFORE_ANSWER) printf '%s' 'shadow-before-answer' ;;
     ARTIFACT_OWNER_WORDS) printf '%s' 'artifact-owner-words' ;;
+    CROSSFIRE_FLAG_INVALID) printf '%s' 'crossfire-flag-invalid' ;;
+    CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crossfire-coverage-degraded' ;;
+    AUTOPLAN_INTERNAL) printf '%s' 'autoplan-internal' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'browse-tab-unrecoverable' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'browse-session-invalid' ;;
     BROWSE_SESSION_ROOT_ONLY) printf '%s' 'browse-session-root-only' ;;
@@ -908,6 +912,7 @@ gstack_result_doc() {
     SPAWN_OUTPUT_INCOMPLETE) printf '%s' 'docs/troubleshooting.md' ;;
     RECEIPT_REVIEW_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     STAGE_RESUME_STALE_TREE) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    REVIEW_FINISH_TOKEN_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RULING_RUN_OPEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_SECRET) printf '%s' 'crew/docs/troubleshooting.md' ;;
@@ -983,6 +988,9 @@ gstack_result_doc() {
     CEO_ONLY_NO_GATE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     SHADOW_BEFORE_ANSWER) printf '%s' 'crew/docs/troubleshooting.md' ;;
     ARTIFACT_OWNER_WORDS) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    CROSSFIRE_FLAG_INVALID) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    CROSSFIRE_COVERAGE_DEGRADED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    AUTOPLAN_INTERNAL) printf '%s' 'crew/docs/troubleshooting.md' ;;
     BROWSE_TAB_UNRECOVERABLE) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_INVALID) printf '%s' 'docs/troubleshooting.md' ;;
     BROWSE_SESSION_ROOT_ONLY) printf '%s' 'docs/troubleshooting.md' ;;

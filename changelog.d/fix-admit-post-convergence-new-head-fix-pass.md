@@ -1,2 +1,0 @@
-### Fixed
-- **Post-convergence fix-pass admission on new HEAD:** When the latest completed review pass closed cleanly with zero open blockers and a follow-up commit advances `HEAD` on a clean tree, `gstack-review-plan`, `gstack-review-dispatch`, and the convergence evaluator now admit a new fix pass cleanly instead of tripping a false no-progress stop, while preserving fail-closed stops whenever prior blockers remain open or hard guards apply.

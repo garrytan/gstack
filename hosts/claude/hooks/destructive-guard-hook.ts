@@ -15,9 +15,10 @@
  *   - The decision is check-careful.sh's: "ask" for the destructive families, "deny" for the catastrophic shapes,
  *     nothing for the rest. An "ask" reason, which the person reads, also names this hook and its off switch; a
  *     "deny" reason, which the model reads, does not.
- *   - Fail-to-ask on classifier or hook errors: if input is empty/unreadable, check-careful.sh fails to start, times
- *     out, exits non-zero, prints empty/malformed/schema-invalid output, or the hook throws unexpectedly while
- *     destructive_guard is on, the hook degrades to an "ask" decision rather than silently allowing the command.
+ *   - Fail-to-ask on classifier or hook errors: if stdin times out, exceeds MAX_STDIN_BYTES, is empty/unreadable,
+ *     check-careful.sh fails to start, times out, exits non-zero, prints empty/malformed/schema-invalid output, or
+ *     the hook throws unexpectedly while destructive_guard is on, the hook degrades to an "ask" decision rather than
+ *     silently allowing the command.
  *   - With nobody to answer an ask, an "ask" becomes a warning (systemMessage) and no decision, so the command runs as
  *     it would with no guard loaded. A "deny" stays a deny. Nobody answers in claude -p (CLAUDE_CODE_ENTRYPOINT=sdk-cli),
  *     in an Agent SDK session (sdk-py, sdk-ts), where an ask with no permission callback is denied outright (checked
@@ -39,9 +40,12 @@ const GSTACK_ROOT = path.join(import.meta.dir, '..', '..', '..');
 const CHECK = path.join(GSTACK_ROOT, 'careful', 'bin', 'check-careful.sh');
 /** The parsed fields ride in one environment variable set for the script alone; a longer command is left for it to read from the JSON. */
 const MAX_FIELDS_BYTES = 32768;
-/** Host registers destructive-guard hooks with a 10s limit; keep classifier + session-kind strictly inside it. */
-const GUARD_HOOK_BUDGET_MS = 9200;
-const CLASSIFIER_TIMEOUT_MS = 6500;
+/** Host registers destructive-guard hooks with a 10s limit; keep stdin + classifier + session-kind strictly inside it. */
+export const GUARD_HOOK_BUDGET_MS = 9200;
+export const MAX_STDIN_BYTES = 2 * 1024 * 1024;
+export const STDIN_TIMEOUT_MS = 2000;
+export const CLASSIFIER_TIMEOUT_MS = 6500;
+const STDIN_POST_RESERVE_MS = 2500;
 const SESSION_KIND_MAX_MS = 2000;
 const SESSION_KIND_MIN_MS = 400;
 const NON_INTERACTIVE_KINDS = new Set(['headless', 'unattended', 'spawned']);
@@ -237,7 +241,115 @@ export async function carefulDecision(
   return { decision: parsed };
 }
 
-function writeStdout(text: string): Promise<void> {
+export type BoundedStdinResult =
+  | { ok: true; bytes: Buffer }
+  | { ok: false; code: 'timeout' | 'oversize' | 'error'; reason: string };
+
+export function stdinReadBudgetMs(deadlineMs: number, nowMs: number = Date.now()): number {
+  return Math.min(STDIN_TIMEOUT_MS, Math.max(100, deadlineMs - nowMs - STDIN_POST_RESERVE_MS));
+}
+
+export function readBoundedStdin(
+  maxBytes: number = MAX_STDIN_BYTES,
+  timeoutMs: number = STDIN_TIMEOUT_MS,
+  stream: NodeJS.ReadableStream = process.stdin,
+): Promise<BoundedStdinResult> {
+  const limit = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : MAX_STDIN_BYTES;
+  const waitMs = Number.isFinite(timeoutMs) ? Math.max(1, Math.floor(timeoutMs)) : STDIN_TIMEOUT_MS;
+  const readable = stream as NodeJS.ReadableStream & {
+    readableEnded?: boolean;
+    destroyed?: boolean;
+    errored?: Error | null;
+    pause?: () => void;
+    resume?: () => void;
+  };
+  if (readable.errored) {
+    return Promise.resolve({ ok: false, code: 'error', reason: 'could not read hook input' });
+  }
+  if (readable.readableEnded) {
+    return Promise.resolve({ ok: true, bytes: Buffer.alloc(0) });
+  }
+  if (readable.destroyed) {
+    return Promise.resolve({ ok: false, code: 'error', reason: 'could not read hook input' });
+  }
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    const deadline = Date.now() + waitMs;
+    let total = 0;
+    let settled = false;
+    const finish = (result: BoundedStdinResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.removeListener('data', onData);
+      stream.removeListener('end', onEnd);
+      stream.removeListener('close', onClose);
+      stream.removeListener('error', onError);
+      try { readable.pause?.(); } catch { /* already closed */ }
+      resolve(result);
+    };
+    const onData = (chunk: Buffer | Uint8Array | string) => {
+      if (settled) return;
+      if (Date.now() >= deadline) {
+        chunks.length = 0;
+        finish({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
+        return;
+      }
+      if (typeof chunk === 'string') {
+        const byteLen = Buffer.byteLength(chunk, 'utf8');
+        if (byteLen === 0) return;
+        total += byteLen;
+        if (total > limit) {
+          chunks.length = 0;
+          finish({ ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` });
+          return;
+        }
+        chunks.push(Buffer.from(chunk, 'utf8'));
+        return;
+      }
+      const len = chunk.byteLength;
+      if (len === 0) return;
+      total += len;
+      if (total > limit) {
+        chunks.length = 0;
+        finish({ ok: false, code: 'oversize', reason: `hook input exceeded ${limit} bytes` });
+        return;
+      }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    };
+    const onEnd = () => {
+      if (settled) return;
+      finish({ ok: true, bytes: Buffer.concat(chunks) });
+    };
+    const onClose = () => {
+      if (settled) return;
+      if (readable.readableEnded) {
+        onEnd();
+        return;
+      }
+      finish({ ok: false, code: 'error', reason: 'could not read hook input' });
+    };
+    const onError = () => {
+      if (settled) return;
+      finish({ ok: false, code: 'error', reason: 'could not read hook input' });
+    };
+    const timer = setTimeout(() => {
+      chunks.length = 0;
+      finish({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
+    }, waitMs);
+    try {
+      stream.on('error', onError);
+      stream.on('end', onEnd);
+      stream.on('close', onClose);
+      stream.on('data', onData);
+      if (!settled) readable.resume?.();
+    } catch {
+      finish({ ok: false, code: 'error', reason: 'could not read hook input' });
+    }
+  });
+}
+
+export function writeStdout(text: string): Promise<void> {
   return new Promise((resolve) => {
     process.stdout.write(text, () => resolve());
   });
@@ -256,14 +368,13 @@ async function emitFailToAsk(detail: string, deadlineMs: number): Promise<void> 
 async function main(): Promise<void> {
   const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
   if (isDestructiveGuardOff()) return;
-  let bytes: Uint8Array;
-  try {
-    bytes = await Bun.stdin.bytes();
-  } catch {
-    await emitFailToAsk('could not read hook input', deadlineMs);
+  process.stdin.on('error', () => {});
+  const stdin = await readBoundedStdin(MAX_STDIN_BYTES, stdinReadBudgetMs(deadlineMs));
+  if (!stdin.ok) {
+    await emitFailToAsk(stdin.reason, deadlineMs);
     return;
   }
-  const careful = await carefulDecision(bytes, { timeoutMs: Math.min(CLASSIFIER_TIMEOUT_MS, Math.max(500, deadlineMs - Date.now() - 1500)) });
+  const careful = await carefulDecision(stdin.bytes, { timeoutMs: Math.min(CLASSIFIER_TIMEOUT_MS, Math.max(500, deadlineMs - Date.now() - 1500)) });
   if (!careful) return;
   const decision = 'raw' in careful ? failToAskDecision('classifier returned malformed output').decision : careful.decision;
   const kind = decision.hookSpecificOutput?.permissionDecision === 'ask'

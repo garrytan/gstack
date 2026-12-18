@@ -8,8 +8,16 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough, Readable } from 'node:stream';
 import { SWITCH_DEFAULT } from '../lib/skill-route';
-import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
+import {
+  ASK_NOTE,
+  MAX_STDIN_BYTES,
+  STDIN_TIMEOUT_MS,
+  readBoundedStdin,
+  stdinReadBudgetMs,
+} from '../hosts/claude/hooks/destructive-guard-hook.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SHIM = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
@@ -648,6 +656,373 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       }
     } finally {
       fs.rmSync(decoyDir, { recursive: true, force: true });
+    }
+  });
+
+  test('readBoundedStdin handles normal EOF, split UTF-8, size cap, timeout, errors, and premature close', async () => {
+    // 1. Multi-chunk Buffer EOF including split multi-byte UTF-8.
+    const normal = new PassThrough();
+    const normalPromise = readBoundedStdin(64, 500, normal);
+    const euro = Buffer.from('€', 'utf8'); // [0xe2, 0x82, 0xac]
+    normal.write(euro.subarray(0, 1));
+    normal.write(euro.subarray(1));
+    normal.end(Buffer.from('AB!'));
+    const normalRes = await normalPromise;
+    expect(normalRes.ok).toBe(true);
+    if (normalRes.ok) expect(normalRes.bytes.toString('utf8')).toBe('€AB!');
+    expect(normal.listenerCount('data')).toBe(0);
+    expect(normal.listenerCount('end')).toBe(0);
+    expect(normal.listenerCount('close')).toBe(0);
+    expect(normal.listenerCount('error')).toBe(0);
+
+    // 1b. UTF-8 string chunks (setEncoding) count UTF-8 bytes, not UTF-16 code units.
+    const strOk = new PassThrough();
+    strOk.setEncoding('utf8');
+    const strOkPromise = readBoundedStdin(4, 500, strOk);
+    strOk.end('€!'); // 3 + 1 = 4 bytes
+    const strOkRes = await strOkPromise;
+    expect(strOkRes.ok).toBe(true);
+    if (strOkRes.ok) expect(strOkRes.bytes.toString('utf8')).toBe('€!');
+
+    const strOver = new PassThrough();
+    strOver.setEncoding('utf8');
+    const strOverPromise = readBoundedStdin(4, 500, strOver);
+    strOver.end('€€'); // length 2, but 6 UTF-8 bytes > 4
+    expect(await strOverPromise).toEqual({ ok: false, code: 'oversize', reason: 'hook input exceeded 4 bytes' });
+
+    // 1c. Raw non-Buffer Uint8Array subarray via objectMode stream.
+    const objStream = new PassThrough({ objectMode: true });
+    const objPromise = readBoundedStdin(16, 500, objStream);
+    objStream.end(new Uint8Array([99, 65, 66, 99]).subarray(1, 3));
+    const objRes = await objPromise;
+    expect(objRes.ok).toBe(true);
+    if (objRes.ok) expect(objRes.bytes.toString('utf8')).toBe('AB');
+
+    // 2. Exact cap boundary passes; cap + 1 fails with oversize on EOF and on open stream.
+    const exact = new PassThrough();
+    const exactPromise = readBoundedStdin(4, 500, exact);
+    exact.end('1234');
+    const exactRes = await exactPromise;
+    expect(exactRes.ok).toBe(true);
+    if (exactRes.ok) expect(exactRes.bytes.toString('utf8')).toBe('1234');
+
+    const overEof = new PassThrough();
+    const overEofPromise = readBoundedStdin(4, 500, overEof);
+    overEof.end('12345');
+    expect(await overEofPromise).toEqual({ ok: false, code: 'oversize', reason: 'hook input exceeded 4 bytes' });
+
+    const overOpen = new PassThrough();
+    const overOpenPromise = readBoundedStdin(4, 40, overOpen);
+    overOpen.write('12345');
+    expect(await overOpenPromise).toEqual({ ok: false, code: 'oversize', reason: 'hook input exceeded 4 bytes' });
+    overOpen.end();
+
+    // 3. Open stream without EOF times out cleanly and removes all listeners.
+    const open = new PassThrough();
+    open.write('{"partial":');
+    const t0 = performance.now();
+    const openRes = await readBoundedStdin(64, 40, open);
+    expect(openRes).toEqual({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
+    // gstack-timing-ok: bounded stdin timeout duration is the contract under test
+    expect(performance.now() - t0).toBeLessThan(1_000);
+    expect(open.listenerCount('data')).toBe(0);
+    expect(open.listenerCount('end')).toBe(0);
+    expect(open.listenerCount('close')).toBe(0);
+    expect(open.listenerCount('error')).toBe(0);
+    open.end();
+
+    // 4. Stream error and premature destroy without EOF fail safely.
+    const errored = new PassThrough();
+    const erroredPromise = readBoundedStdin(64, 500, errored);
+    errored.destroy(new Error('pipe reset'));
+    expect(await erroredPromise).toEqual({ ok: false, code: 'error', reason: 'could not read hook input' });
+
+    const premature = new PassThrough();
+    const prematurePromise = readBoundedStdin(64, 500, premature);
+    premature.write('{"tool_name":"Bash"');
+    premature.destroy();
+    expect(await prematurePromise).toEqual({ ok: false, code: 'error', reason: 'could not read hook input' });
+
+    // 5. Already-ended and already-destroyed streams settle immediately.
+    const ended = new PassThrough();
+    ended.resume();
+    ended.end();
+    await new Promise<void>((r) => ended.once('end', () => r()));
+    const endedRes = await readBoundedStdin(64, 500, ended);
+    expect(endedRes.ok).toBe(true);
+    if (endedRes.ok) expect(endedRes.bytes.length).toBe(0);
+
+    const destroyed = new PassThrough();
+    destroyed.destroy();
+    expect(await readBoundedStdin(64, 500, destroyed)).toEqual({
+      ok: false,
+      code: 'error',
+      reason: 'could not read hook input',
+    });
+
+    const preErrored = new PassThrough();
+    preErrored.on('error', () => {});
+    preErrored.destroy(new Error('pre-existing'));
+    expect(await readBoundedStdin(64, 500, preErrored)).toEqual({
+      ok: false,
+      code: 'error',
+      reason: 'could not read hook input',
+    });
+
+    // 5b. Continuous synchronous Readable settles immediately on oversize and checks deadline before limit.
+    let overReads = 0;
+    const flood = new Readable({
+      read() {
+        overReads++;
+        if (overReads > 20) { this.push(null); return; }
+        this.push(Buffer.alloc(65536, 0x78));
+      },
+    });
+    try {
+      expect(await readBoundedStdin(1024, 200, flood)).toEqual({
+        ok: false,
+        code: 'oversize',
+        reason: 'hook input exceeded 1024 bytes',
+      });
+      expect(overReads).toBeLessThanOrEqual(3);
+      expect(flood.listenerCount('data')).toBe(0);
+    } finally {
+      flood.destroy();
+    }
+
+    let trickleReads = 0;
+    const trickle = new Readable({
+      read() {
+        trickleReads++;
+        if (trickleReads > 2_000_000) { this.push(null); return; }
+        this.push(Buffer.from('a'));
+      },
+    });
+    try {
+      const trickleRes = await readBoundedStdin(100_000_000, 40, trickle);
+      expect(trickleRes).toEqual({ ok: false, code: 'timeout', reason: 'timed out reading hook input' });
+      expect(trickle.listenerCount('data')).toBe(0);
+    } finally {
+      trickle.destroy();
+    }
+
+    // 5c. Synchronously settling inside stream.on('data') must not call resume() after pause().
+    let paused = false;
+    let resumedAfterSettle = false;
+    const syncEmitter = Object.assign(new EventEmitter(), {
+      pause() { paused = true; return this; },
+      resume() { if (paused) resumedAfterSettle = true; return this; },
+    });
+    const origOn = syncEmitter.on.bind(syncEmitter);
+    syncEmitter.on = (event: string | symbol, fn: (...args: unknown[]) => void) => {
+      origOn(event, fn);
+      if (event === 'data') syncEmitter.emit('data', Buffer.from('12345'));
+      return syncEmitter;
+    };
+    expect(await readBoundedStdin(4, 200, syncEmitter as unknown as NodeJS.ReadableStream)).toEqual({
+      ok: false,
+      code: 'oversize',
+      reason: 'hook input exceeded 4 bytes',
+    });
+    expect(paused).toBe(true);
+    expect(resumedAfterSettle).toBe(false);
+
+    // 6. Deadline budget helper clamps to STDIN_TIMEOUT_MS and leaves post-stdin reserve.
+    expect(stdinReadBudgetMs(10_000, 800)).toBe(STDIN_TIMEOUT_MS);
+    expect(stdinReadBudgetMs(10_000, 7_000)).toBe(500);
+    expect(stdinReadBudgetMs(10_000, 9_900)).toBe(100);
+  });
+
+  test('open stdin pipe without EOF times out promptly and fails to ask on both Claude Code and Codex', async () => {
+    const startupAllowanceMs = process.platform === 'win32' ? 4_500 : 3_000;
+    const maxElapsedMs = STDIN_TIMEOUT_MS + startupAllowanceMs;
+
+    async function runHoldingStdin(
+      shimPath: string,
+      extraEnv: Record<string, string>,
+      writeText?: string,
+    ): Promise<{ code: number | null; ms: number; stdout: string; stderr: string }> {
+      const t0 = performance.now();
+      const child = Bun.spawn(['bash', shimPath], {
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, ...extraEnv },
+      });
+      let killed = false;
+      const killTimer = setTimeout(() => {
+        killed = true;
+        child.kill('SIGKILL');
+      }, maxElapsedMs + 2_000);
+      try {
+        if (writeText !== undefined) {
+          child.stdin.write(writeText);
+          child.stdin.flush();
+        }
+        const code = await child.exited;
+        const [stdout, stderr] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        expect(killed, `hook hung past deadline: ${shimPath}`).toBe(false);
+        return { code, ms: performance.now() - t0, stdout: stdout.trim(), stderr };
+      } finally {
+        clearTimeout(killTimer);
+        try { child.stdin.end(); } catch { /* already closed */ }
+        try { child.kill(); } catch { /* already exited */ }
+      }
+    }
+
+    // Off switch returns silently immediately without waiting for stdin timeout (run uncontended first).
+    const [claudeOff, codexOff] = await Promise.all([
+      runHoldingStdin(SHIM, { GSTACK_DESTRUCTIVE_GUARD: 'off' }),
+      runHoldingStdin(CODEX_SHIM, { GSTACK_DESTRUCTIVE_GUARD: 'off' }),
+    ]);
+    const offBudgetMs = process.platform === 'win32' ? STDIN_TIMEOUT_MS + 2_000 : STDIN_TIMEOUT_MS;
+    expect(claudeOff.code).toBe(0);
+    expect(claudeOff.stdout).toBe('');
+    // gstack-timing-ok: off switch must exit before waiting out the stdin timeout
+    expect(claudeOff.ms).toBeLessThan(offBudgetMs);
+    expect(codexOff.code).toBe(0);
+    expect(codexOff.stdout).toBe('');
+    // gstack-timing-ok: off switch must exit before waiting out the stdin timeout
+    expect(codexOff.ms).toBeLessThan(offBudgetMs);
+
+    const [
+      claudeInteractive,
+      claudeHeadless,
+      codexInteractive,
+      codexHeadless,
+      claudePartial,
+      codexPartial,
+      claudeOverOpen,
+      codexOverOpen,
+    ] = await Promise.all([
+      runHoldingStdin(SHIM, { CLAUDE_CODE_ENTRYPOINT: 'cli' }),
+      runHoldingStdin(SHIM, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }),
+      runHoldingStdin(CODEX_SHIM, {}),
+      runHoldingStdin(CODEX_SHIM, { CI: '1' }),
+      runHoldingStdin(SHIM, { CLAUDE_CODE_ENTRYPOINT: 'cli' }, '{"tool_name":"Bash","tool_input":{"command":"git status"'),
+      runHoldingStdin(CODEX_SHIM, {}, '{"tool_name":"Bash","tool_input":{"command":"git status"'),
+      runHoldingStdin(SHIM, { CLAUDE_CODE_ENTRYPOINT: 'cli' }, 'x'.repeat(MAX_STDIN_BYTES + 128)),
+      runHoldingStdin(CODEX_SHIM, {}, 'x'.repeat(MAX_STDIN_BYTES + 128)),
+    ]);
+
+    for (const r of [claudeInteractive, claudeHeadless, codexInteractive, codexHeadless, claudePartial, codexPartial, claudeOverOpen, codexOverOpen]) {
+      expect(r.code).toBe(0);
+      // gstack-timing-ok: open stdin pipe must fail-to-ask inside the hook deadline
+      expect(r.ms).toBeLessThan(maxElapsedMs);
+    }
+
+    expect(decision(claudeInteractive.stdout).permissionDecision).toBe('ask');
+    expect(decision(claudeInteractive.stdout).permissionDecisionReason).toContain('timed out reading hook input');
+    expect(decision(claudeInteractive.stdout).permissionDecisionReason).toContain(ASK_NOTE);
+
+    expect(JSON.parse(claudeHeadless.stdout).hookSpecificOutput).toBeUndefined();
+    expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('timed out reading hook input');
+    expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('Allowed without asking: this headless session');
+
+    expect(decision(codexInteractive.stdout).permissionDecision).toBe('deny');
+    expect(decision(codexInteractive.stdout).permissionDecisionReason).toContain('timed out reading hook input');
+    expect(decision(codexInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
+
+    expect(JSON.parse(codexHeadless.stdout).hookSpecificOutput).toBeUndefined();
+    expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('timed out reading hook input');
+    expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('Allowed without asking: this headless session');
+
+    expect(decision(claudePartial.stdout).permissionDecision).toBe('ask');
+    expect(decision(claudePartial.stdout).permissionDecisionReason).toContain('timed out reading hook input');
+    expect(decision(codexPartial.stdout).permissionDecision).toBe('deny');
+    expect(decision(codexPartial.stdout).permissionDecisionReason).toContain('timed out reading hook input');
+
+    // Oversized open pipes report size-cap reason rather than hanging on both Claude Code and Codex.
+    expect(decision(claudeOverOpen.stdout).permissionDecision).toBe('ask');
+    expect(decision(claudeOverOpen.stdout).permissionDecisionReason).toContain(`hook input exceeded ${MAX_STDIN_BYTES} bytes`);
+    expect(decision(codexOverOpen.stdout).permissionDecision).toBe('deny');
+    expect(decision(codexOverOpen.stdout).permissionDecisionReason).toContain(`hook input exceeded ${MAX_STDIN_BYTES} bytes`);
+
+    // On Linux, codex exec ancestor still resolves to headless warning after a stdin timeout.
+    if (process.platform === 'linux') {
+      const execDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-exec-stdin-'));
+      try {
+        const fakeCodex = path.join(execDir, 'codex');
+        fs.writeFileSync(fakeCodex, `#!/usr/bin/env bash\nbash "$2"\n`, { mode: 0o755 });
+        const cleanEnv: Record<string, string | undefined> = { ...process.env, HOME: state, GSTACK_STATE_ROOT: state };
+        for (const k of ['CI', 'GITHUB_ACTIONS', 'CLAUDE_CODE_ENTRYPOINT', 'CONDUCTOR_WORKSPACE_PATH', 'CONDUCTOR_PORT', 'GSTACK_HEADLESS', 'GSTACK_SESSION_KIND', 'GSTACK_DESTRUCTIVE_GUARD', 'OPENCLAW_SESSION', 'CODEX_THREAD_ID']) {
+          delete cleanEnv[k];
+        }
+        const t0 = performance.now();
+        const child = Bun.spawn([fakeCodex, 'exec', CODEX_SHIM], {
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: cleanEnv,
+        });
+        const killer = setTimeout(() => child.kill('SIGKILL'), maxElapsedMs + 2_000);
+        try {
+          const code = await child.exited;
+          const out = (await new Response(child.stdout).text()).trim();
+          expect(code).toBe(0);
+          // gstack-timing-ok: open stdin pipe under codex exec must exit inside the hook deadline
+          expect(performance.now() - t0).toBeLessThan(maxElapsedMs);
+          const parsed = JSON.parse(out);
+          expect(parsed.hookSpecificOutput).toBeUndefined();
+          expect(parsed.systemMessage).toContain('timed out reading hook input');
+          expect(parsed.systemMessage).toContain('headless');
+        } finally {
+          clearTimeout(killer);
+          try { child.stdin.end(); } catch { /* already closed */ }
+          try { child.kill(); } catch { /* already exited */ }
+        }
+      } finally {
+        fs.rmSync(execDir, { recursive: true, force: true });
+      }
+    }
+  }, 20_000);
+
+  test('oversized (>2 MiB) closed stdin fails to ask without EPIPE crash and stays silent when off', () => {
+    const oversized = 'x'.repeat(MAX_STDIN_BYTES + 128);
+    const expected = `hook input exceeded ${MAX_STDIN_BYTES} bytes`;
+
+    const claude = run(SHIM, oversized, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+    expect(claude.code).toBe(0);
+    expect(decision(claude.stdout).permissionDecision).toBe('ask');
+    expect(decision(claude.stdout).permissionDecisionReason).toContain(expected);
+    expect(decision(claude.stdout).permissionDecisionReason).toContain(ASK_NOTE);
+
+    const claudeHeadless = run(SHIM, oversized, { GSTACK_HEADLESS: '1' });
+    expect(claudeHeadless.code).toBe(0);
+    expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain(expected);
+
+    const codex = run(CODEX_SHIM, oversized);
+    expect(codex.code).toBe(0);
+    expect(decision(codex.stdout).permissionDecision).toBe('deny');
+    expect(decision(codex.stdout).permissionDecisionReason).toContain(expected);
+    expect(decision(codex.stdout).permissionDecisionReason).toContain('stop and ask the user');
+
+    const codexHeadless = run(CODEX_SHIM, oversized, { CI: '1' });
+    expect(codexHeadless.code).toBe(0);
+    expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain(expected);
+
+    expect(run(SHIM, oversized, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+    expect(run(CODEX_SHIM, oversized, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+
+    // Continuous device input (/dev/zero) settles immediately on oversize without starving timers.
+    if (process.platform !== 'win32' && fs.existsSync('/dev/zero')) {
+      for (const [shimPath, wantDecision] of [[SHIM, 'ask'], [CODEX_SHIM, 'deny']] as const) {
+        const t0 = performance.now();
+        const r = spawnSync('bash', ['-c', 'bash "$1" </dev/zero', '_', shimPath], {
+          env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, CLAUDE_CODE_ENTRYPOINT: 'cli' },
+          encoding: 'utf8',
+          timeout: 5_000,
+        });
+        expect(r.error).toBeUndefined();
+        expect(r.status).toBe(0);
+        // gstack-timing-ok: continuous /dev/zero stream must settle promptly instead of starving setTimeout
+        expect(performance.now() - t0).toBeLessThan(3_000);
+        expect(decision((r.stdout ?? '').trim()).permissionDecision).toBe(wantDecision);
+        expect(decision((r.stdout ?? '').trim()).permissionDecisionReason).toContain(expected);
+      }
     }
   });
 });

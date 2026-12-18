@@ -1972,6 +1972,165 @@ describe('gstack-brain-sync per-file hold', () => {
         fs.rmSync(scratch, { recursive: true, force: true });
       }
     });
+
+    test('reconciling a stranded staged embedded-git entry runs before case-collision holds under core.ignorecase=false (#5474)', () => {
+      init();
+      expect(git(['config', 'core.ignorecase', 'false']).status).toBe(0);
+
+      // Stranded uncommitted staged entry inside a directory that later gains .git
+      const embRel = 'projects/MyApp/ceo-plans/nested/plan.md';
+      write(embRel, '# staged before nested git init\n');
+      expect(git(['add', '-f', '--', embRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/MyApp/ceo-plans/nested'));
+
+      // Case-colliding healthy sibling queued in the same drain must sync on the first pass
+      const siblingRel = 'projects/myapp/ceo-plans/sibling.md';
+      write(siblingRel, '# healthy lowercase sibling\n');
+
+      const r = drain();
+      expect(r.status).toBe(0);
+      const s = statusJson();
+      expect(s.status).toBe('ok');
+      expect(s.case_held).toBe(0);
+      expect(remoteFiles()).toContain(siblingRel);
+      expect(remoteFiles()).not.toContain(embRel);
+      expect(staged()).toBe('');
+      expect(spoolFiles()).toEqual([]);
+
+      // Negative control: if the embedded-git path was already committed in HEAD,
+      // resetting the index keeps HEAD's tracked spelling so a case-colliding sibling
+      // is still held as a real collision.
+      const trackedEmbRel = 'projects/TrackedCase/ceo-plans/nested/plan.md';
+      write(trackedEmbRel, '# committed before nested git init\n');
+      expect(drain().status).toBe(0);
+      expect(statusJson().status).toBe('ok');
+      expect(remoteFiles()).toContain(trackedEmbRel);
+
+      write(trackedEmbRel, '# modified staged after commit\n');
+      expect(git(['add', '-f', '--', trackedEmbRel]).status).toBe(0);
+      makeCommittedRepo(path.join(tmpHome, 'projects/TrackedCase/ceo-plans/nested'));
+
+      const collidingSibling = 'projects/trackedcase/ceo-plans/sibling.md';
+      write(collidingSibling, '# collides with tracked HEAD spelling\n');
+
+      const r2 = drain();
+      expect(r2.status).toBe(0);
+      const s2 = statusJson();
+      expect(s2.status).toBe('collision');
+      expect(s2.case_held).toBe(1);
+      expect(remoteFiles()).not.toContain(collidingSibling);
+      expect(staged()).toBe('');
+    });
+
+    test('unborn-HEAD reconciliation unstages a modified staged embedded-git file without deleting working-tree edits (#5474)', () => {
+      const unbornWork = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-unborn-'));
+      try {
+        const unbornBare = path.join(unbornWork, 'remote.git');
+        const unbornHome = path.join(unbornWork, 'home');
+        expect(spawnSync('git', ['init', '--bare', '-q', '-b', 'main', unbornBare], { encoding: 'utf-8', timeout: 30_000 }).status).toBe(0);
+        fs.mkdirSync(unbornHome, { recursive: true });
+        expect(git(['init', '-q', '-b', 'main'], unbornHome).status).toBe(0);
+        expect(git(['remote', 'add', 'origin', unbornBare], unbornHome).status).toBe(0);
+        fs.writeFileSync(path.join(unbornHome, '.brain-allowlist'), 'projects/*/learnings.jsonl\n');
+        fs.writeFileSync(path.join(unbornHome, '.brain-privacy-map.json'), JSON.stringify([{ pattern: 'projects/*/learnings.jsonl', class: 'artifact' }]) + '\n');
+        expect(run(['gstack-config', 'set', 'artifacts_sync_mode', 'full'], { env: { GSTACK_HOME: unbornHome } }).status).toBe(0);
+        expect(git(['rev-parse', '-q', '--verify', 'HEAD'], unbornHome).status).not.toBe(0);
+
+        const embRel = 'projects/unborn-emb/learnings.jsonl';
+        fs.mkdirSync(path.join(unbornHome, 'projects/unborn-emb'), { recursive: true });
+        fs.writeFileSync(path.join(unbornHome, embRel), '{"insight":"v1-staged"}\n');
+        expect(run(['gstack-brain-enqueue', embRel], { env: { GSTACK_HOME: unbornHome } }).status).toBe(0);
+        expect(git(['add', '-f', '--', embRel], unbornHome).status).toBe(0);
+
+        // Modify working-tree copy after staging so index != worktree while HEAD is unborn
+        fs.writeFileSync(path.join(unbornHome, embRel), '{"insight":"v2-modified-on-disk"}\n');
+        makeCommittedRepo(path.join(unbornHome, 'projects/unborn-emb'));
+
+        const res = run(['gstack-brain-sync', '--once'], { env: { GSTACK_HOME: unbornHome } });
+        expect(res.status).toBe(0);
+        const s = JSON.parse(fs.readFileSync(path.join(unbornHome, '.brain-sync-status.json'), 'utf-8'));
+        expect(s.status).toBe('idle');
+        expect(s.message).toContain('1 embedded-git dropped');
+        expect(git(['diff', '--cached', '--name-only'], unbornHome).stdout.trim()).toBe('');
+        expect(fs.readFileSync(path.join(unbornHome, embRel), 'utf-8')).toBe('{"insight":"v2-modified-on-disk"}\n');
+
+        const remainingSpool = fs.readdirSync(path.join(unbornHome, '.brain-queue.d')).filter((f) => f.endsWith('.json'));
+        expect(remainingSpool).toEqual([]);
+      } finally {
+        fs.rmSync(unbornWork, { recursive: true, force: true });
+      }
+    });
+
+    test('path diagnostics redact underscore-suffixed tokens and hyphen-ending JWTs without over-redacting normal paths (#5474)', () => {
+      init();
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-sync-diag-bounds-'));
+      try {
+        const reqFile = path.join(scratch, 'requested.txt');
+        const namesFile = path.join(scratch, 'names.z');
+        fs.writeFileSync(namesFile, '');
+
+        const diagnoseMissing = (paths: string[]) => {
+          fs.writeFileSync(reqFile, paths.join('\n') + '\n');
+          const res = spawnSync('python3', [path.join(BIN, 'gstack-brain-sync-index.py'), tmpHome, reqFile, namesFile], {
+            encoding: 'utf-8',
+            timeout: 30_000,
+          });
+          expect(res.status).toBe(1);
+          expect(res.stderr).toContain('missing from index:');
+          return res.stderr;
+        };
+
+        const stripeSk = ['sk', 'live', 'AbCdEf0123456789AbCdEf01'].join('_');
+        const stripeRk = ['rk', 'live', 'ZyXwVu9876543210ZyXwVu98'].join('_');
+        const slackTok = 'xox' + 'b-' + '1234567890' + 'abcdef';
+        const slackHyphenTok = 'xox' + 'p-' + '1234567890' + '-' + 'abcdef';
+        const npmTok = 'npm_' + 'A1b2C3d4E5f6'.repeat(3);
+        const jwtHyphen10 = 'eyJ' + 'abcdefghij' + '.' + 'klmnopqrst' + '.' + 'uvwxyz123-';
+        const jwtHyphen11 = 'eyJ' + 'abcdefghij' + '.' + 'klmnopqrst' + '.' + 'uvwxyz1234-';
+
+        const positiveCases: Array<[string, string, string]> = [
+          [stripeSk, `projects/p/ceo-plans/${stripeSk}_backup.md`, 'projects/p/ceo-plans/[REDACTED]_backup.md'],
+          [stripeRk, `projects/p/ceo-plans/${stripeRk}_notes.md`, 'projects/p/ceo-plans/[REDACTED]_notes.md'],
+          [slackTok, `projects/p/ceo-plans/${slackTok}_export.md`, 'projects/p/ceo-plans/[REDACTED]_export.md'],
+          [slackHyphenTok, `projects/p/ceo-plans/${slackHyphenTok}_dump.md`, 'projects/p/ceo-plans/[REDACTED]_dump.md'],
+          [npmTok, `projects/p/ceo-plans/${npmTok}_cache.md`, 'projects/p/ceo-plans/[REDACTED]_cache.md'],
+          [jwtHyphen10, `projects/p/ceo-plans/${jwtHyphen10}.md`, 'projects/p/ceo-plans/[REDACTED].md'],
+          [jwtHyphen11, `projects/p/ceo-plans/${jwtHyphen11}.md`, 'projects/p/ceo-plans/[REDACTED].md'],
+        ];
+
+        for (const [secret, rawPath, expectedPath] of positiveCases) {
+          const stderr = diagnoseMissing([rawPath]);
+          expect(stderr).toContain(expectedPath);
+          expect(stderr).not.toContain(secret);
+        }
+        expect(diagnoseMissing([`projects/p/ceo-plans/${slackHyphenTok}_dump.md`])).not.toContain('abcdef_dump');
+        expect(diagnoseMissing([`projects/p/ceo-plans/${jwtHyphen11}.md`])).not.toContain('[REDACTED]-.md');
+
+        // Negative controls: normal paths, short lookalikes, wrong-length npm token,
+        // and alphanumeric-prefixed strings must stay verbatim without over-redaction.
+        const negativeControls = [
+          'projects/acme-app/ceo-plans/2026-12-15-launch_plan.md',
+          'projects/p/ceo-plans/npm_package_manager_configuration_notes.md',
+          'projects/p/ceo-plans/' + ['sk', 'live', 'short123'].join('_') + '_plan.md',
+          'projects/p/ceo-plans/' + 'xox' + 'b-short_plan.md',
+          'projects/p/ceo-plans/' + 'npm_' + 'A1b2C3d4E5'.repeat(4) + '.md',
+          'projects/p/ceo-plans/eyJshort.short.short-.md',
+          'projects/p/ceo-plans/ma' + stripeSk + '_doc.md',
+          'projects/p/ceo-plans/my' + npmTok + '_doc.md',
+          'projects/p/ceo-plans/k' + jwtHyphen10 + '.md',
+        ];
+        for (let i = 0; i < negativeControls.length; i += 3) {
+          const batch = negativeControls.slice(i, i + 3);
+          const stderr = diagnoseMissing(batch);
+          for (const p of batch) {
+            expect(stderr).toContain(p);
+          }
+          expect(stderr).not.toContain('[REDACTED]');
+        }
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('coupled groups (decision log and its active snapshot)', () => {

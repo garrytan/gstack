@@ -238,7 +238,7 @@ function labRefuseShipQueue(cmd: string, args: string[]): number | null {
     if (!sub || sub.startsWith('-')) return null;
   }
   process.stderr.write(`gstack-ship-queue ${cmd}: LAB_PR_MUTATION_REFUSED: refusing remote-mutating merge-queue command from an experimental lab session; roll back to stable gstack before publishing to the shared merge queue\n`);
-  process.stdout.write(formatResult({ skill: 'ship-queue', status: 'refused', run: 'none' }) + '\n');
+  process.stdout.write(formatResult('ship-queue', 'refused', 'none') + '\n');
   return EXIT.refused;
 }
 

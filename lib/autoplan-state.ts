@@ -12,7 +12,7 @@ import type { DecisionRow, FindingRow, RunManifest, VoiceOutcome } from './headl
 import { readJsonl } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 
-export type Voice = 'native' | 'outside';
+export type Voice = 'native' | 'outside' | 'seat-2';
 export interface AttemptState { attempt: string; state: 'dispatched' | 'submitted' | 'execution_unknown' | 'cancelled' | 'superseded' | 'deferred'; prompt: string; result: string; estimate_usd: number; dispatched_at: string; terminal_at?: string; /** `run` set it before the paid call went out; an open attempt still carrying it was in flight when its process died. */ sent_at?: string }
 export interface VoiceState extends VoiceOutcome {
   attempt?: string; attempts?: AttemptState[]; result_sha256?: string; findings?: number; label?: string; usage?: Record<string, unknown>; detail?: string;
@@ -48,8 +48,10 @@ export interface DeferredClose {
 }
 export interface PhaseState {
   snapshot?: string; snapshot_dir?: string; snapshot_path?: string; methodology?: string; opened_at?: string; closed_at?: string;
-  native?: VoiceState; outside?: VoiceState; consensus?: Record<string, unknown>; skipped?: string;
-  prompts?: { native: string; outside: string; nativeResult: string; outsideResult: string };
+  native?: VoiceState; outside?: VoiceState; seats?: Partial<Record<Voice, VoiceState>>;
+  crossfire_coverage?: import('./autoplan-crossfire').CrossfireCoverage;
+  consensus?: Record<string, unknown>; skipped?: string;
+  prompts?: { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<Voice, { prompt: string; result: string }>> };
   sections?: { loaded: string[]; skipped: string[]; checklist: boolean };
   deferred?: DeferredClose;
   /** A confirm round (r > 1): the revision this phase last reviewed. */
@@ -68,11 +70,11 @@ export interface RunState extends RunManifest {
   /** The gstack that last wrote this run (lib/autoplan-migrate.ts); absent on runs written before 1.91.96. */
   gstack_version?: string;
   /** The --plan file the owner edits (drift hints, revise), the --plan-heading it was cut from, and the scope flags revise re-detects with. */
-  plan_input?: string; plan_heading?: string; scope_flags?: Record<string, boolean | undefined>; scaffolded?: boolean;
+  plan_input?: string; plan_heading?: string; scope_flags?: Record<string, boolean | string | undefined>; scaffolded?: boolean;
   plan_revision?: number; amendments?: Amendment[];
   plan_reality?: { plan_sha256: string; checker: string; verdict: string; line: string };
   /** Review rounds per phase (null: uncapped); round_grants are the owner's per-phase raises at the gate. */
-  max_rounds?: number | null; round_grants?: Record<string, number>;
+  max_rounds?: number | null; max_rounds_explicit?: boolean; round_grants?: Record<string, number>;
   stop?: RunStop; stops?: RunStop[]; capped_deltas?: CappedDelta[];
   /** Written by export from attempts.jsonl; est_input_tokens is dispatched prompt bytes / 4, a relative estimate only. Absent on older runs. */
   dispatches?: DispatchCounts; est_input_tokens?: number;
@@ -84,6 +86,10 @@ export interface RunState extends RunManifest {
   lean?: import('./autoplan-lean').LeanMode;
   /** Shadow mode (lib/autoplan-shadow.ts): fixed at init from GSTACK_AUTOPLAN_SHADOW or autoplan_shadow and never re-read; absent reads off. */
   shadow?: import('./autoplan-shadow').ShadowSwitch;
+  /** Adaptive Crossfire policy and seat roster (lib/autoplan-crossfire.ts); absent on legacy runs written before Adaptive Crossfire. */
+  crossfire?: import('./autoplan-crossfire').CrossfirePlan;
+  /** Per-seat bound model ids across phases (seat-0=native, seat-1=outside, seat-2). */
+  seat_models?: Partial<Record<Voice, string>>;
 }
 
 export const TERMINAL_VOICE_STATUSES = ['completed', 'disabled', 'unavailable', 'failed', 'skipped'] as const;
@@ -123,24 +129,67 @@ export function readState(out: string): RunState {
   // The directory may have been moved or copied: paths inside it are re-rooted on every read.
   const previous = state.out;
   state.out = path.resolve(out);
+  for (const ps of Object.values(state.phases ?? {})) syncSeatProjection(ps);
   if (previous && previous !== state.out) {
     const reroot = (p: string | undefined) => (p && p.startsWith(previous + path.sep) ? path.join(state.out, path.relative(previous, p)) : p);
     state.active_plan = reroot(state.active_plan)!; state.restore = reroot(state.restore)!; state.plan_source = reroot(state.plan_source)!; state.plan_input = reroot(state.plan_input);
     for (const ps of Object.values(state.phases)) {
       ps.snapshot_dir = reroot(ps.snapshot_dir); ps.snapshot_path = reroot(ps.snapshot_path); ps.methodology = reroot(ps.methodology);
-      if (ps.prompts) for (const k of Object.keys(ps.prompts) as Array<keyof typeof ps.prompts>) ps.prompts[k] = reroot(ps.prompts[k])!;
-      for (const v of [ps.native, ps.outside]) for (const a of v?.attempts ?? []) { a.prompt = reroot(a.prompt)!; a.result = reroot(a.result)!; }
+      if (ps.prompts) {
+        ps.prompts.native = reroot(ps.prompts.native)!; ps.prompts.outside = reroot(ps.prompts.outside)!;
+        ps.prompts.nativeResult = reroot(ps.prompts.nativeResult)!; ps.prompts.outsideResult = reroot(ps.prompts.outsideResult)!;
+        if (ps.prompts.seats) for (const s of Object.values(ps.prompts.seats)) if (s) { s.prompt = reroot(s.prompt)!; s.result = reroot(s.result)!; }
+      }
+      const seen = new Set<VoiceState>();
+      for (const v of [ps.native, ps.outside, ...Object.values(ps.seats ?? {})]) {
+        if (!v || seen.has(v)) continue;
+        seen.add(v);
+        for (const a of v.attempts ?? []) { a.prompt = reroot(a.prompt)!; a.result = reroot(a.result)!; }
+      }
     }
   }
   return state;
 }
 
-/** The canonical rows one completed voice returned (`<phase>-<voice>.md.findings.jsonl`). */
+/** Canonical ordered seat list for a phase: uses ps.seats when present, else legacy ['native', 'outside']. */
+export function seatsOf(ps: PhaseState | undefined): Voice[] {
+  const order: readonly Voice[] = ['native', 'outside', 'seat-2'];
+  if (ps?.seats && Object.keys(ps.seats).length > 0) {
+    const keys = new Set(Object.keys(ps.seats) as Voice[]);
+    return order.filter(s => keys.has(s));
+  }
+  return ['native', 'outside'];
+}
+
+/** Read one seat's VoiceState from canonical ps.seats or legacy ps.native / ps.outside projection. */
+export function seatState(ps: PhaseState | undefined, voice: Voice): VoiceState | undefined {
+  if (!ps) return undefined;
+  if (ps.seats?.[voice]) return ps.seats[voice];
+  if (voice === 'native') return ps.native;
+  if (voice === 'outside') return ps.outside;
+  return undefined;
+}
+
+/** Keep legacy ps.native / ps.outside projections synchronized with canonical ps.seats. */
+export function syncSeatProjection(ps: PhaseState): void {
+  if (!ps.seats) return;
+  if (ps.seats.native) ps.native = ps.seats.native;
+  if (ps.seats.outside) ps.outside = ps.seats.outside;
+}
+
+/** The canonical rows one completed voice/seat returned (`<phase>-<voice>.md.findings.jsonl`). */
 export function voiceRows(state: RunState, phase: string, voice: Voice): FindingRow[] {
-  const v = state.phases[phase]?.[voice];
+  const v = seatState(state.phases[phase], voice);
   if (v?.status !== 'completed' || !v.output) return [];
   const file = path.join(state.out, `${v.output}.findings.jsonl`);
   return fs.existsSync(file) ? (readJsonl(file).rows as unknown as FindingRow[]) : [];
+}
+
+/** All canonical finding rows across every completed seat of a phase. */
+export function allPhaseRows(state: RunState, phase: string): FindingRow[] {
+  const ps = state.phases[phase];
+  const seats = new Set<Voice>([...seatsOf(ps), 'native', 'outside']);
+  return [...seats].flatMap(s => voiceRows(state, phase, s));
 }
 export function readDecisions(out: string): DecisionRow[] {
   const file = path.join(out, 'decisions.jsonl');

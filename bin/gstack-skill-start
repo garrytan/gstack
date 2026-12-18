@@ -193,6 +193,27 @@ _CAPY=off
 if [ "$_CAPY" = "on" ] && [ "${GSTACK_CAPY_ASKS:-}" = "0" ]; then echo "CAPY: on (asks block off: GSTACK_CAPY_ASKS=0)"; else echo "CAPY: $_CAPY"; fi
 echo "STATE_ROOT: $_GH durable=$_DURABLE"
 echo "SESSIONS: ${_SESSIONS:-0}"
+if [ "$_SS_LAB_ACTIVE" -eq 1 ]; then
+  if declare -F gstack_lab_name >/dev/null 2>&1; then
+    _SS_LAB_NAME="$(gstack_lab_name 2>/dev/null || echo invalid)"
+  else
+    _SS_LAB_NAME="invalid"
+  fi
+  _SS_TOOL_ROOT="$_ROOT_DIR"
+  if [ -f "$_ROOT_DIR/.source-path" ]; then
+    _ss_sp="$(head -1 "$_ROOT_DIR/.source-path" 2>/dev/null || true)"
+    [ -n "$_ss_sp" ] && [ -d "$_ss_sp" ] && _SS_TOOL_ROOT="$_ss_sp"
+  fi
+  _ss_canon="$(cd "$_SS_TOOL_ROOT" 2>/dev/null && pwd -P)" && [ -n "$_ss_canon" ] && _SS_TOOL_ROOT="$_ss_canon"
+  _SS_TOOL_HEAD=""
+  [ -e "$_SS_TOOL_ROOT/.git" ] && _SS_TOOL_HEAD="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git -C "$_SS_TOOL_ROOT" rev-parse HEAD 2>/dev/null || true)"
+  if [ -z "$_SS_TOOL_HEAD" ] && [[ "${GSTACK_LAB_HEAD:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    _SS_TOOL_HEAD="$(printf '%s' "$GSTACK_LAB_HEAD" | LC_ALL=C tr 'A-Z' 'a-z')"
+  fi
+  echo "LAB_ACTIVE: $_SS_LAB_NAME"
+  _sanitize_str "TOOL_ROOT: $_SS_TOOL_ROOT"
+  echo "TOOL_HEAD: ${_SS_TOOL_HEAD:-unknown}"
+fi
 case "$_SESSION_KIND" in
   unattended|spawned)
     if . "$_BIN/gstack-install-verdict.sh" 2>/dev/null && . "$_BIN/gstack-bun-version.sh" 2>/dev/null && . "$_BIN/gstack-doctor-components.sh" 2>/dev/null; then

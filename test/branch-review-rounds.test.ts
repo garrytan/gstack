@@ -889,8 +889,14 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     expect(afterUnavail.evidence.valid).toBe(false);
     f.git('checkout', '-qb', 'feat-unverified-binding', 'main');
     f.commitFile('src/u.ts', 'export const u = 1;\n', 'feat: u1');
-    // Unbound write without --finish produces a non-verified review_binding from gstack-review-log itself.
-    const unboundLog = f.run('gstack-review-log', [JSON.stringify({ skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] })]);
+    // Tokenless completed via:ship review write fails closed with REVIEW_FINISH_TOKEN_MISSING (zero uncaptured row written).
+    const payloadUnver = JSON.stringify({ skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings: [] });
+    const tokenlessLog = f.run('gstack-review-log', [payloadUnver]);
+    expect(tokenlessLog.status).toBe(1);
+    expect(String(tokenlessLog.stderr)).toContain('REVIEW_FINISH_TOKEN_MISSING');
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(0);
+    // Defense-in-depth: an unresolvable --finish UUID still writes an uncaptured binding that never earns clean credit.
+    const unboundLog = f.run('gstack-review-log', ['--finish', '00000000-0000-4000-8000-000000000000', payloadUnver]);
     expect(unboundLog.status, String(unboundLog.stderr)).toBe(0);
     const afterUnver = readBranchRoundSummary(f.dir, f.env)!;
     expect(afterUnver.records[0]?.status).toBe('stopped');

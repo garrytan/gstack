@@ -5,7 +5,7 @@ version: 1.0.0
 description: |
   Auto-review pipeline for feature plans/RFCs before coding: CEO, design, eng,
   DX (for PR code diffs, use /review). Runs lean (one reviewer) and surfaces
-  taste decisions (close approaches, borderline scope, outside-review
+  taste decisions (close approaches, optional extras, outside-review
   disagreements) at one approval gate. Use when asked to "auto review", "autoplan",
   "review plan", "review this plan automatically", or "make the decisions for me". (gstack)
 codex_default_prompt: "Use $autoplan to run the CEO, design, DX and eng reviews over this plan in one pass, decide the routine questions itself, and stop at a single approval gate."
@@ -33,11 +33,11 @@ allowed-tools:
 
 # /autoplan — Auto-Review Pipeline
 
-Read every CEO, design, DX and eng section from disk at full depth; auto-decide routine questions via the 6 principles and surface taste at one final gate.
+Be expansive when deciding what to build. Be precise when executing the decision. Fix everything necessary to deliver the agreed outcome, including defects introduced along the way. Leave unrelated improvements alone.
 
 ## Scope gate (small-feature check)
 
-Interactive sessions only (`SESSION_KIND: interactive`); skip when `SESSION_KIND` is `unattended` (`gstack-autoplan next --kind feature`), `spawned`, or `headless`, or on `--ceo-only`, `--full`, or explicit full-pipeline runs. Estimate touched files from the plan or diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
+Interactive only (`SESSION_KIND: interactive`); skip when `SESSION_KIND` is `unattended` (`gstack-autoplan next --kind feature`), `spawned`, `headless`, or `--ceo-only`/`--full`/explicit full run. Estimate touched files from plan/diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
 - A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=complete run=-`
 - B) Run the full `/autoplan` pipeline
 
@@ -45,12 +45,12 @@ Interactive sessions only (`SESSION_KIND: interactive`); skip when `SESSION_KIND
 
 ## The 6 Decision Principles & Classification
 
-1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Boil lakes** (blast radius <1d, <5 files, no new infra) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
+1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Scoped fixes** (deliver agreed outcome + real bug/root fixes & tests; verified-working rewrite review = zero edits, no speculative hardening, no unsolicited extras/TODOs) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
 
-- **Mechanical:** one clearly right answer; auto-decide silently.
-- **Taste:** close approaches, borderline scope (3–5 files), or {{OUTSIDE_LABEL}} disagreements; auto-decide and surface as `d<n>` at Phase 4.
-- **User Challenge:** both voices recommend changing the user's stated direction or a premise is wrong; never auto-decide User Challenges — each is a Phase 4 `uc<n>` approval, never mid-run.
-- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized analysis of own/internal records on configured AI model endpoints is not public exposure (still flag public commits/posts, secret leaks, or destructive actions; narrowing options state results/coverage cost).
+- **Mechanical:** one clear answer; auto-decide silently.
+- **Taste:** close approaches, optional extras (surface without auto-adding or writing TODOs), or Crossfire ({{OUTSIDE_LABEL}}) disagreements; surface as `d<n>` at Phase 4.
+- **User Challenge:** both voices challenge direction/premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
+- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
 
 ## Sequential Execution — MANDATORY
 
@@ -76,4 +76,4 @@ Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if develop
 ## Phase 4: Final Approval Gate & Completion
 STOP after Eng closes; read `sections/gate-and-completion.md` (unattended: Read `sections/unattended.md` and settle the gate).
 {{SECTION:gate-and-completion}}
-After reading that section, write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse with `gstack-gate parse` (`rec`/`all` takes recommendations; `as-is` keeps original plan), and log approvals.
+Then write `$_AP/gate.json`, present `gstack-owner-brief render --out "$_AP" --write`, parse via `gstack-gate parse` (`rec`/`all` = recommendations; `as-is` = original plan), and log approvals.

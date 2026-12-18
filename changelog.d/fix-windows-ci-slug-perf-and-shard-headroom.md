@@ -1,5 +1,0 @@
-### Fixed
-- Eliminate redundant subprocess forks across `bin/gstack-slug`, `bin/gstack-remote-identity.sh`, `bin/gstack-review-log`, `bin/gstack-review-read`, `lib/bin-context.ts`, `lib/ship-budget.ts`, `lib/script-invocation.ts`, `lib/diff-scope.ts`, `bin/gstack-review-plan`, `lib/ship-receipt-depth.ts`, `bin/gstack-wtree`, `bin/gstack-review-dispatch`, `lib/branch-review-starts.ts`, `lib/restamp.ts`, `lib/tree-receipt.ts`, `lib/release-stamp.ts`, `crew/lib/release-gate.ts`, and `crew/lib/ship-queue-train-record.ts`, reducing Windows full-suite serial runtime by >15%.
-- Compile flag-pure line matchers once and gate per-line tokenization in `lib/review-risk.ts` while keeping `RISK_RULES` unchanged.
-- Refresh `scripts/free-test-durations-windows.json` from a full Windows recording run, restoring `createWindowsCiPlan` headroom from 16 shards at 712 s to 13 shards at 670 s (leaving 3 unused shards before the 16-shard cap).
-- Add Windows `EBUSY` cleanup retries and template-cloned git fixtures in `crew/test/release-gate.test.ts`, `test/review-citation.test.ts`, and `test/gstack-ship-receipt-docs.test.ts`.
