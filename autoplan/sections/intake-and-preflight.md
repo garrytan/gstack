@@ -149,8 +149,9 @@ Auto-decide replaces the USER'S answer, not ANALYSIS. Run each loaded section at
 full interactive depth; answer each question using the 6 principles.
 
 **Default: recommended option.** Take `(recommended)` or mode default — except optional
-adjacent scope expansions or unsolicited `TODOS.md` additions, which are never auto-taken
-(surface genuinely high-value ones as opt-in `d<n>` with keep-scope/skip recommended, or skip);
+adjacent scope expansions or unsolicited `TODOS.md` additions, which are never auto-taken,
+and never auto-take speculative defensive hardening on verified working code (surface
+genuinely high-value ones as opt-in `d<n>` with keep-scope/skip recommended, or skip);
 use the 6 principles on ties, and surface principle disagreements as Taste at the final gate.
 
 Read referenced code/diffs/files; decide every issue. Produce all required
