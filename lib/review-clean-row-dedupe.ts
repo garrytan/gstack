@@ -37,10 +37,15 @@ export function parseTreeSha(v: unknown): string | null {
   return SHA.test(tok) ? tok.toLowerCase() : null;
 }
 
+const LOOP_SKILLS = new Set(['review', 'review-late-defer', 'review-fix-check', 'adversarial-review', 'edge-case-audit']);
+
 export function rowTimeMs(r: Row): number {
-  const start = typeof r?.review_binding?.started_at === 'string' && r.review_binding.started_at.trim() ? r.review_binding.started_at : undefined;
-  const ts = typeof r?.timestamp === 'string' && r.timestamp.trim() ? r.timestamp : undefined;
-  return Date.parse(start ?? ts ?? '');
+  for (const v of [r?.review_binding?.started_at, r?.timestamp]) {
+    if (typeof v !== 'string' || !v.trim()) continue;
+    const t = Date.parse(v);
+    if (Number.isFinite(t)) return t;
+  }
+  return NaN;
 }
 
 export function gitOut(cwd: string, args: string[], input?: string): string {
@@ -59,20 +64,13 @@ export function isRealInside(candidate: string, root: string, requireFile = fals
     const realCand = fs.realpathSync(abs);
     if (requireFile && !fs.statSync(realCand).isFile()) return null;
     if (realCand !== realRoot && !realCand.startsWith(realRoot + path.sep)) return null;
-    const relFromRoot = path.relative(realRoot, realCand);
-    const parts = relFromRoot ? relFromRoot.split(path.sep) : [];
-    let cur = realRoot;
-    for (const part of parts) {
-      cur = path.join(cur, part);
+    let cur = abs;
+    while (true) {
+      if (fs.realpathSync(cur) === realRoot) break;
       if (fs.lstatSync(cur).isSymbolicLink()) return null;
-    }
-    const candBase = path.relative(path.resolve(root), abs);
-    if (candBase && !candBase.startsWith('..') && !path.isAbsolute(candBase)) {
-      let rawCur = realRoot;
-      for (const part of candBase.split(path.sep)) {
-        rawCur = path.join(rawCur, part);
-        if (fs.lstatSync(rawCur).isSymbolicLink()) return null;
-      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
     }
     return realCand;
   } catch {
@@ -138,27 +136,35 @@ export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean
     if (fromHydratedDerived) return false;
     return disp === 'open' || fst === 'open';
   }
+  if (fst === 'open' || disp === 'open') return true;
   return act !== 'fixed' && act !== 'auto-fixed';
 }
 
-export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string, runDirReal?: string): boolean {
+function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirReal?: string): Row[] | null {
   const real = resolveSafeFile(file, runDirReal);
-  if (!real) return false;
+  if (!real) return null;
   try {
-    if (expectedSha && sha256Bytes(real) !== expectedSha.toLowerCase()) return false;
-    const read = readJsonl(real);
-    if (read.errors.length) return false;
-    for (const f of read.rows) {
-      if (!f || typeof f !== 'object') return false;
-      if (isReopenedFinding(f) || isGateFinding(f)) return false;
-      if (f.blocking === true) return false;
+    const buf = fs.readFileSync(real);
+    if (expectedSha && crypto.createHash('sha256').update(buf).digest('hex') !== expectedSha.toLowerCase()) return null;
+    const rows: Row[] = [];
+    for (const raw of buf.toString('utf8').split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line) continue;
+      const f = JSON.parse(line);
+      if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+      if (isReopenedFinding(f) || isGateFinding(f) || f.blocking === true) return null;
       const r = rank(f.severity);
-      if (r === null || r >= 4) return false;
+      if (r === null || r >= 4) return null;
+      rows.push(f as Row);
     }
-    return true;
+    return rows;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string, runDirReal?: string): boolean {
+  return readVerifiedZeroBlockerRows(file, expectedSha, runDirReal) !== null;
 }
 
 export function fileHasReopenedOrGate(file: string, runDirReal?: string): boolean {
@@ -213,20 +219,31 @@ export function isVerifiedDerivedZeroBlockerRow(row: Row, runDirReal?: string): 
   if (row.status_source !== 'derived') return false;
   if (typeof row.findings_file !== 'string' || !row.findings_file) return false;
   if (typeof row.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.findings_sha256)) return false;
-  if (!hasZeroBlockersInFindingsFile(row.findings_file, row.findings_sha256, runDirReal)) return false;
-  const real = resolveSafeFile(row.findings_file, runDirReal);
-  if (!real) return false;
+  if (!isZeroCount(row.critical) || !isZeroCount(row.blocking_found) || !isZeroCount(row.unrecorded)) return false;
+  if (row.findings !== undefined && !Array.isArray(row.findings)) return false;
+  const fileRows = readVerifiedZeroBlockerRows(row.findings_file, row.findings_sha256, runDirReal);
+  if (!fileRows) return false;
   try {
-    const read = readJsonl(real);
-    if (read.errors.length) return false;
-    const derived = deriveReviewStatus(read.rows);
+    const derived = deriveReviewStatus(fileRows);
+    if (derived.critical_gaps !== 0) return false;
+    if (row.status !== undefined && row.status !== derived.status) return false;
     if (row.findings_total !== undefined && row.findings_total !== derived.findings_total) return false;
     if (row.findings_open !== undefined && row.findings_open !== derived.findings_open) return false;
     if (row.findings_resolved !== undefined && row.findings_resolved !== derived.findings_resolved) return false;
     if (row.unresolved !== undefined && row.unresolved !== derived.unresolved) return false;
     if (row.issues_found !== undefined && row.issues_found !== derived.issues_found) return false;
     if (row.critical_gaps !== undefined && row.critical_gaps !== derived.critical_gaps) return false;
-    if (derived.critical_gaps !== 0) return false;
+    if (Array.isArray(row.findings)) {
+      const isHydrated = typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
+      if (isHydrated) {
+        if (row.findings.length !== fileRows.length) return false;
+        for (let i = 0; i < fileRows.length; i++) {
+          if (JSON.stringify(row.findings[i]) !== JSON.stringify(fileRows[i])) return false;
+        }
+      } else if (row.findings.some((f: Row) => isOpenFindingEntry(f, false))) {
+        return false;
+      }
+    }
     return true;
   } catch {
     return false;
@@ -245,14 +262,7 @@ export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {
   const binding = row.review_binding;
   if (!binding || typeof binding !== 'object' || binding.state !== 'verified') return false;
   if (parseTreeSha(binding.start_wtree) !== tree || parseTreeSha(binding.end_wtree) !== tree) return false;
-  if (row.status_source === 'derived') {
-    if (!isVerifiedDerivedZeroBlockerRow(row, runDirReal)) return false;
-    const isHydrated = typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
-    if (Array.isArray(row.findings) && !isHydrated) {
-      if (row.findings.some((f: Row) => isOpenFindingEntry(f, false))) return false;
-    }
-    return true;
-  }
+  if (row.status_source === 'derived') return isVerifiedDerivedZeroBlockerRow(row, runDirReal);
   const st = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   if (!CLEAN_STATUS.has(st)) return false;
   if (!ZERO_COUNT_KEYS.every(k => isZeroCount(row[k]))) return false;
@@ -360,7 +370,7 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
       }
       continue;
     }
-    if (!Array.isArray(row.findings)) continue;
+    if (!Array.isArray(row.findings) || (row.status_source === 'derived' && row.findings.length === 0)) continue;
     explicitInlineRowCount += 1;
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') return null;
@@ -479,7 +489,7 @@ export function collapseVerifiedCleanPassRowsInPlace(
  */
 export function dedupeVerifiedCleanPassRows(rows: readonly Row[], options?: { runDirReal?: string; keyByChannel?: boolean }): Row[] {
   const keyByChannel = options?.keyByChannel !== false;
-  const auth = rows.filter(Boolean);
+  const auth = rows.filter(r => r && LOOP_SKILLS.has(String(r.skill)));
   const byExact = new Map<string, number>();
   const dropExact = new Set<number>();
   for (let i = 0; i < auth.length; i++) {
@@ -540,8 +550,9 @@ function isPathExcludedByManifest(file: string, manifest: Manifest | undefined):
   for (const list of [ex.keep, ex.excerpt]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
-      if (typeof item === 'string' && item.trim()) kept.add(item.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''));
-      else if (item && typeof item === 'object' && typeof item.path === 'string') kept.add(item.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''));
+      const raw = typeof item === 'string' ? item : (item && typeof item === 'object' && typeof item.path === 'string' ? item.path : '');
+      const clean = stripPathspecPrefix(raw).replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      if (clean) kept.add(clean);
     }
   }
   if (kept.has(norm)) return false;
@@ -558,7 +569,7 @@ function isPathExcludedByManifests(file: string, manifests: readonly Manifest[])
 }
 
 function prFileBlobs(workdir: string, mergeBase: string, commit: string): Map<string, { oldBlob: string; newBlob: string }> | null {
-  const r = spawnSync('git', ['diff', '--raw', '--no-renames', '-z', '--end-of-options', mergeBase, commit], {
+  const r = spawnSync('git', ['diff', '--raw', '--no-abbrev', '--no-renames', '-z', '--end-of-options', mergeBase, commit], {
     cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: GIT_MAX_BUFFER,
   });
   if (r.status !== 0) return null;
@@ -615,20 +626,28 @@ function parseDiffGitPath(headerLine: string): string | null {
 
 function batchFilePatchIds(workdir: string, baseSha: string, commitSha: string, wantedFiles: readonly string[]): Map<string, string> | null {
   if (!wantedFiles.length) return new Map();
-  const diff = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '-U0', '--no-ext-diff', '--no-color', '--binary', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--end-of-options', baseSha, commitSha], {
-    cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: GIT_MAX_BUFFER,
-  });
-  if (diff.status !== 0) return null;
   const wanted = new Set(wantedFiles);
   const sections = new Map<string, string[]>();
-  let curFile: string | null = null;
-  for (const line of (diff.stdout ?? '').split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      const parsed = parseDiffGitPath(line);
-      curFile = parsed && wanted.has(parsed) ? parsed : null;
-      if (curFile) sections.set(curFile, [line]);
-    } else if (curFile) {
-      sections.get(curFile)!.push(line);
+  const CHUNK_SIZE = 100;
+  for (let off = 0; off < wantedFiles.length; off += CHUNK_SIZE) {
+    const slice = wantedFiles.slice(off, off + CHUNK_SIZE);
+    // diff-guard-ok: bounded 100-pathspec chunks prevent ARG_MAX and large excluded-asset OOM
+    const diff = spawnSync('git', ['--literal-pathspecs', '-c', 'core.quotePath=false', 'diff', '-U0', '--no-ext-diff', '--no-color', '--no-textconv', '--binary', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--end-of-options', baseSha, commitSha, '--', ...slice], {
+      cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: GIT_MAX_BUFFER,
+    });
+    if (diff.status !== 0) return null;
+    let curFile: string | null = null;
+    for (const line of (diff.stdout ?? '').split('\n')) {
+      if (line.startsWith('diff --git ')) {
+        const parsed = parseDiffGitPath(line);
+        curFile = parsed && wanted.has(parsed) ? parsed : null;
+        if (curFile) {
+          const prev = sections.get(curFile);
+          if (prev) prev.push(line); else sections.set(curFile, [line]);
+        }
+      } else if (curFile) {
+        sections.get(curFile)!.push(line);
+      }
     }
   }
   const chunks: string[] = [];

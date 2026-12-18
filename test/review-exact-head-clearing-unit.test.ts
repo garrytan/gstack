@@ -575,7 +575,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
       priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [activeExcludedManifest],
     })).toBe(false);
-    const activeKeptManifest = { review_exclude: { state: 'active', applied: ['other.ts'], keep: ['other.ts'] } } as any;
+    const activeKeptManifest = { review_exclude: { state: 'active', applied: ['other.ts'], keep: [':(top,literal)other.ts'] } } as any;
     expect(hasRealCodeChangeSincePriorPass({
       workdir: repo, baseRef: mainHead, priorCommit: c1, expectedHead: otherHead, expectedTree: otherTree,
       priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: null }], latestManifests: [activeKeptManifest],
@@ -637,13 +637,23 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(withoutClear.unrecorded).toBe(1);
     expect(withoutClear.open).toBeUndefined();
 
-    // With clearedFindingFiles holding p1Real, unrecorded drops to 0 and open stays absent
+    // With clearedFindingFiles + clearedPassNumbers holding pass 1, unrecorded drops to 0 and open stays absent
     const withClear = summarizeReviewLoop([p1Row, p3Clean], SINCE, [p1Ledger, p3Ledger], ledgerPasses, [], {
       clearedFileIndices: new Set([0]),
       clearedFindingFiles: new Set([p1Real]),
+      clearedPassNumbers: new Set([1]),
     });
     expect(withClear.unrecorded).toBeUndefined();
     expect(withClear.open).toBeUndefined();
+
+    // Negative control (adversarial-native#1): uncleared pass 2 reusing p1/judged.jsonl cannot borrow pass 1 clearance
+    const p2Borrow = { ...p1Row, pass: 2, commit_full: 'b'.repeat(40), tree: '2'.repeat(40), review_binding: { state: 'changed', started_at: '2026-12-17T00:02:00Z' } };
+    const borrowRes = summarizeReviewLoop([p1Row, p2Borrow, p3Clean], SINCE, [p1Ledger, p3Ledger], ledgerPasses, [], {
+      clearedFileIndices: new Set([0]),
+      clearedFindingFiles: new Set([p1Real]),
+      clearedPassNumbers: new Set([1]),
+    });
+    expect(borrowRes.unrecorded).toBe(1);
 
     // Negative control: a second non-cleared hydrated pass with a pathless CRITICAL keeps unrecorded=1
     const p2Unclean = {
@@ -769,6 +779,111 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     const collapsedOv = dedupeVerifiedCleanPassRows([ovAnthropic, ovOmitted], { keyByChannel: true });
     expect(collapsedOv.length).toBe(1);
     expect(collapsedOv[0]!.outside_voice).toBe('anthropic/claude-opus-5-5');
+  });
+
+  test('Pass 4 hardening: derived clean validation, findings:[] derived collapse, codex-review intervening sync, red-team#1 re-raise, inline+voices clear, and ?:: reopen guard', () => {
+    const dir = mkTmp('exact-head-p4-');
+    const emptyJudged = path.join(dir, 'p2-empty.jsonl');
+    fs.writeFileSync(emptyJudged, '');
+    const emptySha = crypto.createHash('sha256').update(fs.readFileSync(emptyJudged)).digest('hex');
+
+    // 1. Derived clean row rejects status:'failed', critical:1, numeric findings, and tampered hydrated findings (adversarial-native#4)
+    const baseDerived = cleanReviewRow({
+      pass: 2, status: 'clean', status_source: 'derived', findings_file: emptyJudged, findings_sha256: emptySha,
+      findings_total: 0, findings_open: 0, findings_resolved: 0, unresolved: 0, issues_found: 0, critical_gaps: 0,
+    });
+    expect(isVerifiedCleanPassRow(baseDerived, dir)).toBe(true);
+    expect(isVerifiedCleanPassRow({ ...baseDerived, status: 'failed' }, dir)).toBe(false);
+    expect(isVerifiedCleanPassRow({ ...baseDerived, critical: 1 }, dir)).toBe(false);
+    expect(isVerifiedCleanPassRow({ ...baseDerived, findings: 3 }, dir)).toBe(false);
+    expect(isVerifiedCleanPassRow({ ...baseDerived, findings_from: emptyJudged, findings: [{ severity: 'CRITICAL', status: 'open' }] }, dir)).toBe(false);
+
+    // 2. Two verified-clean derived rows carrying findings:[] collapse cleanly (red-team#6)
+    const d1 = { ...baseDerived, findings: [], timestamp: '2026-12-17T00:10:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:09:00Z', start_wtree: TREE, end_wtree: TREE } };
+    const d2 = { ...baseDerived, findings: [], timestamp: '2026-12-17T00:12:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:11:00Z', start_wtree: TREE, end_wtree: TREE } };
+    expect(dedupeVerifiedCleanPassRows([d1, d2], { runDirReal: dir, keyByChannel: true }).length).toBe(1);
+
+    // 3. Intervening codex-review row does not block collapsing duplicate clean review rows with inline notes (red-team#7 / adversarial-native#12)
+    const note = { ledger_id: 'p1/sec#1', severity: 'LOW', blocking: false, action: 'noted' };
+    const rA = cleanReviewRow({ pass: 2, findings: [note], timestamp: '2026-12-17T00:10:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:09:00Z', start_wtree: TREE, end_wtree: TREE } });
+    const codexMid = { skill: 'codex-review', via: 'ship', status: 'clean', commit_full: HEAD, timestamp: '2026-12-17T00:11:00Z' };
+    const rB = cleanReviewRow({ pass: 2, findings: [note], timestamp: '2026-12-17T00:12:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:11:30Z', start_wtree: TREE, end_wtree: TREE } });
+    expect(dedupeVerifiedCleanPassRows([rA, codexMid, rB], { keyByChannel: true }).length).toBe(1);
+
+    // 4. Pass 1 derived blocker re-raised on uncleared Pass 2 ledger stays unrecorded (red-team#1)
+    const p1Judged = path.join(dir, 'p1-judged.jsonl');
+    fs.writeFileSync(p1Judged, JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', path: 'src/a.ts', line: 1 }) + '\n');
+    const p1Real = fs.realpathSync(p1Judged);
+    const p1Row = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+      commit_full: 'a'.repeat(40), tree: '1'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z', end_wtree: '2'.repeat(40) },
+      findings: [{ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', path: 'src/a.ts', line: 1 }],
+    };
+    const p2Row = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_found', commit_full: 'b'.repeat(40), tree: '2'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:02:00Z', end_wtree: '2'.repeat(40) },
+      findings: [],
+    };
+    const p3Clean = cleanReviewRow({ pass: 3, commit_full: 'c'.repeat(40), tree: '3'.repeat(40), wtree: '3'.repeat(40), review_binding: { state: 'verified', started_at: '2026-12-17T00:03:00Z', start_wtree: '3'.repeat(40), end_wtree: '3'.repeat(40) } });
+    const reRaisedRes = summarizeReviewLoop(
+      [p1Row, p2Row, p3Clean], SINCE,
+      [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/a.ts:1' }], [{ id: 'specialist-batched#1', key: 'p2/specialist-batched#1', locus: 'src/a.ts:1' }], []],
+      [
+        { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/specialist-batched#1'] },
+        { name: 'p2', started: Date.parse('2026-12-17T00:02:00Z'), fixCheck: false, ids: ['p2/specialist-batched#1'] },
+        { name: 'p3', started: Date.parse('2026-12-17T00:03:00Z'), fixCheck: false, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([0]), clearedFindingFiles: new Set([p1Real]), clearedPassNumbers: new Set([1]) },
+    );
+    expect(reRaisedRes.unrecorded).toBe(1);
+
+    // 5. Inline Pass 1 + hydrated Step 11 adversarial-review row clears cleanly when Pass 1 is cleared (red-team#5)
+    const p1Inline = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_found', commit_full: 'a'.repeat(40), tree: '1'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z', end_wtree: '2'.repeat(40) },
+      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true, path: 'src/a.ts', line: 1 }],
+    };
+    const p1VoicesHydrated = {
+      skill: 'adversarial-review', via: 'ship', pass: 1, commit_full: 'a'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:30Z', end_wtree: '2'.repeat(40) },
+      findings_from: 'the pass 1 review row',
+      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true, path: 'src/a.ts', line: 1 }],
+    };
+    const voicesClearRes = summarizeReviewLoop(
+      [p1Inline, p1VoicesHydrated, p3Clean], SINCE,
+      [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/a.ts:1' }], []],
+      [
+        { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/specialist-batched#1'] },
+        { name: 'p3', started: Date.parse('2026-12-17T00:03:00Z'), fixCheck: false, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([0]), clearedPassNumbers: new Set([1]) },
+    );
+    expect(voicesClearRes.unrecorded).toBeUndefined();
+
+    // 6. Unrelated pathless LOW finding never falsely reopens a fixed pathless finding under '?::' (outside-voice#3)
+    const fixedPathless = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'clean', commit_full: 'a'.repeat(40), tree: '1'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z', end_wtree: '1'.repeat(40) },
+      findings: [{ severity: 'HIGH', blocking: true, action: 'fixed' }],
+    };
+    const lowPathless = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: true,
+      status: 'issues_open', status_source: 'derived', findings_file: emptyJudged, findings_from: emptyJudged,
+      commit_full: 'b'.repeat(40), tree: '2'.repeat(40),
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: '2'.repeat(40), end_wtree: '2'.repeat(40) },
+      findings: [{ id: 'm1', severity: 'LOW', status: 'open' }],
+    };
+    const pathlessRes = summarizeReviewLoop([fixedPathless, lowPathless], SINCE);
+    expect(pathlessRes.fixed).toBe(1);
+    expect(pathlessRes.unrecorded).toBeUndefined();
+    expect(pathlessRes.open).toBeUndefined();
   });
 
   if (process.platform !== 'win32') {
