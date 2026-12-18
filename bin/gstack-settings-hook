@@ -219,11 +219,7 @@ while [ -L "$_SH_SELF" ] && [ "$_sh_hops" -lt 40 ] && [ ! -f "$(CDPATH="" cd -P 
   esac
   _sh_hops=$((_sh_hops + 1))
 done
-if [ "$_sh_hops" -gt 0 ]; then
-  _SH_BIN_DIR="$(CDPATH="" cd -P -- "$(dirname -- "$_SH_SELF")" >/dev/null && pwd -P)"
-else
-  _SH_BIN_DIR="$(CDPATH="" cd -- "$(dirname -- "$_SH_SELF")" >/dev/null && pwd)"
-fi
+_SH_BIN_DIR="$(CDPATH="" cd -P -- "$(dirname -- "$_SH_SELF")" >/dev/null && pwd -P)"
 _HOOK_RUNNER="$_SH_BIN_DIR/$_HOOK_RUNNER_NAME"
 _HOOK_CORE="$_SH_BIN_DIR/$_HOOK_CORE_NAME"
 if [ ! -f "$_HOOK_RUNNER" ]; then
@@ -235,12 +231,12 @@ if [ ! -f "$_HOOK_CORE" ]; then
   exit 1
 fi
 _SH_RUNNER_DIR="$_SH_BIN_DIR"
-_SH_CALLER_CWD="$PWD"
+_SH_CALLER_CWD="$(pwd -P 2>/dev/null || printf '%s' "$PWD")"
 case "${OSTYPE:-}" in
   msys*|cygwin*)
     if command -v cygpath >/dev/null 2>&1; then
       _SH_RUNNER_DIR="$(cygpath -m "$_SH_BIN_DIR" 2>/dev/null || printf '%s' "$_SH_BIN_DIR")"
-      _SH_CALLER_CWD="$(cygpath -m "$PWD" 2>/dev/null || printf '%s' "$PWD")"
+      _SH_CALLER_CWD="$(cygpath -m "$_SH_CALLER_CWD" 2>/dev/null || printf '%s' "$_SH_CALLER_CWD")"
     fi
     ;;
 esac

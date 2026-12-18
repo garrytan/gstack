@@ -368,5 +368,90 @@ describe('settings hook preserves the resolved settings target', () => {
       timeout: 15_000,
     });
     expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+
+    // Direct invocation traversing '..' across a symlinked directory (_sh_hops == 0)
+    // must still resolve _SH_BIN_DIR physically instead of landing in the decoy bin.
+    const dotdot = spawnSync('bash', [`${aliasParent}/sub/../bin/gstack-settings-hook`, 'list-sources'], {
+      env: env(),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(dotdot.status, `dotdot stdout=${dotdot.stdout}\nstderr=${dotdot.stderr}`).toBe(0);
+  });
+
+  test('symlinked cwd resolves relative settings, Codex config clash, trust-status, and prune-stale physically', () => {
+    const realParent = path.join(root, 'real-parent');
+    const realSub = path.join(realParent, 'sub');
+    const realSibling = path.join(realParent, 'sibling');
+    const decoySibling = path.join(root, 'sibling');
+    fs.mkdirSync(realSub, { recursive: true });
+    fs.mkdirSync(realSibling, { recursive: true });
+    fs.mkdirSync(decoySibling, { recursive: true });
+    const cwdLink = path.join(root, 'cwd-link');
+    fs.symlinkSync(realSub, cwdLink);
+
+    // Invoke via a subshell `cd -L` so bash's logical $PWD is cwdLink while physical pwd -P is realSub.
+    const runFromLogicalLink = (scriptArgs: string[], extraEnv: Record<string, string>) => {
+      const cleanEnv: NodeJS.ProcessEnv = { ...env() };
+      delete cleanEnv.CODEX_HOME;
+      delete cleanEnv.GSTACK_CODEX_CONFIG;
+      delete cleanEnv.GSTACK_HOOKS_FORMAT;
+      Object.assign(cleanEnv, extraEnv);
+      return spawnSync(
+        'bash',
+        ['-c', 'cd -L "$1" && shift && bash "$@"', '_', cwdLink, hook, ...scriptArgs],
+        { env: cleanEnv, encoding: 'utf8', timeout: 15_000 },
+      );
+    };
+
+    // 1. Relative settings path with '..' writes to real-parent/sibling, never decoy root/sibling.
+    const realSettings = path.join(realSibling, 'settings.json');
+    fs.writeFileSync(realSettings, '{}\n');
+    const liveRelHook = path.join(realSibling, 'hosts/claude/hooks/timeline-stop-hook');
+    fs.mkdirSync(path.dirname(liveRelHook), { recursive: true });
+    fs.writeFileSync(liveRelHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const addRel = runFromLogicalLink(
+      ['ensure-event', '--event', 'Stop', '--command', '../sibling/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'],
+      { GSTACK_SETTINGS_FILE: '../sibling/settings.json' },
+    );
+    expect(addRel.status, `addRel stderr=${addRel.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(realSettings, 'utf8')).hooks.Stop).toHaveLength(1);
+    expect(fs.existsSync(path.join(decoySibling, 'settings.json'))).toBe(false);
+
+    // 2. prune-stale preserves the live relative hook resolved physically from realSub.
+    const pruneRel = runFromLogicalLink(['prune-stale'], { GSTACK_SETTINGS_FILE: '../sibling/settings.json' });
+    expect(pruneRel.status, `pruneRel stderr=${pruneRel.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(realSettings, 'utf8')).hooks.Stop).toHaveLength(1);
+
+    // 3. Codex clash detection resolves relative GSTACK_CODEX_CONFIG physically (exit 3, not fail-open exit 0).
+    const codexHooks = path.join(realSub, 'hooks.json');
+    const codexCmd = path.join(realSibling, 'hosts/codex/hooks/codex-skill-route-hook');
+    fs.writeFileSync(codexHooks, '{}\n');
+    fs.writeFileSync(
+      path.join(realSibling, 'config.toml'),
+      `[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = ${JSON.stringify(codexCmd)}\n`,
+    );
+    const clash = runFromLogicalLink(
+      ['ensure-event', '--event', 'UserPromptSubmit', '--command', codexCmd, '--source', 'gstack-skill-route'],
+      { GSTACK_HOOKS_FORMAT: 'codex', GSTACK_SETTINGS_FILE: './hooks.json', GSTACK_CODEX_CONFIG: '../sibling/config.toml' },
+    );
+    expect(clash.status, `clash stdout=${clash.stdout}\nstderr=${clash.stderr}`).toBe(3);
+
+    // 4. trust-status with CODEX_HOME unset keys on physical cwd path for './hooks.json'.
+    fs.writeFileSync(
+      codexHooks,
+      JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: codexCmd }] }] } }) + '\n',
+    );
+    fs.writeFileSync(
+      path.join(realSub, 'config.toml'),
+      `[hooks.state.${JSON.stringify(`${codexHooks}:user_prompt_submit:0:0`)}]\ntrusted_hash = "abc123"\n`,
+    );
+    const trust = runFromLogicalLink(
+      ['trust-status'],
+      { GSTACK_HOOKS_FORMAT: 'codex', GSTACK_SETTINGS_FILE: './hooks.json' },
+    );
+    expect(trust.status, `trust stderr=${trust.stderr}`).toBe(0);
+    expect(trust.stdout.trim()).toBe('gstack-skill-route\tUserPromptSubmit\ttrusted');
   });
 });
