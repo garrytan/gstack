@@ -585,6 +585,10 @@ export const KNOWN_WINDOWS_INCOMPATIBLE: Array<{ file: string; reason: string }>
     reason: 'runs bin/gstack-review-dispatch, gstack-review-plan, and gstack-config (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
   {
+    file: 'test/review-cross-branch-continuity.test.ts',
+    reason: 'runs bin/gstack-review-continuity, gstack-review-dispatch, gstack-review-plan, and gstack-review-log (shebangs) with POSIX symlinks under describe.skipIf(win32), like the other branch-review CLI regression files',
+  },
+  {
     file: 'test/ship-hold-integrity-and-stale-refusals.test.ts',
     reason: 'runs bin/gstack-approvals, gstack-ship-receipt, gstack-review-plan, gstack-review-dispatch, and gstack-review-log (shebangs) with POSIX gh shims, symlinks, and chmod 0000 checks under describe.skipIf(win32), like the other branch-review CLI regression files',
   },
