@@ -45,8 +45,11 @@ export const TRANSIENT_OR_REVERSIBLE_REFUSAL_RE =
 const ATTEMPT_SCOPED_CONVERGENCE_STOP_RE =
   /(?:stop_risk_escalation|risk_escalation_detected|stop_lineage_violation|lineage_violation|missing_supersedes_ref|missing_supersedes_lineage|missing_material_redesign|missing_inherited_reproducers|invalid_lineage_metrics|future_round_timestamp|invalid_objective_started_at|hard_stop_after_r4|hard_stop_after_r4_no_r5_loop|r5_loop_prohibited|exceeds persisted max_rounds|stop_stale_revision|stop_evidence_incomplete|stop_hard_two_round_cap|stop_rollback_active|invalid_fail_closed|invalid GSTACK_OBJECTIVE_|invalid_cost_env|invalid_elapsed_hours_env|convergence fail-closed:|converged_zero_blockers|advisory_only_no_extra_pass)/i;
 
+const FORMATTED_REJECTED_SHIP_HOLD_REASON_RE =
+  /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+head=\S+\s+tree=\S+\s+wtree=\S+\s+dirty=\S+)?\s*\()?)?explicit rejected shipping authorization hold active(?:\s+on\s+branch=\S+)?\s+\([^()]*;\s*outcome=rejected\)\)?$/i;
+
 const MACHINE_STOP_REASON_RE =
-  /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|--blocking-open(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|counter_reset|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b|persisted convergence (?:corrupt|rollback\/corrupt) state\b|persisted (?:rollback_state|pilot_config|lineage)\.|invalid persisted convergence state\b|prior (?:(?:local\/)?PR|permanent) stop lock\b|explicit rejected shipping authorization hold\b)/i;
+  /^(?:PR_ROUND_CAP(?::|\s|$)|PR_HISTORY_UNAVAILABLE(?::|\s|$)|AMBIGUOUS_REVIEW_START(?::|\s|$)|--blocking-open(?::|\s|$)|working_tree_dirty$|dirty_tree$|fixed2$|fixed2_opt_out$|rollback_active$|unconsumed_review_starts$|hosted_pr_history_unavailable$|convergence (?:fail-closed:|stopped\b|rollback is active)|review_cap_mode=fixed2\b|active convergence round\b|invalid GSTACK_OBJECTIVE_|invalid_(?:elapsed_hours_env|cost_env|fail_closed|persisted_|project_slug)|stop_(?:risk_escalation|lineage_violation|anti_hindsight_violation|counter_reset|stale_revision|evidence_incomplete|hard_two_round_cap|rollback_active|critical_defect|churning|severe_regression|scope_drift|captain_rescope|objective_cost_ceiling|objective_elapsed_ceiling|retroactive_unlock_forbidden)\b|hard_stop_after_r4|anti_hindsight_violation|working tree changed during active convergence round|cumulative objective (?:cost|elapsed time) \([^)]*\) reached ceiling|persisted_(?:rollback_active|state_unreadable|state_corrupt_json|state_not_object|state_symlink_or_oversize|state_path_unsafe)\b|persisted convergence (?:corrupt|rollback\/corrupt) state\b|persisted (?:rollback_state|pilot_config|lineage)\.|invalid persisted convergence state\b|prior (?:(?:local\/)?PR|permanent) stop lock\b|explicit rejected shipping authorization hold active(?:\s+on\s+branch=\S+)?\s+\([^()]*;\s*outcome=rejected\)$)/i;
 
 const FAIL_CLOSED_OR_PERSISTED_FIXED2_RE =
   /invalid_fail_closed|persisted_rollback_active|persisted\s+pilot_config\.|pilot_config\.review_cap_mode=fixed2/i;
@@ -166,10 +169,10 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";
-  if (sanitized && /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+head=\S+\s+tree=\S+\s+wtree=\S+\s+dirty=\S+)?\s*\()?)?explicit rejected shipping authorization hold active\b/i.test(sanitized)) {
+  if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
+  if (sanitized && FORMATTED_REJECTED_SHIP_HOLD_REASON_RE.test(sanitized)) {
     return false;
   }
-  if (sanitized && PERMANENT_CONVERGENCE_STOP_RE.test(sanitized)) return true;
   if (sanitized && isPreservedMachineLocalStopReason(sanitized)) {
     if (stop.source === "stop" || stop.mark === "stop") return true;
     return false;

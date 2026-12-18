@@ -5,6 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   abortZeroReaderReviewStart,
+  branchRoundsPath,
+  checkOutsideRepoHoldsAndStops,
   evaluateDispatchGate,
   formatRejectedShipHoldsReason,
   readActiveRejectedShipHolds,
@@ -2355,6 +2357,327 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
       if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
       if (prevApprovalsDir === undefined) delete process.env.GSTACK_APPROVALS_DIR; else process.env.GSTACK_APPROVALS_DIR = prevApprovalsDir;
       cleanupRestamp(tfx.repo);
+    }
+  }, 60_000);
+
+  test('Pass 8 hardening: outside-repo ledger path, write --pr stop/host checks, Drive isolation, short-head verify, hold-reason anchoring, wave states, fork no-fetch, and autoplan matrix', () => {
+    // 1. autoplan_plan_decision state-matrix cells: approved, pending, standing
+    const holdRow = {
+      id: 'a-hold-autoplan-matrix',
+      scope: 'ship_hold',
+      outcome: 'rejected' as const,
+      recorded_at: '2026-12-17T10:00:00.000Z',
+      source: 'user',
+      by: 'Owner',
+      words: 'hold',
+      ask: 'Hold?',
+    };
+    const apBase = { by: 'Owner', words: 'plan decision', ask: 'Approve plan?' };
+    expect(activeRejectedShipHolds([
+      holdRow,
+      { ...apBase, id: 'a-autoplan-approved-plan', scope: 'the reviewed plan (sha256 deadbeef)', outcome: 'approved', recorded_at: '2026-12-17T10:05:00.000Z', source: 'autoplan:run1@gate_rev=1' },
+      { ...apBase, id: 'a-autoplan-approved-hold', scope: 'ship_hold', outcome: 'approved', recorded_at: '2026-12-17T10:06:00.000Z', source: 'autoplan:run1@gate_rev=1' },
+      { ...apBase, id: 'a-autoplan-pending', scope: 'ship_hold', outcome: 'pending', recorded_at: '2026-12-17T10:07:00.000Z', source: 'autoplan:run1@gate_rev=1' },
+      { ...apBase, id: 'a-autoplan-standing', scope: 'ship_hold', outcome: 'standing', recorded_at: '2026-12-17T10:08:00.000Z', source: 'autoplan:run1@gate_rev=1' },
+    ], () => true).map(h => h.id)).toEqual(['a-hold-autoplan-matrix']);
+    expect(activeRejectedShipHolds([
+      { ...apBase, id: 'a-autoplan-only-pending', scope: 'the reviewed plan (sha256 deadbeef)', outcome: 'pending', recorded_at: '2026-12-17T10:01:00.000Z', source: 'autoplan:run2@gate_rev=1' },
+      { ...apBase, id: 'a-autoplan-only-standing', scope: 'the reviewed plan (sha256 deadbeef)', outcome: 'standing', recorded_at: '2026-12-17T10:02:00.000Z', source: 'autoplan:run2@gate_rev=1' },
+    ], () => true)).toEqual([]);
+
+    // 2. checkOutsideRepoHoldsAndStops reads real branchRoundsPath (review-rounds/<branchKey>.json) & fails closed on corrupt/symlinked ledger
+    const fxOut = makeFixture('feat/p8-outside-ledger');
+    const outSlug = fxOut.slug;
+    const outEnv: NodeJS.ProcessEnv = { ...fxOut.env, GSTACK_PROJECT_SLUG: outSlug };
+    recordCapRefusal(fxOut.repo, outEnv, {
+      reason: 'PR_ROUND_CAP: (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
+    });
+    const outHard = checkOutsideRepoHoldsAndStops(os.tmpdir(), outEnv, {
+      branch: fxOut.branch, requireBranch: true, requireResolvedBranch: true, head: fxOut.c1.head, body: '',
+    });
+    expect(outHard.blocked).toBe(true);
+    if (outHard.blocked) expect(outHard.reason).toContain('stop_anti_hindsight_violation');
+
+    // Outside-repo CLI verify --pr and result --pr enforce the real ledger hard stop
+    const fxOutCli = makeFixture('feat/p8-outside-cli');
+    fxOutCli.appendCleanReview(fxOutCli.c1, 1, '2026-12-17T10:00:00.000Z');
+    const outCliBody = path.join(fxOutCli.root, 'body.md');
+    fs.writeFileSync(outCliBody, '## Summary\n\nClean body.\n');
+    const wCli = fxOutCli.runBin(SHIP_RECEIPT, ['write', '--pr', '77', '--base', 'main', '--version', '1.0.0', '--run', 'p8-cli-r1', '--body', outCliBody]);
+    expect(wCli.code, wCli.err).toBe(0);
+    const outCliEnv: NodeJS.ProcessEnv = { ...fxOutCli.env, GSTACK_PROJECT_SLUG: fxOutCli.slug };
+    recordCapRefusal(fxOutCli.repo, outCliEnv, {
+      reason: 'PR_ROUND_CAP: (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))',
+    });
+    const outCliBin = path.join(fxOutCli.root, 'fake-gh-out');
+    fs.mkdirSync(outCliBin, { recursive: true });
+    const outCliGh = path.join(fxOutCli.root, 'gh-out.json');
+    fs.writeFileSync(outCliGh, JSON.stringify({ body: fs.readFileSync(outCliBody, 'utf8'), headRefOid: fxOutCli.c1.head, headRefName: fxOutCli.branch }));
+    fs.writeFileSync(path.join(outCliBin, 'gh'), '#!/bin/sh\ncat \'' + outCliGh + '\'\n', { mode: 0o755 });
+    const outCliRunEnv: NodeJS.ProcessEnv = { ...outCliEnv, PATH: outCliBin + ':' + (outCliEnv.PATH ?? process.env.PATH ?? '') };
+    const outCliVer = runScriptSync(SHIP_RECEIPT, ['verify', '--pr', '77'], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: outCliRunEnv });
+    expect(outCliVer.status).not.toBe(0);
+    expect(outCliVer.stdout + outCliVer.stderr).toContain('stop_anti_hindsight_violation');
+    const outCliRes = runScriptSync(SHIP_RECEIPT, ['result', '--pr', '77', '--head', fxOutCli.c1.head], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: outCliRunEnv });
+    expect(outCliRes.status).not.toBe(0);
+    expect(outCliRes.stdout + outCliRes.stderr).toContain('stop_anti_hindsight_violation');
+
+    // Preserved same-HEAD & same-tree stops, corrupt JSON, and dangling symlink ledger fail closed outside repo
+    const fxOutPres = makeFixture('feat/p8-outside-preserved');
+    const presEnv: NodeJS.ProcessEnv = { ...fxOutPres.env, GSTACK_PROJECT_SLUG: fxOutPres.slug };
+    recordCapRefusal(fxOutPres.repo, presEnv, { reason: 'PR_ROUND_CAP: (stop_churning)' });
+    const outSameTree = checkOutsideRepoHoldsAndStops(os.tmpdir(), presEnv, {
+      branch: fxOutPres.branch, requireBranch: true, requireResolvedBranch: true, head: '0'.repeat(40), tree: fxOutPres.c1.tree, body: '',
+    });
+    expect(outSameTree.blocked).toBe(true);
+    if (outSameTree.blocked) expect(outSameTree.reason).toContain('stop_churning');
+
+    const ledgerLoc = branchRoundsPath(fxOutPres.repo, presEnv, fxOutPres.branch).file;
+    fs.writeFileSync(ledgerLoc, '{corrupt json');
+    const outCorrupt = checkOutsideRepoHoldsAndStops(os.tmpdir(), presEnv, {
+      branch: fxOutPres.branch, requireBranch: true, requireResolvedBranch: true, head: fxOutPres.c1.head, body: '',
+    });
+    expect(outCorrupt.blocked).toBe(true);
+    if (outCorrupt.blocked) expect(outCorrupt.reason).toContain('unreadable branch review ledger');
+    fs.rmSync(ledgerLoc);
+    fs.symlinkSync(path.join(fxOutPres.root, 'missing-ledger.json'), ledgerLoc);
+    const outDangling = checkOutsideRepoHoldsAndStops(os.tmpdir(), presEnv, {
+      branch: fxOutPres.branch, requireBranch: true, requireResolvedBranch: true, head: fxOutPres.c1.head, body: '',
+    });
+    expect(outDangling.blocked).toBe(true);
+    if (outDangling.blocked) expect(outDangling.reason).toContain('unreadable branch review ledger');
+
+    // 3. write --pr evaluates local --body and liveBody independently, validates JSON/headRefName, and fails closed on hosted remotes
+    const fxW = makeFixture('feat/p8-write-independent');
+    fxW.appendCleanReview(fxW.c1, 1, '2026-12-17T10:00:00.000Z');
+    const wBin = path.join(fxW.root, 'fake-gh-w');
+    fs.mkdirSync(wBin, { recursive: true });
+    const wGhJson = path.join(fxW.root, 'w-gh.json');
+    fs.writeFileSync(path.join(wBin, 'gh'), '#!/bin/sh\ncat \'' + wGhJson + '\'\n', { mode: 0o755 });
+    const wEnv = { ...fxW.env, PATH: wBin + ':' + (fxW.env.PATH ?? process.env.PATH ?? '') };
+
+    // 3a. Local --body with agent-notes + clean runs paired with legacy live stop -> REFUSED
+    const localNotesBody = path.join(fxW.root, 'local-notes.md');
+    fs.writeFileSync(localNotesBody, [
+      '## Summary',
+      '',
+      '<!-- gstack:agent-notes -->',
+      '<details><summary>Agent notes</summary>',
+      '',
+      '```gstack-receipt-runs',
+      JSON.stringify({ run: 'local-clean', head: fxW.c1.head, mark: 'start' }),
+      '```',
+      '</details>',
+    ].join('\n') + '\n');
+    const legacyLiveStop = '## Summary\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'live-hard', head: fxW.c1.head, mark: 'stop', reason: 'stop_critical_defect: live stop', explicit_human_stop: true }) + '\n```\n';
+    fs.writeFileSync(wGhJson, JSON.stringify({ body: legacyLiveStop, headRefName: fxW.branch }));
+    const wLiveShadow = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w1', '--body', localNotesBody], { env: wEnv });
+    expect(wLiveShadow.code).not.toBe(0);
+    expect(wLiveShadow.out + wLiveShadow.err).toContain('stop_retroactive_unlock_forbidden');
+
+    // 3b. Local --body with permanent stop in agent-notes paired with clean agent-notes liveBody -> REFUSED
+    const localStopBody = path.join(fxW.root, 'local-stop.md');
+    fs.writeFileSync(localStopBody, [
+      '## Summary',
+      '',
+      '<!-- gstack:agent-notes -->',
+      '<details><summary>Agent notes</summary>',
+      '',
+      '```gstack-receipt-runs',
+      JSON.stringify({ run: 'local-hard', head: fxW.c1.head, mark: 'stop', reason: 'stop_critical_defect: local stop', explicit_human_stop: true }),
+      '```',
+      '</details>',
+    ].join('\n') + '\n');
+    const cleanNotesLive = '## Summary\n\n<!-- gstack:agent-notes -->\n<details><summary>Agent notes</summary>\n\n```gstack-receipt-runs\n' + JSON.stringify({ run: 'live-ok', head: fxW.c1.head, mark: 'start' }) + '\n```\n</details>\n';
+    fs.writeFileSync(wGhJson, JSON.stringify({ body: cleanNotesLive, headRefName: fxW.branch }));
+    const wLocalShadow = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w2', '--body', localStopBody], { env: wEnv });
+    expect(wLocalShadow.code).not.toBe(0);
+    expect(wLocalShadow.out + wLocalShadow.err).toContain('stop_retroactive_unlock_forbidden');
+
+    // 3c. null JSON, mismatched headRefName, empty headRefName
+    const cleanBody = path.join(fxW.root, 'clean-w.md');
+    fs.writeFileSync(cleanBody, '## Summary\n\nClean.\n');
+    fs.writeFileSync(wGhJson, 'null');
+    const wNull = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w3', '--body', cleanBody], { env: wEnv });
+    expect(wNull.code).not.toBe(0);
+    expect(wNull.out + wNull.err).toContain('RECEIPT_INVALID');
+
+    fs.writeFileSync(wGhJson, JSON.stringify({ body: '', headRefName: 'other-branch' }));
+    const wMismatch = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w4', '--body', cleanBody], { env: wEnv });
+    expect(wMismatch.code).not.toBe(0);
+    expect(wMismatch.out + wMismatch.err).toContain('does not match checkout branch');
+
+    fs.writeFileSync(wGhJson, JSON.stringify({ body: '', headRefName: '' }));
+    const wEmptyBranch = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w5', '--body', cleanBody], { env: wEnv });
+    expect(wEmptyBranch.code).not.toBe(0);
+    expect(wEmptyBranch.out + wEmptyBranch.err).toContain('MISSING_BRANCH_NAME');
+
+    // 3d. Failed gh pr view on git.capy.ai remote, SSH alias, and --repo refuses fail-closed
+    const failBin = path.join(fxW.root, 'fake-gh-fail');
+    fs.mkdirSync(failBin, { recursive: true });
+    fs.writeFileSync(path.join(failBin, 'gh'), '#!/bin/sh\necho "gh offline" >&2\nexit 1\n', { mode: 0o755 });
+    const failEnv = { ...fxW.env, PATH: failBin + ':' + (fxW.env.PATH ?? process.env.PATH ?? '') };
+    fxW.git(['remote', 'add', 'origin', 'https://git.capy.ai/owner/repo.git']);
+    const wCapyFail = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w6', '--body', cleanBody], { env: failEnv });
+    expect(wCapyFail.code).not.toBe(0);
+    expect(wCapyFail.out + wCapyFail.err).toContain('cannot verify live PR #88 stop state');
+
+    fxW.git(['remote', 'set-url', 'origin', 'git@gh-alias:owner/repo.git']);
+    const wSshFail = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w7', '--body', cleanBody], { env: failEnv });
+    expect(wSshFail.code).not.toBe(0);
+    expect(wSshFail.out + wSshFail.err).toContain('cannot verify live PR #88 stop state');
+
+    fxW.git(['remote', 'remove', 'origin']);
+    const wRepoArgFail = fxW.runBin(SHIP_RECEIPT, ['write', '--pr', '88', '--repo', 'owner/repo', '--base', 'main', '--version', '1.0.0', '--run', 'p8-w8', '--body', cleanBody], { env: failEnv });
+    expect(wRepoArgFail.code).not.toBe(0);
+    expect(wRepoArgFail.out + wRepoArgFail.err).toContain('cannot verify live PR #88 stop state');
+
+    // 4. probeCapyDriveApprovalMirrors respects NODE_ENV=test / temp stateRoot isolation and scopes project-user-* by repo basename
+    const isoState = fs.mkdtempSync(path.join(os.tmpdir(), 'p8-iso-state-'));
+    cleanups.push(isoState);
+    const nonTmpHomeEnv: NodeJS.ProcessEnv = {
+      ...fxW.env,
+      HOME: process.env.HOME || os.homedir(),
+      GSTACK_STATE_ROOT: isoState,
+      GSTACK_CAPY: '1',
+      GSTACK_APPROVALS_MIRROR: '1',
+    };
+    expect(readActiveRejectedShipHolds(ROOT, nonTmpHomeEnv, 'feat/p8-non-tmp-isolation')).toEqual([]);
+    const fakeDriveHome = fs.mkdtempSync(path.join(os.tmpdir(), 'p8-drive-scope-'));
+    cleanups.push(fakeDriveHome);
+    const repoBase = path.basename(fxW.repo);
+    const otherPu = path.join(fakeDriveHome, '.capy', 'drive', 'project-user-unrelated-repo-user');
+    const thisPu = path.join(fakeDriveHome, '.capy', 'drive', 'project-user-' + repoBase + '-user');
+    fs.mkdirSync(path.join(fakeDriveHome, '.capy', 'drive'), { recursive: true });
+    fs.symlinkSync(path.join(fakeDriveHome, 'broken-other-target'), otherPu);
+    fs.mkdirSync(path.join(thisPu, 'approvals'), { recursive: true });
+    const scopedDriveEnv = { ...fxW.env, HOME: fakeDriveHome, GSTACK_CAPY: '1', GSTACK_APPROVALS_MIRROR: '1' };
+    expect(readActiveRejectedShipHolds(fxW.repo, scopedDriveEnv, fxW.branch)).toEqual([]);
+    fs.rmSync(path.join(thisPu, 'approvals'), { recursive: true, force: true });
+    fs.symlinkSync(path.join(fakeDriveHome, 'broken-this-approvals'), path.join(thisPu, 'approvals'));
+    const brokenThisHolds = readActiveRejectedShipHolds(fxW.repo, scopedDriveEnv, fxW.branch);
+    expect(brokenThisHolds.length).toBeGreaterThan(0);
+    expect(brokenThisHolds[0]?.id).toBe('APPROVAL_RECORD_UNREADABLE');
+
+    // 5. cmdVerify expands short 12-char receipt.head via liveHead / git rev-parse and enforces same-HEAD preserved stops + --root outside git
+    const fxVer = makeFixture('feat/p8-short-head-verify');
+    fxVer.appendCleanReview(fxVer.c1, 1, '2026-12-17T10:00:00.000Z');
+    const verBodyPath = path.join(fxVer.root, 'ver-body.md');
+    fs.writeFileSync(verBodyPath, '## Summary\n\nShort head verify test.\n');
+    const wVer = fxVer.runBin(SHIP_RECEIPT, ['write', '--pr', '91', '--base', 'main', '--version', '1.0.0', '--run', 'p8-ver1', '--body', verBodyPath]);
+    expect(wVer.code, wVer.err).toBe(0);
+    const shortBodyText = fs.readFileSync(verBodyPath, 'utf8').replaceAll(fxVer.c1.head, fxVer.c1.head.slice(0, 12));
+    fs.writeFileSync(verBodyPath, shortBodyText);
+    recordCapRefusal(fxVer.repo, fxVer.env, { reason: 'PR_ROUND_CAP: (stop_churning)' });
+    const verShortBody = fxVer.runBin(SHIP_RECEIPT, ['verify', '--body', verBodyPath]);
+    expect(verShortBody.code).not.toBe(0);
+    expect(verShortBody.out + verShortBody.err).toContain('stop_churning');
+    const verOutsideWithRoot = runScriptSync(SHIP_RECEIPT, ['verify', '--root', fxVer.repo, '--body', verBodyPath], {
+      cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000, env: fxVer.env,
+    });
+    expect(verOutsideWithRoot.status).not.toBe(0);
+    expect(verOutsideWithRoot.stdout + verOutsideWithRoot.stderr).toContain('stop_churning');
+
+    // 6. isPermanentStopLock permanent-first ordering + anchored hold reason + cmdStop unverified hold refusal
+    expect(isPermanentStopLock({
+      source: 'stop',
+      mark: 'stop',
+      reason: 'explicit rejected shipping authorization hold active (a-fake[scope=ship_hold]; outcome=rejected) stop_critical_defect',
+    })).toBe(true);
+    expect(isPermanentStopLock({
+      source: 'stop',
+      mark: 'stop',
+      reason: 'explicit rejected shipping authorization hold active on branch=feat/x (a-123[scope=ship_hold]; outcome=rejected)',
+    })).toBe(false);
+    expect(isMachineStopReason('explicit rejected shipping authorization hold active: human note')).toBe(false);
+    const fxStop = makeFixture('feat/p8-unverified-hold-stop');
+    fxStop.appendCleanReview(fxStop.c1, 1, '2026-12-17T10:00:00.000Z');
+    const stopBodyPath = path.join(fxStop.root, 'stop-body.md');
+    fs.writeFileSync(stopBodyPath, '## Summary\n\nClean body.\n');
+    const badHoldStop = fxStop.runBin(SHIP_RECEIPT, [
+      'stop', '--body', stopBodyPath, '--run', 'p8-stop-fake-hold', '--since', '2026-12-17T09:00:00.000Z',
+      '--reason', 'explicit rejected shipping authorization hold active on branch=feat/p8-unverified-hold-stop (a-fake[scope=ship_hold]; outcome=rejected)',
+    ]);
+    expect(badHoldStop.code).not.toBe(0);
+    expect(badHoldStop.out + badHoldStop.err).toContain('no active rejected shipping hold exists');
+
+    // 7. checkWaveConstituentHoldsForContext rejects conflict, settled, and empty-constituent wave records
+    const fxWave = makeFixture('feat/p8-wave-states');
+    const prevHomeW = process.env.HOME;
+    const prevQueueRootW = process.env.GSTACK_QUEUE_ROOT;
+    const waveQueueDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p8-wave-q-'));
+    cleanups.push(waveQueueDir);
+    try {
+      process.env.GSTACK_QUEUE_ROOT = waveQueueDir;
+      const bareOrigin = path.join(fxWave.root, 'origin-bare.git');
+      fxWave.git(['init', '--bare', '-q', bareOrigin]);
+      fxWave.git(['remote', 'add', 'origin', bareOrigin]);
+      fxWave.git(['push', '-q', 'origin', 'main']);
+      const repoId = repoIdentity(fxWave.repo);
+      const baseCtx = { repoRoot: fxWave.repo, base: 'main', remote: 'origin', gh: () => ({ ok: false, out: '', err: 'unused' }) } as any;
+      for (const badState of ['conflict', 'settled'] as const) {
+        const wRec: any = {
+          schema: 1, kind: 'wave', nonce: 'w-' + badState, repo_key: repoId.key, area: 'lib',
+          base: { ref: 'main', sha: fxWave.c1.head }, branch: 'wave/w-' + badState,
+          constituents: [{ pr: '101', head: fxWave.c1.head, merge_commit: null }],
+          head: fxWave.c1.head, state: badState, conflict: null, superseded_by: null, settled: [], effects: [],
+          created_at: '2026-12-17T10:00:00.000Z', updated_at: '2026-12-17T10:00:00.000Z',
+        };
+        persistQueueRecord(fxWave.repo, [wRec], { push: false, remote: 'origin' });
+        const failRes = checkWaveConstituentHoldsForContext(baseCtx, wRec.branch, 'origin', repoId.keys);
+        expect(failRes).not.toBeNull();
+        expect(failRes?.code).toBe('QUEUE_WAVE_MOVED');
+      }
+      const emptyRec: any = {
+        schema: 1, kind: 'wave', nonce: 'w-empty', repo_key: repoId.key, area: 'lib',
+        base: { ref: 'main', sha: fxWave.c1.head }, branch: 'wave/w-empty',
+        constituents: [], head: fxWave.c1.head, state: 'pushed', conflict: null, superseded_by: null, settled: [], effects: [],
+        created_at: '2026-12-17T10:00:00.000Z', updated_at: '2026-12-17T10:00:00.000Z',
+      };
+      persistQueueRecord(fxWave.repo, [emptyRec], { push: false, remote: 'origin' });
+      const emptyFail = checkWaveConstituentHoldsForContext(baseCtx, emptyRec.branch, 'origin', repoId.keys);
+      expect(emptyFail).not.toBeNull();
+      expect(emptyFail?.code).toBe('QUEUE_WAVE_UNKNOWN');
+    } finally {
+      if (prevHomeW === undefined) delete process.env.HOME; else process.env.HOME = prevHomeW;
+      if (prevQueueRootW === undefined) delete process.env.GSTACK_QUEUE_ROOT; else process.env.GSTACK_QUEUE_ROOT = prevQueueRootW;
+    }
+
+    // 8. newWave rejects cross-repo fork PRs BEFORE fetching refs/pull/<pr>/head into local git
+    const forkFx = trainFixture({ ...TRAIN_POLICY, release_tool: null, release_outputs: [], min_gstack_version: '1.112.0.0', changelog_fragments: { dir: 'changelog.d' } });
+    try {
+      const h1 = fragmentPr(forkFx, '31', '- #31 wave base 1\n');
+      const h2 = fragmentPr(forkFx, '32', '- #32 wave base 2\n');
+      const forkPr = fragmentPr(forkFx, '33', '- #33 fork pr\n');
+      // Create an un-fetched commit only on origin refs/pull/33/head by rewriting origin ref and pruning local copy
+      const forkClone = fs.mkdtempSync(path.join(os.tmpdir(), 'p8-fork-clone-'));
+      cleanups.push(forkClone);
+      const rClone = spawnSync('git', ['clone', '-q', forkFx.repo.origin, forkClone], { encoding: 'utf8', timeout: 30_000 });
+      expect(rClone.status).toBe(0);
+      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: forkClone, encoding: 'utf8', timeout: 10_000 });
+      spawnSync('git', ['config', 'user.name', 'Test'], { cwd: forkClone, encoding: 'utf8', timeout: 10_000 });
+      fs.writeFileSync(path.join(forkClone, 'fork-untrusted.txt'), 'untrusted fork content\n');
+      spawnSync('git', ['add', 'fork-untrusted.txt'], { cwd: forkClone, encoding: 'utf8', timeout: 10_000 });
+      spawnSync('git', ['commit', '-q', '-m', 'untrusted fork commit'], { cwd: forkClone, encoding: 'utf8', timeout: 10_000 });
+      const unfetchedForkSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: forkClone, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+      expect(spawnSync('git', ['push', '-q', '-f', 'origin', 'HEAD:refs/pull/33/head'], { cwd: forkClone, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      expect(spawnSync('git', ['cat-file', '-e', unfetchedForkSha + '^{commit}'], { cwd: forkFx.repo.work, encoding: 'utf8', timeout: 10_000 }).status).not.toBe(0);
+      forkFx.write(d => {
+        d.prs['33'] = {
+          ...d.prs['33']!,
+          headRefOid: unfetchedForkSha,
+          isCrossRepository: true,
+        };
+      });
+      expect(forkPr).toBeTruthy();
+      const waveRes = runTrainQueue(forkFx, ['wave', 'build', '--prs', '31@' + h1 + ',32@' + h2 + ',33@' + unfetchedForkSha]);
+      expect(waveRes.status).not.toBe(0);
+      expect(waveRes.out + waveRes.err).toContain('QUEUE_TRAIN_UNTRUSTED');
+      expect(spawnSync('git', ['cat-file', '-e', unfetchedForkSha + '^{commit}'], { cwd: forkFx.repo.work, encoding: 'utf8', timeout: 10_000 }).status).not.toBe(0);
+      const waveRefs = spawnSync('git', ['for-each-ref', 'refs/gstack/wave/pr-33'], { cwd: forkFx.repo.work, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+      expect(waveRefs).toBe('');
+    } finally {
+      cleanupRestamp(forkFx.repo);
     }
   }, 60_000);
 });

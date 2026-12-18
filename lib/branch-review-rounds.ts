@@ -228,6 +228,17 @@ function probeAncestors(filePath: string, anchorRoots: readonly string[]): strin
   return null;
 }
 
+function resolvedNearestPath(p: string): string {
+  const rest: string[] = [];
+  for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
+    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      rest.push(path.basename(cur));
+    }
+  }
+}
+
 function probeCapyDriveApprovalMirrors(
   cwd: string,
   env: Env,
@@ -238,11 +249,14 @@ function probeCapyDriveApprovalMirrors(
     return { files: [], anchorRoots: [] };
   }
   const drive = path.join(env.HOME || os.homedir(), '.capy', 'drive');
-  const tmpRoot = (() => { try { return fs.realpathSync(os.tmpdir()); } catch { return path.resolve(os.tmpdir()); } })();
-  const resolvedCwd = (() => { try { return fs.realpathSync(cwd); } catch { return path.resolve(cwd); } })();
-  const resolvedDrive = (() => { try { return fs.realpathSync(drive); } catch { return path.resolve(drive); } })();
+  const tmpRoot = resolvedNearestPath(os.tmpdir());
+  const stateRoot = resolveStateRoot(env);
+  const top = git(cwd, ['rev-parse', '--show-toplevel']);
   const underTmp = (p: string) => p === tmpRoot || p.startsWith(tmpRoot + path.sep);
-  if (underTmp(resolvedCwd) && !underTmp(resolvedDrive)) {
+  const isFixture = env.NODE_ENV === 'test'
+    || underTmp(resolvedNearestPath(stateRoot))
+    || underTmp(resolvedNearestPath(top || cwd));
+  if (isFixture && !underTmp(resolvedNearestPath(drive))) {
     return { files: [], anchorRoots: [] };
   }
   const driveState = probePath(drive);
@@ -258,26 +272,31 @@ function probeCapyDriveApprovalMirrors(
   const anchorRoots: string[] = [drive];
   const fileName = `${branchKey(branch)}.jsonl`;
   const captainDirs: string[] = [];
+  const allProjectUsers = entries.filter(n => n.startsWith('project-user-'));
+  const repoBase = top ? path.basename(top) : undefined;
+  const targetProjectUsers = allProjectUsers.length > 1 && repoBase
+    ? allProjectUsers.filter(n => n.startsWith(`project-user-${repoBase}-`))
+    : allProjectUsers;
   for (const name of entries) {
-    if (name.startsWith('captain-')) {
-      const capPath = path.join(drive, name);
-      const kind = probeDirEntryKind(capPath);
-      if (kind === 'unreadable') return { error: `unreadable Captain Drive entry ${capPath}` };
-      if (kind === 'dir') captainDirs.push(capPath);
-    } else if (name.startsWith('project-user-')) {
-      const puPath = path.join(drive, name);
-      const kind = probeDirEntryKind(puPath);
-      if (kind === 'unreadable') return { error: `unreadable project-user Drive entry ${puPath}` };
-      if (kind === 'dir') {
-        const appDir = path.join(puPath, 'approvals');
-        const appState = probeDirEntryKind(appDir);
-        if (appState === 'unreadable' || appState === 'file') {
-          return { error: `unreadable approvals directory ${appDir}` };
-        }
-        if (appState === 'dir') {
-          anchorRoots.push(appDir);
-          files.push(path.join(appDir, slug, fileName));
-        }
+    if (!name.startsWith('captain-')) continue;
+    const capPath = path.join(drive, name);
+    const kind = probeDirEntryKind(capPath);
+    if (kind === 'unreadable') return { error: `unreadable Captain Drive entry ${capPath}` };
+    if (kind === 'dir') captainDirs.push(capPath);
+  }
+  for (const name of targetProjectUsers) {
+    const puPath = path.join(drive, name);
+    const kind = probeDirEntryKind(puPath);
+    if (kind === 'unreadable') return { error: `unreadable project-user Drive entry ${puPath}` };
+    if (kind === 'dir') {
+      const appDir = path.join(puPath, 'approvals');
+      const appState = probeDirEntryKind(appDir);
+      if (appState === 'unreadable' || appState === 'file') {
+        return { error: `unreadable approvals directory ${appDir}` };
+      }
+      if (appState === 'dir') {
+        anchorRoots.push(appDir);
+        files.push(path.join(appDir, slug, fileName));
       }
     }
   }
@@ -948,7 +967,7 @@ export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[]
 export function checkOutsideRepoHoldsAndStops(
   cwd: string,
   env: Env = process.env,
-  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head?: string; body?: string } = {},
+  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head?: string; tree?: string; body?: string } = {},
 ): { blocked: true; reason: string; blockers: string[] } | { blocked: false } {
   const holds = readActiveRejectedShipHolds(cwd, env, opts.branch, {
     requireBranch: opts.requireBranch,
@@ -958,6 +977,7 @@ export function checkOutsideRepoHoldsAndStops(
     return { blocked: true, reason: formatRejectedShipHoldsReason(holds, opts.branch), blockers: [] };
   }
   const head = (opts.head ?? '').toLowerCase();
+  const tree = (opts.tree ?? '').toLowerCase();
   const permRun = receiptRuns(opts.body ?? '')
     .filter(r => isAuthoritativeForChannel(r, env) && r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }))
     .at(-1);
@@ -971,9 +991,27 @@ export function checkOutsideRepoHoldsAndStops(
   const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
   const effBranch = opts.branch?.trim() || '';
   if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
-    const ledgerFile = path.join(resolveStateRoot(env), 'projects', envSlug, `${sanitizeReviewBranch(effBranch)}-review-rounds.json`);
-    if (fs.existsSync(ledgerFile)) {
-      const l = readBranchRoundLedger(ledgerFile, effBranch, envSlug);
+    const stateRoot = resolveStateRoot(env);
+    const ledgerFile = path.join(stateRoot, 'projects', envSlug, 'review-rounds', `${branchKey(effBranch)}.json`);
+    const ancestorErr = probeAncestors(ledgerFile, [stateRoot]);
+    if (ancestorErr) {
+      return { blocked: true, reason: `unreadable branch review ledger ancestor on ${effBranch} (${ancestorErr})`, blockers: [] };
+    }
+    const ledgerState = probeDirEntryKind(ledgerFile);
+    if (ledgerState === 'unreadable' || ledgerState === 'dir') {
+      return { blocked: true, reason: `unreadable branch review ledger on ${effBranch} (${path.basename(ledgerFile)})`, blockers: [] };
+    }
+    if (ledgerState === 'file') {
+      let l: BranchRoundLedger;
+      try {
+        l = readBranchRoundLedger(ledgerFile, effBranch, envSlug);
+      } catch (err) {
+        return {
+          blocked: true,
+          reason: `unreadable branch review ledger on ${effBranch} (${err instanceof Error ? err.message : String(err)})`,
+          blockers: [],
+        };
+      }
       if (l.external_prior_hard_stop_locked === true) {
         return {
           blocked: true,
@@ -990,12 +1028,18 @@ export function checkOutsideRepoHoldsAndStops(
           blockers: [],
         };
       }
-      if (head) {
-        const sameHeadPreserved = authStops.filter(s => s.head === head && isPreservedMachineLocalStopReason(s.reason)).at(-1);
-        if (sameHeadPreserved) {
+      if (head || tree) {
+        const sameRevPreserved = authStops.filter(s =>
+          isPreservedMachineLocalStopReason(s.reason)
+          && (
+            (head && (s.head === head || (head.length >= 12 && s.head.startsWith(head)) || (s.head.length >= 12 && head.startsWith(s.head))))
+            || (tree && s.tree === tree)
+          ),
+        ).at(-1);
+        if (sameRevPreserved) {
           return {
             blocked: true,
-            reason: `preserved stop lock on ${effBranch} at ${head.slice(0, 12)} (${sameHeadPreserved.reason})`,
+            reason: `preserved stop lock on ${effBranch}${head ? ` at ${head.slice(0, 12)}` : ''} (${sameRevPreserved.reason})`,
             blockers: [],
           };
         }

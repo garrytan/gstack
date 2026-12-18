@@ -179,8 +179,8 @@ function ensureCommit(env: TrainEnv, sha: string, pr: string): boolean {
 }
 
 /** One constituent's GitHub state against its pin: null when it is open, same-repo and unmoved. */
-function constituentProblem(ctx: QueueContext, pr: string, pin: string): { failure: QueueFailure } | null {
-  const info = prInfo(ctx, pr);
+function constituentProblem(ctx: QueueContext, pr: string, pin: string, prefetchedInfo?: PrInfo): { failure: QueueFailure } | null {
+  const info = prefetchedInfo ?? prInfo(ctx, pr);
   if ('error' in info) return { failure: fail('QUEUE_PROOF_MISSING', info.error) };
   if (info.isCrossRepository) return { failure: fail('QUEUE_TRAIN_UNTRUSTED', `#${pr}'s head repository is not the base repository; fork work stays on the trusted-branch path`) };
   if (info.state !== 'OPEN') return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`) };
@@ -347,8 +347,11 @@ function newWave(env: TrainEnv, o: WaveBuildOptions, supersedes: WaveRecord | nu
     if ('error' in info) return outRefused(fail('QUEUE_PROOF_MISSING', info.error), [], 'none', 'none');
     if (!info.headRefOid.startsWith(p.sha)) return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} moved: pinned ${p.sha.slice(0, 12)}, head is now ${short(info.headRefOid)}`), [], `${Q} wave build --prs <pins with #${p.pr}@${short(info.headRefOid)}>`, 'none');
     if (info.headRefName.startsWith('wave/')) return outRefused(fail('QUEUE_WAVE_DUPLICATE', `#${p.pr} is itself a wave PR; waves do not nest`), [], 'none', 'none');
+    if (info.isCrossRepository) return outRefused(fail('QUEUE_TRAIN_UNTRUSTED', `#${p.pr}'s head repository is not the base repository; fork work stays on the trusted-branch path`), [], 'none', 'none');
+    if (info.state !== 'OPEN') return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`), [], 'none', 'none');
+    if (info.baseRefName && info.baseRefName !== env.ctx.base) return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} targets ${info.baseRefName}, not ${env.ctx.base}; a stacked PR would carry its parent's commits into the wave`), [], 'none', 'none');
     if (!ensureCommit(env, info.headRefOid, p.pr)) return outRefused(fail('QUEUE_PROOF_MISSING', `cannot fetch #${p.pr}'s head`), [], 'none', 'none');
-    const problem = constituentProblem(env.ctx, p.pr, info.headRefOid);
+    const problem = constituentProblem(env.ctx, p.pr, info.headRefOid, info);
     if (problem) return outRefused(problem.failure, [], 'none', 'none');
     pins.push({ pr: p.pr, head: info.headRefOid });
   }

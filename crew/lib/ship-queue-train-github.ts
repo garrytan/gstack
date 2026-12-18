@@ -150,6 +150,12 @@ export function checkWaveConstituentHoldsForContext(
   if (w.state === 'released') {
     return { code: 'QUEUE_WAVE_MOVED', message: `wave ${w.nonce} was released; its PRs ride as single slots` };
   }
+  if (w.state !== 'built' && w.state !== 'pushed') {
+    return { code: 'QUEUE_WAVE_MOVED', message: `wave ${w.nonce} is in state ${w.state}; only built or pushed waves can land` };
+  }
+  if (!Array.isArray(w.constituents) || w.constituents.length === 0) {
+    return { code: 'QUEUE_WAVE_UNKNOWN', message: `wave ${w.nonce} has no constituents; cannot verify shipping holds` };
+  }
   for (const c of w.constituents) {
     const info = prInfo(ctx, c.pr);
     if ('error' in info) return { code: 'QUEUE_PROOF_MISSING', message: `wave ${w.nonce}: #${c.pr}: ${info.error}` };
