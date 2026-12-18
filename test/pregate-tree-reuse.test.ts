@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { findCarry } from '../lib/ci-carry';
+import { findCarry, treeTwins } from '../lib/ci-carry';
 import { EXIT, type PregateFile } from '../lib/headless-artifacts';
 import { buildContext } from '../lib/pregate/context';
 import { clearDecision, runPregate, type RunCheck } from '../lib/pregate/index';
@@ -606,6 +606,23 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
       ...vetoBase,
       runsForHead: (_wf, sha) => (sha === wfHead ? [olderOffsetRed] : vetoBase.runsForHead(_wf, sha)),
     })).toBe('CLEARED');
+
+    // Secondary workflow HTTP 404 after an earlier 200 fails closed with api_error.
+    let secondaryCalls = 0;
+    expect(callerFail({
+      ...callerGreen,
+      runsForHead: (wf, sha) => {
+        if (wf === 'reusable.yml') {
+          secondaryCalls += 1;
+          if (secondaryCalls > 1) throw new Error('gh api failed: gh: Not Found (HTTP 404)');
+          return [];
+        }
+        return callerGreen.runsForHead(wf, sha);
+      },
+    })).toContain('reason=api_error');
+
+    // Strict treeTwins fails closed when deps.ancestors is unavailable.
+    expect(() => treeTwins({ ...vetoBase, ancestors: undefined }, wfHead, wfTree, true)).toThrow(/ancestors lookup unavailable/);
 
     // Production ghRunDeps.ancestors throws on a missing commit instead of silently returning [].
     const prodDeps = ghRunDeps('fx/fx', repo.work);

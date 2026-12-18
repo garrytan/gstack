@@ -471,6 +471,7 @@ function unprofiledStaleOrVeto(
   }
   const strictDeps: RunDeps = evidence.deps.ancestors ? evidence.deps : {
     ...evidence.deps,
+    commitTree: sha => readRunTree(repoRoot, sha, evidence.deps),
     ancestors: (sha, max) => {
       const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
       if (r.status !== 0 || r.error) throw new Error(`git rev-list failed for ${sha.slice(0, 12)}: ${(r.stderr || String(r.error ?? `exit ${r.status}`)).trim().slice(0, 200)}`);
@@ -493,14 +494,16 @@ function unprofiledStaleOrVeto(
   const targets: Array<{ workflow: string; allow404: boolean }> = [{ workflow: primaryWorkflow, allow404: false }];
   if (secondaryWorkflow && secondaryWorkflow !== primaryWorkflow) targets.push({ workflow: secondaryWorkflow, allow404: true });
   for (const { workflow, allow404 } of targets) {
+    let seenOk = false;
     for (const head of heads) {
       let list: ApiRun[];
       try { list = evidence.deps.runsForHead(workflow, head); }
       catch (e: any) {
         const msg = String(e?.message ?? e);
-        if (allow404 && HTTP_404.test(msg)) break;
+        if (allow404 && !seenOk && HTTP_404.test(msg)) break;
         return { reason: `api_error — reading ${workflow} runs on ${head.slice(0, 12)} failed: ${msg.slice(0, 300)}` };
       }
+      seenOk = true;
       const newer = list.filter(r =>
         !(r.id === id && r.run_attempt === run.run_attempt)
         && !(r.status === 'completed' && UNPROFILED_QUIET.includes(r.conclusion ?? ''))

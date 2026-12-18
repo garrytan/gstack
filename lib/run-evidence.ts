@@ -586,25 +586,39 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const parseLines = <T>(raw: string): T[] => raw.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as T);
   const all = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', '--paginate', p, '--jq', `.${key}[]`]));
   const onePage = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', p, '--jq', `.${key}[]`]));
-  // Memoize unfiltered fallback pages across multi-head calls within one short burst (well below waitForRun's 60 s poll floor).
+  // Memoize unfiltered fallback pages as one workflow-level monotonic snapshot (well below waitForRun's 60 s poll floor)
+  // so page p is never fresher than page p+1 across a multi-page walk.
   const RECENT_PAGE_CACHE_TTL_MS = 15_000;
-  const recentPageCache = new Map<string, { at: number; runs: ApiRun[] }>();
-  const cachedRecentPage = (wf: string, page: number): ApiRun[] => {
-    const key = `${wf}#${page}`;
-    const hit = recentPageCache.get(key);
-    const nowMs = Date.now();
-    if (hit && nowMs - hit.at < RECENT_PAGE_CACHE_TTL_MS) return hit.runs;
-    const runs = onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs');
-    recentPageCache.set(key, { at: Date.now(), runs });
-    return runs;
-  };
+  const recentWorkflowCache = new Map<string, { at: number; pages: Map<number, ApiRun[]> }>();
   return {
     run: id => json<ApiRun>(`repos/${repo}/actions/runs/${id}`),
     runsForHead: (workflow, sha) => {
       const wf = encodeURIComponent(workflow);
+      let walkSnap: { at: number; pages: Map<number, ApiRun[]> } | undefined;
       return runsForHeadWithFallback(
         () => all<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?head_sha=${encodeURIComponent(sha)}&per_page=${RUNS_FALLBACK_PER_PAGE}`, 'workflow_runs'),
-        page => cachedRecentPage(wf, page),
+        page => {
+          if (!walkSnap) {
+            const nowMs = performance.now();
+            const existing = recentWorkflowCache.get(wf);
+            if (existing && nowMs >= existing.at && nowMs - existing.at < RECENT_PAGE_CACHE_TTL_MS) {
+              walkSnap = existing;
+            } else {
+              walkSnap = { at: nowMs, pages: new Map() };
+              recentWorkflowCache.set(wf, walkSnap);
+            }
+          }
+          const cached = walkSnap.pages.get(page);
+          if (cached) return cached;
+          try {
+            const runs = onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs');
+            walkSnap.pages.set(page, runs);
+            return runs;
+          } catch (err) {
+            if (walkSnap.pages.size === 0 && recentWorkflowCache.get(wf) === walkSnap) recentWorkflowCache.delete(wf);
+            throw err;
+          }
+        },
         sha,
         { repo, workflow },
       );

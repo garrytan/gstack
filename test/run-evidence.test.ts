@@ -773,4 +773,27 @@ describe.skipIf(process.platform === 'win32')('ghRunDeps.runsForHead fallback ov
     const vCorrupt = withStub(corruptStub.dir, () => verifyRun({ ...deps(base), runsForHead: ghRunDeps(REPO, corruptStub.dir).runsForHead }, { repo: REPO, runRef: '100', profileName: 'test', profile: PROFILE, now: NOW }));
     expect(vCorrupt).toMatchObject({ ok: false, reason: 'api_error' });
   });
+
+  test('memoizes workflow-level fallback pages across heads, isolates workflows, and does not cache failed pages', () => {
+    const base = world();
+    const runHeadB: ApiRun = { ...base.run, id: 109, head_sha: OTHER };
+    const otherWfRun: ApiRun = { ...base.run, id: 110, path: '.github/workflows/other.yml' };
+    const stub = stubGh({ filtered: [], pages: [[base.run, runHeadB, otherWfRun]] });
+    withStub(stub.dir, () => {
+      const d = ghRunDeps(REPO, stub.dir);
+      expect(d.runsForHead('test.yml', HEAD).map(r => r.id)).toEqual([100]);
+      expect(d.runsForHead('test.yml', OTHER).map(r => r.id)).toEqual([109]);
+      expect(stub.calls().filter(c => c.includes('test.yml') && c.includes('&page=1'))).toHaveLength(1);
+      expect(d.runsForHead('other.yml', HEAD).map(r => r.id)).toEqual([110]);
+      expect(stub.calls().filter(c => c.includes('other.yml') && c.includes('&page=1'))).toHaveLength(1);
+    });
+
+    const failStub = stubGh({ filtered: [], pages: ['fail'] });
+    withStub(failStub.dir, () => {
+      const d = ghRunDeps(REPO, failStub.dir);
+      expect(() => d.runsForHead('test.yml', HEAD)).toThrow(/HTTP 502/);
+      expect(() => d.runsForHead('test.yml', OTHER)).toThrow(/HTTP 502/);
+      expect(failStub.calls().filter(c => c.includes('&page=1'))).toHaveLength(2);
+    });
+  });
 });
