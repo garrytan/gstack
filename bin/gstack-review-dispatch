@@ -90,12 +90,16 @@ function emitShadowTelemetrySafe(
 }
 
 const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined): boolean => Boolean(
-  gate
-  && gate.summary.evidence.valid
-  && gate.summary.evidence.head === gate.summary.revision.head
-  && gate.summary.evidence.tree === gate.summary.revision.tree
-  && gate.summary.unresolved_blockers.length === 0
-  && !gate.summary.revision.dirty,
+  gate && (
+    (gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? ''))
+    || (
+      gate.summary.evidence.valid
+      && gate.summary.evidence.head === gate.summary.revision.head
+      && gate.summary.evidence.tree === gate.summary.revision.tree
+      && gate.summary.unresolved_blockers.length === 0
+      && !gate.summary.revision.dirty
+    )
+  ),
 );
 
 function hydrateOrRefuse(
@@ -768,9 +772,11 @@ function pass(): number {
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
   const needsRoundRecord = step === 'full' || step === 'scoped' || (step === 'voices' && own.includes('--voices'));
   // Evaluate gate read-only BEFORE building/slicing manifest, and persist the round ONLY after all pre-dispatch checks succeed.
+  const taskFlagIdx = effectivePlanArgs.indexOf('--task');
+  const claimedTaskId = taskFlagIdx >= 0 && taskFlagIdx + 1 < effectivePlanArgs.length ? effectivePlanArgs[taskFlagIdx + 1] : undefined;
   const preGate = evaluateDispatchGate(root, process.env, {
     kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
-    hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
+    hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
   });
   if (preGate && !preGate.allowed) {
     let preRefused: BranchRoundSummary | null = null;
@@ -796,8 +802,14 @@ function pass(): number {
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
+  const baseLearnings = readFile(flag('--learnings-file'), 'learnings') ?? null;
+  const affectedDeps: string[] = Array.isArray(p.task_continuity?.delta?.affected_dependencies) ? p.task_continuity.delta.affected_dependencies : [];
+  const continuityLearnings = affectedDeps.length > 0 && p.task_continuity?.decision?.review_action === 'verify_delta'
+    ? `Cross-branch verify_delta affected reverse-import callers to inspect (unchanged in delta diff): ${affectedDeps.join(', ')}`
+    : null;
+  const mergedLearnings = [continuityLearnings, baseLearnings].filter(Boolean).join('\n\n') || null;
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
-    dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
+    dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: mergedLearnings, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
@@ -814,7 +826,7 @@ function pass(): number {
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
       run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
-      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody,
+      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
     });
     if (!admitted.ok) {
       emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });

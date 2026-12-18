@@ -449,7 +449,7 @@ fi
 # Caller values for the binding keys are dropped before stamping. A binding or
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
-printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" GSTACK_REVIEW_LOG_TARGET="$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
+printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
 const fs = await import('node:fs');
 const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
@@ -461,7 +461,7 @@ try {
 } catch (e) { console.error(e.message); process.exit(1); }
 const crossChan = isCrossChannelReviewToken(process.env.GSTACK_REVIEW_TOKEN, process.env);
 if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'ship-run-record.ts'))).beatFromReview(process.cwd(), process.env); } catch {}
-fs.appendFileSync(process.env.GSTACK_REVIEW_LOG_TARGET, JSON.stringify(bound) + '\n');
+fs.appendFileSync(process.env.GSTACK_REVIEW_LOG, JSON.stringify(bound) + '\n');
 if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts$/, 'review-task-continuity.ts'))).autoCaptureBranchSnapshot(process.cwd(), process.env); } catch {}
 " || exit 1
 

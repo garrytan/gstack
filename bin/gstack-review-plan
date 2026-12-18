@@ -167,7 +167,7 @@ function main(): number {
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
   let branchSummary: ReturnType<typeof readBranchRoundSummary>;
-  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last }); } catch (e: unknown) {
+  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, claimedTaskId }); } catch (e: unknown) {
     process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
     return EXIT.fail;
   }
@@ -319,12 +319,30 @@ function main(): number {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
+  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  const predNeedsVoices = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice' || d.role === 'adversarial-native') && !taskContinuity.carried_history?.voice_covered);
+  const predNeedsTargeted = Boolean(taskContinuity?.status === 'verified_unchanged' && targeted.classes.length > 0 && !taskContinuity.carried_history?.targeted_covered);
+  if (
+    taskContinuity?.status === 'verified_unchanged'
+    && taskContinuity.decision.review_action === 'reuse_verified_review'
+    && !postReview && !has('--force')
+    && (plan.next.step === 'full' || plan.next.step === 'stop')
+  ) {
+    if (!predNeedsVoices && !predNeedsTargeted) {
+      plan.next = { step: 'done', reason: taskContinuity.reason };
+      plan.dispatches = [];
+    } else if (predNeedsVoices && !predNeedsTargeted) {
+      plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices still required)` };
+      plan.dispatches = plan.dispatches.filter(d => d.role === 'outside-voice' || d.role === 'adversarial-native');
+    }
+  }
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
+  const predRollbackActive = branchSummary?.task_continuity?.carried_history?.persisted_convergence_rollback === true;
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
@@ -356,23 +374,21 @@ function main(): number {
       plan.dispatches = [];
     }
   }
-  const taskContinuity = evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
-  if (taskContinuity) {
+  if (taskContinuity && taskContinuity.status !== 'none') {
+    const planHasRiskPaths = (review.risk_paths ?? []).length > 0 && Boolean(taskContinuity.delta && [...taskContinuity.delta.changed_files, ...taskContinuity.delta.affected_dependencies].some(f => (review.risk_paths ?? []).some(rp => f === rp || f.startsWith(rp.endsWith('/') ? rp : `${rp}/`))));
     if (taskContinuity.decision.review_action === 'blocked_by_hold') {
-      plan.next = { step: 'stop', reason: `TASK_CONTINUITY_HOLD: ${taskContinuity.reason}` };
+      plan.next = { step: 'stop', reason: 'TASK_CONTINUITY_HOLD: stop_owner_hold active' };
       plan.dispatches = [];
-    } else if (taskContinuity.status === 'verified_unchanged' && taskContinuity.decision.review_action === 'reuse_verified_review' && !postReview && (!branchGate || branchGate.allowed)) {
-      plan.next = { step: 'done', reason: taskContinuity.reason };
-      plan.dispatches = [];
-    } else if (taskContinuity.status === 'verified_changed' && taskContinuity.decision.review_action === 'verify_delta' && (!branchGate || branchGate.allowed) && !postReview && taskContinuity.predecessor_head && taskContinuity.delta) {
+    } else if (
+      taskContinuity.status === 'verified_changed'
+      && taskContinuity.decision.review_action === 'verify_delta'
+      && plan.next.step === 'full'
+      && !postReview && !has('--force') && !has('--touched-gate')
+      && plan.class !== 'gate' && gateTagged === 0 && !planHasRiskPaths
+      && (!branchGate || branchGate.allowed)
+      && taskContinuity.predecessor_head && taskContinuity.delta
+    ) {
       if (!fixRange) fixRange = { base: taskContinuity.predecessor_head, runtime_lines: taskContinuity.delta.delta_lines };
-      if (!plan.dispatches.length) {
-        plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
-      }
-      const deltaKeep = [...new Set([...taskContinuity.delta.changed_files, ...taskContinuity.delta.affected_dependencies])];
-      for (const d of plan.dispatches) {
-        d.keep = [...new Set([...(d.keep ?? []), ...deltaKeep])];
-      }
       plan.next = { step: 'scoped', reason: taskContinuity.reason };
     } else if (taskContinuity.status === 'ambiguous_fail_closed' && plan.next.step === 'done') {
       plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });

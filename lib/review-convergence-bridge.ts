@@ -271,6 +271,14 @@ export function hasAuthoritativePriorStopLock(
   return false;
 }
 
+function findPredecessorPersistedRollback(env: Env, summary: ShadowBranchSummary, nowMs?: number): string | null {
+  for (const pred of summary.carried_lineage_logs ?? []) {
+    const p = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
+    if (p.active) return p.reason ?? "persisted_rollback_active";
+  }
+  return null;
+}
+
 export function evaluateLiveConvergenceGate(
   cwd: string,
   env: Env,
@@ -314,6 +322,8 @@ export function evaluateLiveConvergenceGate(
       lines: [],
     };
   }
+  const predRollbackReason = findPredecessorPersistedRollback(env, summary, args.nowMs);
+  if (predRollbackReason) return { allowed: false, optedOut: false, capMode, stopReasons: [predRollbackReason], reason: `convergence fail-closed: predecessor ${predRollbackReason}`, lines: [] };
 
   if (args.hostedError) {
     return {
@@ -512,8 +522,19 @@ function checkActiveConvergenceCeilings(
     if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
     if (n > envCost) envCost = n;
   }
-  const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
-  const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
+  for (const pred of summary.carried_lineage_logs ?? []) {
+    const predState = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
+    if (predState.active) return `predecessor ${predState.reason ?? "persisted_rollback_active"}; halting active convergence round`;
+    const predVal = predState.state ? validatePersistedConvergenceState(predState.state, nowMs) : null;
+    if (predVal && !predVal.ok) return `invalid predecessor convergence state (${predVal.reason}); halting active convergence round`;
+    if (predVal?.data) {
+      if (predVal.data.priorStopLocked) return "predecessor persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
+      if (predVal.data.maxRounds !== null && effectiveRound > predVal.data.maxRounds) return `active convergence round ${effectiveRound} exceeds predecessor persisted max_rounds=${predVal.data.maxRounds}; halting active convergence round`;
+    }
+  }
+  const carriedCost = summary.carried_costs;
+  const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0) + (carriedCost?.review_cost_usd ?? 0);
+  const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0) + (carriedCost?.implementation_cost_usd ?? 0);
   const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
   if (totalCost >= maxCost) {
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
@@ -522,7 +543,7 @@ function checkActiveConvergenceCeilings(
   const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
   const earliestRec = earliestRecordStartMs(allRecords, nowMs);
   const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
-  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
+  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + (carriedCost?.elapsed_wall_seconds ?? 0) + Math.max(d?.curWall ?? 0, recWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
   }

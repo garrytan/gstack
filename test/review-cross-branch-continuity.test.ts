@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchRoundsPath, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   evaluateTaskContinuity,
@@ -58,7 +58,7 @@ interface ContinuityFixture {
   run: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
   runViaPath: (cmd: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
   commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
-  logReview: (row: Record<string, unknown>, skill?: string) => void;
+  logReview: (row: Record<string, unknown>, skill?: string, startArgs?: string[]) => void;
   head: () => string;
   tree: () => string;
 }
@@ -118,8 +118,8 @@ function makeFixture(branch = 'feat/auth-hardening'): ContinuityFixture {
     return { head: head(), tree: tree() };
   };
 
-  const logReview = (row: Record<string, unknown>, skill = 'review') => {
-    const start = run('gstack-review-log', ['--start', skill]);
+  const logReview = (row: Record<string, unknown>, skill = 'review', startArgs: string[] = []) => {
+    const start = run('gstack-review-log', ['--start', skill, ...startArgs]);
     expect(start.status, String(start.stderr)).toBe(0);
     const payload = {
       skill,
@@ -189,8 +189,10 @@ function seedThreeCleanRounds(fx: ContinuityFixture) {
     converged: true,
     issues_found: 0,
     critical: 0,
+    targeted_classes: ['auth'],
     findings: [],
   });
+  fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] }, 'adversarial-review');
   return finalRev;
 }
 
@@ -314,78 +316,53 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(countManifests(outDir)).toBe(0);
   }, 30_000);
 
-  test('Case 2: changed work on renamed branch verifies delta + affected deps, retains blockers, mandatory fresh checks, holds, and invalidates exact-head approval', () => {
-    const fx = makeFixture('feat/billing-guard');
-    fx.commitFile('src/billing.ts', 'export function charge(cents: number): number {\n  return cents;\n}\n', 'feat: billing charge');
-    fx.commitFile('src/checkout.ts', "import { charge } from './billing';\nexport function pay(cents: number): number { return charge(cents); }\n", 'feat: checkout uses billing');
-    fx.commitFile('src/api.ts', "import { pay } from './checkout';\nexport function handlePay(cents: number): number { return pay(cents); }\n", 'feat: api uses checkout');
-    fx.commitFile('test/billing.test.ts', "import { charge } from '../src/billing';\nexport const ok = charge(100) === 100;\n", 'test: billing test');
+  test('Case 2a: clean renamed branch with non-risk edit verifies delta + affected deps, enforces $150 cap, invalidates approval, and finishes without infinite loop', () => {
+    const fx = makeFixture('feat/math-helper');
+    fx.commitFile('src/math.ts', 'export function add(a: number, b: number): number {\n  return a + b;\n}\n', 'feat: add helper');
+    fx.commitFile('src/calc.ts', "import { add } from './math';\nexport function sum(a: number, b: number): number { return add(a, b); }\n", 'feat: calc uses math');
+    fx.commitFile('src/ui.ts', "import { sum } from './calc';\nexport function render(a: number, b: number): string { return String(sum(a, b)); }\n", 'feat: ui uses calc');
+    fx.commitFile('test/math.test.ts', "import { add } from '../src/math';\nexport const ok = add(1, 2) === 3;\n", 'test: math test');
 
-    fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ id: 'b1', file: 'src/billing.ts', line: 2, fingerprint: 'src/billing.ts:2:negative-charge-allowed', severity: 'CRITICAL', summary: 'negative-charge-allowed', blocking: true, action: 'fixed' }] });
-    fx.commitFile('src/billing.ts', 'export function charge(cents: number): number {\n  if (cents < 0) throw new Error("neg");\n  return cents;\n}\n', 'fix: reject negative cents');
-    fx.logReview({ pass: 2, status: 'issues_found', converged: false, issues_found: 1, critical: 0, findings: [{ id: 'b2', file: 'src/billing.ts', line: 2, fingerprint: 'src/billing.ts:2:missing-idempotency-key', severity: 'HIGH', summary: 'missing-idempotency-key', blocking: true, action: 'fixed' }] });
-    const preRenameRev = fx.commitFile('src/billing.ts', 'export function charge(cents: number, key: string): number {\n  if (cents < 0 || !key) throw new Error("invalid");\n  return cents;\n}\n', 'fix: require idempotency key');
-    fx.logReview({
-      pass: 3,
-      status: 'issues_found',
-      converged: false,
-      issues_found: 1,
-      critical: 1,
-      findings: [
-        { id: 'b3', file: 'src/billing.ts', line: 2, fingerprint: 'src/billing.ts:2:unbounded-retry', severity: 'CRITICAL', summary: 'unbounded-retry', blocking: true, action: 'open' },
-      ],
-    });
-
-    const preSummary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
-    expect(preSummary?.rounds).toBe(3);
-    expect(preSummary?.unresolved_blockers).toContain('src/billing.ts:2:unbounded-retry');
+    fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ id: 'm1', file: 'src/math.ts', line: 2, fingerprint: 'src/math.ts:2:nan-input', severity: 'CRITICAL', summary: 'nan-input', blocking: true, action: 'fixed' }] });
+    const preRenameRev = fx.commitFile('src/math.ts', 'export function add(a: number, b: number): number {\n  if (Number.isNaN(a) || Number.isNaN(b)) return 0;\n  return a + b;\n}\n', 'fix: guard NaN');
+    fx.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] }, 'adversarial-review');
 
     expect(fx.run('gstack-review-continuity', [
-      'receipt', '--task', 'task-billing-guard', '--base', 'main',
-      '--id', 'billing-tests', '--command', 'bun test test/billing.test.ts', '--status', 'pass',
+      'receipt', '--task', 'task-math-helper', '--base', 'main',
+      '--id', 'math-tests', '--command', 'bun test test/math.test.ts', '--status', 'pass',
     ]).status).toBe(0);
     expect(fx.run('gstack-review-continuity', [
-      'approve-head', '--task', 'task-billing-guard',
+      'approve-head', '--task', 'task-math-helper',
       '--id', 'approval-old', '--scope', 'pre-rename head approval', '--by', 'reviewer',
     ]).status).toBe(0);
     expect(fx.run('gstack-review-continuity', [
-      'hold', '--task', 'task-billing-guard',
-      '--kind', 'ship_hold', '--reason', 'awaiting finance sign-off', '--by', 'owner',
+      'hold', '--task', 'task-math-helper',
+      '--kind', 'ship_hold', '--reason', 'awaiting release window', '--by', 'owner',
     ]).status).toBe(0);
     expect(fx.run('gstack-review-continuity', [
-      'snapshot', '--task', 'task-billing-guard', '--base', 'main',
+      'snapshot', '--task', 'task-math-helper', '--base', 'main',
       '--review-cost', '5.0', '--impl-cost', '3.0', '--elapsed-sec', '1200',
     ]).status).toBe(0);
 
-    // Rename/re-branch and commit changed code in src/billing.ts
-    fx.git('checkout', '-qb', 'feat/billing-guard-v2');
+    // Rename and commit a small clean delta
+    fx.git('checkout', '-qb', 'feat/math-helper-v2');
     expect(fx.run('gstack-review-continuity', [
-      'transition', '--task', 'task-billing-guard',
-      '--from', 'feat/billing-guard', '--to', 'feat/billing-guard-v2', '--base', 'main',
+      'transition', '--task', 'task-math-helper',
+      '--from', 'feat/math-helper', '--to', 'feat/math-helper-v2', '--base', 'main',
     ]).status).toBe(0);
-
-    fx.commitFile(
-      'src/billing.ts',
-      'export function charge(cents: number, key: string, retries = 3): number {\n  if (cents < 0 || !key || retries > 5) throw new Error("invalid");\n  return cents;\n}\n',
-      'fix: bound retry count',
-    );
-
-    const summary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
-    expect(summary).not.toBeNull();
-    expect(summary!.rounds).toBe(3);
-    expect(summary!.unresolved_blockers.some(b => b.includes('src/billing.ts'))).toBe(true);
+    fx.commitFile('src/math.ts', 'export function add(a: number, b: number): number {\n  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;\n  return a + b;\n}\n', 'fix: guard Infinity');
 
     const planRes = fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']);
     expect(planRes.status, String(planRes.stderr)).toBe(0);
     const plan = JSON.parse(String(planRes.stdout));
     expect(plan.task_continuity?.status).toBe('verified_changed');
-    expect(plan.task_continuity?.carried_history?.rounds).toBe(3);
+    expect(plan.task_continuity?.carried_history?.rounds).toBe(2);
     expect(plan.task_continuity?.carried_history?.costs?.total_cost_usd).toBeCloseTo(8.0, 2);
-    expect(plan.task_continuity?.carried_history?.unresolved_blockers.some((b: string) => b.includes('src/billing.ts'))).toBe(true);
-    expect(plan.task_continuity?.delta?.changed_files).toContain('src/billing.ts');
-    expect(plan.task_continuity?.delta?.affected_dependencies).toContain('src/checkout.ts');
-    expect(plan.task_continuity?.delta?.affected_dependencies).toContain('src/api.ts');
-    expect(plan.task_continuity?.delta?.affected_tests).toContain('test/billing.test.ts');
+    expect(plan.task_continuity?.delta?.changed_files).toContain('src/math.ts');
+    expect(plan.task_continuity?.delta?.affected_dependencies).toContain('src/calc.ts');
+    expect(plan.task_continuity?.delta?.affected_dependencies).toContain('src/ui.ts');
+    expect(plan.task_continuity?.delta?.affected_tests).toContain('test/math.test.ts');
     expect(plan.task_continuity?.mandatory_fresh_checks?.required).toBe(true);
     expect(plan.task_continuity?.mandatory_fresh_checks?.test_receipts_fresh).toBe(false);
     expect(plan.task_continuity?.exact_head_approval?.valid).toBe(false);
@@ -395,45 +372,85 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(plan.task_continuity?.decision?.ship_allowed).toBe(false);
     expect(plan.next.step).toBe('scoped');
     expect(plan.fix_range?.base).toBe(preRenameRev.head);
-    expect(plan.dispatches.length).toBeGreaterThan(0);
+    for (const d of plan.dispatches) {
+      for (const k of d.keep ?? []) expect(String(k).startsWith(':(top,literal)')).toBe(true);
+    }
 
-    // Dispatch runs scoped delta verification bound to predecessor head
+    // $150 objective cost ceiling blocks verify_delta via convergence gate
+    const overCostGate = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: '200' }, { kind: 'plan', nextStep: 'full', base: 'main' });
+    expect(overCostGate?.allowed).toBe(false);
+
+    // Active ship_hold blocks unresolvedCapStopAt (gstack-ship-receipt write)
+    const shipGate = unresolvedCapStopAt(fx.dir, fx.env, { head: fx.head(), base: 'main' });
+    expect(shipGate.blocked).toBe(true);
+    if (shipGate.blocked) expect(shipGate.reason).toContain('ship_hold');
+
+    // Clearable stop_owner_hold with permanent-keyword text in --reason blocks dispatch, and clearing unblocks cleanly
+    expect(fx.run('gstack-review-continuity', [
+      'hold', '--task', 'task-math-helper',
+      '--kind', 'stop_owner_hold', '--reason', 'checking stop_scope_drift before proceed', '--by', 'owner',
+    ]).status).toBe(0);
+    const heldOut = mkTmp('cbc-dispatch-case2-hold-');
+    const heldDispatch = fx.run('gstack-review-dispatch', ['pass', '--pass', 'p0', '--out', heldOut, '--base', 'main', '--', '--gate-tagged', '0']);
+    expect(heldDispatch.status).toBe(EXIT.refused);
+    expect(countManifests(heldOut)).toBe(0);
+
+    expect(fx.run('gstack-review-continuity', [
+      'hold', '--task', 'task-math-helper',
+      '--kind', 'stop_owner_hold', '--reason', 'owner resumed verification', '--by', 'owner', '--clear',
+    ]).status).toBe(0);
+    const resumedPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(resumedPlan.task_continuity?.active_holds?.stop_owner_hold).toBeNull();
+    expect(resumedPlan.task_continuity?.active_holds?.ship_hold?.active).toBe(true);
+    expect(resumedPlan.next.step).toBe('scoped');
+
+    // Dispatch runs scoped delta verification bound to predecessor head and includes affected deps in manifest learnings
     const deltaOut = mkTmp('cbc-dispatch-case2-delta-');
     const deltaDispatch = fx.run('gstack-review-dispatch', ['pass', '--pass', 'p1', '--out', deltaOut, '--base', 'main', '--', '--gate-tagged', '0']);
     expect(deltaDispatch.status, String(deltaDispatch.stderr)).toBe(0);
     expect(countManifests(deltaOut)).toBe(1);
     const manifest = JSON.parse(fs.readFileSync(path.join(deltaOut, 'pass-manifest.json'), 'utf8'));
     expect(manifest.diff_base).toBe(preRenameRev.head);
+    expect(String(manifest.learnings ?? '')).toContain('src/calc.ts');
+    expect(String(manifest.learnings ?? '')).toContain('src/ui.ts');
 
-    // Explicit stop_owner_hold blocks both planning and dispatch
-    expect(fx.run('gstack-review-continuity', [
-      'hold', '--task', 'task-billing-guard',
-      '--kind', 'stop_owner_hold', '--reason', 'owner paused rollout', '--by', 'owner',
-    ]).status).toBe(0);
+    // Completing a clean pass at HEAD exits verify_delta without infinite loop
+    fx.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [], scope: 'scoped' });
+    const postDeltaPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--pass', '1', '--last', 'full', '--gate-tagged', '0', '--json']).stdout));
+    expect(postDeltaPlan.next.step).not.toBe('scoped');
+  }, 30_000);
 
-    const heldPlanRes = fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']);
-    expect(heldPlanRes.status, String(heldPlanRes.stderr)).toBe(0);
-    const heldPlan = JSON.parse(String(heldPlanRes.stdout));
-    expect(heldPlan.task_continuity?.active_holds?.stop_owner_hold?.active).toBe(true);
-    expect(heldPlan.task_continuity?.decision?.review_action).toBe('blocked_by_hold');
-    expect(heldPlan.next.step).toBe('stop');
-    expect(heldPlan.dispatches).toEqual([]);
+  test('Case 2b: predecessor with open CRITICAL blocker cannot launder blocker via verify_delta on rename + edit', () => {
+    const fx = makeFixture('feat/open-blocker');
+    const preRev = fx.commitFile('src/worker.ts', 'export function run(n: number): number { return n; }\n', 'feat: worker');
+    fx.logReview({
+      pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1,
+      findings: [{ id: 'w1', file: 'src/worker.ts', line: 1, fingerprint: 'src/worker.ts:1:unbounded-retry', severity: 'CRITICAL', summary: 'unbounded-retry', blocking: true, action: 'open' }],
+    });
+    fx.git('checkout', '-qb', 'feat/open-blocker-v2');
+    expect(fx.run('gstack-review-continuity', ['transition', '--task', 'task-open-blocker', '--from', 'feat/open-blocker', '--to', 'feat/open-blocker-v2', '--base', 'main']).status).toBe(0);
+    fx.commitFile('src/unrelated.ts', 'export const ok = true;\n', 'chore: unrelated edit');
 
-    const heldOut = mkTmp('cbc-dispatch-case2-hold-');
-    const heldDispatch = fx.run('gstack-review-dispatch', ['pass', '--pass', 'p2', '--out', heldOut, '--base', 'main', '--', '--gate-tagged', '0']);
-    expect(heldDispatch.status).toBe(EXIT.refused);
-    expect(countManifests(heldOut)).toBe(0);
+    const summary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+    expect(summary?.rounds).toBe(1);
+    expect(summary?.unresolved_blockers).toContain('src/worker.ts:1:unbounded-retry');
+    expect(summary?.task_continuity?.decision.review_action).toBe('full_review_required');
 
-    // Clearing stop_owner_hold restores scoped delta verification while ship_hold stays active
-    expect(fx.run('gstack-review-continuity', [
-      'hold', '--task', 'task-billing-guard',
-      '--kind', 'stop_owner_hold', '--reason', 'owner resumed verification', '--by', 'owner', '--clear',
-    ]).status).toBe(0);
-    const resumedPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
-    expect(resumedPlan.task_continuity?.active_holds?.stop_owner_hold).toBeNull();
-    expect(resumedPlan.task_continuity?.active_holds?.ship_hold?.active).toBe(true);
-    expect(resumedPlan.task_continuity?.decision?.ship_allowed).toBe(false);
-    expect(resumedPlan.next.step).toBe('scoped');
+    // gstack-review-log refuses --fix-range on a branch with no prior local pass
+    expect(fx.run('gstack-review-log', ['--start', 'review', '--fix-range']).status).toBe(1);
+    // Even if a fix-range/scoped clean row is present in the branch log, it must NOT clear carried CRITICAL blocker
+    const logPath = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.review_log;
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    fs.appendFileSync(logPath, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, scope: 'fix-range', review_scope: 'scoped',
+      commit_full: fx.head(), commit: fx.head().slice(0, 7), tree: fx.tree(), wtree: fx.tree(),
+      timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean',
+      issues_found: 0, critical: 0, informational: 0, findings: [],
+      review_binding: { state: 'verified', start_wtree: fx.tree(), end_wtree: fx.tree() },
+    }) + '\n');
+    const afterScoped = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+    expect(afterScoped?.unresolved_blockers).toContain('src/worker.ts:1:unbounded-retry');
+    expect(afterScoped?.evidence.valid).toBe(false);
   }, 30_000);
 
   test('Case 3: unrelated task (even with identical tree or similar branch name) stays 100% isolated and ambiguous/tampered evidence fails closed to full review', () => {
@@ -632,7 +649,29 @@ describe('review-task-continuity library invariants', () => {
     expect(unheld?.decision.ship_allowed).toBe(true);
     expect(unheld?.decision.approval_transferred).toBe(true);
 
-    // Dirty working tree invalidates exact_content_matches and exact_head_approval
+    // Self-actor authorization rejects gstack/agent/bot on hold and approve-head
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'task-lib', kind: 'ship_hold', reason: 'bypass', by: 'gstack', clear: true }).ok).toBe(false);
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId: 'task-lib', scope: 'ship', by: 'agent' }).ok).toBe(false);
+
+    // GSTACK_REVIEW_TASK_ID mismatch fails closed while STILL enforcing active ship_hold/stop_owner_hold
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'task-lib', kind: 'stop_owner_hold', reason: 'paused', by: 'owner' }).ok).toBe(true);
+    const mismatchHeld = evaluateTaskContinuity(fx.dir, { ...fx.env, GSTACK_REVIEW_TASK_ID: 'wrong-task' }, { base: 'main' });
+    expect(mismatchHeld?.status).toBe('ambiguous_fail_closed');
+    expect(mismatchHeld?.active_holds.blocking_dispatch).toBe(true);
+    expect(mismatchHeld?.active_holds.blocking_ship).toBe(true);
+    expect(mismatchHeld?.decision.review_action).toBe('blocked_by_hold');
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'task-lib', kind: 'stop_owner_hold', reason: 'resumed', by: 'owner', clear: true }).ok).toBe(true);
+
+    // Multi-hop transition A -> B (unchanged, 0 local artifacts) -> C carries lineage cleanly
+    fx.git('checkout', '-qb', 'feat/lib-invariants-hop3');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-lib', fromBranch: 'feat/lib-invariants-renamed', toBranch: 'feat/lib-invariants-hop3', base: 'main' }).ok).toBe(true);
+    const hop3Ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(hop3Ev?.status).toBe('verified_unchanged');
+    expect(hop3Ev?.carried_history?.rounds).toBe(1);
+    expect(hop3Ev?.decision.review_action).toBe('reuse_verified_review');
+    fx.git('checkout', '-q', 'feat/lib-invariants-renamed');
+
+    // Dirty working tree invalidates exact_content_matches and exact_head_approval AND preserves full filename (no leading char truncation)
     fs.writeFileSync(path.join(fx.dir, 'src/mod.ts'), 'export const k = 999;\n');
     const dirtyEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
     expect(dirtyEv?.status).toBe('verified_changed');
@@ -640,7 +679,26 @@ describe('review-task-continuity library invariants', () => {
     expect(dirtyEv?.exact_head_approval.valid).toBe(false);
     expect(dirtyEv?.decision.approval_transferred).toBe(false);
     expect(dirtyEv?.decision.review_action).toBe('full_review_required');
+    expect(dirtyEv?.delta?.changed_files).toContain('src/mod.ts');
     fx.git('checkout', '--', 'src/mod.ts');
+
+    // Unreviewed commit added on predecessor after clean review cannot reuse verified review
+    fx.git('checkout', '-qb', 'feat/unreviewed-pred', 'feat/lib-invariants');
+    const unrevPre = fx.commitFile('src/extra.ts', 'export const extra = 1;\n', 'feat: unreviewed post-review commit');
+    expect(unrevPre.head).not.toBe(rev.head);
+    const unrevLog = path.join(fx.state, 'projects', 'lib-invariants-repo', 'feat-unreviewed-pred-reviews.jsonl');
+    fs.writeFileSync(unrevLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen',
+      commit_full: rev.head, commit: rev.head.slice(0, 7), tree: rev.tree, wtree: rev.tree, timestamp: new Date().toISOString(),
+      completed: true, converged: true, status: 'clean',
+      issues_found: 0, critical: 0, informational: 0, findings: [],
+      review_binding: { state: 'verified', start_wtree: rev.tree, end_wtree: rev.tree },
+    }) + '\n');
+    fx.git('checkout', '-qb', 'feat/unreviewed-pred-renamed');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-unrev', fromBranch: 'feat/unreviewed-pred', toBranch: 'feat/unreviewed-pred-renamed', base: 'main' }).ok).toBe(true);
+    const unrevEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(unrevEv?.decision.review_action).toBe('full_review_required');
+    fx.git('checkout', '-q', 'feat/lib-invariants-renamed');
 
     // Advancing main + rebasing moves merge-base -> invalidates verified_unchanged even with identical file edits
     fx.git('checkout', '-q', 'main');
@@ -654,15 +712,21 @@ describe('review-task-continuity library invariants', () => {
     expect(movedBase?.decision.review_action).toBe('full_review_required');
     expect(movedBase?.decision.approval_transferred).toBe(false);
 
-    // Lab-originated continuity binding fails closed when evaluated from a stable session
+    // Lab-originated continuity writes are isolated into .lab.json sidecars: invisible to stable AND never clobber stable bindings
     const labEnv: NodeJS.ProcessEnv = { ...fx.env, GSTACK_LAB_ACTIVE: 'sandbox' };
     fx.git('checkout', '-qb', 'feat/lab-branch', 'feat/lib-invariants');
     expect(recordTaskSnapshot(fx.dir, labEnv, { taskId: 'task-lab', branch: 'feat/lib-invariants', base: 'main' }).ok).toBe(true);
     expect(recordTaskBranchTransition(fx.dir, labEnv, { taskId: 'task-lab', fromBranch: 'feat/lib-invariants', toBranch: 'feat/lab-branch', base: 'main' }).ok).toBe(true);
     const stableSeesLab = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
-    expect(stableSeesLab?.status).toBe('ambiguous_fail_closed');
-    expect(stableSeesLab?.reason).toContain('lab');
+    expect(stableSeesLab?.status).toBe('none');
     expect(stableSeesLab?.decision.approval_transferred).toBe(false);
+    // Stable binding on feat/lib-invariants-hop3 survives a lab write targeting the same branch
+    fx.git('checkout', '-q', 'feat/lib-invariants-hop3');
+    expect(recordTaskBranchTransition(fx.dir, labEnv, { taskId: 'task-lib', fromBranch: 'feat/lib-invariants', toBranch: 'feat/lib-invariants-hop3', base: 'main' }).ok).toBe(true);
+    expect(evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })?.status).toBe('verified_unchanged');
+    // Also verify bin/gstack-review-log appends via cygpath-normalized GSTACK_REVIEW_LOG (not raw GSTACK_HOME)
+    const reviewLogSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-review-log'), 'utf8');
+    expect(reviewLogSrc).toContain('fs.appendFileSync(process.env.GSTACK_REVIEW_LOG,');
 
     // Conflicting dual-task binding for the same branch fails closed
     fx.git('checkout', '-qb', 'feat/conflict-branch', 'feat/lib-invariants');

@@ -561,10 +561,10 @@ function mergeMonotonicLineage(
   ].filter((v): v is number => v !== null);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
 
-  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0);
-  const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0);
+  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + (summary.carried_costs?.review_cost_usd ?? 0);
+  const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + (summary.carried_costs?.implementation_cost_usd ?? 0);
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
-  const predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
+  const predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0) + (summary.carried_costs?.elapsed_wall_seconds ?? 0);
   const residualWallSec = Math.max(0, liveElapsedSec - predWall);
   const envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
   const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
@@ -746,8 +746,13 @@ export function deriveAuthoritativeConvergenceInput(
   const fixKeys = new Set(fixRecords.map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
   const fixCommits = new Set(fixRecords.map((r) => r.head.toLowerCase()));
   const fixTrees = new Set(fixRecords.map((r) => r.tree.toLowerCase()));
-  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env });
-  if (!scan.ok) return { ok: false, reason: scan.reason };
+  const logsToScan = [...(summary.carried_lineage_logs ?? []).filter((e) => fs.existsSync(e.review_log_path)).map((e) => ({ p: e.review_log_path, bid: createHash("sha256").update(e.branch).digest("hex") })), ...(fs.existsSync(summary.review_log) || !(summary.carried_lineage_logs?.some((e) => fs.existsSync(e.review_log_path))) ? [{ p: summary.review_log, bid: expectedBranchId }] : [])];
+  const scan: AuthoritativeLogScan = { ok: true, rounds: [], earliestTsMs: null };
+  for (const l of logsToScan) {
+    const s = scanAuthoritativeReviewLog(l.p, stateRoot, cwd, { expectedBranchId: l.bid, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env });
+    if (!s.ok) return { ok: false, reason: s.reason };
+    scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
+  }
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;
     if (r.status === "clean" || r.status === "issues_found" || r.status === "stopped") continue;
@@ -786,12 +791,9 @@ export function deriveAuthoritativeConvergenceInput(
     pilot_config: mergedPilotConfig,
   };
 
-  // Re-clamp live costs cleanly against env
   const costErrors: string[] = [];
   const clamped = clampLiveCosts(input, env, costErrors);
   if (costErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
-  input.lineage.current_pr_review_cost_usd = clamped.reviewUsd;
-  input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
-
+  input.lineage.current_pr_review_cost_usd = clamped.reviewUsd; input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
   return { ok: true, input, r4ApprovalId: null };
 }
