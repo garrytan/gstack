@@ -14,9 +14,19 @@ GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 GSTACK_CONFIG="${SCRIPT_DIR}/gstack-config"
 
-. "$SCRIPT_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $SCRIPT_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
+if [ -f "$SCRIPT_DIR/gstack-state-root.sh" ] && [ -r "$SCRIPT_DIR/gstack-state-root.sh" ]; then
+  . "$SCRIPT_DIR/gstack-state-root.sh"
+else
+  echo "$0: cannot resolve the gstack state root: $SCRIPT_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2
+  exit 1
+fi
 gstack_state_root_select; GSTACK_STATE_ROOT="$_gstack_sr_root"
-. "$SCRIPT_DIR/gstack-skill-name.sh" 2>/dev/null || { echo "$0: $SCRIPT_DIR/gstack-skill-name.sh is missing. fix: reinstall with ./setup" >&2; exit 1; }
+if [ -f "$SCRIPT_DIR/gstack-skill-name.sh" ] && [ -r "$SCRIPT_DIR/gstack-skill-name.sh" ]; then
+  . "$SCRIPT_DIR/gstack-skill-name.sh"
+else
+  echo "$0: $SCRIPT_DIR/gstack-skill-name.sh is missing. fix: reinstall with ./setup" >&2
+  exit 1
+fi
 
 _RELINK_LAB_ACTIVE=0
 if [ -r "$SCRIPT_DIR/gstack-lab-env.sh" ]; then
