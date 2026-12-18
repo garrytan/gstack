@@ -749,4 +749,94 @@ describe("Step 11 security, truncation, and parity regressions", () => {
     expect(report.diff!.totals.deltaBytes).toBe(0);
     expect(report.diff!.files).toEqual([]);
   });
+
+  test("skips gitignored host-render dirs while preserving tracked files, CLAUDE.local.md, and symlink-escape checks (#5522)", () => {
+    const parent = makeTempDir("gstack-prose-host-renders-");
+    const outsideDir = path.join(parent, "outside");
+    writeFile(outsideDir, "secret.md", "OUTSIDE_SECRET\n");
+    const repo = path.join(parent, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    initGitFixture(repo);
+
+    writeFile(
+      repo,
+      ".gitignore",
+      [
+        ".claude/skills/",
+        ".agents/",
+        ".cursor/",
+        ".copilot/",
+        ".gemini-cli/",
+        ".gbrain/",
+        ".gstack/*",
+        "!.gstack/ship-policy.json",
+        ".gstack/",
+        "CLAUDE.local.md",
+      ].join("\n") + "\n",
+    );
+    writeFile(repo, "AGENTS.md", "# Root\nKeep diffs small and verified.\n");
+    writeFile(repo, "qa/SKILL.md", "---\nname: qa\ndescription: QA\n---\n# QA skill\n");
+    writeFile(repo, ".claude/rules/team.md", "---\npaths:\n  - \"src/**\"\n---\nKeep functions pure.\n");
+    writeFile(repo, ".gstack/ship-policy.json", "{}\n");
+    writeFile(repo, ".cursor/rules/tracked.mdc", "---\nglobs: \"**/*.ts\"\n---\nTracked override rule.\n");
+    gitCmd(repo, ["add", ".gitignore", "AGENTS.md", "qa/SKILL.md", ".claude/rules/team.md"]);
+    gitCmd(repo, ["add", "-f", ".gstack/ship-policy.json", ".cursor/rules/tracked.mdc"]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    // Populate synthetic gitignored host-render dirs (far exceeding maxWalkEntries=150 if traversed)
+    for (const hostDir of [".cursor/skills", ".agents/skills", ".copilot/skills", ".gbrain/skills", ".claude/skills"]) {
+      for (let i = 0; i < 60; i++) {
+        writeFile(
+          repo,
+          `${hostDir}/gstack-skill-${i}/SKILL.md`,
+          `---\nname: gstack-skill-${i}\n---\n# Rendered skill ${i}\nNever run \`rm -rf /tmp/fake-${i}\`.\n`,
+        );
+      }
+    }
+    writeFile(repo, ".gstack/local-scratch/run.md", "scratch\n");
+    writeFile(repo, "CLAUDE.local.md", "# Local personal instructions\n");
+
+    if (!IS_WIN) {
+      // Escaping symlink named after a gitignored host-render dir must still be caught
+      fs.symlinkSync(outsideDir, path.join(repo, ".gemini-cli"));
+      // Intra-repo symlink pointing into a gitignored host-render dir must be skipped
+      fs.symlinkSync(".agents", path.join(repo, "linked-agents"));
+    }
+
+    const report = buildProseBill({ repo, diffRef: "HEAD", maxWalkEntries: 150 });
+    const paths = report.files.map((f) => f.path);
+
+    expect(report.truncated).toBe(false);
+    expect(paths).toContain("AGENTS.md");
+    expect(paths).toContain("qa/SKILL.md");
+    expect(paths).toContain(".claude/rules/team.md");
+    expect(paths).toContain(".cursor/rules/tracked.mdc");
+    expect(paths).toContain("CLAUDE.local.md");
+    expect(paths.some((p) => p.startsWith(".agents/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith(".cursor/skills/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith(".copilot/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith(".gbrain/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith(".claude/skills/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith("linked-agents/"))).toBe(false);
+    expect(report.warnings.some((w) => w.includes("CLAUDE.local.md") && w.includes("gitignored"))).toBe(true);
+    if (!IS_WIN) {
+      expect(report.findings.some((f) => f.code === "SYMLINK_ESCAPE" && f.file === ".gemini-cli")).toBe(true);
+    }
+  });
+
+  test("standalone directory nested inside a parent git repo's gitignored folder still bills its own files", () => {
+    const parent = makeTempDir("gstack-prose-nested-nongit-");
+    initGitFixture(parent);
+    writeFile(parent, ".gitignore", "scratch/\n");
+    writeFile(parent, "AGENTS.md", "# Parent\n");
+    gitCmd(parent, ["add", "."]);
+    gitCmd(parent, ["commit", "-q", "-m", "parent"]);
+
+    const nested = path.join(parent, "scratch", "standalone");
+    writeFile(nested, "AGENTS.md", "# Standalone root\n");
+    writeFile(nested, "skills/lint/SKILL.md", "---\nname: lint\n---\n# Lint\n");
+
+    const report = buildProseBill({ repo: nested });
+    expect(report.files.map((f) => f.path)).toEqual(["AGENTS.md", "skills/lint/SKILL.md"]);
+  });
 });
