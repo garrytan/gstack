@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasUnlocatedVoiceIssue, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
@@ -522,6 +522,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }));
   const origWtree = baseRecords.map(r => r.wtree);
   const matchedIdx = new Set<number>();
+  const step9Clean = new Set<BranchReviewRound>();
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
   for (const r of baseRecords) if (r.source === 'dispatch') {
     const pfx = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
@@ -553,8 +554,12 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     let scalarUnlocatedBlocking = false;
     if (row.status_source === 'derived' || (row.findings_file !== undefined && row.findings_file !== null) || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)) {
       const resolvedFile = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
-      if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
-      else if (!resolvedFile.ok) derivedFileFailed = true;
+      if (resolvedFile.ok) {
+        const { findings_file: _ff, findings_sha256: _fs, ...rest } = row;
+        effectiveRow = resolvedFile.findings.length > 0 || row.findings_file !== undefined ? { ...rest, findings: resolvedFile.findings } : rest;
+      } else {
+        derivedFileFailed = true;
+      }
     } else if (typeof row.findings === 'number') {
       const resolvedScalar = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
       if (!resolvedScalar.ok || resolvedScalar.findings.length > 0) scalarUnlocatedBlocking = true;
@@ -564,8 +569,11 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? row._voice_blocking_open.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
-    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
+    const hasOwnUnlocated = derivedFileFailed || scalarUnlocatedBlocking || hasUnlocatedVoiceIssue(effectiveRow, outsideDiff, { allowBareIssuesStatus: !isVoiceRow, stateRoot, cwd });
+    const hasUnlocatedBlocking = hasOwnUnlocated || row._voice_unlocated_blocking === true;
+    const ownStatus = classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
+    const status = hasUnlocatedBlocking ? 'issues_found' : ownStatus;
+    const isStep9CleanRow = !isVoiceRow && !hasOwnUnlocated && ownStatus === 'clean';
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
@@ -628,6 +636,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       const target = baseRecords[match]!;
       target.status = status;
       target.blocking_open = mergedOpen;
+      if (isStep9CleanRow) step9Clean.add(target);
+      else step9Clean.delete(target);
       if (hasUnlocatedBlocking) target.unlocated_blocking = true;
       else delete target.unlocated_blocking;
       if (rowRuledCertifiable) target.ruled_certifiable = true;
@@ -688,7 +698,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         target.wtree = wtree;
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else {
-        baseRecords.push({
+        const added: BranchReviewRound = {
           id: `review-log:${commitFull.slice(0, 12)}:${row.pass ?? row.skill ?? 'x'}:${stopRowTime(row) || rowAt}`,
           round_kind: (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped') ? 'scoped' : 'full',
           source: 'review-log',
@@ -705,7 +715,9 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ...(rowRuledCertifiable ? { ruled_certifiable: true as const } : {}),
           ...extractRoundProvenance(row),
           evidence_paths: [reviewLogPath],
-        });
+        };
+        if (isStep9CleanRow) step9Clean.add(added);
+        baseRecords.push(added);
         matchedIdx.add(baseRecords.length - 1);
       }
     }
@@ -723,7 +735,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     records.push(r);
   }
   records.sort((a, b) => (Date.parse(a.started_at) || 0) - (Date.parse(b.started_at) || 0));
-  return { records, retryable };
+  return { records, retryable, step9Clean };
 }
 
 const isCleanWithoutOpen = (r: BranchReviewRound): boolean =>
@@ -1075,6 +1087,7 @@ function buildExactEvidence(
   hasUnlocatedOpen = false,
   isRuledAtHead: (r: BranchReviewRound) => boolean = () => false,
   env: Env = process.env,
+  step9Clean?: ReadonlySet<BranchReviewRound>,
 ): ExactRevisionEvidence {
   const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
   const exactIdx = authCompleted.findLastIndex(
@@ -1087,7 +1100,7 @@ function buildExactEvidence(
   const exactClean = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
   const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
-  const lastValid = authCompleted.findLast(r => r.status === 'clean' || isRuledAtHead(r));
+  const lastValid = authCompleted.findLast(r => r.status === 'clean' || isRuledAtHead(r) || Boolean(step9Clean?.has(r)));
   const invalidated = !valid && !!lastValid && (
     lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree)
   );
@@ -1123,7 +1136,7 @@ export function readBranchRoundSummary(
   if (!rev) return null;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env);
+  const { records, step9Clean } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
@@ -1236,6 +1249,7 @@ export function readBranchRoundSummary(
     hasUnlocatedOpen,
     r => canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated()),
     env,
+    step9Clean,
   );
 
   const bodyRuns = opts.prBody ? receiptRuns(opts.prBody).filter(r => isAuthoritativeForChannel(r, env)) : [];

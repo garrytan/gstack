@@ -1,0 +1,1 @@
+- Reuse the verified prior review boundary (`snap.head` checked against `snap.tree` and commit ancestry) for bounded existing-code follow-up reviews on renamed branches when base policy and exclusions are unchanged, while failing closed to full review on any promotion, exclusion, risk, base-advance, or unresolved-blocker signal.

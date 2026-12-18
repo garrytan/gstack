@@ -16,7 +16,7 @@ import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
-import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
+import { classifyFindingOpenState, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
@@ -34,7 +34,6 @@ const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review'
 const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
-const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 
 export function findingId(f: Record<string, any>): string {
   for (const key of ['fingerprint', 'ledger_id', 'id'] as const) {
@@ -55,9 +54,7 @@ export function findingId(f: Record<string, any>): string {
 }
 
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (f.blocking === true) return true;
-  if (f.blocking === false || f.advisory === true) return false;
-  return isRank4(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+  return resolveFindingBlockingAndSeverity(f).isBlocking;
 }
 
 export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p: string) => boolean) | undefined {
@@ -113,6 +110,55 @@ export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff
   return false;
 }
 
+const VOICE_COUNT_KEYS = [
+  'critical', 'critical_gaps', 'blocking_count', 'blocking_found',
+  'findings_open', 'unresolved', 'issues_open', 'issues_found',
+  'findings_total', 'informational', 'unrecorded',
+] as const;
+
+export function hasUnlocatedVoiceIssue(
+  row: Record<string, any>,
+  outsideDiff?: (p: string) => boolean,
+  opts?: { allowBareIssuesStatus?: boolean; stateRoot?: string; cwd?: string },
+): boolean {
+  if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
+  const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const isCleanStatus = rawSt === 'clean' || rawSt === 'passed';
+  const norm: Record<string, unknown> = { ...row };
+  for (const key of VOICE_COUNT_KEYS) {
+    const val = norm[key];
+    if (val === undefined) continue;
+    if (val === null) { delete norm[key]; continue; }
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return true;
+  }
+  if (typeof norm.unrecorded === 'number' && norm.unrecorded > 0) return true;
+  if (norm.findings === null) delete norm.findings;
+  const anyClaim = VOICE_COUNT_KEYS.some(k => k !== 'informational' && typeof norm[k] === 'number' && (norm[k] as number) > 0);
+  if (opts?.allowBareIssuesStatus && rawSt === 'issues_found' && norm.findings === undefined && !anyClaim) return false;
+  const emptyFindings = norm.findings === undefined || (Array.isArray(norm.findings) && norm.findings.length === 0);
+  if (rawSt && !isCleanStatus && rawSt !== 'issues_found' && rawSt !== 'issues_open' && emptyFindings && !anyClaim && norm.status_source !== 'derived' && norm.findings_file === undefined && norm.findings_sha256 === undefined) {
+    return false;
+  }
+  const res = resolveAuthoritativeRowFindings(norm, opts?.stateRoot ?? '', opts?.cwd ?? '');
+  if (!res.ok) return true;
+  if (typeof norm.findings === 'number' && res.findings.length > 0) return true;
+  if (isCleanStatus) {
+    for (const k of ['findings_open', 'unresolved', 'issues_open', 'blocking_count', 'critical_gaps'] as const) {
+      if (typeof norm[k] === 'number' && (norm[k] as number) > 0) return true;
+    }
+  }
+  let openTotal = 0;
+  let allBlocking = 0;
+  for (const f of res.findings) {
+    if (classifyFindingOpenState(f).isOpen) openTotal += 1;
+    if (resolveFindingBlockingAndSeverity(f).isBlocking) allBlocking += 1;
+  }
+  if (typeof norm.blocking_found === 'number' && norm.blocking_found > allBlocking) return true;
+  if (typeof norm.issues_open === 'number' && norm.issues_open > openTotal) return true;
+  if (rawSt === 'issues_open' && openTotal === 0) return true;
+  return false;
+}
+
 export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
@@ -120,7 +166,9 @@ export function classifyReviewLogRowStatus(
 ): 'clean' | 'issues_found' | 'stopped' {
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
-    || (typeof row.unresolved === 'number' && row.unresolved > 0);
+    || (typeof row.unresolved === 'number' && row.unresolved > 0)
+    || (typeof row.issues_open === 'number' && row.issues_open > 0)
+    || hasUnlocatedVoiceIssue(row, outsideDiff);
   if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
   const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
@@ -386,7 +434,8 @@ function resolveRowFindingsIfDerived(
   if (!needs || !findingsCtx) return { row, failed: false };
   const res = resolveAuthoritativeRowFindings(row, findingsCtx.stateRoot, findingsCtx.cwd);
   if (!res.ok) return { row, failed: true };
-  return { row: res.findings.length > 0 ? { ...row, findings: res.findings } : row, failed: false };
+  const { findings_file: _ff, findings_sha256: _fs, ...rest } = row;
+  return { row: res.findings.length > 0 || row.findings_file !== undefined ? { ...rest, findings: res.findings } : rest, failed: false };
 }
 
 const rowCommitKey = (r: Record<string, any>): string =>
@@ -624,7 +673,7 @@ export function readShipReviewRows(
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row, outsideDiff)) mergedVoiceAnonBlocking.add(cov.key);
+      if (vEff.failed || hasUnlocatedVoiceIssue(vEff.row, outsideDiff, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -657,7 +706,7 @@ export function readShipReviewRows(
     for (const rawR of group) {
       const eff = resolveRowFindingsIfDerived(rawR, findingsCtx);
       const r = eff.row;
-      if (eff.failed) { anyFailed = true; anyIssues = true; allClean = false; }
+      if (eff.failed || hasUnlocatedVoiceIssue(r, outsideDiff, findingsCtx)) { anyFailed = true; anyIssues = true; allClean = false; }
       const open = rowOpenBlockers(r, outsideDiff);
       const cls = eff.failed ? 'issues_found' : classifyReviewLogRowStatus(r, open, outsideDiff);
       if (cls === 'issues_found') anyIssues = true;
@@ -773,7 +822,7 @@ export function hasUnlocatedVoiceBlockerAt(
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
     if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    if (eff.failed || rowHasAnonymousOpenBlocker(eff.row, outsideDiff)) return true;
+    if (eff.failed || hasUnlocatedVoiceIssue(eff.row, outsideDiff, findingsCtx)) return true;
   }
   return false;
 }
