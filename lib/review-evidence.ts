@@ -347,6 +347,13 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
+  if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
+    throw new ReviewLogError('REVIEW_FINISH_TOKEN_MISSING', resultLine(
+      'review-log',
+      'REVIEW_FINISH_TOKEN_MISSING',
+      '/ship review rows with completed:true require --finish <REVIEW_START token> so convergence and Step 11.5 can verify the reviewed tree',
+    ));
+  }
   if (typeof rec.timestamp !== 'string' || !rec.timestamp.trim()) {
     rec.timestamp = new Date().toISOString();
   }
