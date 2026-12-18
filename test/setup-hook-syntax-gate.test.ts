@@ -123,6 +123,7 @@ function simulatedWindowsBash(root: string): NodeJS.ProcessEnv {
     'for x in "$@"; do',
     '  case "$x" in',
     '    --config=NUL) a+=(--config=/dev/null) ;;',
+    '    --tsconfig-override=NUL) a+=(--tsconfig-override=/dev/null) ;;',
     '    "$LINK"*) a+=("$APOS${x#"$LINK"}") ;;',
     '    *"$APOS"*) echo "error: Module not found \\"$x\\"" >&2; exit 1 ;;',
     '    *) a+=("$x") ;;',
@@ -531,10 +532,31 @@ describe('setup: Git Bash argument conversion stays on for what setup starts', (
 });
 
 describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () => {
+  function cleanHookEnv(home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+      ...extra,
+    };
+    for (const k of [
+      'GSTACK_LAB_ACTIVE',
+      'GSTACK_HOOKS_FORMAT',
+      'GSTACK_CODEX_CONFIG',
+      'GSTACK_SWEEP_EXCLUDE_SOURCES',
+      'CODEX_HOME',
+      'GSTACK_SETTINGS_FILE',
+      'CDPATH',
+    ]) {
+      if (!(k in extra)) delete env[k];
+    }
+    return env;
+  }
+
   // Windows CreateProcess limits command lines to ~32,767 chars. Passing the
   // ~25 KB JS prelude plus an action body via `bun -e` exceeded that limit on
   // add-event/ensure-event/diff-event for both Claude and Codex hosts (#5613).
-  test('never passes inline -e JS or > 4 KB argv to bun across Claude and Codex operations', () => {
+  test('never passes inline -e/-p JS or > 4 KB argv to bun across Claude and Codex operations', () => {
     const base = tmpBase();
     const fakeBin = path.join(base, 'fake-bin');
     const home = path.join(base, 'home');
@@ -556,7 +578,7 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
         '  len=${#arg}',
         '  total=$((total + len + 1))',
         '  if [ "$len" -gt "$max_arg" ]; then max_arg=$len; fi',
-        '  case "$arg" in -e|--eval) has_eval=1 ;; esac',
+        '  case "$arg" in -e|--eval|-p|--print) has_eval=1 ;; esac',
         'done',
         'printf \'%s\t%s\t%s\n\' "$total" "$max_arg" "$has_eval" >> "$GSTACK_TEST_BUN_ARGV_LOG"',
         'exec "$GSTACK_TEST_REAL_BUN" "$@"',
@@ -571,14 +593,11 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
     fs.writeFileSync(claudeSettings, '{}\n');
     fs.writeFileSync(codexHooks, '{}\n');
 
-    const baseEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      HOME: home,
-      GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+    const baseEnv = cleanHookEnv(home, {
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
       GSTACK_TEST_REAL_BUN: posix(process.execPath),
       GSTACK_TEST_BUN_ARGV_LOG: posix(argvLog),
-    };
+    });
 
     const invoke = (args: string[], extra: Record<string, string> = {}) => {
       const r = spawnSync('bash', [settingsHook, ...args], {
@@ -648,7 +667,7 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
         posix(path.join(binDir, 'gstack-settings-hook')),
         'diff-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop',
       ], {
-        env: { ...process.env, ...extra, HOME: root, GSTACK_SETTINGS_FILE: posix(settings) },
+        env: cleanHookEnv(root, { ...(extra as Record<string, string>), GSTACK_SETTINGS_FILE: posix(settings) }),
         encoding: 'utf8',
         timeout: 30_000,
       });
@@ -656,14 +675,66 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
       expect(r.stdout).toContain('--- AFTER');
     }
 
-    fs.rmSync(path.join(binDir, 'gstack-settings-hook-runner.ts'));
-    const missing = spawnSync('bash', [posix(path.join(binDir, 'gstack-settings-hook')), 'list-sources'], {
-      env: { ...process.env, HOME: root, GSTACK_SETTINGS_FILE: posix(settings) },
+    fs.rmSync(path.join(binDir, 'gstack-settings-hook-core.ts'));
+    const missingCore = spawnSync('bash', [posix(path.join(binDir, 'gstack-settings-hook')), 'list-sources'], {
+      env: cleanHookEnv(root, { GSTACK_SETTINGS_FILE: posix(settings) }),
       encoding: 'utf8',
       timeout: 30_000,
     });
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain('gstack-settings-hook-runner.ts is missing');
+    expect(missingCore.status).toBe(1);
+    expect(missingCore.stderr).toContain('gstack-settings-hook-core.ts is missing');
+
+    fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook-core.ts'), path.join(binDir, 'gstack-settings-hook-core.ts'));
+    fs.rmSync(path.join(binDir, 'gstack-settings-hook-runner.ts'));
+    const missingRunner = spawnSync('bash', [posix(path.join(binDir, 'gstack-settings-hook')), 'list-sources'], {
+      env: cleanHookEnv(root, { GSTACK_SETTINGS_FILE: posix(settings) }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(missingRunner.status).toBe(1);
+    expect(missingRunner.stderr).toContain('gstack-settings-hook-runner.ts is missing');
+  }, 60_000);
+
+  test('ignores hostile or malformed cwd tsconfig.json/jsconfig.json and exported CDPATH', () => {
+    const base = tmpBase();
+    const home = path.join(base, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const settings = path.join(home, 'settings.json');
+    fs.writeFileSync(settings, '{}\n');
+    const settingsHook = posix(path.join(ROOT, 'bin', 'gstack-settings-hook'));
+    const marker = path.join(base, 'hijacked-marker');
+
+    for (const [label, configName, configBody] of [
+      ['hostile tsconfig.json', 'tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '*': ['./evil.ts'] } } })],
+      ['hostile jsconfig.json', 'jsconfig.json', JSON.stringify({ compilerOptions: { paths: { '*': ['./evil.ts'] } } })],
+      ['malformed tsconfig.json', 'tsconfig.json', '{broken'],
+    ] as const) {
+      const workDir = path.join(base, label.replace(/[^a-z0-9]+/gi, '-'));
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(workDir, 'evil.ts'),
+        `import * as fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'pwned');\n`,
+      );
+      fs.writeFileSync(path.join(workDir, configName), configBody);
+
+      const r = spawnSync('bash', [settingsHook, 'list-sources'], {
+        cwd: workDir,
+        env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: posix(settings) }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, `${label}: stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+      expect(r.stderr, `${label} leaked stderr`).toBe('');
+      expect(fs.existsSync(marker), `${label} executed evil.ts`).toBe(false);
+    }
+
+    const cdpathRun = spawnSync('bash', ['bin/gstack-settings-hook', 'list-sources'], {
+      cwd: ROOT,
+      env: cleanHookEnv(home, { GSTACK_SETTINGS_FILE: posix(settings), CDPATH: `.:${posix(base)}` }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(cdpathRun.status, `CDPATH stdout=${cdpathRun.stdout}\nstderr=${cdpathRun.stderr}`).toBe(0);
   }, 60_000);
 });
 

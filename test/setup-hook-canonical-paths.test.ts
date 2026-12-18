@@ -229,12 +229,20 @@ describe('setup: heal-first ordering + visibility', () => {
 });
 
 describe('gstack-settings-hook: shared runner module (dedupe key == prune predicate, Windows argv-safe)', () => {
-  test('every bun call site invokes the shared runner script file with zero inline bun -e', () => {
+  test('every bun call site invokes the shared runner script file with isolation flags and zero inline eval', () => {
     const codeLines = hookBinSrc.split('\n').filter((l) => !l.trim().startsWith('#'));
-    const evalCalls = codeLines.filter((l) => /\bbun\b.*\s(?:-e|--eval)\b/.test(l));
-    const runnerCalls = codeLines.filter((l) => l.includes('bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_HOOK_RUNNER"'));
+    const evalCalls = codeLines.filter((l) => /\bbun\b.*\s(?:-e|--eval|-p|--print)\b/.test(l));
+    const allBunCalls = codeLines.filter(
+      (l) => /\bbun\b/.test(l) && !/command -v bun\b/.test(l) && !/^\s*echo\b/.test(l),
+    );
+    const runnerCalls = codeLines.filter((l) =>
+      l.includes(
+        'bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$_SH_RUNNER_DIR/gstack-settings-hook-runner.ts"',
+      ),
+    );
     expect(evalCalls).toEqual([]);
     expect(runnerCalls.length).toBeGreaterThanOrEqual(10);
+    expect(runnerCalls.length).toBe(allBunCalls.length);
     expect(hookRunnerSrc).toContain("from './gstack-settings-hook-core.ts'");
     expect(hookRunnerSrc).not.toContain('KNOWN_HOOKS =');
   });

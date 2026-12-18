@@ -298,4 +298,51 @@ describe('settings hook preserves the resolved settings target', () => {
       await finished;
     }
   });
+
+  test('symlinked gstack-settings-hook resolves sibling runner, lock, and config helpers on mutations', () => {
+    const linkDir = path.join(root, 'symlink-bin');
+    fs.mkdirSync(linkDir, { recursive: true });
+    const hookLink = path.join(linkDir, 'gstack-settings-hook');
+    fs.symlinkSync(hook, hookLink);
+
+    const add = spawnSync(
+      'bash',
+      [hookLink, 'add-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'],
+      { env: env(), encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(add.status, `stdout=${add.stdout}\nstderr=${add.stderr}`).toBe(0);
+    const afterAdd = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterAdd.hooks.Stop).toHaveLength(1);
+
+    // Seed a live plan-tune hook and opt out via gstack-config in GSTACK_STATE_ROOT;
+    // prune-stale --repoint must resolve sibling gstack-config from the symlink target dir.
+    const oldRoot = path.join(root, 'old-root');
+    const newRoot = path.join(root, 'new-root');
+    const liveHook = path.join(oldRoot, 'plan-tune/bin/question-log-hook');
+    const newHook = path.join(newRoot, 'plan-tune/bin/question-log-hook');
+    fs.mkdirSync(path.dirname(liveHook), { recursive: true });
+    fs.mkdirSync(path.dirname(newHook), { recursive: true });
+    fs.writeFileSync(liveHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(newHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const stateRoot = path.join(root, 'state');
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.writeFileSync(path.join(stateRoot, 'config.yaml'), 'plan_tune_hooks: no\n');
+
+    const ptAdd = spawnSync(
+      'bash',
+      [hookLink, 'add-event', '--event', 'PostToolUse', '--matcher', 'AskUserQuestion', '--command', liveHook, '--source', 'plan-tune-cathedral'],
+      { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(ptAdd.status, `stdout=${ptAdd.stdout}\nstderr=${ptAdd.stderr}`).toBe(0);
+
+    const prune = spawnSync(
+      'bash',
+      [hookLink, 'prune-stale', '--repoint', newRoot],
+      { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(prune.status, `stdout=${prune.stdout}\nstderr=${prune.stderr}`).toBe(0);
+    const afterPrune = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterPrune.hooks.PostToolUse[0].hooks[0].command).toBe(liveHook);
+  });
 });
