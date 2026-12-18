@@ -478,16 +478,27 @@ export async function glOcclusion(P: Probes): Promise<ProbeFinding[]> {
 export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> {
   window.scrollTo(0, 0);
   const vw = innerWidth;
+  const key = Symbol.for('gstack.designLint.savedStyles');
+  const g = window as unknown as Record<symbol, WeakMap<Element, { raw: string | null; text: boolean; ring: boolean }>>;
+  const store = g[key] || (g[key] = new WeakMap());
   const els = items.map((item) => document.querySelector(item.path) as HTMLElement | null);
   els.forEach((el, i) => {
-    if (!el) return;
-    if (items[i].kind === 'text') { for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke', '0'], ['text-decoration-color', 'transparent']]) el.style.setProperty(k, v, 'important'); return; }
-    el.style.setProperty('outline-style', 'none', 'important');
-    el.style.setProperty('box-shadow', 'none', 'important');
+    if (!el || !el.style) return;
+    let entry = store.get(el);
+    if (!entry) {
+      entry = { raw: el.getAttribute('style'), text: false, ring: false };
+      store.set(el, entry);
+    }
+    const kind = items[i].kind === 'text' ? 'text' : 'ring';
+    entry[kind] = true;
+    const props: Array<[string, string]> = kind === 'text'
+      ? [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']]
+      : [['outline-style', 'none'], ['box-shadow', 'none']];
+    for (const [k, v] of props) el.style.setProperty(k, v, 'important');
   });
   return items.map((item, i) => {
     const el = els[i];
-    if (!el) return null;
+    if (!el || !el.style) return null;
     if (item.kind === 'text') {
       const r = el.getBoundingClientRect();
       const x = Math.max(0, r.left), y = Math.max(0, r.top + scrollY);
@@ -501,11 +512,31 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
 
 // sloplint-render pixelBehind's restore
 export function glRestore(P: Probes, items: PixelItem[]): number {
+  const key = Symbol.for('gstack.designLint.savedStyles');
+  const g = window as unknown as Record<symbol, WeakMap<Element, { raw: string | null; text: boolean; ring: boolean }>>;
+  const store = g[key];
   let n = 0;
   for (const item of items) {
     const el = document.querySelector(item.path) as HTMLElement | null;
-    if (!el) continue;
-    for (const k of ['color', 'text-shadow', '-webkit-text-stroke', 'text-decoration-color', 'outline-style', 'box-shadow']) el.style.removeProperty(k);
+    if (!el || !el.style) continue;
+    const entry = store?.get(el);
+    const kind = item.kind === 'text' ? 'text' : 'ring';
+    if (entry && entry[kind]) {
+      entry[kind] = false;
+      if (entry.raw === null) el.removeAttribute('style');
+      else el.setAttribute('style', entry.raw);
+      if (entry.text) {
+        for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']] as const) {
+          el.style.setProperty(k, v, 'important');
+        }
+      }
+      if (entry.ring) {
+        for (const [k, v] of [['outline-style', 'none'], ['box-shadow', 'none']] as const) {
+          el.style.setProperty(k, v, 'important');
+        }
+      }
+      if (!entry.text && !entry.ring) store.delete(el);
+    }
     n++;
   }
   window.scrollTo(0, 0);

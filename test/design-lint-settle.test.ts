@@ -27,8 +27,8 @@ function tmpPage(html: string): { dir: string; file: string } {
   return { dir, file };
 }
 
-/** Step indices of one measuring pass: 0 installs the probes, 1 is setup, 2..13 the twelve measures (13 is the focus walk). */
-const SETUP = 1, FIRST = 2, FOCUS = 13;
+/** Step indices of one measuring pass: 0 installs the probes, 1 is setup, 2..14 the thirteen measures (14 is the focus walk). */
+const SETUP = 1, FIRST = 2, FOCUS = 14;
 
 type Patch = (evals: Record<number, string>, spec: RenderSpec) => void;
 
@@ -165,7 +165,7 @@ describe('design-lint render settled without a browser: waivers through lint()',
 
   test('a polish render tell is settled by the page claim at waived', async () => {
     const { dir } = tmpPage(PAGE('<!-- gstack-lint-disable text-sliver: the ledger margin column is a sliver by design of the paper form -->\n'));
-    const r = await lint([dir], { cwd: dir, render: true, warn: () => {}, run: runner((ev) => { ev[FIRST + 7] = JSON.stringify([{ rule: 'text-sliver', grade: 'fail', evidence: 'a 90px column' }]); }) });
+    const r = await lint([dir], { cwd: dir, render: true, warn: () => {}, run: runner((ev) => { ev[FIRST + 8] = JSON.stringify([{ rule: 'text-sliver', grade: 'fail', evidence: 'a 90px column' }]); }) });
     expect(byRule(r.findings, 'waiver')).toEqual([]);
     expect(byRule(r.findings, 'text-sliver').map((f) => [f.grade, f.source])).toEqual([['waived', 'render']]);
     expect(r.summary.polish).toBe(0);

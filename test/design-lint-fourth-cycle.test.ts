@@ -202,7 +202,7 @@ describe('design-lint fourth cycle: rule judgement', () => {
 
 describe('design-lint fourth cycle: render answers of the wrong shape', () => {
   const PAGE = HEAD + '</head><body><main><h1>t</h1><p>Body.</p></main></body></html>';
-  const SETUP = 1, FIRST = 2, FOCUS = 13;
+  const SETUP = 1, FIRST = 2, FOCUS = 14;
   const runner = (patch: (evals: Record<number, string>, spec: RenderSpec) => void): Runner => async (spec: RenderSpec): Promise<RenderResult> => {
     const evals: Record<number, string> = { [SETUP]: '{"lost":[]}' };
     for (let i = FIRST; i <= FOCUS; i++) evals[i] = '[]';
@@ -265,7 +265,7 @@ describe('design-lint fourth cycle: never-waivable classes refuse by class befor
 describe('design-lint fourth cycle: the pixel pass with a readable screenshot', () => {
   const PAGE = HEAD + '</head><body><main><h1>t</h1><p class="faint">Body.</p><a href="#">Go</a></main></body></html>';
   const SWATCH = path.join(path.resolve(import.meta.dir, '..'), 'test', 'fixtures', 'design-lint', 'render', 'swatch.png');
-  const SETUP = 1, FIRST = 2, FOCUS = 13;
+  const SETUP = 1, FIRST = 2, FOCUS = 14;
 
   test('a contrast claim is dropped when the pixels behind it clear the threshold, rewritten when they confirm it, and a weak ring that clears on the pixels around it is dropped', async () => {
     // swatch.png is 8x8, red on the left half and blue on the right; the page rects are in CSS pixels, scaled to the screenshot by its width

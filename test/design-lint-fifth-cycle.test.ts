@@ -147,7 +147,7 @@ describe('design-lint fifth cycle: waivers per sheet and the untested cells', ()
 describe('design-lint fifth cycle: render answers of the wrong shape, field by field', () => {
   const PAGE = HEAD + '</head><body><main><h1>t</h1><p class="faint">Body.</p><a href="#">Go</a></main></body></html>';
   const SWATCH = path.join(path.resolve(import.meta.dir, '..'), 'test', 'fixtures', 'design-lint', 'render', 'swatch.png');
-  const SETUP = 1, FIRST = 2, FOCUS = 13;
+  const SETUP = 1, FIRST = 2, FOCUS = 14;
   const SCROLL = { rule: 'horizontal-scroll', grade: 'fail', evidence: 'the hero overflows' };
   type Patch = (evals: Record<number, string>, spec: RenderSpec) => void;
   const runner = (patch: Patch, stdout = ''): Runner => async (spec: RenderSpec): Promise<RenderResult> => {
