@@ -12,12 +12,12 @@ up front. A STOP or decision this file does not cover: read `ship/SKILL.md` at t
 
 **Calls.** One pass with no fixes is 9 calls: Phases 1-8 and the report; at most 12 with STOP/repeat, plus a keep-alive per 200 s waited under ~80 min (longer: one wait; no 10-15m polls).
 
-**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. The pass's own note keeps the reader pair (`--dispatched-at <R>
---dispatched-credits <C> --readers <n>`) and, under `--token-cap`, `verdict=stop`: the one stop check. Size one upfront cap; on stop audit evidence and route routine caps to Captain.
+**Budget: start and close only.** `gstack-ship-budget start --mode observe` logs start, Step 22 `close` end (R and C are host readings; Capy: `cost.tokens`, `cost.credits`). No note per program, no check per step, no reservation, no meter-only call, no handoff. No default cap; the pass note keeps the reader pair (`--dispatched-at <R>
+--dispatched-credits <C> --readers <n>`) and, under explicit `--token-cap`, `verdict=stop`: the one stop check (audit evidence first; never an owner picker).
 
 **Waits.** No call waits past 200 s: a program returns what still runs 200 s after its first line; the next
 call resumes the poll. Lanes, pregate, `finish` run in background; after a restart, rerun the same command. Never end the turn while
-readers run. Never hand-poll subagent_list/subagent_get/pr_get_checks across turns: use one wait for ops/CI or the pass program. A small waiting child saves nothing. Past 100 minutes: `STOP: past 100 minutes` (`stop.json`). Returns:
+readers run. Never hand-poll subagent_list/subagent_get/pr_get_checks across turns: use one wait for ops/CI or the pass program. A small waiting child saves nothing. Elapsed clock is observational (`CLOCK:`, never stops). Returns:
 ≤32 KB per program; split longer reads at headings, each byte once, before first use: phase programs
 end with `gstack-ship-parts next --run <run dir> --phase <n+1> --room <32000 - its output>`; on
 `NEXT: parts` run it alone.
@@ -43,7 +43,7 @@ Install check, this file.
 line. `ship_lanes_from`: push early (`sections/tests.md#ci-carry`). Lane passes on `tests_ran: N`, exit 0 (`0` = ZERO-RUN; `unknown` = count unavailable).
 In-branch failures stop; after a repair rerun `--tests-only`.
 `requires-remote` needs `gstack-pregate clear` before Step 18. Prompt/eval edits: run eval selector + pre-merge (detached >30m); else `evals: none affected`.
-Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p> --hops <n>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, `cap_usd`/`next_hops`). Step 6.5 runs only if `gstack-greptile-early detect` finds
+Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base origin/<base> --builder-provider <p>` (keep review plan's outside voice; `review_model_id` if `review_cross_family`, explicit `--cap-usd` if set). Step 6.5 runs only if `gstack-greptile-early detect` finds
 Greptile. Then `gstack-ship-preflight --audit --base <base> --out <run dir>` writes the diff once
 (`CONTEXT:`) and the TODOS.md items on touched paths (`TODOS:`); prints the coverage map,
 plan candidates and `READER: coverage=<needed|none> plan=<needed|none>`; Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`.

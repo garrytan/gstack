@@ -1,1 +1,0 @@
-- Serialize branch review round ledger read-modify-write mutations across `lib/branch-review-starts.ts` and `lib/branch-review-rounds.ts` with `withFileLock` and `atomicWriteSync`, adding `withLedgerFileLock` and `updateLedgerFileJson` with clean stale-lock reclamation and fail-closed lock-contention handling in `recordCapRefusal` and `recordDispatchedRound`.

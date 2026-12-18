@@ -35,11 +35,11 @@ by a daily pass; nothing is retried into green.
   destructive or irreversible, and shipping past a genuine review blocker unless crew policy
   explicitly delegates that ruling. Every answer is recorded in the owner's words.
 - **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
-  lanes on disjoint files with one total upfront budget (build, review/verification,
-  closeout and restart), keeps the rules file, the digest and the notes, validates READYs,
+  lanes on disjoint files with observational spend tracking (no default agent-imposed
+  dollar/token ceilings), keeps the rules file, the digest and the notes, validates READYs,
   builds and merges trains, calls slots, relays owner-only asks in the three shapes, runs
-  the flaky pass, handles routine in-scope engineering budget adjustments within crew share
-  (routing crew share gaps to the workflow/org orchestrator, never an owner picker), audits
+  the flaky pass, handles routine explicit-cap adjustments (never raising an owner picker
+  for routine engineering cost), audits
   existing valid evidence before raising any stop or ask, and decides everything that needs
   no access, credentials, explicit owner-set cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
   blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
@@ -167,8 +167,8 @@ independent review, CI (via early push), and host preparation instead of seriali
 independent steps, and bind every check, review, and receipt to exact revisions (commit,
 tree, and head SHAs) so stale evidence never clears a newer head.
 
-A lane works under outcome-level authority with one total upfront budget inside existing
-gates, surfacing only genuine owner-only exceptions. It edits only the files it was given.
+A lane works under outcome-level authority inside existing
+gates with observational spend tracking (no default agent-imposed dollar/token cap), surfacing only genuine owner-only exceptions. It edits only the files it was given.
 The controller keeps the ownership list in the digest's **In progress**; a lane that needs
 a file another live lane owns tells the controller, who routes it, and never edits it
 itself. Everything crosses the crew through the controller (cross-thread questions,
@@ -253,31 +253,20 @@ cheap:
 - **Start card.** Once the install check passes, a lane reads
   [lane-card.md](../../capy/skill/gstack/lane-card.md) instead of the rest of the gstack
   skill's SKILL.md. It still reads the SKILL.md sections on /gstack-ship before it ships.
-- **Tail check and upfront budget.** Brief each lane with one total upfront budget
-  covering build, review/verification, closeout and restart rather than tiny fragmented
-  sub-caps that cause mid-flight cost escalations. When a lane's spend passes twice the
-  crew's median lane spend per merged PR, it writes `handoffs/<code>/next.md` in the
-  controller's drive (what is done, what is left and what finishing costs), audits existing
-  receipts, prior findings (including triaged notes) and CI, and tells the controller in one
-  line. The controller decides whether the lane continues, adjusts its internal cap within
-  crew share, rotates to a fresh lane starting from that file, or parks. This sits below the
-  crew's hard spend stop (a per-PR figure in the controller's rules), where the lane audits
-  what spend bought, diagnoses any waste or defect (deferring fixes that need more budget
-  until authorized resume), and asks the controller (or the workflow/org
-  orchestrator on a share gap), never an owner picker; only explicit owner-set caps, external
-  spend or the single-thread heads-up figure escalate to the owner. Spend is the thread's
-  list-price meter, never a token count.
+- **Observational spend tracking.** Work under outcome-level authority within existing
+  gates with no agent-imposed dollar/token stops, 2x-median spend pauses, or routine
+  spend escalations. Audit existing receipts, prior findings (including triaged notes)
+  and CI before raising any blocker or explicit-cap ask, and never raise an owner picker
+  for routine internal engineering cost; only explicit owner-set caps, external spend
+  limits, or the nonblocking single-thread heads-up notice escalate to the owner. Spend
+  is tracked on the thread's list-price meter, never used as an automatic stop ceiling.
 - **Keep the PR to the end.** A lane keeps its PR until it merges or closes and hands
-  off only at that boundary, never mid-PR on a token count. When its own tokens pass
-  500M, it checks in with the controller once, then carries on unless told otherwise.
-  Standing threads that wake on every event (merge lanes, watchers, an automation's
-  standing thread) rotate at 250M own tokens or 3 days. Look at any subagent past 50M,
-  and never reuse one across PRs ([/runaway-stopper](../../runaway-stopper/SKILL.md)).
-  These lines are half their figures before 2026-11-15, because Capy's token counts have
-  read about half what they did since then for the same work. Why: every handoff wakes the
-  controller, whose tokens cost about 1.7 times a lane's, and handoffs are where orphaned
-  PRs came from. One PR went through four threads in eight hours (about 103k credits) on
-  per-thread token stops and was still a draft.
+  off only at that boundary, never mid-PR on a token count. Inspect threads and subagents
+  on concrete evidence of stalls or loops using
+  [/runaway-stopper](../../runaway-stopper/SKILL.md)'s observational telemetry (no default
+  token, age, empty-wake, or review-round stop ceilings), and never reuse a subagent
+  across PRs. Why: unnecessary token-count handoffs wake the controller and are where
+  orphaned PRs came from.
 - **Subagents earn their context.** A lane starts a subagent only for parallel work whose
   context can be thrown away, a fresh-eyes review, or a model from another family. It
   never starts one to run a step of its own procedure (a test run, a rebase, a report),
@@ -324,12 +313,12 @@ the work's issue.
 Why: a crew thread once created a thread in another project directly. That thread ran
 outside every crew, so no Captain briefed it, tracked it or could archive it.
 
-**Finish before starting.** The Captain starts no new fix thread in a repository while
-more than 10 finished PRs (green, reviewed, waiting only to merge) sit in that
-repository's queue. It merges or closes them first, closing only as landed, superseded or
-dropped ([No orphaned work](#no-orphaned-work)). Severe hotfixes are exempt: security, data
-loss, a red main or a broken install. Why: a finished PR that waits goes stale and
-conflicting, and each new fix thread adds to a queue nobody is clearing.
+**Finish before starting.** The Captain drains finished PRs (green, reviewed, waiting
+only to merge) in a repository before starting routine new fix threads there. It merges
+or closes them first, closing only as landed, superseded or dropped
+([No orphaned work](#no-orphaned-work)). Severe hotfixes are exempt: security, data loss,
+a red main or a broken install. Why: a finished PR that waits goes stale and conflicting,
+and each new fix thread adds to a queue nobody is clearing.
 
 ## No orphaned work
 
@@ -1014,39 +1003,33 @@ rerun reports its spend.
 ## Spend ceilings and self-correction sweeps
 
 A crew that adds up its spend only after the week ends finds the waste a week late. Three
-standing habits catch it while it can still be stopped: a weekly ceiling, a daily spend
-audit with a stall check, and a blind self-audit by other model families. Which model a
+standing habits keep spend visible without agent-imposed pauses: explicit owner-configured
+ceilings when set, a daily observational spend audit, and a blind self-audit by other model families. Which model a
 thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)
 holds the task-class routing defaults and [when to pay for the frontier tier](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
 has the break-even check.
 
-**The weekly ceiling.** The owner sets one weekly ceiling for the account and splits it
-into crew shares. Each controller copies the [spend-ceiling template](../../captain/templates/spend-ceiling.md)
-into its drive and names it in `CREW.md`'s `SPEND` parameter.
+**Observational spend tracking and explicit owner caps.** Crews track spend
+observationally with no agent-imposed weekly-share pauses or default dollar/token stops,
+while strictly preserving explicit owner-set caps, frozen study budgets, external spend
+limits, and provider/account ceilings. When the owner configures an explicit ceiling in
+the [spend-ceiling template](../../captain/templates/spend-ceiling.md), name it in
+`CREW.md`'s `SPEND` parameter.
 
 - Count the host's list-price cost per thread, archived threads included (on Capy,
   `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
   nothing and hides the real spend.
-- Size one total upfront budget per lane (build, review/verification, closeout and restart)
-  instead of fragmented sub-caps, and audit existing receipts, prior findings (including
-  triaged notes), CI and remaining work before raising any stop or budget ask. Routine
-  internal token/dollar adjustments within the crew's share are the controller's call, never
-  an owner decision prompt.
-- At 75% and at 100% of the crew's share, route status and any zero-sum share request to
-  the workflow/org orchestrator (or the owner when no orchestrator exists, for awareness rather than an owner picker for routine spend). At 100% the crew finishes its open
-  PRs and starts no new threads until the week resets. Severe hotfixes (security, data
-  loss, a red main, a broken install) are exempt.
-- Shares move between crews only zero-sum through the workflow/org orchestrator (or the owner when no orchestrator exists): one crew's
-  share goes up only when another's goes down by the same amount, and the account ceiling
-  rises only on the owner's word.
-- Give the owner a heads-up before any one thread passes the template's single-thread
-  figure (or before crossing an explicit owner-set cap or external spend limit); below it,
-  nobody asks the owner for routine internal engineering cost.
+- Audit existing receipts, prior findings (including triaged notes), CI and remaining work
+  before raising any blocker or explicit-cap ask, and never raise an owner picker for
+  routine internal engineering cost.
+- Give the owner a single nonblocking heads-up before any one thread crosses the
+  template's single-thread heads-up figure, and stop only on explicit owner-set caps,
+  frozen study caps, external spend limits, or provider/account ceilings.
 - Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
   running on any other route is reported the same day, because it means a setting moved.
 
-gstack cannot read a host's cost data, so the ceiling is a rule plus a copy-paste check in
-the template, not a meter.
+gstack cannot read a host's cost data, so spend tracking is a copy-paste audit check in
+the template, not an automatic stop meter.
 
 **The daily spend audit.** Once a day the controller, or an automation thread in its crew,
 runs the program in the [spend-audit template](../../captain/templates/spend-audit.md) and
@@ -1059,8 +1042,9 @@ saves the filled template as `reports/spend-audit-<date>.md`:
    sit in their own column beside it and are never folded in, because almost every
    cache-heavy agent thread passes 100x once they are. The ratio is a starting point:
    calibrate it on one week of the crew's own threads before acting on it.
-3. Standing threads rotate at 250M own tokens or 3 days, as [Lane context](#lane-context)
-   says; the audit lists any thread past either.
+3. Run [/runaway-stopper](../../runaway-stopper/SKILL.md) observationally to list top
+   spend threads, cold/empty-wake ratios, and genuine stalls (no default 250M or 3-day
+   rotation stop).
 4. Stall check: every thread idle 8 hours or more gets one label: should have continued
    (send its next step), waiting on people (name who and for what) or parked on purpose
    (name what wakes it). A thread holding an open PR is never flagged for archiving

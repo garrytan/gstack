@@ -498,7 +498,7 @@
       "name": "runaway-stopper",
       "dir": "runaway-stopper",
       "pack": "ops",
-      "description": "Find runaway Capy threads and subagents, stop or rotate them safely, and prevent repeats. Use for: find runaway threads, stop runaway jobs. (gstack)",
+      "description": "Observe Capy thread/subagent spend and stalls; stop or rotate stuck jobs safely. Use for: find runaway threads, stop runaway jobs. (gstack)",
       "path": "runaway-stopper/SKILL.md",
       "template_path": "runaway-stopper/SKILL.md.tmpl"
     },
