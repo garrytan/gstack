@@ -120,7 +120,8 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         for (const f of Array.isArray(rec.findings) ? rec.findings : []) {
           if (!f || typeof f !== "object") continue;
           const d = typeof f.disposition === "string" ? f.disposition.trim().toLowerCase() : "";
-          if (f.gate !== undefined || f.gate_id !== undefined || !RAW_FINDING_DISPOSITIONS.has(d)) delete f.disposition;
+          const activeGate = f.gate === true || (typeof f.gate === "string" && f.gate.trim().length > 0) || (typeof f.gate_id === "string" && f.gate_id.trim().length > 0);
+          if (activeGate || !RAW_FINDING_DISPOSITIONS.has(d)) delete f.disposition;
         }
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);

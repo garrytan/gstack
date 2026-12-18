@@ -14,10 +14,11 @@ import {
   isZeroCount, mergedFileHasReopenedOrGate, parseTreeSha, resolveSafeFile, rowTimeMs,
   sha256Bytes, validScope, type Row,
 } from './review-clean-row-dedupe';
-import { promptHash } from './review-brief-check';
+import { familyOf, unprovenCoverage } from './outside-voice-record';
+import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
 import { canonicalPath, classifyLedgerEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
-import { positivePassNumber } from './review-ledger-id';
+import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
 import { verifySlices } from './review-slices';
 import { isWorkdirClean, type ReviewStagesReport } from './review-stages-validate';
@@ -177,6 +178,8 @@ function collectReaderExcludes(readers: readonly PassReader[]): Map<string, stri
   return map;
 }
 
+const normChecklist = (c: string): string => (c === 'cross-cutting' ? 'red-team' : c);
+
 function exclusionsCompatible(
   priorPassKeys: readonly string[], priorReaderExcludes: ReadonlyMap<string, string>, priorCov: PassCoverage,
   latestPassKeys: readonly string[], latestReaderExcludes: ReadonlyMap<string, string>, latestCov: PassCoverage,
@@ -185,26 +188,33 @@ function exclusionsCompatible(
   const latestKeySet = new Set(latestPassKeys);
   if (latestKeySet.size !== 1 || priorPassKeys.some(pk => pk !== [...latestKeySet][0])) return false;
   const coversEx = (latestEx: string | undefined, priorEx: string) => latestEx !== undefined && (latestEx === priorEx || latestEx === '');
-  const checklistEx = (c: string): string | undefined => (c === 'red-team'
-    ? (latestReaderExcludes.get('red-team') ?? (latestCov.checklists.has('red-team') ? latestReaderExcludes.get('specialist-batched') : latestReaderExcludes.get('specialist/red-team')))
-    : (latestCov.checklists.has(c) && latestReaderExcludes.has('specialist-batched') ? latestReaderExcludes.get('specialist-batched') : latestReaderExcludes.get(`specialist/${c}`)));
+  const checklistEx = (raw: string): string | undefined => {
+    const c = normChecklist(raw);
+    if (c === 'red-team') {
+      return latestReaderExcludes.get('red-team')
+        ?? (latestCov.batchedChecklists.has('red-team') ? latestReaderExcludes.get('specialist-batched') : latestReaderExcludes.get('specialist/red-team'));
+    }
+    return latestCov.batchedChecklists.has(c) && latestReaderExcludes.has('specialist-batched')
+      ? latestReaderExcludes.get('specialist-batched') : latestReaderExcludes.get(`specialist/${c}`);
+  };
   for (const [role, priorEx] of priorReaderExcludes) {
     const direct = latestReaderExcludes.get(role);
     if (direct !== undefined) {
       if (!coversEx(direct, priorEx)) return false;
       if (role === 'specialist-batched') {
-        for (const c of priorCov.checklists) if (!latestCov.checklists.has(c) && !coversEx(checklistEx(c), priorEx)) return false;
+        for (const c of priorCov.batchedChecklists) if (!latestCov.batchedChecklists.has(c) && !coversEx(checklistEx(c), priorEx)) return false;
       } else if (role === 'adversarial-native') {
         for (const c of priorCov.adversarialChecklists) if (!latestCov.adversarialChecklists.has(c) && !coversEx(checklistEx(c), priorEx)) return false;
       }
       continue;
     }
-    if (role.startsWith('specialist/') && latestReaderExcludes.has('specialist-batched')) {
-      if (!coversEx(latestReaderExcludes.get('specialist-batched'), priorEx)) return false;
+    if (role.startsWith('specialist/')) {
+      const name = normChecklist(role.slice('specialist/'.length));
+      if (!coversEx(checklistEx(name), priorEx)) return false;
       continue;
     }
-    if (role === 'specialist-batched' && priorCov.checklists.size > 0) {
-      for (const c of priorCov.checklists) if (!coversEx(checklistEx(c), priorEx)) return false;
+    if (role === 'specialist-batched' && priorCov.batchedChecklists.size > 0) {
+      for (const c of priorCov.batchedChecklists) if (!coversEx(checklistEx(c), priorEx)) return false;
       continue;
     }
     return false;
@@ -213,12 +223,12 @@ function exclusionsCompatible(
 }
 
 interface PassCoverage {
-  roles: Set<string>; checklists: Set<string>; fullProfileBatchedChecklists: Set<string>;
+  roles: Set<string>; checklists: Set<string>; batchedChecklists: Set<string>; fullProfileBatchedChecklists: Set<string>;
   adversarialChecklists: Set<string>; fullProfileAdversarialChecklists: Set<string>;
   targetedClasses: Set<string>; auditReaders: Set<string>; outsideDocsOnly: boolean; fullProfileRoles: Set<string>;
 }
 const emptyCoverage = (): PassCoverage => ({
-  roles: new Set(), checklists: new Set(), fullProfileBatchedChecklists: new Set(),
+  roles: new Set(), checklists: new Set(), batchedChecklists: new Set(), fullProfileBatchedChecklists: new Set(),
   adversarialChecklists: new Set(), fullProfileAdversarialChecklists: new Set(),
   targetedClasses: new Set(), auditReaders: new Set(), outsideDocsOnly: false, fullProfileRoles: new Set(),
 });
@@ -232,12 +242,12 @@ function foldExecutedReaderCoverage(cov: PassCoverage, r: PassReader, renderedEv
   const isFullProfile = mode === 'require' ? (manifestFull || ledgerFull) : (manifestFull && ledgerFull);
   if (isFullProfile) cov.fullProfileRoles.add(rk);
   if (r.role === 'specialist-batched' && Array.isArray(r.checklists)) {
-    for (const c of r.checklists) { const s = String(c); cov.checklists.add(s); if (isFullProfile) cov.fullProfileBatchedChecklists.add(s); }
+    for (const c of r.checklists) { const s = normChecklist(String(c)); cov.checklists.add(s); cov.batchedChecklists.add(s); if (isFullProfile) cov.fullProfileBatchedChecklists.add(s); }
   }
   if (r.role === 'adversarial-native' && Array.isArray(r.checklists)) {
-    for (const c of r.checklists) { const s = String(c); cov.adversarialChecklists.add(s); if (isFullProfile) cov.fullProfileAdversarialChecklists.add(s); }
+    for (const c of r.checklists) { const s = normChecklist(String(c)); cov.adversarialChecklists.add(s); if (isFullProfile) cov.fullProfileAdversarialChecklists.add(s); }
   }
-  if (r.role === 'specialist' && r.name) cov.checklists.add(r.name);
+  if (r.role === 'specialist' && r.name) cov.checklists.add(normChecklist(r.name));
   const rClasses = Array.isArray(r.classes) ? r.classes.map(String) : [];
   const eClasses = Array.isArray(renderedEv?.classes) ? renderedEv.classes.map(String) : null;
   const effectiveClasses = mode === 'require'
@@ -251,58 +261,39 @@ function foldExecutedReaderCoverage(cov: PassCoverage, r: PassReader, renderedEv
   }
 }
 
-function foldUnmanifestedPriorLedger(cov: PassCoverage, evs: LedgerEvent[], manifested: ReadonlySet<string>): void {
+function foldPriorAuditOrRejectUnmanifested(cov: PassCoverage, evs: LedgerEvent[], manifested: ReadonlySet<string>): boolean {
   const qEvs = supersededEventIndices(evs);
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i]!;
     if (qEvs.has(i) || (e.event !== 'rendered' && e.event !== 'output') || typeof e.reader !== 'string' || manifested.has(e.reader)) continue;
     const baseReader = e.reader.replace(/#\d+\/\d+$/, '');
     if (baseReader.startsWith('audit/')) { cov.auditReaders.add(baseReader); continue; }
-    const role = typeof e.role === 'string' ? e.role : roleOf(baseReader);
-    const rk = role === 'specialist' && typeof e.name === 'string' ? `specialist/${e.name}` : baseReader;
-    cov.roles.add(rk);
-    if (e.brief_profile !== 'light-reliability') cov.fullProfileRoles.add(rk);
-    if (role === 'specialist' && typeof e.name === 'string') cov.checklists.add(e.name);
-    if (Array.isArray(e.classes)) for (const c of e.classes) cov.targetedClasses.add(String(c));
-    if (rk === 'outside-voice' && e.brief_scope === 'docs') cov.outsideDocsOnly = true;
+    return false;
   }
+  return true;
 }
 
 function latestCoversPriorCoverage(prior: PassCoverage, latest: PassCoverage): boolean {
   if (!prior.roles.size || !latest.roles.size || (!prior.outsideDocsOnly && latest.outsideDocsOnly)) return false;
-  const checklistCovered = (c: string) => latest.checklists.has(c) || (c === 'red-team' && latest.roles.has('red-team'));
-  const fullChecklistCovered = (c: string) => latest.fullProfileBatchedChecklists.has(c) || (c === 'red-team' && latest.fullProfileRoles.has('red-team'));
+  const checklistCovered = (raw: string) => { const c = normChecklist(raw); return latest.checklists.has(c) || (c === 'red-team' && latest.roles.has('red-team')); };
+  const fullChecklistCovered = (raw: string) => { const c = normChecklist(raw); return latest.fullProfileBatchedChecklists.has(c) || latest.fullProfileRoles.has(`specialist/${c}`) || (c === 'red-team' && latest.fullProfileRoles.has('red-team')); };
   for (const role of prior.roles) {
     if (role === 'specialist-batched') {
-      const ok = prior.checklists.size > 0 && (
-        (latest.roles.has('specialist-batched') && [...prior.checklists].every(checklistCovered))
-        || [...prior.checklists].every(c => latest.roles.has(`specialist/${c}`) || (c === 'red-team' && latest.roles.has('red-team')))
-      );
-      if (!ok) return false;
+      if (!prior.batchedChecklists.size || ![...prior.batchedChecklists].every(checklistCovered)) return false;
     } else if (role.startsWith('specialist/')) {
-      const name = role.slice('specialist/'.length);
-      if (!latest.roles.has(role) && !(latest.roles.has('specialist-batched') && latest.checklists.has(name))) return false;
+      if (!checklistCovered(role.slice('specialist/'.length))) return false;
     } else if (!latest.roles.has(role)) return false;
   }
   for (const c of prior.checklists) if (!checklistCovered(c)) return false;
-  for (const c of prior.adversarialChecklists) {
-    const covered = latest.adversarialChecklists.has(c) || (c === 'red-team' ? latest.roles.has('red-team') : (latest.checklists.has(c) || latest.roles.has(`specialist/${c}`)));
-    if (!covered) return false;
-  }
-  for (const c of prior.fullProfileAdversarialChecklists) {
-    const covered = latest.fullProfileAdversarialChecklists.has(c) || (c === 'red-team' ? latest.fullProfileRoles.has('red-team') : (latest.fullProfileBatchedChecklists.has(c) || latest.fullProfileRoles.has(`specialist/${c}`)));
-    if (!covered) return false;
-  }
+  for (const c of prior.adversarialChecklists) if (!latest.adversarialChecklists.has(c) && !checklistCovered(c)) return false;
+  for (const c of prior.fullProfileAdversarialChecklists) if (!latest.fullProfileAdversarialChecklists.has(c) && !fullChecklistCovered(c)) return false;
   for (const cls of prior.targetedClasses) if (!latest.targetedClasses.has(cls)) return false;
   for (const audit of prior.auditReaders) if (!latest.auditReaders.has(audit)) return false;
   for (const fullRole of prior.fullProfileRoles) {
     if (fullRole === 'specialist-batched') {
-      const batchedOk = latest.fullProfileRoles.has('specialist-batched') && prior.fullProfileBatchedChecklists.size > 0 && [...prior.fullProfileBatchedChecklists].every(fullChecklistCovered);
-      const indOk = prior.checklists.size > 0 && [...prior.checklists].every(c => latest.fullProfileRoles.has(`specialist/${c}`) || (c === 'red-team' && latest.fullProfileRoles.has('red-team')));
-      if (!batchedOk && !indOk) return false;
+      if (!prior.fullProfileBatchedChecklists.size || ![...prior.fullProfileBatchedChecklists].every(fullChecklistCovered)) return false;
     } else if (fullRole.startsWith('specialist/')) {
-      const name = fullRole.slice('specialist/'.length);
-      if (!latest.fullProfileRoles.has(fullRole) && !(latest.fullProfileRoles.has('specialist-batched') && latest.fullProfileBatchedChecklists.has(name))) return false;
+      if (!fullChecklistCovered(fullRole.slice('specialist/'.length))) return false;
     } else if (!latest.fullProfileRoles.has(fullRole)) return false;
   }
   return true;
@@ -364,7 +355,9 @@ function checkOutsideVoiceOutputEvents(evs: LedgerEvent[], executedReaders: Read
     const o = byReader.get(r);
     if (!o || o.review !== true || (typeof o.unavailable === 'string' && o.unavailable.trim())) return false;
     const p = o.outside && typeof o.outside === 'object' ? o.outside as Row : null;
-    if (!p || p.reported || typeof p.family !== 'string' || !p.family || p.family === 'unknown' || typeof p.native_family !== 'string' || !p.native_family || p.native_family === 'unknown' || p.family === p.native_family) return false;
+    if (!p || p.reported || typeof p.model !== 'string' || !p.model.trim() || typeof p.family !== 'string' || !p.family.trim()) return false;
+    if (unprovenCoverage({ model: p.model, family: p.family, native_family: typeof p.native_family === 'string' ? p.native_family : undefined }) !== undefined) return false;
+    if (typeof p.native_model === 'string' && p.native_model.trim() && familyOf(p.native_model) !== p.native_family) return false;
   }
   return true;
 }
@@ -406,8 +399,10 @@ function verifyLatestPass(
     const slotReaders = new Map<string, PassReader>();
     for (const r of slot.manifest.readers) {
       if (r.prompt_file && !r.quarantined && !r.superseded_by) {
-        if (r.state !== 'collected' || parseTreeSha(r.tree) !== expectedTree) return null;
-        if (typeof r.output === 'string' && r.output && !isRealInside(r.output, runDirReal, true)) return null;
+        if (r.state !== 'collected' || parseTreeSha(r.tree) !== expectedTree || typeof r.output !== 'string' || !r.output.trim()) return null;
+        const outReal = isRealInside(r.output, runDirReal, true);
+        if (!outReal) return null;
+        try { if (!checkReviewedTree(fs.readFileSync(outReal, 'utf8'), r.tree ?? expectedTree).ok) return null; } catch { return null; }
         coverage.auditReaders.add(r.reader);
       }
     }
@@ -492,12 +487,13 @@ function isRowOpenOrBlocking(row: Row, runDirReal?: string): boolean {
   return Array.isArray(row.findings) && row.findings.some((f: Row) => isOpenFindingEntry(f, false));
 }
 
-function hasOpenSiblingRowAtOrAfter(inRunRows: readonly Row[], latestRowTime: number, expectedHead: string, expectedTree: string, runDirReal: string): boolean {
+function hasOpenSiblingRowAtOrAfter(inRunRows: readonly Row[], cutoffTime: number, expectedHead: string, expectedTree: string, runDirReal: string): boolean {
   return inRunRows.some(r => {
     if (!r || !NON_REVIEW_LOOP_SKILLS.has(String(r.skill))) return false;
     const t = rowTimeMs(r);
-    const sameRev = (typeof r.commit_full === 'string' && r.commit_full.toLowerCase() === expectedHead) || parseTreeSha(r.tree) === expectedTree;
-    return (sameRev || (Number.isFinite(t) && t >= latestRowTime)) && isRowOpenOrBlocking(r, runDirReal);
+    const sameRev = (typeof r.commit_full === 'string' && r.commit_full.toLowerCase() === expectedHead)
+      || [r.tree, r.wtree, r.review_binding?.start_wtree, r.review_binding?.end_wtree].some(v => parseTreeSha(v) === expectedTree);
+    return (sameRev || (Number.isFinite(t) && t >= cutoffTime)) && isRowOpenOrBlocking(r, runDirReal);
   });
 }
 
@@ -589,7 +585,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
     for (const f of list) {
       if (!f || typeof f !== 'object' || f.duplicate_of) continue;
       const rawId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
-      const qKey = rawId && dirPrefix && !rawId.includes('/') ? `${dirPrefix}/${rawId}` : rawId;
+      const qKey = rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId;
       if (keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
       const sev = rank(f.severity);
       const isFrozenDefOut = priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
@@ -663,7 +659,7 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
       manifested.add(ledgerReaderName(r.reader));
       priorEffectiveReaders.push({ reader: r, events: slot.events });
     }
-    foldUnmanifestedPriorLedger(priorCoverage, slot.events, manifested);
+    if (!foldPriorAuditOrRejectUnmanifested(priorCoverage, slot.events, manifested)) return null;
     for (const e of slot.events) if (e.event === 'rendered' || e.event === 'output') { const t = parseTreeSha(e.tree); if (t) priorTrees.add(t); }
   }
 
@@ -765,11 +761,15 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   const baseName = base.replace(/^origin\//, '');
   const baseRef = resolveBaseRef(workdir, baseName);
   const mergeBase = baseRef ? uniqueMergeBase(workdir, baseRef, expectedHead) : null;
-  const latestRowTime = rowTimeMs(latestRow);
-  if (!baseRef || !mergeBase || !coversWholePrRow(latestRow, workdir, mergeBase, expectedHead) || hasOpenSiblingRowAtOrAfter(inRunRows, Number.isFinite(latestRowTime) ? latestRowTime : Infinity, expectedHead, expectedTree, runDirReal)) return none();
+  if (!baseRef || !mergeBase || !coversWholePrRow(latestRow, workdir, mergeBase, expectedHead)) return none();
 
   const latest = verifyLatestPass(latestEntries, runDirReal, workdir, baseName, mergeBase, expectedTree, new Set(runStages.bound.map(s => s.reader)), ledgerPasses);
   if (!latest) return none();
+  const latestTimes = [
+    ...inRunRows.filter(r => r.skill === 'review' && typeof r.pass === 'number' && r.pass === latestPassNum).map(rowTimeMs),
+    latest.earliestStart,
+  ].filter(Number.isFinite);
+  if (hasOpenSiblingRowAtOrAfter(inRunRows, latestTimes.length ? Math.min(...latestTimes) : Infinity, expectedHead, expectedTree, runDirReal)) return none();
 
   const clearedFileIndices = new Set<number>();
   const clearedFindingFiles = new Set<string>();

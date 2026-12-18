@@ -10,7 +10,7 @@ import { deriveReviewStatus, readJsonl } from './headless-artifacts';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { forbiddenPath } from './review-fetch';
 import { rank, type LedgerBlocker } from './review-ledger';
-import { positivePassNumber } from './review-ledger-id';
+import { parsePassQualifiedLedgerId } from './review-ledger-id';
 import type { Manifest } from './review-pass';
 import { spawnSync } from './spawn-sync';
 
@@ -26,10 +26,11 @@ const DOC_EXT_RE = /\.(?:md|markdown|mdx|txt|rst|adoc)$/i;
 const DOC_PREFIX_RE = /^(?:docs\/|changelog\.d\/|\.context\/)/i;
 const DOC_BASENAME_RE = /^(?:README|CHANGELOG|CONTRIBUTING|LICENSE|NOTICE|ARCHITECTURE|AUTHORS|HISTORY)(?:\.[A-Za-z0-9_-]+)?$/i;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
-const RAW_GATE_OR_REOPENED_RE = /(?:"(?:category|kind)"\s*:\s*"(?:gate|gate-integrity|prereg-with-results)"|(?:^|[\s|,(*_`[-])(?:category|kind)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:gate|gate-integrity|prereg-with-results)\b|"(?:gate|gate_id)"\s*:\s*(?!false\b|null\b|""|0\b)(?:true|"[^"\s][^"]*"|[1-9]\d*)|(?:^|[\s|,(*_`[-])(?:gate|gate_id)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?!false\b|null\b|none\b|0\b)[A-Za-z0-9_.-]+|"reopened"\s*:\s*true|(?:^|[\s|,(*_`[-])reopened[*_`]*\s*[:=][*_`]*\s*[*_`"']*true\b|"(?:action|status|disposition)"\s*:\s*"(?:reopened|new_regression)"|(?:^|[\s|,(*_`[-])(?:action|status|disposition)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:reopened|new_regression)\b|\breopened[*_`]*\s*[:=]|\b(?:gate-integrity|prereg-with-results|new_regression)\b)/i;
+const RAW_GATE_OR_REOPENED_RE = /(?:"(?:category|kind)"\s*:\s*"(?:gate|gate-integrity|prereg-with-results)"|(?:^|[\s|,(*_`[-])(?:category|kind)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:gate|gate-integrity|prereg-with-results)\b|"(?:gate|gate_id)"\s*:\s*(?!false\b|null\b|""|0\b)(?:true|"[^"\s][^"]*"|[1-9]\d*)|(?:^|[\s|,(*_`[-])(?:gate|gate_id)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?!false\b|null\b|none\b|0\b)[A-Za-z0-9_.-]+|"(?:reopened|is_regression)"\s*:\s*true|(?:^|[\s|,(*_`[-])(?:reopened|is_regression)[*_`]*\s*[:=][*_`]*\s*[*_`"']*true\b|"(?:action|status|disposition)"\s*:\s*"(?:reopened|new_regression|regression)"|(?:^|[\s|,(*_`[-])(?:action|status|disposition)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:reopened|new_regression|regression)\b|\breopened[*_`]*\s*[:=]|\b(?:gate-integrity|prereg-with-results|new_regression)\b)/i;
 
 export const isZeroCount = (v: unknown): boolean => v === undefined || v === null || v === 0;
 export const validScope = (s: unknown): boolean => typeof s === 'string' && VALID_SCOPES.has(s);
+const strictPass = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined);
 
 export function parseTreeSha(v: unknown): string | null {
   if (typeof v !== 'string') return null;
@@ -37,7 +38,7 @@ export function parseTreeSha(v: unknown): string | null {
   return SHA.test(tok) ? tok.toLowerCase() : null;
 }
 
-const LOOP_SKILLS = new Set(['review', 'review-late-defer', 'review-fix-check', 'adversarial-review', 'edge-case-audit']);
+const LOOP_SKILLS = new Set(['review', 'review-late-defer', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review']);
 
 export function rowTimeMs(r: Row): number {
   for (const v of [r?.review_binding?.started_at, r?.timestamp]) {
@@ -262,7 +263,7 @@ export function isVerifiedDerivedZeroBlockerRow(row: Row, runDirReal?: string): 
 export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {
   if (!row || typeof row !== 'object') return false;
   if (row.skill !== 'review' || row.via !== 'ship') return false;
-  if (positivePassNumber(row.pass) === undefined || !validScope(row.review_scope)) return false;
+  if (strictPass(row.pass) === undefined || !validScope(row.review_scope)) return false;
   if (row.completed !== true || row.converged !== true || row.dirty === true || row.findings_unread) return false;
   if (typeof row.commit_full !== 'string' || !SHA.test(row.commit_full)) return false;
   const tree = parseTreeSha(row.tree);
@@ -282,18 +283,15 @@ export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {
   return true;
 }
 
-function findingIdentityKeys(f: Row): string[] {
-  if (!f || typeof f !== 'object') return [];
-  const keys: string[] = [];
-  if (typeof f.ledger_id === 'string' && f.ledger_id.trim()) {
-    keys.push(`id:${f.ledger_id.trim()}`);
-    if (typeof f.fingerprint === 'string' && f.fingerprint.trim()) keys.push(`fp:${f.fingerprint.trim()}`);
-    return keys;
-  }
-  if (typeof f.fingerprint === 'string' && f.fingerprint.trim()) keys.push(`fp:${f.fingerprint.trim()}`);
-  if (typeof f.path === 'string' && f.path.trim()) keys.push(`loc:${f.path.trim()}:${f.line ?? ''}:${f.category ?? ''}`);
-  if (!keys.length) keys.push(`raw:${JSON.stringify(f)}`);
-  return keys;
+function findingIdentityKeys(f: Row, dirPrefix?: string): { strongKeys: string[]; locKeys: string[]; hasId: boolean } {
+  if (!f || typeof f !== 'object') return { strongKeys: [], locKeys: [], hasId: false };
+  const strongKeys: string[] = [], locKeys: string[] = [];
+  const rawId = typeof f.ledger_id === 'string' && f.ledger_id.trim() ? f.ledger_id.trim() : (dirPrefix && typeof f.id === 'string' && f.id.trim() ? f.id.trim() : '');
+  if (rawId) { strongKeys.push(`id:${rawId}`); if (dirPrefix && !parsePassQualifiedLedgerId(rawId)) strongKeys.push(`id:${dirPrefix}/${rawId}`); }
+  if (typeof f.fingerprint === 'string' && f.fingerprint.trim()) strongKeys.push(`fp:${f.fingerprint.trim()}`);
+  if (typeof f.path === 'string' && f.path.trim()) locKeys.push(`loc:${f.path.trim()}:${f.line ?? ''}:${f.category ?? ''}`);
+  if (!strongKeys.length && !locKeys.length) locKeys.push(`raw:${JSON.stringify(f)}`);
+  return { strongKeys, locKeys, hasId: Boolean(rawId) };
 }
 
 const sameOptField = (a: unknown, b: unknown): boolean => a === undefined || b === undefined || JSON.stringify(a) === JSON.stringify(b);
@@ -344,9 +342,17 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
   const sig = scopeSignature(group[0]!);
   let outsideVoice: unknown = undefined;
   let derivedSig: string | null = null;
+  let derivedDirPrefix: string | undefined;
   let derivedFileRows: Row[] = [];
   const canonicalFindings: Row[] = [];
-  const keyToSlot = new Map<string, number>();
+  const keyToSlots = new Map<string, Set<number>>();
+  const indexKeys = (ks: readonly string[], slot: number) => { for (const k of ks) (keyToSlots.get(k) ?? keyToSlots.set(k, new Set()).get(k)!).add(slot); };
+  const matchSlots = (strongKeys: readonly string[], locKeys: readonly string[], hasId: boolean): Set<number> => {
+    const out = new Set<number>();
+    for (const k of strongKeys) for (const s of keyToSlots.get(k) ?? []) out.add(s);
+    for (const k of locKeys) for (const s of keyToSlots.get(k) ?? []) if (!hasId || !(typeof canonicalFindings[s]?.ledger_id === 'string' && canonicalFindings[s]!.ledger_id.trim())) out.add(s);
+    return out;
+  };
   let explicitInlineRowCount = 0;
 
   for (const row of group) {
@@ -363,6 +369,7 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
         const diskRows = readVerifiedZeroBlockerRows(row.findings_file, row.findings_sha256, runDirReal);
         if (!diskRows) return null;
         derivedFileRows = diskRows;
+        derivedDirPrefix = path.basename(path.dirname(path.resolve(String(row.findings_file)))) || undefined;
       }
       derivedSig = ds;
       if ((typeof row.findings_from === 'string' && row.findings_from === row.findings_file) || !Array.isArray(row.findings) || row.findings.length === 0) continue;
@@ -371,26 +378,26 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
     explicitInlineRowCount += 1;
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') return null;
-      const keys = findingIdentityKeys(f);
-      const matchedSlots = new Set<number>(keys.map(k => keyToSlot.get(k)).filter((s): s is number => s !== undefined));
+      const { strongKeys, locKeys, hasId } = findingIdentityKeys(f);
+      const matchedSlots = matchSlots(strongKeys, locKeys, hasId);
       if (matchedSlots.size > 1) return null;
       if (matchedSlots.size === 1) {
         const slot = [...matchedSlots][0]!;
         if (!findingsCompatible(canonicalFindings[slot]!, f, false)) return null;
         canonicalFindings[slot] = { ...canonicalFindings[slot]!, ...f };
-        for (const k of keys) keyToSlot.set(k, slot);
+        indexKeys([...strongKeys, ...locKeys], slot);
       } else {
         const slot = canonicalFindings.length;
         canonicalFindings.push(f);
-        for (const k of keys) keyToSlot.set(k, slot);
+        indexKeys([...strongKeys, ...locKeys], slot);
       }
     }
   }
 
   const unmatchedDerived: Row[] = [];
   for (const df of derivedFileRows) {
-    const keys = findingIdentityKeys(df);
-    const matchedSlots = new Set<number>(keys.map(k => keyToSlot.get(k)).filter((s): s is number => s !== undefined));
+    const { strongKeys, locKeys, hasId } = findingIdentityKeys(df, derivedDirPrefix);
+    const matchedSlots = matchSlots(strongKeys, locKeys, hasId);
     if (matchedSlots.size > 1) return null;
     if (matchedSlots.size === 1) {
       if (!findingsCompatible(canonicalFindings[[...matchedSlots][0]!]!, df, true)) return null;
@@ -433,7 +440,7 @@ export function collapseVerifiedCleanPassRowsInPlace(
   const keyByChannel = options?.keyByChannel !== false;
   const cleanGroupKey = (r: Row): string | null => {
     if (r?.skill !== 'review') return null;
-    const p = positivePassNumber(r.pass);
+    const p = strictPass(r.pass);
     const head = typeof r.commit_full === 'string' && SHA.test(r.commit_full) ? r.commit_full.toLowerCase() : '';
     const tree = parseTreeSha(r.tree);
     if (p === undefined || !head || !tree) return null;
@@ -519,7 +526,8 @@ function stripPathspecPrefix(raw: string): string {
 function matchesGlobOrPath(normFile: string, rawPattern: string): boolean {
   const pat = stripPathspecPrefix(rawPattern).replace(/\\/g, '/');
   if (!pat) return false;
-  if (normFile === pat || normFile.startsWith(pat.endsWith('/') ? pat : `${pat}/`) || forbiddenPath([new Bun.Glob(pat.replace(/\/+$/, ''))], normFile)) return true;
+  if (normFile === pat || normFile.startsWith(pat.endsWith('/') ? pat : `${pat}/`) ) return true;
+  try { if (forbiddenPath([new Bun.Glob(pat.replace(/\/+$/, ''))], normFile)) return true; } catch { return true; }
   try {
     if (new Bun.Glob(pat).match(normFile)) return true;
     if (!pat.includes('/') && new Bun.Glob(pat).match(path.posix.basename(normFile))) return true;
@@ -534,8 +542,11 @@ function isPathExcludedByManifest(file: string, manifest: Manifest | undefined):
   if (fp && typeof fp === 'object' && Array.isArray(fp.forbid_paths)) {
     const forbid = fp.forbid_paths.filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0);
     if (forbid.length) {
-      const globs = forbid.map((p: string) => new Bun.Glob(stripPathspecPrefix(p).replace(/\/+$/, '')));
-      if (forbiddenPath(globs, norm) || forbid.some((p: string) => matchesGlobOrPath(norm, p))) return true;
+      try {
+        const globs = forbid.map((p: string) => new Bun.Glob(stripPathspecPrefix(p).replace(/\/+$/, '')));
+        if (forbiddenPath(globs, norm)) return true;
+      } catch { return true; }
+      if (forbid.some((p: string) => matchesGlobOrPath(norm, p))) return true;
     }
   }
   const ex = manifest.review_exclude as Row | undefined;

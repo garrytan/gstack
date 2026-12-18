@@ -1099,7 +1099,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       { event: 'output', reader: 'specialist-batched', pass: 'p1', tree: t1Full, reported_tree: t1Full, tree_ok: true, file: p1OutSpec.file, sha256: p1OutSpec.sha, review: true, ids: [], merged: path.join(p1Dir, 'merged.jsonl') },
       { event: 'rendered', reader: 'outside-voice', role: 'outside-voice', pass: 'p1', tree: t1Full, file: p1Prompt, sha256: p1Sha, diff_base: baseSha },
       { event: 'sent', reader: 'outside-voice', pass: 'p1', sha256: p1Sha },
-      { event: 'output', reader: 'outside-voice', pass: 'p1', tree: t1Full, reported_tree: t1Full, tree_ok: true, file: p1OutOv.file, sha256: p1OutOv.sha, review: true, ids: [], merged: path.join(p1Dir, 'merged.jsonl'), outside: { family: 'anthropic', native_family: 'google' } },
+      { event: 'output', reader: 'outside-voice', pass: 'p1', tree: t1Full, reported_tree: t1Full, tree_ok: true, file: p1OutOv.file, sha256: p1OutOv.sha, review: true, ids: [], merged: path.join(p1Dir, 'merged.jsonl'), outside: { provider: 'anthropic', model: 'anthropic/claude-opus-5-5', family: 'anthropic', native_model: 'google/gemini-4-neon', native_family: 'google' } },
     ], []);
 
     const p2Dir = path.join(runRoot, 'p2');
@@ -1142,7 +1142,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       { event: 'output', reader: 'outside-voice', pass: 'p2', tree: t2Full, reported_tree: t2Full, tree_ok: true, file: p2OutOvRef, sha256: refSha, review: false, ids: [], merged: path.join(p2Dir, 'merged.jsonl'), blocked_kind: 'returned_refusal', refusal_code: 'cyber_policy_refused', refusal_reason: 'cyber_policy' },
       { event: 'rendered', reader: 'outside-voice/opus-read-only', role: 'outside-voice', retry_of: 'outside-voice', pass: 'p2', tree: t2Full, file: p2Pr, sha256: p2Sha, diff_base: baseSha },
       { event: 'sent', reader: 'outside-voice/opus-read-only', pass: 'p2', sha256: p2Sha },
-      { event: 'output', reader: 'outside-voice/opus-read-only', pass: 'p2', tree: t2Full, reported_tree: t2Full, tree_ok: true, file: p2OutOv2.file, sha256: p2OutOv2.sha, review: true, ids: [], merged: path.join(p2Dir, 'merged.jsonl'), outside: { family: 'anthropic', native_family: 'google' } },
+      { event: 'output', reader: 'outside-voice/opus-read-only', pass: 'p2', tree: t2Full, reported_tree: t2Full, tree_ok: true, file: p2OutOv2.file, sha256: p2OutOv2.sha, review: true, ids: [], merged: path.join(p2Dir, 'merged.jsonl'), outside: { provider: 'anthropic', model: 'anthropic/claude-opus-5-5', family: 'anthropic', native_model: 'google/gemini-4-neon', native_family: 'google' } },
     ], []);
 
     const p1Row = {
@@ -1378,4 +1378,343 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       expect(isRealInside(leafLink, realRoot, true)).toBeNull();
     });
   }
+
+  test('pathless key isolation, unhydrated voices blockers, findingIdentityKeys locus/derived matching, strict integer pass, and prose regression regex', () => {
+    const dir = mkTmp('exact-head-p3-unit-');
+
+    // 1. Pathless non-blocking note never disposes unrecorded pathless CRITICAL or gate blockers
+    const p1Crit = cleanReviewRow({ pass: 1, status: 'issues_open', converged: false, critical: 1, findings: [{ severity: 'CRITICAL', blocking: true }] });
+    const p1Gate = cleanReviewRow({ pass: 1, status: 'issues_open', converged: false, critical: 1, findings: [{ severity: 'CRITICAL', gate: 'test-gate' }] });
+    const p2Note = cleanReviewRow({ pass: 2, timestamp: '2026-12-17T00:12:00Z', findings: [{ severity: 'LOW', blocking: false, action: 'noted' }] });
+    const critRes = summarizeReviewLoop([p1Crit, p2Note], SINCE);
+    expect(critRes.blocking_found).toBe(1);
+    expect(critRes.unrecorded).toBe(1);
+    expect(critRes.noted).toBe(1);
+    expect(critRes.fixed).toBe(0);
+    const gateRes = summarizeReviewLoop([p1Gate, p2Note], SINCE);
+    expect(gateRes.blocking_found).toBe(1);
+    expect(gateRes.unrecorded).toBe(1);
+    // Undisposed pathless CRITICAL after a fixed pathless CRITICAL resets disposed
+    const p1FixedAnon = cleanReviewRow({ pass: 1, status: 'issues_found', converged: false, findings: [{ severity: 'CRITICAL', blocking: true, action: 'fixed' }] });
+    const p2OpenAnon = cleanReviewRow({ pass: 2, status: 'issues_open', converged: false, critical: 1, timestamp: '2026-12-17T00:12:00Z', findings: [{ severity: 'CRITICAL', blocking: true }] });
+    expect(summarizeReviewLoop([p1FixedAnon, p2OpenAnon], SINCE).unrecorded).toBe(1);
+
+    // 2. Unhydrated inline pathless CRITICAL on matching adversarial-review row is not cleared by cleared hydrated Pass 1
+    const p1Judged = path.join(dir, 'p1-judged.jsonl');
+    fs.writeFileSync(p1Judged, JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', reason: 'defect' }) + '\n');
+    const p1Real = fs.realpathSync(p1Judged);
+    const p1Hyd = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', status_source: 'derived', findings_file: p1Judged, findings_from: p1Judged,
+      commit_full: HEAD, tree: TREE, wtree: TREE,
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:01:00Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [{ id: 'specialist-batched#1', severity: 'CRITICAL', status: 'open', reason: 'defect' }],
+    };
+    const p1AdvInline = {
+      skill: 'adversarial-review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+      status: 'issues_open', commit_full: HEAD, tree: TREE, wtree: TREE,
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:01:30Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [{ severity: 'CRITICAL', blocking: true }],
+    };
+    const p2Clean = cleanReviewRow({ pass: 2, commit_full: 'c'.repeat(40), tree: '3'.repeat(40), wtree: '3'.repeat(40), review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: '3'.repeat(40), end_wtree: '3'.repeat(40) } });
+    const unhydVoiceSum = summarizeReviewLoop([p1Hyd, p1AdvInline, p2Clean], SINCE, [], [], [], {
+      clearedFileIndices: new Set([0]), clearedFindingFiles: new Set([p1Real]), clearedPassNumbers: new Set([1]),
+    });
+    expect(unhydVoiceSum.unrecorded).toBe(1);
+
+    // 3. findingIdentityKeys catches conflicting ledger_id vs locus-only clean rows and matches derived judged.jsonl ids cleanly
+    const cleanId = cleanReviewRow({ findings: [{ ledger_id: 'p2/spec#1', path: 'src/a.ts', line: 10, category: 'maintainability', severity: 'LOW', blocking: false, action: 'noted' }], timestamp: '2026-12-17T01:00:00Z' });
+    const cleanLocConflict = cleanReviewRow({ findings: [{ path: 'src/a.ts', line: 10, category: 'maintainability', severity: 'LOW', blocking: false, action: 'deferred' }], timestamp: '2026-12-17T01:01:00Z' });
+    expect(dedupeVerifiedCleanPassRows([cleanId, cleanLocConflict], { runDirReal: dir, keyByChannel: true }).length).toBe(2);
+    expect(dedupeVerifiedCleanPassRows([cleanLocConflict, cleanId], { runDirReal: dir, keyByChannel: true }).length).toBe(2);
+
+    const p2Dir = path.join(dir, 'p2');
+    fs.mkdirSync(p2Dir, { recursive: true });
+    const p2DerivedFile = path.join(p2Dir, 'judged.jsonl');
+    fs.writeFileSync(p2DerivedFile, JSON.stringify({ id: 'spec#1', path: 'src/a.ts', line: 10, category: 'maintainability', severity: 'LOW', status: 'open', reason: 'minor' }) + '\n');
+    const p2DerivedSha = crypto.createHash('sha256').update(fs.readFileSync(p2DerivedFile)).digest('hex');
+    const cleanDerived = cleanReviewRow({
+      status: 'issues_open', status_source: 'derived', findings_file: p2DerivedFile, findings_sha256: p2DerivedSha,
+      findings_from: p2DerivedFile, findings_total: 1, findings_open: 1, findings_resolved: 0, issues_found: 1, unresolved: 1, critical_gaps: 0,
+      findings: [{ id: 'spec#1', path: 'src/a.ts', line: 10, category: 'maintainability', severity: 'LOW', status: 'open', reason: 'minor' }],
+      timestamp: '2026-12-17T01:00:00Z',
+    });
+    const collapsedDerived = dedupeVerifiedCleanPassRows([cleanDerived, cleanId], { runDirReal: dir, keyByChannel: true });
+    expect(collapsedDerived.length).toBe(1);
+    expect(collapsedDerived[0]!.findings.length).toBe(1);
+
+    // 4. Numeric-string pass values are rejected by clean-row validation and dedupe
+    const strPassRow = cleanReviewRow({ pass: '2' as any, timestamp: '2026-12-17T01:00:00Z' });
+    const numPassRow = cleanReviewRow({ pass: 2, timestamp: '2026-12-17T01:01:00Z' });
+    expect(isVerifiedCleanPassRow(strPassRow)).toBe(false);
+    expect(collapseVerifiedCleanPassRowsInPlace([strPassRow, numPassRow], { keyByChannel: true }).length).toBe(2);
+
+    // 5. mergedFileHasReopenedOrGate catches prose is_regression: true and status: regression
+    const mProse1 = path.join(dir, 'merged-reg1.jsonl');
+    fs.writeFileSync(mProse1, JSON.stringify({ id: 'r#1', raw: 'Finding summary (is_regression: true)' }) + '\n');
+    expect(mergedFileHasReopenedOrGate(mProse1, new Set(), dir)).toBe(true);
+    const mProse2 = path.join(dir, 'merged-reg2.jsonl');
+    fs.writeFileSync(mProse2, JSON.stringify({ id: 'r#2', raw: 'Finding summary | status: regression' }) + '\n');
+    expect(mergedFileHasReopenedOrGate(mProse2, new Set(), dir)).toBe(true);
+  });
+
+  test('fail-closed coverage gates: mixed specialist excludes, unmanifested prior readers, outside-voice model spoofing, dirty/intervening sibling rows, audit output, slash-id defers, and review-read falsy gate', () => {
+    const baseDir = mkTmp('exact-head-p3-gates-');
+    const work = path.join(baseDir, 'repo');
+    const runRoot = path.join(baseDir, 'run');
+    fs.mkdirSync(path.join(work, 'src'), { recursive: true });
+    fs.mkdirSync(runRoot, { recursive: true });
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: work, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+      return (r.stdout ?? '').trim();
+    };
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test User');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(work, 'src', 'outside.ts'), 'export const o = 1;\n');
+    git('add', '.'); git('commit', '-m', 'base');
+    const baseSha = git('rev-parse', 'HEAD');
+    git('checkout', '-b', 'feat');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 2;\n');
+    git('add', '.'); git('commit', '-m', 'p1 change');
+    const c1 = git('rev-parse', 'HEAD'), t1 = git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 3;\n');
+    git('add', '.'); git('commit', '-m', 'p2 fix');
+    const c2 = git('rev-parse', 'HEAD'), t2 = git('rev-parse', 'HEAD^{tree}');
+    const t1Full = `${t1} ${work}`, t2Full = `${t2} ${work}`;
+    const shaOf = (s: string) => promptHash(s);
+
+    const writeFixturePass = (
+      dirName: string, treeFull: string, readers: any[], events: any[], judgedRows: any[],
+    ) => {
+      const dir = path.join(runRoot, dirName);
+      fs.mkdirSync(dir, { recursive: true });
+      const merged = path.join(dir, 'merged.jsonl');
+      const judged = path.join(dir, 'judged.jsonl');
+      const ledger = path.join(dir, 'review-ledger.jsonl');
+      const manifest = path.join(dir, 'pass-manifest.json');
+      const mergedIds = judgedRows.map(j => j.id);
+      fs.writeFileSync(merged, mergedIds.map(id => JSON.stringify({ id, raw: `[CRITICAL] ${id}` })).join('\n') + (mergedIds.length ? '\n' : ''));
+      const judgedText = judgedRows.map(j => JSON.stringify(j)).join('\n') + (judgedRows.length ? '\n' : '');
+      fs.writeFileSync(judged, judgedText);
+      const judgeEv = { event: 'judge', ok: true, judged, judged_sha256: shaOf(judgedText), merged, merged_ids: mergedIds, dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 };
+      fs.writeFileSync(ledger, [...events, judgeEv].map(e => JSON.stringify(e)).join('\n') + '\n');
+      fs.writeFileSync(manifest, JSON.stringify({ version: 1, pass: dirName, base: 'main', diff_base: baseSha, next: 'full', out: dir, ledger, merged, review_exclude: { state: 'none' }, readers }, null, 2));
+      return { dir, ledger, manifest, judged, merged };
+    };
+    const mkPromptOut = (dir: string, name: string, treeFull: string) => {
+      fs.mkdirSync(dir, { recursive: true });
+      const pf = path.join(dir, `${name}.prompt.md`);
+      const of = path.join(dir, `${name}.out.txt`);
+      const pt = `prompt ${name} ${treeFull}`;
+      const ot = `REVIEWED_TREE: ${treeFull}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\nRecommendation: ship\n`;
+      fs.writeFileSync(pf, pt); fs.writeFileSync(of, ot);
+      return { pf, pSha: shaOf(pt), of, oSha: shaOf(ot) };
+    };
+    const mkEvents = (reader: string, role: string, pass: string, treeFull: string, dir: string, io: { pf: string; pSha: string; of: string; oSha: string }, extraRender?: any, extraOut?: any) => [
+      { event: 'rendered', reader, role, pass, tree: treeFull, file: io.pf, sha256: io.pSha, diff_base: baseSha, ...(extraRender ?? {}) },
+      { event: 'sent', reader, pass, sha256: io.pSha },
+      { event: 'output', reader, pass, tree: treeFull, reported_tree: treeFull, tree_ok: true, file: io.of, sha256: io.oSha, review: true, ids: [], merged: path.join(dir, 'merged.jsonl'), ...(extraOut ?? {}) },
+    ];
+    const goodOutside = { provider: 'anthropic', model: 'anthropic/claude-opus-5-5', family: 'anthropic', native_model: 'google/gemini-4-neon', native_family: 'google' };
+    const mkRow = (pass: number, commit: string, tree: string, clean: boolean, extra?: any) => ({
+      skill: 'review', via: 'ship', pass, review_scope: 'all', completed: true, converged: clean, status: clean ? 'clean' : 'issues_found',
+      commit_full: commit, tree, wtree: tree, timestamp: `2026-12-17T00:0${pass}:00Z`,
+      review_binding: { state: 'verified', started_at: `2026-12-17T00:0${pass}:00Z`, start_wtree: tree, end_wtree: tree },
+      findings: [], ...(extra ?? {}),
+    });
+    const mkStages = (readers: string[]) => ({
+      review_complete: true, workdir_clean: true, tree: t2, incomplete: [], stale: [],
+      bound: readers.map(r => ({ reader: r, stage: 'specialists', role: r, lane: 'functional', mandatory: true, status: 'bound', tree: t2 })),
+    }) as any;
+    const p1Blockers = [{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/a.ts:1' }];
+    const basePasses = [{ name: 'p1', started: 1000, fixCheck: false }, { name: 'p2', started: 2000, fixCheck: false }];
+    const runCase = (p1L: string, p2L: string, rows: any[], stages: any, blockers = p1Blockers) =>
+      computeExactHeadClearedPasses({ workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot, files: [p1L, p2L], rows, ledgers: [blockers, []], ledgerPasses: basePasses, runStages: stages });
+
+    // 1. Mixed specialist-batched + standalone specialist/security with narrower exclude refuses clearing
+    const p1Dir = path.join(runRoot, 'p1'), p2Dir = path.join(runRoot, 'p2');
+    const p1Sb = mkPromptOut(p1Dir, 'sb', t1Full), p2Sb = mkPromptOut(p2Dir, 'sb', t2Full), p2Sec = mkPromptOut(p2Dir, 'sec', t2Full);
+    const p1Base = writeFixturePass('p1', t1Full,
+      [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['security', 'testing'], diff_base: baseSha }],
+      mkEvents('specialist-batched', 'specialist-batched', 'p1', t1Full, p1Dir, p1Sb), []);
+    const p2NarrowSec = writeFixturePass('p2', t2Full, [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['testing'], diff_base: baseSha },
+      { reader: 'specialist/security', role: 'specialist', name: 'security', stage: 'specialists', state: 'collected', exclude: "-- '.' ':(exclude)src/a.ts'", diff_base: baseSha },
+    ], [
+      ...mkEvents('specialist-batched', 'specialist-batched', 'p2', t2Full, p2Dir, p2Sb),
+      ...mkEvents('specialist/security', 'specialist', 'p2', t2Full, p2Dir, p2Sec),
+    ], []);
+    expect([...runCase(p1Base.ledger, p2NarrowSec.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['specialist-batched', 'specialist/security'])).clearedPassNumbers]).toEqual([]);
+
+    // Positive control: full-profile split into specialist-batched(['testing']) + full-profile specialist/security (no exclude) clears; light-reliability specialist/security refuses
+    const p2FullSplit = writeFixturePass('p2', t2Full, [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['testing'], diff_base: baseSha },
+      { reader: 'specialist/security', role: 'specialist', name: 'security', stage: 'specialists', state: 'collected', diff_base: baseSha },
+    ], [
+      ...mkEvents('specialist-batched', 'specialist-batched', 'p2', t2Full, p2Dir, p2Sb),
+      ...mkEvents('specialist/security', 'specialist', 'p2', t2Full, p2Dir, p2Sec),
+    ], []);
+    expect([...runCase(p1Base.ledger, p2FullSplit.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['specialist-batched', 'specialist/security'])).clearedPassNumbers]).toEqual([1]);
+    const p2LightSec = writeFixturePass('p2', t2Full, [
+      { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['testing'], diff_base: baseSha },
+      { reader: 'specialist/security', role: 'specialist', name: 'security', stage: 'specialists', state: 'collected', brief_profile: 'light-reliability', diff_base: baseSha },
+    ], [
+      ...mkEvents('specialist-batched', 'specialist-batched', 'p2', t2Full, p2Dir, p2Sb),
+      ...mkEvents('specialist/security', 'specialist', 'p2', t2Full, p2Dir, p2Sec, { brief_profile: 'light-reliability' }),
+    ], []);
+    expect([...runCase(p1Base.ledger, p2LightSec.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['specialist-batched', 'specialist/security'])).clearedPassNumbers]).toEqual([]);
+
+    // cross-cutting checklist in p1 specialist-batched clears when p2 runs standalone red-team
+    const p1Cc = writeFixturePass('p1', t1Full,
+      [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['cross-cutting'], diff_base: baseSha }],
+      mkEvents('specialist-batched', 'specialist-batched', 'p1', t1Full, p1Dir, p1Sb), []);
+    const p2Rt = mkPromptOut(p2Dir, 'rt', t2Full);
+    const p2StandaloneRt = writeFixturePass('p2', t2Full,
+      [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', diff_base: baseSha }],
+      mkEvents('red-team', 'red-team', 'p2', t2Full, p2Dir, p2Rt), []);
+    expect([...runCase(p1Cc.ledger, p2StandaloneRt.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['red-team'])).clearedPassNumbers]).toEqual([1]);
+
+    // 2. Unmanifested prior-pass non-audit ledger reader fails closed
+    const p1Unman = writeFixturePass('p1', t1Full,
+      [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['testing'], diff_base: baseSha }],
+      [...mkEvents('specialist-batched', 'specialist-batched', 'p1', t1Full, p1Dir, p1Sb), ...mkEvents('specialist/security', 'specialist', 'p1', t1Full, p1Dir, p1Sb)], []);
+    expect([...runCase(p1Unman.ledger, p2FullSplit.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['specialist-batched', 'specialist/security'])).clearedPassNumbers]).toEqual([]);
+
+    // 3. Outside-voice model-to-family spoofing and missing model fail closed via unprovenCoverage()
+    const p1OvIo = mkPromptOut(p1Dir, 'ov', t1Full), p2OvIo = mkPromptOut(p2Dir, 'ov', t2Full);
+    const p1Ov = writeFixturePass('p1', t1Full,
+      [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha }],
+      mkEvents('outside-voice', 'outside-voice', 'p1', t1Full, p1Dir, p1OvIo, undefined, { outside: goodOutside }), []);
+    for (const badOutside of [
+      { provider: 'anthropic', model: 'google/gemini-4-neon', family: 'claude', native_family: 'google' },
+      { provider: 'anthropic', family: 'anthropic', native_family: 'google' },
+      { provider: 'anthropic', model: 'anthropic/claude-opus-5-5', family: 'anthropic', native_model: 'anthropic/claude-opus-5-5', native_family: 'google' },
+    ]) {
+      const p2BadOv = writeFixturePass('p2', t2Full,
+        [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha }],
+        mkEvents('outside-voice', 'outside-voice', 'p2', t2Full, p2Dir, p2OvIo, undefined, { outside: badOutside }), []);
+      expect([...runCase(p1Ov.ledger, p2BadOv.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+    }
+
+    // 4. Open sibling row on dirty expectedTree AND intervening open sibling between duplicate clean Pass 2 rows fail closed
+    const p2GoodOv = writeFixturePass('p2', t2Full,
+      [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha }],
+      mkEvents('outside-voice', 'outside-voice', 'p2', t2Full, p2Dir, p2OvIo, undefined, { outside: goodOutside }), []);
+    const p1Changed = mkRow(1, c1, t1, false, { review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z', start_wtree: t1, end_wtree: t2 } });
+    const dirtyT2Adv = {
+      skill: 'adversarial-review', via: 'ship', pass: 1, status: 'issues_found', critical: 1,
+      commit_full: c1, tree: t1, wtree: t2, timestamp: '2026-12-17T00:01:30Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:01:30Z', start_wtree: t2, end_wtree: t2 },
+      findings: [{ severity: 'CRITICAL', blocking: true, path: 'src/a.ts', line: 1 }],
+    };
+    const p2CleanEarly = mkRow(2, c2, t2, true, { timestamp: '2026-12-17T00:05:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:05:00Z', start_wtree: t2, end_wtree: t2 } });
+    const p2CleanLate = mkRow(2, c2, t2, true, { timestamp: '2026-12-17T00:10:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:10:00Z', start_wtree: t2, end_wtree: t2 } });
+    expect([...runCase(p1Ov.ledger, p2GoodOv.ledger, [p1Changed, dirtyT2Adv, p2CleanEarly], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+    // voicesRowMatchesParentReview must NOT attribute dirty T2 adversarial-review onto cleared changed Pass 1 via sameEnd
+    expect(summarizeReviewLoop([p1Changed, dirtyT2Adv, p2CleanEarly], SINCE, [], [], [], { clearedPassNumbers: new Set([1]) }).unrecorded).toBe(1);
+    // Open codex-review / review-fix-check at 00:06 between duplicate clean Pass 2 rows at 00:05 and 00:10 fails closed
+    const midFixCheck = {
+      skill: 'review-fix-check', via: 'ship', status: 'issues_found', critical: 1,
+      commit_full: c1, tree: t1, timestamp: '2026-12-17T00:06:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:06:00Z', start_wtree: t1, end_wtree: t1 },
+      findings: [{ severity: 'CRITICAL', blocking: true, path: 'src/a.ts', line: 1 }],
+    };
+    expect([...runCase(p1Ov.ledger, p2GoodOv.ledger, [mkRow(1, c1, t1, false), p2CleanEarly, midFixCheck, p2CleanLate], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+
+    // 5. coversWholePrRow rejections (scoped, fix_base, non-ancestor range_base), targeted class downgrade, audit/* output/tree verification, and slash-id frozen defer
+    expect([...runCase(p1Ov.ledger, p2GoodOv.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true, { scope: 'scoped' })], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+    expect([...runCase(p1Ov.ledger, p2GoodOv.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true, { fix_base: c1 })], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+    expect([...runCase(p1Ov.ledger, p2GoodOv.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true, { range_base: 'f'.repeat(40) })], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+
+    // audit/docs collected without output OR with wrong REVIEWED_TREE fails closed; matching REVIEWED_TREE passes
+    const auditOutBad = path.join(p2Dir, 'audit-docs-bad.txt');
+    const auditOutGood = path.join(p2Dir, 'audit-docs-good.txt');
+    fs.writeFileSync(auditOutBad, `REVIEWED_TREE: ${t1Full}\nOK\n`);
+    fs.writeFileSync(auditOutGood, `REVIEWED_TREE: ${t2Full}\nOK\n`);
+    const p1Audit = writeFixturePass('p1', t1Full, [
+      { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha },
+      { reader: 'audit/docs', role: 'audit', stage: 'audit', state: 'collected', prompt_file: 'audit.md', tree: t1Full },
+    ], mkEvents('outside-voice', 'outside-voice', 'p1', t1Full, p1Dir, p1OvIo, undefined, { outside: goodOutside }), []);
+    const p2AuditNoOut = writeFixturePass('p2', t2Full, [
+      { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha },
+      { reader: 'audit/docs', role: 'audit', stage: 'audit', state: 'collected', prompt_file: 'audit.md', tree: t2Full },
+    ], mkEvents('outside-voice', 'outside-voice', 'p2', t2Full, p2Dir, p2OvIo, undefined, { outside: goodOutside }), []);
+    expect([...runCase(p1Audit.ledger, p2AuditNoOut.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+    const p2AuditBadTree = writeFixturePass('p2', t2Full, [
+      { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha },
+      { reader: 'audit/docs', role: 'audit', stage: 'audit', state: 'collected', prompt_file: 'audit.md', tree: t2Full, output: auditOutBad },
+    ], mkEvents('outside-voice', 'outside-voice', 'p2', t2Full, p2Dir, p2OvIo, undefined, { outside: goodOutside }), []);
+    expect([...runCase(p1Audit.ledger, p2AuditBadTree.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([]);
+    const p2AuditGood = writeFixturePass('p2', t2Full, [
+      { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha },
+      { reader: 'audit/docs', role: 'audit', stage: 'audit', state: 'collected', prompt_file: 'audit.md', tree: t2Full, output: auditOutGood },
+    ], mkEvents('outside-voice', 'outside-voice', 'p2', t2Full, p2Dir, p2OvIo, undefined, { outside: goodOutside }), []);
+    expect([...runCase(p1Audit.ledger, p2AuditGood.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['outside-voice'])).clearedPassNumbers]).toEqual([1]);
+
+    // Targeted class downgrade (p1 had ['ci'], p2 dropped it) fails closed
+    const p1Tgt = writeFixturePass('p1', t1Full,
+      [{ reader: 'targeted', role: 'targeted', stage: 'specialists', state: 'collected', classes: ['ci'], diff_base: baseSha }],
+      mkEvents('targeted', 'targeted', 'p1', t1Full, p1Dir, p1Sb, { classes: ['ci'] }), []);
+    const p2TgtDrop = writeFixturePass('p2', t2Full,
+      [{ reader: 'targeted', role: 'targeted', stage: 'specialists', state: 'collected', classes: [], diff_base: baseSha }],
+      mkEvents('targeted', 'targeted', 'p2', t2Full, p2Dir, p2Sb, { classes: [] }), []);
+    expect([...runCase(p1Tgt.ledger, p2TgtDrop.ledger, [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)], mkStages(['targeted'])).clearedPassNumbers]).toEqual([]);
+
+    // Frozen outside-defer matching with bare reader id containing '/' (specialist/security#2) clears cleanly
+    const p1Slash = writeFixturePass('p1', t1Full,
+      [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha }],
+      mkEvents('outside-voice', 'outside-voice', 'p1', t1Full, p1Dir, p1OvIo, undefined, { outside: goodOutside }),
+      [{ id: 'specialist/security#2', severity: 'CRITICAL', path: 'src/outside.ts', line: 1, status: 'open' }]);
+    const p1FrozenSlash = mkRow(1, c1, t1, false, {
+      review_scope: 'frozen',
+      findings: [{ ledger_id: 'p1/specialist/security#2', locus: 'outside', scope: 'defer', blocking: true, action: 'deferred', path: 'src/outside.ts', line: 1 }],
+    });
+    const p2GoodOvAgain = writeFixturePass('p2', t2Full,
+      [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', diff_base: baseSha }],
+      mkEvents('outside-voice', 'outside-voice', 'p2', t2Full, p2Dir, p2OvIo, undefined, { outside: goodOutside }), []);
+    const p2Frozen = mkRow(2, c2, t2, true, { review_scope: 'frozen' });
+    expect([...runCase(p1Slash.ledger, p2GoodOvAgain.ledger, [p1FrozenSlash, p2Frozen], mkStages(['outside-voice']), [
+      { id: 'outside-voice#1', key: 'p1/outside-voice#1', locus: 'src/a.ts:1' },
+      { id: 'specialist/security#2', key: 'p1/specialist/security#2', locus: 'src/outside.ts:1' },
+    ]).clearedPassNumbers]).toEqual([1]);
+
+    // 6. Direct bin/gstack-review-read test: falsy gate preserves raw open/reopened/regression disposition while stripping spoofed approvals and active gate dispositions
+    if (process.platform !== 'win32') {
+      const fakeHome = path.join(baseDir, 'gstack-home');
+      const slugRes = spawnSync(path.resolve('bin/gstack-slug'), ['--get', 'SLUG'], {
+        cwd: work, encoding: 'utf8', timeout: 30_000,
+        env: { ...process.env, GSTACK_HOME: fakeHome, GSTACK_STATE_ROOT: fakeHome },
+      });
+      expect(slugRes.status, slugRes.stderr).toBe(0);
+      const slug = slugRes.stdout.trim();
+      const projDir = path.join(fakeHome, 'projects', slug);
+      fs.mkdirSync(projDir, { recursive: true });
+      const revLog = path.join(projDir, 'feat-reviews.jsonl');
+      fs.writeFileSync(revLog, JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+        commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:00Z',
+        findings: [
+          { severity: 'LOW', blocking: false, gate: false, disposition: 'reopened' },
+          { severity: 'CRITICAL', gate: '', gate_id: null, disposition: 'open' },
+          { severity: 'LOW', blocking: false, gate: false, disposition: 'a-1234567890ab' },
+          { severity: 'CRITICAL', gate: 'G-1', disposition: 'open' },
+        ],
+      }) + '\n');
+      const rr = spawnSync('bash', [path.resolve('bin/gstack-review-read'), '--json'], {
+        cwd: work, encoding: 'utf8', timeout: 30_000,
+        env: { ...process.env, GSTACK_HOME: fakeHome, GSTACK_STATE_ROOT: fakeHome },
+      });
+      expect(rr.status, rr.stderr).toBe(0);
+      const jsonLine = rr.stdout.split('\n').find(l => l.trim().startsWith('{'));
+      expect(jsonLine, rr.stdout).toBeDefined();
+      const parsed = JSON.parse(jsonLine!);
+      expect(parsed.findings[0].disposition).toBe('reopened');
+      expect(parsed.findings[1].disposition).toBe('open');
+      expect(parsed.findings[2].disposition).toBeUndefined();
+      expect(parsed.findings[3].disposition).toBeUndefined();
+    }
+  });
 });
