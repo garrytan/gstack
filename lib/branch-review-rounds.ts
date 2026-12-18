@@ -48,7 +48,7 @@ export interface ExactRevision { head: string; tree: string; wtree: string; dirt
 
 export interface BranchReviewRound {
   id: string; round_kind: 'full' | 'scoped'; source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
-  run?: string; pass_id?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
+  run?: string; pass_id?: string; log_skill?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string;
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
   head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
@@ -509,6 +509,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           id: `review-log:${commitFull.slice(0, 12)}:${row.pass ?? row.skill ?? 'x'}:${stopRowTime(row) || rowAt}`,
           round_kind: (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped') ? 'scoped' : 'full',
           source: 'review-log',
+          ...(isVoiceRow && typeof row.skill === 'string' ? { log_skill: row.skill } : {}),
           pass_id: passTag ?? (typeof row.skill === 'string' && row.skill !== 'review' ? row.skill : undefined),
           head: commitFull,
           tree,
@@ -742,7 +743,7 @@ export function readBranchRoundSummary(
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   const carriedVoiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
-  const isStandaloneVoiceRow = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && typeof r.pass_id === 'string' && carriedVoiceSkillIds.has(r.pass_id)));
+  const isStandaloneVoiceRow = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && carriedVoiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && carriedVoiceSkillIds.has(r.pass_id)))));
   const isLocalSubstantiveCleanAtHead = (subList: readonly BranchReviewRound[]) => {
     const latest = subList.at(-1);
     const clean = Boolean(
@@ -758,8 +759,8 @@ export function readBranchRoundSummary(
   const taskContinuity = opts.skipContinuity ? undefined : (evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, localFullCleanAtHead: preContClean.fullClean }) ?? undefined);
   const verifiedCarried = taskContinuity && (taskContinuity.status === 'verified_unchanged' || taskContinuity.status === 'verified_changed') ? taskContinuity.carried_history : null;
   const carried = verifiedCarried ?? (taskContinuity?.status === 'ambiguous_fail_closed' ? taskContinuity.carried_history : null);
-  const carriedStep9Keys = new Set((carried?.records ?? []).filter(r => !r.read_only && !r.voices_only).map(r => `${r.head}:${r.tree}`));
-  const carriedStep9Trees = new Set((verifiedCarried?.records ?? []).filter(r => !r.read_only && !r.voices_only).map(r => r.tree));
+  const carriedStep9Keys = new Set((carried?.records ?? []).filter(r => !r.read_only && !isStandaloneVoiceRow(r)).map(r => `${r.head}:${r.tree}`));
+  const carriedStep9Trees = new Set((verifiedCarried?.records ?? []).filter(r => !r.read_only && !isStandaloneVoiceRow(r)).map(r => r.tree));
   const carriedSharedFileKeys = new Set(
     (carried?.records ?? [])
       .filter(r => r.evidence_paths.includes(loc.reviewLog))
@@ -776,7 +777,7 @@ export function readBranchRoundSummary(
   if (carried) {
     for (const r of records) {
       if (!isAuthoritativeForChannel(r, env) || isSharedLogDup(r) || !isLocalVoiceOnCarried(r)) continue;
-      const target = [...foldedCarriedRecords].reverse().find(cr => !cr.read_only && !cr.voices_only && ((cr.head === r.head && cr.tree === r.tree) || cr.tree === r.tree));
+      const target = [...foldedCarriedRecords].reverse().find(cr => !cr.read_only && !isStandaloneVoiceRow(cr) && ((cr.head === r.head && cr.tree === r.tree) || cr.tree === r.tree));
       if (!target) continue;
       if (r.blocking_open.length > 0 || r.unlocated_blocking || r.status === 'issues_found') {
         target.blocking_open = [...new Set([...target.blocking_open, ...r.blocking_open])];

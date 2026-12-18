@@ -377,7 +377,7 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree);
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree) : null;
   const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
-  const isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)));
+  const isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && VOICE_PASS_IDS.has(r.log_skill)) || (typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)))));
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
   const hasFullCleanAtSnap = fixRecs.some(r => r.round_kind !== 'scoped' && r.tree === snap.tree && (r.status === 'clean' || r.ruled_certifiable === true) && r.blocking_open.length === 0 && !r.unlocated_blocking);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));

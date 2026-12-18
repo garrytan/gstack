@@ -739,17 +739,32 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evV.carried_history?.outside_voice_covered).toBe(true);
     expect(JSON.parse(String(fxV.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('done');
 
-    // 6c: Voice-only predecessor (zero Step 9 skill=review) MUST NOT reuse verified review
+    // 6c: Voice-only predecessor (including numeric pass:1) MUST NOT reuse verified review or wipe carried CRITICAL blockers
     const fxVO = makeFixture('feat/voice-only-v1');
     fxVO.commitFile('src/vo.ts', 'export const vo = 1;\n', 'feat: vo');
-    fxVO.logReview({ status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
-    fxVO.logReview({ status: 'clean', converged: true, findings: [], source: 'host-subagent', outside_provider: 'anthropic', outside_status: 'completed' }, 'adversarial-review');
+    fxVO.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxVO.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'host-subagent', outside_provider: 'anthropic', outside_status: 'completed' }, 'adversarial-review');
     expect(recordTaskSnapshot(fxVO.dir, fxVO.env, { taskId: 'TASK-VO', base: 'main' }).ok).toBe(true);
     fxVO.git('checkout', '-qb', 'feat/voice-only-v2');
     expect(recordTaskBranchTransition(fxVO.dir, fxVO.env, { taskId: 'TASK-VO', fromBranch: 'feat/voice-only-v1', toBranch: 'feat/voice-only-v2', base: 'main' }).ok).toBe(true);
     const evVO = evaluateTaskContinuity(fxVO.dir, fxVO.env, { base: 'main' })!;
     expect(evVO.decision.review_action).toBe('full_review_required');
+    expect(evVO.decision.ship_allowed).toBe(false);
     expect(JSON.parse(String(fxVO.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('full');
+
+    // A clean pass:1 standalone voice row on successor MUST NOT clear a carried CRITICAL predecessor blocker
+    const fxVB = makeFixture('feat/voice-blocker-v1');
+    fxVB.commitFile('src/sql.ts', 'export const q = (s: string) => s;\n', 'feat: sql');
+    fxVB.logReview({ pass: 1, status: 'issues_found', converged: true, issues_found: 1, critical: 1, findings: [{ id: 'sql-1', file: 'src/sql.ts', line: 1, fingerprint: 'src/sql.ts:1:sql-inj', severity: 'CRITICAL', summary: 'sql-inj', blocking: true, action: 'open' }] });
+    expect(recordTaskSnapshot(fxVB.dir, fxVB.env, { taskId: 'TASK-VB', base: 'main' }).ok).toBe(true);
+    fxVB.git('checkout', '-qb', 'feat/voice-blocker-v2');
+    expect(recordTaskBranchTransition(fxVB.dir, fxVB.env, { taskId: 'TASK-VB', fromBranch: 'feat/voice-blocker-v1', toBranch: 'feat/voice-blocker-v2', base: 'main' }).ok).toBe(true);
+    fxVB.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    const sumVB = readBranchRoundSummary(fxVB.dir, fxVB.env, { base: 'main' })!;
+    expect(sumVB.unresolved_blockers).toContain('src/sql.ts:1:sql-inj');
+    expect(sumVB.evidence.valid).toBe(false);
+    expect(sumVB.task_continuity?.active_holds.blocking_ship).toBe(true);
+    expect(unresolvedCapStopAt(fxVB.dir, fxVB.env, { branch: 'feat/voice-blocker-v2', head: fxVB.head(), base: 'main' }).blocked).toBe(true);
 
     // 6d: Predecessor convergence predCost/predWall & local persisted curRev sum cleanly
     const fxPc = makeFixture('feat/predcost-v1');
