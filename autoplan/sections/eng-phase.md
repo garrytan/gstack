@@ -4,7 +4,7 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 
 **Override rules:**
 - Scope challenge: never drop real user requirements or tests (P1/P2), DO cut speculative moving parts, premature abstractions, and over-engineered plumbing (P3).
-- Execution precision: be precise when executing the agreed decision — fix everything necessary to deliver the agreed outcome, including defects introduced along the way, and leave unrelated improvements alone. Test existing behavior first (reuse working paths or repair a broken existing path rather than duplicating it), distinguish observed failures from hypotheses, and verify the real user path; surface valuable adjacent extras without building them, blocking, or writing unsolicited TODOs.
+- Execution precision: be precise when executing the agreed decision — fix everything necessary to deliver the agreed outcome, including defects introduced along the way, and leave unrelated improvements alone. Test existing behavior first (reuse working paths or repair a broken existing path rather than duplicating it), distinguish observed failures from hypotheses, and verify the real user path. When evaluating an already-working capability whose contract and tests pass with zero demonstrated failure, **zero source edits (a strict no-op)** is a complete, first-class outcome — do not invent speculative defensive hardening (extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules) solely to make a change. When verification demonstrates a real bug, failing test, or violated contract, fix the defect, its necessary root cause, and a focused regression test completely. Surface valuable adjacent extras or optional defensive hardening as opt-in proposals without building them, blocking, or writing unsolicited TODOs.
 - Dual voices: always run BOTH Claude subagent AND Codex if available (P6).
 - Security/defaults: concrete harms only (authorized internal records on configured AI endpoints with no opt-out are not a breach); never default narrowing options `(recommended)` without named harm.
 
@@ -131,7 +131,7 @@ Missing/disabled voice = N/A, never CONFIRMED. Flag any single-voice critical fi
 4. Section 2 (Code Quality): Identify DRY violations, naming issues, complexity.
    Reference specific files and patterns. Auto-decide each finding.
 
-5. **Section 3 (Test Review):** Read affected files (never from memory), map every new UX/data flow, codepath, and branch to existing/missing tests (plus required LLM eval suites), auto-decide each gap (add or defer with rationale/principle, logged — never skip analysis), and write the test plan to disk.
+5. **Section 3 (Test Review):** Read affected files (never from memory), map every new or changed UX/data flow, codepath, and branch to existing/missing tests (plus required LLM eval suites), auto-decide each gap (add or defer with rationale/principle, logged — never skip analysis; do not invent extra tests on untouched working modules for a verified no-op), and write the test plan to disk.
 
 6. Section 4 (Performance): Evaluate N+1 queries, memory, caching, slow paths; a hot path with no budget nor bench step is a finding.
 

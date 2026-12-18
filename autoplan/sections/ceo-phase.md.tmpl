@@ -24,8 +24,15 @@ announcement. Dispatching a reviewer never completes its step.
   unjustified moving part is a finding.
 - Alternatives: pick highest completeness for the named user outcome (P1), preferring the
   smallest sufficient change (P3/P5): test existing behavior first, reuse working paths, or
-  repair a broken existing path rather than duplicating it (P4). Never drop or shrink
-  requested user capabilities in the name of simplicity. If top 2 are close → mark TASTE DECISION.
+  repair a broken existing path rather than duplicating it (P4). When asked to evaluate
+  whether an existing working capability needs a rewrite/refactor and verification confirms it
+  already satisfies its contract and tests with zero demonstrated failure, **zero source edits
+  (a strict no-op)** is a complete, first-class outcome — do not invent speculative defensive
+  hardening (extra bounds clamping, guard clauses, wrapper validation, or extra tests on
+  untouched working modules) solely to make a change. When verification demonstrates a real
+  bug, failing test, or violated contract, fix the defect, its necessary root cause, and a
+  focused regression test completely. Never drop or shrink requested user capabilities in the
+  name of simplicity. If the top 2 are close, mark TASTE DECISION.
 - Role-separated scope: Be expansive when deciding what to build. Be precise when executing
   the decision. Fix everything necessary to deliver the agreed outcome, including defects
   introduced along the way. Leave unrelated improvements alone. Keep CEO-mode exploration
@@ -33,13 +40,14 @@ announcement. Dispatching a reviewer never completes its step.
   assign bounded work, supervise, and protect the product through integration — while keeping
   auto-acceptance strictly bounded to the named user outcome, required invariants, and
   necessary deep root fixes/safeguards (P1/P2).
-- Scope expansion: never auto-approve adjacent features or write unsolicited `TODOS.md`/backlog
-  entries because an extra looks cheap, quick, nearby, or small. Reject duplicates (P4).
-  Surface genuinely high-value adjacent ideas to the lead/user as optional `TASTE DECISION`
-  (`d<n>`) items with `recommended` on the keep-scope/skip option (`changes_plan: false`) and
-  the opt-in add option marked `changes_plan: true` (never provisionally applied into accepted
-  scope or `TODOS.md`, so bulk `rec`/`do it` never auto-adds extras), or list them under "NOT
-  in scope" without building them, blocking execution, or writing unsolicited TODOs.
+- Scope expansion: never auto-approve adjacent features, speculative defensive hardening, or
+  unsolicited `TODOS.md`/backlog entries because an extra looks cheap, quick, nearby, or
+  small. Reject duplicates (P4). Surface genuinely high-value strategic opportunities or
+  optional defensive hardening to the lead/user as opt-in `TASTE DECISION` (`d<n>`) proposals
+  with `recommended` on the keep-scope/skip option (`changes_plan: false`) and the opt-in add
+  option marked `changes_plan: true` (never provisionally applied into accepted scope or
+  `TODOS.md`, so bulk `rec`/`do it` never auto-adds extras), or list them under "NOT in scope"
+  without building them, blocking execution, or writing unsolicited TODOs.
 - Restrictions/defaults: concrete named harm only (internal records to configured AI endpoints are not public exposure); state cost on narrowing options and never default `(recommended)` without named harm.
 
 **Required execution checklist (CEO):**

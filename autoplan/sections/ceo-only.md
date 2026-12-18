@@ -10,8 +10,9 @@ ExitPlanMode, never ask the user in prose, never wait for a reply, whatever
 `SESSION_KIND` says. A preamble instruction block that would ask takes its
 non-consenting default (off, not now, skip). Each decision takes its
 `(recommended)` option, else the 6 principles — except optional adjacent scope
-expansions or unsolicited `TODOS.md` additions (keep bounded scope; never auto-add
-them to `## Scope added` or `TODOS.md`); consent, destructive or
+expansions or unsolicited `TODOS.md` additions or speculative defensive hardening
+on verified working code (keep bounded scope; never auto-add them to
+`## Scope added` or `TODOS.md`); consent, destructive or
 irreversible options take the conservative choice. Log each as a Decision Audit
 Trail row.
 

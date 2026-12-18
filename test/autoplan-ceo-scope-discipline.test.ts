@@ -240,4 +240,114 @@ describe('role-separated scope discipline in /autoplan and /plan-ceo-review', ()
       );
     }
   });
+
+  test('verified working capabilities treat zero source edits as a complete outcome while preserving required-repair and opt-in CEO exploration across /autoplan and /plan-ceo-review', () => {
+    for (const { label, text } of variants(
+      'autoplan/SKILL.md.tmpl',
+      'autoplan/SKILL.md',
+      '.agents/skills/gstack-autoplan/SKILL.md',
+    )) {
+      expect(text, `${label}: P2 must preserve required-repair path for demonstrated bugs`).toMatch(
+        /2\. \*\*Scoped fixes\*\*.*fix demonstrated bugs \+ root causes\/tests/i,
+      );
+      expect(text, `${label}: P2 must make zero edits explicit on verified working code`).toMatch(
+        /verified working code = zero edits, no speculative hardening, no unsolicited extras\/TODOs/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/ceo-phase.md.tmpl',
+      'autoplan/sections/ceo-phase.md',
+      '.agents/skills/gstack-autoplan/sections/ceo-phase.md',
+    )) {
+      expect(text, `${label}: missing strict no-op rule on verified working capabilities`).toMatch(
+        /existing working capability needs a rewrite\/refactor and verification confirms it already satisfies its contract and tests with zero demonstrated failure, \*\*zero source edits \(a strict no-op\)\*\* is a complete, first-class outcome/i,
+      );
+      expect(text, `${label}: missing ban on speculative defensive hardening`).toMatch(
+        /do not invent speculative defensive hardening \(extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules\) solely to make a change/i,
+      );
+      expect(text, `${label}: missing required-repair path on demonstrated failures`).toMatch(
+        /When verification demonstrates a real bug, failing test, or violated contract, fix the defect, its necessary root cause, and a focused regression test completely/i,
+      );
+      expect(text, `${label}: missing opt-in CEO surfacing for strategic opportunities and optional hardening`).toMatch(
+        /Surface genuinely high-value strategic opportunities or optional defensive hardening to the lead\/user as opt-in `?TASTE DECISION`? \(`?d<n>`?\) proposals/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/eng-phase.md.tmpl',
+      'autoplan/sections/eng-phase.md',
+      '.agents/skills/gstack-autoplan/sections/eng-phase.md',
+    )) {
+      expect(text, `${label}: missing strict no-op rule in eng execution precision`).toMatch(
+        /already-working capability whose contract and tests pass with zero demonstrated failure, \*\*zero source edits \(a strict no-op\)\*\* is a complete, first-class outcome/i,
+      );
+      expect(text, `${label}: missing ban on speculative defensive hardening in eng phase`).toMatch(
+        /do not invent speculative defensive hardening \(extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules\) solely to make a change/i,
+      );
+      expect(text, `${label}: missing required-repair path in eng phase`).toMatch(
+        /When verification demonstrates a real bug, failing test, or violated contract, fix the defect, its necessary root cause, and a focused regression test completely/i,
+      );
+      expect(text, `${label}: missing opt-in surfacing for optional defensive hardening in eng phase`).toMatch(
+        /Surface valuable adjacent extras or optional defensive hardening as opt-in proposals without building them, blocking, or writing unsolicited TODOs/i,
+      );
+      expect(text, `${label}: Section 3 must forbid inventing extra tests on untouched working modules for a verified no-op`).toMatch(
+        /do not invent extra tests on untouched working modules for a verified no-op/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/ceo-only.md.tmpl',
+      'autoplan/sections/ceo-only.md',
+      '.agents/skills/gstack-autoplan/sections/ceo-only.md',
+    )) {
+      expect(text, `${label}: ceo-only must exempt speculative defensive hardening on verified working code`).toMatch(
+        /speculative defensive hardening on verified working code.*never auto-add/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'autoplan/sections/gate-and-completion.md.tmpl',
+      'autoplan/sections/gate-and-completion.md',
+      '.agents/skills/gstack-autoplan/sections/gate-and-completion.md',
+    )) {
+      expect(text, `${label}: gate must prevent bulk rec from auto-adding speculative hardening`).toMatch(
+        /never auto-adds unrequested extras or speculative hardening/i,
+      );
+    }
+
+    for (const { label, text } of variants(
+      'plan-ceo-review/sections/review-sections.md.tmpl',
+      'plan-ceo-review/sections/review-sections.md',
+      '.agents/skills/gstack-plan-ceo-review/sections/review-sections.md',
+    )) {
+      expect(text, `${label}: Step 0G missing strict no-op rule on verified working capabilities`).toMatch(
+        /existing working capability needs a rewrite\/refactor and verification confirms it already satisfies its contract and tests with zero demonstrated failure, \*\*zero source edits \(a strict no-op\)\*\* is a complete, first-class outcome/i,
+      );
+      expect(text, `${label}: Step 0G missing ban on speculative defensive hardening`).toMatch(
+        /do not invent speculative defensive hardening \(extra bounds clamping, guard clauses, wrapper validation, or extra tests on untouched working modules\) solely to make a change/i,
+      );
+      expect(text, `${label}: Step 0G missing required-repair path on demonstrated failures`).toMatch(
+        /When verification demonstrates a real bug, failing test, or violated contract, fix the defect, its necessary root cause, and a focused regression test completely/i,
+      );
+      expect(text, `${label}: Step 0G missing opt-in CEO surfacing for strategic opportunities and optional hardening`).toMatch(
+        /surfacing genuine strategic opportunities or optional defensive hardening as opt-in proposals without building, blocking, or writing unsolicited `?TODOS\.md`? entries/i,
+      );
+      expect(text, `${label}: HOLD SCOPE must treat verified no-op as complete and exclude speculative hardening`).toMatch(
+        /zero source edits \(a strict no-op\) is a complete outcome/i,
+      );
+      expect(text, `${label}: HOLD SCOPE must keep demonstrated bug root fixes and regression tests in scope while excluding speculative hardening`).toMatch(
+        /when verification demonstrates a real bug, failing test, or violated contract, necessary deep root fixes, safeguards, and focused regression tests are in scope, while speculative defensive hardening on untouched working modules/i,
+      );
+      expect(text, `${label}: Section 5 must not contain bare missing defensive checks trigger`).not.toContain(
+        'Under-engineering: happy-path fragility or missing defensive checks.',
+      );
+      expect(text, `${label}: Section 5 must bound under-engineering to changed/broken paths and ban speculative hardening`).toMatch(
+        /Under-engineering: demonstrated happy-path fragility or missing checks on changed or broken paths \(never invent speculative defensive hardening on already-working untouched modules; surface optional hardening as opt-in only\)/i,
+      );
+      expect(text, `${label}: Section 6 must forbid speculative tests on untouched working modules for a verified no-op`).toMatch(
+        /On a verified no-op where existing behavior already passes its contract and tests with zero demonstrated failure, do not invent extra tests on untouched working modules/i,
+      );
+    }
+  });
 });
