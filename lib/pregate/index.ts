@@ -454,9 +454,11 @@ function readRunTree(repoRoot: string, sha: string | undefined, deps: RunDeps): 
   try { return deps.commitTree(sha); } catch { return null; }
 }
 
+const HTTP_404 = /\bHTTP 404\b|\b404\b.*Not Found/i;
+
 function unprofiledStaleOrVeto(
-  run: ApiRun, id: number, workflows: string[], matchedJobs: ApiJob[], fileHead: string | undefined,
-  fileTree: string, sameTreeShadow: boolean, evidence: RunCheck, at: string,
+  run: ApiRun, id: number, primaryWorkflow: string, secondaryWorkflow: string | undefined, matchedJobs: ApiJob[],
+  fileHead: string | undefined, fileTree: string, sameTreeShadow: boolean, evidence: RunCheck, repoRoot: string, at: string,
 ): { reason: string } | null {
   const completed = matchedJobs.map(j => j.completed_at).filter((t): t is string => !!t).sort().pop();
   const finishedAt = completed ?? run.updated_at;
@@ -467,10 +469,19 @@ function unprofiledStaleOrVeto(
       return { reason: `run_stale — ${at} finished ${finishedAt}, more than ${DEFAULT_MAX_AGE_HOURS} h before now` };
     }
   }
-  let twins: string[] = [];
-  if (sameTreeShadow && fileHead) {
-    try { twins = treeTwins(evidence.deps, fileHead, fileTree); }
-    catch (e: any) { return { reason: `api_error — reading same-tree ancestors of ${fileHead.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  const strictDeps: RunDeps = evidence.deps.ancestors ? evidence.deps : {
+    ...evidence.deps,
+    ancestors: (sha, max) => {
+      const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0 || r.error) throw new Error(`git rev-list failed for ${sha.slice(0, 12)}: ${(r.stderr || String(r.error ?? `exit ${r.status}`)).trim().slice(0, 200)}`);
+      return (r.stdout ?? '').split('\n').filter(s => /^[0-9a-f]{40,64}$/.test(s));
+    },
+  };
+  const twinRoots = [...new Set([fileHead, run.head_sha].filter((h): h is string => !!h && /^[0-9a-f]{40}$/.test(h)))];
+  const twins: string[] = [];
+  for (const rootHead of twinRoots) {
+    try { twins.push(...treeTwins(strictDeps, rootHead, fileTree, true)); }
+    catch (e: any) { return { reason: `api_error — reading same-tree ancestors of ${rootHead.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
   }
   const heads = [...new Set([run.head_sha, ...(fileHead ? [fileHead] : []), ...twins].filter(h => /^[0-9a-f]{40}$/.test(h)))];
   const runAt = Date.parse(run.created_at ?? '');
@@ -479,11 +490,17 @@ function unprofiledStaleOrVeto(
     if (!Number.isFinite(candAt) || !Number.isFinite(runAt)) return true;
     return candAt >= runAt;
   };
-  for (const workflow of [...new Set(workflows)]) {
+  const targets: Array<{ workflow: string; allow404: boolean }> = [{ workflow: primaryWorkflow, allow404: false }];
+  if (secondaryWorkflow && secondaryWorkflow !== primaryWorkflow) targets.push({ workflow: secondaryWorkflow, allow404: true });
+  for (const { workflow, allow404 } of targets) {
     for (const head of heads) {
       let list: ApiRun[];
       try { list = evidence.deps.runsForHead(workflow, head); }
-      catch (e: any) { return { reason: `api_error — reading ${workflow} runs on ${head.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}` }; }
+      catch (e: any) {
+        const msg = String(e?.message ?? e);
+        if (allow404 && HTTP_404.test(msg)) break;
+        return { reason: `api_error — reading ${workflow} runs on ${head.slice(0, 12)} failed: ${msg.slice(0, 300)}` };
+      }
       const newer = list.filter(r =>
         !(r.id === id && r.run_attempt === run.run_attempt)
         && !(r.status === 'completed' && UNPROFILED_QUIET.includes(r.conclusion ?? ''))
@@ -559,7 +576,7 @@ function clearUnprofiledRunUrl(file: PregateFile, lane: string, target: PregateR
       if (!whys.includes(null)) return invalid(`job_skipped — ${whys[0] ?? `${at}'s ${j.name} job was skipped, and no run profile on the base branch names it skippable behind a gate`}`, runsIt);
     }
   }
-  const staleOrVeto = unprofiledStaleOrVeto(run, id, [runOf.file, target.workflow], matchedJobs, file.head, file.tree, sameTreeShadow, evidence, at);
+  const staleOrVeto = unprofiledStaleOrVeto(run, id, runOf.file, caller && runOf.file !== target.workflow ? target.workflow : undefined, matchedJobs, file.head, file.tree, sameTreeShadow, evidence, repoRoot, at);
   if (staleOrVeto) return invalid(staleOrVeto.reason, fresh);
   let moved: string | null;
   try { moved = runChanged(evidence.deps, id, run.run_attempt); }

@@ -62,8 +62,20 @@ const newestFirst = (a: ApiRun, b: ApiRun) => (b.created_at ?? '').localeCompare
  * The commits among HEAD's newest ancestors whose tree git reads as `tree` (a base merge that changed no file, GST-3019), newest
  * first, HEAD itself left out. Each is checked with git rev-parse <sha>^{tree}; a run's own record never makes a commit one of these.
  */
-export function treeTwins(deps: RunDeps, head: string, tree: string): string[] {
-  return (deps.ancestors?.(head, TWIN_DEPTH) ?? []).filter(sha => sha !== head && deps.commitTree(sha) === tree);
+export function treeTwins(deps: RunDeps, head: string, tree: string, strict = false): string[] {
+  if (strict && !deps.ancestors) throw new Error(`ancestors lookup unavailable for ${head.slice(0, 12)}`);
+  const list = deps.ancestors?.(head, TWIN_DEPTH) ?? [];
+  const out: string[] = [];
+  for (const sha of list) {
+    if (sha === head) continue;
+    const t = deps.commitTree(sha);
+    if (t === null) {
+      if (strict) throw new Error(`commit tree unreadable for ancestor ${sha.slice(0, 12)}`);
+      continue;
+    }
+    if (t === tree) out.push(sha);
+  }
+  return out;
 }
 
 /** The line naming each carried run that ran at a commit other than HEAD, or undefined when every run ran at HEAD. */

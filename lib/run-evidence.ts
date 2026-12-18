@@ -586,13 +586,25 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
   const parseLines = <T>(raw: string): T[] => raw.split(/\r?\n/).filter(Boolean).map(l => JSON.parse(l) as T);
   const all = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', '--paginate', p, '--jq', `.${key}[]`]));
   const onePage = <T>(p: string, key: string): T[] => parseLines<T>(gh(['api', p, '--jq', `.${key}[]`]));
+  // Memoize unfiltered fallback pages across multi-head calls within one short burst (well below waitForRun's 60 s poll floor).
+  const RECENT_PAGE_CACHE_TTL_MS = 15_000;
+  const recentPageCache = new Map<string, { at: number; runs: ApiRun[] }>();
+  const cachedRecentPage = (wf: string, page: number): ApiRun[] => {
+    const key = `${wf}#${page}`;
+    const hit = recentPageCache.get(key);
+    const nowMs = Date.now();
+    if (hit && nowMs - hit.at < RECENT_PAGE_CACHE_TTL_MS) return hit.runs;
+    const runs = onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs');
+    recentPageCache.set(key, { at: Date.now(), runs });
+    return runs;
+  };
   return {
     run: id => json<ApiRun>(`repos/${repo}/actions/runs/${id}`),
     runsForHead: (workflow, sha) => {
       const wf = encodeURIComponent(workflow);
       return runsForHeadWithFallback(
         () => all<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?head_sha=${encodeURIComponent(sha)}&per_page=${RUNS_FALLBACK_PER_PAGE}`, 'workflow_runs'),
-        page => onePage<ApiRun>(`repos/${repo}/actions/workflows/${wf}/runs?per_page=${RUNS_FALLBACK_PER_PAGE}&page=${page}`, 'workflow_runs'),
+        page => cachedRecentPage(wf, page),
         sha,
         { repo, workflow },
       );
@@ -647,7 +659,8 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
     },
     ancestors: (sha, max) => {
       const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
-      return r.status === 0 ? (r.stdout ?? '').split('\n').filter(s => SHA.test(s)) : [];
+      if (r.status !== 0 || r.error) throw new Error(`git rev-list failed for ${sha.slice(0, 12)}: ${(r.stderr || String(r.error ?? `exit ${r.status}`)).trim().slice(0, 200)}`);
+      return (r.stdout ?? '').split('\n').filter(s => SHA.test(s));
     },
   };
 }

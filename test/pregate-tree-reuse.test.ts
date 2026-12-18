@@ -13,6 +13,7 @@ import { EXIT, type PregateFile } from '../lib/headless-artifacts';
 import { buildContext } from '../lib/pregate/context';
 import { clearDecision, runPregate, type RunCheck } from '../lib/pregate/index';
 import {
+  ghRunDeps,
   verifyFromRun,
   verifyRun,
   type ApiJob,
@@ -546,6 +547,69 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
       ...callerGreen,
       runsForHead: (wf, sha) => (wf === 'reusable.yml' && sha === cHead ? [directRed] : callerGreen.runsForHead(wf, sha)),
     })).toContain('reason=newer_run_vetoes');
+
+    // Unregistered secondary reusable workflow (HTTP 404) does not block a green caller clear,
+    // while non-404 errors on secondary or any 404 on primary fail closed with api_error.
+    expect(callerFail({
+      ...callerGreen,
+      runsForHead: (wf, sha) => {
+        if (wf === 'reusable.yml') throw new Error('gh api failed: gh: Not Found (HTTP 404)');
+        return callerGreen.runsForHead(wf, sha);
+      },
+    })).toBe('CLEARED');
+    expect(callerFail({
+      ...callerGreen,
+      runsForHead: (wf, sha) => {
+        if (wf === 'reusable.yml') throw new Error('gh api failed: HTTP 500');
+        return callerGreen.runsForHead(wf, sha);
+      },
+    })).toContain('reason=api_error');
+    expect(callerFail({
+      ...callerGreen,
+      runsForHead: (wf) => {
+        if (wf === 'caller.yml') throw new Error('gh api failed: gh: Not Found (HTTP 404)');
+        return [];
+      },
+    })).toContain('reason=api_error');
+
+    // Same-tree ancestor twin vetoes both shadow and same-head clears; ancestor / unreadable-tree errors fail closed.
+    const wfTwin = repo.git('commit-tree', wfTree, '-p', before, '-m', 'twin');
+    expect(unprofiledFail({
+      ...vetoBase,
+      ancestors: () => [wfHead, wfTwin],
+      runsForHead: (_wf, sha) => (sha === wfTwin ? [{ ...newerRed, head_sha: wfTwin }] : vetoBase.runsForHead(_wf, sha)),
+    })).toContain('reason=newer_run_vetoes');
+    const sameHeadBase = makeDeps(repo, { event: 'push', head: wfHead, workflow: 'mac.yml', jobs: [{ name: 'mac', conclusion: 'success', completed_at: '2026-12-18T11:30:00Z' }] });
+    expect(unprofiledFail({
+      ...sameHeadBase,
+      ancestors: () => [wfHead, wfTwin],
+      runsForHead: (_wf, sha) => (sha === wfTwin ? [{ ...newerRed, head_sha: wfTwin }] : sameHeadBase.runsForHead(_wf, sha)),
+    })).toContain('reason=newer_run_vetoes');
+    expect(unprofiledFail({
+      ...vetoBase,
+      ancestors: () => { throw new Error('git rev-list failed'); },
+    })).toContain('reason=api_error');
+    expect(unprofiledFail({
+      ...vetoBase,
+      ancestors: () => [wfHead, wfTwin],
+      commitTree: (sha) => (sha === wfTwin ? null : vetoBase.commitTree(sha)),
+    })).toContain('reason=api_error');
+
+    // Untimed candidate vetoes fail closed; older candidate with non-UTC timezone offset does not falsely veto.
+    const untimedRed: ApiRun = { ...newerRed, run_started_at: undefined, created_at: undefined };
+    expect(unprofiledFail({
+      ...vetoBase,
+      runsForHead: (_wf, sha) => (sha === wfHead ? [untimedRed] : vetoBase.runsForHead(_wf, sha)),
+    })).toContain('reason=newer_run_vetoes');
+    const olderOffsetRed: ApiRun = { ...newerRed, created_at: '2026-12-18T12:30:00+02:00' };
+    expect(unprofiledFail({
+      ...vetoBase,
+      runsForHead: (_wf, sha) => (sha === wfHead ? [olderOffsetRed] : vetoBase.runsForHead(_wf, sha)),
+    })).toBe('CLEARED');
+
+    // Production ghRunDeps.ancestors throws on a missing commit instead of silently returning [].
+    const prodDeps = ghRunDeps('fx/fx', repo.work);
+    expect(() => prodDeps.ancestors!('0'.repeat(40), 20)).toThrow(/git rev-list failed/);
   });
 
   test('CLI end-to-end: gstack-pregate --stage tests --from-run accepts green push run and fails closed on mismatched tree', () => {
