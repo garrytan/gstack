@@ -331,7 +331,14 @@ function main(): number {
     && !postReview && !has('--force')
     && plan.next.step === 'full'
   ) {
-    const targetedDispatches = plan.dispatches.filter(d => d.role === 'targeted');
+    const explicitTargeted = plan.dispatches.filter(d => d.role === 'targeted');
+    const mergedTargetedClasses = explicitTargeted.length === 0 && !ran
+      ? [...new Set(plan.dispatches.flatMap(d => d.classes ?? []))]
+      : [];
+    const synthTargeted = mergedTargetedClasses.length > 0
+      ? [{ role: 'targeted' as const, name: 'targeted', effort: ROLE_EFFORT.targeted, exclude: active ? [...active.specs] : [], classes: mergedTargetedClasses, ...(active?.keep.length ? { keep: [...active.keep] } : {}) }]
+      : [];
+    const targetedDispatches = explicitTargeted.length > 0 ? explicitTargeted : synthTargeted;
     if (!predNeedsVoices && targetedDispatches.length === 0) {
       plan.next = { step: 'done', reason: taskContinuity.reason };
       plan.dispatches = [];
@@ -339,8 +346,13 @@ function main(): number {
       plan.next = { step: 'targeted', reason: `${taskContinuity.reason} (targeted reader still required)` };
       plan.dispatches = targetedDispatches;
     } else {
+      const keptVoices = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice'));
+      const voiceCoversClasses = keptVoices.some(d => (d.classes?.length ?? 0) > 0);
       plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices${targetedDispatches.length > 0 ? ' + targeted reader' : ''} still required)` };
-      plan.dispatches = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice') || d.role === 'targeted');
+      plan.dispatches = [
+        ...keptVoices,
+        ...(explicitTargeted.length > 0 ? explicitTargeted : (!voiceCoversClasses ? synthTargeted : [])),
+      ];
     }
   } else if (taskContinuity?.status === 'ambiguous_fail_closed' && plan.next.step === 'done' && !branchSummary?.evidence.valid) {
     plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });

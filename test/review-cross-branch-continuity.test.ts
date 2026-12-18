@@ -1423,5 +1423,29 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const targJson = JSON.parse(String(targPlan.stdout));
     expect(targJson.next.step).toBe('targeted');
     expect(targJson.dispatches.some((d: { role: string }) => d.role === 'targeted')).toBe(true);
+
+    // 8i: verified_unchanged under lean review.panel='off' with native_voice_covered MUST still preserve targeted pass until --targeted-ran satisfies it
+    const fxLean = makeFixture('feat/lean-targ-v1');
+    fxLean.git('checkout', '-q', 'main');
+    fs.mkdirSync(path.join(fxLean.dir, '.gstack'), { recursive: true });
+    fxLean.commitFile('.gstack/ship-policy.json', JSON.stringify({ min_gstack_version: '1.94.30.0', review: { panel: 'off' } }, null, 2) + '\n', 'chore: lean panel off');
+    fxLean.git('push', '-q', 'origin', 'main');
+    fxLean.git('checkout', '-q', 'feat/lean-targ-v1');
+    fxLean.git('merge', '--no-edit', 'main');
+    fs.mkdirSync(path.join(fxLean.dir, 'lib'), { recursive: true });
+    fxLean.commitFile('lib/branch-review-rounds.ts', 'export const leanGate = 1;\n', 'feat: lean gate path');
+    seedThreeCleanRounds(fxLean, true);
+    expect(recordTaskSnapshot(fxLean.dir, fxLean.env, { taskId: 'TASK-LEAN', base: 'main' }).ok).toBe(true);
+    fxLean.git('checkout', '-qb', 'feat/lean-targ-v2');
+    expect(recordTaskBranchTransition(fxLean.dir, fxLean.env, { taskId: 'TASK-LEAN', fromBranch: 'feat/lean-targ-v1', toBranch: 'feat/lean-targ-v2', base: 'main' }).ok).toBe(true);
+    const leanPlan = fxLean.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(leanPlan.status, String(leanPlan.stderr)).toBe(0);
+    const leanJson = JSON.parse(String(leanPlan.stdout));
+    expect(leanJson.mode).toBe('lean');
+    expect(leanJson.next.step).toBe('targeted');
+    expect(leanJson.dispatches.some((d: { role: string; classes?: string[] }) => d.role === 'targeted' && (d.classes?.length ?? 0) > 0)).toBe(true);
+    const leanDone = fxLean.run('gstack-review-plan', ['--base', 'main', '--targeted-ran', String(leanJson.targeted.targeted_patch_id), '--json']);
+    expect(leanDone.status, String(leanDone.stderr)).toBe(0);
+    expect(JSON.parse(String(leanDone.stdout)).next.step).toBe('done');
   }, 120_000);
 });
