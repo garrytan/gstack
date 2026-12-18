@@ -70,7 +70,7 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 # /autoplan — Auto-Review Pipeline
 
-Read every CEO, design, DX and eng section from disk at full depth; auto-decide routine questions via the 6 principles and surface taste at one final gate.
+Be expansive when deciding what to build. Be precise when executing the decision. Fix everything necessary to deliver the agreed outcome, including defects introduced along the way. Leave unrelated improvements alone.
 
 ## Scope gate (small-feature check)
 
@@ -98,12 +98,12 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ## The 6 Decision Principles & Classification
 
-1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Boil lakes** (blast radius <1d, <5 files, no new infra) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
+1. **Completeness** (cover real cases & tests, not speculative precision) · 2. **Scoped fixes** (deliver agreed outcome + root fixes; no unsolicited extras/TODOs) · 3. **Fewer moving parts** (subtract first; simpler mechanism at equal coverage) · 4. **DRY** (reuse) · 5. **Explicit over clever** · 6. **Bias toward action**. Tiebreakers: **CEO** P1+P2+P3, **Eng** P5+P3, **Design** P5+P1.
 
 - **Mechanical:** one clearly right answer; auto-decide silently.
-- **Taste:** close approaches, borderline scope (3–5 files), or Crossfire (Codex) disagreements; auto-decide and surface as `d<n>` at Phase 4.
-- **User Challenge:** both voices recommend changing the user's stated direction or a premise is wrong; never auto-decide User Challenges — each is a Phase 4 `uc<n>` approval, never mid-run.
-- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized analysis of own/internal records on configured AI model endpoints is not public exposure (still flag public commits/posts, secret leaks, or destructive actions; narrowing options state results/coverage cost).
+- **Taste:** close approaches, optional extras (surface without auto-adding or writing TODOs), or Crossfire (Codex) disagreements; surface as `d<n>` at Phase 4.
+- **User Challenge:** both voices challenge direction or wrong premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
+- **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
 
 ## Sequential Execution — MANDATORY
 

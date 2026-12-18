@@ -90,7 +90,7 @@ describe('fix-range start', () => {
     }, 'a Step 11 review followed the latest pass'],
     ['a latest pass logged without a start capture', () => {
       edit('export const a = 2;\n');
-      expect(bin('gstack-review-log', [row(fixing)]).code).toBe(0);
+      expect(bin('gstack-review-log', [row({ ...fixing, via: undefined })]).code).toBe(0);
     }, 'the latest pass has no captured start'],
     ['a pass that started from uncommitted content (a reverted dirty hunk would fall outside the range)', () => {
       edit('export const a = 1; // dirty\n');

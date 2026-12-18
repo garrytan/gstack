@@ -90,23 +90,30 @@ incomplete coverage, which blocks until the reviewer is rerun.
    for every reviewer (the gate scan and QA probes keep the whole candidate) and
    classifies with `--range-base`. Only a blocking finding in that range or in
    the diff is `fix`; every below-floor finding is a `note`.
-3. **Two rounds is the cap** (R51): a full pass is a round of this table, and
-   /gstack-ship plans no fix-check (GST-3562 A) and no [scoped pass](#scoped-pass)
+3. **Two rounds is the cap** under `review_cap_mode=fixed2` opt-out (R51); under
+   default `review_cap_mode=convergence` ([rounds per pull request](#rounds-per-pull-request)),
+   continuation past two rounds is convergence-gated on strictly falling unique
+   root causes and severity, stopping on non-convergence/churn, safety stops,
+   explicit caller limits, or explicit owner holds. A full pass is a round of
+   this table, and /gstack-ship plans no fix-check (GST-3562 A) and no [scoped pass](#scoped-pass)
    (GST-3562 part 3). Any code change after round 1, blocking, gate-class
-   or below the floor, gets a full round 2 on the range. After round 2 the run
-   finishes with its open notes listed in the PR body and receipt (an owner-ruled
-   note is closed and listed: [ruled notes](ship-policy.md#ruled-notes)), or stops for
-   the lane's Captain when a blocking finding is open, naming it (path, severity,
-   problem). The durable branch dispatch gate (`lib/branch-review-rounds.ts`)
-   mechanically refuses any third automated full review round before dispatch once
-   two rounds are recorded on the branch — across pre-PR restarts, fresh `--run`
-   IDs, and retries — emitting `PR_ROUND_CAP` / `HUMAN_DISPOSITION_REQUIRED`
-   instead of launching another full review. The cap limits fix rounds, not Step 11's voices: on gate
+   or below the floor, gets a full round 2 on the range. When the active policy
+   stops the loop (after round 2 under `fixed2`, or on non-convergence, safety
+   stop, explicit caller limit, or explicit owner hold under `convergence`), the
+   run finishes with its open notes listed in the PR body and receipt (an
+   owner-ruled note is closed and listed: [ruled notes](ship-policy.md#ruled-notes)),
+   or stops for the lane's Captain when a blocking finding is open, naming it
+   (path, severity, problem). Under `fixed2`, the durable branch dispatch gate
+   (`lib/branch-review-rounds.ts`) mechanically refuses any third automated full
+   review round before dispatch once two rounds are recorded on the branch —
+   across pre-PR restarts, fresh `--run` IDs, and retries — emitting
+   `PR_ROUND_CAP` / `HUMAN_DISPOSITION_REQUIRED` instead of launching another
+   full review. The cap limits fix rounds, not Step 11's voices: on gate
    class a stop waits for Step 11's adversarial, outside and targeted voices
    (`NEXT: voices`), so gate code never reaches "ship with open notes" without
    them (GST-967), and so does a loop that is done (HARN-92): a clean pass before
    Step 11 ran plans `NEXT: voices`, never `NEXT: done`, so the plan, Step 11's
-   `pass --voices` and the receipt agree that the head still owes them. The cap approves nothing. This two-round cap applies across every head,
+   `pass --voices` and the receipt agree that the head still owes them. The cap approves nothing. Round tracking applies across every head,
    pre-PR restart, fresh `--run` ID, and `/gstack-ship` run by taking the
    maximum of the durable branch round ledger and PR-body history ([rounds per
    pull request](#rounds-per-pull-request)).
@@ -794,10 +801,13 @@ the specialists, audits and watchers at the host default too
 - Standard reads thresholds on runtime lines, not the whole diff, so a test-heavy
   diff with few runtime lines dispatches fewer specialists.
 - R51: size never raises the depth; non-risky code is light at any size, and a risk
-  class makes it full. Two rounds is the hard cap: the durable branch round ledger
-  mechanically refuses any third automated full dispatch (`PR_ROUND_CAP`) and
-  escalates for Captain/human disposition, while a light pass whose below-floor
-  fixes change no runtime lines is done.
+  class makes it full. Under default `review_cap_mode=convergence`, automated
+  rounds continue while unique root causes and severity fall and stop on
+  non-convergence/churn, safety stops, explicit caller limits, or explicit owner
+  holds; under `fixed2` opt-out, the durable branch round ledger mechanically
+  refuses any third automated full dispatch (`PR_ROUND_CAP`) and escalates for
+  Captain/human disposition, while a light pass whose below-floor fixes change
+  no runtime lines is done.
 - A JSON, CSV, TSV or raster data file no code names is docs, not runtime (GSTA-167
   part 4a). A binary image no code names is no longer a `binary_code_path` error
   that forces full depth; one that code names still is.

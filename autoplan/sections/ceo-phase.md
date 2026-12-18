@@ -24,10 +24,24 @@ announcement. Dispatching a reviewer never completes its step.
   first. For every new moving part (service, store, state machine, abstraction, or
   config flag), state in one line what simpler alternative was rejected and why; an
   unjustified moving part is a finding.
-- Alternatives: pick highest completeness (P1). If tied, pick simplest (P3/P5).
-  If top 2 are close → mark TASTE DECISION.
-- Scope expansion: in blast radius + <1d CC → approve (P2). Outside → defer to TODOS.md (P3).
-  Duplicates → reject (P4). Borderline (3-5 files) → mark TASTE DECISION.
+- Alternatives: pick highest completeness for the named user outcome (P1), preferring the
+  smallest sufficient change (P3/P5): test existing behavior first, reuse working paths, or
+  repair a broken existing path rather than duplicating it (P4). Never drop or shrink
+  requested user capabilities in the name of simplicity. If top 2 are close → mark TASTE DECISION.
+- Role-separated scope: Be expansive when deciding what to build. Be precise when executing
+  the decision. Fix everything necessary to deliver the agreed outcome, including defects
+  introduced along the way. Leave unrelated improvements alone. Keep CEO-mode exploration
+  expansive — challenge premises, think years ahead, identify bigger outcomes, set priorities,
+  assign bounded work, supervise, and protect the product through integration — while keeping
+  auto-acceptance strictly bounded to the named user outcome, required invariants, and
+  necessary deep root fixes/safeguards (P1/P2).
+- Scope expansion: never auto-approve adjacent features or write unsolicited `TODOS.md`/backlog
+  entries because an extra looks cheap, quick, nearby, or small. Reject duplicates (P4).
+  Surface genuinely high-value adjacent ideas to the lead/user as optional `TASTE DECISION`
+  (`d<n>`) items with `recommended` on the keep-scope/skip option (`changes_plan: false`) and
+  the opt-in add option marked `changes_plan: true` (never provisionally applied into accepted
+  scope or `TODOS.md`, so bulk `rec`/`do it` never auto-adds extras), or list them under "NOT
+  in scope" without building them, blocking execution, or writing unsolicited TODOs.
 - Restrictions/defaults: concrete named harm only (internal records to configured AI endpoints are not public exposure); state cost on narrowing options and never default `(recommended)` without named harm.
 
 **Required execution checklist (CEO):**
@@ -44,8 +58,9 @@ bun "<SNAPSHOT_TOOL>" create ceo "<ACTIVE_PLAN>" "<RESTORE_PATH>" "<methodologyP
 Put every accepted behavior, condition, test and manual checklist from Step 0 in
 the CEO accepted-obligations block. Preserve source-plan and DESIGN.md requirements;
 User Challenges retain the original requirements. Taste is a provisional
-auto-decision; accepted expansions must work without assuming queued changes are
-approved. Keep decision history and pending review work in `Review record`.
+auto-decision for approach choices only (never provisionally apply optional adjacent extras
+into accepted scope or `TODOS.md`); accepted changes must work without assuming queued changes
+are approved. Keep decision history and pending review work in `Review record`.
 
 Before every spec dispatch, including after each accepted spec fix, run:
 ```bash

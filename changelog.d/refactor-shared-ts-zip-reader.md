@@ -1,1 +1,0 @@
-- Extracted shared pure-TypeScript ZIP archive reader (`lib/zip-reader.ts`) and deduplicated `scripts/lib/ci-history.ts` and `make-pdf/test/helpers/zip.ts` onto it.
