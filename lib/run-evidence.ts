@@ -236,7 +236,14 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
       }
       if (hits[0]!.conclusion !== 'success') return fail('job_not_success', `${at}'s ${name} job concluded ${hits[0]!.conclusion}`);
     }
-    const heads = [...new Set([run.head_sha, ...(o.vetoHeads ?? []).filter(h => SHA.test(h))])];
+    const baseHeads = [...new Set([run.head_sha, ...(o.vetoHeads ?? []).filter(h => SHA.test(h))])];
+    let heads = baseHeads;
+    if (deps.ancestors) {
+      const runTree = deps.commitTree(run.head_sha);
+      if (!runTree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
+      const twins = baseHeads.flatMap(h => sameTreeAncestors(deps, h, runTree, true));
+      heads = [...new Set([...baseHeads, ...twins])];
+    }
     for (const head of heads) {
       const newer = deps.runsForHead(p.workflow, head).filter(r => !(r.id === id && r.run_attempt === run.run_attempt) && r.id !== o.ignoreRun && started(r) >= (run.created_at ?? '') && !(r.status === 'completed' && QUIET.includes(r.conclusion ?? '')));
       if (newer.length) return fail('newer_run_vetoes', `newer run ${newer[0]!.id} of ${p.workflow} on ${head.slice(0, 12)} is ${newer[0]!.status === 'completed' ? newer[0]!.conclusion : newer[0]!.status}`);
@@ -466,14 +473,9 @@ export function sameTreeAncestors(deps: RunDeps, head: string, tree: string, str
 
 export function verifyFromRun(src: RunSource, ref: string, names: string[], tree: string, head: string): FromRunVerdict {
   if (!names.length) return { ok: false, reason: 'no_profile', detail: 'the base branch declares no run_profiles entry for this machine\'s OS whose workflow holds a lane this machine runs (gstack\'s ci-reuse/free-tests, for example)' };
-  let vetoHeads: string[] = SHA.test(head) ? [head] : [];
-  if (SHA.test(head) && src.deps.ancestors) {
-    try { vetoHeads = [...new Set([head, ...sameTreeAncestors(src.deps, head, tree, true)])]; }
-    catch (e) { return { ok: false, reason: 'api_error', detail: `reading same-tree ancestors of ${head.slice(0, 12)} failed: ${String((e as Error)?.message ?? e).slice(0, 300)}` }; }
-  }
   const refusals: Array<{ reason: string; detail: string }> = [];
   for (const name of names) {
-    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads, now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch: true });
+    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads: SHA.test(head) ? [head] : [], now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch: true });
     if (!v.ok) { refusals.push({ reason: v.reason, detail: `${name}: ${v.detail}` }); continue; }
     const e = v.evidence;
     if (e.tree !== tree) return { ok: false, reason: 'tree_mismatch', detail: `run ${e.run_id} tested tree ${e.tree.slice(0, 12)}, not this tree ${tree.slice(0, 12)}` };
@@ -693,7 +695,8 @@ export function ghRunDeps(repo: string, repoRoot: string): RunDeps {
       return r.status === 0 && /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
     },
     ancestors: (sha, max) => {
-      const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
+      if (!SHA.test(sha)) throw new Error(`git rev-list refused non-sha ref ${JSON.stringify(sha)}`);
+      const r = spawnSync('git', ['rev-list', `--max-count=${max}`, sha, '--'], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000 });
       if (r.status !== 0 || r.error) throw new Error(`git rev-list failed for ${sha.slice(0, 12)}: ${(r.stderr || String(r.error ?? `exit ${r.status}`)).trim().slice(0, 200)}`);
       return (r.stdout ?? '').split('\n').filter(s => SHA.test(s));
     },

@@ -623,15 +623,10 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const base = profilesBase ?? resolveBaseBranch(repoRoot);
   const recorded = baseBranchOf(file.base);
   if (recorded && recorded !== base) return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=base_mismatch — pregate.json was recorded against origin/${recorded}, but run profiles come from origin/${base}; ${lane} stays uncleared`, fix: profilesBase ? `clear without --base, which reads the record's own base origin/${recorded}; or rerun gstack-pregate --base ${base}, then clear again` : baseMismatchFix(repoRoot, base, recorded) };
-  let vetoHeads: string[] = file.head ? [file.head] : [];
-  if (file.head && check.deps.ancestors) {
-    try { vetoHeads = [...new Set([file.head, ...treeTwins(check.deps, file.head, file.tree, true)])]; }
-    catch (e: any) { return { refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=api_error — reading same-tree ancestors of ${file.head.slice(0, 12)} failed: ${String(e?.message ?? e).slice(0, 300)}; ${lane} stays uncleared` }; }
-  }
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;
-    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads, now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true }));
+    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head && /^[0-9a-f]{40}$/.test(file.head) ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true }));
     return verdicts.get(key)!;
   };
   const missingProfile = names.find(name => !check.profiles[name]);

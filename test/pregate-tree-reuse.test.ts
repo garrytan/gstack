@@ -670,6 +670,111 @@ describe.skipIf(process.platform === 'win32')('identical-tree green CI reuse in 
     );
     expect(fromErr.ok ? 'ok' : fromErr.reason).toBe('api_error');
 
+    // Shadow run's own same-tree ancestor twin vetoes verifyFromRun even when not an ancestor of fileHead.
+    const shadowParent = repo.git('commit-tree', tree, '-p', before, '-m', 'shadow-parent');
+    const shadowChild = repo.git('commit-tree', tree, '-p', shadowParent, '-m', 'shadow-child');
+    const shadowChildBase = makeDeps(repo, { event: 'push', head: shadowChild, workflow: 'free-tests.yml' });
+    const shadowParentRed: ApiRun = { ...twinRed, id: 1004, head_sha: shadowParent };
+    const shadowVetoed = verifyFromRun(
+      {
+        repo: 'fx/fx',
+        profiles: { 'ci/free': PR_ONLY_PROFILE },
+        now: NOW,
+        deps: {
+          ...shadowChildBase,
+          ancestors: (sha) => (sha === shadowChild ? [shadowChild, shadowParent] : [sha]),
+          runsForHead: (wf, sha) => (sha === shadowParent ? [shadowParentRed] : shadowChildBase.runsForHead(wf, sha)),
+        },
+      },
+      '501',
+      ['ci/free'],
+      tree,
+      head,
+    );
+    expect(shadowVetoed.ok ? 'ok' : shadowVetoed.reason).toBe('newer_run_vetoes');
+
+    // clearByRuns (profiled clearDecision) vetoes on same-tree ancestor twin and fails closed on ancestor errors.
+    const profiledClearBase: PregateFile = {
+      ...baseFile,
+      head,
+      tree,
+      requires_remote: [{ lane: 'pregate.json/remote_gate', platform: 'linux', workflow: 'free-tests.yml', job: 'unit', tests: ['test/util.test.js'], receipt: null }],
+    };
+    const clearVeto = clearDecision(
+      profiledClearBase,
+      'pregate.json/remote_gate',
+      {
+        runs: ['501'],
+        evidence: {
+          repo: 'fx/fx',
+          profiles: { 'ci/free': PR_ONLY_PROFILE },
+          gateRuns: { profiles: ['ci/free'], inventory: 'true' },
+          inventory: () => ['test/util.test.js'],
+          now: NOW,
+          deps: {
+            ...fromTwinBase,
+            ancestors: () => [head, twinSha],
+            runsForHead: (wf, sha) => (sha === twinSha ? [twinRed] : fromTwinBase.runsForHead(wf, sha)),
+          },
+        },
+      },
+      repo.work,
+    );
+    expect('refused' in clearVeto && clearVeto.message).toContain('newer_run_vetoes');
+    const clearAncErr = clearDecision(
+      profiledClearBase,
+      'pregate.json/remote_gate',
+      {
+        runs: ['501'],
+        evidence: {
+          repo: 'fx/fx',
+          profiles: { 'ci/free': PR_ONLY_PROFILE },
+          gateRuns: { profiles: ['ci/free'], inventory: 'true' },
+          inventory: () => ['test/util.test.js'],
+          now: NOW,
+          deps: { ...fromTwinBase, ancestors: () => { throw new Error('git rev-list failed'); } },
+        },
+      },
+      repo.work,
+    );
+    expect('refused' in clearAncErr && clearAncErr.message).toContain('api_error');
+
+    // Sibling caller workflow vetoes an older green caller run on unprofiled reusable workflow clears.
+    fs.writeFileSync(
+      path.join(repo.work, '.github/workflows/caller-b.yml'),
+      'name: CallerB\non: [push, workflow_dispatch]\njobs:\n  native_b:\n    uses: ./.github/workflows/reusable.yml\n',
+    );
+    repo.git('add', '-A', '.github');
+    repo.git('commit', '-q', '-m', 'add sibling caller');
+    const scHead = repo.git('rev-parse', 'HEAD');
+    const scTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const siblingCallerFile: PregateFile = { ...callerFile, head: scHead, tree: scTree };
+    const siblingGreen = makeDeps(repo, {
+      event: 'push', head: scHead, workflow: 'caller.yml',
+      jobs: [{ name: 'native / job', conclusion: 'success', completed_at: '2026-12-18T11:30:00Z' }],
+    });
+    const siblingRed: ApiRun = { ...directRed, id: 1005, head_sha: scHead, path: '.github/workflows/caller-b.yml' };
+    const siblingDecision = clearDecision(
+      siblingCallerFile,
+      'reusable.yml/job',
+      {
+        runUrl: 'https://github.com/fx/fx/actions/runs/501',
+        evidence: {
+          repo: 'fx/fx',
+          profiles: {},
+          gateRuns: null,
+          inventory: () => [],
+          now: NOW,
+          deps: {
+            ...siblingGreen,
+            runsForHead: (wf, sha) => (wf === 'caller-b.yml' && sha === scHead ? [siblingRed] : siblingGreen.runsForHead(wf, sha)),
+          },
+        },
+      },
+      repo.work,
+    );
+    expect('refused' in siblingDecision && siblingDecision.message).toContain('reason=newer_run_vetoes');
+
     // Strict treeTwins fails closed when deps.ancestors is unavailable.
     expect(() => treeTwins({ ...vetoBase, ancestors: undefined }, wfHead, wfTree, true)).toThrow(/ancestors lookup unavailable/);
 
