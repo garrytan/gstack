@@ -1983,7 +1983,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const lines = formatCapEscalation(summary, why, env);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
-  if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done' && !opts.postReview) {
+  if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done') {
     const donePersisted = isPersistedRollbackActive(env, summary.slug, summary.branch);
     if (donePersisted.active) {
       const why = `persisted convergence state lock (${donePersisted.reason ?? 'persisted_rollback_active'})`;

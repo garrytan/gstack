@@ -26,6 +26,7 @@ import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
 import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
+import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
 import {
   continuityPaths,
@@ -1294,5 +1295,60 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evCorLab.status).toBe('ambiguous_fail_closed');
     expect(evCorLab.active_holds.blocking_dispatch).toBe(true);
     expect(inspectBoundContinuityOutsideRepo(labTchEnv, tchSlug, 'feat/tch-v1').error).toBeTruthy();
+
+    // 8d: Predecessor objective_list_cost_usd sums with successor spend against max_cumulative_cost_usd & $1,000 list-USD advisory without double-counting predCost
+    const fxList = makeFixture('feat/list-cost-v1');
+    fxList.commitFile('src/lc.ts', 'export const lc = 1;\n', 'feat: lc');
+    seedThreeCleanRounds(fxList, true);
+    const lcSlug = branchRoundsPath(fxList.dir, fxList.env).slug;
+    const lcConvDir = path.join(fxList.env.GSTACK_STATE_ROOT!, 'projects', lcSlug, 'review-convergence');
+    fs.mkdirSync(lcConvDir, { recursive: true });
+    fs.writeFileSync(path.join(lcConvDir, `${branchKey('feat/list-cost-v1')}.json`), JSON.stringify({
+      schema_version: '2.0.0',
+      pilot_config: { max_cumulative_cost_usd: 100 },
+      lineage: {
+        objective_list_cost_usd: 70,
+        predecessor_attempts: [{ pr_ref: 'pr#50', rounds_used: 1, review_cost_usd: 20, implementation_cost_usd: 0, elapsed_wall_seconds: 120 }],
+      },
+    }) + '\n');
+    expect(recordTaskSnapshot(fxList.dir, fxList.env, { taskId: 'TASK-LC', base: 'main' }).ok).toBe(true);
+    fxList.git('checkout', '-qb', 'feat/list-cost-v2');
+    expect(recordTaskBranchTransition(fxList.dir, fxList.env, { taskId: 'TASK-LC', fromBranch: 'feat/list-cost-v1', toBranch: 'feat/list-cost-v2', base: 'main' }).ok).toBe(true);
+    const evLc = evaluateTaskContinuity(fxList.dir, fxList.env, { base: 'main' })!;
+    expect(evLc.carried_history?.costs.review_cost_usd).toBe(50);
+    const sumLc = readBranchRoundSummary(fxList.dir, fxList.env, { base: 'main' })!;
+    const derLc = deriveAuthoritativeConvergenceInput(fxList.dir, fxList.env, {
+      summary: sumLc,
+      ledger: { branch: sumLc.branch, slug: sumLc.slug, rounds: sumLc.records, stops: sumLc.stops },
+      base: 'main',
+      persistedState: { lineage: { current_pr_review_cost_usd: 40, current_pr_implementation_cost_usd: 0 } },
+      priorStopLocked: false,
+    });
+    expect(derLc.ok).toBe(true);
+    expect(derLc.input?.lineage.objective_list_cost_usd).toBe(110);
+    const lcV2Conv = path.join(lcConvDir, `${branchKey('feat/list-cost-v2')}.json`);
+    fs.writeFileSync(lcV2Conv, JSON.stringify({ schema_version: '2.0.0', lineage: { current_pr_review_cost_usd: 40 } }) + '\n');
+    const gLcBlock = checkActiveConvergenceGuard(fxList.dir, fxList.env, { summary: sumLc, effectiveRound: 3, cleanUnchangedTree: true });
+    expect(gLcBlock.allowed).toBe(false);
+    expect(gLcBlock.reason).toContain('$110.00');
+    fs.writeFileSync(lcV2Conv, JSON.stringify({ schema_version: '2.0.0', lineage: { current_pr_review_cost_usd: 10 } }) + '\n');
+    expect(checkActiveConvergenceGuard(fxList.dir, fxList.env, { summary: sumLc, effectiveRound: 3, cleanUnchangedTree: true }).allowed).toBe(true);
+
+    // 8e: postReview=true with nextStep='done' MUST allow ruled post-review plans at cap AND block persisted prior_r171_stop_locked below cap
+    const fxPrDone = makeFixture('feat/pr-done');
+    fxPrDone.commitFile('src/pd.ts', 'export const pd = 1;\n', 'feat: pd');
+    fxPrDone.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    const pdSlug = branchRoundsPath(fxPrDone.dir, fxPrDone.env).slug;
+    const pdConvDir = path.join(fxPrDone.env.GSTACK_STATE_ROOT!, 'projects', pdSlug, 'review-convergence');
+    fs.mkdirSync(pdConvDir, { recursive: true });
+    fs.writeFileSync(path.join(pdConvDir, `${branchKey('feat/pr-done')}.json`), JSON.stringify({
+      schema_version: '2.0.0', pilot_config: { rollback_state: { active: false } }, lineage: { prior_r171_stop_locked: true },
+    }) + '\n');
+    expect(evaluateDispatchGate(fxPrDone.dir, fxPrDone.env, { kind: 'plan', nextStep: 'done', postReview: true, base: 'main' })!.allowed).toBe(false);
+    fs.unlinkSync(path.join(pdConvDir, `${branchKey('feat/pr-done')}.json`));
+    fxPrDone.logReview({ pass: 2, status: 'clean', converged: true, findings: [] });
+    const gPrAtCap = evaluateDispatchGate(fxPrDone.dir, fxPrDone.env, { kind: 'plan', nextStep: 'done', postReview: true, base: 'main' })!;
+    expect(gPrAtCap.allowed).toBe(true);
+    expect(gPrAtCap.mode).toBe('non-round');
   }, 120_000);
 });
