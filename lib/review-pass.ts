@@ -27,6 +27,7 @@ import { citationInstructions, recheckCitation, type CitationProof } from './rev
 import type { EffectiveReaders } from './ship-policy-readers';
 import type { StageSweep } from './review-sweep';
 import type { Slice } from './review-slices';
+import { stampToolProvenance } from './lab-provenance';
 
 export const STAGES = ['first', 'specialists', 'red-team', 'voices'] as const;
 export type Stage = typeof STAGES[number];
@@ -88,6 +89,10 @@ export interface Manifest {
   round_id?: string;
   bound_head?: string;
   bound_tree?: string;
+  /** Subagent paths retired by single-stage resume so rerun title adoption never binds a stale subagent. */
+  retired_paths?: string[];
+  tool_channel?: 'stable' | 'lab';
+  tool_origin?: string;
   /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
   /** Convergence continuation metadata when admitted past the default 2-round cap. */
@@ -215,6 +220,7 @@ export function buildManifest(o: {
     stack: detectStack(o.root), test_fw: detectTestFw(o.root), learnings: o.learnings ?? null, checklist_root: o.checklistRoot,
     next: o.next, plan_lines: o.planLines, readers, ...(o.voices ? { voices_only: true as const } : {}), ...(o.reviewExclude ? { review_exclude: o.reviewExclude } : {}), ...(o.disclosure ? { disclosure: o.disclosure } : {}), ...(o.readers ? { fetch_policy: o.readers } : {}),
     ...(o.fixCheck ? { fix_check: Object.fromEntries(Object.entries(o.fixCheck).filter(([, v]) => v).map(([k, v]) => [k, path.resolve(v as string)])) as unknown as FixCheckFiles } : {}),
+    ...stampToolProvenance(process.env),
   };
 }
 

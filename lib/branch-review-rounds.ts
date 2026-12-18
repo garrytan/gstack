@@ -473,7 +473,24 @@ function isZeroReaderUnstartedManifest(
   preloadedEvents?: readonly Record<string, any>[],
 ): boolean {
   if (!manifest || !Array.isArray(manifest.readers)) return false;
-  const events = preloadedEvents ?? (ledgerPath && fs.existsSync(ledgerPath) ? readLedgerEvents(ledgerPath) : []);
+  let events: readonly Record<string, any>[] = [];
+  if (ledgerPath && fs.existsSync(ledgerPath)) {
+    try {
+      const raw = fs.readFileSync(ledgerPath, 'utf8');
+      const parsed: Record<string, any>[] = [];
+      for (const line of raw.split('\n')) {
+        if (!line.trim()) continue;
+        const obj = JSON.parse(line);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        parsed.push(obj as Record<string, any>);
+      }
+      events = parsed;
+    } catch {
+      return false;
+    }
+  } else if (preloadedEvents) {
+    events = preloadedEvents;
+  }
   if (events.some(e => ['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked'].includes(String(e.event ?? '')))) return false;
   const anyDispatchedInManifest = manifest.readers.some(
     x => Boolean(x.quarantined) || Boolean(x.path) || Boolean(x.output) || (!!x.state && x.state !== 'planned' && x.state !== 'rendered'),
@@ -1326,8 +1343,13 @@ export function readBranchRoundSummary(
         && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestCompleted.status === 'issues_found')),
       );
     } else {
+      const voiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+      const isVoiceRound = (r: BranchReviewRound) => Boolean(
+        r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
+      );
       clearedLater = authCompleted.some(r => {
-        if (r.voices_only) return false;
+        if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r)) return false;
+        if (stop.tree && r.tree && r.tree.toLowerCase() === stop.tree.toLowerCase()) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
         if (!Number.isFinite(stopMs) || !Number.isFinite(rMs) || rMs < stopMs) return false;
         const onLineage = (r.head === stop.head || (SHA40.test(r.head) && isAncestor(cwd, stop.head, r.head)))

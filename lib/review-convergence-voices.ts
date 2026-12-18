@@ -349,9 +349,15 @@ export function collectUnclearedAncestorStopBlockers(
     seenStops.add(key);
     stops.push(s);
   }
+  const voiceSkillIds = new Set(["adversarial-review", "codex-review", "edge-case-audit", "outside-voice"]);
+  const isStandaloneVoice = (r: Record<string, any>) => Boolean(
+    r.voices_only
+    || (r.source === "review-log" && ((typeof r.log_skill === "string" && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === "string" && voiceSkillIds.has(r.pass_id)))),
+  );
   const authCompleted = [...summary.records, ...ledger.rounds].filter((r) => {
     if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;
-    if ((r as { voices_only?: boolean }).voices_only) return false;
+    const rec = r as Record<string, any>;
+    if (rec.source === "stop" || rec.round_kind === "scoped" || isStandaloneVoice(rec)) return false;
     return r.status === "clean" || r.status === "issues_found";
   });
   const head = summary.revision.head.toLowerCase();
@@ -376,11 +382,12 @@ export function collectUnclearedAncestorStopBlockers(
       for (const r of authCompleted) {
         const rMs = Date.parse(r.completed_at ?? r.started_at);
         if (!Number.isFinite(rMs) || rMs < stopMs) continue;
-        const isClean = r.status === "clean" && r.blocking_open.length === 0 && !r.unlocated_blocking;
+        const isClean = r.status === "clean" && Array.isArray(r.blocking_open) && r.blocking_open.length === 0 && !r.unlocated_blocking;
         if (sameTarget) {
           if (r.head.toLowerCase() !== head || r.tree.toLowerCase() !== tree) continue;
           if (isClean || (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason))) { cleared = true; break; }
         } else if (isClean) {
+          if (sTree && r.tree && r.tree.toLowerCase() === sTree) continue;
           const a1 = isGitAncestorStrict(cwd, sHead, r.head, env);
           const a2 = isGitAncestorStrict(cwd, r.head, head, env);
           if (!a1.ok || !a2.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${r.head.slice(0, 12)})` };

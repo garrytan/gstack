@@ -1066,7 +1066,12 @@ function resumeStage(): number {
     }
   }
   // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
-  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
+  if (r.path) {
+    const retired = new Set((m.retired_paths ?? []).map(String));
+    retired.add(String(r.path));
+    m.retired_paths = [...retired];
+  }
+  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at; delete r.sent_tree; delete r.sent_brief_sha256;
   if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
   r.state = 'planned';
   r.resume_attempts = check.attempt;

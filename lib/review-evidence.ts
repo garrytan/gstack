@@ -496,6 +496,9 @@ function deriveFromVerifiedManifest(
   if (mf.version !== 1 || typeof mf.pass !== 'string' || !Array.isArray(mf.readers) || typeof mf.ledger !== 'string') {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: missing version=1, pass, ledger, or readers`));
   }
+  if (!isAuthoritativeForChannel(mf, env)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: tool provenance channel does not match current session`));
+  }
   const passMatch = PASS_NUM_RE.exec(mf.pass.trim());
   if (!passMatch || (passMatch[2] && mf.voices_only !== true)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not p<N>${mf.voices_only === true ? ' (or p<N>-voices)' : ''}`));
@@ -594,13 +597,16 @@ function deriveFromVerifiedManifest(
   const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
   const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
   stampGateFindings(stampedRows, env.GSTACK_STAMP_SESSION_KIND);
+  const CLOSED_CLAIM_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed', 'restored']);
+  const normTok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const isInfoNotedOrDeferred = (f: unknown): boolean =>
     record(f) && (f.action === 'noted' || f.action === 'deferred') && f.blocking !== true && !isCriticalFinding(f) && !f.gate && !f.gate_id;
   const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && !isInfoNotedOrDeferred(f) && isOpenFinding(f));
-  const isRowFixed = (f: unknown): boolean => record(f) && (f.action === 'fixed' || f.action === 'auto-fixed');
+  const isRowFixed = (f: unknown): boolean =>
+    record(f) && (CLOSED_CLAIM_TOKENS.has(normTok(f.action)) || CLOSED_CLAIM_TOKENS.has(normTok(f.status)) || CLOSED_CLAIM_TOKENS.has(normTok(f.disposition)));
   const isSubstantiveAccountRow = (f: unknown): boolean => {
     if (!record(f)) return false;
-    const sev = typeof f.severity === 'string' ? f.severity.trim().toLowerCase() : '';
+    const sev = normTok(f.severity);
     const isInfoOnly = (sev === 'informational' || sev === 'info' || sev === 'low') && f.blocking !== true;
     if (isInfoOnly) return false;
     return isRowOpen(f) || f.blocking === true || isCriticalFinding(f) || isRowFixed(f) || isVerifiedOutsideDeferred(f);
@@ -646,10 +652,11 @@ function deriveFromVerifiedManifest(
   const hasAnyFixed = fixedBlockers > 0 || stampedRows.some(r => isSubstantiveAccountRow(r) && isRowFixed(r));
   const unchangedTree = Boolean(start?.wtree && env.GSTACK_STAMP_WTREE && start.wtree === env.GSTACK_STAMP_WTREE);
   if (hasAnyFixed && unchangedTree) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed/auto-fixed on an unchanged working tree (${String(start!.wtree).slice(0, 12)})`));
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed/resolved/restored on an unchanged working tree (${String(start!.wtree).slice(0, 12)})`));
   }
   const providedOpenCount = stampedRows.filter(isRowOpen).length;
   const openBlocking = providedOpenCount > 0;
+  const expectedStatus = (openBlocking || hasAnyFixed) ? 'issues_found' : 'clean';
   const derivedMeta: Record<string, unknown> = {
     via: derivedVia,
     pass: passNum,
@@ -662,11 +669,14 @@ function deriveFromVerifiedManifest(
     if (out[k] !== undefined && out[k] !== val) conflicts.push(`${k} claimed=${JSON.stringify(out[k])} verified=${JSON.stringify(val)}`);
     else out[k] = val;
   }
+  if (out.status !== undefined && out.status !== expectedStatus) {
+    conflicts.push(`status claimed=${JSON.stringify(out.status)} verified=${JSON.stringify(expectedStatus)}`);
+  }
   if (conflicts.length > 0) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch artifact disagrees with claimed metadata: ${conflicts.join('; ')}`));
   }
   if (out.status === undefined && !derivedRows) {
-    out.status = (openBlocking || hasAnyFixed) ? 'issues_found' : 'clean';
+    out.status = expectedStatus;
   }
   return out;
 }

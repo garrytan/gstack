@@ -16,6 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
+import { updateLedgerFileJson, type BranchLedgerFileBase } from './branch-review-starts';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { remoteSlug } from './remote-identity';
 import { ledgerBlockers } from './review-ledger';
@@ -273,29 +274,36 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
   return false;
 }
 
+function isPrunableZeroReaderRound(r: any, run: string, inLab: boolean): boolean {
+  if (!r || isLabOriginatedRecord(r) !== inLab || r.source !== 'dispatch' || !sameRunId(r.run, run)) return false;
+  if (r.status !== 'in_progress' || r.completed_at) return false;
+  if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) return false;
+  if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return false;
+  if (typeof r.out !== 'string' || !r.out || manifestHasActiveDispatch(r.out, r.ledger)) return false;
+  return true;
+}
+
 function pruneEndedRunZeroReaderRounds(stateRoot: string, checkout: string, run: string, inLab: boolean, env: NodeJS.ProcessEnv): void {
   const slug = resolveCheckoutSlug(stateRoot, checkout, env);
   if (!slug) return;
   const project = path.join(stateRoot, 'projects', slug);
   for (const file of files(path.join(project, 'review-rounds'), '.json')) {
-    const ledger = json(file);
-    if (!ledger || !Array.isArray(ledger.rounds)) continue;
-    let changed = false;
-    const kept = ledger.rounds.filter((r: any) => {
-      if (!r || isLabOriginatedRecord(r) !== inLab || r.source !== 'dispatch' || !sameRunId(r.run, run)) return true;
-      if (r.status !== 'in_progress' || r.completed_at) return true;
-      if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) return true;
-      if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return true;
-      if (typeof r.out !== 'string' || !r.out || manifestHasActiveDispatch(r.out, r.ledger)) return true;
-      changed = true;
-      return false;
-    });
-    if (!changed) continue;
+    const preview = json(file);
+    if (!preview || preview.v !== 1 || !Array.isArray(preview.rounds)) continue;
+    if (!preview.rounds.some((r: any) => isPrunableZeroReaderRound(r, run, inLab))) continue;
+    const branch = typeof preview.branch === 'string' && preview.branch.trim() ? preview.branch.trim() : path.basename(file, '.json');
+    const ledgerSlug = typeof preview.slug === 'string' && preview.slug.trim() ? preview.slug.trim() : slug;
     try {
-      const next = { ...ledger, rounds: kept };
-      const tmp = file + '.prune-' + process.pid + '-' + Date.now() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
-      fs.renameSync(tmp, file);
+      updateLedgerFileJson<BranchLedgerFileBase & { rounds?: any[] }>(file, branch, ledgerSlug, (locked) => {
+        if (!Array.isArray(locked.rounds)) return false;
+        let changed = false;
+        locked.rounds = locked.rounds.filter((r: any) => {
+          if (!isPrunableZeroReaderRound(r, run, inLab)) return true;
+          changed = true;
+          return false;
+        });
+        return changed;
+      }, env);
     } catch { /* best-effort durable prune; reconcileRounds also retires mismatches */ }
   }
 }
