@@ -33,10 +33,7 @@ export interface AuthoritativeDerivationResult { ok: boolean; reason?: string; i
 const SAFE_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 const isSafeSlug = (slug: string): boolean => SAFE_SLUG_RE.test(slug) && slug !== "." && slug !== "..";
 
-function isPlainObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
+const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
   const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
   const out = String(r.stdout ?? "").trim().toLowerCase();
@@ -44,14 +41,10 @@ function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
 }
 const gitTreeOf = (cwd: string, sha: string, env: Env): string | null => (SHA40_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{tree}`, env) : null);
 const gitResolveCommit = (cwd: string, sha: string, env: Env): string | null => (HEX_SHA_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{commit}`, env) : null);
-
 function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolean {
   if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return false;
   if (anc.toLowerCase() === desc.toLowerCase()) return true;
-  const r = spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], {
-    cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  return r.status === 0;
+  return spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } }).status === 0;
 }
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env): Set<string> | null {
@@ -187,8 +180,9 @@ export function isPersistedRollbackActive(env: Env, slug: string, branch: string
 }
 
 interface LogScanOpts {
-  expectedBranchId?: string; readOnlyKeys?: ReadonlySet<string>; fixKeys?: ReadonlySet<string>;
+  expectedBranchId?: string; allowedBranchIds?: ReadonlySet<string>; readOnlyKeys?: ReadonlySet<string>; fixKeys?: ReadonlySet<string>;
   fixCommits?: ReadonlySet<string>; fixTrees?: ReadonlySet<string>; roWindowByKey?: ReadonlyMap<string, { startMs: number; completedMs?: number }>; env?: Env;
+  voiceSink?: { voices: ReconcileVoiceLike[]; unavailable: ReconcileVoiceLike[]; offset: number };
 }
 function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: LogScanOpts): void {
   if (!opts?.readOnlyKeys || !opts?.fixKeys) return;
@@ -223,25 +217,15 @@ export function scanAuthoritativeReviewLog(
   cwd: string,
   opts?: LogScanOpts,
 ): AuthoritativeLogScan {
-  if (!reviewLogPath || !isSafePathUnderProjects(stateRoot, reviewLogPath)) {
-    return { ok: false, reason: "review_log_path_unsafe", rounds: [], earliestTsMs: null };
-  }
+  if (!reviewLogPath || !isSafePathUnderProjects(stateRoot, reviewLogPath)) return { ok: false, reason: "review_log_path_unsafe", rounds: [], earliestTsMs: null };
   let st: fs.Stats;
-  try {
-    st = fs.lstatSync(reviewLogPath);
-  } catch (err) {
+  try { st = fs.lstatSync(reviewLogPath); } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     return { ok: false, reason: code === "ENOENT" ? "review_log_missing" : "review_log_unreadable", rounds: [], earliestTsMs: null };
   }
-  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_REVIEW_LOG_BYTES) {
-    return { ok: false, reason: "review_log_symlink_or_oversize", rounds: [], earliestTsMs: null };
-  }
+  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_REVIEW_LOG_BYTES) return { ok: false, reason: "review_log_symlink_or_oversize", rounds: [], earliestTsMs: null };
   let raw = "";
-  try {
-    raw = fs.readFileSync(reviewLogPath, "utf8");
-  } catch {
-    return { ok: false, reason: "review_log_unreadable", rounds: [], earliestTsMs: null };
-  }
+  try { raw = fs.readFileSync(reviewLogPath, "utf8"); } catch { return { ok: false, reason: "review_log_unreadable", rounds: [], earliestTsMs: null }; }
 
   let earliestTsMs: number | null = null;
   const indexedShipRounds: Array<{ idx: number; round: ScannedReviewRound }> = [];
@@ -267,8 +251,8 @@ export function scanAuthoritativeReviewLog(
     if (skill !== "review" && !VOICE_SKILLS.has(skill)) continue;
 
     const binding = isPlainObj(parsed.review_binding) ? parsed.review_binding : null;
-    const rowBranchId = typeof binding?.branch_id === "string" ? binding.branch_id.trim().toLowerCase() : "";
-    if (opts?.expectedBranchId && rowBranchId && rowBranchId !== opts.expectedBranchId) continue;
+    const rowBranchId = typeof binding?.branch_id === "string" ? binding.branch_id.trim().toLowerCase() : (typeof parsed.logged_branch_id === "string" ? parsed.logged_branch_id.trim().toLowerCase() : "");
+    if (rowBranchId && (opts?.allowedBranchIds ? !opts.allowedBranchIds.has(rowBranchId) : (opts?.expectedBranchId && rowBranchId !== opts.expectedBranchId))) continue;
 
     const ts = typeof parsed.timestamp === "string" ? parsed.timestamp.trim() : "";
     const tsMs = parseIsoUtcMsStrict(ts);
@@ -342,6 +326,12 @@ export function scanAuthoritativeReviewLog(
   indexedShipRounds.sort((a, b) => a.idx - b.idx);
   const shipRounds = indexedShipRounds.map((x, idx) => (x.round.pass > 0 ? x.round : { ...x.round, pass: idx + 1 }));
   markTrailingReadOnlyOverlaps(shipRounds, opts);
+  if (opts?.voiceSink) {
+    const off = opts.voiceSink.offset; opts.voiceSink.offset += lines.length + 1;
+    for (const v of voiceRows) opts.voiceSink.voices.push({ ...v, idx: off + v.idx });
+    for (const u of unavailableVoices) opts.voiceSink.unavailable.push({ ...u, idx: off + u.idx });
+    return { ok: true, rounds: shipRounds, earliestTsMs };
+  }
   const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
   if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
   return { ok: true, rounds: shipRounds, earliestTsMs };
@@ -473,23 +463,14 @@ function mapLogFindingsForRound(
         else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
       mapped.push({
-        finding_id: `r${roundNumber}-closed-${rcId}`,
-        root_cause_id: prevInfo.rawRcId,
+        finding_id: `r${roundNumber}-closed-${rcId}`, root_cause_id: prevInfo.rawRcId,
         ...(prevInfo.defectFingerprint ? { defect_fingerprint: prevInfo.defectFingerprint } : {}),
         ...(prevInfo.replaces ? { replaces_root_cause_id: prevInfo.replaces } : {}),
         ...(prevInfo.parent ? { parent_root_cause_id: prevInfo.parent } : {}),
         ...(prevInfo.splitFrom ? { split_from: prevInfo.splitFrom } : {}),
         ...(prevInfo.renamedFrom ? { renamed_from: prevInfo.renamedFrom } : {}),
-        classification: "substantive_blocker",
-        severity: prevInfo.severity,
-        status: "verified_closed",
-        is_regression: false,
-        evidence: {
-          revision_sha: evalHead,
-          reproducer_type: "trace_or_diff_proof",
-          reproducer_ref: prevInfo.ref,
-          verification_receipt: `review-log:pass-${roundNumber}:verified-full-clean-delta`,
-        },
+        classification: "substantive_blocker", severity: prevInfo.severity, status: "verified_closed", is_regression: false,
+        evidence: { revision_sha: evalHead, reproducer_type: "trace_or_diff_proof", reproducer_ref: prevInfo.ref, verification_receipt: `review-log:pass-${roundNumber}:verified-full-clean-delta` },
       });
     }
   }
@@ -497,62 +478,84 @@ function mapLogFindingsForRound(
   return { ok: true, findings: mapped, openMap: nextOpen };
 }
 
+export function collectMergedPredecessorAttempts(
+  states: ReadonlyArray<Record<string, unknown> | null | undefined>,
+  defaultStoppedAtIso: string,
+  requireRoundsUsed = true,
+): { ok: true; preds: PredecessorAttempt[] } | { ok: false; reason: string } {
+  const byKey = new Map<string, PredecessorAttempt>();
+  for (let stateIdx = 0; stateIdx < states.length; stateIdx++) {
+    const st = states[stateIdx], rawLin = st && isPlainObj(st.lineage) ? st.lineage : null;
+    const rawPreds = Array.isArray(rawLin?.predecessor_attempts) ? rawLin!.predecessor_attempts : [];
+    const stateOcc = new Map<string, number>();
+    for (let idx = 0; idx < rawPreds.length; idx++) {
+      const item = rawPreds[idx];
+      if (!isPlainObj(item)) return { ok: false, reason: "invalid_predecessor_attempt" };
+      const rawR = typeof item.rounds_used === "number" ? item.rounds_used : typeof item.rounds_completed === "number" ? item.rounds_completed : (requireRoundsUsed ? NaN : 0);
+      const elapsedSec = typeof item.elapsed_wall_seconds === "number" ? item.elapsed_wall_seconds : typeof item.wall_time_seconds === "number" ? item.wall_time_seconds : 0;
+      const revUsd = typeof item.review_cost_usd === "number" ? item.review_cost_usd : typeof item.cumulative_cost_usd === "number" ? item.cumulative_cost_usd : 0;
+      const implUsd = typeof item.implementation_cost_usd === "number" ? item.implementation_cost_usd : 0;
+      if (!Number.isInteger(rawR) || rawR < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) return { ok: false, reason: "invalid_predecessor_metrics" };
+      const explicitRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : null;
+      const prRef = explicitRef ?? `pred-${byKey.size + 1}`;
+      const preserved = Array.isArray(item.preserved_reproducers) ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+      const predHead = typeof item.head_sha === "string" && item.head_sha.trim() ? item.head_sha.trim().toLowerCase() : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim() ? item.terminal_head_sha.trim().toLowerCase() : "0".repeat(40);
+      const rawDisp = typeof item.disposition === "string" ? item.disposition.trim() : "implementation_rejected";
+      const disposition: StopDisposition = rawDisp === "temporarily_blocked" || rawDisp === "objective_invalidated" ? rawDisp : "implementation_rejected";
+      const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null ? item.stopped_at_utc.trim() : defaultStoppedAtIso;
+      const closedIds = Array.isArray(item.closed_root_cause_ids) ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
+      const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop) ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
+      const baseKey = explicitRef ? `${explicitRef}:${predHead}` : null;
+      const occ = baseKey ? (stateOcc.get(baseKey) ?? 0) + 1 : 0;
+      if (baseKey) stateOcc.set(baseKey, occ);
+      const key = baseKey ? `${baseKey}#${occ}` : `anon:${stateIdx}:${idx}`, prev = byKey.get(key);
+      if (prev) {
+        prev.rounds_used = Math.max(prev.rounds_used, rawR); prev.elapsed_wall_seconds = Math.max(prev.elapsed_wall_seconds, elapsedSec);
+        prev.review_cost_usd = Math.max(prev.review_cost_usd, revUsd); prev.implementation_cost_usd = Math.max(prev.implementation_cost_usd, implUsd);
+        prev.preserved_reproducers = [...new Set([...prev.preserved_reproducers, ...preserved])];
+        if (closedIds?.length) prev.closed_root_cause_ids = [...new Set([...(prev.closed_root_cause_ids ?? []), ...closedIds])];
+        if (openAtStop?.length) prev.open_root_cause_ids_at_stop = [...new Set([...(prev.open_root_cause_ids_at_stop ?? []), ...openAtStop])];
+      } else byKey.set(key, { pr_ref: prRef, head_sha: predHead, rounds_used: rawR, elapsed_wall_seconds: elapsedSec, review_cost_usd: revUsd, implementation_cost_usd: implUsd, disposition, preserved_reproducers: preserved, ...(closedIds ? { closed_root_cause_ids: closedIds } : {}), ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}), stopped_at_utc: stoppedAt });
+    }
+  }
+  return { ok: true, preds: [...byKey.values()] };
+}
+
 function mergeMonotonicLineage(
-  env: Env,
-  summary: ShadowBranchSummary,
-  ledger: ShadowBranchLedger,
-  persistedState: Record<string, unknown> | null,
-  earliestMs: number,
-  nowMs: number,
-  priorStopLocked: boolean,
-  prNumber?: number | null,
+  env: Env, summary: ShadowBranchSummary, ledger: ShadowBranchLedger, persistedState: Record<string, unknown> | null,
+  earliestMs: number, nowMs: number, priorStopLocked: boolean, prNumber?: number | null,
+  predOverrides?: { maxHours: number | null; startedMs: number | null; predStates?: Record<string, unknown>[] },
 ): { ok: true; lineage: ObjectiveLineage } | { ok: false; reason: string } {
   const persistedVal = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (persistedVal && !persistedVal.ok) return { ok: false, reason: persistedVal.reason };
   const pData = persistedVal ? persistedVal.data : null;
   const rawLin = persistedState && isPlainObj(persistedState.lineage) ? persistedState.lineage : null;
-  const rawPreds = Array.isArray(rawLin?.predecessor_attempts) ? rawLin!.predecessor_attempts : [];
-  const preds: PredecessorAttempt[] = [];
-  for (const item of rawPreds) {
-    if (!isPlainObj(item)) return { ok: false, reason: "invalid_predecessor_attempt" };
-    const roundsUsed = typeof item.rounds_used === "number" ? item.rounds_used : typeof item.rounds_completed === "number" ? item.rounds_completed : NaN;
-    const elapsedSec = typeof item.elapsed_wall_seconds === "number" ? item.elapsed_wall_seconds : typeof item.wall_time_seconds === "number" ? item.wall_time_seconds : 0;
-    const revUsd = typeof item.review_cost_usd === "number" ? item.review_cost_usd : typeof item.cumulative_cost_usd === "number" ? item.cumulative_cost_usd : 0;
-    const implUsd = typeof item.implementation_cost_usd === "number" ? item.implementation_cost_usd : 0;
-    if (!Number.isInteger(roundsUsed) || roundsUsed < 0 || !Number.isFinite(elapsedSec) || elapsedSec < 0 || !Number.isFinite(revUsd) || revUsd < 0 || !Number.isFinite(implUsd) || implUsd < 0) return { ok: false, reason: "invalid_predecessor_metrics" };
-    const prRef = typeof item.pr_ref === "string" && item.pr_ref.trim() ? item.pr_ref.trim() : typeof item.attempt_id === "string" && item.attempt_id.trim() ? item.attempt_id.trim() : `pred-${preds.length + 1}`;
-    const preserved = Array.isArray(item.preserved_reproducers) ? item.preserved_reproducers.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
-    const predHead = typeof item.head_sha === "string" && item.head_sha.trim() ? item.head_sha.trim().toLowerCase() : typeof item.terminal_head_sha === "string" && item.terminal_head_sha.trim() ? item.terminal_head_sha.trim().toLowerCase() : "0".repeat(40);
-    const rawDisp = typeof item.disposition === "string" ? item.disposition.trim() : "implementation_rejected";
-    const disposition: StopDisposition = rawDisp === "temporarily_blocked" || rawDisp === "objective_invalidated" ? rawDisp : "implementation_rejected";
-    const stoppedAt = typeof item.stopped_at_utc === "string" && parseIsoUtcMsStrict(item.stopped_at_utc) !== null ? item.stopped_at_utc.trim() : new Date(Math.min(earliestMs, nowMs)).toISOString();
-    const closedIds = Array.isArray(item.closed_root_cause_ids) ? item.closed_root_cause_ids.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
-    const openAtStop = Array.isArray(item.open_root_cause_ids_at_stop) ? item.open_root_cause_ids_at_stop.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : undefined;
-    preds.push({ pr_ref: prRef, head_sha: predHead, rounds_used: roundsUsed, elapsed_wall_seconds: elapsedSec, review_cost_usd: revUsd, implementation_cost_usd: implUsd, disposition, preserved_reproducers: preserved, ...(closedIds ? { closed_root_cause_ids: closedIds } : {}), ...(openAtStop ? { open_root_cause_ids_at_stop: openAtStop } : {}), stopped_at_utc: stoppedAt });
-  }
-
-  let inheritedReproducers: string[] | undefined;
-  if (Array.isArray(rawLin?.inherited_reproducers)) {
-    const out: string[] = [];
-    for (const item of rawLin!.inherited_reproducers) {
-      if (typeof item === "string" && item.trim()) {
-        out.push(item.trim());
-      } else if (isPlainObj(item) && typeof item.id === "string" && item.id.trim()) {
-        if (item.present === false || item.passing === false) {
-          if (item.required === true) return { ok: false, reason: "missing_inherited_reproducers" };
-          continue;
-        }
-        out.push(item.id.trim());
+  const predLins = (predOverrides?.predStates ?? []).map((s) => (isPlainObj(s.lineage) ? s.lineage : null)).filter((x): x is Record<string, unknown> => x !== null);
+  const predsRes = collectMergedPredecessorAttempts([...(predOverrides?.predStates ?? []), persistedState], new Date(Math.min(earliestMs, nowMs)).toISOString(), true);
+  if (!predsRes.ok) return predsRes;
+  const preds = predsRes.preds;
+  const inhOut: string[] = [];
+  for (const lin of [...predLins, ...(rawLin ? [rawLin] : [])]) {
+    if (!Array.isArray(lin.inherited_reproducers)) continue;
+    for (const item of lin.inherited_reproducers) {
+      if (typeof item === "string" && item.trim()) inhOut.push(item.trim());
+      else if (isPlainObj(item) && typeof item.id === "string" && item.id.trim()) {
+        if (item.present === false || item.passing === false) { if (item.required === true) return { ok: false, reason: "missing_inherited_reproducers" }; continue; }
+        inhOut.push(item.id.trim());
       }
     }
-    inheritedReproducers = out;
   }
+  const inheritedReproducers = [...new Set(inhOut)];
 
-  const rawStartMs = pData?.startedMs ?? null;
+  const rawStartMs = pData?.startedMs !== null && pData?.startedMs !== undefined ? (predOverrides?.startedMs !== null && predOverrides?.startedMs !== undefined ? Math.min(pData.startedMs, predOverrides.startedMs) : pData.startedMs) : (predOverrides?.startedMs ?? null);
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
-  const elapsedPolicy = resolveExplicitElapsedCap(env, pData?.maxHours ?? null);
+  const effMaxHours = pData?.maxHours !== null && pData?.maxHours !== undefined ? (predOverrides?.maxHours !== null && predOverrides?.maxHours !== undefined ? Math.min(pData.maxHours, predOverrides.maxHours) : pData.maxHours) : (predOverrides?.maxHours ?? null);
+  const elapsedPolicy = resolveExplicitElapsedCap(env, effMaxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
-  const activeRoundsSec = computeActiveReviewSeconds(summary.records.filter((r) => isAuthoritativeForChannel(r, env)), nowMs);
+  const authRecs = summary.records.filter((r) => isAuthoritativeForChannel(r, env));
+  const carriedIdSet = new Set(summary.carried_record_ids ?? []);
+  const activeRoundsSec = computeActiveReviewSeconds(authRecs, nowMs);
+  const localActiveSec = carriedIdSet.size > 0 ? computeActiveReviewSeconds(authRecs.filter((r) => !carriedIdSet.has(r.id)), nowMs) : activeRoundsSec;
   const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
   const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;
@@ -560,56 +563,39 @@ function mergeMonotonicLineage(
   const listEnvVals = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors)].filter((v): v is number => v !== null);
   const chargedEnv = parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
-  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0);
-  const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0);
-  const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
-  const predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
-  const residualWallSec = Math.max(0, liveElapsedSec - predWall);
-  const listEnvMax = listEnvVals.length > 0 ? Math.max(...listEnvVals) : 0;
-  const envTotal = chargedEnv !== null ? Math.max(listEnvMax, chargedEnv) : listEnvMax;
-  const baseCost = predCost + rawRevUsd + rawImplUsd;
-  const shortfall = Math.max(0, envTotal - baseCost);
-  const listOnlyUsd = Math.max(listEnvMax, baseCost, typeof rawLin?.objective_list_cost_usd === "number" && Number.isFinite(rawLin.objective_list_cost_usd) && rawLin.objective_list_cost_usd >= 0 ? rawLin.objective_list_cost_usd : 0);
-  const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd)
-    ? rawLin.claimed_cumulative_cost_usd
-    : undefined;
-  const claimedWall = typeof rawLin?.claimed_cumulative_elapsed_wall_seconds === "number" && Number.isFinite(rawLin.claimed_cumulative_elapsed_wall_seconds)
-    ? rawLin.claimed_cumulative_elapsed_wall_seconds
-    : undefined;
-
+  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
+  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + cRev, rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + cImpl;
+  const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
+  const residualWallSec = Math.max(0, liveElapsedSec - predWall), listEnvMax = listEnvVals.length > 0 ? Math.max(...listEnvVals) : 0;
+  const envTotal = chargedEnv !== null ? Math.max(listEnvMax, chargedEnv) : listEnvMax, baseCost = predCost + rawRevUsd + rawImplUsd, shortfall = Math.max(0, envTotal - baseCost);
+  const allLins = [...(rawLin ? [rawLin] : []), ...predLins];
+  const firstStr = (k: string) => { for (const l of allLins) if (typeof l[k] === "string" && (l[k] as string).trim()) return (l[k] as string).trim(); return null; };
+  const listOnlyUsd = Math.max(listEnvMax, baseCost, ...allLins.map((l) => typeof l.objective_list_cost_usd === "number" && Number.isFinite(l.objective_list_cost_usd) && l.objective_list_cost_usd >= 0 ? l.objective_list_cost_usd : 0));
+  const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd) ? rawLin.claimed_cumulative_cost_usd : undefined;
+  const claimedWall = typeof rawLin?.claimed_cumulative_elapsed_wall_seconds === "number" && Number.isFinite(rawLin.claimed_cumulative_elapsed_wall_seconds) ? rawLin.claimed_cumulative_elapsed_wall_seconds : undefined;
   const lineage: ObjectiveLineage = {
-    objective_id: typeof rawLin?.objective_id === "string" && rawLin.objective_id.trim() ? rawLin.objective_id.trim() : `${summary.slug}:${summary.branch}`,
-    owner_captain: typeof rawLin?.owner_captain === "string" && rawLin.owner_captain.trim() ? rawLin.owner_captain.trim() : "captain",
+    objective_id: firstStr("objective_id") ?? `${summary.slug}:${summary.branch}`,
+    owner_captain: firstStr("owner_captain") ?? "captain",
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
     supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
-    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec),
-    current_pr_review_cost_usd: rawRevUsd + shortfall,
-    current_pr_implementation_cost_usd: rawImplUsd,
-    objective_list_cost_usd: listOnlyUsd,
-    predecessor_attempts: preds,
+    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, branchWallSec, Math.max(rawElapsedSec, localActiveSec) + carriedWallSec),
+    current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, objective_list_cost_usd: listOnlyUsd, predecessor_attempts: preds,
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
     architectural_delta_summary: typeof rawLin?.architectural_delta_summary === "string" ? rawLin.architectural_delta_summary : null,
-    inherited_reproducers: inheritedReproducers ?? [],
-    prior_r171_stop_locked: priorStopLocked || rawLin?.prior_r171_stop_locked === true || ledger.external_prior_stop_locked === true,
-    prior_stopped_attempt_exists: rawLin?.prior_stopped_attempt_exists === true || undefined,
+    inherited_reproducers: inheritedReproducers,
+    prior_r171_stop_locked: priorStopLocked || allLins.some((l) => l.prior_r171_stop_locked === true) || ledger.external_prior_stop_locked === true,
+    prior_stopped_attempt_exists: allLins.some((l) => l.prior_stopped_attempt_exists === true) || undefined,
     claimed_cumulative_rounds: typeof rawLin?.claimed_cumulative_rounds === "number" ? rawLin.claimed_cumulative_rounds : undefined,
-    ...(claimedCost !== undefined ? { claimed_cumulative_cost_usd: claimedCost } : {}),
-    ...(claimedWall !== undefined ? { claimed_cumulative_elapsed_wall_seconds: claimedWall } : {}),
+    ...(claimedCost !== undefined ? { claimed_cumulative_cost_usd: claimedCost } : {}), ...(claimedWall !== undefined ? { claimed_cumulative_elapsed_wall_seconds: claimedWall } : {}),
   };
   return { ok: true, lineage };
 }
 
 function buildAuthoritativeSnapshots(
-  cwd: string,
-  env: Env,
-  fixRecords: ShadowBranchRound[],
-  scannedRounds: ScannedReviewRound[],
-  initEarliestMs: number,
-  nowMs: number,
-  prRef: string,
-  liveHead: string, base?: string,
+  cwd: string, env: Env, fixRecords: ShadowBranchRound[], scannedRounds: ScannedReviewRound[],
+  initEarliestMs: number, nowMs: number, prRef: string, liveHead: string, base?: string,
 ): { ok: true; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
   const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
     const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
@@ -718,15 +704,8 @@ function buildAuthoritativeSnapshots(
 }
 
 export function deriveAuthoritativeConvergenceInput(
-  cwd: string,
-  env: Env,
-  args: {
-    summary: ShadowBranchSummary; ledger: ShadowBranchLedger; base?: string;
-    persistedState: Record<string, unknown> | null;
-    priorStopLocked: boolean;
-    prNumber?: number | null;
-    nowMs?: number;
-  },
+  cwd: string, env: Env,
+  args: { summary: ShadowBranchSummary; ledger: ShadowBranchLedger; base?: string; persistedState: Record<string, unknown> | null; priorStopLocked: boolean; prNumber?: number | null; nowMs?: number },
 ): AuthoritativeDerivationResult {
   const nowMs = args.nowMs ?? Date.now();
   const { summary, ledger } = args;
@@ -749,8 +728,23 @@ export function deriveAuthoritativeConvergenceInput(
   const fixKeys = new Set(fixRecords.map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
   const fixCommits = new Set(fixRecords.map((r) => r.head.toLowerCase()));
   const fixTrees = new Set(fixRecords.map((r) => r.tree.toLowerCase()));
-  const scan = scanAuthoritativeReviewLog(summary.review_log, stateRoot, cwd, { expectedBranchId, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env });
-  if (!scan.ok) return { ok: false, reason: scan.reason };
+  const logExists = (p: string) => { try { fs.lstatSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException | undefined)?.code !== "ENOENT"; } };
+  const logGroups = new Map<string, Set<string>>();
+  for (const e of summary.carried_lineage_logs ?? []) {
+    if (!logExists(e.review_log_path)) continue;
+    (logGroups.get(e.review_log_path) ?? logGroups.set(e.review_log_path, new Set()).get(e.review_log_path)!).add(createHash("sha256").update(e.branch).digest("hex"));
+  }
+  if (logExists(summary.review_log) || logGroups.size === 0) (logGroups.get(summary.review_log) ?? logGroups.set(summary.review_log, new Set()).get(summary.review_log)!).add(expectedBranchId);
+  const voiceSink = { voices: [] as ReconcileVoiceLike[], unavailable: [] as ReconcileVoiceLike[], offset: 0 };
+  const scan: AuthoritativeLogScan = { ok: true, rounds: [], earliestTsMs: null };
+  for (const [p, allowedBranchIds] of logGroups) {
+    const s = scanAuthoritativeReviewLog(p, stateRoot, cwd, { allowedBranchIds, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env, voiceSink });
+    if (!s.ok) return { ok: false, reason: s.reason };
+    scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
+  }
+  if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
+  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable);
+  if (!recon.ok) return { ok: false, reason: recon.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;
     if (r.status === "clean" || r.status === "issues_found" || r.status === "stopped") continue;
@@ -760,41 +754,40 @@ export function deriveAuthoritativeConvergenceInput(
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
-  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber);
-  if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   const pCfg = persistedCheck ? persistedCheck.data : null;
-  const costPolicy = resolveExplicitCostCap(env, pCfg?.maxCost ?? null);
-  if (!costPolicy.ok) return { ok: false, reason: costPolicy.reason };
-  const elapsedPolicy = resolveExplicitElapsedCap(env, pCfg?.maxHours ?? null);
-  if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
+  let pilotEnabled = pCfg ? pCfg.pilotEnabled : true, capMode: "convergence" | "fixed2" = pCfg ? pCfg.capMode : "convergence", rollbackActive = pCfg ? pCfg.rollbackActive : false;
+  let maxCost: number | null = pCfg?.maxCost ?? null, maxHours: number | null = pCfg?.maxHours ?? null, predStartedMs: number | null = null, predPriorStopLocked = args.priorStopLocked, auditThr = pCfg?.asyncAuditThresholdListUsd;
+  const predStates: Record<string, unknown>[] = [];
+  for (const pred of summary.carried_lineage_logs ?? []) {
+    const pr = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs); if (pr.active) return { ok: false, reason: pr.reason ?? "persisted_rollback_active" };
+    const pv = pr.state ? validatePersistedConvergenceState(pr.state, nowMs) : null; if (pv && !pv.ok) return { ok: false, reason: pv.reason };
+    if (pr.state) predStates.push(pr.state);
+    const pd = pv?.data; if (!pd) continue;
+    if (pd.rollbackActive) rollbackActive = true; if (!pd.pilotEnabled) pilotEnabled = false; if (pd.capMode === "fixed2") capMode = "fixed2"; if (pd.priorStopLocked) predPriorStopLocked = true;
+    if (pd.maxCost !== null) maxCost = maxCost === null ? pd.maxCost : Math.min(maxCost, pd.maxCost);
+    if (pd.maxHours !== null) maxHours = maxHours === null ? pd.maxHours : Math.min(maxHours, pd.maxHours);
+    if (pd.startedMs !== null) predStartedMs = predStartedMs === null ? pd.startedMs : Math.min(predStartedMs, pd.startedMs);
+    if (pd.asyncAuditThresholdListUsd !== undefined && (auditThr === undefined || (pd.asyncAuditThresholdListUsd !== null && (auditThr === null || pd.asyncAuditThresholdListUsd < auditThr)))) auditThr = pd.asyncAuditThresholdListUsd;
+  }
+  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates });
+  if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
+  const costPolicy = resolveExplicitCostCap(env, maxCost); if (!costPolicy.ok) return { ok: false, reason: costPolicy.reason };
+  const elapsedPolicy = resolveExplicitElapsedCap(env, maxHours); if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const mergedPilotConfig: PilotPolicyConfig = {
-    pilot_enabled: pCfg ? pCfg.pilotEnabled : true, toggle_env_var: CONVERGENCE_TOGGLE_ENV,
-    review_cap_mode: pCfg ? pCfg.capMode : "convergence", max_rounds: null,
+    pilot_enabled: pilotEnabled, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: capMode, max_rounds: null,
     max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
-    ...(pCfg?.asyncAuditThresholdListUsd !== undefined ? { async_audit_threshold_list_usd: pCfg.asyncAuditThresholdListUsd } : {}),
-    rollback_state: { active: pCfg ? pCfg.rollbackActive : false, triggered_reasons: [] },
+    ...(auditThr !== undefined ? { async_audit_threshold_list_usd: auditThr } : {}), rollback_state: { active: rollbackActive, triggered_reasons: [] },
   };
-
   const input: DecisionPointInput = {
-    schema_version: CONVERGENCE_SCHEMA_VERSION_V2,
-    decision_timestamp_utc: new Date(nowMs).toISOString(),
-    current_head_sha: prevHead,
-    current_tree_sha: prevTree,
-    lineage: lineageRes.lineage,
-    rounds: snapshots,
-    captain_authorization: null,
-    ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-    pilot_config: mergedPilotConfig,
+    schema_version: CONVERGENCE_SCHEMA_VERSION_V2, decision_timestamp_utc: new Date(nowMs).toISOString(),
+    current_head_sha: prevHead, current_tree_sha: prevTree, lineage: lineageRes.lineage, rounds: snapshots, captain_authorization: null,
+    ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false }, pilot_config: mergedPilotConfig,
   };
-
-  // Re-clamp live costs cleanly against env
   const costErrors: string[] = [];
   const clamped = clampLiveCosts(input, env, costErrors);
   if (costErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
-  input.lineage.current_pr_review_cost_usd = clamped.reviewUsd;
-  input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
-
+  input.lineage.current_pr_review_cost_usd = clamped.reviewUsd; input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
   return { ok: true, input, r4ApprovalId: null };
 }

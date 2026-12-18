@@ -52,6 +52,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
+import { evaluateTaskContinuity, formatTaskContinuityLine } from '../lib/review-task-continuity';
 import { isPersistedRollbackActive } from '../lib/review-convergence-log';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
@@ -152,6 +153,8 @@ function main(): number {
   if (list('--force').includes('targeted')) { process.stderr.write('gstack-review-plan: --force targeted: the targeted reader is no specialist; the plan dispatches it whenever the diff has a targeted class, and after a finished loop for a docs claim added since its read: pass --range-base <the commit it read> --targeted-ran <the targeted_patch_id it read> (docs/review-policy.md#targeted-only-read-after-the-loop)\n'); return EXIT.usage; }
   const declared = list('--declare-risk');
   if (has('--declare-risk') && (!declared.length || declared.some(c => !(RISK_CLASSES as readonly string[]).includes(c)))) { process.stderr.write(`gstack-review-plan: --declare-risk ${flag('--declare-risk') ?? ''}: each class is one of ${RISK_CLASSES.join(', ')} (a declaration only raises the depth)\n`); return EXIT.usage; }
+  const claimedTaskId = flag('--task');
+  if (has('--task') && (!claimedTaskId || claimedTaskId.startsWith('-'))) { process.stderr.write('gstack-review-plan: --task needs a work-item id\n'); return EXIT.usage; }
   const jsonOut = flag('--json-out');
   if (has('--json-out') && (!jsonOut || jsonOut.startsWith('-'))) { process.stderr.write('gstack-review-plan: --json-out needs a file path\n'); return EXIT.usage; }
   const jsonOutPath = jsonOut ? path.resolve(jsonOut) : undefined;
@@ -164,7 +167,7 @@ function main(): number {
   const priorFull = Number(flag('--prior-full') ?? '0');
   if (![priorRounds, priorFull].every(n => Number.isInteger(n) && n >= 0)) { process.stderr.write('gstack-review-plan: --prior-rounds and --prior-full need integers >= 0 (PR_REVIEW_FLAGS: from gstack-ship-preflight)\n'); return EXIT.usage; }
   let branchSummary: ReturnType<typeof readBranchRoundSummary>;
-  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last }); } catch (e: unknown) {
+  try { branchSummary = readBranchRoundSummary(root, process.env, { base, priorRounds, priorFull, pass, last, claimedTaskId }); } catch (e: unknown) {
     process.stderr.write(`gstack-review-plan: ${(e as Error)?.message ?? String(e)}\n`);
     return EXIT.fail;
   }
@@ -316,12 +319,52 @@ function main(): number {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
+  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
+  const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
+  const predNeedsVoices = needsNativeVoice || needsOutsideVoice;
+  const branchCleanForReuse = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.evidence.valid)) && !has('--blocking-open');
+  if (
+    taskContinuity?.status === 'verified_unchanged'
+    && taskContinuity.decision.review_action === 'reuse_verified_review'
+    && branchCleanForReuse
+    && !postReview && !has('--force')
+    && plan.next.step === 'full'
+  ) {
+    const explicitTargeted = plan.dispatches.filter(d => d.role === 'targeted');
+    const mergedTargetedClasses = explicitTargeted.length === 0 && !ran
+      ? [...new Set(plan.dispatches.flatMap(d => d.classes ?? []))]
+      : [];
+    const synthTargeted = mergedTargetedClasses.length > 0
+      ? [{ role: 'targeted' as const, name: 'targeted', effort: ROLE_EFFORT.targeted, exclude: active ? [...active.specs] : [], classes: mergedTargetedClasses, ...(active?.keep.length ? { keep: [...active.keep] } : {}) }]
+      : [];
+    const targetedDispatches = explicitTargeted.length > 0 ? explicitTargeted : synthTargeted;
+    if (!predNeedsVoices && targetedDispatches.length === 0) {
+      plan.next = { step: 'done', reason: taskContinuity.reason };
+      plan.dispatches = [];
+    } else if (!predNeedsVoices) {
+      plan.next = { step: 'targeted', reason: `${taskContinuity.reason} (targeted reader still required)` };
+      plan.dispatches = targetedDispatches;
+    } else {
+      const keptVoices = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice'));
+      const voiceCoversClasses = keptVoices.some(d => (d.classes?.length ?? 0) > 0);
+      plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices${targetedDispatches.length > 0 ? ' + targeted reader' : ''} still required)` };
+      plan.dispatches = [
+        ...keptVoices,
+        ...(explicitTargeted.length > 0 ? explicitTargeted : (!voiceCoversClasses ? synthTargeted : [])),
+      ];
+    }
+  } else if (taskContinuity?.status === 'ambiguous_fail_closed' && plan.next.step === 'done' && !branchSummary?.evidence.valid) {
+    plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
+    plan.next = { ...plan.next, reason: `${plan.next.reason} (continuity fail-closed: ${taskContinuity.reason})` };
+  }
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null);
+  const predRollbackActive = branchSummary?.task_continuity?.carried_history?.persisted_convergence_rollback === true;
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
@@ -352,6 +395,19 @@ function main(): number {
       plan.next = { step: 'stop', reason: stateless.reason };
       plan.dispatches = [];
     }
+  }
+  if (taskContinuity && taskContinuity.decision.review_action === 'blocked_by_hold') {
+    const holdReason = branchGate && !branchGate.allowed && branchGate.reason
+      ? branchGate.reason
+      : (taskContinuity.status !== 'ambiguous_fail_closed' && taskContinuity.active_holds.stop_owner_hold && !taskContinuity.carried_history?.permanent_stop_locked && !taskContinuity.carried_history?.persisted_convergence_rollback
+        ? 'TASK_CONTINUITY_HOLD: stop_owner_hold active'
+        : taskContinuity.status === 'ambiguous_fail_closed'
+          ? `TASK_CONTINUITY_HOLD: ${taskContinuity.reason}`
+          : taskContinuity.carried_history?.persisted_convergence_rollback
+            ? 'TASK_CONTINUITY_HOLD: carried persisted convergence rollback active'
+            : 'TASK_CONTINUITY_HOLD: carried permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)');
+    plan.next = { step: 'stop', reason: holdReason };
+    plan.dispatches = [];
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;
   const selection = policySelection(active && { state: 'active', specs: active.specs, keep: active.keep, excerpt: active.excerpt }, readers);
@@ -400,7 +456,7 @@ function main(): number {
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, ...branchCapJson, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const payload = JSON.stringify({ ...rest, ...branchCapJson, ...(taskContinuity ? { task_continuity: taskContinuity } : {}), review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -428,6 +484,10 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
+  if (taskContinuity && taskContinuity.status !== 'none') {
+    const tcLine = formatTaskContinuityLine(taskContinuity);
+    if (!branchGate?.lines.includes(tcLine)) out.push(tcLine);
+  }
   if (branchGate?.lines.length) out.push(...branchGate.lines);
   if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
   out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);

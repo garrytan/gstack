@@ -300,6 +300,9 @@ export interface ShadowBranchSummary {
   unresolved_blockers: string[];
   unconsumed_starts: readonly unknown[];
   evidence?: { valid: boolean; head: string; tree: string };
+  carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
+  carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
+  carried_record_ids?: readonly string[];
 }
 
 export interface ShadowTimingTelemetry {

@@ -18,7 +18,7 @@ import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
-import { deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
+import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
@@ -297,6 +297,14 @@ export function hasAuthoritativePriorStopLock(
   return false;
 }
 
+function findPredecessorPersistedRollback(env: Env, summary: ShadowBranchSummary, nowMs?: number): string | null {
+  for (const pred of summary.carried_lineage_logs ?? []) {
+    const p = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
+    if (p.active) return p.reason ?? "persisted_rollback_active";
+  }
+  return null;
+}
+
 export function evaluateLiveConvergenceGate(
   cwd: string,
   env: Env,
@@ -339,6 +347,8 @@ export function evaluateLiveConvergenceGate(
     const r = persisted.reason ?? "persisted_rollback_active";
     return failClosed(r, `convergence fail-closed: ${r}`);
   }
+  const predRollbackReason = findPredecessorPersistedRollback(env, summary, args.nowMs);
+  if (predRollbackReason) return failClosed(predRollbackReason, `convergence fail-closed: predecessor ${predRollbackReason}`);
   if (args.hostedError) {
     return failClosed("hosted_pr_history_unavailable", `convergence fail-closed: hosted PR history unavailable (${args.hostedError})`);
   }
@@ -567,13 +577,38 @@ function checkActiveConvergenceCeilings(
     if (!d.pilotEnabled) return "persisted pilot_config.pilot_enabled=false; halting active convergence round";
     if (d.priorStopLocked) return "persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
   }
-  const costPolicy = resolveExplicitCostCap(env, d?.maxCost ?? null);
+  let persistedMaxCost: number | null = d?.maxCost ?? null;
+  let persistedMaxHours: number | null = d?.maxHours ?? null;
+  let predStartedMs: number | null = null;
+  let predListCost = d?.listCost ?? 0;
+  const predStates: Record<string, unknown>[] = [];
+  for (const pred of summary.carried_lineage_logs ?? []) {
+    const predState = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
+    if (predState.active) return `predecessor ${predState.reason ?? "persisted_rollback_active"}; halting active convergence round`;
+    const predVal = predState.state ? validatePersistedConvergenceState(predState.state, nowMs) : null;
+    if (predVal && !predVal.ok) return `invalid predecessor convergence state (${predVal.reason}); halting active convergence round`;
+    if (predState.state) predStates.push(predState.state);
+    if (predVal?.data) {
+      if (predVal.data.capMode === "fixed2") return "predecessor persisted pilot_config.review_cap_mode=fixed2; halting active convergence round";
+      if (!predVal.data.pilotEnabled) return "predecessor persisted pilot_config.pilot_enabled=false; halting active convergence round";
+      if (predVal.data.priorStopLocked) return "predecessor persisted lineage.prior_r171_stop_locked=true prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)";
+      if (predVal.data.maxCost !== null) persistedMaxCost = persistedMaxCost === null ? predVal.data.maxCost : Math.min(persistedMaxCost, predVal.data.maxCost);
+      if (predVal.data.maxHours !== null) persistedMaxHours = persistedMaxHours === null ? predVal.data.maxHours : Math.min(persistedMaxHours, predVal.data.maxHours);
+      if (predVal.data.startedMs !== null) predStartedMs = predStartedMs === null ? predVal.data.startedMs : Math.min(predStartedMs, predVal.data.startedMs);
+      if (predVal.data.listCost > predListCost) predListCost = predVal.data.listCost;
+    }
+  }
+  const mergedPreds = collectMergedPredecessorAttempts([...predStates, persistedState], new Date(nowMs).toISOString(), false);
+  if (!mergedPreds.ok) return `invalid merged predecessor attempts (${mergedPreds.reason}); halting active convergence round`;
+  const dedupPredCost = mergedPreds.preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
+  const dedupPredWall = mergedPreds.preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
+  const costPolicy = resolveExplicitCostCap(env, persistedMaxCost);
   if (!costPolicy.ok) {
     return costPolicy.reason === "invalid_persisted_policy"
       ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
       : "invalid GSTACK_OBJECTIVE_MAX_COST_USD; halting active convergence round";
   }
-  const elapsedPolicy = resolveExplicitElapsedCap(env, d?.maxHours ?? null);
+  const elapsedPolicy = resolveExplicitElapsedCap(env, persistedMaxHours);
   if (!elapsedPolicy.ok) {
     return elapsedPolicy.reason === "invalid_persisted_policy"
       ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
@@ -587,20 +622,25 @@ function checkActiveConvergenceCeilings(
     if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
     if (n > envCost) envCost = n;
   }
+  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
   if (costPolicy.maxCostUsd !== null) {
-    const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0);
-    const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0);
-    const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl, d?.listCost ?? 0);
+    const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0) + cRev;
+    const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0) + cImpl;
+    const totalCost = Math.max(envCost, dedupPredCost + curRev + curImpl, predListCost);
     if (totalCost >= costPolicy.maxCostUsd) {
       return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${costPolicy.maxCostUsd.toFixed(2)}); halting active convergence round`;
     }
   }
   if (elapsedPolicy.maxHours !== null) {
-    const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
+    const effStartedMs = d?.startedMs !== null && d?.startedMs !== undefined ? (predStartedMs !== null ? Math.min(d.startedMs, predStartedMs) : d.startedMs) : predStartedMs;
+    const liveWall = elapsedPolicy.enforceRawWallClock && effStartedMs !== null ? Math.max(0, Math.round((nowMs - effStartedMs) / 1000)) : 0;
     const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
+    const carriedIdSet = new Set(summary.carried_record_ids ?? []);
+    const localRecords = carriedIdSet.size > 0 ? allRecords.filter((r) => !carriedIdSet.has(r.id)) : allRecords;
     const earliestRec = earliestRecordStartMs(allRecords, nowMs);
     const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
-    const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall));
+    const localRecWall = computeActiveReviewSeconds(localRecords, nowMs);
+    const totalWall = Math.max(liveWall, dedupPredWall + Math.max(recWall, Math.max(d?.curWall ?? 0, localRecWall) + cWall));
     if (totalWall >= elapsedPolicy.maxHours * 3600) {
       return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${elapsedPolicy.maxHours}h); halting active convergence round`;
     }
@@ -636,7 +676,7 @@ export function checkActiveConvergenceGuard(
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
-  const guardStops = args.ledger?.stops?.length ? args.ledger.stops : args.summary.stops;
+  const guardStops = args.summary.stops.length >= (args.ledger?.stops?.length ?? 0) ? args.summary.stops : args.ledger!.stops;
   const preservedSameHeadStop = guardStops.findLast(
     s =>
       isAuthoritativeForChannel(s, env)
