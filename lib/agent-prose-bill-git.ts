@@ -192,20 +192,114 @@ export function resolveGitignoreIgnoreCase(rootReal: string): boolean {
   return isCaseInsensitiveFs(rootReal);
 }
 
-/** Return which non-symlinked repo-relative head paths are matched by .gitignore rules. */
-export function findGitignoredFiles(rootReal: string, files: { path: string; symlinkTarget?: string }[]): string[] {
-  const eligible = files.filter((f) => !f.symlinkTarget).map((f) => f.path);
-  if (eligible.length === 0) return [];
-  const batch = runGit(rootReal, ["check-ignore", "-z", "--stdin"], eligible.join("\0") + "\0");
+export interface GitignoredDirSet {
+  dirs: Set<string>;
+  ignoreCase: boolean;
+}
+
+function hasGitAncestor(startDir: string): boolean {
+  let cur = startDir;
+  for (let depth = 0; depth < 64; depth++) {
+    if (fs.existsSync(path.join(cur, ".git"))) return true;
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+  return false;
+}
+
+/**
+ * Return untracked gitignored directories relative to `rootReal` (POSIX paths
+ * without trailing slash). Any directory that contains a tracked file is never
+ * included, so real tracked files inside partially-ignored trees (such as
+ * `.gstack/ship-policy.json`) remain visible while generated host-render output
+ * directories (`.cursor/`, `.agents/`, `.gemini-cli/`, etc.) are pruned.
+ */
+export function findGitignoredDirs(rootReal: string): GitignoredDirSet {
+  const empty: GitignoredDirSet = { dirs: new Set<string>(), ignoreCase: false };
+  if (!hasGitAncestor(rootReal)) return empty;
+
+  const topRes = runGit(rootReal, ["rev-parse", "--show-toplevel"]);
+  if (!topRes.ok) return empty;
+
+  const trackedRes = runGit(rootReal, ["ls-files", "-z"]);
+  if (!trackedRes.ok) return empty;
+  const trackedFiles = trackedRes.stdout.toString("utf8").split("\0").filter(Boolean);
+
+  const prefixRes = runGit(rootReal, ["rev-parse", "--show-prefix"]);
+  const prefix = prefixRes.ok ? prefixRes.stdout.toString("utf8").trim().replace(/\/+$/, "") : "";
+  // Standalone directory nested inside a parent repo's ignored scratch area: do not apply parent ignore rules.
+  if (prefix && trackedFiles.length === 0) {
+    const selfIgnored = runGit(rootReal, ["check-ignore", "-q", "."]);
+    if (selfIgnored.status === 0) return empty;
+  }
+
+  const ignoredRes = runGit(rootReal, [
+    "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z",
+  ]);
+  if (!ignoredRes.ok) return empty;
+
+  const cfg = runGit(rootReal, ["config", "--get", "--bool", "core.ignorecase"]);
+  const ignoreCase = cfg.ok && cfg.stdout.toString("utf8").trim() === "true";
+  const norm = (p: string) => (ignoreCase ? p.toLowerCase() : p);
+
+  const trackedDirs = new Set<string>();
+  for (const rel of trackedFiles) {
+    let idx = rel.indexOf("/");
+    while (idx !== -1) {
+      trackedDirs.add(norm(rel.slice(0, idx)));
+      idx = rel.indexOf("/", idx + 1);
+    }
+  }
+
+  const candidates: string[] = [];
+  for (const entry of ignoredRes.stdout.toString("utf8").split("\0")) {
+    if (!entry || !entry.endsWith("/")) continue;
+    const relDir = entry.replace(/\/+$/, "");
+    if (!relDir || relDir === ".") continue;
+    if (!trackedDirs.has(norm(relDir))) candidates.push(relDir);
+  }
+  const dirs = new Set<string>();
+  for (const matched of checkGitIgnoredPaths(rootReal, candidates)) {
+    const relDir = matched.replace(/\/+$/, "");
+    if (relDir) dirs.add(norm(relDir));
+  }
+  return { dirs, ignoreCase };
+}
+
+/** True when `relPosix` or any of its ancestor directories is an untracked gitignored directory. */
+export function isGitignoredDir(relPosix: string, ignored: GitignoredDirSet): boolean {
+  if (ignored.dirs.size === 0) return false;
+  const clean = relPosix.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!clean) return false;
+  const key = ignored.ignoreCase ? clean.toLowerCase() : clean;
+  if (ignored.dirs.has(key)) return true;
+  let idx = key.indexOf("/");
+  while (idx !== -1) {
+    if (ignored.dirs.has(key.slice(0, idx))) return true;
+    idx = key.indexOf("/", idx + 1);
+  }
+  return false;
+}
+
+function checkGitIgnoredPaths(rootReal: string, paths: string[]): string[] {
+  if (paths.length === 0) return [];
+  const batch = runGit(rootReal, ["check-ignore", "-z", "--stdin"], paths.join("\0") + "\0");
   if (batch.ok) return batch.stdout.toString("utf8").split("\0").filter(Boolean);
   if (batch.status === 1) return [];
   // Fallback one-by-one if a pathspec error (exit 128) aborted the batch
   const out: string[] = [];
-  for (const p of eligible) {
+  for (const p of paths) {
     const single = runGit(rootReal, ["check-ignore", "-z", "--stdin"], p + "\0");
     if (single.ok) out.push(...single.stdout.toString("utf8").split("\0").filter(Boolean));
   }
   return out;
+}
+
+/** Return which non-symlinked repo-relative head paths are matched by .gitignore rules. */
+export function findGitignoredFiles(rootReal: string, files: { path: string; symlinkTarget?: string }[]): string[] {
+  const eligible = files.filter((f) => !f.symlinkTarget).map((f) => f.path);
+  return checkGitIgnoredPaths(rootReal, eligible);
 }
 
 function preflightGitBlobSizes(rootReal: string, uniqueOids: string[]): Map<string, number> {
