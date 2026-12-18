@@ -344,16 +344,20 @@ with one in-flight call/worker, worst-case overrun), `PILOT_ARM:` per money arm,
 at every later gate. Stop without asking full-run approval on `status=budget_exhausted`,
 `worst_case_overrun > 0`, or `verdict=exceeds` (report the spend table). On a
 missed pilot bar, do not ask for full-run approval; treat it as an engineering
-lead — release unstarted attempts while keeping the failed pilot directory
-untouched, diagnose whether the implementation, grader, fixture, or assumption
-failed, and either shelve (`docs/shelved-attempt.md`) or repair and re-pilot
-into a fresh `--out <new-outdir>` (new preregistration if bars, arms,
-tasks/fixtures, decoys, scoring/grader, or stop rules change — never lower a
-bar to manufacture a pass; re-run `selftest` and `dry-run` first) with `--cap`
-reduced by cumulative `worst_case` (`spent + reserved + unknown`) across all
-prior pilots, stopping on churn or if remaining `--cap <= 0` or cumulative pilot
-spend exceeds the preregistered `<=10%` pilot share, and reporting all pilot
-ledgers at Step 4.
+lead — release unstarted attempts (keeping settled records and artifacts intact
+and never reusing `--out`), diagnose whether the implementation, grader,
+fixture, or assumption failed, and either shelve (`docs/shelved-attempt.md`) or
+repair and re-pilot into a fresh `--out <new-outdir>` (new preregistration if
+bars, arms, tasks/fixtures, decoys, scoring/grader, or stop rules change — never
+lower a bar to manufacture a pass). Before calling `pilot start` again, compute
+the remaining `--cap` by subtracting cumulative `worst_case`
+(`spent + reserved + unknown`) across all prior pilots, re-run `selftest` and
+`dry-run` against that remaining `--cap`, and stop before re-piloting on churn,
+if remaining `--cap <= 0`, or if `cumulative prior pilot worst_case + next pilot
+dry-run estimated reservation` would exceed the preregistered `<=10%` per-arm
+pilot share (or remaining `--cap`). Pass the remaining cap to Step 4
+`price-gate --cap-usd` and report all prior pilot ledgers and directories at
+Step 4 (including in the unattended gate item alongside `run=<latest-outdir>`).
 
 ## Step 4: The approval ask
 

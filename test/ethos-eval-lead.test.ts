@@ -153,7 +153,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       expect(text, label).not.toContain('Skip — I know about this, ship anyway');
       expect(text, label).not.toContain('finish` still requires green lanes or verified `--base-red');
       expect(text, label).toContain('Separate whether this version can ship from whether the goal is worth pursuing');
-      expect(text, label).toContain('re-run Step 5 / focused checks until green (staging and committing only the verified fix files when ready)');
+      expect(text, label).toContain('re-run focused checks and the full Step 5 lanes until green (staging and committing only the verified fix files when ready)');
       expect(text, label).toContain('**STOP and park** before Step 6');
       expect(text, label).toContain('failing test count fails to shrink, or the same root cause recurs after testing its premise');
       expect(text, label).toContain('Explicitly waive this verified pre-existing failure');
@@ -224,12 +224,14 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
       const n = flat(text);
       expect(n, label).not.toContain('Stop without asking approval if the pilot missed a bar');
       expect(n, label).toContain('Stop without asking full-run approval on `status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`');
-      expect(n, label).toContain('release unstarted attempts while keeping the failed pilot directory untouched');
+      expect(n, label).toContain('release unstarted attempts (keeping settled records and artifacts intact and never reusing `--out`)');
       expect(n, label).toContain('re-pilot into a fresh `--out <new-outdir>`');
       expect(n, label).not.toContain('(new preregistration if bars or arms change)');
       expect(n, label).toContain('tasks/fixtures, decoys, scoring/grader, or stop rules change — never lower a bar to manufacture a pass');
+      expect(n, label).toContain('Before calling `pilot start` again');
       expect(n, label).toContain('cumulative `worst_case` (`spent + reserved + unknown`) across all prior pilots');
-      expect(n, label).toContain('exceeds the preregistered `<=10%` pilot share');
+      expect(n, label).toContain('cumulative prior pilot worst_case + next pilot dry-run estimated reservation');
+      expect(n, label).toContain('exceed the preregistered `<=10%` per-arm pilot share');
       expect(n, label).toContain('treat it as an engineering lead');
     }
 

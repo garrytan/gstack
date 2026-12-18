@@ -307,7 +307,7 @@ For each failing test:
 
 ### Step T2: Handle in-branch failures
 
-Separate whether this version can ship from whether the goal is worth pursuing: do not ship while in-branch failures are red, and do not abandon the goal without diagnosis. Diagnose whether the implementation, test/evaluator, assumption, or missing evidence failed; preserve the original failure, take the smallest in-scope fix or simplification (avoiding unrelated work), never weaken a valid check to manufacture a pass, and re-run Step 5 / focused checks until green (staging and committing only the verified fix files when ready) before continuing. Hold and escalate on non-progressing churn (failing test count fails to shrink, or the same root cause recurs after testing its premise), missing access, an unresolved premise, or an explicit user hold.
+Separate whether this version can ship from whether the goal is worth pursuing: do not ship while in-branch failures are red, and do not abandon the goal without diagnosis. Diagnose whether the implementation, test/evaluator, assumption, or missing evidence failed; preserve the original failure, take the smallest in-scope fix or simplification (avoiding unrelated work), never weaken a valid check to manufacture a pass, and re-run focused checks and the full Step 5 lanes until green (staging and committing only the verified fix files when ready) before continuing. Hold and escalate on non-progressing churn (failing test count fails to shrink, or the same root cause recurs after testing its premise), missing access, an unresolved premise, or an explicit user hold.
 
 ### Step T3: Handle pre-existing failures
 
@@ -337,14 +337,14 @@ Ask with AskUserQuestion in the AskUserQuestion Format. List each failure the sa
 - Continue with the workflow.
 
 **If "Add as P0 TODO":**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output and PR body (`gstack-ship-release finish` requires green/FRESH lanes; only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; `gstack-ship-release finish` requires green/FRESH lanes — only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
 - If `TODOS.md` exists, add the entry following the format in `review/TODOS-format.md` (or `.claude/skills/review/TODOS-format.md`).
 - If `TODOS.md` does not exist, create it with the standard header and add the entry.
-- Entry should include: title, the error output, which branch it was noticed on, and priority P0.
+- Entry should include: title, the error output, which branch it was noticed on, and priority P0 (commit `TODOS.md` separately as `docs: record pre-existing P0 test failure` or leave unstaged per branch hygiene before parking).
 - **STOP and park** before Step 6 — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output and PR body (`gstack-ship-release finish` requires green/FRESH lanes; only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record the unverified gap in output / handoff note (and PR body if/when a PR is updated; `gstack-ship-release finish` requires green/FRESH lanes — only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
   ```bash
   # Who last touched the failing test?
@@ -395,7 +395,7 @@ esac && rm "$TITLE_FILE" "$BODY_FILE"
 - **STOP and park** before Step 6 — do not advance with a red lane that `gstack-ship-release finish` will refuse.
 
 **If "Explicitly waive this verified pre-existing failure":**
-- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record an explicit unverified gap in output and PR body: "Unverified / waived pre-existing failure: <test-name> (evidence: <pre-existing proof>)".
+- Confirm the failure is proven pre-existing (not in-branch), cite the evidence checked, and record an explicit unverified gap in output / handoff note (and PR body if/when a PR is updated): "Unverified / waived pre-existing failure: <test-name> (evidence: <pre-existing proof>)".
 - **STOP and park** before Step 6 — `gstack-ship-release finish` requires green/FRESH lanes (only a Step 5 `gstack-base-red classify --pause` run writes a conditional `gstack-ship-receipt write --base-red` pause, which bypasses T3).
 
 **Red base (before T3).** When T1 calls every failure likely pre-existing,
