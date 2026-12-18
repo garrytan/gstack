@@ -117,7 +117,9 @@ describe('enable', () => {
     fs.mkdirSync(path.join(canonical, 'hosts', 'claude', 'hooks'), { recursive: true });
     fs.mkdirSync(path.join(canonical, 'bin'), { recursive: true });
     for (const rel of ['bin/gstack-session-update', HOOK_REL]) fs.writeFileSync(path.join(canonical, rel), '#!/bin/sh\n', { mode: 0o755 });
-    fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook'), path.join(canonical, 'bin', 'gstack-settings-hook'));
+    for (const f of ['gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts']) {
+      fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(canonical, 'bin', f));
+    }
     fs.chmodSync(path.join(canonical, 'bin', 'gstack-settings-hook'), 0o755);
     fs.writeFileSync(path.join(canonical, 'VERSION'), '0.0.0.0\n');
     const r = run(['enable']);
@@ -321,7 +323,12 @@ describe('enable/disable failure paths (coverage audit)', () => {
     fs.writeFileSync(path.join(canonical, HOOK_REL), '#!/bin/sh\n', { mode: 0o755 });
     fs.writeFileSync(path.join(canonical, `${HOOK_REL}.ts`), '// twin\n');
     if (settingsHookBody) fs.writeFileSync(path.join(canonical, 'bin', 'gstack-settings-hook'), settingsHookBody, { mode: 0o755 });
-    else { fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook'), path.join(canonical, 'bin', 'gstack-settings-hook')); fs.chmodSync(path.join(canonical, 'bin', 'gstack-settings-hook'), 0o755); }
+    else {
+      for (const f of ['gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts']) {
+        fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(canonical, 'bin', f));
+      }
+      fs.chmodSync(path.join(canonical, 'bin', 'gstack-settings-hook'), 0o755);
+    }
     fs.writeFileSync(path.join(canonical, 'VERSION'), version);
   }
 

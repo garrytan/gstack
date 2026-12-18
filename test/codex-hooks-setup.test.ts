@@ -405,7 +405,7 @@ describe('gstack-uninstall and gstack-doctor with Codex hooks', () => {
     const home = path.join(dir, 'home');
     const bin = path.join(home, '.claude', 'skills', 'gstack', 'bin');
     fs.mkdirSync(bin, { recursive: true });
-    for (const f of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-lock.sh', 'gstack-state-root.sh', 'gstack-skill-name.sh']) fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(bin, f));
+    for (const f of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts', 'gstack-lock.sh', 'gstack-state-root.sh', 'gstack-skill-name.sh']) fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(bin, f));
     fs.mkdirSync(path.join(dir, 'repo'));
     const r = spawnSync('bash', [path.join(bin, 'gstack-uninstall'), '--force', '--keep-state'], {
       env: { PATH: process.env.PATH ?? '', HOME: home, CODEX_HOME: path.join(home, '.codex'), GSTACK_STATE_DIR: path.join(home, '.gstack') },

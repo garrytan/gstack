@@ -79,6 +79,8 @@ on:
       - 'bin/gstack-host-renders.sh'
       - 'bin/gstack-migrate-claude-code'
       - 'bin/gstack-settings-hook'
+      - 'bin/gstack-settings-hook-runner.ts'
+      - 'bin/gstack-settings-hook-core.ts'
       - 'bin/gstack-relink'
       - 'bin/gstack-harness'
       - 'scripts/preflight-codex-overlap.ts'
@@ -173,6 +175,8 @@ jobs:
           bin/gstack-host-renders.sh
           bin/gstack-migrate-claude-code
           bin/gstack-settings-hook
+          bin/gstack-settings-hook-runner.ts
+          bin/gstack-settings-hook-core.ts
           bin/gstack-relink
           bin/gstack-harness
           scripts/preflight-codex-overlap.ts
