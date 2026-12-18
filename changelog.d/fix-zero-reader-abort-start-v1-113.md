@@ -1,3 +1,5 @@
+---
+bump: minor
 important: blocker
 ---
 ### Fixed
