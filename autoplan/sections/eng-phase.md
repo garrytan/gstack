@@ -4,6 +4,7 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 
 **Override rules:**
 - Scope challenge: never drop real user requirements or tests (P1/P2), DO cut speculative moving parts, premature abstractions, and over-engineered plumbing (P3).
+- Execution precision: be precise when executing the agreed decision — fix everything necessary to deliver the agreed outcome, including defects introduced along the way, and leave unrelated improvements alone. Test existing behavior first (reuse working paths or repair a broken existing path rather than duplicating it), distinguish observed failures from hypotheses, and verify the real user path; surface valuable adjacent extras without building them, blocking, or writing unsolicited TODOs.
 - Dual voices: always run BOTH Claude subagent AND Codex if available (P6).
 - Security/defaults: concrete harms only (authorized internal records on configured AI endpoints with no opt-out are not a breach); never default narrowing options `(recommended)` without named harm.
 
@@ -97,7 +98,7 @@ Retain the historical review-log skill ID; add `"host":"claude","outside_provide
 - Architecture choices: explicit over clever (P5). If Codex disagrees with valid reason → TASTE DECISION. Scope changes both models agree on → USER CHALLENGE.
 - Evals: always include all relevant suites (P1)
 - Test plan: generate artifact at `$GSTACK_STATE_ROOT/projects/$SLUG/{user}-{branch}-eng-review-test-plan-{datetime}.md` (the loaded eng skill's name and root)
-- TODOS.md: collect every prior phase's deferred scope expansions (Eng runs last), auto-write
+- TODOS.md: never auto-write unsolicited TODOS.md entries for unrequested adjacent ideas; record only deferrals explicitly approved by the user (or note "None").
 
 **Required execution checklist (Eng):**
 
@@ -134,7 +135,7 @@ Missing/disabled voice = N/A, never CONFIRMED. Flag any single-voice critical fi
 
 6. Section 4 (Performance): Evaluate N+1 queries, memory, caching, slow paths; a hot path with no budget nor bench step is a finding.
 
-**Mandatory outputs from Phase 3:** "NOT in scope", "What already exists", Architecture ASCII diagram (Section 1), Test diagram + test plan on disk (Section 3), Failure modes registry with critical gaps, Eng Completion Summary, TODOS.md updates.
+**Mandatory outputs from Phase 3:** "NOT in scope", "What already exists", Architecture ASCII diagram (Section 1), Test diagram + test plan on disk (Section 3), Failure modes registry with critical gaps, Eng Completion Summary, TODOS.md updates (explicitly approved deferrals only, or "None").
 
 **Close this phase:**
 
