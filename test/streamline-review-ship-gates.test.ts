@@ -968,8 +968,9 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(readRunRecord(f.repo, undefined, f.env).kind).toBe('record');
 
     // 4. lib/ship-receipt-patch.ts: productSpec demotes secret-bearing changelog.d/*.md to product & gates auto-carry generated docs
+    const syntheticAnthropicKey = ['sk-ant', '-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890'].join('');
     const c2 = f.commitFiles({
-      'changelog.d/leak.md': '### Added\n- API key: sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890\n',
+      'changelog.d/leak.md': `### Added\n- API key: ${syntheticAnthropicKey}\n`,
       'docs/context-bill.md': '# Context bill\n\nOffline estimate: 1200 tokens.\n',
     }, 'docs: leak + context bill');
     const rulesNoPolicy = productRulesFromPolicy(null, [], true);

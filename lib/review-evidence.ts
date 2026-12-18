@@ -548,11 +548,18 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: merged.jsonl has findings; pass --findings <file> or findings array`));
   }
   const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
-  const providedOpenCount = providedRows.filter(f => holdsOpen(f)).length;
-  if (ledgerOpenBlockers.length > 0 && (providedRows.length < ledgerOpenBlockers.length || providedOpenCount < ledgerOpenBlockers.length)) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${ledgerOpenBlockers.length} unclosed blocker(s), but findings only account for ${providedOpenCount} open blocker(s)`));
+  const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
+  stampGateFindings(stampedRows, env.GSTACK_STAMP_SESSION_KIND);
+  const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && isOpenFinding(f));
+  const isAccountedBlocker = (f: unknown): boolean =>
+    isRowOpen(f)
+    || (record(f) && (f.blocking === true || isCriticalFinding(f) || f.action === 'fixed' || f.action === 'auto-fixed' || isVerifiedOutsideDeferred(f)));
+  const providedOpenCount = stampedRows.filter(isRowOpen).length;
+  const accountedBlockerCount = stampedRows.filter(isAccountedBlocker).length;
+  if (ledgerOpenBlockers.length > 0 && (stampedRows.length < ledgerOpenBlockers.length || accountedBlockerCount < ledgerOpenBlockers.length)) {
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${ledgerOpenBlockers.length} blocker(s), but findings only account for ${accountedBlockerCount}`));
   }
-  const openBlocking = ledgerOpenBlockers.length > 0 || providedOpenCount > 0;
+  const openBlocking = providedOpenCount > 0;
   const derivedMeta: Record<string, unknown> = {
     via: derivedVia,
     pass: passNum,

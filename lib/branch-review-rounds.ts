@@ -574,15 +574,22 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     return { judgedClean: false, mergedOpen: checked.blockers };
   };
   let events: Record<string, any>[] | undefined;
+  let lastJudgeRejected = false;
   if (r.ledger && fs.existsSync(r.ledger)) {
     events = readLedgerEvents(r.ledger);
-    const judgeOk = [...events].reverse().find(e => e.event === 'judge' && e.ok === true);
-    if (judgeOk) {
+    let lastJudgeIdx = -1;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
+    }
+    const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
+    const outputAfterJudge = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e.event === 'output');
+    if (lastJudge && lastJudge.ok !== true) lastJudgeRejected = true;
+    if (lastJudge && lastJudge.ok === true && !outputAfterJudge) {
       const resolved = resolveBlockers();
       return {
         state: 'completed',
         judgedClean: resolved.judgedClean,
-        completedAt: typeof judgeOk.at === 'string' ? judgeOk.at : undefined,
+        completedAt: typeof lastJudge.at === 'string' ? lastJudge.at : undefined,
         ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
       };
     }
@@ -595,13 +602,17 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
     const latestAt = active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
-    const resolved = resolveBlockers();
-    return {
-      state: 'completed',
-      judgedClean: resolved.judgedClean,
-      completedAt: latestAt,
-      ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
-    };
+    const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
+    if (lastJudgeRejected || !mergedEmpty) {
+      const resolved = resolveBlockers();
+      return {
+        state: 'completed',
+        judgedClean: false,
+        completedAt: latestAt,
+        ...(resolved.mergedOpen?.length ? { mergedOpen: resolved.mergedOpen } : {}),
+      };
+    }
+    return { state: 'completed', judgedClean: true, completedAt: latestAt };
   }
   const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && (!r.superseded_attempts || r.superseded_attempts.length === 0) && isZeroReaderUnstartedManifest(r.ledger, manifest, events);
   return { state: 'in_progress', ...(zeroUnstarted ? { zeroReaderUnstarted: true } : {}) };
@@ -1259,17 +1270,18 @@ export function readBranchRoundSummary(
     const stopMs = Date.parse(stop.at);
     let clearedLater = false;
     if (sameTarget) {
+      const latestMs = latestCompleted ? Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) : Number.NaN;
       clearedLater = Boolean(
         latestCompleted
         && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
-        && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= stopMs
-        && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found'))),
+        && Number.isFinite(stopMs) && Number.isFinite(latestMs) && latestMs >= stopMs
+        && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestCompleted.status === 'issues_found')),
       );
     } else {
       clearedLater = authCompleted.some(r => {
         if (r.voices_only) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
-        if (Number.isFinite(stopMs) && Number.isFinite(rMs) && rMs < stopMs) return false;
+        if (!Number.isFinite(stopMs) || !Number.isFinite(rMs) || rMs < stopMs) return false;
         const onLineage = (r.head === stop.head || (SHA40.test(r.head) && isAncestor(cwd, stop.head, r.head)))
           && (r.head === targetHead || (SHA40.test(r.head) && isAncestor(cwd, r.head, targetHead)));
         if (!onLineage) return false;

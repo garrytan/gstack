@@ -443,7 +443,7 @@ export function findUnaccountedAncestorBlockers(
   }
   const isOpenAccounted = (b: string): boolean => {
     const norm = b.trim().toLowerCase();
-    if (openIds.has(norm) || latestRecordOpen.has(norm)) return true;
+    if (openIds.has(norm)) return true;
     const m = /^([^:]+:\d+):/.exec(norm);
     return Boolean(m && openRefs.has(m[1]!));
   };
@@ -478,6 +478,7 @@ export function findUnaccountedAncestorBlockers(
     if (!trimmed || trimmed === "?::" || isOpenAccounted(trimmed)) continue;
     const norm = trimmed.toLowerCase();
     const matchingStops = entryByNorm.get(norm);
+    if (!matchingStops?.length && latestRecordOpen.has(norm)) continue;
     const closedAll = matchingStops?.length
       ? matchingStops.every((e) => isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs))
       : isVerifiedClosedFor(norm);

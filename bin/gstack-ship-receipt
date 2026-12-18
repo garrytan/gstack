@@ -1910,7 +1910,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     try { rawMirror = fs.readFileSync(mirrorOut); } catch { rawMirror = null; }
     const parsedMirror = rawMirror ? parsePregateJson(rawMirror.toString('utf8'), mirrorOut) : null;
     if (parsedMirror?.file && isAuthoritativeForChannel(parsedMirror.file, process.env) && (!headTree || parsedMirror.file.tree === headTree) && !mirrorGap(parsedMirror.file, baseBranch)) {
-      const existing = pregateFieldFromRecord(repoRoot, parsedMirror.file, head, baseBranch);
+      const existing = pregateFieldFromRecord(repoRoot, parsedMirror.file, head, baseBranch, { requireExactHead: true });
       if (existing.ok) {
         fs.mkdirSync(tmpBase, { recursive: true });
         const cleanupDir = fs.mkdtempSync(path.join(tmpBase, 'pregate-carry-'));
@@ -1978,7 +1978,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     if (mirrorOut && fs.existsSync(mirrorOut)) {
       try {
         const parsedExisting = parsePregateJson(fs.readFileSync(mirrorOut, 'utf8'), mirrorOut).file;
-        mirrorAlreadyGreen = !!(parsedExisting && isAuthoritativeForChannel(parsedExisting, process.env) && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch).ok);
+        mirrorAlreadyGreen = !!(parsedExisting && isAuthoritativeForChannel(parsedExisting, process.env) && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch, { requireExactHead: true }).ok);
       } catch { mirrorAlreadyGreen = false; }
     }
     mirrorPublished = mirrorAlreadyGreen || mirrorPregateFile(headTree, outRaw);

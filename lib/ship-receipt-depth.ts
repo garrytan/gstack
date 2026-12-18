@@ -41,7 +41,7 @@ import { classifyFiles } from './tree-receipt';
 import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
-import { AUTO_CARRY_GENERATED_DOC_PATHS, productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
+import { AUTO_CARRY_GENERATED_DOC_PATHS, hasUnsafeAutoCarryGeneratedDocContent, productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
@@ -1016,7 +1016,7 @@ function autoCarryGeneratedDocStamps(root: string, base: string, baseSha: string
     const buf = raw.stdout;
     if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') continue;
     const text = buf.toString('utf8');
-    if (fragmentHasSecret(p, text)) continue;
+    if (fragmentHasSecret(p, text) || hasUnsafeAutoCarryGeneratedDocContent(p, text)) continue;
     out.push(p);
   }
   return out;

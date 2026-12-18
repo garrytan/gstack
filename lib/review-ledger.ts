@@ -178,7 +178,7 @@ export function recordCancelled(ledger: string, reader: string, reason: string):
   if (inside.some(({ e }) => e.event === 'quarantined')) return { ok: false, error: `${reader} is already quarantined in this episode` };
   if (inside.some(({ e }) => e.event === 'cancelled')) return { ok: false, error: `${reader} is already cancelled in this episode` };
   const sent = inside.filter(({ e }) => e.event === 'sent');
-  const mismatched = sent.some(s => s.e.sha256 !== r.sha256 && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && e.sha256 === r.sha256));
+  const mismatched = sent.some(s => !isValidSentForRender(s.e, r) && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && isValidSentForRender(e, r)));
   if (mismatched) return { ok: false, error: `${reader} has an unvoided prompt mismatch in this episode; re-send verbatim or start a fresh pass` };
   appendEvent(ledger, { event: 'cancelled', reader, reason: why, rendered });
   return { ok: true, rendered };
@@ -1185,7 +1185,7 @@ function episodeOutputsClean(
     const before = inside.filter(({ i }) => i < oi);
     if (before.some(({ e: be }) => be.event === 'blocked' || be.event === 'cancelled' || be.event === 'quarantined')) return false;
     const last = before.filter(({ e: be }) => be.event === 'sent').at(-1);
-    if (!hasRenderSha || !last || last.e.sha256 !== r.sha256) return false;
+    if (!hasRenderSha || !last || !isValidSentForRender(last.e, r)) return false;
     if (sameFamilyOutput(e)) return false;
     if (hooks.isReviewed(e, r)) return true;
     const after = inside.filter(({ i }) => i > oi);
@@ -1194,7 +1194,7 @@ function episodeOutputsClean(
     if (hasUnavailableFlag(e)) {
       return unavailableOutput(e) && e.review === false && hasEmptyIds(e) && e.blocked_kind === undefined && !/cyber_policy/i.test(String(e.unavailable));
     }
-    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256);
+    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && isValidSentForRender(ae, r));
   });
 }
 
@@ -1279,7 +1279,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
     const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
     const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
-    const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
+    const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && isValidSentForRender(lastSent, render) && p.mismatched === 0;
     const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
     const hasUnavail = hasUnavailableFlag(o);
     const validUnavail = unavailableOutput(o) && o.review === false && hasEmptyIds(o) && o.blocked_kind === undefined;
@@ -1300,7 +1300,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
 
     const later = events.slice(i + 1, p.next);
     const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
-    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256);
+    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && isValidSentForRender(e, render));
     const refusal = hooks.refusalOf(reader, o, render);
     const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
 
@@ -1432,7 +1432,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     if (!p) { status = 'MISMATCH'; notes.push('brief_not_rendered'); }
     else if (blockedBefore) { status = 'MISMATCH'; notes.push('output_after_blocked'); }
     else if (cancelledBefore) { status = 'MISMATCH'; notes.push('output_after_cancel'); }
-    else if (!lastSent || lastSent.sha256 !== events[p.at]!.sha256) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
+    else if (!lastSent || !isValidSentForRender(lastSent, events[p.at]!)) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
     let text: string | undefined;
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }
     const render = p ? events[p.at]! : undefined;

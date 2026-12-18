@@ -16,7 +16,7 @@ import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from '
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
 import { classifyPath, isAgentProse, isGatePath } from './review-depth';
-import { AGENT_SKILL_PROMPT_PATH, DOC_SECRET_LINE, SECRET_LINE, TOKEN_SECRET_LINE } from './review-risk';
+import { AGENT_SKILL_PROMPT_PATH, DOC_SECRET_LINE, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, usdMoney } from './review-risk';
 import { scan } from './redact-engine';
 
 function git(args: string[], cwd?: string): string | undefined {
@@ -94,6 +94,25 @@ export const AUTO_CARRY_GENERATED_DOC_PATHS = ['docs/context-bill.md', 'docs/inv
 const AUTO_CARRY_GENERATED_DOC_SET = new Set<string>(AUTO_CARRY_GENERATED_DOC_PATHS);
 const MAX_AUTO_CARRY_DOC_BYTES = 2 * 1024 * 1024;
 const MAX_AUTO_CARRY_FRAGMENT_BYTES = 64 * 1024;
+const AUTO_CARRY_DOC_UNSAFE_LINE = [
+  /\b(?:ignore\s+(?:all\s+)?previous|system\s+prompt|disable-model-invocation|allowed-tools\s*:|pretooluse|posttooluse|bypass\s+(?:review|gate|security)|skip\s+(?:review|security))\b/i,
+  /^\s*(?:(?:curl|wget)\b.*\|\s*(?:sh|bash|zsh)\b|(?:bash|sh|zsh|python3?|node|bun)\s+-c\b|eval\s+|rm\s+-rf\b)/i,
+];
+const LLMS_TXT_EXTRA_UNSAFE_LINE = [
+  /^\s*```/,
+  /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i,
+];
+
+export function hasUnsafeAutoCarryGeneratedDocContent(p: string, text: string): boolean {
+  const norm = text.replace(/\r\n/g, '\n');
+  if (/^---\n/.test(norm)) return true;
+  const lines = norm.split('\n');
+  if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) return true;
+  if (p === 'gstack/llms.txt') {
+    return lines.some(l => LLMS_TXT_EXTRA_UNSAFE_LINE.some(re => re.test(l)) || usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)));
+  }
+  return false;
+}
 
 function isSafeTextBlobAt(repoRoot: string, from: string, to: string, p: string, maxBytes: number): boolean {
   const toEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', p], repoRoot);
@@ -119,7 +138,10 @@ function isSafeTextBlobAt(repoRoot: string, from: string, to: string, p: string,
 function isSafeAutoCarryGeneratedDoc(repoRoot: string, from: string, to: string, p: string, bookkeeping: readonly string[]): boolean {
   if (!AUTO_CARRY_GENERATED_DOC_SET.has(p)) return false;
   if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
-  return isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_DOC_BYTES);
+  if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_DOC_BYTES)) return false;
+  const r = spawnSync('git', ['show', `${to}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_DOC_BYTES + 1024 });
+  if (r.status !== 0 || hasUnsafeAutoCarryGeneratedDocContent(p, r.stdout ?? '')) return false;
+  return true;
 }
 
 function isSafeAutoCarryChangelogFragment(repoRoot: string, from: string, to: string, p: string, fragmentsDir: string | undefined, bookkeeping: readonly string[]): boolean {
