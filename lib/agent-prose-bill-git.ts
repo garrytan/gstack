@@ -252,13 +252,17 @@ export function findGitignoredDirs(rootReal: string): GitignoredDirSet {
     }
   }
 
-  const dirs = new Set<string>();
+  const candidates: string[] = [];
   for (const entry of ignoredRes.stdout.toString("utf8").split("\0")) {
     if (!entry || !entry.endsWith("/")) continue;
     const relDir = entry.replace(/\/+$/, "");
-    if (!relDir) continue;
-    const key = norm(relDir);
-    if (!trackedDirs.has(key)) dirs.add(key);
+    if (!relDir || relDir === ".") continue;
+    if (!trackedDirs.has(norm(relDir))) candidates.push(relDir);
+  }
+  const dirs = new Set<string>();
+  for (const matched of checkGitIgnoredPaths(rootReal, candidates)) {
+    const relDir = matched.replace(/\/+$/, "");
+    if (relDir) dirs.add(norm(relDir));
   }
   return { dirs, ignoreCase };
 }
@@ -278,20 +282,24 @@ export function isGitignoredDir(relPosix: string, ignored: GitignoredDirSet): bo
   return false;
 }
 
-/** Return which non-symlinked repo-relative head paths are matched by .gitignore rules. */
-export function findGitignoredFiles(rootReal: string, files: { path: string; symlinkTarget?: string }[]): string[] {
-  const eligible = files.filter((f) => !f.symlinkTarget).map((f) => f.path);
-  if (eligible.length === 0) return [];
-  const batch = runGit(rootReal, ["check-ignore", "-z", "--stdin"], eligible.join("\0") + "\0");
+function checkGitIgnoredPaths(rootReal: string, paths: string[]): string[] {
+  if (paths.length === 0) return [];
+  const batch = runGit(rootReal, ["check-ignore", "-z", "--stdin"], paths.join("\0") + "\0");
   if (batch.ok) return batch.stdout.toString("utf8").split("\0").filter(Boolean);
   if (batch.status === 1) return [];
   // Fallback one-by-one if a pathspec error (exit 128) aborted the batch
   const out: string[] = [];
-  for (const p of eligible) {
+  for (const p of paths) {
     const single = runGit(rootReal, ["check-ignore", "-z", "--stdin"], p + "\0");
     if (single.ok) out.push(...single.stdout.toString("utf8").split("\0").filter(Boolean));
   }
   return out;
+}
+
+/** Return which non-symlinked repo-relative head paths are matched by .gitignore rules. */
+export function findGitignoredFiles(rootReal: string, files: { path: string; symlinkTarget?: string }[]): string[] {
+  const eligible = files.filter((f) => !f.symlinkTarget).map((f) => f.path);
+  return checkGitIgnoredPaths(rootReal, eligible);
 }
 
 function preflightGitBlobSizes(rootReal: string, uniqueOids: string[]): Map<string, number> {

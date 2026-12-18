@@ -839,4 +839,56 @@ describe("Step 11 security, truncation, and parity regressions", () => {
     const report = buildProseBill({ repo: nested });
     expect(report.files.map((f) => f.path)).toEqual(["AGENTS.md", "skills/lint/SKILL.md"]);
   });
+
+  test("preserves nested CLAUDE.local.md and symlink-escape checks inside non-ignored dirs with only ignored entries (#5522)", () => {
+    const parent = makeTempDir("gstack-prose-nonignored-ancestor-");
+    const outsideFile = writeFile(parent, "secret.md", "OUTSIDE_SECRET\n");
+    const repo = path.join(parent, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    initGitFixture(repo);
+
+    writeFile(repo, ".gitignore", ".claude/skills/\nCLAUDE.local.md\n");
+    writeFile(repo, "AGENTS.md", "# Root\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    writeFile(repo, ".claude/skills/foo/SKILL.md", "---\nname: foo\n---\n# Foo\n");
+    writeFile(repo, ".claude/CLAUDE.local.md", "# Nested Claude local notes\n");
+    writeFile(repo, "packages/web/CLAUDE.local.md", "# Web local notes\n");
+    if (!IS_WIN) {
+      fs.mkdirSync(path.join(repo, "sub"), { recursive: true });
+      fs.symlinkSync(outsideFile, path.join(repo, "sub", "CLAUDE.local.md"));
+    }
+
+    const report = buildProseBill({ repo, diffRef: "HEAD" });
+    const paths = report.files.map((f) => f.path);
+    expect(paths).toContain(".claude/CLAUDE.local.md");
+    expect(paths).toContain("packages/web/CLAUDE.local.md");
+    expect(paths.some((p) => p.startsWith(".claude/skills/"))).toBe(false);
+    expect(report.warnings.some((w) => w.includes(".claude/CLAUDE.local.md") && w.includes("gitignored"))).toBe(true);
+    expect(report.warnings.some((w) => w.includes("packages/web/CLAUDE.local.md") && w.includes("gitignored"))).toBe(true);
+    if (!IS_WIN) {
+      expect(report.findings.some((f) => f.code === "SYMLINK_ESCAPE" && f.file === "sub/CLAUDE.local.md")).toBe(true);
+    }
+  });
+
+  test("skips gitignored subdirectories reached through a symlink to their tracked parent directory (#5522)", () => {
+    if (IS_WIN) return;
+    const repo = makeTempDir("gstack-prose-sym-parent-");
+    initGitFixture(repo);
+    writeFile(repo, ".gitignore", ".claude/skills/\n");
+    writeFile(repo, "AGENTS.md", "# Root\n");
+    writeFile(repo, ".claude/rules/team.md", "---\npaths:\n  - \"src/**\"\n---\nTeam rule.\n");
+    gitCmd(repo, ["add", "."]);
+    gitCmd(repo, ["commit", "-q", "-m", "initial"]);
+
+    writeFile(repo, ".claude/skills/foo/SKILL.md", "---\nname: foo\n---\n# Foo\n");
+    fs.symlinkSync(".claude", path.join(repo, "alias-claude"));
+
+    const report = buildProseBill({ repo });
+    const paths = report.files.map((f) => f.path);
+    expect(paths).toContain(".claude/rules/team.md");
+    expect(paths.some((p) => p.startsWith(".claude/skills/"))).toBe(false);
+    expect(paths.some((p) => p.startsWith("alias-claude/skills/"))).toBe(false);
+  });
 });

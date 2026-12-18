@@ -475,6 +475,7 @@ function collectDocsFromFs(
           onTruncated(msg);
           continue;
         }
+        if (isInsideRoot(rootReal, realDir) && isGitignoredDir(toPosix(path.relative(rootReal, realDir)), gitignoredDirs)) continue;
         if (!ancestors.has(realDir)) {
           ancestors.add(realDir);
           walk(absPath, relPosix, depth + 1, ancestors);
