@@ -5,6 +5,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { deriveReviewStatus, readJsonl } from './headless-artifacts';
 import { isLabOriginatedRecord } from './lab-provenance';
@@ -52,9 +53,7 @@ export function gitOut(cwd: string, args: string[], input?: string): string {
   return r.status === 0 ? (r.stdout ?? '').trim() : '';
 }
 
-export function sha256Bytes(file: string): string {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
+export const sha256Bytes = (file: string): string => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 export function isRealInside(candidate: string, root: string, requireFile = false): string | null {
   try {
@@ -72,9 +71,7 @@ export function isRealInside(candidate: string, root: string, requireFile = fals
       cur = parent;
     }
     return realCand;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function resolveSafeFile(file: string, runDirReal?: string): string | null {
@@ -84,9 +81,7 @@ export function resolveSafeFile(file: string, runDirReal?: string): string | nul
     if (fs.lstatSync(abs).isSymbolicLink()) return null;
     const real = fs.realpathSync(abs);
     return fs.statSync(real).isFile() ? real : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function isReopenedFinding(f: Row): boolean {
@@ -569,9 +564,7 @@ function isPathExcludedByManifest(file: string, manifest: Manifest | undefined):
   return patterns.some(p => matchesGlobOrPath(norm, p));
 }
 
-function isPathExcludedByManifests(file: string, manifests: readonly Manifest[]): boolean {
-  return manifests.some(m => isPathExcludedByManifest(file, m));
-}
+const isPathExcludedByManifests = (file: string, manifests: readonly Manifest[]): boolean => manifests.some(m => isPathExcludedByManifest(file, m));
 
 function prFileBlobs(workdir: string, mergeBase: string, commit: string): Map<string, { oldBlob: string; newBlob: string }> | null {
   const r = spawnSync('git', ['diff', '--raw', '--no-abbrev', '--no-renames', '-z', '--end-of-options', mergeBase, commit], {
@@ -696,15 +689,9 @@ function uniqueMergeBaseLocal(workdir: string, baseRef: string, commit: string):
 }
 
 export interface NetPrChangeInput {
-  workdir: string;
-  baseRef: string;
-  priorCommit?: string;
-  expectedHead: string;
-  expectedTree: string;
-  priorTrees: ReadonlySet<string>;
-  priorBlockers: readonly LedgerBlocker[];
-  deferredOutsideIds?: ReadonlySet<string>;
-  latestManifests: readonly Manifest[];
+  workdir: string; baseRef: string; priorCommit?: string; expectedHead: string; expectedTree: string;
+  priorTrees: ReadonlySet<string>; priorBlockers: readonly LedgerBlocker[];
+  deferredOutsideIds?: ReadonlySet<string>; latestManifests: readonly Manifest[];
 }
 
 function resolvePriorReviewedCommit(workdir: string, latestMb: string, expectedHead: string, priorTrees: ReadonlySet<string>, hintCommit?: string): string | null {
@@ -728,17 +715,23 @@ function resolvePriorReviewedCommit(workdir: string, latestMb: string, expectedH
   return null;
 }
 
-/**
- * Verify a real, net non-excluded PR code change occurred between the prior pass's
- * reviewed commit and expectedHead by comparing each file's actual PR patch against
- * its merge-base:
- *   - Pure base merges and add->merge->revert cycles keep identical patch-ids and fail closed.
- *   - Real fixes followed by a base merge touching the same file produce distinct patch-ids and pass.
- *   - Mode-only (chmod) edits (oldBlob === newBlob) are ignored.
- *   - Every file-located prior blocker's referenced file must have changed in the net PR diff
- *     (and must not be excluded by any latest manifest); pathless derived blockers require at
- *     least one non-excluded non-doc PR code file change.
- */
+function isBaseAttributedEdgeMerge(workdir: string, b0: string, pBlob: string, b1: string): boolean {
+  if (b0 === b1) return false;
+  if (/^0+$/.test(b0) || /^0+$/.test(b1)) return true;
+  if (/^0+$/.test(pBlob)) return false;
+  const cat = (sha: string) => { const r = spawnSync('git', ['cat-file', 'blob', sha], { cwd: workdir, timeout: 30_000, maxBuffer: GIT_MAX_BUFFER }); return r.status === 0 ? r.stdout : null; };
+  const [buf0, bufP, buf1] = [cat(b0), cat(pBlob), cat(b1)];
+  if (!buf0 || !bufP || !buf1) return true;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-merge3-'));
+  try {
+    const [fP, f0, f1] = [path.join(tmpDir, 'p'), path.join(tmpDir, '0'), path.join(tmpDir, '1')];
+    fs.writeFileSync(fP, bufP); fs.writeFileSync(f0, buf0); fs.writeFileSync(f1, buf1);
+    const m = spawnSync('git', ['merge-file', '-p', '-q', fP, f0, f1], { cwd: workdir, timeout: 30_000, maxBuffer: GIT_MAX_BUFFER });
+    return m.status === 0 && Buffer.isBuffer(m.stdout) && m.stdout.equals(buf1);
+  } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
+}
+
+/** Verify a real net non-excluded PR code change occurred since the prior pass (fail-closed on base merges, base absorptions, and mode-only edits). */
 export function hasRealCodeChangeSincePriorPass(input: NetPrChangeInput): boolean {
   const { workdir, baseRef, priorCommit, expectedHead, expectedTree, priorTrees, priorBlockers, deferredOutsideIds, latestManifests } = input;
   if (!SHA.test(expectedHead) || !SHA.test(expectedTree) || priorTrees.size === 0) return false;
@@ -771,7 +764,13 @@ export function hasRealCodeChangeSincePriorPass(input: NetPrChangeInput): boolea
   if (edgeFiles.length > 0) {
     const between = prFileBlobs(workdir, resolvedPrior, expectedHead);
     if (!between) return false;
-    for (const file of edgeFiles) if (between.has(file)) markChanged(file);
+    for (const file of edgeFiles) {
+      const b = between.get(file);
+      if (!b) continue;
+      const p = priorPr.get(file);
+      if (p && isBaseAttributedEdgeMerge(workdir, p.oldBlob, p.newBlob, b.newBlob)) continue;
+      markChanged(file);
+    }
   }
   if (needPatchFiles.length > 0) {
     const priorPatchIds = batchFilePatchIds(workdir, priorMb, resolvedPrior, needPatchFiles);

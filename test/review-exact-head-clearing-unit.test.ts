@@ -2324,4 +2324,89 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(edgeCaseClear.unrecorded).toBeUndefined();
     expect(edgeCaseClear.open).toBeUndefined();
   });
+
+  test('edgeFiles fail closed on base absorption plus upstream edits while preserving legitimate PR reverts', () => {
+    const repo = mkTmp('exact-head-edge-merge-');
+    const git = (...args: string[]) => {
+      const r = Bun.spawnSync(['git', ...args], { cwd: repo, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+      expect(r.exitCode, new TextDecoder().decode(r.stderr)).toBe(0);
+      return new TextDecoder().decode(r.stdout).trim();
+    };
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test User');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n');
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const app = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+
+    git('checkout', '-qb', 'feat');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 50;\n');
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const app = 2;\n');
+    git('add', '.');
+    git('commit', '-qm', 'pr change');
+    const c1 = git('rev-parse', 'HEAD');
+    const t1 = git('rev-parse', 'HEAD^{tree}');
+
+    // 1. Negative control: main absorbs PR's worker.ts edit AND edits another line -> pure base merge must fail closed
+    git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 100;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 50;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'main absorbs e=50 and edits a=100');
+    git('checkout', '-qb', 'feat-absorb', c1);
+    git('merge', '--no-edit', '-q', 'main');
+    const cAbsorb = git('rev-parse', 'HEAD');
+    const tAbsorb = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: 'main', priorCommit: c1, expectedHead: cAbsorb, expectedTree: tAbsorb,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
+    })).toBe(false);
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: 'main', priorCommit: c1, expectedHead: cAbsorb, expectedTree: tAbsorb,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#2', locus: null }], latestManifests: [],
+    })).toBe(false);
+
+    // 2. Negative control: PR added added.ts, main also added added.ts with an upstream edit, PR merged taking main's blob
+    git('checkout', '-qb', 'feat-add-base', c1);
+    fs.writeFileSync(path.join(repo, 'added.ts'), 'export const x = 1;\nexport const y = 2;\n');
+    git('add', 'added.ts');
+    git('commit', '-qm', 'pr adds added.ts');
+    const cAdd = git('rev-parse', 'HEAD');
+    const tAdd = git('rev-parse', 'HEAD^{tree}');
+    git('checkout', '-q', 'main');
+    fs.writeFileSync(path.join(repo, 'added.ts'), 'export const x = 1;\nexport const y = 200;\n');
+    git('add', 'added.ts');
+    git('commit', '-qm', 'main adds added.ts with upstream edit');
+    git('checkout', '-q', 'feat-add-base');
+    const addMerge = Bun.spawnSync(['git', 'merge', '--no-edit', '-q', 'main'], { cwd: repo, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    if (addMerge.exitCode !== 0) {
+      git('checkout', '--theirs', '--', 'added.ts');
+      git('add', 'added.ts');
+      git('commit', '--no-edit', '-q');
+    }
+    const cAddMerge = git('rev-parse', 'HEAD');
+    const tAddMerge = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: 'main', priorCommit: cAdd, expectedHead: cAddMerge, expectedTree: tAddMerge,
+      priorTrees: new Set([tAdd]), priorBlockers: [{ id: 'p1/sec#3', locus: 'added.ts:1' }], latestManifests: [],
+    })).toBe(false);
+
+    // 3. Positive control: main edits line 1 WITHOUT absorbing e=50; PR legitimately reverts e=50 back to e=5 and merges main -> passes
+    git('checkout', '-qb', 'main-revert-base', 'main~2');
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 100;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'main edits a=100 only');
+    const mainNoAbsorb = git('rev-parse', 'HEAD');
+    git('checkout', '-qb', 'feat-legit-revert', c1);
+    fs.writeFileSync(path.join(repo, 'worker.ts'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n');
+    git('add', 'worker.ts');
+    git('commit', '-qm', 'revert buggy e=50');
+    git('merge', '--no-edit', '-q', mainNoAbsorb);
+    const cRevert = git('rev-parse', 'HEAD');
+    const tRevert = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: repo, baseRef: mainNoAbsorb, priorCommit: c1, expectedHead: cRevert, expectedTree: tRevert,
+      priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
+    })).toBe(true);
+  }, 30_000);
 });
