@@ -66,8 +66,9 @@ Re-run the failing regression test, original failing probe, and adjacent happy p
 On failure, treat it as an engineering lead: diagnose whether the implementation,
 probe/test, assumption, or missing evidence failed, then apply the smallest in-scope
 fix or simplification without weakening valid regressions. Revert and mark deferred
-only on non-progressing churn (the same root cause recurring after testing its premise)
-or an unresolved blocker; never override an explicit user hold.
+only on non-progressing churn (failing check/test count fails to shrink, or the same
+root cause recurs after testing its premise) or an unresolved blocker; never override
+an explicit user hold.
 
 ### Commit Template (8d)
 

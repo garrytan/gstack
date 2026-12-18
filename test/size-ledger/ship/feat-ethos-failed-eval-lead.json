@@ -1,4 +1,4 @@
 {
-  "bytes": 2041,
-  "why": "Principle 12 failed-evaluation-as-lead guidance in ship tests and measure failure loops"
+  "bytes": 2664,
+  "why": "Principle 12 failure-as-lead wording in ship/sections/tests.md and ship/sections/measure.md with explicit churn and finish-gate rules"
 }

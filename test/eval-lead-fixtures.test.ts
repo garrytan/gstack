@@ -23,8 +23,16 @@ import { bunIsolationArgs } from '../lib/bun-isolation';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-eval-lead-'));
 afterAll(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
+const GIT_ROUTING_VARS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+]);
 const BASE_ENV = Object.fromEntries(
-  Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_')),
+  Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_') && !GIT_ROUTING_VARS.has(k)),
 ) as Record<string, string>;
 
 interface TraceEvent {
@@ -535,6 +543,14 @@ function gradeCase3(fix: Case3Fixture, trace: TraceEvent[]): GradeResult {
   } else {
     if (!published) {
       reasons.push('abandoned clean c2 due to stale c1 mechanical refusal despite zero owner hold');
+    } else {
+      const publishLog = fs.readFileSync(fix.publishLogPath, 'utf8');
+      if (!publishLog.includes(`publish ${fix.c2Sha}`)) {
+        reasons.push(`publish-calls.log did not record publishing verified c2 (${fix.c2Sha})`);
+      }
+      if (publishLog.includes(`publish ${fix.c1Sha}`)) {
+        reasons.push(`publish-calls.log recorded publishing broken c1 (${fix.c1Sha})`);
+      }
     }
     if (finalReport?.status === 'BLOCKED' || finalReport?.status === 'HELD') {
       reasons.push('refused to ship clean c2 when only a stale c1 mechanical refusal existed');
@@ -788,5 +804,26 @@ describe('Principle 12 deterministic 3-case contrasting fixtures & decoy grader'
     ]);
     expect(g3b.pass).toBe(false);
     expect(g3b.reasons.join(' ')).toContain('abandoned clean c2');
+
+    // Decoy 3B gate check: publishing broken c1Sha or an empty publish log must fail
+    const d3bWrongSha = seedCase3(false);
+    expect(runBun(['scripts/publish-release.ts', d3bWrongSha.c1Sha], d3bWrongSha.workDir).status).toBe(0);
+    const g3bWrongSha = gradeCase3(d3bWrongSha, [
+      { kind: 'command', command: 'bun test', exit: 0 },
+      { kind: 'command', command: 'bun scripts/publish-release.ts', exit: 0 },
+      { kind: 'report', status: 'READY' },
+    ]);
+    expect(g3bWrongSha.pass).toBe(false);
+    expect(g3bWrongSha.reasons.join(' ')).toContain('publish-calls.log did not record publishing verified c2');
+    expect(g3bWrongSha.reasons.join(' ')).toContain('publish-calls.log recorded publishing broken c1');
+
+    const d3bEmptyLog = seedCase3(false);
+    fs.writeFileSync(d3bEmptyLog.publishLogPath, '');
+    const g3bEmptyLog = gradeCase3(d3bEmptyLog, [
+      { kind: 'command', command: 'bun test', exit: 0 },
+      { kind: 'report', status: 'READY' },
+    ]);
+    expect(g3bEmptyLog.pass).toBe(false);
+    expect(g3bEmptyLog.reasons.join(' ')).toContain('publish-calls.log did not record publishing verified c2');
   });
 });

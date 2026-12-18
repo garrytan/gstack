@@ -101,10 +101,9 @@ script to get green. (If a check or fixture itself is proven broken, preserve
 the original failure, repair the measurement without lowering its bar, and
 rerun.)
 
-Stop on non-progressing churn (the same root cause recurring after testing its
-premise), on a confirmed `ENV`/`TIMEOUT` blocker, or on an explicit user hold —
-not merely because an arbitrary run counter ticked while distinct failures are
-shrinking. Never override an explicit user hold. Report what is still red, what
+Stop on non-progressing churn (failing check count stops shrinking, or the same
+root cause recurs after testing its premise), on a confirmed `ENV`/`TIMEOUT`
+blocker, or on an explicit user hold — never on an arbitrary run counter alone. Never override an explicit user hold. Report what is still red, what
 was falsified, and the smallest next step. Before another fix to a stubborn red
 in your own change, reproduce it in one focused test and trace its root cause.
 
