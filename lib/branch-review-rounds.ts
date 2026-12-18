@@ -756,7 +756,7 @@ export function readBranchRoundSummary(
   };
   const preContLocalSub = authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r));
   const preContClean = isLocalSubstantiveCleanAtHead(preContLocalSub);
-  const taskContinuity = opts.skipContinuity ? undefined : (evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, localFullCleanAtHead: preContClean.fullClean }) ?? undefined);
+  const taskContinuity = opts.skipContinuity ? undefined : (evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, localFullCleanAtHead: preContClean.fullClean, localHasOpen: unresolved_blockers.length > 0 || hasUnlocatedOpen || unconsumed_starts.length > 0 }) ?? undefined);
   const verifiedCarried = taskContinuity && (taskContinuity.status === 'verified_unchanged' || taskContinuity.status === 'verified_changed') ? taskContinuity.carried_history : null;
   const carried = verifiedCarried ?? (taskContinuity?.status === 'ambiguous_fail_closed' ? taskContinuity.carried_history : null);
   const carriedStep9Keys = new Set((carried?.records ?? []).filter(r => !r.read_only && !isStandaloneVoiceRow(r)).map(r => `${r.head}:${r.tree}`));
@@ -805,14 +805,16 @@ export function readBranchRoundSummary(
     ? [...new Set([...openCarriedBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
   const carriedUnlocatedActive = Boolean(carried?.unlocated_blocking && !localFullCleanAtHead);
-  const effTaskContinuity = taskContinuity && carried && !localFullCleanAtHead && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking) && !taskContinuity.active_holds.blocking_ship
+  const carriedStartsActive = Boolean(carried && (carried.unconsumed_starts?.length ?? 0) > 0 && !localFullCleanAtHead);
+  const sharedDupRemovedClean = Boolean(carried && evidence.valid && !isLocalSubstantiveCleanAtHead(localUniqueFixRecords).clean);
+  const effTaskContinuity = taskContinuity && carried && !localFullCleanAtHead && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0) && !taskContinuity.active_holds.blocking_ship
     ? { ...taskContinuity, active_holds: { ...taskContinuity.active_holds, blocking_ship: true }, exact_head_approval: { ...taskContinuity.exact_head_approval, valid: false }, decision: { ...taskContinuity.decision, approval_transferred: false, ship_allowed: false } }
     : taskContinuity;
   const continuityBlocksReviewEvidence = Boolean(
     effTaskContinuity && (effTaskContinuity.active_holds.blocking_dispatch || (effTaskContinuity.status === 'ambiguous_fail_closed' && effTaskContinuity.active_holds.blocking_ship)),
   );
-  const baseEvidence = (effBlockers.length > 0 || carriedUnlocatedActive || continuityBlocksReviewEvidence) && evidence.valid
-    ? { ...evidence, valid: false, reason: continuityBlocksReviewEvidence ? `TASK_CONTINUITY_HOLD: ${taskContinuity!.reason}` : 'carried unresolved or unlocated predecessor blockers remain open' }
+  const baseEvidence = (effBlockers.length > 0 || carriedUnlocatedActive || carriedStartsActive || sharedDupRemovedClean || continuityBlocksReviewEvidence) && evidence.valid
+    ? { ...evidence, valid: false, reason: continuityBlocksReviewEvidence ? `TASK_CONTINUITY_HOLD: ${taskContinuity!.reason}` : carriedStartsActive ? 'carried predecessor unconsumed review starts remain pending' : sharedDupRemovedClean ? 'shared review-log clean row belongs to predecessor branch' : 'carried unresolved or unlocated predecessor blockers remain open' }
     : evidence;
   const effEvidence: ExactRevisionEvidence = verifiedCarried
     && taskContinuity!.status === 'verified_unchanged'

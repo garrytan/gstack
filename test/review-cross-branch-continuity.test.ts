@@ -767,7 +767,10 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(sumVB.task_continuity?.active_holds.blocking_ship).toBe(true);
     expect(unresolvedCapStopAt(fxVB.dir, fxVB.env, { branch: 'feat/voice-blocker-v2', head: fxVB.head(), base: 'main' }).blocked).toBe(true);
 
-    // 6d: Unconsumed review start token on predecessor MUST block continuity reuse with AMBIGUOUS_REVIEW_START until reconciled
+  }, 45_000);
+
+  test('Case 7: unconsumed starts, dirty voices, stopped full passes, shared-log collisions, cost-fail transitions, and local Step 11 blockers', () => {
+    // 7a: Unconsumed review start token on predecessor MUST block continuity reuse with AMBIGUOUS_REVIEW_START until reconciled
     const fxUS = makeFixture('feat/unconsumed-v1');
     fxUS.commitFile('src/us.ts', 'export const us = 1;\n', 'feat: us');
     fxUS.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
@@ -801,6 +804,70 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evUSRecovered.decision.review_action).toBe('reuse_verified_review');
     expect(JSON.parse(String(fxUS.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('done');
 
+    // 6e: Dirty-tree voice runs MUST NOT count as voice coverage on a clean tree
+    const fxDV = makeFixture('feat/dirty-voice-v1');
+    fxDV.commitFile('src/dv.ts', 'export const dv = 1;\n', 'feat: dv');
+    fxDV.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fs.writeFileSync(path.join(fxDV.dir, 'src/dv.ts'), 'export const dv = 999;\n');
+    fxDV.logReview({ status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxDV.logReview({ status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    fxDV.git('checkout', '--', 'src/dv.ts');
+    expect(recordTaskSnapshot(fxDV.dir, fxDV.env, { taskId: 'TASK-DV', base: 'main' }).ok).toBe(true);
+    fxDV.git('checkout', '-qb', 'feat/dirty-voice-v2');
+    expect(recordTaskBranchTransition(fxDV.dir, fxDV.env, { taskId: 'TASK-DV', fromBranch: 'feat/dirty-voice-v1', toBranch: 'feat/dirty-voice-v2', base: 'main' }).ok).toBe(true);
+    const evDV = evaluateTaskContinuity(fxDV.dir, fxDV.env, { base: 'main' })!;
+    expect(evDV.carried_history?.native_voice_covered).toBe(false);
+    expect(evDV.carried_history?.outside_voice_covered).toBe(false);
+    expect(JSON.parse(String(fxDV.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('voices');
+
+    // 6f: Stopped full pass (unconverged) paired with clean voice pass MUST NOT certify reuse
+    const fxST = makeFixture('feat/stopped-full-v1');
+    fxST.commitFile('src/st.ts', 'export const st = 1;\n', 'feat: st');
+    fxST.logReview({ pass: 1, status: 'stopped', converged: false, completed: true, issues_found: 0, critical: 0, findings: [] });
+    fxST.logReview({ pass: 2, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    expect(recordTaskSnapshot(fxST.dir, fxST.env, { taskId: 'TASK-ST', base: 'main' }).ok).toBe(true);
+    fxST.git('checkout', '-qb', 'feat/stopped-full-v2');
+    expect(recordTaskBranchTransition(fxST.dir, fxST.env, { taskId: 'TASK-ST', fromBranch: 'feat/stopped-full-v1', toBranch: 'feat/stopped-full-v2', base: 'main' }).ok).toBe(true);
+    expect(evaluateTaskContinuity(fxST.dir, fxST.env, { base: 'main' })!.decision.review_action).toBe('full_review_required');
+
+    // 6g: Colliding review-log filename (feat/col -> feat-col) with legacy branchless clean row + unconsumed start MUST block ship
+    const fxCL = makeFixture('feat/col');
+    fxCL.commitFile('src/col.ts', 'export const col = 1;\n', 'feat: col');
+    expect(fxCL.run('gstack-review-log', ['--start', 'review']).status).toBe(0);
+    const colLog = branchRoundsPath(fxCL.dir, fxCL.env, 'feat/col').reviewLog;
+    fs.appendFileSync(colLog, JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'clean', converged: true, completed: true, review_scope: 'frozen', issues_found: 0, critical: 0, findings: [], commit_full: fxCL.head(), commit: fxCL.head().slice(0, 7), tree: fxCL.tree(), dirty: false, timestamp: new Date().toISOString() }) + '\n');
+    expect(recordTaskSnapshot(fxCL.dir, fxCL.env, { taskId: 'TASK-COL', base: 'main' }).ok).toBe(true);
+    fxCL.git('checkout', '-qb', 'feat-col');
+    expect(recordTaskBranchTransition(fxCL.dir, fxCL.env, { taskId: 'TASK-COL', fromBranch: 'feat/col', toBranch: 'feat-col', base: 'main' }).ok).toBe(true);
+    const sumCL = readBranchRoundSummary(fxCL.dir, fxCL.env, { base: 'main' })!;
+    expect(sumCL.evidence.valid).toBe(false);
+    expect(sumCL.task_continuity?.active_holds.blocking_ship).toBe(true);
+    expect(unresolvedCapStopAt(fxCL.dir, fxCL.env, { branch: 'feat-col', head: fxCL.head(), base: 'main' }).blocked).toBe(true);
+
+    // 6h: Transition MUST fail closed when snapshot refresh fails with higher costs or bad base
+    const fxCF = makeFixture('feat/cost-fail-v1');
+    fxCF.commitFile('src/cf.ts', 'export const cf = 1;\n', 'feat: cf');
+    fxCF.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    expect(recordTaskSnapshot(fxCF.dir, fxCF.env, { taskId: 'TASK-CF', base: 'main', reviewCostUsd: 40 }).ok).toBe(true);
+    fxCF.git('checkout', '-qb', 'feat/cost-fail-v2');
+    expect(recordTaskBranchTransition(fxCF.dir, fxCF.env, { taskId: 'TASK-CF', fromBranch: 'feat/cost-fail-v1', toBranch: 'feat/cost-fail-v2', base: 'nonexistent-base-ref', reviewCostUsd: 160 }).ok).toBe(false);
+
+    // 6i: Local CRITICAL Step 11 voice finding on unchanged successor MUST block ship_allowed and reuse_verified_review
+    const fxLB = makeFixture('feat/local-block-v1');
+    fxLB.commitFile('src/lb.ts', 'export const lb = 1;\n', 'feat: lb');
+    seedThreeCleanRounds(fxLB, true);
+    expect(recordTaskSnapshot(fxLB.dir, fxLB.env, { taskId: 'TASK-LB', base: 'main' }).ok).toBe(true);
+    expect(recordTaskTestReceipt(fxLB.dir, fxLB.env, { taskId: 'TASK-LB', base: 'main', command: 'bun test', status: 'pass' }).ok).toBe(true);
+    expect(recordExactHeadApproval(fxLB.dir, fxLB.env, { taskId: 'TASK-LB', scope: 'ship', by: 'maintainer-alice' }).ok).toBe(true);
+    fxLB.git('checkout', '-qb', 'feat/local-block-v2');
+    expect(recordTaskBranchTransition(fxLB.dir, fxLB.env, { taskId: 'TASK-LB', fromBranch: 'feat/local-block-v1', toBranch: 'feat/local-block-v2', base: 'main' }).ok).toBe(true);
+    fxLB.logReview({ pass: 1, status: 'issues_found', converged: true, issues_found: 1, critical: 1, findings: [{ id: 'lb-1', file: 'src/lb.ts', line: 1, fingerprint: 'src/lb.ts:1:bug', severity: 'CRITICAL', summary: 'bug', blocking: true, action: 'open' }], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    const evLB = evaluateTaskContinuity(fxLB.dir, fxLB.env, { base: 'main' })!;
+    expect(evLB.active_holds.blocking_ship).toBe(true);
+    expect(evLB.exact_head_approval.valid).toBe(false);
+    expect(evLB.decision.review_action).toBe('full_review_required');
+    expect(evLB.decision.ship_allowed).toBe(false);
+
     // 6d: Predecessor convergence predCost/predWall & local persisted curRev sum cleanly
     const fxPc = makeFixture('feat/predcost-v1');
     seedThreeCleanRounds(fxPc);
@@ -830,5 +897,5 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(derPc.ok).toBe(true);
     expect(derPc.input?.lineage.current_pr_review_cost_usd).toBeGreaterThanOrEqual(150);
     expect(derPc.input?.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(2100);
-  }, 45_000);
+  }, 90_000);
 });

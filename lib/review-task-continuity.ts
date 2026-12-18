@@ -267,7 +267,8 @@ export function recordTaskBranchTransition(cwd: string, env: Env = process.env, 
         const costs = assertNonLowering(task, fromBranch, env, opts);
         let snap = [...(task.snapshots ?? [])].reverse().find(s => s && typeof s === 'object' && s.branch === fromBranch && isAuthoritativeForChannel(s, env)) ?? null;
         const cap = buildSnapshot(cwd, env, fromBranch, opts.base, { ...costs, allowMissingRef: true });
-        if (cap.ok) { snap = cap.snapshot; task.snapshots.push(snap); } else if (!snap) throw new Error(cap.error);
+        const hasNewCosts = (opts.reviewCostUsd ?? 0) > (snap?.cost_hints?.review_cost_usd ?? 0) || (opts.implCostUsd ?? 0) > (snap?.cost_hints?.implementation_cost_usd ?? 0) || (opts.elapsedWallSeconds ?? 0) > (snap?.cost_hints?.elapsed_wall_seconds ?? 0);
+        if (cap.ok) { snap = cap.snapshot; task.snapshots.push(snap); } else if (!snap || !/^unable to resolve revision for /.test(cap.error) || hasNewCosts) throw new Error(cap.error);
         const now = new Date().toISOString();
         const trP: Omit<TaskBranchTransition, 'lineage_digest' | 'transition_id'> = { from_branch: fromBranch, to_branch: toBranch, snapshot_id: snap.snapshot_id, snapshot_digest: snap.snapshot_digest, from_head: snap.head, from_tree: snap.tree, from_merge_base: snap.merge_base, from_diff_sha256: snap.diff_sha256, to_head_at_bind: toRev.head, to_tree_at_bind: toRev.tree, recorded_at: now, ...stampToolProvenance(env) };
         const lin = hashTagged('transition', { ...trP, slug }), transition: TaskBranchTransition = { ...trP, transition_id: `tr-${lin.slice(0, 16)}`, lineage_digest: lin };
@@ -356,10 +357,11 @@ function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs
     const sk = typeof p.skill === 'string' ? p.skill.trim() : '';
     if (!ALL_VOICE_SKILLS.has(sk) || p.completed !== true) continue;
     const rb = p.review_binding && typeof p.review_binding === 'object' ? p.review_binding as Record<string, unknown> : undefined;
-    if (rb?.state !== 'verified' || String(p.status ?? '').trim().toLowerCase() !== 'clean') continue;
+    if (p.dirty === true || rb?.state !== 'verified' || String(p.status ?? '').trim().toLowerCase() !== 'clean') continue;
     const rh = typeof p.commit_full === 'string' && SHA40_RE.test(p.commit_full) ? p.commit_full.toLowerCase() : (typeof p.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(p.commit.trim()) ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${p.commit.trim()}^{commit}`])?.toLowerCase() ?? '' : '');
     const rt = typeof p.tree === 'string' && SHA40_RE.test(p.tree) ? p.tree.toLowerCase() : (rh ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${rh}^{tree}`])?.toLowerCase() ?? '' : '');
-    if (rh !== targetHead && rt !== targetTree) continue;
+    const rw = typeof p.wtree === 'string' && SHA40_RE.test(p.wtree) ? p.wtree.toLowerCase() : '', sw = typeof rb.start_wtree === 'string' && SHA40_RE.test(rb.start_wtree) ? rb.start_wtree.toLowerCase() : '', ew = typeof rb.end_wtree === 'string' && SHA40_RE.test(rb.end_wtree) ? rb.end_wtree.toLowerCase() : '';
+    if (rt !== targetTree || sw !== targetTree || ew !== targetTree || (rw && rw !== targetTree)) continue;
     const vSrc = String(p.source ?? '').trim().toLowerCase(), vOutSt = String(p.outside_status ?? '').trim().toLowerCase(), vOutProv = String(p.outside_provider ?? '').trim().toLowerCase();
     const vc = voiceClassFromLogRow({ skill: sk, source: vSrc || null, outsideProvider: vOutProv || null, outsideStatus: vOutSt || null });
     if (vc === 'outside-voice') { if (vSrc !== 'none' && (vOutSt === 'completed' || (sk === 'codex-review' && !vOutSt))) outsideVoice = true; }
@@ -379,7 +381,7 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
   const isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && VOICE_PASS_IDS.has(r.log_skill)) || (typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)))));
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
-  const hasFullCleanAtSnap = fixRecs.some(r => r.round_kind !== 'scoped' && r.tree === snap.tree && (r.status === 'clean' || r.ruled_certifiable === true) && r.blocking_open.length === 0 && !r.unlocated_blocking);
+  const hasFullCleanAtSnap = fixRecs.some(r => r.round_kind !== 'scoped' && r.tree === snap.tree && (!r.wtree || r.wtree === snap.tree) && (r.status === 'clean' || (r.status === 'issues_found' && r.ruled_certifiable === true)) && r.blocking_open.length === 0 && !r.unlocated_blocking);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
   return {
     predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }],
@@ -429,7 +431,7 @@ function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, 
 }
 export function evaluateTaskContinuity(
   cwd: string, env: Env = process.env,
-  opts: { base?: string; branch?: string; claimedTaskId?: string; rev?: ExactRevision; localFullCleanAtHead?: boolean } = {},
+  opts: { base?: string; branch?: string; claimedTaskId?: string; rev?: ExactRevision; localFullCleanAtHead?: boolean; localHasOpen?: boolean } = {},
 ): TaskContinuityEvaluation | null {
   const curBranch = branchRoundsPath(cwd, env).branch;
   const rev = opts.rev ?? readTargetRev(cwd, env, opts.branch, !opts.rev && opts.branch?.trim() && opts.branch.trim() !== curBranch ? `refs/heads/${opts.branch.trim()}` : undefined);
@@ -466,15 +468,16 @@ export function evaluateTaskContinuity(
   const { task, snap, gov } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree);
   carried.test_receipts = gov.receipts;
   const holds = activeHoldsOf(gov.holds);
+  const localOpen = opts.localHasOpen ?? (() => { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); return Boolean(ls && (ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.records.some(r => isAuthoritativeForChannel(r, env) && (r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0))))); })();
   const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked;
-  const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
+  const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || localOpen || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
   const exactContent = !rev.dirty && rev.tree === snap.tree && mb === snap.merge_base && dsha === snap.diff_sha256;
   const exactHead = exactContent && rev.head === snap.head;
   const latestByCmd = new Map<string, TaskTestReceipt>(); for (const r of gov.receipts) latestByCmd.set(r.command, r);
   const latestRecs = [...latestByCmd.values()], staleIds = latestRecs.filter(r => !(r.status === 'pass' && !rev.dirty && r.tree === rev.tree && r.merge_base === mb && r.diff_sha256 === dsha)).map(r => r.id), receiptsFresh = latestRecs.length > 0 && staleIds.length === 0;
   const latestAppr = gov.approvals.at(-1) ?? null, apprValid = Boolean(latestAppr && !rev.dirty && latestAppr.approved_head === rev.head && latestAppr.approved_tree === rev.tree && !blockingShip && !blockingDispatch);
   const apprReason = !latestAppr ? 'no exact-head approval recorded' : rev.dirty ? 'working tree is dirty; exact-head approval requires clean tree' : latestAppr.approved_head !== rev.head ? `approval bound to ${latestAppr.approved_head.slice(0, 12)}, current HEAD is ${rev.head.slice(0, 12)}; approval does not transfer across changed commits` : latestAppr.approved_tree !== rev.tree ? 'approved tree differs from current tree' : blockingShip ? 'active hold, stop lock, or open blocker prevents shipping approval' : 'exact-head approval verified for HEAD+tree';
-  const predClean = !snap.dirty && carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && carried.latest_certified === true && carried.latest_reviewed_tree === snap.tree;
+  const predClean = !localOpen && !snap.dirty && carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && carried.latest_certified === true && carried.latest_reviewed_tree === snap.tree;
   const stopWhy = holds.stop_owner_hold && !carried.permanent_stop_locked ? 'stop_owner_hold active' : 'carried permanent stop lock active (stop_retroactive_unlock_forbidden)';
   const changedFiles = exactContent ? [] : (gitOut(cwd, ['diff', '--name-only', '--no-renames', snap.tree, rev.tree]) ?? '').split('\n').map(s => s.trim()).filter(Boolean);
   const action = blockingDispatch ? 'blocked_by_hold' : (exactContent && predClean) ? 'reuse_verified_review' : 'full_review_required';

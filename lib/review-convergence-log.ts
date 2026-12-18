@@ -728,20 +728,20 @@ export function deriveAuthoritativeConvergenceInput(
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   let pilotEnabled = persistedCheck ? persistedCheck.data.pilotEnabled : true, capMode: "convergence" | "fixed2" = persistedCheck ? persistedCheck.data.capMode : "convergence", rollbackActive = persistedCheck ? persistedCheck.data.rollbackActive : false;
-  let maxRounds: number | null = persistedCheck ? persistedCheck.data.maxRounds : null, maxCost: number | null = persistedCheck ? persistedCheck.data.maxCost : null, maxHours: number | null = persistedCheck ? persistedCheck.data.maxHours : null, predStartedMs: number | null = null;
+  let maxRounds: number | null = persistedCheck ? persistedCheck.data.maxRounds : null, maxCost: number | null = persistedCheck ? persistedCheck.data.maxCost : null, maxHours: number | null = persistedCheck ? persistedCheck.data.maxHours : null, predStartedMs: number | null = null, predPriorStopLocked = args.priorStopLocked;
   for (const pred of summary.carried_lineage_logs ?? []) {
     const pr = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
     if (pr.active) return { ok: false, reason: pr.reason ?? "persisted_rollback_active" };
     const pv = pr.state ? validatePersistedConvergenceState(pr.state, nowMs) : null;
     if (pv && !pv.ok) return { ok: false, reason: pv.reason };
     const pd = pv?.data; if (!pd) continue;
-    if (pd.rollbackActive) rollbackActive = true; if (!pd.pilotEnabled) pilotEnabled = false; if (pd.capMode === "fixed2") capMode = "fixed2";
+    if (pd.rollbackActive) rollbackActive = true; if (!pd.pilotEnabled) pilotEnabled = false; if (pd.capMode === "fixed2") capMode = "fixed2"; if (pd.priorStopLocked) predPriorStopLocked = true;
     if (pd.maxRounds !== null) maxRounds = maxRounds === null ? pd.maxRounds : Math.min(maxRounds, pd.maxRounds);
     if (pd.maxCost !== null) maxCost = maxCost === null ? pd.maxCost : Math.min(maxCost, pd.maxCost);
     if (pd.maxHours !== null) maxHours = maxHours === null ? pd.maxHours : Math.min(maxHours, pd.maxHours);
     if (pd.startedMs !== null) predStartedMs = predStartedMs === null ? pd.startedMs : Math.min(predStartedMs, pd.startedMs);
   }
-  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs });
+  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs });
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const elapsedPolicy = resolveElapsedCapPolicy(env, maxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
