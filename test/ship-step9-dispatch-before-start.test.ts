@@ -79,9 +79,9 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
       budgetHandoff,
       [
         'gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading "$READING"',
-        'gstack-review-dispatch pass --base <base> --out <dir> --pass <id>',
+        'gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>',
         'gstack-review-log --start review --reservation "$RESERVATION_ID"',
-        'gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"',
+        'gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"',
       ],
       'ship/sections/budget-handoff.md Every boundary',
     );

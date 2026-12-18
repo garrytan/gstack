@@ -29,9 +29,9 @@ Before each dispatch batch, reserve the batch as one sum, one role per `DISPATCH
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading "$READING"
-~/.claude/skills/gstack/bin/gstack-review-dispatch pass --base <base> --out <dir> --pass <id> -- <plan flags>  # release reservation if pass refuses
+~/.claude/skills/gstack/bin/gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
 REVIEW_START=$(~/.claude/skills/gstack/bin/gstack-review-log --start review --reservation "$RESERVATION_ID")
-~/.claude/skills/gstack/bin/gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"
+~/.claude/skills/gstack/bin/gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
 ```
 
 On `ADMIT: k of n (remaining=<roles>)`, dispatch only those k and re-check the remaining roles
