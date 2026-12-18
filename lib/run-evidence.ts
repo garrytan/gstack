@@ -196,7 +196,7 @@ export const normalPath = (f: string): string => f.replace(/^(\.\/)+/, '');
  * The verdict for run `runRef` under `profile`. `vetoHeads` are further heads
  * whose newer runs of the same workflow can veto (the consumer's own head).
  */
-export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; profileName: string; profile: RunProfile; vetoHeads?: string[]; ignoreRun?: number; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; gateSkipped?: boolean }): RunVerdict {
+export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; profileName: string; profile: RunProfile; vetoHeads?: string[]; ignoreRun?: number; now: Date; unchanged?: (p: RunProfile, head?: string) => string | null; docsOnly?: (head: string) => boolean; dispatchable?: boolean; onlyBaseMoved?: (merge: string, head: string) => BaseMove; gateSkipped?: boolean; allowEventMismatch?: boolean }): RunVerdict {
   const id = parseRunRef(o.runRef, o.repo);
   if (id === null) return fail('run_ref_invalid', `${JSON.stringify(o.runRef)} is not a run id or a run URL on ${o.repo}`);
   const p = o.profile;
@@ -206,7 +206,8 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     if ((run.repository?.full_name ?? '').toLowerCase() !== o.repo.toLowerCase()) return fail('other_repository', `${at} belongs to ${run.repository?.full_name ?? 'an unknown repository'}, not ${o.repo}`);
     if ((run.head_repository?.full_name ?? '').toLowerCase() !== o.repo.toLowerCase()) return fail('fork_run', `${at} ran for ${run.head_repository?.full_name ?? 'an unknown repository'}, not ${o.repo}`);
     if (run.path !== `.github/workflows/${p.workflow}`) return fail('workflow_mismatch', `${at} ran ${run.path ?? 'an unknown workflow'}, not .github/workflows/${p.workflow}`);
-    if (!p.events.includes(run.event)) return fail('event_mismatch', `${at} is a ${run.event} run; ${o.profileName} accepts ${p.events.join(', ')}`);
+    const crossEvent = !p.events.includes(run.event);
+    if (crossEvent && (!o.allowEventMismatch || run.event === 'pull_request_target')) return fail('event_mismatch', `${at} is a ${run.event} run; ${o.profileName} accepts ${p.events.join(', ')}`);
     if (run.status !== 'completed') return fail('run_in_progress', `${at} is ${run.status}`);
     if (run.conclusion !== 'success') return fail('run_not_success', `${at} concluded ${run.conclusion}`);
     if (!SHA.test(run.head_sha)) return fail('api_error', `${at} has no head commit`);
@@ -221,10 +222,11 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     const logs = new Map<number, string>();
     for (const name of p.jobs) {
       const hits = jobs.filter(j => j.name === name);
-      const excluded = hits.length === 0 && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.skippable.jobs.includes(name);
+      const excluded = !crossEvent && hits.length === 0 && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.skippable.jobs.includes(name);
       if (hits.length === 0 && !excluded) return fail('job_missing', `${at} has no job named ${name}`);
       if (hits.length > 1) return fail('job_ambiguous', `${at} has ${hits.length} jobs named ${name}`);
       if (excluded || hits[0]!.conclusion === 'skipped') {
+        if (crossEvent) return fail('job_skipped', `${at}'s ${name} job was skipped; a ${run.event} run reuses ${o.profileName} only when every required job passed`);
         const why = skipRefusal(deps, run, jobs, p, name, o.unchanged, at, logs);
         if (why) return excluded ? fail('job_missing', `${at} has no job named ${name}, and it does not count as skipped: ${why}`) : fail('job_skipped', why);
         skippedJobs.push(name);
@@ -237,14 +239,14 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
       const newer = deps.runsForHead(p.workflow, head).filter(r => !(r.id === id && r.run_attempt === run.run_attempt) && r.id !== o.ignoreRun && started(r) >= (run.created_at ?? '') && !(r.status === 'completed' && QUIET.includes(r.conclusion ?? '')));
       if (newer.length) return fail('newer_run_vetoes', `newer run ${newer[0]!.id} of ${p.workflow} on ${head.slice(0, 12)} is ${newer[0]!.status === 'completed' ? newer[0]!.conclusion : newer[0]!.status}`);
     }
-    if (run.event === 'pull_request' && p.skippable && p.skippable.jobs.every(j => skippedJobs.includes(j)) && o.docsOnly?.(run.head_sha)) {
+    if (!crossEvent && run.event === 'pull_request' && p.skippable && p.skippable.jobs.every(j => skippedJobs.includes(j)) && o.docsOnly?.(run.head_sha)) {
       const tree = deps.commitTree(run.head_sha);
       if (!tree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
       const changed = runChanged(deps, id, run.run_attempt);
       if (changed) return fail('run_changed', changed);
       return { ok: true, evidence: { run_id: id, run_attempt: run.run_attempt, head_sha: run.head_sha, tree, profile: o.profileName, event: run.event, finished_at: finishedAt!, files: [], tests: null, skipped_jobs: skippedJobs, docs_only: true } };
     }
-    if (o.gateSkipped && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.jobs.length > 0 && p.jobs.every(j => skippedJobs.includes(j))) {
+    if (!crossEvent && o.gateSkipped && run.event === 'workflow_dispatch' && p.skippable?.dispatch === true && p.jobs.length > 0 && p.jobs.every(j => skippedJobs.includes(j))) {
       const tree = deps.commitTree(run.head_sha);
       if (!tree) return fail('api_error', `git cannot read the tree of ${run.head_sha}`);
       const changed = runChanged(deps, id, run.run_attempt);
@@ -278,7 +280,7 @@ export function verifyRun(deps: RunDeps, o: { repo: string; runRef: string; prof
     if (rec.tree !== headTree) {
       const testedMerge = pr && typeof rec.sha === 'string' && SHA.test(rec.sha) && deps.commitTree(rec.sha) === rec.tree;
       if (!testedMerge) return fail('tree_mismatch', `${at} recorded tree ${String(rec.tree)}, but its head ${run.head_sha.slice(0, 12)} has tree ${headTree}`);
-      const m = o.onlyBaseMoved?.(rec.sha as string, run.head_sha);
+      const m = crossEvent ? undefined : o.onlyBaseMoved?.(rec.sha as string, run.head_sha);
       if (!m?.ok) return { ...fail('tree_mismatch', `${at} tested merge commit ${(rec.sha as string).slice(0, 12)} (tree ${String(rec.tree)}), not its head ${run.head_sha.slice(0, 12)}'s tree ${headTree}: the pull request was behind its base (the base moved after the run, or the branch lacks its tip)${m ? `; it does not count for the head because ${m.why}` : ''}`, baseMoved), ...(m ? { notMoved: m.why } : {}) };
       moved = { merge: rec.sha as string, base: m.base, tested_tree: rec.tree as string };
     }
@@ -447,7 +449,7 @@ export function verifyFromRun(src: RunSource, ref: string, names: string[], tree
   if (!names.length) return { ok: false, reason: 'no_profile', detail: 'the base branch declares no run_profiles entry for this machine\'s OS whose workflow holds a lane this machine runs (gstack\'s ci-reuse/free-tests, for example)' };
   const refusals: Array<{ reason: string; detail: string }> = [];
   for (const name of names) {
-    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads: SHA.test(head) ? [head] : [], now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved });
+    const v = verifyRun(src.deps, { repo: src.repo, runRef: ref, profileName: name, profile: src.profiles[name]!, vetoHeads: SHA.test(head) ? [head] : [], now: src.now, unchanged: src.unchanged, onlyBaseMoved: src.onlyBaseMoved, allowEventMismatch: true });
     if (!v.ok) { refusals.push({ reason: v.reason, detail: `${name}: ${v.detail}` }); continue; }
     const e = v.evidence;
     if (e.tree !== tree) return { ok: false, reason: 'tree_mismatch', detail: `run ${e.run_id} tested tree ${e.tree.slice(0, 12)}, not this tree ${tree.slice(0, 12)}` };

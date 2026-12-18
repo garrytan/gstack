@@ -80,7 +80,7 @@ export function autoCarry(ctx: PregateContext): string | null {
   const runs: Array<{ ref: string; profile: string }> = [];
   const receipts: string[] = [];
   for (const name of names) {
-    const v = findCarry(check, { profiles: [name], head: ctx.head, tree, wtree });
+    const v = findCarry(check, { profiles: [name], head: ctx.head, tree, wtree, allowEventMismatch: true });
     if (!v.ok) { refusals.push(`${v.reason}: ${v.detail}`); continue; }
     runs.push({ ref: String(v.runs[0]!.run_id), profile: name });
     receipts.push(v.receipt);
@@ -438,64 +438,78 @@ export function clearDecision(file: PregateFile, lane: string, input: ClearInput
     if (!singleRunUrl) return { refused: 'usage', message: `${lane} clears with --run-url <url>` };
     return { receipt: `attested:${singleRunUrl}`, attested: true };
   }
-  if (singleRunUrl && input.evidence) {
-    const repo = input.evidence.repo;
-    const invalid = (why: string, fix: string): ClearDecision => ({ refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=${why}; ${lane} stays uncleared`, fix });
-    const id = parseRunRef(singleRunUrl.replace(/[?#].*$/, ''), repo);
-    if (id === null) return invalid(`run_ref_invalid — ${JSON.stringify(singleRunUrl)} is not a run id or a run URL on ${repo}`, `pass the run's numeric id or https://github.com/${repo}/actions/runs/<id>`);
-    let run: ApiRun | null;
-    try { run = input.evidence.deps.run(id); }
-    catch (e: any) { return invalid(`api_error — reading run ${id} failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
-    const want = `.github/workflows/${target.workflow}`;
-    const { dispatch, jobName, callers } = workflowCallers(repoRoot, file.tree, target.workflow, target.job);
-    const runPath = run?.path;
-    const caller = callers.find(c => runPath === `.github/workflows/${c.file}`);
-    if (!run || (run.path !== want && !caller)) {
-      const names = callers.map(c => c.file).join(', ');
-      const dispatchable = dispatch ? [target.workflow] : callers.filter(c => c.dispatch).map(c => c.file);
-      const start = dispatchable.length ? dispatchable.map(f => `gh workflow run ${f} --ref <branch>`).join(' or ')
-        : callers.length ? `neither ${target.workflow} nor its callers have a workflow_dispatch trigger, so push a commit that starts ${callers.map(c => c.file).join(' or ')}`
-        : `${target.workflow} has no workflow_dispatch trigger, so push a commit that starts it`;
-      return invalid(`workflow_mismatch — run ${id} attempt ${run?.run_attempt ?? '?'} ran ${run?.path ?? 'an unknown workflow'}, not ${want}${callers.length ? ` or a workflow that calls it (${names})` : ''}`, `clear ${lane} with a run of its own workflow${callers.length ? ` or of a workflow that calls it (${names})` : ''}: ${start}, then gstack-pregate clear --remote ${lane} --run-url <that run's URL>`);
-    }
-    const runOf = caller ?? { file: target.workflow, dispatch };
-    const at = `run ${id} attempt ${run.run_attempt} of ${runOf.file}`;
-    const fresh = `${runOf.dispatch ? `gh workflow run ${runOf.file} --ref <branch>` : `push a commit that starts ${runOf.file}`} at ${file.head ? file.head.slice(0, 12) : 'the head'}, then gstack-pregate clear --remote ${lane} --run-url <that run's URL>`;
-    if (run.head_sha !== file.head) return invalid(`head_mismatch — ${at} ran at ${(run.head_sha ?? '').slice(0, 12)}, not pregate.json's head ${file.head ? file.head.slice(0, 12) : '(none recorded)'}, and a ${caller ? 'caller run' : 'run'} clears ${target.workflow} only at that exact head`, file.head ? fresh : `rerun gstack-pregate at the head, then ${fresh}`);
-    if (caller && run.event === 'pull_request') return invalid(`merge_tested — ${at} is a pull_request run, which tested GitHub's merge of the head with its base, not the head itself`, fresh);
-    const tested = git(repoRoot, ['rev-parse', `${run.head_sha}^{tree}`]);
-    if (tested !== file.tree) return invalid(`tree_mismatch — ${at} tested tree ${(tested ?? 'unreadable').slice(0, 12)} at its head, not pregate.json's tree ${file.tree.slice(0, 12)}`, `commit what pregate.json recorded, rerun gstack-pregate, then ${fresh}`);
-    const green = `then gstack-pregate clear --remote ${lane} --run-url <the green run's URL>`;
-    if (run.status !== 'completed') return invalid(`run_in_progress — run ${id} attempt ${run.run_attempt} is ${run.status}`, `wait for run ${id} to finish green (or rerun ${runOf.file} if it fails), ${green}`);
-    if (run.conclusion !== 'success') return invalid(`run_not_success — run ${id} attempt ${run.run_attempt} concluded ${run.conclusion}`, `rerun ${runOf.file} (gh run rerun ${id}${runOf.dispatch ? `, or gh workflow run ${runOf.file} --ref <branch>` : ''}), ${green}`);
-    const evidence = input.evidence;
-    let jobs: ApiJob[];
-    try { jobs = evidence.deps.jobs(id, run.run_attempt); }
-    catch (e: any) { return invalid(`api_error — reading run ${id}'s jobs failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
-    if (caller) {
-      const named = caller.jobs.map(n => new RegExp(`^${displayNamePattern(n)}(?: \\([^)]*\\))? / ${displayNamePattern(jobName)}(?: \\([^)]*\\))?$`));
-      if (!jobs.some(j => j.conclusion === 'success' && named.some(re => re.test(j.name)))) return invalid(`caller_job_skipped — run ${id} attempt ${run.run_attempt} of ${caller.file} has no successful job named ${caller.jobs.map(n => `"${n} / ${jobName}"`).join(' or ')}, so ${target.workflow} did not run in it`, `clear with a ${caller.file} run in which that job runs${caller.dispatch ? ` (gh workflow run ${caller.file} --ref <branch>)` : ''}, ${green}`);
-    } else {
-      const own = jobs.filter(j => new RegExp(`^${displayNamePattern(jobName)}(?: \\([^)]*\\))?$`).test(j.name));
-      const runsIt = `clear with a ${target.workflow} run in which that job runs${dispatch ? ` (gh workflow run ${target.workflow} --ref <branch>)` : ''}, ${green}`;
-      if (!jobName.replace(/\$\{\{.*?\}\}/g, '').trim()) return invalid(`job_missing — ${target.workflow}'s ${target.job} job is named only by an expression (${jobName}), so no job in ${at} can be matched to it`, `give the job a name with literal text, then ${runsIt}`);
-      if (!own.length) return invalid(`job_missing — ${at} has no job named "${jobName}", so ${lane} did not run in it`, runsIt);
-      const red = own.find(j => j.conclusion !== 'success' && j.conclusion !== 'skipped');
-      if (red) return invalid(`job_not_success — ${at}'s ${red.name} job concluded ${red.conclusion}`, `rerun it (gh run rerun ${id} --failed${dispatch ? `, or gh workflow run ${target.workflow} --ref <branch>` : ''}), ${green}`);
-      for (const j of own.filter(j => j.conclusion === 'skipped')) {
-        const whys = Object.values(evidence.profiles).filter(p => p.workflow === target.workflow && p.skippable?.jobs.includes(j.name)).map(p => skipRefusal(evidence.deps, run, jobs, p, j.name, evidence.unchanged, at));
-        if (!whys.includes(null)) return invalid(`job_skipped — ${whys[0] ?? `${at}'s ${j.name} job was skipped, and no run profile on the base branch names it skippable behind a gate`}`, runsIt);
-      }
-    }
-    let moved: string | null;
-    try { moved = runChanged(evidence.deps, id, run.run_attempt); }
-    catch (e: any) { return invalid(`api_error — reading run ${id} again failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
-    if (moved) return invalid(`run_changed — ${moved}`, `wait for run ${id} to finish green, ${green}`);
-    return { receipt: `https://github.com/${repo}/actions/runs/${id}/attempts/${run.run_attempt}`, attested: false };
-  }
+  if (singleRunUrl && input.evidence) return clearUnprofiledRunUrl(file, lane, target, singleRunUrl, input.evidence, repoRoot);
   const receipt = singleRunUrl ?? (input.bundleLane ? `bundle-lane:${input.bundleLane}` : undefined);
   if (!receipt) return { refused: 'usage', message: `${lane} clears with --run-url <url> or --bundle-lane <label>` };
   return { receipt, attested: false };
+}
+
+function readRunTree(repoRoot: string, sha: string | undefined, deps: RunDeps): string | null {
+  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) return null;
+  const local = git(repoRoot, ['rev-parse', '--verify', '--quiet', `${sha}^{tree}`]);
+  if (local) return local;
+  try { return deps.commitTree(sha); } catch { return null; }
+}
+
+function clearUnprofiledRunUrl(file: PregateFile, lane: string, target: PregateRemote, singleRunUrl: string, evidence: RunCheck, repoRoot: string): ClearDecision {
+  const repo = evidence.repo;
+  const invalid = (why: string, fix: string): ClearDecision => ({ refused: 'PREGATE_RECEIPT_INVALID', message: `REUSE: refused reason=${why}; ${lane} stays uncleared`, fix });
+  const id = parseRunRef(singleRunUrl.replace(/[?#].*$/, ''), repo);
+  if (id === null) return invalid(`run_ref_invalid — ${JSON.stringify(singleRunUrl)} is not a run id or a run URL on ${repo}`, `pass the run's numeric id or https://github.com/${repo}/actions/runs/<id>`);
+  let run: ApiRun | null;
+  try { run = evidence.deps.run(id); }
+  catch (e: any) { return invalid(`api_error — reading run ${id} failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
+  const want = `.github/workflows/${target.workflow}`;
+  const { dispatch, jobName, callers } = workflowCallers(repoRoot, file.tree, target.workflow, target.job);
+  const runPath = run?.path;
+  const caller = callers.find(c => runPath === `.github/workflows/${c.file}`);
+  if (!run || (run.path !== want && !caller)) {
+    const names = callers.map(c => c.file).join(', ');
+    const dispatchable = dispatch ? [target.workflow] : callers.filter(c => c.dispatch).map(c => c.file);
+    const start = dispatchable.length ? dispatchable.map(f => `gh workflow run ${f} --ref <branch>`).join(' or ')
+      : callers.length ? `neither ${target.workflow} nor its callers have a workflow_dispatch trigger, so push a commit that starts ${callers.map(c => c.file).join(' or ')}`
+      : `${target.workflow} has no workflow_dispatch trigger, so push a commit that starts it`;
+    return invalid(`workflow_mismatch — run ${id} attempt ${run?.run_attempt ?? '?'} ran ${run?.path ?? 'an unknown workflow'}, not ${want}${callers.length ? ` or a workflow that calls it (${names})` : ''}`, `clear ${lane} with a run of its own workflow${callers.length ? ` or of a workflow that calls it (${names})` : ''}: ${start}, then gstack-pregate clear --remote ${lane} --run-url <that run's URL>`);
+  }
+  const runOf = caller ?? { file: target.workflow, dispatch };
+  const at = `run ${id} attempt ${run.run_attempt} of ${runOf.file}`;
+  const fresh = `${runOf.dispatch ? `gh workflow run ${runOf.file} --ref <branch>` : `push a commit that starts ${runOf.file}`} at ${file.head ? file.head.slice(0, 12) : 'the head'}, then gstack-pregate clear --remote ${lane} --run-url <that run's URL>`;
+  if ((run.repository?.full_name ?? '').toLowerCase() !== repo.toLowerCase()) return invalid(`other_repository — ${at} belongs to ${run.repository?.full_name ?? 'an unknown repository'}, not ${repo}`, fresh);
+  if ((run.head_repository?.full_name ?? '').toLowerCase() !== repo.toLowerCase()) return invalid(`fork_run — ${at} ran for ${run.head_repository?.full_name ?? 'an unknown repository'}, not ${repo}`, fresh);
+  if (run.event === 'pull_request_target') return invalid(`event_mismatch — ${at} is a pull_request_target run, which never clears ${lane}`, fresh);
+  const sameHead = !!file.head && run.head_sha === file.head;
+  const tested = readRunTree(repoRoot, run.head_sha, evidence.deps);
+  const sameTreeShadow = !sameHead && !!file.head && run.event !== 'pull_request' && tested !== null && tested === file.tree;
+  if (!sameHead && !sameTreeShadow) return invalid(`head_mismatch — ${at} ran at ${(run.head_sha ?? '').slice(0, 12)}, not pregate.json's head ${file.head ? file.head.slice(0, 12) : '(none recorded)'}, and a ${caller ? 'caller run' : 'run'} clears ${target.workflow} only at that exact head`, file.head ? fresh : `rerun gstack-pregate at the head, then ${fresh}`);
+  if (caller && run.event === 'pull_request') return invalid(`merge_tested — ${at} is a pull_request run, which tested GitHub's merge of the head with its base, not the head itself`, fresh);
+  if (tested !== file.tree) return invalid(`tree_mismatch — ${at} tested tree ${(tested ?? 'unreadable').slice(0, 12)} at its head, not pregate.json's tree ${file.tree.slice(0, 12)}`, `commit what pregate.json recorded, rerun gstack-pregate, then ${fresh}`);
+  const green = `then gstack-pregate clear --remote ${lane} --run-url <the green run's URL>`;
+  if (run.status !== 'completed') return invalid(`run_in_progress — run ${id} attempt ${run.run_attempt} is ${run.status}`, `wait for run ${id} to finish green (or rerun ${runOf.file} if it fails), ${green}`);
+  if (run.conclusion !== 'success') return invalid(`run_not_success — run ${id} attempt ${run.run_attempt} concluded ${run.conclusion}`, `rerun ${runOf.file} (gh run rerun ${id}${runOf.dispatch ? `, or gh workflow run ${runOf.file} --ref <branch>` : ''}), ${green}`);
+  let jobs: ApiJob[];
+  try { jobs = evidence.deps.jobs(id, run.run_attempt); }
+  catch (e: any) { return invalid(`api_error — reading run ${id}'s jobs failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
+  if (caller) {
+    const named = caller.jobs.map(n => new RegExp(`^${displayNamePattern(n)}(?: \\([^)]*\\))? / ${displayNamePattern(jobName)}(?: \\([^)]*\\))?$`));
+    if (!jobs.some(j => j.conclusion === 'success' && named.some(re => re.test(j.name)))) return invalid(`caller_job_skipped — run ${id} attempt ${run.run_attempt} of ${caller.file} has no successful job named ${caller.jobs.map(n => `"${n} / ${jobName}"`).join(' or ')}, so ${target.workflow} did not run in it`, `clear with a ${caller.file} run in which that job runs${caller.dispatch ? ` (gh workflow run ${caller.file} --ref <branch>)` : ''}, ${green}`);
+  } else {
+    const own = jobs.filter(j => new RegExp(`^${displayNamePattern(jobName)}(?: \\([^)]*\\))?$`).test(j.name));
+    const runsIt = `clear with a ${target.workflow} run in which that job runs${dispatch ? ` (gh workflow run ${target.workflow} --ref <branch>)` : ''}, ${green}`;
+    if (!jobName.replace(/\$\{\{.*?\}\}/g, '').trim()) return invalid(`job_missing — ${target.workflow}'s ${target.job} job is named only by an expression (${jobName}), so no job in ${at} can be matched to it`, `give the job a name with literal text, then ${runsIt}`);
+    if (!own.length) return invalid(`job_missing — ${at} has no job named "${jobName}", so ${lane} did not run in it`, runsIt);
+    const red = own.find(j => j.conclusion !== 'success' && j.conclusion !== 'skipped');
+    if (red) return invalid(`job_not_success — ${at}'s ${red.name} job concluded ${red.conclusion}`, `rerun it (gh run rerun ${id} --failed${dispatch ? `, or gh workflow run ${target.workflow} --ref <branch>` : ''}), ${green}`);
+    for (const j of own.filter(j => j.conclusion === 'skipped')) {
+      if (sameTreeShadow) return invalid(`job_skipped — ${at}'s ${j.name} job was skipped; a same-tree run at another commit clears ${lane} only when every required job passed`, runsIt);
+      const whys = Object.values(evidence.profiles).filter(p => p.workflow === target.workflow && p.skippable?.jobs.includes(j.name)).map(p => skipRefusal(evidence.deps, run, jobs, p, j.name, evidence.unchanged, at));
+      if (!whys.includes(null)) return invalid(`job_skipped — ${whys[0] ?? `${at}'s ${j.name} job was skipped, and no run profile on the base branch names it skippable behind a gate`}`, runsIt);
+    }
+  }
+  let moved: string | null;
+  try { moved = runChanged(evidence.deps, id, run.run_attempt); }
+  catch (e: any) { return invalid(`api_error — reading run ${id} again failed: ${String(e?.message ?? e).slice(0, 300)}`, `check gh auth status and that gh can read ${repo}'s Actions runs, then rerun the same clear`); }
+  if (moved) return invalid(`run_changed — ${moved}`, `wait for run ${id} to finish green, ${green}`);
+  return { receipt: `https://github.com/${repo}/actions/runs/${id}/attempts/${run.run_attempt}`, attested: false };
 }
 
 /** The stamp-only substitution that lets a receipt for `gatedTree` clear pregate.json's tree, none when the trees are equal, or the refusal. */
@@ -533,7 +547,7 @@ function clearByRuns(file: PregateFile, lane: string, refs: string[], check: Run
   const verdicts = new Map<string, ReturnType<typeof verifyRun>>();
   const verdict = (name: string, ref: string) => {
     const key = `${name}\0${ref}`;
-    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane }));
+    if (!verdicts.has(key)) verdicts.set(key, verifyRun(check.deps, { repo: check.repo, runRef: ref, profileName: name, profile: check.profiles[name]!, vetoHeads: file.head ? [file.head] : [], now: check.now, unchanged: check.unchanged, onlyBaseMoved: check.onlyBaseMoved, gateSkipped: platformLane, allowEventMismatch: true }));
     return verdicts.get(key)!;
   };
   const missingProfile = names.find(name => !check.profiles[name]);
