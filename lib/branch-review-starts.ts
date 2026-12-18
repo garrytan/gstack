@@ -538,7 +538,8 @@ export function readShipReviewRows(
       const bindingState = typeof r.review_binding?.state === 'string' ? r.review_binding.state.trim().toLowerCase() : '';
       const movedCommit = bindingState === 'changed' && !!startWtree && !!commitTree && startWtree !== commitTree;
       const incompleteOrStopped = rawStatus0 === 'stopped' || r.completed === false;
-      const key = JSON.stringify([r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, isLabOriginatedRecord(r), typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
+      const rowBranchIdKey = typeof r.review_binding?.branch_id === 'string' ? r.review_binding.branch_id.trim().toLowerCase() : '';
+      const key = JSON.stringify([rowBranchIdKey, r.pass ?? null, commit, startWtree, r.status_source ?? null, r.findings_file ?? null, r.findings_sha256 ?? null, rawStatus0, isLabOriginatedRecord(r), typeof r.findings === 'number' ? r.findings : (Array.isArray(r.findings) ? r.findings : []).map((f: any) => (f && typeof f === 'object' ? (findingId(f) || JSON.stringify(f)) : '')).sort()]);
       const rowChanPrefix = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
       if (!isShipVia) {
         const matchesDispatched = matchesDispatchedSet(rowChanPrefix, commit, tree, startWtree);
@@ -1487,4 +1488,41 @@ export function resolvePriorMarkNeeds(opts: {
     }
   }
   return { neededRounds, neededFull, shouldWrite, coveredRuns };
+}
+
+export function isZeroReaderCancelledLedger(
+  ledgerPath: string | undefined,
+  manifest: ManifestStartMeta | null | undefined,
+  preloadedEvents?: readonly Record<string, any>[],
+): boolean {
+  if (!ledgerPath || !fs.existsSync(ledgerPath) || !manifest || !Array.isArray(manifest.readers)) return false;
+  const events = preloadedEvents ?? readLedgerEvents(ledgerPath);
+  if (events.some(e => e.event === 'judge' && e.ok === true)) return false;
+  const renderedReaders = new Set<string>();
+  const latestByReader = new Map<string, string>();
+  let anyDispatchedInLedger = false;
+  for (const e of events) {
+    const ev = String(e.event ?? '');
+    if (ev === 'sent' || ev === 'output' || ev === 'judge' || ev === 'stage-resumed' || ev === 'quarantined') anyDispatchedInLedger = true;
+    if (typeof e.reader === 'string') {
+      if (ev === 'rendered') renderedReaders.add(e.reader);
+      latestByReader.set(e.reader, ev);
+    }
+  }
+  const anyDispatchedInManifest = manifest.readers.some(
+    x => Boolean(x.quarantined)
+      || Boolean((x as { path?: unknown }).path)
+      || Boolean((x as { output?: unknown }).output)
+      || (!!x.state && x.state !== 'planned' && x.state !== 'rendered'),
+  );
+  const hasLogStarts = Boolean(manifest.log_starts && Object.keys(manifest.log_starts).length > 0);
+  const hasSweeps = Boolean(
+    manifest.sweeps && Object.values(manifest.sweeps).some(s => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0)))),
+  );
+  return !anyDispatchedInLedger
+    && !anyDispatchedInManifest
+    && !hasLogStarts
+    && !hasSweeps
+    && renderedReaders.size > 0
+    && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled');
 }

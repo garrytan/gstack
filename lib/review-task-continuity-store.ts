@@ -167,9 +167,12 @@ export interface CarriedPredecessorHistory {
   persisted_convergence_max_cost_usd: number | null;
   persisted_convergence_max_hours: number | null;
   costs: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
+  external_prior_rounds?: number;
+  external_prior_full?: number;
   review_log_path: string;
   ledger_path: string;
   lineage_logs: CarriedLineageLogEntry[];
+  transition_edges?: ReadonlyArray<{ from_head: string; to_head: string; from_tree: string; to_tree: string }>;
 }
 
 export interface TaskContinuityDelta {
@@ -230,7 +233,7 @@ export const isValidGovernanceActor = (by: string): boolean => {
   return !isGstackActor(trimmed);
 };
 export { branchKey };
-export const hasRedactedSecret = (val: string): boolean => scanSecrets(val).findings.some(f => f.severity !== 'WARN');
+export const hasRedactedSecret = (val: string, env?: Env): boolean => scanSecrets(val, env ? { processEnv: env } : undefined).findings.some(f => f.severity !== 'WARN');
 export const sanitizeReviewBranch = (branch: string): string => sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown';
 export const isValidTaskId = (taskId: string | undefined): taskId is string => typeof taskId === 'string' && TASK_ID_RE.test(taskId);
 export const taskKey = (taskId: string): string => `${sanitizeSlug(taskId).slice(0, 40) || 'task'}-${sha256(taskId).slice(0, 12)}`;
@@ -294,9 +297,13 @@ export function readGitRev(cwd: string, env: Env, explicitBranch?: string, targe
   return { head, tree, wtree, dirty: wtree !== tree, branch: resolveBranchName(cwd, explicitBranch), slug: resolveSlug(cwd, env) };
 }
 export function resolveMergeBase(cwd: string, baseRef: string, targetHead: string): string | null {
-  const refs = baseRef.startsWith('origin/') ? [baseRef, baseRef.slice(7)] : [`origin/${baseRef}`, baseRef];
-  for (const ref of refs) {
-    const mb = gitOut(cwd, ['merge-base', ref, targetHead])?.toLowerCase();
+  const clean = baseRef.trim();
+  if (!clean || clean.startsWith('-') || !SHA40_RE.test(targetHead)) return null;
+  const branchName = clean.startsWith('origin/') ? clean.slice(7) : clean.startsWith('refs/remotes/origin/') ? clean.slice(20) : clean.startsWith('refs/heads/') ? clean.slice(11) : clean;
+  if (!branchName || branchName.startsWith('-')) return null;
+  if (spawnSync('git', ['check-ref-format', '--branch', branchName], { cwd, encoding: 'utf8', timeout: 5_000, env: GIT_ENV }).status !== 0) return null;
+  for (const ref of [`refs/remotes/origin/${branchName}`, `refs/heads/${branchName}`]) {
+    const mb = gitOut(cwd, ['merge-base', '--end-of-options', ref, targetHead])?.toLowerCase();
     if (mb && SHA40_RE.test(mb)) return mb;
   }
   return null;
@@ -323,6 +330,7 @@ export function continuityPaths(env: Env, slug: string) {
     branchFile: (branch: string) => path.join(root, 'branches', `${branchKey(branch)}${suffix}`),
     branchSnapshotFile: (branch: string) => path.join(root, 'branch-snapshots', `${branchKey(branch)}${suffix}`),
     stableBranchFile: (branch: string) => path.join(root, 'branches', `${branchKey(branch)}.json`),
+    projectLockFile: path.join(root, '.continuity.lock'),
   };
 }
 export function branchSourceRels(branch: string) {
@@ -538,33 +546,67 @@ export function autoCaptureBranchSnapshot(cwd: string, env: Env = process.env, o
   } catch {}
 }
 
-export function recordTaskSnapshot(cwd: string, env: Env = process.env, opts: { taskId: string; branch?: string; base?: string; reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number }) {
-  const targetBranch = resolveBranchName(cwd, opts.branch);
-  const mut = mutateTask(cwd, env, opts.taskId, task => {
-    const hasPrevHop = (task.transitions ?? []).some(t => t.to_branch === targetBranch && isAuthoritativeForChannel(t, env));
-    const floor = priorBranchCostFloor(task, targetBranch, env);
-    if ((opts.reviewCostUsd !== undefined && floor.review_cost_usd !== undefined && opts.reviewCostUsd < floor.review_cost_usd)
-      || (opts.implCostUsd !== undefined && floor.implementation_cost_usd !== undefined && opts.implCostUsd < floor.implementation_cost_usd)
-      || (opts.elapsedWallSeconds !== undefined && floor.elapsed_wall_seconds !== undefined && opts.elapsedWallSeconds < floor.elapsed_wall_seconds)) {
-      throw new Error('cannot lower recorded cost or elapsed hints on snapshot');
+export function findConflictingBranchOwner(stateRoot: string, paths: ReturnType<typeof continuityPaths>, branch: string, allowedTaskId: string, env: Env): string | null {
+  const bRes = readSafeJson<BranchContinuityBinding>(stateRoot, paths.branchFile(branch));
+  if (bRes.ok && bRes.data.task_id !== allowedTaskId && isAuthoritativeForChannel(bRes.data, env)) return bRes.data.task_id;
+  const inLab = isLabSession(env);
+  const tdLs = lstatOrMissing(paths.tasksDir);
+  if (!tdLs.exists) return tdLs.enoent ? null : 'tasks_dir_unreadable';
+  if (tdLs.stat.isSymbolicLink() || !tdLs.stat.isDirectory()) return 'tasks_dir_unsafe';
+  try {
+    for (const ent of fs.readdirSync(paths.tasksDir, { withFileTypes: true })) {
+      if (!ent.name.endsWith('.json')) continue;
+      if (!inLab && ent.name.endsWith('.lab.json')) continue;
+      if (inLab && !ent.name.endsWith('.lab.json')) continue;
+      const r = readSafeJson<TaskContinuityRecord>(stateRoot, path.join(paths.tasksDir, ent.name));
+      if (!r.ok || r.data.task_id === allowedTaskId || !isAuthoritativeForChannel(r.data, env)) continue;
+      const trs = Array.isArray(r.data.transitions) ? r.data.transitions : [];
+      const sns = Array.isArray(r.data.snapshots) ? r.data.snapshots : [];
+      const owns = trs.some(t => t && typeof t === 'object' && (t.to_branch === branch || t.from_branch === branch) && isAuthoritativeForChannel(t, env))
+        || sns.some(s => s && typeof s === 'object' && s.branch === branch && isAuthoritativeForChannel(s, env));
+      if (owns) return r.data.task_id;
     }
-    const cap = captureBranchReviewSnapshot(cwd, env, {
-      ...opts,
-      allowEmptyArtifacts: hasPrevHop,
-      ...(opts.reviewCostUsd !== undefined ? { reviewCostUsd: opts.reviewCostUsd } : floor.review_cost_usd !== undefined ? { reviewCostUsd: floor.review_cost_usd } : {}),
-      ...(opts.implCostUsd !== undefined ? { implCostUsd: opts.implCostUsd } : floor.implementation_cost_usd !== undefined ? { implCostUsd: floor.implementation_cost_usd } : {}),
-      ...(opts.elapsedWallSeconds !== undefined ? { elapsedWallSeconds: opts.elapsedWallSeconds } : floor.elapsed_wall_seconds !== undefined ? { elapsedWallSeconds: floor.elapsed_wall_seconds } : {}),
+  } catch { return 'tasks_dir_unreadable'; }
+  return null;
+}
+
+export function recordTaskSnapshot(cwd: string, env: Env = process.env, opts: { taskId: string; branch?: string; base?: string; reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number }) {
+  if (!isValidTaskId(opts.taskId)) return { ok: false as const, error: `invalid task_id: ${opts.taskId}` };
+  const targetBranch = resolveBranchName(cwd, opts.branch);
+  const slug = claimSlugForWrite(cwd, env);
+  const paths = continuityPaths(env, slug);
+  if (!isSafeUnderRoot(paths.stateRoot, paths.projectLockFile)) return { ok: false as const, error: 'unsafe continuity lock path' };
+  try {
+    return withLedgerFileLock(paths.projectLockFile, () => {
+      const owner = findConflictingBranchOwner(paths.stateRoot, paths, targetBranch, opts.taskId, env);
+      if (owner) return { ok: false as const, error: `branch ${targetBranch} is already owned by task ${owner}; cross-task snapshot is prohibited` };
+      const mut = mutateTask(cwd, env, opts.taskId, task => {
+        const hasPrevHop = (task.transitions ?? []).some(t => t && typeof t === 'object' && t.to_branch === targetBranch && isAuthoritativeForChannel(t, env));
+        const floor = priorBranchCostFloor(task, targetBranch, env);
+        if ((opts.reviewCostUsd !== undefined && floor.review_cost_usd !== undefined && opts.reviewCostUsd < floor.review_cost_usd)
+          || (opts.implCostUsd !== undefined && floor.implementation_cost_usd !== undefined && opts.implCostUsd < floor.implementation_cost_usd)
+          || (opts.elapsedWallSeconds !== undefined && floor.elapsed_wall_seconds !== undefined && opts.elapsedWallSeconds < floor.elapsed_wall_seconds)) {
+          throw new Error('cannot lower recorded cost or elapsed hints on snapshot');
+        }
+        const cap = captureBranchReviewSnapshot(cwd, env, {
+          ...opts,
+          allowEmptyArtifacts: hasPrevHop,
+          ...(opts.reviewCostUsd !== undefined ? { reviewCostUsd: opts.reviewCostUsd } : floor.review_cost_usd !== undefined ? { reviewCostUsd: floor.review_cost_usd } : {}),
+          ...(opts.implCostUsd !== undefined ? { implCostUsd: opts.implCostUsd } : floor.implementation_cost_usd !== undefined ? { implCostUsd: floor.implementation_cost_usd } : {}),
+          ...(opts.elapsedWallSeconds !== undefined ? { elapsedWallSeconds: opts.elapsedWallSeconds } : floor.elapsed_wall_seconds !== undefined ? { elapsedWallSeconds: floor.elapsed_wall_seconds } : {}),
+        });
+        if (!cap.ok) throw new Error(cap.error);
+        task.snapshots.push(cap.snapshot);
+        return cap.snapshot;
+      });
+      return mut.ok ? { ok: true as const, snapshot: mut.value, taskFile: mut.taskFile } : mut;
     });
-    if (!cap.ok) throw new Error(cap.error);
-    task.snapshots.push(cap.snapshot);
-    return cap.snapshot;
-  });
-  return mut.ok ? { ok: true as const, snapshot: mut.value, taskFile: mut.taskFile } : mut;
+  } catch (e) { return { ok: false as const, error: (e as Error).message }; }
 }
 
 export function recordTaskTestReceipt(cwd: string, env: Env = process.env, opts: { taskId: string; base?: string; id?: string; command: string; status: 'pass' | 'fail' }) {
   if (!opts.command.trim()) return { ok: false as const, error: 'receipt command is required' };
-  if (hasRedactedSecret(opts.command)) return { ok: false as const, error: 'receipt command contains secret-like material' };
+  if (hasRedactedSecret(opts.command, env) || (opts.id && hasRedactedSecret(opts.id, env))) return { ok: false as const, error: 'receipt metadata contains secret-like material' };
   const rev = readGitRev(cwd, env);
   if (!rev) return { ok: false as const, error: 'unable to read git revision for test receipt' };
   if (opts.status === 'pass' && rev.dirty) return { ok: false as const, error: 'cannot record a passing test receipt on a dirty working tree' };
@@ -586,8 +628,8 @@ export function recordTaskTestReceipt(cwd: string, env: Env = process.env, opts:
 export function recordTaskHold(cwd: string, env: Env = process.env, opts: { taskId: string; kind: TaskHoldKind; reason: string; by: string; clear?: boolean }) {
   if (opts.kind !== 'ship_hold' && opts.kind !== 'stop_owner_hold') return { ok: false as const, error: `invalid hold kind: ${opts.kind}` };
   if (!opts.reason.trim() || !opts.by.trim()) return { ok: false as const, error: 'hold requires non-empty --reason and --by' };
-  if (!isValidGovernanceActor(opts.by)) return { ok: false as const, error: `disallowed self-actor for hold: ${opts.by}` };
-  if (hasRedactedSecret(opts.reason) || hasRedactedSecret(opts.by)) return { ok: false as const, error: 'hold metadata contains secret-like material' };
+  if (hasRedactedSecret(opts.reason, env) || hasRedactedSecret(opts.by, env)) return { ok: false as const, error: 'hold metadata contains secret-like material' };
+  if (!isValidGovernanceActor(opts.by)) return { ok: false as const, error: 'disallowed self-actor for hold' };
   const now = new Date().toISOString();
   const payload: Omit<TaskHoldRecord, 'hold_sha256'> = {
     kind: opts.kind, active: !opts.clear, reason: opts.reason.trim(), set_by: opts.by.trim(), set_at: now,
@@ -600,8 +642,8 @@ export function recordTaskHold(cwd: string, env: Env = process.env, opts: { task
 
 export function recordExactHeadApproval(cwd: string, env: Env = process.env, opts: { taskId: string; approvalId?: string; scope: string; by: string }) {
   if (!opts.scope.trim() || !opts.by.trim()) return { ok: false as const, error: 'exact-head approval requires --scope and --by' };
-  if (!isValidGovernanceActor(opts.by)) return { ok: false as const, error: `disallowed self-actor for exact-head approval: ${opts.by}` };
-  if (hasRedactedSecret(opts.scope) || hasRedactedSecret(opts.by)) return { ok: false as const, error: 'approval metadata contains secret-like material' };
+  if (hasRedactedSecret(opts.scope, env) || hasRedactedSecret(opts.by, env) || (opts.approvalId && hasRedactedSecret(opts.approvalId, env))) return { ok: false as const, error: 'approval metadata contains secret-like material' };
+  if (!isValidGovernanceActor(opts.by)) return { ok: false as const, error: 'disallowed self-actor for exact-head approval' };
   const rev = readGitRev(cwd, env);
   if (!rev) return { ok: false as const, error: 'unable to read git revision for approval' };
   if (rev.dirty) return { ok: false as const, error: 'exact-head approval requires a clean working tree' };
@@ -655,8 +697,11 @@ export function verifySnapshotIntegrity(
 export function verifyGovernanceRecords(task: TaskContinuityRecord, env: Env):
   | { ok: true; holds: TaskHoldRecord[]; receipts: TaskTestReceipt[]; approvals: ExactHeadApprovalRecord[] }
   | { ok: false; reason: string } {
+  if (task.holds !== undefined && !Array.isArray(task.holds)) return { ok: false, reason: 'holds_not_array' };
+  if (task.test_receipts !== undefined && !Array.isArray(task.test_receipts)) return { ok: false, reason: 'test_receipts_not_array' };
+  if (task.exact_head_approvals !== undefined && !Array.isArray(task.exact_head_approvals)) return { ok: false, reason: 'exact_head_approvals_not_array' };
   const holds: TaskHoldRecord[] = [], receipts: TaskTestReceipt[] = [], approvals: ExactHeadApprovalRecord[] = [];
-  for (const h of Array.isArray(task.holds) ? task.holds : []) {
+  for (const h of task.holds ?? []) {
     if (!h || typeof h !== 'object' || Array.isArray(h)) return { ok: false, reason: 'hold_record_malformed' };
     if (!isAuthoritativeForChannel(h, env)) continue;
     const { hold_sha256, ...rest } = h;
@@ -664,14 +709,14 @@ export function verifyGovernanceRecords(task: TaskContinuityRecord, env: Env):
     if (typeof h.set_by !== 'string' || !isValidGovernanceActor(h.set_by) || (h.cleared_by !== undefined && (typeof h.cleared_by !== 'string' || !isValidGovernanceActor(h.cleared_by)))) return { ok: false, reason: 'hold_record_disallowed_actor' };
     holds.push(h);
   }
-  for (const r of Array.isArray(task.test_receipts) ? task.test_receipts : []) {
+  for (const r of task.test_receipts ?? []) {
     if (!r || typeof r !== 'object' || Array.isArray(r)) return { ok: false, reason: 'test_receipt_malformed' };
     if (!isAuthoritativeForChannel(r, env)) continue;
     const { receipt_sha256, ...rest } = r;
     if (typeof receipt_sha256 !== 'string' || !SHA64_RE.test(receipt_sha256) || hashReceiptPayload(rest, task.task_id) !== receipt_sha256) return { ok: false, reason: 'test_receipt_digest_mismatch' };
     receipts.push(r);
   }
-  for (const a of Array.isArray(task.exact_head_approvals) ? task.exact_head_approvals : []) {
+  for (const a of task.exact_head_approvals ?? []) {
     if (!a || typeof a !== 'object' || Array.isArray(a)) return { ok: false, reason: 'exact_head_approval_malformed' };
     if (!isAuthoritativeForChannel(a, env)) continue;
     const { approval_sha256, ...rest } = a;
@@ -689,4 +734,67 @@ export function activeHoldState(holds: readonly TaskHoldRecord[]) {
     else if (h.kind === 'stop_owner_hold') stop = h.active ? h : null;
   }
   return { ship_hold: ship, stop_owner_hold: stop, blocking_dispatch: Boolean(stop), blocking_ship: Boolean(ship || stop) };
+}
+
+export function parseUnifiedZeroLines(diffText: string): { added: Record<string, string[]>; removed: Record<string, string[]> } {
+  const added: Record<string, string[]> = {}, removed: Record<string, string[]> = {};
+  let curFile: string | null = null, prevFile: string | null = null;
+  for (const line of diffText.split('\n')) {
+    if (line.startsWith('--- a/')) { prevFile = line.slice(6).trim(); continue; }
+    if (line.startsWith('--- /dev/null')) { prevFile = null; continue; }
+    if (line.startsWith('+++ b/')) { curFile = line.slice(6).trim(); continue; }
+    if (line.startsWith('+++ /dev/null')) { curFile = prevFile; continue; }
+    if (!curFile || line.startsWith('@@ ') || line.startsWith('diff --git ')) continue;
+    if (line.startsWith('+')) (added[curFile] ??= []).push(line.slice(1));
+    else if (line.startsWith('-')) (removed[curFile] ??= []).push(line.slice(1));
+  }
+  return { added, removed };
+}
+
+export function readTreeOrWorkFile(cwd: string, rev: GitRevSnapshot, rel: string, useWorkTree: boolean, maxBytes: number): { ok: true; content: string } | { ok: false; oversize?: boolean } {
+  if (!useWorkTree) {
+    const raw = gitRawOut(cwd, ['cat-file', '-p', `${rev.tree}:${rel}`]);
+    if (!raw) return { ok: false };
+    return raw.length > maxBytes ? { ok: false, oversize: true } : { ok: true, content: raw.toString('utf8') };
+  }
+  try {
+    const full = path.join(cwd, rel), st = fs.lstatSync(full);
+    if (st.isSymbolicLink() || !st.isFile()) return { ok: false };
+    if (st.size > maxBytes) return { ok: false, oversize: true };
+    return { ok: true, content: fs.readFileSync(full, 'utf8') };
+  } catch { return { ok: false }; }
+}
+
+export function parsePorcelainZ(buf: Buffer | null): string[] {
+  if (!buf) return [];
+  const out: string[] = [], parts = buf.toString('utf8').split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const xy = entry.slice(0, 2), filePath = entry.slice(3);
+    if (filePath) out.push(filePath);
+    if (xy.includes('R') || xy.includes('C')) i++;
+  }
+  return out;
+}
+
+export function resolveRowHexCommit(cwd: string, row: Record<string, unknown>): string {
+  const full = [row.commit_full, row.commit, row.head].find((v): v is string => typeof v === 'string' && SHA40_RE.test(v.trim()));
+  if (full) return full.trim().toLowerCase();
+  const raw = typeof row.commit === 'string' ? row.commit.trim() : '';
+  if (!/^[0-9a-f]{7,40}$/i.test(raw)) return '';
+  return gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${raw}^{commit}`])?.toLowerCase() ?? '';
+}
+
+export function hasAncestorBranch(task: TaskContinuityRecord, env: Env, startBranch: string, targetBranch: string): boolean {
+  const seen = new Set<string>(), trs = Array.isArray(task.transitions) ? task.transitions : [];
+  let cur = startBranch;
+  while (cur && !seen.has(cur)) {
+    if (cur === targetBranch) return true;
+    seen.add(cur);
+    const tr = [...trs].reverse().find(t => t && typeof t === 'object' && !Array.isArray(t) && t.to_branch === cur && isAuthoritativeForChannel(t, env));
+    if (!tr) break;
+    cur = tr.from_branch;
+  }
+  return false;
 }

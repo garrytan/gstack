@@ -33,10 +33,7 @@ export interface AuthoritativeDerivationResult { ok: boolean; reason?: string; i
 const SAFE_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 const isSafeSlug = (slug: string): boolean => SAFE_SLUG_RE.test(slug) && slug !== "." && slug !== "..";
 
-function isPlainObj(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
+const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
   const r = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
   const out = String(r.stdout ?? "").trim().toLowerCase();
@@ -44,14 +41,10 @@ function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
 }
 const gitTreeOf = (cwd: string, sha: string, env: Env): string | null => (SHA40_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{tree}`, env) : null);
 const gitResolveCommit = (cwd: string, sha: string, env: Env): string | null => (HEX_SHA_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{commit}`, env) : null);
-
 function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolean {
   if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return false;
   if (anc.toLowerCase() === desc.toLowerCase()) return true;
-  const r = spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], {
-    cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  return r.status === 0;
+  return spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } }).status === 0;
 }
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env): Set<string> | null {
@@ -74,7 +67,7 @@ export interface ValidatedPersistedState {
   maxRounds: number | null; maxCost: number | null; maxHours: number | null;
   startedMs: number | null; priorStopLocked: boolean;
   predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number;
-  roundsRevUsd: number; roundsImplUsd: number;
+  roundsRevUsd: number; roundsImplUsd: number; carriedRev: number; carriedImpl: number; carriedWall: number;
 }
 const optNonNeg = (v: unknown): number | null =>
   v === undefined || v === null ? 0 : (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
@@ -123,6 +116,7 @@ export function validatePersistedConvergenceState(
   const lin = isPlainObj(state.lineage) ? state.lineage : null;
   let startedMs: number | null = null; let priorStopLocked = false;
   let predCost = 0; let predWall = 0; let curRev = 0; let curImpl = 0; let curWall = 0;
+  let carriedRev = 0; let carriedImpl = 0; let carriedWall = 0;
   if (lin) {
     if (lin.prior_r171_stop_locked !== undefined && typeof lin.prior_r171_stop_locked !== "boolean") return { ok: false, reason: "invalid_persisted_lineage" };
     priorStopLocked = lin.prior_r171_stop_locked === true;
@@ -135,6 +129,12 @@ export function validatePersistedConvergenceState(
     const r0 = optNonNeg(lin.current_pr_review_cost_usd); const i0 = optNonNeg(lin.current_pr_implementation_cost_usd); const w0 = optNonNeg(lin.current_pr_elapsed_wall_seconds);
     if (r0 === null || i0 === null || w0 === null) return { ok: false, reason: "invalid_lineage_metrics" };
     curRev = r0; curImpl = i0; curWall = w0;
+    if (lin.carried_branch_costs !== undefined && lin.carried_branch_costs !== null) {
+      if (!isPlainObj(lin.carried_branch_costs)) return { ok: false, reason: "invalid_lineage_metrics" };
+      const cr = optNonNeg(lin.carried_branch_costs.review_cost_usd), ci = optNonNeg(lin.carried_branch_costs.implementation_cost_usd), cw = optNonNeg(lin.carried_branch_costs.elapsed_wall_seconds);
+      if (cr === null || ci === null || cw === null) return { ok: false, reason: "invalid_lineage_metrics" };
+      carriedRev = cr; carriedImpl = ci; carriedWall = cw;
+    }
     if (lin.predecessor_attempts !== undefined && lin.predecessor_attempts !== null) {
       if (!Array.isArray(lin.predecessor_attempts)) return { ok: false, reason: "invalid_predecessor_attempt" };
       for (const item of lin.predecessor_attempts) {
@@ -161,7 +161,7 @@ export function validatePersistedConvergenceState(
       roundsRevUsd += rr; roundsImplUsd += ri;
     }
   }
-  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, roundsRevUsd, roundsImplUsd } };
+  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, roundsRevUsd, roundsImplUsd, carriedRev, carriedImpl, carriedWall } };
 }
 
 export function isPersistedRollbackActive(env: Env, slug: string, branch: string, nowMs = Date.now()): PersistedRollbackCheck {
@@ -467,23 +467,14 @@ function mapLogFindingsForRound(
         else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
       mapped.push({
-        finding_id: `r${roundNumber}-closed-${rcId}`,
-        root_cause_id: prevInfo.rawRcId,
+        finding_id: `r${roundNumber}-closed-${rcId}`, root_cause_id: prevInfo.rawRcId,
         ...(prevInfo.defectFingerprint ? { defect_fingerprint: prevInfo.defectFingerprint } : {}),
         ...(prevInfo.replaces ? { replaces_root_cause_id: prevInfo.replaces } : {}),
         ...(prevInfo.parent ? { parent_root_cause_id: prevInfo.parent } : {}),
         ...(prevInfo.splitFrom ? { split_from: prevInfo.splitFrom } : {}),
         ...(prevInfo.renamedFrom ? { renamed_from: prevInfo.renamedFrom } : {}),
-        classification: "substantive_blocker",
-        severity: prevInfo.severity,
-        status: "verified_closed",
-        is_regression: false,
-        evidence: {
-          revision_sha: evalHead,
-          reproducer_type: "trace_or_diff_proof",
-          reproducer_ref: prevInfo.ref,
-          verification_receipt: `review-log:pass-${roundNumber}:verified-full-clean-delta`,
-        },
+        classification: "substantive_blocker", severity: prevInfo.severity, status: "verified_closed", is_regression: false,
+        evidence: { revision_sha: evalHead, reproducer_type: "trace_or_diff_proof", reproducer_ref: prevInfo.ref, verification_receipt: `review-log:pass-${roundNumber}:verified-full-clean-delta` },
       });
     }
   }
@@ -542,25 +533,24 @@ function mergeMonotonicLineage(
   const effMaxHours = pData?.maxHours !== null && pData?.maxHours !== undefined ? (predOverrides?.maxHours !== null && predOverrides?.maxHours !== undefined ? Math.min(pData.maxHours, predOverrides.maxHours) : pData.maxHours) : (predOverrides?.maxHours ?? null);
   const elapsedPolicy = resolveElapsedCapPolicy(env, effMaxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
-  const activeRoundsSec = computeActiveReviewSeconds(summary.records.filter((r) => isAuthoritativeForChannel(r, env)), nowMs);
+  const authRecs = summary.records.filter((r) => isAuthoritativeForChannel(r, env));
+  const carriedIdSet = new Set(summary.carried_record_ids ?? []);
+  const activeRoundsSec = computeActiveReviewSeconds(authRecs, nowMs);
+  const localActiveSec = carriedIdSet.size > 0 ? computeActiveReviewSeconds(authRecs.filter((r) => !carriedIdSet.has(r.id)), nowMs) : activeRoundsSec;
   const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
   const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;
   const parseErrors: string[] = [];
-  const envCost = [
-    parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors),
-    parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors),
-    parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors),
-  ].filter((v): v is number => v !== null);
+  const envCost = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors)].filter((v): v is number => v !== null);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
-
-  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + (summary.carried_costs?.review_cost_usd ?? 0);
-  const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + (summary.carried_costs?.implementation_cost_usd ?? 0);
-  const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0);
-  const predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
-  const carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
-  const residualWallSec = Math.max(0, liveElapsedSec - predWall);
-  const envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
+  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
+  const ownCurRev = Math.max(0, (pData?.curRev ?? 0) - Math.min(pData?.carriedRev ?? 0, cRev));
+  const ownCurImpl = Math.max(0, (pData?.curImpl ?? 0) - Math.min(pData?.carriedImpl ?? 0, cImpl));
+  const ownCurWall = Math.max(0, rawElapsedSec - Math.min(pData?.carriedWall ?? 0, carriedWallSec));
+  const rawRevUsd = Math.max(pData?.curRev ?? 0, Math.max(ownCurRev, pData?.roundsRevUsd ?? 0) + cRev);
+  const rawImplUsd = Math.max(pData?.curImpl ?? 0, Math.max(ownCurImpl, pData?.roundsImplUsd ?? 0) + cImpl);
+  const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
+  const residualWallSec = Math.max(0, liveElapsedSec - predWall), envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
   const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
   const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd) ? rawLin.claimed_cumulative_cost_usd : undefined;
   const claimedWall = typeof rawLin?.claimed_cumulative_elapsed_wall_seconds === "number" && Number.isFinite(rawLin.claimed_cumulative_elapsed_wall_seconds) ? rawLin.claimed_cumulative_elapsed_wall_seconds : undefined;
@@ -570,8 +560,9 @@ function mergeMonotonicLineage(
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
     supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
-    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec, carriedWallSec),
+    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec, Math.max(ownCurWall, localActiveSec) + carriedWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
+    ...(cRev > 0 || cImpl > 0 || carriedWallSec > 0 ? { carried_branch_costs: { review_cost_usd: cRev, implementation_cost_usd: cImpl, elapsed_wall_seconds: carriedWallSec } } : {}),
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
     architectural_delta_summary: typeof rawLin?.architectural_delta_summary === "string" ? rawLin.architectural_delta_summary : null,
@@ -584,15 +575,25 @@ function mergeMonotonicLineage(
   return { ok: true, lineage };
 }
 
+function isMonotonicAcrossEdges(cwd: string, env: Env, fromHead: string, toHead: string, edges: ReadonlyArray<{ from_head: string; to_head: string }>): boolean {
+  if (gitIsAncestor(cwd, fromHead, toHead, env)) return true;
+  if (!edges.length) return false;
+  const seen = new Set<string>([fromHead]), q = [fromHead];
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    for (const e of edges) {
+      if (seen.has(e.to_head) || !gitIsAncestor(cwd, cur, e.from_head, env)) continue;
+      if (gitIsAncestor(cwd, e.to_head, toHead, env)) return true;
+      seen.add(e.to_head); q.push(e.to_head);
+    }
+  }
+  return false;
+}
+
 function buildAuthoritativeSnapshots(
-  cwd: string,
-  env: Env,
-  fixRecords: ShadowBranchRound[],
-  scannedRounds: ScannedReviewRound[],
-  initEarliestMs: number,
-  nowMs: number,
-  prRef: string,
-  liveHead: string, base?: string,
+  cwd: string, env: Env, fixRecords: ShadowBranchRound[], scannedRounds: ScannedReviewRound[],
+  initEarliestMs: number, nowMs: number, prRef: string, liveHead: string, base?: string,
+  carriedEdges: ReadonlyArray<{ from_head: string; to_head: string }> = [],
 ): { ok: true; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
   const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
     const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
@@ -669,7 +670,7 @@ function buildAuthoritativeSnapshots(
     const rowGitTree = gitTreeOf(cwd, row.head, env);
     if (!rowGitTree || rowGitTree !== row.tree) return { ok: false, reason: "git_tree_mismatch" };
     if (isStep94CommitThenLog && gitTreeOf(cwd, evalHead, env) !== evalTree) return { ok: false, reason: "git_tree_mismatch" };
-    if (i > 0 && !gitIsAncestor(cwd, prevHead, evalHead, env)) return { ok: false, reason: "non_monotonic_git_ancestry" };
+    if (i > 0 && !isMonotonicAcrossEdges(cwd, env, prevHead, evalHead, carriedEdges)) return { ok: false, reason: "non_monotonic_git_ancestry" };
     const roundNumber = i + 1;
     const treeChanged = i > 0 && evalTree !== prevTree && evalHead !== prevHead;
     const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "frozen" || row.reviewScope === "diff-plus-blocking");
@@ -696,20 +697,13 @@ function buildAuthoritativeSnapshots(
     prevTree = evalTree;
     lastRowHead = row.head;
   }
-  if (!gitIsAncestor(cwd, prevHead, liveHead, env) || (lastRowHead && !gitIsAncestor(cwd, lastRowHead, liveHead, env))) return { ok: false, reason: "live_head_not_descendant_of_reviewed_head" };
+  if (!isMonotonicAcrossEdges(cwd, env, prevHead, liveHead, carriedEdges) || (lastRowHead && !isMonotonicAcrossEdges(cwd, env, lastRowHead, liveHead, carriedEdges))) return { ok: false, reason: "live_head_not_descendant_of_reviewed_head" };
   return { ok: true, snapshots, prevHead, prevTree, earliestMs };
 }
 
 export function deriveAuthoritativeConvergenceInput(
-  cwd: string,
-  env: Env,
-  args: {
-    summary: ShadowBranchSummary; ledger: ShadowBranchLedger; base?: string;
-    persistedState: Record<string, unknown> | null;
-    priorStopLocked: boolean;
-    prNumber?: number | null;
-    nowMs?: number;
-  },
+  cwd: string, env: Env,
+  args: { summary: ShadowBranchSummary; ledger: ShadowBranchLedger; base?: string; persistedState: Record<string, unknown> | null; priorStopLocked: boolean; prNumber?: number | null; nowMs?: number },
 ): AuthoritativeDerivationResult {
   const nowMs = args.nowMs ?? Date.now();
   const { summary, ledger } = args;
@@ -747,7 +741,11 @@ export function deriveAuthoritativeConvergenceInput(
     scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
-  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable);
+  const eqHeads = new Set<string>();
+  const sameTreeEdges = (summary.carried_transition_edges ?? []).filter((e) => e.from_tree === e.to_tree);
+  for (const e of sameTreeEdges) { eqHeads.add(`${e.from_head}:${e.to_head}`); eqHeads.add(`${e.to_head}:${e.from_head}`); }
+  for (const a of sameTreeEdges) for (const b of sameTreeEdges) if (a.to_head === b.from_head && a.from_tree === b.to_tree) { eqHeads.add(`${a.from_head}:${b.to_head}`); eqHeads.add(`${b.to_head}:${a.from_head}`); }
+  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, eqHeads.size ? { equivalentSameTreeHeads: eqHeads } : undefined);
   if (!recon.ok) return { ok: false, reason: recon.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;
@@ -755,7 +753,7 @@ export function deriveAuthoritativeConvergenceInput(
     const legacyOk = i < fixRecords.length - 1 && scan.rounds.some((sr) => sr.legacyPreUpgrade === true && sr.completed && sr.head === r.head.toLowerCase() && sr.tree === r.tree.toLowerCase());
     if (!legacyOk) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
   }
-  const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
+  const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base, summary.carried_transition_edges ?? []);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;

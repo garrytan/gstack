@@ -339,6 +339,10 @@ function main(): number {
     } else if (predNeedsVoices && !predNeedsTargeted) {
       plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices still required)` };
       plan.dispatches = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice'));
+    } else if (predNeedsTargeted) {
+      const missingClasses = targeted.classes.filter(c => !coveredClasses.has(c));
+      plan.next = { step: 'targeted', reason: `${taskContinuity.reason} (uncovered targeted classes: ${classList(missingClasses)})` };
+      plan.dispatches = [{ role: 'targeted', name: 'targeted', effort: ROLE_EFFORT.targeted, exclude: active ? [...active.specs] : [], classes: missingClasses, ...(active?.keep.length ? { keep: [...active.keep] } : {}) }];
     }
   } else if (taskContinuity?.status === 'ambiguous_fail_closed' && plan.next.step === 'done' && !branchSummary?.evidence.valid) {
     plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
@@ -403,7 +407,7 @@ function main(): number {
       && (!branchGate || branchGate.allowed)
       && taskContinuity.predecessor_head && taskContinuity.delta
     ) {
-      if (!fixRange) fixRange = { base: taskContinuity.predecessor_head, runtime_lines: taskContinuity.delta.delta_lines };
+      fixRange = { base: taskContinuity.predecessor_head, runtime_lines: taskContinuity.delta.delta_lines };
       plan.next = { step: 'scoped', reason: taskContinuity.reason };
     }
   }

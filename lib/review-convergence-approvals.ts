@@ -494,7 +494,7 @@ export interface ReconcileVoiceLike {
   scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings?: Array<Record<string, unknown>>;
 }
 
-export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[]): { ok: true } | { ok: false; reason: string } {
+export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[], opts?: { equivalentSameTreeHeads?: ReadonlySet<string> }): { ok: true } | { ok: false; reason: string } {
   const evalTreeOf = (x: { bindingState: string | null; startWtree: string | null; tree: string }, isVoice: boolean): string =>
     x.bindingState === "changed" && x.startWtree ? x.startWtree : (isVoice ? (x.startWtree || x.tree) : x.tree);
   const laterRoundOwnsTree = (idx: number, treeSha: string) => shipRounds.some((o, j) => j > idx && !o.readOnly && evalTreeOf(o, false) === treeSha);
@@ -502,7 +502,7 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     if (v.pass !== null && r.pass !== v.pass) return false;
     const rEval = evalTreeOf(r, false), vEval = evalTreeOf(v, true);
     if (vEval && rEval) {
-      if (vEval === rEval) return v.head && r.head && r.bindingState !== "changed" && v.bindingState !== "changed" ? v.head === r.head : true;
+      if (vEval === rEval) return v.head && r.head && r.bindingState !== "changed" && v.bindingState !== "changed" ? (v.head === r.head || Boolean(opts?.equivalentSameTreeHeads?.has(`${r.head}:${v.head}`))) : true;
       return allowEnd && r.bindingState === "changed" && r.endWtree === vEval && !laterRoundOwnsTree(idx, vEval);
     }
     if (v.head && r.head && r.bindingState !== "changed") return v.head === r.head;

@@ -512,6 +512,7 @@ function checkActiveConvergenceCeilings(
   }
   let maxCost = d?.maxCost !== null && d?.maxCost !== undefined ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, d.maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD;
   let persistedMaxHours: number | null = d?.maxHours ?? null;
+  let predStartedMs: number | null = null;
   for (const pred of summary.carried_lineage_logs ?? []) {
     const predState = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
     if (predState.active) return `predecessor ${predState.reason ?? "persisted_rollback_active"}; halting active convergence round`;
@@ -524,6 +525,7 @@ function checkActiveConvergenceCeilings(
       if (predVal.data.maxRounds !== null && effectiveRound > predVal.data.maxRounds) return `active convergence round ${effectiveRound} exceeds predecessor persisted max_rounds=${predVal.data.maxRounds}; halting active convergence round`;
       if (predVal.data.maxCost !== null) maxCost = Math.min(maxCost, predVal.data.maxCost);
       if (predVal.data.maxHours !== null) persistedMaxHours = persistedMaxHours === null ? predVal.data.maxHours : Math.min(persistedMaxHours, predVal.data.maxHours);
+      if (predVal.data.startedMs !== null) predStartedMs = predStartedMs === null ? predVal.data.startedMs : Math.min(predStartedMs, predVal.data.startedMs);
     }
   }
   const elapsedPolicy = resolveElapsedCapPolicy(env, persistedMaxHours);
@@ -537,18 +539,25 @@ function checkActiveConvergenceCeilings(
     if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
     if (n > envCost) envCost = n;
   }
-  const carriedCost = summary.carried_costs;
-  const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0) + (carriedCost?.review_cost_usd ?? 0);
-  const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0) + (carriedCost?.implementation_cost_usd ?? 0);
+  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
+  const ownCurRev = Math.max(0, (d?.curRev ?? 0) - Math.min(d?.carriedRev ?? 0, cRev));
+  const ownCurImpl = Math.max(0, (d?.curImpl ?? 0) - Math.min(d?.carriedImpl ?? 0, cImpl));
+  const ownCurWall = Math.max(0, (d?.curWall ?? 0) - Math.min(d?.carriedWall ?? 0, cWall));
+  const curRev = Math.max(d?.curRev ?? 0, Math.max(ownCurRev, d?.roundsRevUsd ?? 0) + cRev);
+  const curImpl = Math.max(d?.curImpl ?? 0, Math.max(ownCurImpl, d?.roundsImplUsd ?? 0) + cImpl);
   const totalCost = Math.max(envCost, (d?.predCost ?? 0) + curRev + curImpl);
   if (totalCost >= maxCost) {
     return `cumulative objective cost ($${totalCost.toFixed(2)}) reached ceiling ($${maxCost.toFixed(2)}); halting active convergence round`;
   }
-  const liveWall = elapsedPolicy.enforceRawWallClock && d?.startedMs !== null && d?.startedMs !== undefined ? Math.max(0, Math.round((nowMs - d.startedMs) / 1000)) : 0;
+  const effStartedMs = d?.startedMs !== null && d?.startedMs !== undefined ? (predStartedMs !== null ? Math.min(d.startedMs, predStartedMs) : d.startedMs) : predStartedMs;
+  const liveWall = elapsedPolicy.enforceRawWallClock && effStartedMs !== null ? Math.max(0, Math.round((nowMs - effStartedMs) / 1000)) : 0;
   const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
+  const carriedIdSet = new Set(summary.carried_record_ids ?? []);
+  const localRecords = carriedIdSet.size > 0 ? allRecords.filter((r) => !carriedIdSet.has(r.id)) : allRecords;
   const earliestRec = earliestRecordStartMs(allRecords, nowMs);
   const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
-  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall), carriedCost?.elapsed_wall_seconds ?? 0);
+  const localRecWall = computeActiveReviewSeconds(localRecords, nowMs);
+  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall, Math.max(ownCurWall, localRecWall) + cWall));
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
   }
