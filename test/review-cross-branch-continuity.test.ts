@@ -20,6 +20,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2098,10 +2099,15 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       skill: 'codex-review', status: 'issues_found', blocking_count: 1,
       findings: [{ id: 'f1', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
     })).toBe(true);
-    for (const openTok of [{ action: 'auto-fixed' }, { status: 'auto-fixed' }, { disposition: 'closed' }, { disposition: 'verified_closed' }]) {
+    for (const openTok of [{ status: 'auto-fixed' }, { disposition: 'closed' }, { disposition: 'verified_closed' }]) {
       const rTok = { skill: 'codex-review', status: 'issues_found', blocking_count: 1, findings: [{ id: 'f1', severity: 'CRITICAL', blocking: true, ...openTok }] };
       expect(rowOpenBlockers(rTok)).toEqual(['f1']);
     }
+    // action: 'auto-fixed' stays closed (parity with deriveReviewStatus and origin/main CLOSED_BLOCKER_TOKENS)
+    expect(rowOpenBlockers({
+      skill: 'review', status: 'clean', findings_open: 0,
+      findings: [{ id: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'auto-fixed' }],
+    })).toEqual([]);
     expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'clean', findings: 5 })).toBe(true);
     expect(hasUnlocatedVoiceIssue({ skill: 'codex-review', via: 'ship', status: 'clean', findings: 5, findings_fixed: 2 })).toBe(true);
     expect(hasUnlocatedVoiceIssue({ skill: 'adversarial-review', via: 'ship', status: 'clean', findings: 5, findings_fixed: 2, critical: 0 })).toBe(true);
@@ -2164,5 +2170,110 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const advLight = manLight.readers.find((r: any) => r.role === 'adversarial-native');
     expect(advLight).toBeDefined();
     expect(advLight.diff_base).toBeUndefined();
+  }, 180_000);
+
+  test('Case 10d: Pass-2 voice-parity, severity_tier, outsideDiff, changelog bounded-diff, and negative delta regressions', () => {
+    // 11h. Pass-2 regressions: findings_file:null + scalar findings, severity_tier critical/p0, claimed outside-diff voice bypass,
+    // anonymous blocker in findings_file, allowBareIssuesStatus + tampered findings_file, omitted status scalar clean, voice-blocked step9Clean
+    const fxP2 = makeFixture('feat/p2-null-scalar');
+    fxP2.commitFile('src/p2.ts', 'export const p2 = 1;\n', 'feat: p2');
+    fxP2.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxP2.logReview({ pass: 1, status: 'clean', converged: true, findings: 5, findings_file: null, outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    const p2NullSum = readBranchRoundSummary(fxP2.dir, fxP2.env, { base: 'main' })!;
+    expect(p2NullSum.evidence.valid).toBe(false);
+    expect(p2NullSum.records.at(-1)?.unlocated_blocking).toBe(true);
+    expect(p2NullSum.records.at(-1)?.status).toBe('issues_found');
+
+    // Unlocated voice blocker on a clean Step 9 round flips status to issues_found and invalidates evidence at H1
+    const fxVb = makeFixture('feat/p2-voice-blocked-clean');
+    fxVb.commitFile('src/vb.ts', 'export const vb = 1;\n', 'feat: vb1');
+    fxVb.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxVb.logReview({ pass: 1, status: 'issues_found', converged: false, blocking_count: 1, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    const vbSum1 = readBranchRoundSummary(fxVb.dir, fxVb.env, { base: 'main' })!;
+    expect(vbSum1.records.at(-1)?.status).toBe('issues_found');
+    expect(vbSum1.records.at(-1)?.unlocated_blocking).toBe(true);
+    expect(vbSum1.evidence.valid).toBe(false);
+
+    // Omitted status with completed:true + scalar findings:0 normalizes cleanly in reconcileRounds
+    const fxOmit = makeFixture('feat/p2-omitted-status');
+    fxOmit.commitFile('src/omit.ts', 'export const omit = 1;\n', 'feat: omit');
+    fxOmit.logReview({ pass: 1, status: undefined, completed: true, converged: true, findings: 0 });
+    const omitSum = readBranchRoundSummary(fxOmit.dir, fxOmit.env, { base: 'main' })!;
+    expect(omitSum.records.at(-1)?.unlocated_blocking).not.toBe(true);
+
+    // severity_tier critical/p0 cannot be silenced by action:'noted' or blocking:false and counts in critical/critical_gaps
+    expect(findingBlocks({ id: 't1', severity: 'medium', severity_tier: 'critical', action: 'noted' })).toBe(true);
+    expect(findingBlocks({ id: 't2', severity: 'low', severity_tier: 'p0', blocking: false })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'codex-review', status: 'issues_found', critical: 1, critical_gaps: 1, blocking_count: 1,
+      findings: [{ id: 'src/t.ts:1:tier', severity: 'medium', severity_tier: 'critical', action: 'open' }],
+    })).toBe(false);
+
+    // Claimed Step 11 voice row with status:'issues_open' and only an outside-diff deferred CRITICAL still fails closed with outsideDiff
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'adversarial-review', status: 'issues_open', blocking_count: 1, critical_gaps: 1, findings_open: 1, unresolved: 1,
+      findings: [{ id: 'other.ts:1:crit', path: 'other.ts', severity: 'CRITICAL', blocking: true, action: 'deferred', locus: 'outside', scope: 'defer' }],
+    }, p => p === 'other.ts')).toBe(true);
+
+    // Anonymous open blocker inside findings_file and tampered findings_file under allowBareIssuesStatus both fail closed
+    const anonDir = mkTmp('cbc-anon-');
+    const anonFile = path.join(anonDir, 'anon.jsonl');
+    const anonBody = JSON.stringify({ severity: 'CRITICAL', blocking: true, action: 'open' }) + '\n';
+    fs.writeFileSync(anonFile, anonBody);
+    const anonSha = createHash('sha256').update(anonBody).digest('hex');
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'codex-review', status: 'issues_open', status_source: 'derived',
+      unresolved: 1, issues_found: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0,
+      findings_file: anonFile, findings_sha256: anonSha,
+    }, undefined, { stateRoot: anonDir, cwd: anonDir })).toBe(true);
+    expect(hasUnlocatedVoiceIssue({
+      skill: 'review', status: 'issues_found', status_source: 'derived',
+      findings_file: path.join(anonDir, 'missing.jsonl'), findings_sha256: '0'.repeat(64),
+    }, undefined, { allowBareIssuesStatus: true, stateRoot: anonDir, cwd: anonDir })).toBe(true);
+
+    // 11i. Bounded-delta negative & changelog tests: untouched main file fails closed, docs-only delta fails closed, changelog.d PR avoids extra red-team
+    const fxMainTouch = makeFixture('feat/p2-untouched-main-v1');
+    fxMainTouch.commitFile('src/existing.ts', 'export const x = 1;\n', 'feat: existing');
+    fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxMainTouch.dir, fxMainTouch.env, { taskId: 'TASK-UNTOUCHED', base: 'main' }).ok).toBe(true);
+    fxMainTouch.git('checkout', '-qb', 'feat/p2-untouched-main-v2');
+    expect(recordTaskBranchTransition(fxMainTouch.dir, fxMainTouch.env, { taskId: 'TASK-UNTOUCHED', fromBranch: 'feat/p2-untouched-main-v1', toBranch: 'feat/p2-untouched-main-v2', base: 'main' }).ok).toBe(true);
+    fxMainTouch.commitFile('src/app.ts', 'export const app = 2;\n', 'fix: touch pre-existing main file');
+    const untouchedPlan = fxMainTouch.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(untouchedPlan.status, String(untouchedPlan.stderr)).toBe(0);
+    expect(JSON.parse(String(untouchedPlan.stdout)).continuity_bounded_diff).toBe(false);
+
+    const fxDocDelta = makeFixture('feat/p2-doc-delta-v1');
+    fxDocDelta.commitFile('src/code.ts', 'export const c = 1;\n', 'feat: code');
+    fxDocDelta.commitFile('docs/note.md', '# Note\n', 'docs: note');
+    fxDocDelta.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxDocDelta.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxDocDelta.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxDocDelta.dir, fxDocDelta.env, { taskId: 'TASK-DOCDELTA', base: 'main' }).ok).toBe(true);
+    fxDocDelta.git('checkout', '-qb', 'feat/p2-doc-delta-v2');
+    expect(recordTaskBranchTransition(fxDocDelta.dir, fxDocDelta.env, { taskId: 'TASK-DOCDELTA', fromBranch: 'feat/p2-doc-delta-v1', toBranch: 'feat/p2-doc-delta-v2', base: 'main' }).ok).toBe(true);
+    fxDocDelta.commitFile('docs/note.md', '# Note\n\nUpdated prose.\n', 'docs: update');
+    const docDeltaPlan = fxDocDelta.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(docDeltaPlan.status, String(docDeltaPlan.stderr)).toBe(0);
+    expect(JSON.parse(String(docDeltaPlan.stdout)).continuity_bounded_diff).toBe(false);
+
+    const fxChg = makeFixture('feat/p2-changelog-v1');
+    fxChg.commitFile('src/core.ts', 'export function core(n: number): number { return n + 1; }\n', 'feat: core');
+    fxChg.commitFile('changelog.d/feat-p2-changelog.md', '- Added core helper.\n', 'docs: changelog');
+    fxChg.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxChg.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxChg.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxChg.dir, fxChg.env, { taskId: 'TASK-CHG', base: 'main' }).ok).toBe(true);
+    fxChg.git('checkout', '-qb', 'feat/p2-changelog-v2');
+    expect(recordTaskBranchTransition(fxChg.dir, fxChg.env, { taskId: 'TASK-CHG', fromBranch: 'feat/p2-changelog-v1', toBranch: 'feat/p2-changelog-v2', base: 'main' }).ok).toBe(true);
+    fxChg.commitFile('src/core.ts', 'export function core(n: number): number { return n + 2; }\n', 'fix: core tweak');
+    const chgPlan = fxChg.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(chgPlan.status, String(chgPlan.stderr)).toBe(0);
+    const chgJson = JSON.parse(String(chgPlan.stdout));
+    expect(chgJson.continuity_bounded_diff).toBe(true);
+    expect(chgJson.dispatches.map((d: any) => d.role)).toEqual(['specialist']);
+    expect(chgJson.dispatches[0].exclude).toEqual([]);
   }, 180_000);
 });

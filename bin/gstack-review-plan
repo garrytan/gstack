@@ -258,6 +258,7 @@ function main(): number {
   const effectiveRangeBase = rangeBase ?? continuityRangeBase;
   let fixRange: { base: string; runtime_lines: number | null; error?: string; touched_gate?: true; ruled?: string[] } | undefined;
   let continuityBoundedReady = false;
+  let continuityBoundedCommit: ReturnType<typeof collectCommit> | undefined;
   let routed: ReturnType<typeof ruledEdits> | null = null;
   let ruledAll = false;
   let stamps = new Set<string>();
@@ -344,6 +345,7 @@ function main(): number {
           && commit.paths.every(p => plainModifiedPaths.has(p) && predNonZeroCode.has(p) && classifyPath(p, root) === 'code' && !DOC_EXT_RE.test(p) && !DATA_PATH.test(p) && !isUnsafePrPath(p) && !isRegistryOutput(p))
           && frontendConsistent,
         );
+        if (continuityBoundedReady) continuityBoundedCommit = commit;
       }
     }
     if (continuityRangeBase && !rangeBase && !continuityBoundedReady) fixRange = undefined;
@@ -353,7 +355,9 @@ function main(): number {
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
-    ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: curNumbers, force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
+    ...collected,
+    ...(continuityBoundedReady && continuityBoundedCommit ? { ...continuityBoundedCommit, registry } : {}),
+    ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: curNumbers, force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || Boolean(continuityBoundedReady && taskContinuity?.carried_history?.voice_covered), reviewedNumbers: flag('--reviewed-numbers'),
   };
   const planHistoryInput = continuityBoundedReady

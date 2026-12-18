@@ -54,14 +54,16 @@ export function findingId(f: Record<string, any>): string {
 }
 
 export function findingBlocks(f: Record<string, any>): boolean {
+  const { isBlocking, severity } = resolveFindingBlockingAndSeverity(f);
   const hasGate = (typeof f.gate === 'string' && f.gate.trim().length > 0)
     || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0);
   const rawSev = typeof f.severity === 'string' ? f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
-  if (f.blocking === true || hasGate || rawSev === 'critical' || rawSev === 'p0') return true;
+  const isCrit = severity === 'critical' || rawSev === 'critical' || rawSev === 'p0';
+  if (f.blocking === true || hasGate || isCrit) return true;
   if (f.blocking === false || f.advisory === true) return false;
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-  if (act === 'noted' && (rawSev === 'low' || rawSev === 'p3' || rawSev === 'medium' || rawSev === 'p2' || rawSev === 'informational' || rawSev === 'info' || rawSev === 'note' || rawSev === 'nit')) return false;
-  return resolveFindingBlockingAndSeverity(f).isBlocking;
+  if (act === 'noted' && (severity === 'low' || severity === 'medium' || severity === 'advisory')) return false;
+  return isBlocking;
 }
 
 export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p: string) => boolean) | undefined {
@@ -89,7 +91,7 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p
 
 const CLOSED_STATUS_TOKENS = new Set(['fixed', 'resolved', 'closed', 'verified_closed']);
 const CLOSED_DISP_TOKENS = new Set(['fixed', 'resolved']);
-const CLOSED_ACTION_TOKENS = new Set(['fixed', 'resolved', 'closed']);
+const CLOSED_ACTION_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
 function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
@@ -126,14 +128,17 @@ const VOICE_COUNT_KEYS = [
   'findings_total', 'findings_fixed', 'informational', 'unrecorded',
 ] as const;
 
+export function normalizeRowStatusForResolution(row: Record<string, any>): Record<string, any> {
+  return row.status === undefined && row.completed === true ? { ...row, status: 'clean' } : row;
+}
+
 export function hasUnlocatedVoiceIssue(
   row: Record<string, any>,
   outsideDiff?: (p: string) => boolean,
   opts?: { allowBareIssuesStatus?: boolean; stateRoot?: string; cwd?: string },
 ): boolean {
   if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
-  const norm: Record<string, unknown> = { ...row };
-  if (norm.status === undefined && norm.completed === true) norm.status = 'clean';
+  const norm: Record<string, unknown> = { ...normalizeRowStatusForResolution(row) };
   const rawSt = typeof norm.status === 'string' ? norm.status.trim().toLowerCase() : '';
   const isCleanStatus = rawSt === 'clean' || rawSt === 'passed';
   for (const key of VOICE_COUNT_KEYS) {
@@ -145,7 +150,7 @@ export function hasUnlocatedVoiceIssue(
   if (typeof norm.unrecorded === 'number' && norm.unrecorded > 0) return true;
   if (norm.findings === null) delete norm.findings;
   const anyClaim = VOICE_COUNT_KEYS.some(k => k !== 'informational' && k !== 'findings_fixed' && typeof norm[k] === 'number' && (norm[k] as number) > 0);
-  if (opts?.allowBareIssuesStatus && rawSt === 'issues_found' && norm.findings === undefined && !anyClaim) return false;
+  if (opts?.allowBareIssuesStatus && rawSt === 'issues_found' && norm.findings === undefined && !anyClaim && norm.status_source !== 'derived' && norm.findings_file == null && norm.findings_sha256 == null) return false;
   const emptyFindings = norm.findings === undefined || (Array.isArray(norm.findings) && norm.findings.length === 0);
   if (rawSt && !isCleanStatus && rawSt !== 'issues_found' && rawSt !== 'issues_open' && emptyFindings && !anyClaim && norm.status_source !== 'derived' && norm.findings_file == null && norm.findings_sha256 == null) {
     return false;
@@ -167,31 +172,42 @@ export function hasUnlocatedVoiceIssue(
       if (typeof norm[k] === 'number' && (norm[k] as number) > 0) return true;
     }
   }
+  const isDerived = norm.status_source === 'derived';
   let localOpenTotal = 0;
   let localOpenBlocking = 0;
-  let localOpenCrit = 0;
+  let derivedOpenTotal = 0;
+  let derivedOpenCrit = 0;
   let allBlocking = 0;
   let allCrit = 0;
   for (const f of res.findings) {
     const blocks = findingBlocks(f);
+    const { severity } = resolveFindingBlockingAndSeverity(f);
     const rawSev = typeof f.severity === 'string' ? f.severity.trim().replace(/^\[|\]$/g, '').toLowerCase() : '';
-    const isCrit = rawSev === 'critical' || rawSev === 'p0';
+    const isCrit = severity === 'critical' || rawSev === 'critical' || rawSev === 'p0';
     if (blocks) allBlocking += 1;
     if (isCrit) allCrit += 1;
-    if (!isFindingOpenLocal(f, undefined)) continue;
-    localOpenTotal += 1;
-    if (!blocks) continue;
-    localOpenBlocking += 1;
-    if (isCrit) localOpenCrit += 1;
+    const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+    const locatedInPassAutoFix = Boolean(opts?.allowBareIssuesStatus && rawSt === 'issues_found' && act === 'auto-fixed' && findingId(f));
+    const openDiff = isFindingOpenLocal(f, outsideDiff);
+    const openForDerived = isDerived ? isFindingOpenLocal(f, undefined) : openDiff;
+    if (openDiff || locatedInPassAutoFix) {
+      if (openDiff && blocks && !findingId(f)) return true;
+      localOpenTotal += 1;
+      if (blocks) localOpenBlocking += 1;
+    }
+    if (openForDerived) {
+      derivedOpenTotal += 1;
+      if (blocks && isCrit) derivedOpenCrit += 1;
+    }
   }
   if (typeof norm.blocking_count === 'number' && norm.blocking_count > localOpenBlocking) return true;
   if (typeof norm.blocking_found === 'number' && norm.blocking_found > allBlocking) return true;
   if (typeof norm.critical === 'number' && norm.critical > allCrit) return true;
-  if (typeof norm.critical_gaps === 'number' && norm.critical_gaps > localOpenCrit) return true;
-  if (typeof norm.findings_open === 'number' && norm.findings_open > localOpenTotal) return true;
-  if (typeof norm.unresolved === 'number' && norm.unresolved > localOpenTotal) return true;
+  if (typeof norm.critical_gaps === 'number' && norm.critical_gaps > derivedOpenCrit) return true;
+  if (typeof norm.findings_open === 'number' && norm.findings_open > derivedOpenTotal) return true;
+  if (typeof norm.unresolved === 'number' && norm.unresolved > derivedOpenTotal) return true;
   if (typeof norm.issues_open === 'number' && norm.issues_open > localOpenTotal) return true;
-  if (rawSt === 'issues_open' && localOpenTotal === 0) return true;
+  if (rawSt === 'issues_open' && derivedOpenTotal === 0) return true;
   return false;
 }
 
@@ -469,10 +485,10 @@ function resolveRowFindingsIfDerived(
     || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)
     || typeof row.findings === 'number';
   if (!needs || !findingsCtx) return { row, failed: false };
-  const res = resolveAuthoritativeRowFindings(row, findingsCtx.stateRoot, findingsCtx.cwd);
+  const res = resolveAuthoritativeRowFindings(normalizeRowStatusForResolution(row), findingsCtx.stateRoot, findingsCtx.cwd);
   if (!res.ok) return { row, failed: true };
   const { findings_file: _ff, findings_sha256: _fs, ...rest } = row;
-  return { row: res.findings.length > 0 || row.findings_file !== undefined ? { ...rest, findings: res.findings } : rest, failed: false };
+  return { row: res.findings.length > 0 || row.findings_file != null ? { ...rest, findings: res.findings } : rest, failed: false };
 }
 
 const rowCommitKey = (r: Record<string, any>): string =>
