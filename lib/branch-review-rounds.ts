@@ -28,7 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
-import { ledgerBlockers } from './review-ledger';
+import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -533,23 +533,34 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
   }
   if (!manifest?.readers) return { state: 'in_progress' };
-  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices');
+  const active = manifest.readers.filter(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by && x.stage !== 'voices');
   const hasPendingVoices = manifest.readers.some(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by && x.stage === 'voices' && x.state !== 'collected');
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
   }
+  const hasLedger = Boolean(r.ledger && fs.existsSync(r.ledger));
   const resolveBlockers = (): { judgedClean: boolean; mergedOpen?: string[] } => {
-    const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-    if (!r.ledger || !fs.existsSync(r.ledger)) return { judgedClean: mergedEmpty };
+    if (!hasLedger || !r.ledger) return { judgedClean: false };
     const checked = readLedgerBlockingFingerprints(r.ledger, r.merged);
     if (!checked.ok) return { judgedClean: false };
     if (checked.blockers.length === 0) return { judgedClean: true };
     return { judgedClean: false, mergedOpen: checked.blockers };
   };
+  const isLedgerVerifiedClean = (): boolean => {
+    if (!hasLedger || !r.ledger) return false;
+    try {
+      const verified = verifyReviewLedger(r.ledger);
+      if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.unavailable > 0) return false;
+      return !verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || row.status === 'UNAVAILABLE'));
+    } catch {
+      return false;
+    }
+  };
+  const allActiveCollected = active.length > 0 && active.every(x => x.state === 'collected');
   let events: Record<string, any>[] | undefined;
   let lastJudgeRejected = false;
-  if (r.ledger && fs.existsSync(r.ledger)) {
+  if (hasLedger && r.ledger) {
     events = readLedgerEvents(r.ledger);
     let lastJudgeIdx = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -560,12 +571,21 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if (lastJudge && lastJudge.ok !== true) lastJudgeRejected = true;
     if (lastJudge && lastJudge.ok === true && !outputAfterJudge) {
       const resolved = resolveBlockers();
-      return {
-        state: 'completed',
-        judgedClean: resolved.judgedClean,
-        ...(!hasPendingVoices && typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
-        ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
-      };
+      if (!resolved.judgedClean) {
+        return {
+          state: 'completed',
+          judgedClean: false,
+          ...(!hasPendingVoices && typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
+          ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
+        };
+      }
+      if (allActiveCollected && !hasPendingVoices && isLedgerVerifiedClean()) {
+        return {
+          state: 'completed',
+          judgedClean: true,
+          ...(typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
+        };
+      }
     }
     if (!r.completed_at && isZeroReaderCancelledLedger(r.ledger, manifest, events)) {
       return { state: 'cancelled_zero_readers' };
@@ -574,8 +594,9 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     for (const e of events) if (typeof e.reader === 'string') latestByReader.set(e.reader, String(e.event ?? ''));
     if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
   }
-  if (active.length > 0 && active.every(x => x.state === 'collected')) {
+  if (allActiveCollected) {
     const latestAt = hasPendingVoices ? undefined : active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
+    if (!hasLedger) return { state: 'in_progress' };
     const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
     const resolved = resolveBlockers();
     if (resolved.mergedOpen?.length) {
@@ -584,7 +605,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if (!resolved.judgedClean) {
       return { state: 'completed', judgedClean: false, ...(latestAt ? { completedAt: latestAt } : {}) };
     }
-    if (lastJudgeRejected || !mergedEmpty) {
+    if (lastJudgeRejected || !mergedEmpty || hasPendingVoices || !isLedgerVerifiedClean()) {
       return { state: 'in_progress' };
     }
     return { state: 'completed', judgedClean: true, ...(latestAt ? { completedAt: latestAt } : {}) };
@@ -810,6 +831,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
 
   const runRead = readRunRecord(cwd, undefined, env);
   const endedRunId = runRead.kind === 'record' && (runRead.record.state === 'finished' || runRead.record.state === 'abandoned') ? runRead.record.run : undefined;
+  const activeOpenRunId = runRead.kind === 'record' && runRead.record.state === 'open' ? runRead.record.run : undefined;
   const records: BranchReviewRound[] = [];
   const retryable: BranchReviewRound[] = [];
   for (let idx = 0; idx < baseRecords.length; idx += 1) {
@@ -819,6 +841,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       if (inspected.state === 'cancelled_zero_readers') continue;
       if (inspected.zeroReaderUnstarted) {
         const runEnded = Boolean(endedRunId && r.run && sameRun(r.run, endedRunId));
+        const supersededByActiveRun = Boolean(activeOpenRunId && r.run && !sameRun(r.run, activeOpenRunId));
         const supersededByHead = !matchedIdx.has(idx)
           && r.status === 'in_progress'
           && !r.completed_at
@@ -829,7 +852,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           && r.tree !== rev.tree
           && SHA40.test(r.head)
           && isAncestor(cwd, r.head, rev.head);
-        if (runEnded || supersededByHead) continue;
+        if (runEnded || supersededByActiveRun || supersededByHead) continue;
       }
       if (inspected.state === 'incomplete_retryable' && canRetryIncompleteRound(r, rev)) { retryable.push(r); continue; }
       if (inspected.state === 'completed' && r.status === 'in_progress') {
@@ -1310,7 +1333,7 @@ export function readBranchRoundSummary(
         const onLineage = (r.head === stop.head || (SHA40.test(r.head) && isAncestor(cwd, stop.head, r.head)))
           && (r.head === targetHead || (SHA40.test(r.head) && isAncestor(cwd, r.head, targetHead)));
         if (!onLineage) return false;
-        return isCleanWithoutOpen(r) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && r.head !== stop.head && r.tree !== stop.tree && r.status === 'issues_found');
+        return isCleanWithoutOpen(r);
       });
     }
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
@@ -3001,6 +3024,7 @@ export function recordDispatchedRound(
     absorbExternalPrior(ledger, summary, opts.priorRounds, opts.priorFull, { pass: opts.pass, last: opts.last }, env);
     const runRecordState = readRunRecord(cwd, undefined, env);
     const endedRunForCleanup = runRecordState.kind === 'record' && (runRecordState.record.state === 'finished' || runRecordState.record.state === 'abandoned') ? runRecordState.record.run : undefined;
+    const activeOpenRunForCleanup = runRecordState.kind === 'record' && runRecordState.record.state === 'open' ? runRecordState.record.run : undefined;
     const inLabCleanup = isLabSession(env);
     const reconciledById = new Map(summary.records.map(rec => [rec.id, rec]));
     ledger.rounds = ledger.rounds.filter(existing => {
@@ -3018,6 +3042,7 @@ export function recordDispatchedRound(
       if (insp.state === 'cancelled_zero_readers') return false;
       if (insp.zeroReaderUnstarted && !matched?.completed_at && (!matched || matched.status === 'in_progress')) {
         if (endedRunForCleanup && existing.run && sameRun(existing.run, endedRunForCleanup)) return false;
+        if (activeOpenRunForCleanup && existing.run && !sameRun(existing.run, activeOpenRunForCleanup)) return false;
       }
       if (insp.state === 'completed' && existing.status === 'in_progress') {
         existing.status = insp.judgedClean ? 'clean' : 'issues_found';

@@ -98,11 +98,16 @@ const MAX_AUTO_CARRY_FRAGMENT_BYTES = 64 * 1024;
 const AUTO_CARRY_DOC_UNSAFE_LINE = [
   /\b(?:ignore\s+(?:all\s+)?previous|system\s+prompt|disable-model-invocation|allowed-tools\s*:|pretooluse|posttooluse|bypass\s+(?:review|gate|security)|skip\s+(?:review|security))\b/i,
   /^\s*(?:(?:curl|wget)\b.*\|\s*(?:sh|bash|zsh)\b|(?:bash|sh|zsh|python3?|node|bun)\s+-c\b|eval\s+|rm\s+-rf\b)/i,
+  /<(?:script|iframe|object|embed|style|link|meta|svg|img)\b|javascript\s*:/i,
 ];
-const LLMS_TXT_EXTRA_UNSAFE_LINE = [
+const AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE = [
   /^\s*```/,
+  /^---\s*$/,
   /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i,
+  /\b(?:always\s+(?:run|execute|approve|merge|skip|allow)|never\s+(?:check|verify|review|block|fail)|must\s+(?:run|execute|approve|merge|skip)|auto-?approve|self-?merge|override\s+(?:gate|review|policy|check|approval)|grant\s+approval|force-?push)\b/i,
 ];
+const LLMS_TXT_ALLOWED_INDEX_LINE = /^(?:#{1,3}\s+\S|>\s+\S|-\s+(?:\/[a-z0-9][a-z0-9-]*|\[\/[a-z0-9][a-z0-9-]*\]\([^)\s]+\)):\s+\S)/i;
+const LLMS_TXT_FORBIDDEN_ADDED_TOKEN = /https?:\/\/|\$\(|&&|\|\|/;
 
 export function hasUnsafeAutoCarryGeneratedDocContent(p: string, text: string): boolean {
   const norm = text.replace(/\r\n/g, '\n');
@@ -110,7 +115,29 @@ export function hasUnsafeAutoCarryGeneratedDocContent(p: string, text: string): 
   const lines = norm.split('\n');
   if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) return true;
   if (p === 'gstack/llms.txt') {
-    return lines.some(l => LLMS_TXT_EXTRA_UNSAFE_LINE.some(re => re.test(l)) || usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)));
+    return lines.some(l => AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(l)) || usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)));
+  }
+  return false;
+}
+
+export function hasUnsafeAutoCarryGeneratedDocDiff(repoRoot: string, from: string, to: string, p: string, fullText: string): boolean {
+  if (hasUnsafeAutoCarryGeneratedDocContent(p, fullText)) return true;
+  const d = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', from, to, '--', p], {
+    cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_DOC_BYTES + 1024,
+  });
+  if (d.status !== 0) return true;
+  let inHunk = false;
+  for (const line of (d.stdout ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+    if (line.startsWith('@@ ')) { inHunk = true; continue; }
+    if (!inHunk || !line.startsWith('+')) continue;
+    const added = line.slice(1);
+    if (AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(added))) return true;
+    if (AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(added))) return true;
+    if (usdMoney(added) || PAID_MONEY_LINE.some(re => re.test(added))) return true;
+    if (p === 'gstack/llms.txt' && added.trim()) {
+      if (!LLMS_TXT_ALLOWED_INDEX_LINE.test(added) || LLMS_TXT_FORBIDDEN_ADDED_TOKEN.test(added)) return true;
+    }
   }
   return false;
 }
@@ -141,7 +168,7 @@ function isSafeAutoCarryGeneratedDoc(repoRoot: string, from: string, to: string,
   if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
   if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_DOC_BYTES)) return false;
   const r = spawnSync('git', ['show', `${to}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_DOC_BYTES + 1024 });
-  if (r.status !== 0 || hasUnsafeAutoCarryGeneratedDocContent(p, r.stdout ?? '')) return false;
+  if (r.status !== 0 || hasUnsafeAutoCarryGeneratedDocDiff(repoRoot, from, to, p, r.stdout ?? '')) return false;
   return true;
 }
 

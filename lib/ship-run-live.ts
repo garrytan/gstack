@@ -15,7 +15,10 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { readVersionedSlugCache, sanitizeSlug } from './bin-context';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
+import { remoteSlug } from './remote-identity';
+import { ledgerBlockers } from './review-ledger';
 import { spawnSync } from './spawn-sync';
 import { mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
@@ -117,6 +120,38 @@ function manifestCheckoutDir(mf: Record<string, any> | null): string | null {
   return null;
 }
 
+const sameRunId = (a: unknown, b: string) =>
+  typeof a === 'string' && a.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) === b.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
+
+function gitQuick(checkout: string, args: string[]): { ok: boolean; out: string } {
+  const r = spawnSync('git', ['-C', checkout, ...args], { encoding: 'utf8', timeout: 5_000 });
+  return { ok: r.status === 0, out: (r.stdout ?? '').trim() };
+}
+
+function resolveCheckoutSlug(stateRoot: string, checkout: string, env: NodeJS.ProcessEnv): string | null {
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
+  if (envSlug && envSlug !== '.' && envSlug !== '..') return envSlug;
+  const cached = readVersionedSlugCache(stateRoot, checkout, { scope: 'repository' });
+  if (cached && cached !== '.' && cached !== '..') return cached;
+  const origin = gitQuick(checkout, ['remote', 'get-url', 'origin']);
+  if (origin.ok && origin.out) {
+    const rs = remoteSlug(origin.out);
+    if (rs && rs !== '.' && rs !== '..' && !rs.includes('/')) return rs;
+  }
+  const common = gitQuick(checkout, ['rev-parse', '--git-common-dir']);
+  if (common.ok && common.out) {
+    const absCommon = path.resolve(checkout, common.out);
+    if (path.basename(absCommon) === '.git') {
+      const base = sanitizeSlug(path.basename(path.dirname(absCommon)));
+      if (base && base !== '.' && base !== '..') return base;
+    }
+  }
+  const top = gitQuick(checkout, ['rev-parse', '--show-toplevel']);
+  const dir = top.ok && top.out ? top.out : checkout;
+  const base = sanitizeSlug(path.basename(dir));
+  return base && base !== '.' && base !== '..' ? base : null;
+}
+
 function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>): boolean {
   if (!Array.isArray(mf.readers)) return false;
   const active = mf.readers.filter((x: any) => x && !x.quarantined && !x.superseded_by && !x.prompt_file);
@@ -124,82 +159,145 @@ function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>):
   const merged = typeof mf.merged === 'string' && mf.merged ? mf.merged : path.join(outDir, 'merged.jsonl');
   const mergedEmpty = !fs.existsSync(merged) || !fs.readFileSync(merged, 'utf8').trim();
   const ledger = typeof mf.ledger === 'string' && mf.ledger ? mf.ledger : path.join(outDir, 'review-ledger.jsonl');
-  if (fs.existsSync(ledger)) {
-    try {
-      const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
-      let lastJudgeIdx = -1;
-      for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
-      const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
-      const outputAfter = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e?.event === 'output');
-      if (lastJudge && lastJudge.ok === true && !outputAfter) return true;
-      if (lastJudge && lastJudge.ok !== true) return false;
-    } catch { return false; }
+  if (!fs.existsSync(ledger)) return false;
+  try {
+    const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
+    let lastJudgeIdx = -1;
+    for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
+    const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
+    const outputAfter = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e?.event === 'output');
+    if (lastJudge && lastJudge.ok !== true) return false;
+    const blockers = ledgerBlockers(ledger);
+    if (blockers.length > 0) return false;
+    if (lastJudge && lastJudge.ok === true && !outputAfter) return true;
+    return mergedEmpty;
+  } catch {
+    return false;
   }
-  return mergedEmpty;
 }
 
-function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run: string, inLab: boolean, recordStartedMs?: number): boolean {
-  const sameRunId = (a: unknown, b: string) => typeof a === 'string' && a.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) === b.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
-  const headTreeRes = spawnSync('git', ['-C', checkout, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], { encoding: 'utf8', timeout: 5_000 });
-  const liveHeadTree = headTreeRes.status === 0 ? (headTreeRes.stdout ?? '').trim().toLowerCase() : '';
-  for (const project of dirs(path.join(stateRoot, 'projects'))) {
-    for (const file of files(path.join(project, 'review-rounds'), '.json')) {
-      const ledger = json(file);
-      if (!ledger) return true;
-      const stops: any[] = Array.isArray(ledger.stops) ? ledger.stops : [];
-      if (stops.some(s => isLabOriginatedRecord(s) === inLab && sameRunId(s?.run, run))) {
+function startHasActiveReadersAt(projectDir: string, token: string, stHead: string, stTree: string): boolean {
+  if (!token) return true;
+  for (const file of files(path.join(projectDir, 'review-rounds'), '.json')) {
+    const ledger = json(file);
+    if (!ledger) return true;
+    const rounds: any[] = Array.isArray(ledger.rounds) ? ledger.rounds : [];
+    for (const r of rounds) {
+      if (typeof r?.out !== 'string' || !r.out) continue;
+      const mf = json(path.join(r.out, 'pass-manifest.json'));
+      if (mf?.log_starts && typeof mf.log_starts === 'object' && Object.values(mf.log_starts).includes(token)) return true;
+      const sameRev = (typeof r.head === 'string' && r.head.toLowerCase() === stHead)
+        || (typeof r.tree === 'string' && r.tree.toLowerCase() === stTree);
+      if (sameRev && manifestHasActiveDispatch(r.out, r.ledger)) return true;
+    }
+  }
+  return false;
+}
+
+function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run: string, inLab: boolean, env: NodeJS.ProcessEnv, recordStartedMs?: number): boolean {
+  const slug = resolveCheckoutSlug(stateRoot, checkout, env);
+  if (!slug) return true;
+  const project = path.join(stateRoot, 'projects', slug);
+  const headRes = gitQuick(checkout, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const liveHead = headRes.ok ? headRes.out.toLowerCase() : '';
+  const headTreeRes = gitQuick(checkout, ['rev-parse', '--verify', '--quiet', 'HEAD^{tree}']);
+  const liveHeadTree = headTreeRes.ok ? headTreeRes.out.toLowerCase() : '';
+  const statusRes = gitQuick(checkout, ['status', '--porcelain']);
+  const workdirClean = statusRes.ok && statusRes.out === '';
+
+  for (const file of files(path.join(project, 'review-rounds'), '.json')) {
+    const ledger = json(file);
+    if (!ledger) return true;
+    const stops: any[] = Array.isArray(ledger.stops) ? ledger.stops : [];
+    if (stops.some(s => isLabOriginatedRecord(s) === inLab && sameRunId(s?.run, run))) {
+      return true;
+    }
+    const rounds: any[] = Array.isArray(ledger.rounds) ? ledger.rounds : [];
+    for (const r of rounds) {
+      if (!r || isLabOriginatedRecord(r) !== inLab || !sameRunId(r.run, run)) continue;
+      if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) {
         return true;
       }
-      const rounds: any[] = Array.isArray(ledger.rounds) ? ledger.rounds : [];
-      for (const r of rounds) {
-        if (!r || isLabOriginatedRecord(r) !== inLab || !sameRunId(r.run, run)) continue;
-        if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) {
-          return true;
-        }
-        if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return true;
-        if (r.status === 'in_progress' && !r.completed_at) {
-          if (typeof r.out !== 'string' || !r.out) return true;
-          if (manifestHasActiveDispatch(r.out, r.ledger)) return true;
-        }
-      }
-      const voiceSlots: any[] = Array.isArray(ledger.voice_slots) ? ledger.voice_slots : [];
-      for (const v of voiceSlots) {
-        if (!v || isLabOriginatedRecord(v) !== inLab) continue;
-        if (typeof v.out !== 'string' || !v.out) return true;
-        const vMf = json(path.join(v.out, 'pass-manifest.json'));
-        const vStartedMs = Date.parse(String(v.started_at ?? ''));
-        const explicitRunMatch = sameRunId(path.dirname(v.out), run) || sameRunId(v.out, run) || sameRunId(vMf?.run, run);
-        if (explicitRunMatch) {
-          if (!vMf || manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
-          continue;
-        }
-        const vDir = manifestCheckoutDir(vMf);
-        if (vDir && !samePath(vDir, checkout)) continue;
-        const timeFallbackMatch = recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(vStartedMs) || vStartedMs >= recordStartedMs);
-        if (!timeFallbackMatch) continue;
-        if (!vMf) return true;
-        if (voiceManifestCompletedCleanly(v.out, vMf)) continue;
-        if (manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
+      if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return true;
+      if (r.status === 'in_progress' && !r.completed_at) {
+        if (typeof r.out !== 'string' || !r.out) return true;
+        if (manifestHasActiveDispatch(r.out, r.ledger)) return true;
       }
     }
-    for (const startFile of files(path.join(project, '.review-starts'), '.json')) {
-      const st = json(startFile);
-      if (!st) return true;
-      if (isLabOriginatedRecord(st) !== inLab) continue;
-      if (sameRunId(st.run, run) || sameRunId(st.claim?.run, run) || sameRunId(st.fix_check?.run, run)) return true;
-      if (samePath(st.repo, checkout)) {
-        const rawStTree = typeof st.tree === 'string' ? st.tree.trim() : (typeof st.wtree === 'string' ? st.wtree.trim() : '');
-        const stTree = /^[0-9a-f]{40,64}$/i.test(rawStTree) ? rawStTree.toLowerCase() : '';
-        const supersededByNewCommit = Boolean(liveHeadTree && stTree && stTree !== liveHeadTree);
-        if (!supersededByNewCommit) {
-          if (!ownerGone(st.owner)) return true;
-          const stMs = Date.parse(String(st.started_at ?? ''));
-          if (recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(stMs) || stMs >= recordStartedMs)) return true;
-        }
+    const voiceSlots: any[] = Array.isArray(ledger.voice_slots) ? ledger.voice_slots : [];
+    for (const v of voiceSlots) {
+      if (!v || isLabOriginatedRecord(v) !== inLab) continue;
+      if (typeof v.out !== 'string' || !v.out) return true;
+      const vMf = json(path.join(v.out, 'pass-manifest.json'));
+      const vStartedMs = Date.parse(String(v.started_at ?? ''));
+      const explicitRunMatch = sameRunId(path.dirname(v.out), run) || sameRunId(v.out, run) || sameRunId(vMf?.run, run);
+      if (explicitRunMatch) {
+        if (!vMf || manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
+        continue;
+      }
+      const vDir = manifestCheckoutDir(vMf);
+      if (vDir && !samePath(vDir, checkout)) continue;
+      const timeFallbackMatch = recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(vStartedMs) || vStartedMs >= recordStartedMs);
+      if (!timeFallbackMatch) continue;
+      if (!vMf) return true;
+      if (voiceManifestCompletedCleanly(v.out, vMf)) continue;
+      if (manifestHasActiveDispatch(v.out, vMf.ledger)) return true;
+    }
+  }
+  for (const startFile of files(path.join(project, '.review-starts'), '.json')) {
+    const st = json(startFile);
+    if (!st) return true;
+    if (isLabOriginatedRecord(st) !== inLab) continue;
+    if (sameRunId(st.run, run) || sameRunId(st.claim?.run, run) || sameRunId(st.fix_check?.run, run)) return true;
+    if (samePath(st.repo, checkout)) {
+      const rawStHead = typeof st.head === 'string' ? st.head.trim() : '';
+      const rawStTree = typeof st.tree === 'string' ? st.tree.trim() : '';
+      const rawStWtree = typeof st.wtree === 'string' ? st.wtree.trim() : '';
+      const stHead = /^[0-9a-f]{40,64}$/i.test(rawStHead) ? rawStHead.toLowerCase() : '';
+      const stTree = /^[0-9a-f]{40,64}$/i.test(rawStTree) ? rawStTree.toLowerCase() : '';
+      const stWtree = /^[0-9a-f]{40,64}$/i.test(rawStWtree) ? rawStWtree.toLowerCase() : '';
+      const stToken = typeof st.token === 'string' ? st.token.trim() : path.basename(startFile, '.json');
+      const isUnconsumableZeroReaderAncestor = Boolean(
+        workdirClean && liveHead && liveHeadTree && stHead && stTree && stWtree === stTree
+        && stHead !== liveHead && stTree !== liveHeadTree
+        && gitQuick(checkout, ['merge-base', '--is-ancestor', stHead, liveHead]).ok
+        && !startHasActiveReadersAt(project, stToken, stHead, stTree),
+      );
+      if (!isUnconsumableZeroReaderAncestor) {
+        if (!ownerGone(st.owner)) return true;
+        const stMs = Date.parse(String(st.started_at ?? ''));
+        if (recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(stMs) || stMs >= recordStartedMs)) return true;
       }
     }
   }
   return false;
+}
+
+function pruneEndedRunZeroReaderRounds(stateRoot: string, checkout: string, run: string, inLab: boolean, env: NodeJS.ProcessEnv): void {
+  const slug = resolveCheckoutSlug(stateRoot, checkout, env);
+  if (!slug) return;
+  const project = path.join(stateRoot, 'projects', slug);
+  for (const file of files(path.join(project, 'review-rounds'), '.json')) {
+    const ledger = json(file);
+    if (!ledger || !Array.isArray(ledger.rounds)) continue;
+    let changed = false;
+    const kept = ledger.rounds.filter((r: any) => {
+      if (!r || isLabOriginatedRecord(r) !== inLab || r.source !== 'dispatch' || !sameRunId(r.run, run)) return true;
+      if (r.status !== 'in_progress' || r.completed_at) return true;
+      if (r.unlocated_blocking === true || (Array.isArray(r.blocking_open) && r.blocking_open.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) return true;
+      if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return true;
+      if (typeof r.out !== 'string' || !r.out || manifestHasActiveDispatch(r.out, r.ledger)) return true;
+      changed = true;
+      return false;
+    });
+    if (!changed) continue;
+    try {
+      const next = { ...ledger, rounds: kept };
+      const tmp = file + '.prune-' + process.pid + '-' + Date.now() + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+      fs.renameSync(tmp, file);
+    } catch { /* best-effort durable prune; reconcileRounds also retires mismatches */ }
+  }
 }
 
 export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
@@ -211,12 +309,14 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
   const closed = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
   if (closed) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
+    if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(closed.file))} closed at ${closed.l.closed_at})` : null;
   }
   const startedMs = Date.parse(read.record.started_at);
   const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.superseded_by);
-  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, startedMs)) {
+  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, env, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
+    if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:superseded-budget (its budget ledger ${path.basename(path.dirname(superseded.file))} was superseded by ${superseded.l.superseded_by})` : null;
   }
   const hasOpenBoundLedger = ledgers.some(x =>
@@ -226,8 +326,9 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
     && !x.l.superseded_by
     && (x.l.ship_run === run || (!x.l.ship_run && (!Number.isFinite(startedMs) || !Number.isFinite(created(x.l)) || created(x.l) <= startedMs))),
   );
-  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, startedMs)) {
+  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, env, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:stale-zero-reader' }, { env });
+    if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:stale-zero-reader (owner process ${read.record.owner?.pid ?? 'unknown'} exited with zero active readers or unresolved blockers)` : null;
   }
   return null;

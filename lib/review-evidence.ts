@@ -519,7 +519,8 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`));
   }
   const verified = verifyReviewLedger(ledgerFile);
-  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.cancelled > 0 || verified.unavailable > 0 || verified.rows.some(r => r.status === 'UNAVAILABLE')) {
+  const hasActiveBriefFailure = verified.rows.some(r => r.kind === 'BRIEF' && (r.status === 'CANCELLED' || r.status === 'UNAVAILABLE'));
+  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.unavailable > 0 || hasActiveBriefFailure) {
     const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} is incomplete or tampered (${badRows.join(', ') || `briefs=${verified.briefs}`})`));
   }
@@ -617,10 +618,13 @@ function deriveFromVerifiedManifest(
     }
     if (b.locus) {
       const bLoc = b.locus.trim().toLowerCase();
-      const bPathLine = /^([^:]+:\d+):/.exec(bLoc)?.[1];
-      if (typeof f.fingerprint === 'string' && f.fingerprint.trim().toLowerCase() === bLoc) return true;
+      const bPathLine = /^([^:]+:\d+)(?::|$)/.exec(bLoc)?.[1];
+      if (typeof f.fingerprint === 'string') {
+        const fp = f.fingerprint.trim().toLowerCase();
+        if (fp === bLoc || (bPathLine && fp.startsWith(`${bPathLine}:`))) return true;
+      }
       if (typeof f.path === 'string' && typeof f.line === 'number' && Number.isFinite(f.line)) {
-        const fPathLine = `${f.path.trim().toLowerCase()}:${f.line}`;
+        const fPathLine = `${f.path.trim().replace(/^\.\//, '').toLowerCase()}:${f.line}`;
         if (bPathLine && fPathLine === bPathLine) return true;
       }
     }

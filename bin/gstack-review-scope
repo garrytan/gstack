@@ -36,7 +36,9 @@ import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines, isWorkdirClean } from '../lib/review-stages';
-import { DOC_SECRET_LINE } from '../lib/review-risk';
+import { DOC_SECRET_LINE, SECRET_LINE, TOKEN_SECRET_LINE } from '../lib/review-risk';
+import { scan } from '../lib/redact-engine';
+import { isSafeChangelogFragmentContent } from '../lib/ship-receipt-patch';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
@@ -192,6 +194,68 @@ function cmdRender(rest: string[]): number {
   return EXIT.ok;
 }
 
+const MAX_RELEASE_META_BYTES = 2 * 1024 * 1024;
+const MAX_RELEASE_FRAGMENT_BYTES = 64 * 1024;
+const RELEASE_META_RE = /^(?:VERSION|CHANGELOG\.md|changelog\.d\/[^/]+\.md)$/;
+
+function hasSecretInText(rel: string, text: string): boolean {
+  const lines = text.split('\n');
+  if (lines.some(l => DOC_SECRET_LINE.some(re => re.test(l)) || SECRET_LINE.some(re => re.test(l)))) return true;
+  if (TOKEN_SECRET_LINE.some(re => re.test(text))) return true;
+  return scan(text, { processEnv: {}, sourcePath: rel }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW');
+}
+
+function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string | undefined, liveHeadTree: string): boolean {
+  if (!scopeRoot || !rawReviewedTree || !liveHeadTree || liveHeadTree !== rawReviewedTree.toLowerCase()) return false;
+  const stRes = git(['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall'], scopeRoot);
+  if (!stRes.ok || !stRes.out) return false;
+  const tokens = stRes.out.split('\0');
+  const dirtyPaths: string[] = [];
+  const trackedPaths: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i]!;
+    if (!entry) continue;
+    if (entry.length < 4 || entry[2] !== ' ') return false;
+    const x = entry[0]!, y = entry[1]!;
+    if (x === 'R' || y === 'R' || x === 'C' || y === 'C' || x === 'D' || y === 'D' || x === 'U' || y === 'U') return false;
+    const allowed = new Set([' ', 'M', 'A', '?']);
+    if (!allowed.has(x) || !allowed.has(y) || (x === ' ' && y === ' ')) return false;
+    const rel = entry.slice(3);
+    if (!RELEASE_META_RE.test(rel) || rel.toLowerCase() === 'changelog.d/readme.md') return false;
+    dirtyPaths.push(rel);
+    if (!(x === '?' && y === '?')) trackedPaths.push(rel);
+  }
+  if (!dirtyPaths.length) return false;
+  for (const rel of dirtyPaths) {
+    const abs = path.join(scopeRoot, rel);
+    try {
+      const st = fs.lstatSync(abs);
+      const cap = rel.startsWith('changelog.d/') ? MAX_RELEASE_FRAGMENT_BYTES : MAX_RELEASE_META_BYTES;
+      if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o111) !== 0 || st.size > cap) return false;
+      const buf = fs.readFileSync(abs);
+      if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return false;
+      const text = buf.toString('utf8');
+      if (hasSecretInText(rel, text)) return false;
+      if (rel.startsWith('changelog.d/') && !isSafeChangelogFragmentContent(rel, text, true)) return false;
+    } catch { return false; }
+  }
+  if (trackedPaths.length) {
+    const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'HEAD', '--', ...trackedPaths], scopeRoot);
+    if (!diff.ok) return false;
+    let inHunk = false;
+    let currentRel = trackedPaths[0]!;
+    for (const line of diff.out.split('\n')) {
+      if (line.startsWith('diff --git ')) { inHunk = false; continue; }
+      if (!inHunk && line.startsWith('+++ b/')) { currentRel = line.slice(6); continue; }
+      if (line.startsWith('@@ ')) { inHunk = true; continue; }
+      if (inHunk && line.startsWith('+')) {
+        if (hasSecretInText(currentRel, line.slice(1))) return false;
+      }
+    }
+  }
+  return true;
+}
+
 function cmdSummary(rest: string[], json: boolean): number {
   const since = flag(rest, '--since');
   if (!since || !Number.isFinite(Date.parse(since))) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--since <ISO-8601 timestamp> (the invocation\'s first Step 9 entry) is required');
@@ -234,28 +298,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
   const liveWorkdirClean = isWorkdirClean(process.cwd());
   const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], process.cwd()).out.trim().toLowerCase();
-  const releaseMetadataOnlyDirty = (): boolean => {
-    if (!rawReviewedTree || !liveHeadTree || liveHeadTree !== rawReviewedTree.toLowerCase()) return false;
-    const names = git(['-c', 'core.quotePath=false', 'diff', '--name-only', 'HEAD', '--'], process.cwd());
-    if (!names.ok) return false;
-    const dirtyPaths = names.out.split('\n').map(l => l.trim()).filter(Boolean);
-    if (!dirtyPaths.length) return false;
-    const RELEASE_META_RE = /^(?:VERSION|CHANGELOG\.md|changelog\.d\/[^/]+\.md)$/;
-    if (!dirtyPaths.every(p => RELEASE_META_RE.test(p))) return false;
-    for (const rel of dirtyPaths) {
-      try {
-        const st = fs.lstatSync(path.join(process.cwd(), rel));
-        if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o111) !== 0) return false;
-      } catch { return false; }
-    }
-    const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '-U0', 'HEAD', '--', ...dirtyPaths], process.cwd());
-    if (!diff.ok) return false;
-    for (const line of diff.out.split('\n')) {
-      if (line.startsWith('+') && !line.startsWith('+++') && DOC_SECRET_LINE.some(re => re.test(line.slice(1)))) return false;
-    }
-    return true;
-  };
-  const effectiveWorkdirClean = liveWorkdirClean || releaseMetadataOnlyDirty();
+  const effectiveWorkdirClean = liveWorkdirClean || isReleaseMetadataOnlyDirty(scopeRoot, rawReviewedTree, liveHeadTree);
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: process.cwd(),

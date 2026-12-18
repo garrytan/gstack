@@ -397,11 +397,14 @@ export function collectUnclearedAncestorStopBlockers(
       gatedCache ??= readGateDispositions(cwd, env, summary.branch);
       const fpMatch = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(blocker);
       for (const n of ruledCache) {
+        const exactMatch = n.finding === blocker;
+        const prefixMatch = Boolean(fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`));
+        if (!exactMatch && !prefixMatch) continue;
         const anc = isGitAncestorStrict(cwd, n.head, head, env);
         if (!anc.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${n.head.slice(0, 12)})` };
         if (!anc.isAncestor) continue;
-        if (n.finding === blocker) return { ok: true, closed: true };
-        if (fpMatch && n.finding.startsWith(`${fpMatch[1]}:`) && n.finding.endsWith(`:${fpMatch[2]}`) && shiftedFinding(cwd, n.finding, n.head, head) === blocker) {
+        if (exactMatch) return { ok: true, closed: true };
+        if (prefixMatch && shiftedFinding(cwd, n.finding, n.head, head) === blocker) {
           return { ok: true, closed: true };
         }
       }

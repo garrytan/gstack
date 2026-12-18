@@ -59,6 +59,7 @@ import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
 import { runScriptSync } from '../lib/script-invocation';
 import { mirrorGap, mirrorPregateFile, parsePregateJson, PREGATE_OUT_REL, pregateMirrorPath, readPregateFile, verifyPregate, writePregateFile } from '../lib/pregate/index';
+import { baseBranchOf } from '../lib/pregate/remote-receipt';
 const PREGATE_LAB_OUT_REL = '.gstack/tmp/pregate.lab.json';
 import { exceptionConsumerProblem } from '../lib/pregate/flaky-exception';
 import { installedGstackVersion, isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch, stampFilesInTree, validatePolicy, type ShipPolicy } from '../lib/ship-policy';
@@ -1896,7 +1897,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
         return { ok: true, field: existing.field, file: defaultOut };
       }
       const isLocalFailure = !existing.ok && existing.errors.some(e => MIRROR_SHADOW_CODES.has(e.code));
-      const isStaleHead = !existing.ok && parsedLocal.file.base === baseBranch && parsedLocal.file.head !== head && existing.errors.some(e => e.code === 'PREGATE_STALE');
+      const isStaleHead = !existing.ok && baseBranchOf(parsedLocal.file.base) === baseBranch && parsedLocal.file.head?.trim().toLowerCase() !== head.toLowerCase() && existing.errors.some(e => e.code === 'PREGATE_STALE');
       useMirror = !labSession && !isLocalFailure;
       if ((isLocalFailure || isStaleHead) && headTree && parsedLocal.file.tree === headTree) {
         staleLocalBytes = rawLocal;
@@ -2614,7 +2615,12 @@ function cmdVerify(rest: string[], json: boolean): number {
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
   if (treeRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
     const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], treeRoot)?.toLowerCase() ?? null;
-    if (actualTree && (!recTreeStr || recTreeStr !== actualTree)) {
+    const requireHeadTree = Boolean(headArg)
+      || receiptObj.head_tree !== undefined
+      || receiptObj.review_loop !== undefined
+      || receiptObj.review_depth !== undefined
+      || receiptObj.pregate !== undefined;
+    if (actualTree && (recTreeStr ? recTreeStr !== actualTree : requireHeadTree)) {
       liveHeadMismatch.push({
         field: 'head_tree',
         expected: actualTree,
