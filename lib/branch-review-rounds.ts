@@ -826,7 +826,7 @@ export function readBranchRoundSummary(
     && !continuityBlocksReviewEvidence
     && !hasUnlocatedOpen
     && !hasLocalEmptyIssuesAtHead
-    && !foldedCarriedRecords.some(r => r.head === targetHead && r.tree === targetTree && r.status === 'issues_found')
+    && !foldedCarriedRecords.some(r => r.head === targetHead && r.tree === targetTree && r.status === 'issues_found' && r.blocking_open.length === 0)
     && effBlockers.length === 0
     && !carriedUnlocatedActive
     && localUniqueFixRecords.length === 0

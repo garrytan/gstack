@@ -219,6 +219,7 @@ function ensureOriginBinding(paths: ReturnType<typeof continuityPaths>, slug: st
   writeSafeJsonAtomic(paths.stateRoot, bf, { ...bP, binding_sha256: hashTagged('binding', bP) });
 }
 function assertNonLowering(task: TaskContinuityRecord, branch: string, env: Env, opts: { reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number }) {
+  for (const v of [opts.reviewCostUsd, opts.implCostUsd, opts.elapsedWallSeconds]) if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) throw new Error('invalid non-finite or negative cost/elapsed hint');
   let rev: number | undefined, impl: number | undefined, wall: number | undefined;
   for (const s of task.snapshots ?? []) {
     if (s.branch !== branch || !isAuthoritativeForChannel(s, env) || !s.cost_hints) continue;
@@ -412,12 +413,12 @@ function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, 
   const snap = task && b.origin !== true ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.slug === rev.slug && s.branch?.trim() && s.branch !== rev.branch && isAuthoritativeForChannel(s, env)) ?? null : null;
   const { binding_sha256, ...bRest } = b;
   if (b.v !== 1 || b.slug !== rev.slug || b.branch !== rev.branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return { ok: false as const, reason: 'branch_binding_digest_mismatch', taskId: b.task_id ?? null, tamper: true, task, snap };
-  if (claimedTask && claimedTask !== b.task_id) return { ok: false as const, reason: `claimed_task_mismatch: expected ${b.task_id}, got ${claimedTask}`, taskId: claimedTask, tamper: false, task, snap };
   if (!task) return { ok: false as const, reason: `task_record_invalid: ${tRes && !tRes.ok ? tRes.reason : 'identity_mismatch'}`, taskId: b.task_id, tamper: true, task: null, snap: null };
   if (b.origin === true) {
     if (b.transition_id !== 'origin' || b.lineage_digest !== sha256(`origin:${rev.slug}:${b.task_id}:${rev.branch}`)) return { ok: false as const, reason: 'origin_binding_mismatch', taskId: b.task_id, tamper: true, task, snap: null };
     const gov = verifyGovernance(task, env);
-    return gov.ok ? { ok: true as const, origin: true as const, task, snap: null, gov } : { ok: false as const, reason: gov.reason, taskId: b.task_id, tamper: true, task, snap: null };
+    if (!gov.ok) return { ok: false as const, reason: gov.reason, taskId: b.task_id, tamper: true, task, snap: null };
+    return claimedTask && claimedTask !== b.task_id ? { ok: false as const, reason: `claimed_task_mismatch: expected ${b.task_id}, got ${claimedTask}`, taskId: claimedTask, tamper: false, task, snap: null } : { ok: true as const, origin: true as const, task, snap: null, gov };
   }
   const tr = (task.transitions ?? []).find(t => t && typeof t === 'object' && t.transition_id === b.transition_id);
   if (!tr || !isAuthoritativeForChannel(tr, env)) return { ok: false as const, reason: 'missing_transition', taskId: b.task_id, tamper: true, task, snap };
@@ -427,7 +428,8 @@ function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, 
   const sc = verifySnapshot(cwd, env, paths.stateRoot, rev.slug, snap);
   if (!sc.ok) return { ok: false as const, reason: sc.reason, taskId: b.task_id, tamper: true, task, snap };
   const gov = verifyGovernance(task, env);
-  return gov.ok ? { ok: true as const, origin: false as const, task, snap, gov } : { ok: false as const, reason: gov.reason, taskId: b.task_id, tamper: true, task, snap };
+  if (!gov.ok) return { ok: false as const, reason: gov.reason, taskId: b.task_id, tamper: true, task, snap };
+  return claimedTask && claimedTask !== b.task_id ? { ok: false as const, reason: `claimed_task_mismatch: expected ${b.task_id}, got ${claimedTask}`, taskId: claimedTask, tamper: false, task, snap } : { ok: true as const, origin: false as const, task, snap, gov };
 }
 export function evaluateTaskContinuity(
   cwd: string, env: Env = process.env,

@@ -988,5 +988,25 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const sumOr = readBranchRoundSummary(fxOr.dir, fxOr.env, { base: 'main', claimedTaskId: 'OTHER-TASK' })!;
     expect(sumOr.carried_costs).toBeUndefined();
     expect(sumOr.rounds).toBe(1);
+
+    // 7n: Passing wrong --task MUST NOT bypass tamper holds when task record or predecessor artifacts are corrupted/deleted
+    const fxTm = makeFixture('feat/tamper-claim-v1');
+    fxTm.commitFile('src/tm.ts', 'export const tm = 1;\n', 'feat: tm');
+    seedThreeCleanRounds(fxTm, true);
+    expect(recordTaskSnapshot(fxTm.dir, fxTm.env, { taskId: 'TASK-TM', base: 'main' }).ok).toBe(true);
+    fxTm.git('checkout', '-qb', 'feat/tamper-claim-v2');
+    expect(recordTaskBranchTransition(fxTm.dir, fxTm.env, { taskId: 'TASK-TM', fromBranch: 'feat/tamper-claim-v1', toBranch: 'feat/tamper-claim-v2', base: 'main' }).ok).toBe(true);
+    const tmSlug = branchRoundsPath(fxTm.dir, fxTm.env).slug;
+    fs.unlinkSync(continuityPaths(fxTm.env, tmSlug).taskFile('TASK-TM'));
+    const evTm = evaluateTaskContinuity(fxTm.dir, fxTm.env, { base: 'main', claimedTaskId: 'WRONG-TASK' })!;
+    expect(evTm.status).toBe('ambiguous_fail_closed');
+    expect(evTm.active_holds.blocking_dispatch).toBe(true);
+    expect(evTm.active_holds.blocking_ship).toBe(true);
+    expect(evTm.decision.review_action).toBe('blocked_by_hold');
+
+    // 7o: Non-finite or negative cost/elapsed hints MUST be rejected by recordTaskSnapshot
+    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', reviewCostUsd: Number.NaN }).ok).toBe(false);
+    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', implCostUsd: Number.POSITIVE_INFINITY }).ok).toBe(false);
+    expect(recordTaskSnapshot(fxOr.dir, fxOr.env, { taskId: 'TASK-OR', base: 'main', elapsedWallSeconds: -1 }).ok).toBe(false);
   }, 120_000);
 });
