@@ -214,7 +214,7 @@ describe('abandon binds its target PR and redacts Capy ids (CAPY-1 qm#3983)', ()
 describe('visibility is read for the --repo a command publishes to (#4868 second-model review)', () => {
   const targetGh = (f: ShipFx) => f.gh([
     'if [ "$1" = repo ]; then case "$*" in *acme/pub*) echo PUBLIC;; *) echo PRIVATE;; esac; exit 0; fi',
-    `if [ "$1" = pr ] && [ "$2" = view ]; then echo '${VIEW_FEAT}'; exit 0; fi`,
+    `if [ "$1" = pr ] && [ "$2" = view ]; then printf '%s\\n' '${VIEW_FEAT}'; exit 0; fi`,
     'exit 0',
   ].join('\n'));
 

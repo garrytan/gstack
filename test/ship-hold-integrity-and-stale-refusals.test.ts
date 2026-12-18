@@ -2644,10 +2644,14 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     const fxWave = makeFixture('feat/p8-wave-states');
     const prevHomeW = process.env.HOME;
     const prevQueueRootW = process.env.GSTACK_QUEUE_ROOT;
+    const prevStateRootW = process.env.GSTACK_STATE_ROOT;
+    const prevGstackHomeW = process.env.GSTACK_HOME;
     const waveQueueDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p8-wave-q-'));
     cleanups.push(waveQueueDir);
     try {
       process.env.GSTACK_QUEUE_ROOT = waveQueueDir;
+      process.env.GSTACK_STATE_ROOT = waveQueueDir;
+      process.env.GSTACK_HOME = waveQueueDir;
       const bareOrigin = path.join(fxWave.root, 'origin-bare.git');
       fxWave.git(['init', '--bare', '-q', bareOrigin]);
       fxWave.git(['remote', 'add', 'origin', bareOrigin]);
@@ -2680,6 +2684,8 @@ describePosix('cross-cutting stop propagation, ceiling parity, and hold verifica
     } finally {
       if (prevHomeW === undefined) delete process.env.HOME; else process.env.HOME = prevHomeW;
       if (prevQueueRootW === undefined) delete process.env.GSTACK_QUEUE_ROOT; else process.env.GSTACK_QUEUE_ROOT = prevQueueRootW;
+      if (prevStateRootW === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRootW;
+      if (prevGstackHomeW === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevGstackHomeW;
     }
 
     // 8. newWave rejects cross-repo fork PRs BEFORE fetching refs/pull/<pr>/head into local git
