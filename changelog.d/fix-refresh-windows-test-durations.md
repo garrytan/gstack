@@ -1,2 +1,0 @@
-### Fixed
-- **Refresh Windows test duration seed for CI shard planning:** Updated `scripts/free-test-durations-windows.json` from the `windows-free-tests.yml` duration recording (run 50308863367), adding measured Windows timings for eight newly added Windows-safe test files while preserving prior passing timings for the three files that failed during recording, restoring shard-packing headroom well below the 720-second per-shard budget cap.
