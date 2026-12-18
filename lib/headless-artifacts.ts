@@ -346,16 +346,24 @@ export function ciBindingProblem(ci: unknown): string | undefined {
   const obj = ci as Record<string, unknown>;
   const checks = obj.checks && typeof obj.checks === 'object' && !Array.isArray(obj.checks)
     ? obj.checks as Record<string, unknown> : undefined;
-  for (const [src, keys] of [[obj, ['passed', 'failed', 'skipped', 'pending', 'pass', 'fail']], ...(checks ? [[checks, ['pass', 'fail', 'pending', 'skipped']] as const] : [])] as const) {
+  for (const [src, keys] of [[obj, ['passed', 'failed', 'skipped', 'pending', 'pass', 'fail']], ...(checks ? [[checks, ['pass', 'passed', 'fail', 'failed', 'pending', 'skipped']] as const] : [])] as const) {
     for (const k of keys) {
       const v = src[k];
       if (v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) return `ci.${k} must be a non-negative integer`;
     }
   }
-  const rawState = typeof obj.state === 'string' ? obj.state : (typeof obj.status === 'string' ? obj.status : undefined);
-  const state = rawState?.trim().toLowerCase();
+  const rawStateField = typeof obj.state === 'string' && obj.state.trim() ? obj.state.trim() : undefined;
+  const rawStatusField = typeof obj.status === 'string' && obj.status.trim() ? obj.status.trim() : undefined;
+  if (rawStateField && rawStatusField && CI_PASS_STATES.has(rawStateField.toLowerCase()) !== CI_PASS_STATES.has(rawStatusField.toLowerCase())) {
+    return `ci reports contradictory state=${rawStateField} and status=${rawStatusField}`;
+  }
+  const rawState = rawStateField ?? rawStatusField;
+  const state = rawState?.toLowerCase();
   if (state && CI_PASS_STATES.has(state)) {
-    const failed = (typeof obj.failed === 'number' ? obj.failed : 0) + (typeof obj.fail === 'number' ? obj.fail : 0) + (checks && typeof checks.fail === 'number' ? checks.fail : 0);
+    const failed = (typeof obj.failed === 'number' ? obj.failed : 0)
+      + (typeof obj.fail === 'number' ? obj.fail : 0)
+      + (checks && typeof checks.fail === 'number' ? checks.fail : 0)
+      + (checks && typeof checks.failed === 'number' ? checks.failed : 0);
     const pending = (typeof obj.pending === 'number' ? obj.pending : 0) + (checks && typeof checks.pending === 'number' ? checks.pending : 0);
     if (failed > 0) return `ci reports state=${rawState} with failed=${failed}`;
     if (pending > 0) return `ci reports state=${rawState} with pending=${pending}`;

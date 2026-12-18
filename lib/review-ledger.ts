@@ -66,6 +66,7 @@ export interface SentBindingOptions {
   subagent?: string;
   expectedBytes?: number;
   atomic?: boolean;
+  preflight?: boolean;
 }
 
 function normalizeSentTreeSha(raw: unknown): string | null {
@@ -132,7 +133,7 @@ export function recordSent(
   if (!subagentOk) reasons.push('invalid_subagent_binding');
   const ok = shaOk && bytesOk && treeOk && subagentOk;
   const reason = reasons.length ? reasons.join(',') : undefined;
-  appendEvent(ledger, {
+  if (!(ok && binding?.preflight)) appendEvent(ledger, {
     event: 'sent',
     reader,
     sha256: sent,

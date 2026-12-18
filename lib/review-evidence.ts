@@ -4,7 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { dirname, join, relative, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { branchKey } from './approval-record';
-import { readLedger, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, readLedger, verify as verifyReviewLedger } from './review-ledger';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
@@ -470,8 +470,16 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not p<N>`));
   }
   const passNum = Number(passMatch[1]);
-  const outDir = typeof mf.out === 'string' && mf.out.trim() ? resolve(mf.out) : dirname(mfPath);
-  const ledgerFile = explicitLedgerPath ? resolve(explicitLedgerPath) : resolve(mf.ledger);
+  const canon = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const outDir = resolve(dirname(mfPath));
+  if (typeof mf.out === 'string' && mf.out.trim() && canon(resolve(mf.out)) !== canon(outDir)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: mf.out (${mf.out}) does not match manifest directory ${outDir}`));
+  }
+  const mfLedgerFile = resolve(mf.ledger);
+  const ledgerFile = explicitLedgerPath ? resolve(explicitLedgerPath) : mfLedgerFile;
+  if (explicitLedgerPath && canon(ledgerFile) !== canon(mfLedgerFile)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: does not match manifest ledger ${mfLedgerFile}`));
+  }
   let ledgerStat;
   try { ledgerStat = lstatSync(ledgerFile); } catch (e: any) {
     throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `review-ledger ${ledgerFile}: ${e?.message ?? 'missing'}`));
@@ -504,8 +512,8 @@ function deriveFromVerifiedManifest(
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`));
     }
     const rTree = normTreeSha(rend.tree) ?? normTreeSha(r.tree);
-    if (expectedTree && rTree && rTree !== expectedTree) {
-      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} tree ${rTree.slice(0, 12)} does not match checkout ${expectedTree.slice(0, 12)}`));
+    if (expectedTree && (!rTree || rTree !== expectedTree)) {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} tree ${rTree ? rTree.slice(0, 12) : 'missing'} does not match checkout ${expectedTree.slice(0, 12)}`));
     }
   }
   const mergedFile = typeof mf.merged === 'string' && mf.merged.trim() ? resolve(mf.merged) : join(outDir, 'merged.jsonl');
@@ -517,7 +525,13 @@ function deriveFromVerifiedManifest(
     }
     mergedHasLines = readFileSync(mergedFile, 'utf8').trim().length > 0;
   }
-  if (mergedHasLines && !events.some(e => e.event === 'judge' && e.ok === true)) {
+  let ledgerOpenBlockers: Array<{ id: string; locus: string | null }> = [];
+  try {
+    ledgerOpenBlockers = ledgerBlockers(ledgerFile);
+  } catch (e: any) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: ${e?.message ?? 'cannot verify blockers'}`));
+  }
+  if ((mergedHasLines || ledgerOpenBlockers.length > 0) && !events.some(e => e.event === 'judge' && e.ok === true)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing judge verification`));
   }
   const derivedVia = typeof mf.via === 'string' && mf.via.trim() ? mf.via.trim() : 'ship';
@@ -529,13 +543,16 @@ function deriveFromVerifiedManifest(
   }
   const out = { ...rec };
   if (out.skill === undefined) out.skill = skillName;
-  if (out.findings === undefined && !derivedRows && !mergedHasLines) out.findings = [];
-  if (mergedHasLines && !derivedRows && !Array.isArray(out.findings)) {
+  if (out.findings === undefined && !derivedRows && !mergedHasLines && ledgerOpenBlockers.length === 0) out.findings = [];
+  if ((mergedHasLines || ledgerOpenBlockers.length > 0) && !derivedRows && !Array.isArray(out.findings)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: merged.jsonl has findings; pass --findings <file> or findings array`));
   }
-  const openBlocking = derivedRows
-    ? derivedRows.some(f => holdsOpen(f))
-    : (Array.isArray(out.findings) ? out.findings.some(f => holdsOpen(f)) : false);
+  const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
+  const providedOpenCount = providedRows.filter(f => holdsOpen(f)).length;
+  if (ledgerOpenBlockers.length > 0 && (providedRows.length < ledgerOpenBlockers.length || providedOpenCount < ledgerOpenBlockers.length)) {
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${ledgerOpenBlockers.length} unclosed blocker(s), but findings only account for ${providedOpenCount} open blocker(s)`));
+  }
+  const openBlocking = ledgerOpenBlockers.length > 0 || providedOpenCount > 0;
   const derivedMeta: Record<string, unknown> = {
     via: derivedVia,
     pass: passNum,

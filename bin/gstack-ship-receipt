@@ -1330,10 +1330,13 @@ type PregateField = { pregate: string; requires_remote?: string[]; flaky_excepti
 function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: string, base?: string, opts?: { requireExactHead?: boolean }): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
   const v = verifyPregate(repoRoot, file, undefined, base);
   if (!v.ok) return { ok: false, errors: [{ code: v.code!, message: v.message ?? 'pregate is not current' }] };
-  if (opts?.requireExactHead && typeof file.head === 'string' && file.head.trim()) {
-    const pgHead = file.head.trim().toLowerCase();
+  if (opts?.requireExactHead) {
+    const pgHead = typeof file.head === 'string' ? file.head.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{12,64}$/i.test(pgHead)) {
+      return { ok: false, errors: [{ code: 'PREGATE_STALE', message: 'pregate.json is missing a valid head commit' }] };
+    }
     const wantHead = head.toLowerCase();
-    const matches = pgHead === wantHead || (pgHead.length >= 12 && wantHead.length >= 12 && (wantHead.startsWith(pgHead) || pgHead.startsWith(wantHead)));
+    const matches = pgHead === wantHead || (wantHead.length >= 12 && (wantHead.startsWith(pgHead) || pgHead.startsWith(wantHead)));
     if (!matches) {
       return { ok: false, errors: [{ code: 'PREGATE_STALE', message: `pregate.json head (${pgHead.slice(0, 12)}) does not match receipt head (${wantHead.slice(0, 12)})` }] };
     }
@@ -1888,7 +1891,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     try { rawLocal = fs.readFileSync(defaultOut); } catch { rawLocal = null; }
     const parsedLocal = rawLocal ? parsePregateJson(rawLocal.toString('utf8'), defaultOut) : null;
     if (parsedLocal?.file && isAuthoritativeForChannel(parsedLocal.file, process.env)) {
-      const existing = pregateFieldFromRecord(repoRoot, parsedLocal.file, head, baseBranch);
+      const existing = pregateFieldFromRecord(repoRoot, parsedLocal.file, head, baseBranch, { requireExactHead: true });
       if (existing.ok && (!headTree || parsedLocal.file.tree === headTree)) {
         return { ok: true, field: existing.field, file: defaultOut };
       }
@@ -1964,7 +1967,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     fs.rmSync(cleanupDir, { recursive: true, force: true });
     return { ok: false, message: `gstack-pregate run --allow-repo-commands verified tree ${parsedOut.file.tree.slice(0, 12)}, not carried HEAD tree ${headTree.slice(0, 12)}; rerun carry` };
   }
-  const read = pregateFieldFromRecord(repoRoot, parsedOut.file, head, baseBranch);
+  const read = pregateFieldFromRecord(repoRoot, parsedOut.file, head, baseBranch, { requireExactHead: true });
   if (!read.ok) {
     fs.rmSync(cleanupDir, { recursive: true, force: true });
     return { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim() };
@@ -2574,28 +2577,34 @@ function cmdVerify(rest: string[], json: boolean): number {
       });
     }
   }
+  const cwdRoot = git(['rev-parse', '--show-toplevel']);
+  const argRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null;
+  const verifyRoot = cwdRoot ?? argRoot;
+  const treeRoot = (argRoot && rawRecHead && git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], argRoot))
+    ? argRoot
+    : (cwdRoot ?? argRoot);
   if (headArg !== undefined) {
-    const expectedHead = headArg.toLowerCase();
-    const matchesArg = rawRecHead === expectedHead
-      || (rawRecHead.length >= 12 && expectedHead.length >= 12 && (expectedHead.startsWith(rawRecHead) || rawRecHead.startsWith(expectedHead)));
+    const resolvedArg = (treeRoot && headArg.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${headArg}^{commit}`], treeRoot)?.toLowerCase() : null) ?? headArg.toLowerCase();
+    const resolvedRec = (treeRoot && rawRecHead && rawRecHead.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() : null) ?? rawRecHead;
+    const matchesArg = resolvedRec === resolvedArg
+      || (resolvedRec.length >= 7 && resolvedArg.length >= 7 && (resolvedArg.startsWith(resolvedRec) || resolvedRec.startsWith(resolvedArg)));
     if (!matchesArg) {
       liveHeadMismatch.push({
         field: 'head',
-        expected: expectedHead,
+        expected: resolvedArg,
         actual: receiptObj.head,
-        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match expected --head (${expectedHead.slice(0, 12)})`,
+        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match expected --head (${resolvedArg.slice(0, 12)})`,
       });
     }
   }
-  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
   const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
     ? liveHead
-    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
-        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
+    : (treeRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
+        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() ?? rawRecHead)
         : rawRecHead);
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
-  if (verifyRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
-    const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], verifyRoot)?.toLowerCase() ?? null;
+  if (treeRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
+    const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], treeRoot)?.toLowerCase() ?? null;
     if (actualTree && (!recTreeStr || recTreeStr !== actualTree)) {
       liveHeadMismatch.push({
         field: 'head_tree',

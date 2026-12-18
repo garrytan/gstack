@@ -28,6 +28,7 @@ import { isPersistedRollbackActive } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
+import { ledgerBlockers } from './review-ledger';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -511,24 +512,40 @@ function isZeroReaderUnstartedManifest(
   return !anyDispatchedInManifest && !hasLogStarts && !hasSweeps;
 }
 
-function readMergedBlockingFingerprints(mergedPath: string | undefined): string[] {
-  if (!mergedPath || !fs.existsSync(mergedPath)) return [];
-  try {
-    const lines = fs.readFileSync(mergedPath, 'utf8').split('\n').filter(l => l.trim());
-    const out: string[] = [];
-    for (const line of lines) {
-      try {
-        const row = JSON.parse(line) as Record<string, unknown>;
-        const fp = typeof row.fingerprint === 'string' && row.fingerprint.trim()
-          ? row.fingerprint.trim()
-          : (typeof row.id === 'string' && row.id.trim() ? row.id.trim() : '');
-        if (fp && fp !== '?::') out.push(fp);
-      } catch { /* ignore malformed line */ }
-    }
-    return [...new Set(out)];
-  } catch {
-    return [];
+function readLedgerBlockingFingerprints(ledgerPath: string | undefined, mergedPath: string | undefined): { ok: true; blockers: string[] } | { ok: false } {
+  if (!ledgerPath || !fs.existsSync(ledgerPath)) return { ok: false };
+  let blockers: Array<{ id: string; locus: string | null }>;
+  try { blockers = ledgerBlockers(ledgerPath); } catch { return { ok: false }; }
+  if (blockers.length === 0) return { ok: true, blockers: [] };
+  const byId = new Map<string, string>();
+  if (mergedPath && fs.existsSync(mergedPath)) {
+    try {
+      for (const line of fs.readFileSync(mergedPath, 'utf8').split('\n').filter(l => l.trim())) {
+        try {
+          const row = JSON.parse(line) as Record<string, unknown>;
+          const id = typeof row.id === 'string' ? row.id.trim() : '';
+          if (!id) continue;
+          let fp = typeof row.fingerprint === 'string' && row.fingerprint.trim() ? row.fingerprint.trim() : '';
+          if (!fp && typeof row.raw === 'string' && row.raw.trim().startsWith('{')) {
+            try {
+              const parsed = JSON.parse(row.raw) as Record<string, unknown>;
+              if (typeof parsed.fingerprint === 'string' && parsed.fingerprint.trim()) fp = parsed.fingerprint.trim();
+              else if (typeof parsed.path === 'string' && typeof parsed.line === 'number' && typeof parsed.category === 'string') {
+                fp = `${parsed.path}:${parsed.line}:${parsed.category}`;
+              }
+            } catch { /* ignore non-JSON raw */ }
+          }
+          if (fp && fp !== '?::') byId.set(id, fp);
+        } catch { /* ignore malformed line */ }
+      }
+    } catch { /* ignore read error */ }
   }
+  const out: string[] = [];
+  for (const b of blockers) {
+    const fp = byId.get(b.id) ?? (b.locus && b.locus !== '?::' ? b.locus : b.id);
+    if (fp && fp !== '?::') out.push(fp);
+  }
+  return { ok: true, blockers: [...new Set(out)] };
 }
 
 function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; judgedClean?: boolean; zeroReaderUnstarted?: boolean; completedAt?: string; mergedOpen?: string[] } {
@@ -548,17 +565,25 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
   }
+  const resolveBlockers = (): { judgedClean: boolean; mergedOpen?: string[] } => {
+    const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
+    if (!r.ledger || !fs.existsSync(r.ledger)) return { judgedClean: mergedEmpty };
+    const checked = readLedgerBlockingFingerprints(r.ledger, r.merged);
+    if (!checked.ok) return { judgedClean: false };
+    if (checked.blockers.length === 0) return { judgedClean: true };
+    return { judgedClean: false, mergedOpen: checked.blockers };
+  };
   let events: Record<string, any>[] | undefined;
   if (r.ledger && fs.existsSync(r.ledger)) {
     events = readLedgerEvents(r.ledger);
     const judgeOk = [...events].reverse().find(e => e.event === 'judge' && e.ok === true);
     if (judgeOk) {
-      const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
+      const resolved = resolveBlockers();
       return {
         state: 'completed',
-        judgedClean: mergedEmpty,
+        judgedClean: resolved.judgedClean,
         completedAt: typeof judgeOk.at === 'string' ? judgeOk.at : undefined,
-        ...(mergedEmpty ? {} : { mergedOpen: readMergedBlockingFingerprints(r.merged) }),
+        ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
       };
     }
     if (!r.completed_at && isZeroReaderCancelledLedger(r.ledger, manifest, events)) {
@@ -569,16 +594,16 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if ([...latestByReader.values()].some(ev => ev === 'cancelled')) return { state: 'incomplete_retryable' };
   }
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
-    const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
     const latestAt = active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
+    const resolved = resolveBlockers();
     return {
       state: 'completed',
-      judgedClean: mergedEmpty,
+      judgedClean: resolved.judgedClean,
       completedAt: latestAt,
-      ...(mergedEmpty ? {} : { mergedOpen: readMergedBlockingFingerprints(r.merged) }),
+      ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
     };
   }
-  const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && isZeroReaderUnstartedManifest(r.ledger, manifest, events);
+  const zeroUnstarted = !r.completed_at && r.blocking_open.length === 0 && !r.unlocated_blocking && (!r.superseded_attempts || r.superseded_attempts.length === 0) && isZeroReaderUnstartedManifest(r.ledger, manifest, events);
   return { state: 'in_progress', ...(zeroUnstarted ? { zeroReaderUnstarted: true } : {}) };
 }
 

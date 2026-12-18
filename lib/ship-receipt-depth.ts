@@ -932,8 +932,8 @@ function changelogFragmentStamps(root: string, base: string, baseSha: string, fr
   const rules = productRulesFromPolicy(policy, [], policyAbsent);
   const excludeSet = new Set<string>([...candidates.map(c => c.path), ...AUTO_CARRY_GENERATED_DOC_PATHS]);
   const compareSince = plainSiblingDocsExcludedSince(root, base, from, since, excludeSet, policy);
-  const fromPatch = productPatchAgainstBase(root, rules, baseSha, from);
-  const sincePatch = productPatchAgainstBase(root, rules, baseSha, compareSince);
+  const fromPatch = productPatchAgainstBase(root, rules, baseSha, from, { allowAutoCarryGeneratedDocs: true });
+  const sincePatch = productPatchAgainstBase(root, rules, baseSha, compareSince, { allowAutoCarryGeneratedDocs: true });
   if (typeof fromPatch !== 'string' || typeof sincePatch !== 'string' || fromPatch !== sincePatch) return [];
 
   const mbFrom = git(root, ['merge-base', baseSha, from]);
@@ -957,6 +957,7 @@ function changelogFragmentStamps(root: string, base: string, baseSha: string, fr
     const text = buf.toString('utf8');
     const textToValidate = policyAbsent ? text.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '') : text;
     if ('code' in parseFragment(p, textToValidate)) continue;
+    if (policyAbsent && text.split('\n').some(l => usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)) || /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i.test(l))) continue;
     if (fragmentHasSecret(p, text)) continue;
     out.push(p);
   }
@@ -998,8 +999,8 @@ function autoCarryGeneratedDocStamps(root: string, base: string, baseSha: string
   const rules = productRulesFromPolicy(policy, [], policyAbsent);
   const excludeSet = new Set<string>([...candidates.map(c => c.path), ...fragmentStamps]);
   const compareSince = plainSiblingDocsExcludedSince(root, base, from, since, excludeSet, policy);
-  const fromPatch = productPatchAgainstBase(root, rules, baseSha, from);
-  const sincePatch = productPatchAgainstBase(root, rules, baseSha, compareSince);
+  const fromPatch = productPatchAgainstBase(root, rules, baseSha, from, { allowAutoCarryGeneratedDocs: true });
+  const sincePatch = productPatchAgainstBase(root, rules, baseSha, compareSince, { allowAutoCarryGeneratedDocs: true });
   if (typeof fromPatch !== 'string' || typeof sincePatch !== 'string' || fromPatch !== sincePatch) return [];
 
   const out: string[] = [];

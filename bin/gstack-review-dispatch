@@ -1149,10 +1149,11 @@ function main(): number {
   let reader = flag('--role') ? readerKey(flag('--role')!, flag('--name'), slice ? { index: Number(slice[1]), total: Number(slice[2]) } : undefined) : '';
   if (cmd === 'sent') {
     const mf = mfForSent;
+    const preflight = args.includes('--preflight');
     const subagent = flag('--subagent') ?? flag('--path');
     const treeFlag = flag('--tree');
     const queued = args.includes('--queued');
-    if (mf && (!subagent || !subagent.trim() || /[\s\x00-\x1f\x7f]/.test(subagent))) {
+    if (mf && !preflight && (!subagent || !subagent.trim() || /[\s\x00-\x1f\x7f]/.test(subagent))) {
       process.stderr.write('gstack-review-dispatch sent: --manifest requires a valid --subagent <id> (or --path <id>) for atomic dispatch binding\n');
       return EXIT.usage;
     }
@@ -1194,10 +1195,17 @@ function main(): number {
       const expectedTree = treeFlag ?? planReader?.tree ?? undefined;
       const r = recordSent(ledger, reader, sent, {
         ...(expectedTree !== undefined ? { tree: expectedTree } : {}),
-        ...(subagent !== undefined ? { subagent } : {}),
+        ...(!preflight && subagent !== undefined ? { subagent } : {}),
         ...(planReader?.bytes !== undefined ? { expectedBytes: planReader.bytes } : {}),
-        ...(mf ? { atomic: true } : {}),
+        ...(mf && !preflight ? { atomic: true } : {}),
+        ...(preflight ? { preflight: true } : {}),
       });
+      if (preflight) {
+        const bindInfo = `${r.tree ? ` tree=${r.tree.slice(0, 12)}` : ''}${r.reason ? ` reason=${r.reason}` : ''}`;
+        process.stdout.write(r.ok ? `BRIEF_PREFLIGHT: reader=${reader} sha256=${r.sent}${bindInfo} ok\n`
+          : `BRIEF_MISMATCH: reader=${reader} rendered=${r.rendered ?? 'none'} sent=${r.sent}${bindInfo} (dispatch the rendered file unchanged; this reader's review does not count)\n`);
+        return r.ok ? EXIT.ok : EXIT.fail;
+      }
       if (r.ok && mf && plan && planReader && subagent) {
         markReader(plan, planReader.reader, queued ? 'queued' : 'created', {
           path: subagent,

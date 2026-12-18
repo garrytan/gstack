@@ -133,24 +133,14 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (!moved) return { ok: false, reason: 'base_diff_unreadable' };
   if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
 
-  const ownCheck = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, moved.carried);
-  if (ownCheck) {
-    const ownDiff = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', '-z', fromCommit, ownCheck], {
-      cwd: opts.workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
-    });
-    if (ownDiff.status !== 0) return { ok: false, reason: 'delta_unreadable' };
-    const carriedSet = new Set(moved.carried);
-    const ownPaths = (ownDiff.stdout ?? '').split('\0').filter(p => p && !carriedSet.has(p));
-    if (ownPaths.some(p => isSecurityLockedCarryPath(p) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
-      return { ok: false, reason: 'non_docs_changed' };
-    }
-  }
-
   const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
   const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
 
   const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
+    if (paths.some(p => isSecurityLockedCarryPath(p) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
+      return { ok: false, reason: 'non_docs_changed', allowRuledFallback: false };
+    }
     const checkedPaths = [...new Set([...paths, ...stamps])];
     if (
       hasExecutableOrSpecialPath(opts.workdir, fromCommit, checkedPaths) ||

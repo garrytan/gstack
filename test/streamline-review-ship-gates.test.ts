@@ -48,6 +48,8 @@ import {
   isSecurityLockedCarryPath,
   stampPathsSince,
 } from '../lib/ship-receipt-depth';
+import { ciBindingProblem } from '../lib/headless-artifacts';
+import { productRulesFromPolicy, productSpec } from '../lib/ship-receipt-patch';
 import { renderReceiptBlock } from '../lib/ship-receipt';
 import { endClosedRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
@@ -876,5 +878,111 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(gate7D.allowed).toBe(true);
     expect(gate7D.convergenceRound).toBe(3);
     expect(c3.head).not.toBe(c2.head);
+  }, 60_000);
+
+  test('Pass 1 hardening regressions: manifest dir/ledger/blocker reconciliation, sent preflight, open budget guard, superseded attempts, fragment secret demotion, head/pregate/ci bindings', () => {
+    const f = makeRepo('feat/pass1-hardening');
+    const c1 = f.commitFiles({ 'src/app.ts': 'export const ok = true;\n' }, 'feat: app');
+
+    // 1. lib/review-evidence.ts: rejects tampered mf.out, mismatched --ledger, and empty findings when ledger has open blockers
+    const passDir = path.join(f.root, 'p1-hardening');
+    const otherDir = path.join(f.root, 'p1-other');
+    fs.mkdirSync(passDir, { recursive: true });
+    fs.mkdirSync(otherDir, { recursive: true });
+    const ledgerPath = path.join(passDir, 'review-ledger.jsonl');
+    const otherLedger = path.join(otherDir, 'review-ledger.jsonl');
+    const mergedPath = path.join(passDir, 'merged.jsonl');
+    const judgedPath = path.join(passDir, 'judged.jsonl');
+    const briefFile = path.join(passDir, 'brief.txt');
+    const outFile = path.join(passDir, 'out.txt');
+    const briefText = `Brief for tree ${c1.tree}\n`;
+    const replyText = `REVIEWED_TREE: ${c1.tree} ${f.repo}\nREVIEW_VERDICT: blocking=1 at=src/app.ts:1\n${JSON.stringify({ severity: 'CRITICAL', confidence: 9, path: 'src/app.ts', line: 1, category: 'cross-cutting', summary: 'real blocker', fix: 'fix real blocker', fingerprint: 'src/app.ts:1:cross-cutting', specialist: 'cross-cutting' })}\n`;
+    fs.writeFileSync(briefFile, briefText);
+    fs.writeFileSync(outFile, replyText);
+    const briefSha = promptHash(briefText);
+    appendEvent(ledgerPath, { event: 'rendered', reader: 'red-team', role: 'red-team', sha256: briefSha, bytes: Buffer.byteLength(briefText, 'utf8'), file: briefFile, tree: `${c1.tree} ${f.repo}` });
+    expect(recordSent(ledgerPath, 'red-team', briefText, { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+    const collected = collectLedger(ledgerPath, 'red-team', replyText, mergedPath, outFile);
+    expect(collected.lines.length).toBeGreaterThan(0);
+    const judgedLines = collected.lines.map(l => ({ id: l.id, severity: 'CRITICAL', reason: 'real blocker' }));
+    fs.writeFileSync(judgedPath, judgedLines.map(l => JSON.stringify(l)).join('\n') + '\n');
+    expect(recordJudgment(ledgerPath, collected.lines, judgedLines, judgedPath, mergedPath).ok).toBe(true);
+    fs.copyFileSync(ledgerPath, otherLedger);
+    const mfPath = path.join(passDir, 'pass-manifest.json');
+    const baseManifest = {
+      version: 1,
+      pass: 'p1',
+      out: passDir,
+      ledger: ledgerPath,
+      merged: mergedPath,
+      via: 'ship',
+      review_scope: 'frozen',
+      readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', sha256: briefSha, tree: c1.tree, path: '1' }],
+    };
+    const tok1 = runBin(f.repo, 'gstack-review-log', ['--start', 'review'], f.env).stdout.trim();
+    // Tampered mf.out pointing to another dir -> rejected
+    fs.writeFileSync(mfPath, JSON.stringify({ ...baseManifest, out: otherDir }, null, 2));
+    const badOut = runBin(f.repo, 'gstack-review-log', ['--finish', tok1, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'review', findings: [] })], f.env);
+    expect(badOut.status).not.toBe(0);
+    // Restore mf.out, pass mismatched --ledger -> rejected
+    fs.writeFileSync(mfPath, JSON.stringify(baseManifest, null, 2));
+    const badLedger = runBin(f.repo, 'gstack-review-log', ['--finish', tok1, '--manifest', mfPath, '--ledger', otherLedger, '--payload', JSON.stringify({ skill: 'review', findings: [] })], f.env);
+    expect(badLedger.status).not.toBe(0);
+    // Valid manifest + empty findings: [] while ledgerBlockers has open CRITICAL -> rejected
+    const badEmpty = runBin(f.repo, 'gstack-review-log', ['--finish', tok1, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'review', findings: [], status: 'clean', converged: true })], f.env);
+    expect(badEmpty.status).not.toBe(0);
+    expect(badEmpty.stderr + badEmpty.stdout).toContain('REVIEW_STATUS_MISMATCH');
+
+    // 2. gstack-review-dispatch sent --preflight: succeeds without writing a sent event on valid brief, fails closed on mismatch
+    const preDir = path.join(f.root, 'p1-preflight');
+    fs.mkdirSync(preDir, { recursive: true });
+    const preLedger = path.join(preDir, 'review-ledger.jsonl');
+    const preBrief = path.join(preDir, 'brief.txt');
+    const preSentOk = path.join(preDir, 'sent-ok.txt');
+    const preSentBad = path.join(preDir, 'sent-bad.txt');
+    const preMf = path.join(preDir, 'pass-manifest.json');
+    fs.writeFileSync(preBrief, briefText);
+    fs.writeFileSync(preSentOk, briefText);
+    fs.writeFileSync(preSentBad, briefText.slice(0, 8));
+    appendEvent(preLedger, { event: 'rendered', reader: 'red-team', role: 'red-team', sha256: briefSha, bytes: Buffer.byteLength(briefText, 'utf8'), file: preBrief, tree: `${c1.tree} ${f.repo}` });
+    fs.writeFileSync(preMf, JSON.stringify({
+      version: 1, pass: 'p1', out: preDir, ledger: preLedger, merged: path.join(preDir, 'merged.jsonl'),
+      readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'rendered', sha256: briefSha, bytes: Buffer.byteLength(briefText, 'utf8'), tree: c1.tree }],
+    }, null, 2));
+    const preOk = runBin(f.repo, 'gstack-review-dispatch', ['sent', '--preflight', '--ledger', preLedger, '--manifest', preMf, '--reader', 'red-team', '--role', 'red-team', '--sent', preSentOk, '--tree', c1.tree], f.env);
+    expect(preOk.status, preOk.stderr).toBe(0);
+    expect(preOk.stdout).toContain('BRIEF_PREFLIGHT:');
+    expect(fs.readFileSync(preLedger, 'utf8')).not.toContain('"event":"sent"');
+    const preBad = runBin(f.repo, 'gstack-review-dispatch', ['sent', '--preflight', '--ledger', preLedger, '--manifest', preMf, '--reader', 'red-team', '--role', 'red-team', '--sent', preSentBad, '--tree', c1.tree], f.env);
+    expect(preBad.status).not.toBe(0);
+    expect(preBad.stdout).toContain('BRIEF_MISMATCH');
+
+    // 3. lib/ship-run-live.ts: dead owner with open bound budget ledger is NOT auto-closed
+    const liveOwner = thisRunOwner();
+    const deadOwner = { machine: liveOwner!.machine, boot: liveOwner!.boot, pid: 999_993, start: 1, comm: 'dead-harness' };
+    expect(changeRunRecord(f.repo, 'preflight', 'run-open-budget', { owner: deadOwner }, { env: f.env }).ok).toBe(true);
+    const budgetDir = path.join(f.stateRoot, 'ship-runs', 'run-open-budget-ledger');
+    fs.mkdirSync(budgetDir, { recursive: true });
+    fs.writeFileSync(path.join(budgetDir, 'budget.json'), JSON.stringify({ kind: 'gstack-ship-budget', checkout: fs.realpathSync(f.repo), ship_run: 'run-open-budget', created_at: new Date().toISOString(), owner: deadOwner }, null, 2));
+    expect(endClosedRun(fs.realpathSync(f.repo), f.stateRoot, f.env)).toBeNull();
+    expect(readRunRecord(f.repo, undefined, f.env).kind).toBe('record');
+
+    // 4. lib/ship-receipt-patch.ts: productSpec demotes secret-bearing changelog.d/*.md to product & gates auto-carry generated docs
+    const c2 = f.commitFiles({
+      'changelog.d/leak.md': '### Added\n- API key: sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890\n',
+      'docs/context-bill.md': '# Context bill\n\nOffline estimate: 1200 tokens.\n',
+    }, 'docs: leak + context bill');
+    const rulesNoPolicy = productRulesFromPolicy(null, [], true);
+    const specCarry = productSpec(f.repo, rulesNoPolicy, c1.head, c2.head);
+    expect(specCarry?.changed.find(c => c.path === 'changelog.d/leak.md')?.class).toBe('product');
+    expect(specCarry?.changed.find(c => c.path === 'docs/context-bill.md')?.class).toBe('product');
+    const specStamp = productSpec(f.repo, rulesNoPolicy, c1.head, c2.head, undefined, { allowAutoCarryGeneratedDocs: true });
+    expect(specStamp?.changed.find(c => c.path === 'changelog.d/leak.md')?.class).toBe('product');
+    expect(specStamp?.changed.find(c => c.path === 'docs/context-bill.md')?.class).toBe('generated');
+
+    // 5. lib/headless-artifacts.ts: ciBindingProblem catches checks.failed > 0 and contradictory state/status
+    expect(ciBindingProblem({ state: 'passed', checks: { passed: 5, failed: 1 } })).toContain('failed=1');
+    expect(ciBindingProblem({ state: 'passed', status: 'failed' })).toContain('contradictory');
+    expect(ciBindingProblem({ state: 'passed', status: 'success', checks: { passed: 5, failed: 0, pending: 0 } })).toBeUndefined();
   }, 60_000);
 });
