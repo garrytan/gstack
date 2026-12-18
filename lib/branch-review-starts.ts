@@ -158,7 +158,8 @@ function hasUnlocatedVoiceIssue(row: Record<string, any>, outsideDiff?: (p: stri
   if (typeof row.findings_open === 'number' && row.findings_open > openTotal) return true;
   if (typeof row.unresolved === 'number' && row.unresolved > openTotal) return true;
   if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
-  if (typeof row.issues_found === 'number' && row.issues_found > recordedTotal) return true;
+  const infoCount = typeof row.informational === 'number' && Number.isFinite(row.informational) && row.informational >= 0 ? row.informational : 0;
+  if (typeof row.issues_found === 'number' && (row.issues_found - infoCount) > recordedTotal) return true;
   if (typeof row.findings_total === 'number' && row.findings_total > list.length) return true;
   if (rawSt === 'issues_open' && openTotal === 0 && rowOpenBlockers(row, outsideDiff).length === 0) return true;
   return rawSt === 'issues_found' && list.length === 0 && rowOpenBlockers(row, outsideDiff).length === 0;
