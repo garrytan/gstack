@@ -8,7 +8,7 @@ import { ledgerBlockers, readerKey, readLedger, verify as verifyReviewLedger } f
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
-import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
+import { extractPassNumber, isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { thisRunOwner } from './ship-run-record';
@@ -342,7 +342,7 @@ export interface DispatchArtifactOptions {
 }
 
 const VALID_SHIP_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
-const PASS_NUM_RE = /^p([1-9]\d*)(-voices)?$/i;
+const PASS_ID_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const TREE_HEX_RE = /^[0-9a-f]{40,64}$/i;
 
 function normTreeSha(raw: unknown): string | null {
@@ -499,11 +499,13 @@ function deriveFromVerifiedManifest(
   if (!isAuthoritativeForChannel(mf, env)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: tool provenance channel does not match current session`));
   }
-  const passMatch = PASS_NUM_RE.exec(mf.pass.trim());
-  if (!passMatch || (passMatch[2] && mf.voices_only !== true)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not p<N>${mf.voices_only === true ? ' (or p<N>-voices)' : ''}`));
+  const passRaw = mf.pass.trim();
+  const hasVoicesSuffix = /(?:^|[-_])voices$/i.test(passRaw);
+  const extractedPass = PASS_ID_RE.test(passRaw) ? extractPassNumber(passRaw) : null;
+  if (extractedPass === null || (hasVoicesSuffix && mf.voices_only !== true)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not a valid pass id${mf.voices_only === true ? '' : ' (or uses -voices without voices_only=true)'}`));
   }
-  const passNum = Number(passMatch[1]);
+  const passNum = extractedPass;
   const canon = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
   const outDir = resolve(dirname(mfPath));
   if (typeof mf.out === 'string' && mf.out.trim() && canon(resolve(mf.out)) !== canon(outDir)) {

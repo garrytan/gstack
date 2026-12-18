@@ -399,7 +399,7 @@ export function quarantineStage(m: Manifest, stage: Stage, attempt: number): { q
     Object.assign(r, { quarantined: { file, at: new Date().toISOString() }, output: undefined });
     lines.push(`QUARANTINED: reader=${r.reader} file=${file} findings_removed=${ids.length}`);
     if (attempt > 1) continue;
-    const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, ...plan } = r;
+    const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, sent_tree: _st, sent_brief_sha256: _sbs, ...plan } = r;
     const next: PassReader = { ...plan, reader: `${r.reader}#2`, title: `${r.title}#2`, state: 'planned', attempt: 2 };
     r.superseded_by = next.reader;
     reruns.push(next);

@@ -61,6 +61,18 @@ export function parsePassQualifiedLedgerId(raw: string): ParsedLedgerId | null {
 }
 
 /** Whether `raw` is a syntactically well-formed bare merged.jsonl id (no whitespace, colon, traversal, or empty segments). */
+/** Extract the pass number from pass IDs like "1", "p1", "pass-1", "pass_2", "p1-ro", "p2r", "p2-cur", or "<run>-p1". */
+export function extractPassNumber(passId: string | undefined): number | null {
+  if (!passId) return null;
+  const norm = passId.trim().toLowerCase();
+  if (/^[1-9]\d*$/.test(norm)) return Number(norm);
+  let last: number | null = null;
+  const re = /(?:^|[-_])(?:p|pass[-_]?)([1-9]\d*)r?(?=$|[-_])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(norm)) !== null) last = Number(m[1]);
+  return last;
+}
+
 export function isWellFormedBareLedgerId(raw: string): boolean {
   if (!raw || /[:\s\x00-\x1f\x7f]/.test(raw)) return false;
   if (raw.startsWith('/') || raw.endsWith('/') || raw.includes('//')) return false;

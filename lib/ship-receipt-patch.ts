@@ -178,10 +178,9 @@ const FRAGMENT_CURRENCY_RE = /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:
 export function isSafeChangelogFragmentContent(p: string, text: string, policyAbsent: boolean): boolean {
   const norm = text.replace(/\r\n/g, '\n');
   let bodyForParse = norm;
-  if (policyAbsent) {
-    if (norm.startsWith('---\n')) {
-      const m = BENIGN_SECTION_FRONTMATTER_RE.exec(norm);
-      if (!m) return false;
+  if (policyAbsent && norm.startsWith('---\n')) {
+    const m = BENIGN_SECTION_FRONTMATTER_RE.exec(norm);
+    if (m) {
       bodyForParse = norm.slice(m[0].length);
       if (bodyForParse.startsWith('---\n')) return false;
     }

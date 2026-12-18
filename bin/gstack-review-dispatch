@@ -1075,6 +1075,7 @@ function resumeStage(): number {
   if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
   r.state = 'planned';
   r.resume_attempts = check.attempt;
+  r.title = `${r.title.replace(/ r\d+$/, '')} r${check.attempt}`;
   appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
   renderReader(m, r, sectionTextsAll(ROOT), branchDiff);
   writeManifest(file, m);

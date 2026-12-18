@@ -15,6 +15,8 @@ import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
+import { extractPassNumber } from './review-ledger-id';
+export { extractPassNumber };
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -821,18 +823,6 @@ export function normalizePassId(passId: string): string {
   const norm = passId.trim().toLowerCase();
   if (/^[1-9]\d*$/.test(norm)) return `p${norm}`;
   return norm.replace(/(^|[-_])pass[-_]?([1-9]\d*)(?=$|[-_])/g, '$1p$2');
-}
-
-/** Extract the pass number from pass IDs like "1", "p1", "pass-1", "pass_2", "p2r", "p2-cur", or "<run>-p1". */
-export function extractPassNumber(passId: string | undefined): number | null {
-  if (!passId) return null;
-  const norm = passId.trim().toLowerCase();
-  if (/^[1-9]\d*$/.test(norm)) return Number(norm);
-  let last: number | null = null;
-  const re = /(?:^|[-_])(?:p|pass[-_]?)([1-9]\d*)r?(?=$|[-_])/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(norm)) !== null) last = Number(m[1]);
-  return last;
 }
 
 /** Match a dispatch pass_id against a numeric review-log pass (including "<run>-pN" and external priors). */

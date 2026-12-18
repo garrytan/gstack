@@ -1846,6 +1846,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const updatedMf = JSON.parse(fs.readFileSync(rMfPath, 'utf8'));
       const resumedR = updatedMf.readers.find((x: any) => x.reader === primaryR.reader)!;
       expect(resumedR.state).toBe('rendered');
+      expect(resumedR.title).toBe(primaryR.title + ' r1');
       expect(resumedR.path).toBeUndefined();
       expect(resumedR.sent_tree).toBeUndefined();
       expect(resumedR.sent_brief_sha256).toBeUndefined();
@@ -1956,6 +1957,92 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       })], fe.env);
       expect(rCrossChan.status).not.toBe(0);
       expect(rCrossChan.stdout + rCrossChan.stderr).toContain('ARTIFACT_SCHEMA');
+    }
+
+    // 11. Pass-6 regressions: non-bare pass IDs (p1-ro) in review-evidence, voices_only completion/failed detection in inspectDispatchRound, and valid bump:/important: changelog fragment frontmatter
+    {
+      // (a) isSafeChangelogFragmentContent accepts strict bump:/important: frontmatter under policyAbsent=true while rejecting arbitrary frontmatter keys
+      expect(isSafeChangelogFragmentContent('changelog.d/feat.md', '---\nbump: patch\nimportant: security\n---\n- Fix auth boundary\n', true)).toBe(true);
+      expect(isSafeChangelogFragmentContent('changelog.d/feat.md', '---\nsection: Added\n---\n- Add clean helper\n', true)).toBe(true);
+      expect(isSafeChangelogFragmentContent('changelog.d/feat.md', '---\nunknown_key: inject\n---\n- Bad frontmatter\n', true)).toBe(false);
+
+      // Dirty changelog.d fragment with bump:/important: frontmatter passes gstack-review-scope summary --reviewed-tree
+      fs.writeFileSync(path.join(fm.repo, 'changelog.d', 'bump-note.md'), '---\nbump: patch\nimportant: regression\n---\n- Fix dirty fragment carry\n');
+      const bumpDirty = runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env);
+      expect(bumpDirty.status, bumpDirty.stdout + bumpDirty.stderr).toBe(0);
+      expect(JSON.parse(bumpDirty.stdout).review_complete).toBe(true);
+      fs.unlinkSync(path.join(fm.repo, 'changelog.d', 'bump-note.md'));
+
+      // (b) Non-bare pass ID 'p1-ro' auto-captures pass:1 cleanly, while 'p1-voices' without voices_only=true is rejected
+      const fRo = makeRepo('feat/pass6-nonbare');
+      const roc1 = fRo.commitFiles({ 'src/ro.ts': 'export const ro = 1;\n' }, 'feat: ro');
+      const roOut = path.join(fRo.stateRoot, 'ship-runs', 'p1-ro');
+      fs.mkdirSync(roOut, { recursive: true });
+      const roLedger = path.join(roOut, 'review-ledger.jsonl');
+      const roMerged = path.join(roOut, 'merged.jsonl');
+      const roBrief = path.join(roOut, 'specialist.brief.md');
+      fs.writeFileSync(roBrief, 'ro brief');
+      const roSha = promptHash('ro brief');
+      appendEvent(roLedger, { event: 'rendered', reader: 'specialist', file: roBrief, sha256: roSha, tree: roc1.tree + ' ' + fRo.repo });
+      expect(recordSent(roLedger, 'specialist', 'ro brief', { subagent: '1', tree: roc1.tree, atomic: true }).ok).toBe(true);
+      const roOutTxt = path.join(roOut, 'specialist.out.txt');
+      const roBody = 'REVIEWED_TREE: ' + roc1.tree + ' ' + fRo.repo + '\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n';
+      fs.writeFileSync(roOutTxt, roBody);
+      const roCol = collectLedger(roLedger, 'specialist', roBody, roMerged, roOutTxt);
+      const roJudged = path.join(roOut, 'judged.jsonl');
+      fs.writeFileSync(roJudged, '');
+      expect(recordJudgment(roLedger, roCol.lines, [], roJudged, roMerged).ok).toBe(true);
+      const roMfPath = path.join(roOut, 'pass-manifest.json');
+      fs.writeFileSync(roMfPath, JSON.stringify({
+        version: 1, pass: 'p1-ro', out: roOut, ledger: roLedger, merged: roMerged,
+        readers: [{ reader: 'specialist', role: 'specialist', stage: 'primary', state: 'collected', sha256: roSha, tree: roc1.tree + ' ' + fRo.repo }],
+      }));
+      const tokRo = runBin(fRo.repo, 'gstack-review-log', ['--start', 'review'], fRo.env).stdout.trim();
+      const resRo = runBin(fRo.repo, 'gstack-review-log', ['--finish', tokRo, '--manifest', roMfPath, '--payload', JSON.stringify({ skill: 'review' })], fRo.env);
+      expect(resRo.status, resRo.stdout + resRo.stderr).toBe(0);
+
+      fs.writeFileSync(roMfPath, JSON.stringify({
+        version: 1, pass: 'p1-voices', out: roOut, ledger: roLedger, merged: roMerged,
+        readers: [{ reader: 'specialist', role: 'specialist', stage: 'primary', state: 'collected', sha256: roSha, tree: roc1.tree + ' ' + fRo.repo }],
+      }));
+      const tokBadV = runBin(fRo.repo, 'gstack-review-log', ['--start', 'review'], fRo.env).stdout.trim();
+      const resBadV = runBin(fRo.repo, 'gstack-review-log', ['--finish', tokBadV, '--manifest', roMfPath, '--payload', JSON.stringify({ skill: 'review' })], fRo.env);
+      expect(resBadV.status).not.toBe(0);
+      expect(resBadV.stdout + resBadV.stderr).toContain('ARTIFACT_SCHEMA');
+
+      // (c) voices_only dispatch round transitions to clean/completed when all voice readers are collected and verified, and detects failed voice readers
+      const fVo = makeRepo('feat/pass6-voices-only');
+      const voc1 = fVo.commitFiles({ 'src/vo.ts': 'export const vo = 1;\n' }, 'feat: vo');
+      const voOut = path.join(fVo.stateRoot, 'ship-runs', 'p1-voices');
+      fs.mkdirSync(voOut, { recursive: true });
+      const voLedger = path.join(voOut, 'review-ledger.jsonl');
+      const voMerged = path.join(voOut, 'merged.jsonl');
+      const voBrief = path.join(voOut, 'outside-voice.brief.md');
+      fs.writeFileSync(voBrief, 'vo brief');
+      const voSha = promptHash('vo brief');
+      appendEvent(voLedger, { event: 'rendered', reader: 'outside-voice', file: voBrief, sha256: voSha, tree: voc1.tree + ' ' + fVo.repo });
+      expect(recordSent(voLedger, 'outside-voice', 'vo brief', { subagent: '1', tree: voc1.tree, atomic: true }).ok).toBe(true);
+      const voOutTxt = path.join(voOut, 'outside-voice.out.txt');
+      const voBody = 'REVIEWED_TREE: ' + voc1.tree + ' ' + fVo.repo + '\nREVIEW_VERDICT: blocking=0\nRecommendation: ship as-is\nOUTSIDE_STATUS: model=anthropic/claude-opus-5-5 provider=host-subagent\n';
+      fs.writeFileSync(voOutTxt, voBody);
+      const voCol = collectLedger(voLedger, 'outside-voice', voBody, voMerged, voOutTxt);
+      const voJudged = path.join(voOut, 'judged.jsonl');
+      fs.writeFileSync(voJudged, '');
+      expect(recordJudgment(voLedger, voCol.lines, [], voJudged, voMerged).ok).toBe(true);
+      fs.writeFileSync(path.join(voOut, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, out: voOut, ledger: voLedger, merged: voMerged,
+        readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: voSha, tree: voc1.tree + ' ' + fVo.repo }],
+      }));
+      const voSum = readBranchRoundSummary(fVo.repo, fVo.env)!;
+      const voLed = readBranchRoundLedger(voSum.file, voSum.branch, voSum.slug);
+      voLed.rounds.push({
+        id: 'vo-r1', source: 'dispatch', round_kind: 'full', voices_only: true, head: voc1.head, tree: voc1.tree,
+        out: voOut, ledger: voLedger, merged: voMerged, started_at: new Date().toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [voLedger],
+      });
+      fs.mkdirSync(path.dirname(voSum.file), { recursive: true });
+      fs.writeFileSync(voSum.file, JSON.stringify(voLed, null, 2) + '\n', { mode: 0o600 });
+      const voAfter = readBranchRoundSummary(fVo.repo, fVo.env)!;
+      expect(voAfter.records.find(r => r.id === 'vo-r1')?.status).toBe('clean');
     }
   }, 120_000);
 });

@@ -205,11 +205,11 @@ function hasSecretInText(rel: string, text: string): boolean {
   return scan(text, { processEnv: {}, sourcePath: rel }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW');
 }
 
-function isSafeReleaseMetaBuffer(rel: string, buf: Buffer, cap: number): boolean {
+function isSafeReleaseMetaBuffer(rel: string, buf: Buffer, cap: number, policyAbsent: boolean): boolean {
   if (buf.length > cap || buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return false;
   const text = buf.toString('utf8');
   if (hasSecretInText(rel, text)) return false;
-  if (rel.startsWith('changelog.d/') && !isSafeChangelogFragmentContent(rel, text, true)) return false;
+  if (rel.startsWith('changelog.d/') && !isSafeChangelogFragmentContent(rel, text, policyAbsent)) return false;
   return true;
 }
 
@@ -227,7 +227,7 @@ function scanDiffAddedSecrets(scopeRoot: string, args: string[], fallbackRel: st
   return true;
 }
 
-function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string | undefined, liveHeadTree: string): boolean {
+function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string | undefined, liveHeadTree: string, resolvedBase: string): boolean {
   if (!scopeRoot || !rawReviewedTree || !liveHeadTree || liveHeadTree !== rawReviewedTree.toLowerCase()) return false;
   const stRes = git(['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall'], scopeRoot);
   if (!stRes.ok || !stRes.out) return false;
@@ -250,13 +250,19 @@ function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string |
     if (x === 'M' || x === 'A') stagedPaths.push(rel);
   }
   if (!dirtyPaths.length) return false;
+  let policyAbsent = true;
+  if (dirtyPaths.some(p => p.startsWith('changelog.d/'))) {
+    const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
+    if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
+    policyAbsent = !policyLoad.present;
+  }
   for (const rel of dirtyPaths) {
     const abs = path.join(scopeRoot, rel);
     try {
       const st = fs.lstatSync(abs);
       const cap = rel.startsWith('changelog.d/') ? MAX_RELEASE_FRAGMENT_BYTES : MAX_RELEASE_META_BYTES;
       if (!st.isFile() || st.isSymbolicLink() || (st.mode & 0o111) !== 0 || st.size > cap) return false;
-      if (!isSafeReleaseMetaBuffer(rel, fs.readFileSync(abs), cap)) return false;
+      if (!isSafeReleaseMetaBuffer(rel, fs.readFileSync(abs), cap, policyAbsent)) return false;
     } catch { return false; }
   }
   for (const rel of stagedPaths) {
@@ -270,7 +276,7 @@ function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string |
     const sizeRes = git(['cat-file', '-s', sm[1]!], scopeRoot);
     if (!sizeRes.ok || !/^\d+$/.test(sizeRes.out.trim()) || Number(sizeRes.out.trim()) > cap) return false;
     const rawBlob = spawnSync('git', ['cat-file', 'blob', sm[1]!], { cwd: scopeRoot, timeout: 30_000, maxBuffer: cap + 1024 });
-    if (rawBlob.status !== 0 || !rawBlob.stdout || !isSafeReleaseMetaBuffer(rel, rawBlob.stdout, cap)) return false;
+    if (rawBlob.status !== 0 || !rawBlob.stdout || !isSafeReleaseMetaBuffer(rel, rawBlob.stdout, cap, policyAbsent)) return false;
   }
   if (trackedPaths.length && !scanDiffAddedSecrets(scopeRoot, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'HEAD', '--', ...trackedPaths], trackedPaths[0]!)) return false;
   if (stagedPaths.length && !scanDiffAddedSecrets(scopeRoot, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '-U0', 'HEAD', '--', ...stagedPaths], stagedPaths[0]!)) return false;
@@ -319,7 +325,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
   const liveWorkdirClean = isWorkdirClean(process.cwd());
   const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], process.cwd()).out.trim().toLowerCase();
-  const effectiveWorkdirClean = liveWorkdirClean || isReleaseMetadataOnlyDirty(scopeRoot, rawReviewedTree, liveHeadTree);
+  const effectiveWorkdirClean = liveWorkdirClean || isReleaseMetadataOnlyDirty(scopeRoot, rawReviewedTree, liveHeadTree, resolvedBase);
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: process.cwd(),

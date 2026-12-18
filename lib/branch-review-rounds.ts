@@ -550,8 +550,11 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
   }
   if (!manifest?.readers) return { state: 'in_progress' };
-  const active = manifest.readers.filter(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by && x.stage !== 'voices');
-  const hasPendingVoices = manifest.readers.some(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by && x.stage === 'voices' && x.state !== 'collected');
+  const allActive = manifest.readers.filter(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by);
+  const nonVoiceActive = allActive.filter(x => x.stage !== 'voices');
+  const isVoicesOnlyManifest = r.voices_only === true || (manifest as { voices_only?: unknown }).voices_only === true;
+  const active = (isVoicesOnlyManifest || nonVoiceActive.length === 0) ? allActive : nonVoiceActive;
+  const hasPendingVoices = allActive.some(x => x.stage === 'voices' && x.state !== 'collected');
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
