@@ -478,16 +478,38 @@ export async function glOcclusion(P: Probes): Promise<ProbeFinding[]> {
 export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> {
   window.scrollTo(0, 0);
   const vw = innerWidth;
+  const key = Symbol.for('gstack.designLint.savedStyles');
+  type Saved = { raw: string | null; css: string; props: Array<[string, string, string, string]>; text: boolean; ring: boolean };
+  const g = window as unknown as Record<symbol, WeakMap<Element, Saved>>;
+  const store = g[key] || (g[key] = new WeakMap());
+  const shorthands: Record<string, string> = { '-webkit-text-stroke-width': '-webkit-text-stroke', 'text-decoration-color': 'text-decoration', 'outline-style': 'outline' };
+  const allProps = ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color', 'outline-style', 'box-shadow'];
   const els = items.map((item) => document.querySelector(item.path) as HTMLElement | null);
   els.forEach((el, i) => {
-    if (!el) return;
-    if (items[i].kind === 'text') { for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke', '0'], ['text-decoration-color', 'transparent']]) el.style.setProperty(k, v, 'important'); return; }
-    el.style.setProperty('outline-style', 'none', 'important');
-    el.style.setProperty('box-shadow', 'none', 'important');
+    if (!el || !el.style) return;
+    let entry = store.get(el);
+    if (!entry) {
+      const props: Array<[string, string, string, string]> = allProps.map((k) => {
+        const val = el.style.getPropertyValue(k);
+        const sh = !val ? shorthands[k] : '';
+        const shVal = sh ? el.style.getPropertyValue(sh) : '';
+        return sh && shVal
+          ? [k, sh, shVal, el.style.getPropertyPriority(sh)]
+          : [k, k, val, el.style.getPropertyPriority(k)];
+      });
+      entry = { raw: el.getAttribute('style'), css: el.style.cssText, props, text: false, ring: false };
+      store.set(el, entry);
+    }
+    const kind = items[i].kind === 'text' ? 'text' : 'ring';
+    entry[kind] = true;
+    const hideProps: Array<[string, string]> = kind === 'text'
+      ? [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']]
+      : [['outline-style', 'none'], ['box-shadow', 'none']];
+    for (const [k, v] of hideProps) el.style.setProperty(k, v, 'important');
   });
   return items.map((item, i) => {
     const el = els[i];
-    if (!el) return null;
+    if (!el || !el.style) return null;
     if (item.kind === 'text') {
       const r = el.getBoundingClientRect();
       const x = Math.max(0, r.left), y = Math.max(0, r.top + scrollY);
@@ -501,11 +523,58 @@ export function glHide(P: Probes, items: PixelItem[]): Array<SampleRect | null> 
 
 // sloplint-render pixelBehind's restore
 export function glRestore(P: Probes, items: PixelItem[]): number {
+  const key = Symbol.for('gstack.designLint.savedStyles');
+  type Saved = { raw: string | null; css: string; props: Array<[string, string, string, string]>; text: boolean; ring: boolean };
+  const g = window as unknown as Record<symbol, WeakMap<Element, Saved>>;
+  const store = g[key];
   let n = 0;
   for (const item of items) {
     const el = document.querySelector(item.path) as HTMLElement | null;
-    if (!el) continue;
-    for (const k of ['color', 'text-shadow', '-webkit-text-stroke', 'text-decoration-color', 'outline-style', 'box-shadow']) el.style.removeProperty(k);
+    if (!el || !el.style) continue;
+    const entry = store?.get(el);
+    const kind = item.kind === 'text' ? 'text' : 'ring';
+    if (entry && entry[kind]) {
+      entry[kind] = false;
+      const before = el.style.cssText;
+      if (entry.raw === null) {
+        // Flush Blink's lazy dirty inline-style attribute before removing it so no phantom style="" remains.
+        el.getAttribute('style');
+        el.removeAttribute('style');
+      } else {
+        el.setAttribute('style', entry.raw);
+      }
+      const blocked = entry.raw === null
+        ? el.style.cssText !== ''
+        : (before !== entry.css && el.style.cssText === before);
+      if (blocked) {
+        const kindKeys = kind === 'text'
+          ? ['color', 'text-shadow', '-webkit-text-stroke-width', 'text-decoration-color']
+          : ['outline-style', 'box-shadow'];
+        for (const [k, target, val, pri] of entry.props) {
+          if (!kindKeys.includes(k)) continue;
+          if (target !== k) {
+            el.style.removeProperty(k);
+            el.style.setProperty(target, val, pri);
+          } else if (val) {
+            el.style.setProperty(k, val, pri);
+          } else {
+            el.style.removeProperty(k);
+          }
+        }
+      } else {
+        if (entry.text) {
+          for (const [k, v] of [['color', 'transparent'], ['text-shadow', 'none'], ['-webkit-text-stroke-width', '0px'], ['text-decoration-color', 'transparent']] as const) {
+            el.style.setProperty(k, v, 'important');
+          }
+        }
+        if (entry.ring) {
+          for (const [k, v] of [['outline-style', 'none'], ['box-shadow', 'none']] as const) {
+            el.style.setProperty(k, v, 'important');
+          }
+        }
+      }
+      if (!entry.text && !entry.ring) store.delete(el);
+    }
     n++;
   }
   window.scrollTo(0, 0);
