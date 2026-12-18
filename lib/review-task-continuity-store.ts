@@ -236,11 +236,11 @@ export const isValidTaskId = (taskId: string | undefined): taskId is string => t
 export const taskKey = (taskId: string): string => `${sanitizeSlug(taskId).slice(0, 40) || 'task'}-${sha256(taskId).slice(0, 12)}`;
 
 export function gitOut(cwd: string, args: string[]): string | null {
-  const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd, encoding: 'utf8', timeout: 15_000, env: GIT_ENV });
+  const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024 * 1024, env: GIT_ENV });
   return r.status === 0 ? (r.stdout ?? '').trim() : null;
 }
 export function gitRawOut(cwd: string, args: string[]): Buffer | null {
-  const r = spawnSync('git', ['--no-replace-objects', ...args], { cwd, timeout: 20_000, env: GIT_ENV });
+  const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.quotePath=false', ...args], { cwd, timeout: 20_000, maxBuffer: 64 * 1024 * 1024, env: GIT_ENV });
   return r.status === 0 ? (Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(String(r.stdout ?? ''), 'utf8')) : null;
 }
 export function gitIsAncestor(cwd: string, ancestor: string, descendant: string): boolean {
@@ -319,6 +319,7 @@ export function continuityPaths(env: Env, slug: string) {
     tasksDir: path.join(root, 'tasks'),
     branchesDir: path.join(root, 'branches'),
     taskFile: (taskId: string) => path.join(root, 'tasks', `${taskKey(taskId)}${suffix}`),
+    stableTaskFile: (taskId: string) => path.join(root, 'tasks', `${taskKey(taskId)}.json`),
     branchFile: (branch: string) => path.join(root, 'branches', `${branchKey(branch)}${suffix}`),
     branchSnapshotFile: (branch: string) => path.join(root, 'branch-snapshots', `${branchKey(branch)}${suffix}`),
     stableBranchFile: (branch: string) => path.join(root, 'branches', `${branchKey(branch)}.json`),
@@ -333,45 +334,57 @@ export function branchSourceRels(branch: string) {
     approvals_rel: path.posix.join('approvals', `${key}.jsonl`),
   };
 }
-function isSafeUnderRoot(rootDir: string, filePath: string): boolean {
+export function lstatOrMissing(p: string): { exists: true; stat: fs.Stats } | { exists: false; enoent: boolean } {
+  try { return { exists: true, stat: fs.lstatSync(p) }; }
+  catch (e) { return { exists: false, enoent: (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' }; }
+}
+export function isSafeUnderRoot(rootDir: string, filePath: string): boolean {
   const rootAbs = path.resolve(rootDir), targetAbs = path.resolve(filePath);
   const rel = path.relative(rootAbs, targetAbs);
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
   let cur = rootAbs;
   for (const part of rel.split(path.sep)) {
     cur = path.join(cur, part);
-    if (!fs.existsSync(cur)) break;
-    try { if (fs.lstatSync(cur).isSymbolicLink()) return false; } catch { return false; }
+    const ls = lstatOrMissing(cur);
+    if (!ls.exists) { if (!ls.enoent) return false; break; }
+    if (ls.stat.isSymbolicLink()) return false;
   }
   return true;
 }
 export function readSafeJson<T>(rootDir: string, filePath: string): { ok: true; data: T } | { ok: false; reason: string } {
   if (!isSafeUnderRoot(rootDir, filePath)) return { ok: false, reason: 'unsafe_or_symlink_path' };
-  if (!fs.existsSync(filePath)) return { ok: false, reason: 'missing' };
+  const ls = lstatOrMissing(filePath);
+  if (!ls.exists) return { ok: false, reason: ls.enoent ? 'missing' : 'unreadable_or_corrupt_json' };
+  if (ls.stat.isSymbolicLink() || !ls.stat.isFile()) return { ok: false, reason: 'symlink_or_non_file' };
+  if (ls.stat.size > MAX_CONTINUITY_FILE_BYTES) return { ok: false, reason: 'oversize_file' };
   try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: 'symlink_or_non_file' };
-    if (st.size > MAX_CONTINUITY_FILE_BYTES) return { ok: false, reason: 'oversize_file' };
-    return { ok: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) as T };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'not_object' };
+    return { ok: true, data: parsed as T };
   } catch { return { ok: false, reason: 'unreadable_or_corrupt_json' }; }
 }
 export function writeSafeJsonAtomic(rootDir: string, filePath: string, value: unknown): void {
   if (!isSafeUnderRoot(rootDir, filePath)) throw new Error(`unsafe continuity path: ${filePath}`);
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 export function computeFileShaOrNull(
   rootDir: string, filePath: string, env?: Env,
   opts: { filterJsonlAuthoritative?: boolean; branchFilterId?: string; filterLedgerAuthoritative?: boolean } = {},
 ): { ok: true; sha: string | null } | { ok: false; reason: string } {
   if (!isSafeUnderRoot(rootDir, filePath)) return { ok: false, reason: 'unsafe_or_symlink_path' };
-  if (!fs.existsSync(filePath)) return { ok: true, sha: null };
+  const ls = lstatOrMissing(filePath);
+  if (!ls.exists) return ls.enoent ? { ok: true, sha: null } : { ok: false, reason: 'unreadable_file' };
+  if (ls.stat.isSymbolicLink() || !ls.stat.isFile()) return { ok: false, reason: 'symlink_or_non_file' };
+  if (ls.stat.size > MAX_CONTINUITY_FILE_BYTES * 4) return { ok: false, reason: 'oversize_file' };
   try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: 'symlink_or_non_file' };
-    if (st.size > MAX_CONTINUITY_FILE_BYTES * 4) return { ok: false, reason: 'oversize_file' };
     const buf = fs.readFileSync(filePath);
     if (opts.filterLedgerAuthoritative && env && !isLabSession(env)) {
       let parsed: Record<string, unknown>;
@@ -418,6 +431,7 @@ export function mutateTask<T>(cwd: string, env: Env, taskId: string, fn: (task: 
   const slug = claimSlugForWrite(cwd, env);
   const paths = continuityPaths(env, slug);
   const tf = paths.taskFile(taskId);
+  if (!isSafeUnderRoot(paths.stateRoot, tf)) return { ok: false, error: `unsafe continuity path: ${tf}` };
   try {
     const value = withLedgerFileLock(tf, () => {
       const now = new Date().toISOString();
@@ -453,15 +467,27 @@ export function captureBranchReviewSnapshot(
   const diffSha = mergeBase ? computeCanonicalDiffSha256(cwd, mergeBase, rev.head, rev.tree) : null;
   if (!mergeBase || !diffSha) return { ok: false, error: `unable to resolve merge-base/diff against ${baseRef}` };
   const paths = continuityPaths(env, slug), rels = branchSourceRels(branch), branchId = sha256(branch);
-  const revSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.review_log_rel), env, { filterJsonlAuthoritative: true, branchFilterId: branchId });
-  const ledSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.ledger_rel), env, { filterLedgerAuthoritative: true });
-  const convSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.convergence_rel), env);
-  const apprSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.approvals_rel), env, { filterJsonlAuthoritative: true });
+  const revSha = computeFileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.review_log_rel), env, { filterJsonlAuthoritative: true, branchFilterId: branchId });
+  const ledSha = computeFileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.ledger_rel), env, { filterLedgerAuthoritative: true });
+  const convSha = computeFileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.convergence_rel), env);
+  const apprSha = computeFileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.approvals_rel), env, { filterJsonlAuthoritative: true });
   if (!revSha.ok || !ledSha.ok || !convSha.ok || !apprSha.ok) return { ok: false, error: 'unsafe or unreadable predecessor review artifact' };
   const hasArtifacts = Boolean(revSha.sha || ledSha.sha);
   if (!hasArtifacts && !opts.allowEmptyArtifacts) return { ok: false, error: `branch ${branch} has no review artifacts to snapshot` };
-  const costHints = (opts.reviewCostUsd !== undefined || opts.implCostUsd !== undefined || opts.elapsedWallSeconds !== undefined)
-    ? { ...(opts.reviewCostUsd !== undefined ? { review_cost_usd: opts.reviewCostUsd } : {}), ...(opts.implCostUsd !== undefined ? { implementation_cost_usd: opts.implCostUsd } : {}), ...(opts.elapsedWallSeconds !== undefined ? { elapsed_wall_seconds: opts.elapsedWallSeconds } : {}) }
+  const snapFile = paths.branchSnapshotFile(branch);
+  if (!isSafeUnderRoot(paths.stateRoot, snapFile)) return { ok: false, error: `unsafe snapshot path: ${snapFile}` };
+  const prevAuto = readSafeJson<TaskSnapshotPointer>(paths.stateRoot, snapFile);
+  const prevAutoHints = prevAuto.ok && prevAuto.data.branch === branch && isAuthoritativeForChannel(prevAuto.data, env) ? prevAuto.data.cost_hints : undefined;
+  const effRev = opts.reviewCostUsd !== undefined ? opts.reviewCostUsd : prevAutoHints?.review_cost_usd;
+  const effImpl = opts.implCostUsd !== undefined ? opts.implCostUsd : prevAutoHints?.implementation_cost_usd;
+  const effWall = opts.elapsedWallSeconds !== undefined ? opts.elapsedWallSeconds : prevAutoHints?.elapsed_wall_seconds;
+  if ((opts.reviewCostUsd !== undefined && prevAutoHints?.review_cost_usd !== undefined && opts.reviewCostUsd < prevAutoHints.review_cost_usd)
+    || (opts.implCostUsd !== undefined && prevAutoHints?.implementation_cost_usd !== undefined && opts.implCostUsd < prevAutoHints.implementation_cost_usd)
+    || (opts.elapsedWallSeconds !== undefined && prevAutoHints?.elapsed_wall_seconds !== undefined && opts.elapsedWallSeconds < prevAutoHints.elapsed_wall_seconds)) {
+    return { ok: false, error: 'cannot lower recorded cost or elapsed hints on snapshot' };
+  }
+  const costHints = (effRev !== undefined || effImpl !== undefined || effWall !== undefined)
+    ? { ...(effRev !== undefined ? { review_cost_usd: effRev } : {}), ...(effImpl !== undefined ? { implementation_cost_usd: effImpl } : {}), ...(effWall !== undefined ? { elapsed_wall_seconds: effWall } : {}) }
     : undefined;
   const payload: Omit<TaskSnapshotPointer, 'snapshot_digest' | 'snapshot_id'> = {
     branch, slug, head: rev.head, tree: rev.tree, merge_base: mergeBase, base_ref: baseRef, diff_sha256: diffSha,
@@ -472,18 +498,40 @@ export function captureBranchReviewSnapshot(
   };
   const digest = hashSnapshotPayload(payload);
   const snapshot: TaskSnapshotPointer = { ...payload, snapshot_id: `snap-${digest.slice(0, 16)}`, snapshot_digest: digest };
-  const snapFile = paths.branchSnapshotFile(branch);
   withLedgerFileLock(snapFile, () => { writeSafeJsonAtomic(paths.stateRoot, snapFile, snapshot); });
   return { ok: true, snapshot, slug, hasArtifacts };
 }
 
+export function priorBranchCostFloor(task: TaskContinuityRecord | null, branch: string, env: Env): { review_cost_usd?: number; implementation_cost_usd?: number; elapsed_wall_seconds?: number } {
+  let rev: number | undefined, impl: number | undefined, wall: number | undefined;
+  for (const s of task?.snapshots ?? []) {
+    if (s.branch !== branch || !isAuthoritativeForChannel(s, env) || !s.cost_hints) continue;
+    if (typeof s.cost_hints.review_cost_usd === 'number') rev = rev === undefined ? s.cost_hints.review_cost_usd : Math.max(rev, s.cost_hints.review_cost_usd);
+    if (typeof s.cost_hints.implementation_cost_usd === 'number') impl = impl === undefined ? s.cost_hints.implementation_cost_usd : Math.max(impl, s.cost_hints.implementation_cost_usd);
+    if (typeof s.cost_hints.elapsed_wall_seconds === 'number') wall = wall === undefined ? s.cost_hints.elapsed_wall_seconds : Math.max(wall, s.cost_hints.elapsed_wall_seconds);
+  }
+  return { ...(rev !== undefined ? { review_cost_usd: rev } : {}), ...(impl !== undefined ? { implementation_cost_usd: impl } : {}), ...(wall !== undefined ? { elapsed_wall_seconds: wall } : {}) };
+}
+
 export function autoCaptureBranchSnapshot(cwd: string, env: Env = process.env, opts: { branch?: string; base?: string } = {}): void {
   try {
-    const res = captureBranchReviewSnapshot(cwd, env, opts);
+    const branch = resolveBranchName(cwd, opts.branch);
+    const slug = claimSlugForWrite(cwd, env);
+    const paths = continuityPaths(env, slug);
+    const bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, paths.branchFile(branch));
+    let floor: { review_cost_usd?: number; implementation_cost_usd?: number; elapsed_wall_seconds?: number } = {};
+    if (bRes.ok && isValidTaskId(bRes.data.task_id)) {
+      const tRes = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.taskFile(bRes.data.task_id));
+      if (tRes.ok) floor = priorBranchCostFloor(tRes.data, branch, env);
+    }
+    const res = captureBranchReviewSnapshot(cwd, env, {
+      ...opts,
+      ...(floor.review_cost_usd !== undefined ? { reviewCostUsd: floor.review_cost_usd } : {}),
+      ...(floor.implementation_cost_usd !== undefined ? { implCostUsd: floor.implementation_cost_usd } : {}),
+      ...(floor.elapsed_wall_seconds !== undefined ? { elapsedWallSeconds: floor.elapsed_wall_seconds } : {}),
+    });
     if (!res.ok || !res.hasArtifacts) return;
-    const paths = continuityPaths(env, res.slug);
-    const bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, paths.branchFile(res.snapshot.branch));
-    if (!bRes.ok || !isValidTaskId(bRes.data.task_id) || !fs.existsSync(paths.taskFile(bRes.data.task_id))) return;
+    if (!bRes.ok || !isValidTaskId(bRes.data.task_id) || !lstatOrMissing(paths.taskFile(bRes.data.task_id)).exists) return;
     mutateTask(cwd, env, bRes.data.task_id, task => {
       if (!task.snapshots.some(s => s.snapshot_digest === res.snapshot.snapshot_digest)) task.snapshots.push(res.snapshot);
     });
@@ -494,16 +542,20 @@ export function recordTaskSnapshot(cwd: string, env: Env = process.env, opts: { 
   const targetBranch = resolveBranchName(cwd, opts.branch);
   const mut = mutateTask(cwd, env, opts.taskId, task => {
     const hasPrevHop = (task.transitions ?? []).some(t => t.to_branch === targetBranch && isAuthoritativeForChannel(t, env));
-    const cap = captureBranchReviewSnapshot(cwd, env, { ...opts, allowEmptyArtifacts: hasPrevHop });
-    if (!cap.ok) throw new Error(cap.error);
-    const prevSame = [...task.snapshots].reverse().find(s => s.branch === cap.snapshot.branch && s.base_ref === cap.snapshot.base_ref && isAuthoritativeForChannel(s, env));
-    if (prevSame?.cost_hints) {
-      if ((opts.reviewCostUsd !== undefined && opts.reviewCostUsd < (prevSame.cost_hints.review_cost_usd ?? 0))
-        || (opts.implCostUsd !== undefined && opts.implCostUsd < (prevSame.cost_hints.implementation_cost_usd ?? 0))
-        || (opts.elapsedWallSeconds !== undefined && opts.elapsedWallSeconds < (prevSame.cost_hints.elapsed_wall_seconds ?? 0))) {
-        throw new Error('cannot lower recorded cost or elapsed hints on snapshot');
-      }
+    const floor = priorBranchCostFloor(task, targetBranch, env);
+    if ((opts.reviewCostUsd !== undefined && floor.review_cost_usd !== undefined && opts.reviewCostUsd < floor.review_cost_usd)
+      || (opts.implCostUsd !== undefined && floor.implementation_cost_usd !== undefined && opts.implCostUsd < floor.implementation_cost_usd)
+      || (opts.elapsedWallSeconds !== undefined && floor.elapsed_wall_seconds !== undefined && opts.elapsedWallSeconds < floor.elapsed_wall_seconds)) {
+      throw new Error('cannot lower recorded cost or elapsed hints on snapshot');
     }
+    const cap = captureBranchReviewSnapshot(cwd, env, {
+      ...opts,
+      allowEmptyArtifacts: hasPrevHop,
+      ...(opts.reviewCostUsd !== undefined ? { reviewCostUsd: opts.reviewCostUsd } : floor.review_cost_usd !== undefined ? { reviewCostUsd: floor.review_cost_usd } : {}),
+      ...(opts.implCostUsd !== undefined ? { implCostUsd: opts.implCostUsd } : floor.implementation_cost_usd !== undefined ? { implCostUsd: floor.implementation_cost_usd } : {}),
+      ...(opts.elapsedWallSeconds !== undefined ? { elapsedWallSeconds: opts.elapsedWallSeconds } : floor.elapsed_wall_seconds !== undefined ? { elapsedWallSeconds: floor.elapsed_wall_seconds } : {}),
+    });
+    if (!cap.ok) throw new Error(cap.error);
     task.snapshots.push(cap.snapshot);
     return cap.snapshot;
   });
@@ -566,8 +618,18 @@ export function recordExactHeadApproval(cwd: string, env: Env = process.env, opt
 export function verifySnapshotIntegrity(
   cwd: string, env: Env, stateRoot: string, slug: string, snap: TaskSnapshotPointer, opts: { allowEmptyViaPredecessorHop?: boolean } = {},
 ): { ok: true } | { ok: false; reason: string } {
+  if (!snap || typeof snap !== 'object' || Array.isArray(snap)) return { ok: false, reason: 'malformed_snapshot' };
   if (!isAuthoritativeForChannel(snap, env)) return { ok: false, reason: 'lab_snapshot_non_authoritative' };
+  if (snap.slug !== slug || typeof snap.branch !== 'string' || !snap.branch.trim()) return { ok: false, reason: 'snapshot_slug_or_branch_mismatch' };
+  if (!snap.source_digests || typeof snap.source_digests !== 'object' || Array.isArray(snap.source_digests)) return { ok: false, reason: 'malformed_snapshot_digests' };
   if (!SHA64_RE.test(snap.snapshot_digest) || !SHA40_RE.test(snap.head) || !SHA40_RE.test(snap.tree) || !SHA40_RE.test(snap.merge_base) || !SHA64_RE.test(snap.diff_sha256)) return { ok: false, reason: 'malformed_snapshot_digests' };
+  const expectedRels = branchSourceRels(snap.branch);
+  if (snap.source_digests.review_log_rel !== expectedRels.review_log_rel
+    || snap.source_digests.ledger_rel !== expectedRels.ledger_rel
+    || snap.source_digests.convergence_rel !== expectedRels.convergence_rel
+    || snap.source_digests.approvals_rel !== expectedRels.approvals_rel) {
+    return { ok: false, reason: 'snapshot_source_rel_mismatch' };
+  }
   const { snapshot_digest: expectedDigest, snapshot_id: snapId, ...rest } = snap;
   const recomputed = hashSnapshotPayload(rest);
   if (recomputed !== expectedDigest || snapId !== `snap-${recomputed.slice(0, 16)}`) return { ok: false, reason: 'snapshot_digest_mismatch' };
@@ -581,7 +643,7 @@ export function verifySnapshotIntegrity(
     [snap.source_digests.convergence_rel, snap.source_digests.convergence_sha256, 'predecessor_convergence_digest_mismatch', {}],
     [snap.source_digests.approvals_rel, snap.source_digests.approvals_sha256, 'predecessor_approvals_digest_mismatch', { filterJsonlAuthoritative: true }],
   ] as const) {
-    const live = computeFileShaOrNull(stateRoot, path.join(projectDir, rel), env, shaOpts);
+    const live = computeFileShaOrNull(projectDir, path.join(projectDir, rel), env, shaOpts);
     if (!live.ok || live.sha !== expectedSha) return { ok: false, reason: errCode };
   }
   if (!snap.source_digests.review_log_sha256 && !snap.source_digests.ledger_sha256 && !opts.allowEmptyViaPredecessorHop) {
@@ -594,24 +656,27 @@ export function verifyGovernanceRecords(task: TaskContinuityRecord, env: Env):
   | { ok: true; holds: TaskHoldRecord[]; receipts: TaskTestReceipt[]; approvals: ExactHeadApprovalRecord[] }
   | { ok: false; reason: string } {
   const holds: TaskHoldRecord[] = [], receipts: TaskTestReceipt[] = [], approvals: ExactHeadApprovalRecord[] = [];
-  for (const h of task.holds ?? []) {
+  for (const h of Array.isArray(task.holds) ? task.holds : []) {
+    if (!h || typeof h !== 'object' || Array.isArray(h)) return { ok: false, reason: 'hold_record_malformed' };
     if (!isAuthoritativeForChannel(h, env)) continue;
     const { hold_sha256, ...rest } = h;
-    if (!SHA64_RE.test(hold_sha256) || hashHoldPayload(rest, task.task_id) !== hold_sha256) return { ok: false, reason: 'hold_record_digest_mismatch' };
-    if (!isValidGovernanceActor(h.set_by) || (h.cleared_by && !isValidGovernanceActor(h.cleared_by))) return { ok: false, reason: 'hold_record_disallowed_actor' };
+    if (typeof hold_sha256 !== 'string' || !SHA64_RE.test(hold_sha256) || hashHoldPayload(rest, task.task_id) !== hold_sha256) return { ok: false, reason: 'hold_record_digest_mismatch' };
+    if (typeof h.set_by !== 'string' || !isValidGovernanceActor(h.set_by) || (h.cleared_by !== undefined && (typeof h.cleared_by !== 'string' || !isValidGovernanceActor(h.cleared_by)))) return { ok: false, reason: 'hold_record_disallowed_actor' };
     holds.push(h);
   }
-  for (const r of task.test_receipts ?? []) {
+  for (const r of Array.isArray(task.test_receipts) ? task.test_receipts : []) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return { ok: false, reason: 'test_receipt_malformed' };
     if (!isAuthoritativeForChannel(r, env)) continue;
     const { receipt_sha256, ...rest } = r;
-    if (!SHA64_RE.test(receipt_sha256) || hashReceiptPayload(rest, task.task_id) !== receipt_sha256) return { ok: false, reason: 'test_receipt_digest_mismatch' };
+    if (typeof receipt_sha256 !== 'string' || !SHA64_RE.test(receipt_sha256) || hashReceiptPayload(rest, task.task_id) !== receipt_sha256) return { ok: false, reason: 'test_receipt_digest_mismatch' };
     receipts.push(r);
   }
-  for (const a of task.exact_head_approvals ?? []) {
+  for (const a of Array.isArray(task.exact_head_approvals) ? task.exact_head_approvals : []) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return { ok: false, reason: 'exact_head_approval_malformed' };
     if (!isAuthoritativeForChannel(a, env)) continue;
     const { approval_sha256, ...rest } = a;
-    if (!SHA64_RE.test(approval_sha256) || hashApprovalPayload(rest, task.task_id) !== approval_sha256) return { ok: false, reason: 'exact_head_approval_digest_mismatch' };
-    if (!isValidGovernanceActor(a.approved_by)) return { ok: false, reason: 'exact_head_approval_disallowed_actor' };
+    if (typeof approval_sha256 !== 'string' || !SHA64_RE.test(approval_sha256) || hashApprovalPayload(rest, task.task_id) !== approval_sha256) return { ok: false, reason: 'exact_head_approval_digest_mismatch' };
+    if (typeof a.approved_by !== 'string' || !isValidGovernanceActor(a.approved_by)) return { ok: false, reason: 'exact_head_approval_disallowed_actor' };
     approvals.push(a);
   }
   return { ok: true, holds, receipts, approvals };

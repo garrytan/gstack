@@ -548,7 +548,7 @@ function checkActiveConvergenceCeilings(
   const allRecords = (extraRecords?.length ? [...summary.records, ...extraRecords] : summary.records).filter((r) => isAuthoritativeForChannel(r, env));
   const earliestRec = earliestRecordStartMs(allRecords, nowMs);
   const recWall = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestRec) / 1000)) : computeActiveReviewSeconds(allRecords, nowMs);
-  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + (carriedCost?.elapsed_wall_seconds ?? 0) + Math.max(d?.curWall ?? 0, recWall));
+  const totalWall = Math.max(liveWall, (d?.predWall ?? 0) + Math.max(d?.curWall ?? 0, recWall), carriedCost?.elapsed_wall_seconds ?? 0);
   if (totalWall >= maxHours * 3600) {
     return `cumulative objective elapsed time (${totalWall}s) reached ceiling (${maxHours}h); halting active convergence round`;
   }

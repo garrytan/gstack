@@ -321,11 +321,15 @@ function main(): number {
   }
   const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
   const coveredClasses = new Set(taskContinuity?.carried_history?.covered_targeted_classes ?? []);
-  const predNeedsVoices = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice' || d.role === 'adversarial-native') && !taskContinuity.carried_history?.voice_covered);
+  const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
+  const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
+  const predNeedsVoices = needsNativeVoice || needsOutsideVoice;
   const predNeedsTargeted = Boolean(taskContinuity?.status === 'verified_unchanged' && targeted.classes.some(c => !coveredClasses.has(c)));
+  const branchCleanForReuse = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.evidence.valid)) && !has('--blocking-open');
   if (
     taskContinuity?.status === 'verified_unchanged'
     && taskContinuity.decision.review_action === 'reuse_verified_review'
+    && branchCleanForReuse
     && !postReview && !has('--force')
     && plan.next.step === 'full'
   ) {
@@ -334,7 +338,7 @@ function main(): number {
       plan.dispatches = [];
     } else if (predNeedsVoices && !predNeedsTargeted) {
       plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices still required)` };
-      plan.dispatches = plan.dispatches.filter(d => d.role === 'outside-voice' || d.role === 'adversarial-native');
+      plan.dispatches = plan.dispatches.filter(d => (needsNativeVoice && d.role === 'adversarial-native') || (needsOutsideVoice && d.role === 'outside-voice'));
     }
   } else if (taskContinuity?.status === 'ambiguous_fail_closed' && plan.next.step === 'done' && !branchSummary?.evidence.valid) {
     plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
@@ -393,6 +397,7 @@ function main(): number {
       taskContinuity.status === 'verified_changed'
       && taskContinuity.decision.review_action === 'verify_delta'
       && plan.next.step === 'full'
+      && !plan.next.readOnly
       && !postReview && !has('--force') && !has('--touched-gate')
       && plan.class !== 'gate' && gateTagged === 0 && !planHasRiskSignals
       && (!branchGate || branchGate.allowed)

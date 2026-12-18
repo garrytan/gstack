@@ -527,10 +527,13 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const tamperedPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
     expect(tamperedPlan.task_continuity?.status).toBe('ambiguous_fail_closed');
     expect(tamperedPlan.task_continuity?.decision?.approval_transferred).toBe(false);
-    expect(tamperedPlan.next.step).toBe('full');
-    expect(tamperedPlan.dispatches.length).toBeGreaterThan(0);
+    expect(tamperedPlan.task_continuity?.decision?.review_action).toBe('full_review_required');
+    expect(tamperedPlan.task_continuity?.active_holds?.blocking_ship).toBe(true);
+    // Tampering a binding cannot reset the predecessor's 3 carried rounds back to 0 (fails closed: stop at cap, never 'done')
+    expect(tamperedPlan.next.step).toBe('stop');
+    expect(tamperedPlan.branch_round_cap?.rounds).toBe(3);
 
-    // 3e: Tampered/missing predecessor review log fails closed even with valid binding
+    // 3e: Tampered/missing predecessor review log fails closed even with valid binding and preserves carried rounds
     fx.git('checkout', '-qb', 'feat/auth-corrupt-source', 'feat/auth-hardening');
     expect(fx.run('gstack-review-continuity', [
       'transition', '--task', 'task-auth-hardening',
@@ -542,8 +545,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const corruptPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
     expect(corruptPlan.task_continuity?.status).toBe('ambiguous_fail_closed');
     expect(corruptPlan.task_continuity?.decision?.approval_transferred).toBe(false);
-    expect(corruptPlan.next.step).toBe('full');
-    expect(corruptPlan.dispatches.length).toBeGreaterThan(0);
+    expect(corruptPlan.task_continuity?.active_holds?.blocking_ship).toBe(true);
+    expect(corruptPlan.next.step).toBe('stop');
+    expect(corruptPlan.branch_round_cap?.rounds).toBe(3);
   }, 30_000);
 
   test('Case 4: installed CLI entrypoints execute cleanly from an isolated install prefix in a temp git repository', () => {
@@ -728,7 +732,7 @@ describe('review-task-continuity library invariants', () => {
     expect(stableSeesLab?.decision.approval_transferred).toBe(false);
     // Stable binding on feat/lib-invariants-hop3 survives a lab write targeting the same branch
     fx.git('checkout', '-q', 'feat/lib-invariants-hop3');
-    expect(recordTaskBranchTransition(fx.dir, labEnv, { taskId: 'task-lib', fromBranch: 'feat/lib-invariants', toBranch: 'feat/lib-invariants-hop3', base: 'main' }).ok).toBe(true);
+    expect(recordTaskBranchTransition(fx.dir, labEnv, { taskId: 'task-lab', fromBranch: 'feat/lib-invariants', toBranch: 'feat/lib-invariants-hop3', base: 'main' }).ok).toBe(true);
     expect(evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })?.status).toBe('verified_unchanged');
     // Also verify bin/gstack-review-log appends via cygpath-normalized GSTACK_REVIEW_LOG (not raw GSTACK_HOME)
     const reviewLogSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-review-log'), 'utf8');
@@ -908,5 +912,99 @@ describe('review-task-continuity library invariants', () => {
     const recoveredPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran', '--task', 'task-unbound-claim', '--json']).stdout));
     expect(recoveredPlan.task_continuity?.status).toBe('ambiguous_fail_closed');
     expect(recoveredPlan.next.step).toBe('done');
+  }, 30_000);
+
+  test('Case 9: cross-task branch-split blocked, wrong --task retains spend/blockers/rounds, dangling symlinks and null JSON fail closed, and verify --branch reads target ref', () => {
+    const fx = makeFixture('feat/p3-sec-a');
+    fx.commitFile('src/sec.ts', 'export const a = 1;\n', 'feat: sec v1');
+    fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ id: 'sec1', file: 'src/sec.ts', line: 1, fingerprint: 'src/sec.ts:1:sec-bug', severity: 'CRITICAL', summary: 'sec-bug', blocking: true, action: 'open' }] });
+    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'task-p3-1', branch: 'feat/p3-sec-a', base: 'main', reviewCostUsd: 160, elapsedWallSeconds: 90000 }).ok).toBe(true);
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'task-p3-1', kind: 'ship_hold', by: 'owner', reason: 'hold active on A' }).ok).toBe(true);
+
+    // Cross-task branch split A (owned by task-p3-1) -> B under task-p3-2 is REFUSED
+    fx.git('checkout', '-qb', 'feat/p3-sec-b');
+    const splitRes = recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-p3-2', fromBranch: 'feat/p3-sec-a', toBranch: 'feat/p3-sec-b', base: 'main' });
+    expect(splitRes.ok).toBe(false);
+
+    // Valid transition under task-p3-1; omitted cost flag & autoCapture preserve 160 floor
+    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'task-p3-1', branch: 'feat/p3-sec-a', base: 'main' }).ok).toBe(true);
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-p3-1', fromBranch: 'feat/p3-sec-a', toBranch: 'feat/p3-sec-b', base: 'main' }).ok).toBe(true);
+
+    // Wrong --task claim on feat/p3-sec-b MUST still retain rounds, blockers, carried_costs >= 160, and blocking_ship
+    const wrongSum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main', claimedTaskId: 'task-wrong' });
+    expect(wrongSum?.task_continuity?.status).toBe('ambiguous_fail_closed');
+    expect(wrongSum?.rounds).toBeGreaterThanOrEqual(1);
+    expect(wrongSum?.unresolved_blockers.length).toBeGreaterThan(0);
+    expect(wrongSum?.carried_costs?.review_cost_usd).toBeGreaterThanOrEqual(160);
+    expect(wrongSum?.task_continuity?.active_holds.blocking_ship).toBe(true);
+
+    // verify --branch from another checkout reads refs/heads/<branch>, NOT current HEAD
+    fx.commitFile('src/sec.ts', 'export const a = 2;\n', 'feat: sec v2 on B');
+    const bHead = fx.head();
+    fx.git('checkout', '-q', 'feat/p3-sec-a');
+    const crossVerify = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main', branch: 'feat/p3-sec-b' });
+    expect(crossVerify?.current_head).toBe(bHead);
+    expect(crossVerify?.status).toBe('verified_changed');
+
+    // Dangling symlink binding and non-object JSON fail closed without throwing
+    fx.git('checkout', '-qb', 'feat/p3-sym', 'main');
+    fx.commitFile('src/sym.ts', 'export const s = 1;\n', 'feat: sym');
+    const symLoc = branchRoundsPath(fx.dir, fx.env, 'feat/p3-sym');
+    const branchesDir = path.join(path.dirname(symLoc.reviewLog), 'review-continuity', 'branches');
+    fs.mkdirSync(branchesDir, { recursive: true });
+    const symBind = path.join(branchesDir, `${path.basename(symLoc.file, '.json')}.json`);
+    fs.symlinkSync('/nonexistent/dangling-target', symBind);
+    const symEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(symEv?.status).toBe('ambiguous_fail_closed');
+    expect(symEv?.active_holds.blocking_ship).toBe(true);
+    fs.unlinkSync(symBind);
+    fs.writeFileSync(symBind, 'null\n');
+    const nullEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(nullEv?.status).toBe('ambiguous_fail_closed');
+    expect(nullEv?.active_holds.blocking_ship).toBe(true);
+  }, 30_000);
+
+  test('Case 10: local Step 11 CRITICAL blocker blocks plan/ship, unavailable codex-review ignored, light-depth single-voice finishes cleanly, and A(full)->B(verify_delta)->C(unchanged) reuses cleanly', () => {
+    const fx = makeFixture('feat/p3-light-a');
+    fx.commitFile('src/plain.ts', 'export const val = 1;\n', 'feat: plain light code');
+    fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fx.logReview({ status: 'clean', converged: true, findings: [] }, 'adversarial-review');
+    // Unavailable codex-review MUST NOT set outside_voice_covered
+    fx.logReview({ status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'unavailable' }, 'codex-review');
+
+    fx.git('checkout', '-qb', 'feat/p3-light-b');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-p3-light', fromBranch: 'feat/p3-light-a', toBranch: 'feat/p3-light-b', base: 'main' }).ok).toBe(true);
+    const lightEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(lightEv?.carried_history?.native_voice_covered).toBe(true);
+    expect(lightEv?.carried_history?.outside_voice_covered).toBe(false);
+    // Light-depth PR with no numbers dispatches only adversarial-native -> completes cleanly without infinite NEXT: voices loop
+    const lightPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(lightPlan.next.step).toBe('done');
+
+    // Local Step 11 voice row with open CRITICAL blocker on verified_unchanged branch MUST block plan & unresolvedCapStopAt
+    fx.logReview({ status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ id: 'v1', file: 'src/plain.ts', line: 1, fingerprint: 'src/plain.ts:1:voice-crit', severity: 'CRITICAL', summary: 'voice-crit', blocking: true }], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    const sumBlocked = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+    expect(sumBlocked?.unresolved_blockers).toContain('src/plain.ts:1:voice-crit');
+    expect(sumBlocked?.evidence.valid).toBe(false);
+    const planBlocked = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(planBlocked.next.step).not.toBe('done');
+
+    // Multi-hop A(full clean) -> B(edit + scoped verify_delta clean) -> C(unchanged) reuses verified review without deadlock
+    fx.git('checkout', '-qb', 'feat/p3-chain-a', 'main');
+    fx.commitFile('src/chain.ts', 'export const step = 1;\n', 'feat: chain v1');
+    fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fx.logReview({ status: 'clean', converged: true, findings: [] }, 'adversarial-review');
+    fx.git('checkout', '-qb', 'feat/p3-chain-b');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-p3-chain', fromBranch: 'feat/p3-chain-a', toBranch: 'feat/p3-chain-b', base: 'main' }).ok).toBe(true);
+    fx.commitFile('src/chain.ts', 'export const step = 2;\n', 'feat: chain v2 delta');
+    fx.logReview({ pass: 1, scope: 'scoped', status: 'clean', converged: true, findings: [] });
+    fx.logReview({ status: 'clean', converged: true, findings: [] }, 'adversarial-review');
+    fx.git('checkout', '-qb', 'feat/p3-chain-c');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-p3-chain', fromBranch: 'feat/p3-chain-b', toBranch: 'feat/p3-chain-c', base: 'main' }).ok).toBe(true);
+    const chainCEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(chainCEv?.status).toBe('verified_unchanged');
+    expect(chainCEv?.decision.review_action).toBe('reuse_verified_review');
+    const chainCPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(chainCPlan.next.step).toBe('done');
   }, 30_000);
 });

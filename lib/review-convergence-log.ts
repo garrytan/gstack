@@ -492,14 +492,9 @@ function mapLogFindingsForRound(
 }
 
 function mergeMonotonicLineage(
-  env: Env,
-  summary: ShadowBranchSummary,
-  ledger: ShadowBranchLedger,
-  persistedState: Record<string, unknown> | null,
-  earliestMs: number,
-  nowMs: number,
-  priorStopLocked: boolean,
-  prNumber?: number | null,
+  env: Env, summary: ShadowBranchSummary, ledger: ShadowBranchLedger, persistedState: Record<string, unknown> | null,
+  earliestMs: number, nowMs: number, priorStopLocked: boolean, prNumber?: number | null,
+  predOverrides?: { maxHours: number | null; startedMs: number | null },
 ): { ok: true; lineage: ObjectiveLineage } | { ok: false; reason: string } {
   const persistedVal = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (persistedVal && !persistedVal.ok) return { ok: false, reason: persistedVal.reason };
@@ -542,9 +537,10 @@ function mergeMonotonicLineage(
     inheritedReproducers = out;
   }
 
-  const rawStartMs = pData?.startedMs ?? null;
+  const rawStartMs = pData?.startedMs !== null && pData?.startedMs !== undefined ? (predOverrides?.startedMs !== null && predOverrides?.startedMs !== undefined ? Math.min(pData.startedMs, predOverrides.startedMs) : pData.startedMs) : (predOverrides?.startedMs ?? null);
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
-  const elapsedPolicy = resolveElapsedCapPolicy(env, pData?.maxHours ?? null);
+  const effMaxHours = pData?.maxHours !== null && pData?.maxHours !== undefined ? (predOverrides?.maxHours !== null && predOverrides?.maxHours !== undefined ? Math.min(pData.maxHours, predOverrides.maxHours) : pData.maxHours) : (predOverrides?.maxHours ?? null);
+  const elapsedPolicy = resolveElapsedCapPolicy(env, effMaxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const activeRoundsSec = computeActiveReviewSeconds(summary.records.filter((r) => isAuthoritativeForChannel(r, env)), nowMs);
   const liveElapsedSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - startMs) / 1000)) : activeRoundsSec;
@@ -574,7 +570,7 @@ function mergeMonotonicLineage(
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
     supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
-    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec) + carriedWallSec,
+    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec, carriedWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
@@ -736,12 +732,13 @@ export function deriveAuthoritativeConvergenceInput(
   const fixKeys = new Set(fixRecords.map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
   const fixCommits = new Set(fixRecords.map((r) => r.head.toLowerCase()));
   const fixTrees = new Set(fixRecords.map((r) => r.tree.toLowerCase()));
+  const logExists = (p: string) => { try { fs.lstatSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException | undefined)?.code !== "ENOENT"; } };
   const logGroups = new Map<string, Set<string>>();
   for (const e of summary.carried_lineage_logs ?? []) {
-    if (!fs.existsSync(e.review_log_path)) continue;
+    if (!logExists(e.review_log_path)) continue;
     (logGroups.get(e.review_log_path) ?? logGroups.set(e.review_log_path, new Set()).get(e.review_log_path)!).add(createHash("sha256").update(e.branch).digest("hex"));
   }
-  if (fs.existsSync(summary.review_log) || logGroups.size === 0) (logGroups.get(summary.review_log) ?? logGroups.set(summary.review_log, new Set()).get(summary.review_log)!).add(expectedBranchId);
+  if (logExists(summary.review_log) || logGroups.size === 0) (logGroups.get(summary.review_log) ?? logGroups.set(summary.review_log, new Set()).get(summary.review_log)!).add(expectedBranchId);
   const voiceSink = { voices: [] as ReconcileVoiceLike[], unavailable: [] as ReconcileVoiceLike[], offset: 0 };
   const scan: AuthoritativeLogScan = { ok: true, rounds: [], earliestTsMs: null };
   for (const [p, allowedBranchIds] of logGroups) {
@@ -749,6 +746,7 @@ export function deriveAuthoritativeConvergenceInput(
     if (!s.ok) return { ok: false, reason: s.reason };
     scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
+  if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
   const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable);
   if (!recon.ok) return { ok: false, reason: recon.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {
@@ -760,12 +758,10 @@ export function deriveAuthoritativeConvergenceInput(
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
-  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber);
-  if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   let pilotEnabled = persistedCheck ? persistedCheck.data.pilotEnabled : true, capMode: "convergence" | "fixed2" = persistedCheck ? persistedCheck.data.capMode : "convergence", rollbackActive = persistedCheck ? persistedCheck.data.rollbackActive : false;
-  let maxRounds: number | null = persistedCheck ? persistedCheck.data.maxRounds : null, maxCost: number | null = persistedCheck ? persistedCheck.data.maxCost : null, maxHours: number | null = persistedCheck ? persistedCheck.data.maxHours : null;
+  let maxRounds: number | null = persistedCheck ? persistedCheck.data.maxRounds : null, maxCost: number | null = persistedCheck ? persistedCheck.data.maxCost : null, maxHours: number | null = persistedCheck ? persistedCheck.data.maxHours : null, predStartedMs: number | null = null;
   for (const pred of summary.carried_lineage_logs ?? []) {
     const pr = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
     if (pr.active) return { ok: false, reason: pr.reason ?? "persisted_rollback_active" };
@@ -776,7 +772,10 @@ export function deriveAuthoritativeConvergenceInput(
     if (pd.maxRounds !== null) maxRounds = maxRounds === null ? pd.maxRounds : Math.min(maxRounds, pd.maxRounds);
     if (pd.maxCost !== null) maxCost = maxCost === null ? pd.maxCost : Math.min(maxCost, pd.maxCost);
     if (pd.maxHours !== null) maxHours = maxHours === null ? pd.maxHours : Math.min(maxHours, pd.maxHours);
+    if (pd.startedMs !== null) predStartedMs = predStartedMs === null ? pd.startedMs : Math.min(predStartedMs, pd.startedMs);
   }
+  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, args.priorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs });
+  if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const elapsedPolicy = resolveElapsedCapPolicy(env, maxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const input: DecisionPointInput = {
