@@ -501,8 +501,8 @@ If token count is not available, display: `Tokens: unknown`
   wrappers), so
   the wrapper's exit-124 path normally fires first with its explicit message. If the Bash
   call itself times out anyway (wrapper unavailable AND codex hung), tell the user:
-  "Codex timed out. The prompt may be too large or the API may be slow. Try again or use a smaller scope."
-- **Timeout (inner `timeout` wrapper, exit 124):** If the wrapper fires first (it TERMs Codex, then KILLs it after 10s), the skill's hang-detection block auto-logs a telemetry event + operational learning and prints: "Codex stalled past 9 minutes. Common causes: model API stall, long prompt, network issue. Try re-running. If persistent, split the prompt or check `~/.codex/logs/`." No extra action needed.
+  "Codex timed out. Check prompt size and ~/.codex/logs/ first; narrow scope if oversized before retrying once."
+- **Timeout (inner `timeout` wrapper, exit 124):** If the wrapper fires first (it TERMs Codex, then KILLs it after 10s), the skill's hang-detection block auto-logs a telemetry event + operational learning and prints: "Codex stalled past 9 minutes. Common causes: model API stall, long prompt, network issue. Check prompt size and ~/.codex/logs/ first; if oversized, split or narrow scope before retrying once." No extra action needed.
 - **Review says "no changes" on a branch that clearly has changes:** Step 2A writes
   `git diff $(git merge-base <base> HEAD)` into the prompt. Confirm `<base>` is the
   branch this one forked from; the wrong base reads an empty or unrelated diff.

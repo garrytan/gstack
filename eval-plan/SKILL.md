@@ -341,8 +341,19 @@ error on such an arm ends the run (no retry, no new attempt; release unstarted a
 `pilot report` prints the spend table (`spent`, `reserved`, `unknown charges`, worst-case
 with one in-flight call/worker, worst-case overrun), `PILOT_ARM:` per money arm, and
 `PILOT_PROJECTION:` (summed cost/item, deviation, `--total` projection, 95% band). Reprint
-at every later gate. Stop without asking approval if the pilot missed a bar,
-`status=budget_exhausted`, or `verdict=exceeds`.
+at every later gate. Stop the current run without asking full-run approval on a missed pilot bar,
+`status=budget_exhausted`, `worst_case_overrun > 0`, or `verdict=exceeds`
+(release unstarted attempts with `pilot release --out <outdir> --attempt
+<attempt-id>` and report the spend table). On a missed pilot bar, treat it as an
+engineering lead — never abandon the goal blindly and never lower a bar to
+manufacture a pass: keep the failed pilot record and artifacts intact, diagnose
+whether the implementation, grader, fixture, or assumption failed, and hand back
+to the owner with the spend table and diagnosis to either shelve
+(`docs/shelved-attempt.md`) or approve a fresh eval from Step 1 after repairing
+the cause (never launch another priced pilot in the same run or unattended
+without owner approval; any approved fresh eval starts with a new
+preregistration, fresh `--out`, `selftest`/`dry-run`, and remaining budget
+reduced by prior pilot `worst_case` spend).
 
 ## Step 4: The approval ask
 

@@ -114,9 +114,14 @@ C="$HOME/.claude/skills/gstack/bin/gstack-checks"; "$C" run
 One line per check: `CHECK <name> <VERDICT> <secs>`, at most 40 failing lines
 and a log path. Exit 0 is green; only `PASS` is green.
 
-- `FAIL`: fix the code under test. A changed source file breaking an untouched
-  test is your bug, not a pre-existing one. Call a red "possibly pre-existing"
-  only if it was already red on your first `run` this session, before any edit.
+- `FAIL`: treat the failure as an engineering lead — diagnose whether the
+  implementation, the check or fixture, an assumption, or missing evidence
+  failed, then take the smallest in-scope fix or simplification without
+  expanding into unrelated work. A changed source file breaking an untouched
+  valid test is your bug, not a pre-existing one; preserve the original
+  failure, fix the cause, and verify the result. Call a red "possibly
+  pre-existing" only if it was already red on your first `run` this session,
+  before any edit.
 - `UNMAPPED`: no test covers a touched file. Add a test that does, or map it in
   `.gstack/pregate.json`. `ZERO_RUN`: the selected tests ran nothing; fix the
   selector or the test file. `TOO_BROAD`: the change selects over 300 test
@@ -129,11 +134,15 @@ and a log path. Exit 0 is green; only `PASS` is green.
   `run` after your last edit, before you stop.
 
 Never weaken, skip, delete or edit a test, a checker config or a package.json
-script to get green.
+script to get green. (If a check or fixture itself is proven broken, preserve
+the original failure, repair the measurement without lowering its bar, and
+rerun.)
 
-Stop after 5 runs, when the same failure comes back twice after a fix, or on an
-`ENV`/`TIMEOUT`. Report what is still red and why. Before another fix to a stubborn
-red in your own change, reproduce it in one focused test and trace its root cause.
+Stop on non-progressing churn (failing check/error count stops shrinking, or the
+same root cause recurs after testing its premise), on an `ENV`/`TIMEOUT`
+blocker, or on an explicit user hold — never on an arbitrary run counter alone. Never override an explicit user hold. Report what is still red, what
+was falsified, and the smallest next step. Before another fix to a stubborn red
+in your own change, reproduce it in one focused test and trace its root cause.
 
 ## 3. Hand off
 
