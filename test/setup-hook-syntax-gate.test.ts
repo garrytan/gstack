@@ -530,3 +530,140 @@ describe('setup: Git Bash argument conversion stays on for what setup starts', (
   });
 });
 
+describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () => {
+  // Windows CreateProcess limits command lines to ~32,767 chars. Passing the
+  // ~25 KB JS prelude plus an action body via `bun -e` exceeded that limit on
+  // add-event/ensure-event/diff-event for both Claude and Codex hosts (#5613).
+  test('never passes inline -e JS or > 4 KB argv to bun across Claude and Codex operations', () => {
+    const base = tmpBase();
+    const fakeBin = path.join(base, 'fake-bin');
+    const home = path.join(base, 'home');
+    const claudeDir = path.join(home, '.claude');
+    const codexDir = path.join(home, '.codex');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.mkdirSync(codexDir, { recursive: true });
+
+    const argvLog = path.join(base, 'bun-argv.log');
+    fs.writeFileSync(
+      path.join(fakeBin, 'bun'),
+      [
+        '#!/usr/bin/env bash',
+        'total=0',
+        'max_arg=0',
+        'has_eval=0',
+        'for arg in "$@"; do',
+        '  len=${#arg}',
+        '  total=$((total + len + 1))',
+        '  if [ "$len" -gt "$max_arg" ]; then max_arg=$len; fi',
+        '  case "$arg" in -e|--eval) has_eval=1 ;; esac',
+        'done',
+        'printf \'%s\t%s\t%s\n\' "$total" "$max_arg" "$has_eval" >> "$GSTACK_TEST_BUN_ARGV_LOG"',
+        'exec "$GSTACK_TEST_REAL_BUN" "$@"',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    const settingsHook = posix(path.join(ROOT, 'bin', 'gstack-settings-hook'));
+    const claudeSettings = path.join(claudeDir, 'settings.json');
+    const codexHooks = path.join(codexDir, 'hooks.json');
+    fs.writeFileSync(claudeSettings, '{}\n');
+    fs.writeFileSync(codexHooks, '{}\n');
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+      GSTACK_TEST_REAL_BUN: posix(process.execPath),
+      GSTACK_TEST_BUN_ARGV_LOG: posix(argvLog),
+    };
+
+    const invoke = (args: string[], extra: Record<string, string> = {}) => {
+      const r = spawnSync('bash', [settingsHook, ...args], {
+        env: { ...baseEnv, ...extra },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, `args=${args.join(' ')}\nstdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+    };
+
+    const claudeEnv = { GSTACK_SETTINGS_FILE: posix(claudeSettings) };
+    const claudeGuard = posix(path.join(ROOT, 'hosts/claude/hooks/destructive-guard-hook'));
+    const sessionUpdate = posix(path.join(ROOT, 'bin/gstack-session-update'));
+    invoke(['add', sessionUpdate], claudeEnv);
+    invoke(['add-event', '--event', 'PreToolUse', '--matcher', 'Bash|PowerShell', '--command', `env -u BASH_ENV bash ${claudeGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10'], claudeEnv);
+    invoke(['ensure-event', '--event', 'PreToolUse', '--matcher', 'Bash|PowerShell', '--command', `env -u BASH_ENV bash ${claudeGuard}`, '--source', 'gstack-destructive-guard', '--timeout', '10'], claudeEnv);
+    invoke(['diff-event', '--event', 'Stop', '--command', posix(path.join(ROOT, 'hosts/claude/hooks/timeline-stop-hook')), '--source', 'gstack-timeline-stop', '--timeout', '5'], claudeEnv);
+    invoke(['list-sources'], claudeEnv);
+    invoke(['list-items', '--event', 'PreToolUse', '--owned-by', 'gstack-destructive-guard'], claudeEnv);
+    invoke(['prune-stale', '--repoint', posix(ROOT)], claudeEnv);
+    invoke(['remove-source', '--source', 'gstack-destructive-guard'], claudeEnv);
+    invoke(['rollback'], claudeEnv);
+    invoke(['remove', sessionUpdate], claudeEnv);
+    invoke(['prune-stale', '--all'], claudeEnv);
+
+    const codexEnv = {
+      GSTACK_HOOKS_FORMAT: 'codex',
+      CODEX_HOME: posix(codexDir),
+      GSTACK_SETTINGS_FILE: posix(codexHooks),
+    };
+    const codexGuard = posix(path.join(ROOT, 'hosts/codex/hooks/codex-destructive-guard-hook'));
+    const winCmd = "$env:BASH_ENV = $null; & 'C:\\Program Files\\Git\\bin\\bash.exe' --noprofile --norc -- 'C:/gstack/hosts/codex/hooks/codex-destructive-guard-hook'";
+    invoke(['ensure-event', '--event', 'PreToolUse', '--matcher', 'Bash', '--command', codexGuard, '--command-windows', winCmd, '--source', 'gstack-destructive-guard', '--timeout', '10'], codexEnv);
+    invoke(['diff-event', '--event', 'PreToolUse', '--matcher', 'Bash', '--command', codexGuard, '--command-windows', winCmd, '--source', 'gstack-destructive-guard', '--timeout', '10'], codexEnv);
+    invoke(['trust-status'], codexEnv);
+    invoke(['list-items', '--event', 'PreToolUse', '--owned-by', 'gstack-destructive-guard'], codexEnv);
+    invoke(['prune-stale'], codexEnv);
+    invoke(['remove-source', '--source', 'gstack-destructive-guard'], codexEnv);
+    invoke(['rollback'], codexEnv);
+    invoke(['prune-stale', '--all'], codexEnv);
+
+    const lines = fs.readFileSync(argvLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(lines.length).toBeGreaterThanOrEqual(30);
+    const records = lines.map((line) => {
+      const [total, maxArg, hasEval] = line.split('\t').map(Number);
+      return { total, maxArg, hasEval };
+    });
+    expect(Math.max(...records.map((r) => r.total))).toBeLessThan(4096);
+    expect(Math.max(...records.map((r) => r.maxArg))).toBeLessThan(4096);
+    expect(records.every((r) => r.hasEval === 0)).toBe(true);
+  }, 90_000);
+
+  test('runs its sibling runner from an unconverted Windows root and fails closed if the runner is missing', () => {
+    const root = unconvertedRoot();
+    const binDir = path.join(root, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    for (const f of ['gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts', 'gstack-lock.sh']) {
+      fs.copyFileSync(path.join(ROOT, 'bin', f), path.join(binDir, f));
+    }
+    fs.chmodSync(path.join(binDir, 'gstack-settings-hook'), 0o755);
+
+    const settings = path.join(root, 'settings.json');
+    fs.writeFileSync(settings, '{}\n');
+    const envs = process.platform === 'win32' ? [{}, { MSYS_NO_PATHCONV: '1' }] : [simulatedWindowsBash(root)];
+    for (const extra of envs) {
+      const r = spawnSync('bash', [
+        posix(path.join(binDir, 'gstack-settings-hook')),
+        'diff-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop',
+      ], {
+        env: { ...process.env, ...extra, HOME: root, GSTACK_SETTINGS_FILE: posix(settings) },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+      expect(r.stdout).toContain('--- AFTER');
+    }
+
+    fs.rmSync(path.join(binDir, 'gstack-settings-hook-runner.ts'));
+    const missing = spawnSync('bash', [posix(path.join(binDir, 'gstack-settings-hook')), 'list-sources'], {
+      env: { ...process.env, HOME: root, GSTACK_SETTINGS_FILE: posix(settings) },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('gstack-settings-hook-runner.ts is missing');
+  }, 60_000);
+});
+

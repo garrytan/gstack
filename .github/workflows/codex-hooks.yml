@@ -14,6 +14,8 @@ on:
     # for test/codex-hooks-real-codex.test.ts, alongside all delegated hook entrypoints.
     paths:
       - bin/gstack-settings-hook
+      - bin/gstack-settings-hook-runner.ts
+      - bin/gstack-settings-hook-core.ts
       - hosts/codex/hooks/**
       - hosts/claude/hooks/skill-route-hook.ts
       - hosts/claude/hooks/destructive-guard-hook.ts
