@@ -9,7 +9,7 @@ import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
-import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, DEFAULT_MAX_CUMULATIVE_COST_USD, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveElapsedCapPolicy, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
+import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveExplicitCostCap, resolveExplicitElapsedCap, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
 import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
@@ -64,19 +64,18 @@ function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: 
 
 export interface ValidatedPersistedState {
   rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2";
-  maxRounds: number | null; maxCost: number | null; maxHours: number | null;
+  maxRounds: number | null; maxCost: number | null; maxHours: number | null; asyncAuditThresholdListUsd?: number | null;
   startedMs: number | null; priorStopLocked: boolean;
-  predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number;
-  roundsRevUsd: number; roundsImplUsd: number;
+  predCost: number; predWall: number; curRev: number; curImpl: number; curWall: number; listCost: number; roundsRevUsd: number; roundsImplUsd: number;
 }
 const optNonNeg = (v: unknown): number | null =>
   v === undefined || v === null ? 0 : (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
 function validatePersistedPilotCfg(pc: Record<string, unknown> | null):
-  | { ok: true; rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2"; maxRounds: number | null; maxCost: number | null; maxHours: number | null }
+  | { ok: true; rollbackActive: boolean; pilotEnabled: boolean; capMode: "convergence" | "fixed2"; maxRounds: number | null; maxCost: number | null; maxHours: number | null; asyncAuditThresholdListUsd?: number | null }
   | { ok: false; reason: string } {
   let rollbackActive = false; let capMode: "convergence" | "fixed2" = "convergence"; let pilotEnabled = true;
-  let maxRounds: number | null = null; let maxCost: number | null = null; let maxHours: number | null = null;
+  let maxRounds: number | null = null; let maxCost: number | null = null; let maxHours: number | null = null; let asyncAuditThresholdListUsd: number | null | undefined;
   if (!pc) return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours };
   if (pc.rollback_state !== undefined && pc.rollback_state !== null) {
     if (!isPlainObj(pc.rollback_state) || (pc.rollback_state.active !== undefined && typeof pc.rollback_state.active !== "boolean")) return { ok: false, reason: "invalid_persisted_rollback_state" };
@@ -91,18 +90,22 @@ function validatePersistedPilotCfg(pc: Record<string, unknown> | null):
   }
   pilotEnabled = pc.pilot_enabled !== false && capMode !== "fixed2";
   if (pc.max_rounds !== undefined && pc.max_rounds !== null) {
-    if (typeof pc.max_rounds !== "number" || !Number.isInteger(pc.max_rounds) || pc.max_rounds < 2) return { ok: false, reason: "invalid_persisted_policy" };
+    if (typeof pc.max_rounds !== "number" || !Number.isInteger(pc.max_rounds) || pc.max_rounds < 1) return { ok: false, reason: "invalid_persisted_policy" };
     maxRounds = pc.max_rounds;
   }
   if (pc.max_cumulative_cost_usd !== undefined && pc.max_cumulative_cost_usd !== null) {
-    if (typeof pc.max_cumulative_cost_usd !== "number" || !Number.isFinite(pc.max_cumulative_cost_usd) || pc.max_cumulative_cost_usd < 0) return { ok: false, reason: "invalid_persisted_policy" };
+    if (typeof pc.max_cumulative_cost_usd !== "number" || !Number.isFinite(pc.max_cumulative_cost_usd) || pc.max_cumulative_cost_usd <= 0) return { ok: false, reason: "invalid_persisted_policy" };
     maxCost = pc.max_cumulative_cost_usd;
   }
   if (pc.max_cumulative_elapsed_hours !== undefined && pc.max_cumulative_elapsed_hours !== null) {
-    if (typeof pc.max_cumulative_elapsed_hours !== "number" || !Number.isFinite(pc.max_cumulative_elapsed_hours) || pc.max_cumulative_elapsed_hours < 0) return { ok: false, reason: "invalid_persisted_policy" };
+    if (typeof pc.max_cumulative_elapsed_hours !== "number" || !Number.isFinite(pc.max_cumulative_elapsed_hours) || pc.max_cumulative_elapsed_hours <= 0) return { ok: false, reason: "invalid_persisted_policy" };
     maxHours = pc.max_cumulative_elapsed_hours;
   }
-  return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours };
+  if (pc.async_audit_threshold_list_usd !== undefined) {
+    if (pc.async_audit_threshold_list_usd !== null && (typeof pc.async_audit_threshold_list_usd !== "number" || !Number.isFinite(pc.async_audit_threshold_list_usd) || pc.async_audit_threshold_list_usd <= 0)) return { ok: false, reason: "invalid_persisted_policy" };
+    asyncAuditThresholdListUsd = pc.async_audit_threshold_list_usd;
+  }
+  return { ok: true, rollbackActive, pilotEnabled, capMode, maxRounds, maxCost, maxHours, asyncAuditThresholdListUsd };
 }
 
 export function validatePersistedConvergenceState(
@@ -115,7 +118,7 @@ export function validatePersistedConvergenceState(
   if (state.lineage !== undefined && state.lineage !== null && !isPlainObj(state.lineage)) return { ok: false, reason: "invalid_persisted_lineage" };
   const lin = isPlainObj(state.lineage) ? state.lineage : null;
   let startedMs: number | null = null; let priorStopLocked = false;
-  let predCost = 0; let predWall = 0; let curRev = 0; let curImpl = 0; let curWall = 0;
+  let predCost = 0; let predWall = 0; let curRev = 0; let curImpl = 0; let curWall = 0; let listCost = 0;
   if (lin) {
     if (lin.prior_r171_stop_locked !== undefined && typeof lin.prior_r171_stop_locked !== "boolean") return { ok: false, reason: "invalid_persisted_lineage" };
     priorStopLocked = lin.prior_r171_stop_locked === true;
@@ -125,9 +128,9 @@ export function validatePersistedConvergenceState(
       if (parsedMs === null || parsedMs > nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "invalid_objective_started_at" };
       startedMs = parsedMs;
     }
-    const r0 = optNonNeg(lin.current_pr_review_cost_usd); const i0 = optNonNeg(lin.current_pr_implementation_cost_usd); const w0 = optNonNeg(lin.current_pr_elapsed_wall_seconds);
-    if (r0 === null || i0 === null || w0 === null) return { ok: false, reason: "invalid_lineage_metrics" };
-    curRev = r0; curImpl = i0; curWall = w0;
+    const r0 = optNonNeg(lin.current_pr_review_cost_usd); const i0 = optNonNeg(lin.current_pr_implementation_cost_usd); const w0 = optNonNeg(lin.current_pr_elapsed_wall_seconds); const l0 = optNonNeg(lin.objective_list_cost_usd);
+    if (r0 === null || i0 === null || w0 === null || l0 === null) return { ok: false, reason: "invalid_lineage_metrics" };
+    curRev = r0; curImpl = i0; curWall = w0; listCost = l0;
     if (lin.predecessor_attempts !== undefined && lin.predecessor_attempts !== null) {
       if (!Array.isArray(lin.predecessor_attempts)) return { ok: false, reason: "invalid_predecessor_attempt" };
       for (const item of lin.predecessor_attempts) {
@@ -154,7 +157,7 @@ export function validatePersistedConvergenceState(
       roundsRevUsd += rr; roundsImplUsd += ri;
     }
   }
-  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, roundsRevUsd, roundsImplUsd } };
+  return { ok: true, data: { ...cfg, startedMs, priorStopLocked, predCost, predWall, curRev, curImpl, curWall, listCost, roundsRevUsd, roundsImplUsd } };
 }
 
 export function isPersistedRollbackActive(env: Env, slug: string, branch: string, nowMs = Date.now()): PersistedRollbackCheck {
@@ -547,7 +550,7 @@ function mergeMonotonicLineage(
   const rawStartMs = pData?.startedMs !== null && pData?.startedMs !== undefined ? (predOverrides?.startedMs !== null && predOverrides?.startedMs !== undefined ? Math.min(pData.startedMs, predOverrides.startedMs) : pData.startedMs) : (predOverrides?.startedMs ?? null);
   const startMs = rawStartMs !== null ? Math.min(earliestMs, rawStartMs) : earliestMs;
   const effMaxHours = pData?.maxHours !== null && pData?.maxHours !== undefined ? (predOverrides?.maxHours !== null && predOverrides?.maxHours !== undefined ? Math.min(pData.maxHours, predOverrides.maxHours) : pData.maxHours) : (predOverrides?.maxHours ?? null);
-  const elapsedPolicy = resolveElapsedCapPolicy(env, effMaxHours);
+  const elapsedPolicy = resolveExplicitElapsedCap(env, effMaxHours);
   if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const authRecs = summary.records.filter((r) => isAuthoritativeForChannel(r, env));
   const carriedIdSet = new Set(summary.carried_record_ids ?? []);
@@ -557,16 +560,17 @@ function mergeMonotonicLineage(
   const branchWallSec = elapsedPolicy.enforceRawWallClock ? Math.max(0, Math.round((nowMs - earliestMs) / 1000)) : activeRoundsSec;
   const rawElapsedSec = pData?.curWall ?? 0;
   const parseErrors: string[] = [];
-  const envCost = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors)].filter((v): v is number => v !== null);
+  const listEnvVals = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors)].filter((v): v is number => v !== null);
+  const chargedEnv = parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
   const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
-  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + cRev;
-  const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + cImpl;
+  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + cRev, rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + cImpl;
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
-  const residualWallSec = Math.max(0, liveElapsedSec - predWall), envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
-  const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
+  const residualWallSec = Math.max(0, liveElapsedSec - predWall), listEnvMax = listEnvVals.length > 0 ? Math.max(...listEnvVals) : 0;
+  const envTotal = chargedEnv !== null ? Math.max(listEnvMax, chargedEnv) : listEnvMax, baseCost = predCost + rawRevUsd + rawImplUsd, shortfall = Math.max(0, envTotal - baseCost);
   const allLins = [...(rawLin ? [rawLin] : []), ...predLins];
   const firstStr = (k: string) => { for (const l of allLins) if (typeof l[k] === "string" && (l[k] as string).trim()) return (l[k] as string).trim(); return null; };
+  const listOnlyUsd = Math.max(listEnvMax, baseCost, ...allLins.map((l) => typeof l.objective_list_cost_usd === "number" && Number.isFinite(l.objective_list_cost_usd) && l.objective_list_cost_usd >= 0 ? l.objective_list_cost_usd : 0));
   const claimedCost = typeof rawLin?.claimed_cumulative_cost_usd === "number" && Number.isFinite(rawLin.claimed_cumulative_cost_usd) ? rawLin.claimed_cumulative_cost_usd : undefined;
   const claimedWall = typeof rawLin?.claimed_cumulative_elapsed_wall_seconds === "number" && Number.isFinite(rawLin.claimed_cumulative_elapsed_wall_seconds) ? rawLin.claimed_cumulative_elapsed_wall_seconds : undefined;
   const lineage: ObjectiveLineage = {
@@ -576,7 +580,7 @@ function mergeMonotonicLineage(
     supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
     current_pr_elapsed_wall_seconds: Math.max(residualWallSec, branchWallSec, Math.max(rawElapsedSec, localActiveSec) + carriedWallSec),
-    current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
+    current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, objective_list_cost_usd: listOnlyUsd, predecessor_attempts: preds,
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
     architectural_delta_summary: typeof rawLin?.architectural_delta_summary === "string" ? rawLin.architectural_delta_summary : null,
@@ -752,35 +756,34 @@ export function deriveAuthoritativeConvergenceInput(
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
-  let pilotEnabled = persistedCheck ? persistedCheck.data.pilotEnabled : true, capMode: "convergence" | "fixed2" = persistedCheck ? persistedCheck.data.capMode : "convergence", rollbackActive = persistedCheck ? persistedCheck.data.rollbackActive : false;
-  let maxRounds: number | null = persistedCheck ? persistedCheck.data.maxRounds : null, maxCost: number | null = persistedCheck ? persistedCheck.data.maxCost : null, maxHours: number | null = persistedCheck ? persistedCheck.data.maxHours : null, predStartedMs: number | null = null, predPriorStopLocked = args.priorStopLocked;
+  const pCfg = persistedCheck ? persistedCheck.data : null;
+  let pilotEnabled = pCfg ? pCfg.pilotEnabled : true, capMode: "convergence" | "fixed2" = pCfg ? pCfg.capMode : "convergence", rollbackActive = pCfg ? pCfg.rollbackActive : false;
+  let maxCost: number | null = pCfg?.maxCost ?? null, maxHours: number | null = pCfg?.maxHours ?? null, predStartedMs: number | null = null, predPriorStopLocked = args.priorStopLocked, auditThr = pCfg?.asyncAuditThresholdListUsd;
   const predStates: Record<string, unknown>[] = [];
   for (const pred of summary.carried_lineage_logs ?? []) {
-    const pr = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs);
-    if (pr.active) return { ok: false, reason: pr.reason ?? "persisted_rollback_active" };
-    const pv = pr.state ? validatePersistedConvergenceState(pr.state, nowMs) : null;
-    if (pv && !pv.ok) return { ok: false, reason: pv.reason };
+    const pr = isPersistedRollbackActive(env, summary.slug, pred.branch, nowMs); if (pr.active) return { ok: false, reason: pr.reason ?? "persisted_rollback_active" };
+    const pv = pr.state ? validatePersistedConvergenceState(pr.state, nowMs) : null; if (pv && !pv.ok) return { ok: false, reason: pv.reason };
     if (pr.state) predStates.push(pr.state);
     const pd = pv?.data; if (!pd) continue;
     if (pd.rollbackActive) rollbackActive = true; if (!pd.pilotEnabled) pilotEnabled = false; if (pd.capMode === "fixed2") capMode = "fixed2"; if (pd.priorStopLocked) predPriorStopLocked = true;
-    if (pd.maxRounds !== null) maxRounds = maxRounds === null ? pd.maxRounds : Math.min(maxRounds, pd.maxRounds);
     if (pd.maxCost !== null) maxCost = maxCost === null ? pd.maxCost : Math.min(maxCost, pd.maxCost);
     if (pd.maxHours !== null) maxHours = maxHours === null ? pd.maxHours : Math.min(maxHours, pd.maxHours);
     if (pd.startedMs !== null) predStartedMs = predStartedMs === null ? pd.startedMs : Math.min(predStartedMs, pd.startedMs);
+    if (pd.asyncAuditThresholdListUsd !== undefined && (auditThr === undefined || (pd.asyncAuditThresholdListUsd !== null && (auditThr === null || pd.asyncAuditThresholdListUsd < auditThr)))) auditThr = pd.asyncAuditThresholdListUsd;
   }
   const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates });
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
-  const elapsedPolicy = resolveElapsedCapPolicy(env, maxHours);
-  if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
+  const costPolicy = resolveExplicitCostCap(env, maxCost); if (!costPolicy.ok) return { ok: false, reason: costPolicy.reason };
+  const elapsedPolicy = resolveExplicitElapsedCap(env, maxHours); if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
+  const mergedPilotConfig: PilotPolicyConfig = {
+    pilot_enabled: pilotEnabled, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: capMode, max_rounds: null,
+    max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
+    ...(auditThr !== undefined ? { async_audit_threshold_list_usd: auditThr } : {}), rollback_state: { active: rollbackActive, triggered_reasons: [] },
+  };
   const input: DecisionPointInput = {
     schema_version: CONVERGENCE_SCHEMA_VERSION_V2, decision_timestamp_utc: new Date(nowMs).toISOString(),
     current_head_sha: prevHead, current_tree_sha: prevTree, lineage: lineageRes.lineage, rounds: snapshots, captain_authorization: null,
-    ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-    pilot_config: {
-      pilot_enabled: pilotEnabled, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: capMode, max_rounds: maxRounds,
-      max_cumulative_cost_usd: maxCost !== null ? Math.min(DEFAULT_MAX_CUMULATIVE_COST_USD, maxCost) : DEFAULT_MAX_CUMULATIVE_COST_USD,
-      max_cumulative_elapsed_hours: elapsedPolicy.maxHours, rollback_state: { active: rollbackActive, triggered_reasons: [] },
-    },
+    ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false }, pilot_config: mergedPilotConfig,
   };
   const costErrors: string[] = [];
   const clamped = clampLiveCosts(input, env, costErrors);

@@ -25,9 +25,9 @@ import {
   CONVERGENCE_ROLLBACK_ENV,
   CONVERGENCE_SCHEMA_VERSION,
   CONVERGENCE_TOGGLE_ENV,
-  DEFAULT_MAX_CUMULATIVE_COST_USD,
-  DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS,
   evaluateConvergence,
+  resolveExplicitCostCap,
+  resolveExplicitElapsedCap,
   hasForbiddenHindsightKey,
   isRollbackEnvActive,
   isFiniteNonNegative,
@@ -319,10 +319,15 @@ function bindShadowDecisionInput(
   const boundTree = rawSpecifiesTree
     ? (opts.boundTreeSha ? opts.boundTreeSha.trim().toLowerCase() : (boundHead === liveHead ? summary.revision.tree.trim().toLowerCase() : null))
     : null;
+  const costCap = resolveExplicitCostCap(env, rawCfg.max_cumulative_cost_usd ?? null);
+  const elapsedCap = resolveExplicitElapsedCap(env, rawCfg.max_cumulative_elapsed_hours ?? null);
   const costParseErrors: string[] = [];
   const costs = clampLiveCosts(raw, env, costParseErrors);
   const costEnvClamped = costParseErrors.length > 0;
-  const effectiveReviewUsd = costEnvClamped ? Math.max(costs.reviewUsd, DEFAULT_MAX_CUMULATIVE_COST_USD) : costs.reviewUsd;
+  if (!costCap.ok) return { ok: false, reason: costCap.reason };
+  if (!elapsedCap.ok) return { ok: false, reason: elapsedCap.reason };
+  if (costEnvClamped) return { ok: false, reason: "invalid_cost_env" };
+  const effectiveReviewUsd = costs.reviewUsd;
   const boundCaptainAuth = raw.captain_authorization
     ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
     : null;
@@ -341,13 +346,13 @@ function bindShadowDecisionInput(
       current_tree_sha: boundTree,
       captain_authorization: boundCaptainAuth,
       ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false },
-      lineage: { ...raw.lineage, prior_r171_stop_locked: priorLocked, current_pr_elapsed_wall_seconds: Math.max(raw.lineage.current_pr_elapsed_wall_seconds, opts.liveWallSeconds), current_pr_review_cost_usd: effectiveReviewUsd, current_pr_implementation_cost_usd: costs.implUsd },
+      lineage: { ...raw.lineage, prior_r171_stop_locked: priorLocked, current_pr_elapsed_wall_seconds: Math.max(raw.lineage.current_pr_elapsed_wall_seconds, opts.liveWallSeconds), current_pr_review_cost_usd: effectiveReviewUsd, current_pr_implementation_cost_usd: costs.implUsd, objective_list_cost_usd: costs.listOnlyUsd },
       pilot_config: buildPilotPolicyConfig({
         ...rawCfg,
         pilot_enabled: true,
         max_rounds: null,
-        max_cumulative_cost_usd: Math.min(rawCfg.max_cumulative_cost_usd ?? DEFAULT_MAX_CUMULATIVE_COST_USD, DEFAULT_MAX_CUMULATIVE_COST_USD),
-        max_cumulative_elapsed_hours: Math.min(rawCfg.max_cumulative_elapsed_hours ?? DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS, DEFAULT_MAX_CUMULATIVE_ELAPSED_HOURS),
+        max_cumulative_cost_usd: costCap.ok ? costCap.maxCostUsd : 0,
+        max_cumulative_elapsed_hours: elapsedCap.ok ? elapsedCap.maxHours : 0,
         rollback_state: {
           active: rollbackActive,
           triggered_at_utc: rawCfg.rollback_state?.triggered_at_utc ?? (envRollback ? new Date(opts.nowMs).toISOString() : null),
@@ -590,7 +595,12 @@ function evaluateShadowOnly(
       isSupersededStop: opts.isSupersededStop,
     });
     if (!bound.ok) {
-      return { decision: null, summary: { evaluated: true, would_decision: "stop_anti_hindsight_violation", would_allow_continue: false, would_next_round: null, would_stop_reasons: [bound.reason] } };
+      const dec = bound.reason === "invalid_cost_env" ? "stop_objective_cost_ceiling"
+        : bound.reason === "invalid_elapsed_hours_env" ? "stop_objective_elapsed_ceiling"
+        : bound.reason === "invalid_persisted_policy" ? "stop_evidence_incomplete"
+        : "stop_anti_hindsight_violation";
+      const note = bound.reason === "invalid_cost_env" ? "cost_env_parse_error_clamped" : undefined;
+      return { decision: null, summary: { evaluated: true, would_decision: dec, would_allow_continue: false, would_next_round: null, would_stop_reasons: [bound.reason], ...(note ? { note } : {}) } };
     }
     const decision = evaluateConvergence(bound.input);
     if (alignment.isAncestorHead && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {

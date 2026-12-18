@@ -26,6 +26,7 @@ import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
+import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
@@ -225,9 +226,32 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (log.status !== 0) return refuse('summary', 'REVIEW_SCOPE_INPUT', `git log for Review-Finding trailers failed: ${(log.stderr ?? '').trim().split('\n')[0] ?? ''}`);
   const trailers = log.stdout.split('\x1e').flatMap(rec => { const [sha, values] = rec.trim().split('\0'); return sha && values ? parseFixTrailers(sha, values.split('\x1f').map(v => v.trim()).filter(Boolean)) : []; });
   const ledgerPasses = files.map(f => ledgerPass(f, keyOf(f)));
-  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers);
   const scopeRoot = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
   const scopeHead = scopeRoot ? git(['rev-parse', 'HEAD'], scopeRoot).out.trim() : '';
+  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
+  const reviewedTree = flag(rest, '--reviewed-tree');
+  if (reviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(reviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const runStages = files.length ? evaluateRunStages({
+    ledgers: files,
+    workdir: process.cwd(),
+    ...(reviewedTree
+      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
+      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
+  }) : null;
+  let exactHeadClearing = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
+  if (files.length && scopeRoot && scopeHead && runStages) {
+    try {
+      exactHeadClearing = computeExactHeadClearedPasses({
+        workdir: scopeRoot, head: scopeHead, base: resolvedBase, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree,
+      });
+    } catch { /* fail closed to no clearing and keep standard summary refusals */ }
+  }
+  const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
+    clearedFileIndices: exactHeadClearing.clearedFileIndices,
+    clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
+    clearedPassNumbers: exactHeadClearing.clearedPassNumbers,
+    runDirReal: exactHeadClearing.runDirReal ?? resolveEffectiveRunDir(run, files),
+  });
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
     process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
@@ -239,15 +263,6 @@ function cmdSummary(rest: string[], json: boolean): number {
       summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
     }
   }
-  const reviewedTree = flag(rest, '--reviewed-tree');
-  if (reviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(reviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
-  const runStages = files.length ? evaluateRunStages({
-    ledgers: files,
-    workdir: process.cwd(),
-    ...(reviewedTree
-      ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
-      : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
-  }) : null;
   if (runStages) {
     summary.review_complete = runStages.review_complete;
     summary.review_tree = runStages.tree;
@@ -293,7 +308,6 @@ function cmdSummary(rest: string[], json: boolean): number {
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }
     }
   }
-  const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   let carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
   if (!carriedFromTree && runStages?.review_complete && runStages.tree && !reviewedTree) {
     const reviewRows = logged.filter(r => r.skill === 'review' && Number.isSafeInteger(r.pass) && r.pass > 0);

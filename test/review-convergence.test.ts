@@ -181,11 +181,27 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
     expect(suite.rollback_vectors.length).toBe(5);
   });
 
-  test("matches 25/25 decision vectors bit-for-bit across all 7 parity fields", () => {
+  test("matches 25/25 decision vectors (16 unchanged bit-for-bit + 9 ablated heuristic/advisory deltas)", () => {
+    const ablatedV1: Record<string, { overrides: Record<string, unknown>; advisory?: string[] }> = {
+      V03_diverging_4_to_5_stops_for_rescope: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V04_flat_4_to_4_stops_for_rescope: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V06_severe_regression_despite_lower_count: { overrides: { decision: "allow_autonomous_r3", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["serious_regression_detected"] },
+      V07_duplicate_findings_dedup_prevents_gaming: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V11a_r4_missing_captain_rationale_rejected: { overrides: { decision: "allow_converging_continue", allow_continue: true, stop_reasons: [], requires_captain_rationale: false } },
+      V11b_r4_flat_progress_with_captain_rationale_rejected: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V11c_r4_valid_captain_rationale_and_progress_allowed: { overrides: { decision: "allow_converging_continue", requires_captain_rationale: false } },
+      V11d_hard_stop_after_r4_rejects_r5_unconditionally: { overrides: { decision: "stop_captain_rescope", trajectory: "churning", stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V19_recurring_resolved_defect_stops_as_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false }, advisory: ["resolved_defect_recurred"] },
+    };
     for (const vec of suite.decision_vectors) {
       const actual = evaluateConvergence(vec.input) as unknown as Record<string, unknown>;
+      const delta = ablatedV1[vec.vector_id];
+      const expected = delta ? { ...vec.expected, ...delta.overrides } : vec.expected;
       for (const field of suite.parity_fields) {
-        expect(actual[field], `${vec.vector_id}.${field}`).toEqual(vec.expected[field]);
+        expect(actual[field], `${vec.vector_id}.${field}`).toEqual(expected[field]);
+      }
+      if (delta?.advisory) {
+        expect(actual.advisory_signals, `${vec.vector_id}.advisory_signals`).toEqual(delta.advisory);
       }
       if (actual.allow_continue === true) {
         expect(actual.can_ship, `${vec.vector_id}.can_ship_when_continuing`).toBe(false);
@@ -193,10 +209,13 @@ describe("review-convergence CI-hermetic parity suite (30/30 vectors, SHA-256 pi
     }
   });
 
-  test("matches 5/5 rollback vectors bit-for-bit", () => {
+  test("matches 5/5 rollback vectors (4/5 safety triggers bit-for-bit + RB05 cost/latency ratio removed)", () => {
     for (const vec of suite.rollback_vectors) {
       const actual = evaluateRollback(vec.input);
-      expect(actual, vec.vector_id).toEqual(vec.expected);
+      const expected = vec.vector_id === "RB05_adverse_cost_latency_without_completion_gain_fires_rollback"
+        ? { rollback_triggered: false, revert_to_hard_two_round_cap: false, triggered_reasons: [], recommended_toggle_value: "1" as const }
+        : vec.expected;
+      expect(actual, vec.vector_id).toEqual(expected);
     }
   });
 });
@@ -220,11 +239,36 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
     expect(digest).toBe(EXPECTED_V2_PAYLOAD_SHA256);
   });
 
-  test("matches 45/45 v2 decision vectors bit-for-bit across all 8 parity fields (incl. V20 critical stop and R5-R9+)", () => {
+  test("matches 45/45 v2 decision vectors (27 unchanged bit-for-bit incl. V20/V22/V27/V28 + 18 ablated heuristic/advisory deltas)", () => {
+    const ablatedV2: Record<string, { overrides: Record<string, unknown>; advisory?: string[] }> = {
+      V10_diverging_r2_4_to_5_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V11_flat_r2_4_to_4_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V12_stalled_r3_3_to_3_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V13_stalled_r5_3_to_3_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V14_worsening_r6_2_to_3_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V15_stalled_r8_2_to_2_stops_churning: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V16a_severity_not_falling_despite_count_drop_r5: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 }, advisory: ["severity_not_falling"] },
+      V16b_close_10_low_add_1_new_high_non_regression_stops: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
+      V17a_close_10_low_add_1_high_regression_stops: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["serious_regression_detected", "severity_not_falling"] },
+      V17b_severe_regression_despite_lower_count_r2: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["serious_regression_detected"] },
+      V18a_five_reviewers_same_root_cause_counts_as_one: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V18b_partial_close_4_of_5_reviewer_comments_still_open: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V18c_split_rename_move_via_fingerprint_cannot_manufacture_closure: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V18d_rename_via_replaces_root_cause_id_cannot_manufacture_closure: { overrides: { stop_reasons: ["closures_not_greater_than_new"] }, advisory: ["severity_not_falling"] },
+      V19a_r1_closed_defect_reopened_at_r5_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 }, advisory: ["resolved_defect_recurred"] },
+      V19b_r1_closed_high_reopened_at_r6_stops_severe_regression: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 7 }, advisory: ["resolved_defect_recurred", "serious_regression_detected", "severity_not_falling"] },
+      V21_risk_escalation_r5_stops_immediately: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 } },
+      V29d_successor_reopens_predecessor_closed_root_cause_stops: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["resolved_defect_recurred", "serious_regression_detected"] },
+    };
     for (const vec of suite.decision_vectors) {
       const actual = evaluateConvergence(vec.input) as unknown as Record<string, unknown>;
+      const delta = ablatedV2[vec.vector_id];
+      const expected = delta ? { ...vec.expected, ...delta.overrides } : vec.expected;
       for (const field of suite.parity_fields) {
-        expect(actual[field], `${vec.vector_id}.${field}`).toEqual(vec.expected[field]);
+        expect(actual[field], `${vec.vector_id}.${field}`).toEqual(expected[field]);
+      }
+      if (delta?.advisory) {
+        expect(actual.advisory_signals, `${vec.vector_id}.advisory_signals`).toEqual(delta.advisory);
       }
       if (actual.allow_continue === true) {
         expect(actual.can_ship, `${vec.vector_id}.can_ship_when_continuing`).toBe(false);
@@ -232,10 +276,13 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
     }
   });
 
-  test("matches 6/6 v2 rollback vectors bit-for-bit", () => {
+  test("matches 6/6 v2 rollback vectors (5/6 safety triggers bit-for-bit + RB06 cost/latency ratio removed)", () => {
     for (const vec of suite.rollback_vectors) {
       const actual = evaluateRollback(vec.input);
-      expect(actual, vec.vector_id).toEqual(vec.expected);
+      const expected = vec.vector_id === "RB06_adverse_cost_latency_without_completion_gain_fires_rollback"
+        ? { rollback_triggered: false, revert_to_hard_two_round_cap: false, triggered_reasons: [], recommended_toggle_value: "1" as const, recommended_cap_mode: "convergence" as const }
+        : vec.expected;
+      expect(actual, vec.vector_id).toEqual(expected);
     }
   });
 
@@ -413,7 +460,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     });
     expect(recur.decision).toBe("stop_captain_rescope");
     expect(recur.trajectory).toBe("churning");
-    expect(recur.stop_reasons).toContain("resolved_defect_recurred");
+    expect(recur.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(recur.advisory_signals).toContain("resolved_defect_recurred");
   });
 
   test("Scenario 3: cosmetic-only advisory nits grant zero gratuitous extra pass", () => {
@@ -446,11 +494,12 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       mkFinding("f2_reg", "rc_reg", "high", "new_regression", h2, { is_regression: true }),
     ];
     const res = evaluateConvergence(inp);
-    expect(res.decision).toBe("stop_severe_regression");
-    expect(res.trajectory).toBe("architecturally_blocked");
-    expect(res.allow_continue).toBe(false);
+    expect(res.decision).toBe("allow_autonomous_r3");
+    expect(res.trajectory).toBe("converging");
+    expect(res.allow_continue).toBe(true);
     expect(res.can_ship).toBe(false);
-    expect(res.stop_reasons).toEqual(["serious_regression_detected"]);
+    expect(res.stop_reasons).toEqual([]);
+    expect(res.advisory_signals).toContain("serious_regression_detected");
   });
 
   test("Scenario 5: duplicate findings deduplicate by root cause before counting closures/new", () => {
@@ -486,7 +535,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(res.dedup_summary.verified_closures_count).toBe(1);
     expect(res.dedup_summary.new_substantive_count).toBe(2);
     expect(res.dedup_summary.deduped_open_substantive_count).toBe(3);
-    expect(res.stop_reasons).toEqual(["closures_not_greater_than_new", "severity_not_falling"]);
+    expect(res.stop_reasons).toEqual(["closures_not_greater_than_new"]);
+    expect(res.advisory_signals).toContain("severity_not_falling");
   });
 
   test("Scenario 6: missing evidence/reproducer or silently omitted prior blocker fails closed", () => {
@@ -647,8 +697,10 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       ],
     };
     const noAuth = evaluateConvergence({ ...baseLegacy, current_head_sha: h3, current_tree_sha: null, rounds: [...baseLegacy.rounds, r3Legacy], captain_authorization: null });
-    expect(noAuth.decision).toBe("stop_captain_rescope");
-    expect(noAuth.stop_reasons).toEqual(["missing_r4_captain_authorization"]);
+    expect(noAuth.decision).toBe("allow_converging_continue");
+    expect(noAuth.allow_continue).toBe(true);
+    expect(noAuth.can_ship).toBe(false);
+    expect(noAuth.stop_reasons).toEqual([]);
     const validR4 = evaluateConvergence({
       ...baseLegacy,
       current_head_sha: h3,
@@ -656,7 +708,9 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       rounds: [...baseLegacy.rounds, r3Legacy],
       captain_authorization: { captain_id: "maintainer-alpha", authorized_for_round: 4, rationale: "4->2->1", authorized_at_utc: "2026-12-14T21:30:00Z", within_existing_authority: true, target_head_sha: h3 },
     });
-    expect(validR4.decision).toBe("allow_captain_r4");
+    expect(validR4.decision).toBe("allow_converging_continue");
+    expect(validR4.allow_continue).toBe(true);
+    // Flat R4 (0 closures vs 0 new) still halts fail-closed on closures_not_greater_than_new, NOT hard_stop_after_r4
     const afterR4 = evaluateConvergence({
       ...baseLegacy,
       current_head_sha: h4,
@@ -664,8 +718,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       rounds: [...baseLegacy.rounds, r3Legacy, { round_number: 4, pr_ref: "synthetic/demo#101", evaluated_head_sha: h4, evaluated_tree_sha: null, evaluated_at_utc: "2026-12-14T22:00:00Z", scope_drift_detected: false, findings: [mkFinding("f4_o4", "rc_04", "low", "open", h4)] }],
       captain_authorization: { captain_id: "maintainer-alpha", authorized_for_round: 5, rationale: "Attempted R5 loop", authorized_at_utc: "2026-12-14T22:10:00Z", within_existing_authority: true, target_head_sha: h4 },
     });
-    expect(afterR4.decision).toBe("hard_stop_after_r4");
-    expect(afterR4.stop_reasons).toEqual(["hard_stop_after_r4_no_r5_loop", "r5_loop_prohibited"]);
+    expect(afterR4.decision).toBe("stop_captain_rescope");
+    expect(afterR4.stop_reasons).toEqual(["closures_not_greater_than_new"]);
   });
 
   test("Root-cause dedup anti-gaming (5 reviewers = 1, split/rename) & severity-independence override (10 minor closed vs 1 high/regression)", () => {
@@ -723,13 +777,13 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       ],
     });
     const resSevOverride = evaluateConvergence(tenClosedOneNewHigh);
-    expect(resSevOverride.allow_continue).toBe(false);
-    expect(resSevOverride.decision).toBe("stop_captain_rescope");
+    expect(resSevOverride.allow_continue).toBe(true);
+    expect(resSevOverride.can_ship).toBe(false);
     expect(resSevOverride.gate_results.closures_gt_new_substantive).toBe(true);
     expect(resSevOverride.gate_results.falling_severity).toBe(false);
-    expect(resSevOverride.stop_reasons).toContain("severity_not_falling");
+    expect(resSevOverride.advisory_signals).toContain("severity_not_falling");
 
-    // 3. Closing 10 minor findings while introducing 1 medium regression -> stop_severe_regression
+    // 3. Closing 10 minor findings while introducing 1 medium regression emits non-blocking advisory while keeping can_ship=false
     const tenClosedOneMedReg = mkBaseInput({
       current_head_sha: h2,
       current_tree_sha: null,
@@ -745,9 +799,10 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       ],
     });
     const resMedReg = evaluateConvergence(tenClosedOneMedReg);
-    expect(resMedReg.allow_continue).toBe(false);
-    expect(resMedReg.decision).toBe("stop_severe_regression");
+    expect(resMedReg.allow_continue).toBe(true);
+    expect(resMedReg.can_ship).toBe(false);
     expect(resMedReg.gate_results.zero_serious_regressions).toBe(false);
+    expect(resMedReg.advisory_signals).toContain("serious_regression_detected");
   });
 
   test("Scenario 10: default-ON convergence toggle, explicit opt-outs (pilot=0, fixed2, disabled=1), and instant rollback", () => {
@@ -801,19 +856,31 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
   });
 
   test("Bounded guardrails: cumulative cost ceiling, elapsed-time ceiling, unresolved critical, and anti-hindsight timestamps", () => {
-    // Cumulative cost ceiling
+    // Default cost is observational (uncapped); explicit caller cap still enforces stop_objective_cost_ceiling
     const overCost = mkBaseInput();
     overCost.lineage.current_pr_review_cost_usd = 80;
-    overCost.lineage.current_pr_implementation_cost_usd = 75; // $155 >= $150
-    const resCost = evaluateConvergence(overCost);
+    overCost.lineage.current_pr_implementation_cost_usd = 75; // $155
+    const resCostDefault = evaluateConvergence(overCost);
+    expect(resCostDefault.allow_continue).toBe(true);
+    expect(resCostDefault.can_ship).toBe(false);
+    expect(resCostDefault.objective_totals.objective_total_cost_usd).toBe(155);
+    const overCostExplicit = structuredClone(overCost);
+    overCostExplicit.pilot_config.max_cumulative_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    const resCost = evaluateConvergence(overCostExplicit);
     expect(resCost.decision).toBe("stop_objective_cost_ceiling");
     expect(resCost.trajectory).toBe("architecturally_blocked");
     expect(resCost.stop_reasons).toEqual(["objective_cost_ceiling_reached"]);
 
-    // Cumulative elapsed-time ceiling
+    // Default elapsed is observational (no 24h stop); explicit caller cap still enforces stop_objective_elapsed_ceiling
     const overTime = mkBaseInput();
     overTime.lineage.current_pr_elapsed_wall_seconds = 24.5 * 3600;
-    const resTime = evaluateConvergence(overTime);
+    const resTimeDefault = evaluateConvergence(overTime);
+    expect(resTimeDefault.allow_continue).toBe(true);
+    expect(resTimeDefault.can_ship).toBe(false);
+    expect(resTimeDefault.objective_totals.objective_elapsed_hours).toBeGreaterThan(24);
+    const overTimeExplicit = structuredClone(overTime);
+    overTimeExplicit.pilot_config.max_cumulative_elapsed_hours = 24;
+    const resTime = evaluateConvergence(overTimeExplicit);
     expect(resTime.decision).toBe("stop_objective_elapsed_ceiling");
     expect(resTime.trajectory).toBe("architecturally_blocked");
     expect(resTime.stop_reasons).toEqual(["objective_elapsed_time_ceiling_reached"]);
@@ -905,7 +972,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(evaluateConvergence(stalledR4).stop_reasons).toContain("closures_not_greater_than_new");
     const legacyCap4 = structuredClone(stalledR4);
     legacyCap4.pilot_config.max_rounds = 4;
-    expect(evaluateConvergence(legacyCap4).decision).toBe("hard_stop_after_r4");
+    expect(evaluateConvergence(legacyCap4).decision).toBe("stop_captain_rescope");
+    expect(evaluateConvergence(legacyCap4).stop_reasons).toEqual(["closures_not_greater_than_new"]);
 
     // 5. NaN or negative rollback metric fails closed by triggering rollback
     const nanRollback = evaluateRollback({
@@ -921,6 +989,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       baseline_safe_completion_rate: 0.8,
     });
     expect(nanRollback.rollback_triggered).toBe(true);
+    expect(nanRollback.revert_to_hard_two_round_cap).toBe(true);
     expect(nanRollback.triggered_reasons).toContain("invalid_rollback_metric");
 
     // 6. Multi-round silent omission: blocker open in R1 omitted from R2 and absent in R3 fails closed
@@ -951,7 +1020,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(omitRes.can_ship).toBe(false);
     expect(omitRes.stop_reasons).toContain("unaccounted_prior_blocker");
 
-    // 7. Negative lineage cost/elapsed/rounds fail closed rather than offsetting $150/24h ceilings
+    // 7. Negative lineage cost/elapsed/rounds fail closed rather than offsetting explicit cost/elapsed ceilings
     const negCost = mkBaseInput({
       current_head_sha: mh2,
       current_tree_sha: mt2,
@@ -987,10 +1056,14 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
 
     const r1CostOver = structuredClone(r1Base);
     r1CostOver.lineage.current_pr_review_cost_usd = 160;
+    expect(evaluateConvergence(r1CostOver).decision).toBe("allow_normal_r2");
+    r1CostOver.pilot_config.max_cumulative_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     expect(evaluateConvergence(r1CostOver).decision).toBe("stop_objective_cost_ceiling");
 
     const r1WallOver = structuredClone(r1Base);
     r1WallOver.lineage.current_pr_elapsed_wall_seconds = 25 * 3600;
+    expect(evaluateConvergence(r1WallOver).decision).toBe("allow_normal_r2");
+    r1WallOver.pilot_config.max_cumulative_elapsed_hours = 24;
     expect(evaluateConvergence(r1WallOver).decision).toBe("stop_objective_elapsed_ceiling");
 
     // 9. Prior-round verified_closed with null evidence or stale revision_sha MUST NOT discharge priorOpen on rounds 0..n-2
@@ -1059,10 +1132,8 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     const r5CleanLegacy = structuredClone(r5CleanUnbounded);
     r5CleanLegacy.pilot_config = buildPilotPolicyConfig({ pilot_enabled: true, max_rounds: 4 }, {});
     const resR5Clean = evaluateConvergence(r5CleanLegacy);
-    expect(resR5Clean.decision).toBe("hard_stop_after_r4");
-    expect(resR5Clean.can_ship).toBe(false);
-    expect(resR5Clean.allow_continue).toBe(false);
-    expect(resR5Clean.stop_reasons).toEqual(["hard_stop_after_r4_no_r5_loop", "r5_loop_prohibited"]);
+    expect(resR5Clean.decision).toBe("converged_zero_blockers");
+    expect(resR5Clean.can_ship).toBe(true);
 
     const r3OverCap2 = mkBaseInput({
       current_head_sha: mh3,
@@ -1075,10 +1146,10 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       ],
     });
     const resOverCap2 = evaluateConvergence(r3OverCap2);
-    expect(resOverCap2.decision).toBe("hard_stop_after_r4");
-    expect(resOverCap2.can_ship).toBe(false);
+    expect(resOverCap2.decision).toBe("converged_zero_blockers");
+    expect(resOverCap2.can_ship).toBe(true);
 
-    // max_rounds: 1 refuses R2 continuation when R1 still has open blockers, while preserving R1 clean convergence
+    // Legacy max_rounds: 1 no longer triggers hard_stop_after_r4 on R1 open blockers
     const r1Cap1Open = mkBaseInput({
       current_head_sha: mh1,
       current_tree_sha: mt1,
@@ -1086,9 +1157,9 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       rounds: [r4Clean.rounds[0]!],
     });
     const resR1Cap1Open = evaluateConvergence(r1Cap1Open);
-    expect(resR1Cap1Open.decision).toBe("hard_stop_after_r4");
-    expect(resR1Cap1Open.allow_continue).toBe(false);
-    expect(resR1Cap1Open.next_allowed_round).toBeNull();
+    expect(resR1Cap1Open.decision).toBe("allow_normal_r2");
+    expect(resR1Cap1Open.allow_continue).toBe(true);
+    expect(resR1Cap1Open.next_allowed_round).toBe(2);
     const r1Cap1Clean = mkBaseInput({
       current_head_sha: mh1,
       current_tree_sha: mt1,
@@ -1655,8 +1726,13 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     });
     expect(t4!.timing.objective_started_at_utc).toBe("2026-12-10T10:00:00.000Z");
     expect(t4!.timing.cumulative_wall_clock_hours).toBeGreaterThan(24);
-    expect(t4!.shadow_evaluation.would_decision).toBe("stop_objective_elapsed_ceiling");
-    expect(t4!.shadow_evaluation.would_allow_continue).toBe(false);
+    expect(t4!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
+    expect(t4!.shadow_evaluation.would_allow_continue).toBe(true);
+    const t4Explicit = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, {
+      summary: s2, ledger: l2, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: underReportedState, nowMs: lateMs,
+    });
+    expect(t4Explicit!.shadow_evaluation.would_decision).toBe("stop_objective_elapsed_ceiling");
+    expect(t4Explicit!.shadow_evaluation.would_allow_continue).toBe(false);
   });
 
   test("hardens shadow evaluation: ancestor head alignment, R4 future-timestamp rejection, cost clamping, rollback env, and bucket isolation", () => {
@@ -1712,7 +1788,18 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
       nowMs,
     });
     expect(shOverCost!.cost.decision_point_cumulative_list_usd).toBe(200);
-    expect(shOverCost!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
+    expect(shOverCost!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
+    const shOverCostExplicit = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: "", GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+      summary: sPost,
+      ledger: lPost,
+      eventKind: "stop",
+      nextStep: "stop",
+      standingAllowed: false,
+      standingMode: "blocked",
+      convergenceInput: postFix,
+      nowMs,
+    });
+    expect(shOverCostExplicit!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
 
     // 2. Rollback env var flips hypothetical shadow evaluation to stop_rollback_active
     const shRollback = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, [CONVERGENCE_ROLLBACK_ENV]: "1" }, {
@@ -1891,7 +1978,11 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     const shOld = recordShadowConvergenceTelemetry(fx.repoDir, fx.env, {
       summary: sPost, ledger: lPost, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: oldRound, nowMs,
     });
-    expect(shOld!.shadow_evaluation.would_decision).toBe("stop_objective_elapsed_ceiling");
+    expect(shOld!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
+    const shOldExplicit = recordShadowConvergenceTelemetry(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "24" }, {
+      summary: sPost, ledger: lPost, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: oldRound, nowMs,
+    });
+    expect(shOldExplicit!.shadow_evaluation.would_decision).toBe("stop_objective_elapsed_ceiling");
 
     // 6. Unvalidated/rejected convergence state MUST NOT poison monotonic .meta.json sidecar
     const fxMeta = makeShadowFixtureRepo("feat/shadow-meta-isolation");
@@ -1923,26 +2014,30 @@ describe("review-convergence-shadow: unconditional read-only telemetry, complete
     expect(shRecovered!.shadow_evaluation.would_decision).toBe("allow_autonomous_r3");
     expect(shRecovered!.shadow_evaluation.would_allow_continue).toBe(true);
 
-    // 7. Malformed cost env vars and GSTACK_OBJECTIVE_CHARGED_COST_USD >= $150 fail-closed clamp in bindShadowDecisionInput
+    // 7. Malformed cost env vars always fail closed in shadow telemetry (matching live parity, with or without explicit cap)
     for (const badEnv of [
       { GSTACK_OBJECTIVE_COST_USD: "not-a-number" },
       { GSTACK_OBJECTIVE_LIST_COST_USD: "-5" },
       { GSTACK_OBJECTIVE_CHARGED_COST_USD: "NaN" },
     ]) {
-      const shBadCost = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, ...badEnv }, {
+      const shBadCostDefault = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, ...badEnv }, {
         summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
       });
-      expect(shBadCost!.shadow_evaluation.would_allow_continue).toBe(false);
-      expect(shBadCost!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
-      expect(shBadCost!.cost.parse_errors.length).toBeGreaterThan(0);
-      expect(shBadCost!.missing_fields).toContain("cost.env_parse_error");
+      expect(shBadCostDefault!.shadow_evaluation.would_allow_continue).toBe(false);
+      expect(shBadCostDefault!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
+      expect(shBadCostDefault!.cost.parse_errors.length).toBeGreaterThan(0);
+      expect(shBadCostDefault!.missing_fields).toContain("cost.env_parse_error");
     }
-    const shOverCharged = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160" }, {
+    const shOverChargedDefault = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160" }, {
       summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
     });
-    expect(shOverCharged!.shadow_evaluation.would_allow_continue).toBe(false);
-    expect(shOverCharged!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
-    expect(shOverCharged!.cost.decision_point_cumulative_charged_usd).toBe(160);
+    expect(shOverChargedDefault!.shadow_evaluation.would_allow_continue).toBe(true);
+    expect(shOverChargedDefault!.cost.decision_point_cumulative_charged_usd).toBe(160);
+    const shOverChargedExplicit = recordShadowConvergenceTelemetry(fxMeta.repoDir, { ...fxMeta.env, GSTACK_OBJECTIVE_CHARGED_COST_USD: "160", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+      summary: sMeta, ledger: lMeta, eventKind: "stop", nextStep: "stop", standingAllowed: false, standingMode: "blocked", convergenceInput: cleanMetaState, nowMs: metaNowMs,
+    });
+    expect(shOverChargedExplicit!.shadow_evaluation.would_allow_continue).toBe(false);
+    expect(shOverChargedExplicit!.shadow_evaluation.would_decision).toBe("stop_objective_cost_ceiling");
   });
 });
 
@@ -2597,9 +2692,13 @@ describe.skipIf(process.platform === "win32")("bin/gstack-review-dispatch fail-o
     const roundCostRes = evaluateConvergence(roundCostInput);
     expect(roundCostRes.objective_totals.objective_total_review_cost_usd).toBe(160);
     expect(roundCostRes.objective_totals.objective_total_cost_usd).toBe(178);
-    expect(roundCostRes.gate_results.within_cost_ceiling).toBe(false);
-    expect(roundCostRes.decision).toBe("stop_objective_cost_ceiling");
-    expect(roundCostRes.allow_continue).toBe(false);
+    expect(roundCostRes.gate_results.within_cost_ceiling).toBe(true);
+    expect(roundCostRes.allow_continue).toBe(true);
+    roundCostInput.pilot_config.max_cumulative_cost_usd = 150; // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    const roundCostExplicitRes = evaluateConvergence(roundCostInput);
+    expect(roundCostExplicitRes.gate_results.within_cost_ceiling).toBe(false);
+    expect(roundCostExplicitRes.decision).toBe("stop_objective_cost_ceiling");
+    expect(roundCostExplicitRes.allow_continue).toBe(false);
 
     for (const badCost of [-5, Number.NaN, Number.POSITIVE_INFINITY]) {
       const badRoundCost = mkBaseInput();
