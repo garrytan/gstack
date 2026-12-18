@@ -1234,7 +1234,7 @@ describe('review-task-continuity library invariants', () => {
     // 3b: matchRisk content hazard (eval/child_process) in plain file -> full_review_required
     fxRisk.git('checkout', '-qb', 'feat/risk-content-edit', 'feat/risk-detect');
     expect(recordTaskBranchTransition(fxRisk.dir, fxRisk.env, { taskId: 'task-risk', fromBranch: 'feat/risk-detect', toBranch: 'feat/risk-content-edit', base: 'main' }).ok).toBe(true);
-    fxRisk.commitFile('src/safe.ts', 'import { execSync } from "node:child_process";\nexport const run = () => execSync("echo ok");\n', 'feat: spawn');
+    fxRisk.commitFile('src/safe.ts', 'import { execSync } from "node:child_process";\nexport const run = () => execSync("echo ok", { timeout: 5_000 });\n', 'feat: spawn');
     const riskContentEv = evaluateTaskContinuity(fxRisk.dir, fxRisk.env, { base: 'main' });
     expect(riskContentEv?.delta?.touched_gate_or_risk).toBe(true);
     expect(riskContentEv?.decision.review_action).toBe('full_review_required');
