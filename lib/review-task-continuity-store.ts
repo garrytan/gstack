@@ -7,9 +7,11 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { branchKey } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { withLedgerFileLock } from './branch-review-starts';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
+import { scan as scanSecrets } from './redact-engine';
 import { remoteSlug } from './remote-identity';
 import { isGstackActor } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -152,12 +154,18 @@ export interface CarriedPredecessorHistory {
   hard_stop_locked: boolean;
   ruled_dispositioned: boolean;
   voice_covered: boolean;
+  native_voice_covered: boolean;
+  outside_voice_covered: boolean;
   targeted_covered: boolean;
+  covered_targeted_classes: string[];
   latest_reviewed_head: string | null;
   latest_reviewed_tree: string | null;
   persisted_convergence_rollback: boolean;
+  persisted_convergence_pilot_disabled: boolean;
   persisted_convergence_cap_mode: 'convergence' | 'fixed2' | null;
   persisted_convergence_max_rounds: number | null;
+  persisted_convergence_max_cost_usd: number | null;
+  persisted_convergence_max_hours: number | null;
   costs: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
   review_log_path: string;
   ledger_path: string;
@@ -221,7 +229,8 @@ export const isValidGovernanceActor = (by: string): boolean => {
   if (DISALLOWED_ACTORS.has(trimmed.toLowerCase())) return false;
   return !isGstackActor(trimmed);
 };
-export const branchKey = (branch: string): string => `${sanitizeSlug(branch.replace(/\//g, '-')).slice(0, 48) || 'branch'}-${sha256(branch).slice(0, 10)}`;
+export { branchKey };
+export const hasRedactedSecret = (val: string): boolean => scanSecrets(val).findings.some(f => f.severity !== 'WARN');
 export const sanitizeReviewBranch = (branch: string): string => sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown';
 export const isValidTaskId = (taskId: string | undefined): taskId is string => typeof taskId === 'string' && TASK_ID_RE.test(taskId);
 export const taskKey = (taskId: string): string => `${sanitizeSlug(taskId).slice(0, 40) || 'task'}-${sha256(taskId).slice(0, 12)}`;
@@ -309,7 +318,7 @@ export function continuityPaths(env: Env, slug: string) {
     stateRoot, projectDir, root,
     tasksDir: path.join(root, 'tasks'),
     branchesDir: path.join(root, 'branches'),
-    taskFile: (taskId: string) => path.join(root, 'tasks', `${taskKey(taskId)}.json`),
+    taskFile: (taskId: string) => path.join(root, 'tasks', `${taskKey(taskId)}${suffix}`),
     branchFile: (branch: string) => path.join(root, 'branches', `${branchKey(branch)}${suffix}`),
     branchSnapshotFile: (branch: string) => path.join(root, 'branch-snapshots', `${branchKey(branch)}${suffix}`),
     stableBranchFile: (branch: string) => path.join(root, 'branches', `${branchKey(branch)}.json`),
@@ -353,7 +362,10 @@ export function writeSafeJsonAtomic(rootDir: string, filePath: string, value: un
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, filePath);
 }
-export function computeFileShaOrNull(rootDir: string, filePath: string, env?: Env, filterJsonlAuthoritative = false): { ok: true; sha: string | null } | { ok: false; reason: string } {
+export function computeFileShaOrNull(
+  rootDir: string, filePath: string, env?: Env,
+  opts: { filterJsonlAuthoritative?: boolean; branchFilterId?: string; filterLedgerAuthoritative?: boolean } = {},
+): { ok: true; sha: string | null } | { ok: false; reason: string } {
   if (!isSafeUnderRoot(rootDir, filePath)) return { ok: false, reason: 'unsafe_or_symlink_path' };
   if (!fs.existsSync(filePath)) return { ok: true, sha: null };
   try {
@@ -361,13 +373,30 @@ export function computeFileShaOrNull(rootDir: string, filePath: string, env?: En
     if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: 'symlink_or_non_file' };
     if (st.size > MAX_CONTINUITY_FILE_BYTES * 4) return { ok: false, reason: 'oversize_file' };
     const buf = fs.readFileSync(filePath);
-    if (filterJsonlAuthoritative && env && !isLabSession(env)) {
+    if (opts.filterLedgerAuthoritative && env && !isLabSession(env)) {
+      let parsed: Record<string, unknown>;
+      try { parsed = JSON.parse(buf.toString('utf8')) as Record<string, unknown>; } catch { return { ok: true, sha: sha256(buf) }; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: true, sha: sha256(buf) };
+      const authArr = (a: unknown) => Array.isArray(a) ? a.filter(x => x && typeof x === 'object' && isAuthoritativeForChannel(x as StampedProvenanceFields, env)) : [];
+      const proj = {
+        v: parsed.v, branch: parsed.branch, slug: parsed.slug,
+        external_prior_rounds: parsed.external_prior_rounds, external_prior_full: parsed.external_prior_full,
+        external_prior_stop_locked: parsed.external_prior_stop_locked, external_prior_hard_stop_locked: parsed.external_prior_hard_stop_locked,
+        rounds: authArr(parsed.rounds), stops: authArr(parsed.stops), voice_slots: authArr(parsed.voice_slots),
+      };
+      return { ok: true, sha: sha256(canonicalJson(proj)) };
+    }
+    if ((opts.filterJsonlAuthoritative || opts.branchFilterId) && env) {
       const kept: string[] = [];
       for (const line of buf.toString('utf8').split('\n')) {
         if (!line.trim()) continue;
         try {
-          const parsed = JSON.parse(line);
-          if (parsed && typeof parsed === 'object' && !isAuthoritativeForChannel(parsed as StampedProvenanceFields, env)) continue;
+          const parsed = JSON.parse(line) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object') {
+            if (opts.filterJsonlAuthoritative && !isLabSession(env) && !isAuthoritativeForChannel(parsed as StampedProvenanceFields, env)) continue;
+            const rb = parsed.review_binding as Record<string, unknown> | undefined;
+            if (opts.branchFilterId && typeof rb?.branch_id === 'string' && rb.branch_id.toLowerCase() !== opts.branchFilterId) continue;
+          }
         } catch {}
         kept.push(line);
       }
@@ -423,11 +452,11 @@ export function captureBranchReviewSnapshot(
   const mergeBase = resolveMergeBase(cwd, baseRef, rev.head);
   const diffSha = mergeBase ? computeCanonicalDiffSha256(cwd, mergeBase, rev.head, rev.tree) : null;
   if (!mergeBase || !diffSha) return { ok: false, error: `unable to resolve merge-base/diff against ${baseRef}` };
-  const paths = continuityPaths(env, slug), rels = branchSourceRels(branch);
-  const revSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.review_log_rel), env, true);
-  const ledSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.ledger_rel), env, false);
-  const convSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.convergence_rel), env, false);
-  const apprSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.approvals_rel), env, true);
+  const paths = continuityPaths(env, slug), rels = branchSourceRels(branch), branchId = sha256(branch);
+  const revSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.review_log_rel), env, { filterJsonlAuthoritative: true, branchFilterId: branchId });
+  const ledSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.ledger_rel), env, { filterLedgerAuthoritative: true });
+  const convSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.convergence_rel), env);
+  const apprSha = computeFileShaOrNull(paths.stateRoot, path.join(paths.projectDir, rels.approvals_rel), env, { filterJsonlAuthoritative: true });
   if (!revSha.ok || !ledSha.ok || !convSha.ok || !apprSha.ok) return { ok: false, error: 'unsafe or unreadable predecessor review artifact' };
   const hasArtifacts = Boolean(revSha.sha || ledSha.sha);
   if (!hasArtifacts && !opts.allowEmptyArtifacts) return { ok: false, error: `branch ${branch} has no review artifacts to snapshot` };
@@ -462,14 +491,28 @@ export function autoCaptureBranchSnapshot(cwd: string, env: Env = process.env, o
 }
 
 export function recordTaskSnapshot(cwd: string, env: Env = process.env, opts: { taskId: string; branch?: string; base?: string; reviewCostUsd?: number; implCostUsd?: number; elapsedWallSeconds?: number }) {
-  const cap = captureBranchReviewSnapshot(cwd, env, opts);
-  if (!cap.ok) return cap;
-  const mut = mutateTask(cwd, env, opts.taskId, task => { task.snapshots.push(cap.snapshot); return cap.snapshot; });
+  const targetBranch = resolveBranchName(cwd, opts.branch);
+  const mut = mutateTask(cwd, env, opts.taskId, task => {
+    const hasPrevHop = (task.transitions ?? []).some(t => t.to_branch === targetBranch && isAuthoritativeForChannel(t, env));
+    const cap = captureBranchReviewSnapshot(cwd, env, { ...opts, allowEmptyArtifacts: hasPrevHop });
+    if (!cap.ok) throw new Error(cap.error);
+    const prevSame = [...task.snapshots].reverse().find(s => s.branch === cap.snapshot.branch && s.base_ref === cap.snapshot.base_ref && isAuthoritativeForChannel(s, env));
+    if (prevSame?.cost_hints) {
+      if ((opts.reviewCostUsd !== undefined && opts.reviewCostUsd < (prevSame.cost_hints.review_cost_usd ?? 0))
+        || (opts.implCostUsd !== undefined && opts.implCostUsd < (prevSame.cost_hints.implementation_cost_usd ?? 0))
+        || (opts.elapsedWallSeconds !== undefined && opts.elapsedWallSeconds < (prevSame.cost_hints.elapsed_wall_seconds ?? 0))) {
+        throw new Error('cannot lower recorded cost or elapsed hints on snapshot');
+      }
+    }
+    task.snapshots.push(cap.snapshot);
+    return cap.snapshot;
+  });
   return mut.ok ? { ok: true as const, snapshot: mut.value, taskFile: mut.taskFile } : mut;
 }
 
 export function recordTaskTestReceipt(cwd: string, env: Env = process.env, opts: { taskId: string; base?: string; id?: string; command: string; status: 'pass' | 'fail' }) {
   if (!opts.command.trim()) return { ok: false as const, error: 'receipt command is required' };
+  if (hasRedactedSecret(opts.command)) return { ok: false as const, error: 'receipt command contains secret-like material' };
   const rev = readGitRev(cwd, env);
   if (!rev) return { ok: false as const, error: 'unable to read git revision for test receipt' };
   if (opts.status === 'pass' && rev.dirty) return { ok: false as const, error: 'cannot record a passing test receipt on a dirty working tree' };
@@ -492,6 +535,7 @@ export function recordTaskHold(cwd: string, env: Env = process.env, opts: { task
   if (opts.kind !== 'ship_hold' && opts.kind !== 'stop_owner_hold') return { ok: false as const, error: `invalid hold kind: ${opts.kind}` };
   if (!opts.reason.trim() || !opts.by.trim()) return { ok: false as const, error: 'hold requires non-empty --reason and --by' };
   if (!isValidGovernanceActor(opts.by)) return { ok: false as const, error: `disallowed self-actor for hold: ${opts.by}` };
+  if (hasRedactedSecret(opts.reason) || hasRedactedSecret(opts.by)) return { ok: false as const, error: 'hold metadata contains secret-like material' };
   const now = new Date().toISOString();
   const payload: Omit<TaskHoldRecord, 'hold_sha256'> = {
     kind: opts.kind, active: !opts.clear, reason: opts.reason.trim(), set_by: opts.by.trim(), set_at: now,
@@ -505,6 +549,7 @@ export function recordTaskHold(cwd: string, env: Env = process.env, opts: { task
 export function recordExactHeadApproval(cwd: string, env: Env = process.env, opts: { taskId: string; approvalId?: string; scope: string; by: string }) {
   if (!opts.scope.trim() || !opts.by.trim()) return { ok: false as const, error: 'exact-head approval requires --scope and --by' };
   if (!isValidGovernanceActor(opts.by)) return { ok: false as const, error: `disallowed self-actor for exact-head approval: ${opts.by}` };
+  if (hasRedactedSecret(opts.scope) || hasRedactedSecret(opts.by)) return { ok: false as const, error: 'approval metadata contains secret-like material' };
   const rev = readGitRev(cwd, env);
   if (!rev) return { ok: false as const, error: 'unable to read git revision for approval' };
   if (rev.dirty) return { ok: false as const, error: 'exact-head approval requires a clean working tree' };
@@ -529,13 +574,14 @@ export function verifySnapshotIntegrity(
   if (gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase() !== snap.tree) return { ok: false, reason: 'snapshot_git_commit_or_tree_mismatch' };
   if (computeCanonicalDiffSha256(cwd, snap.merge_base, snap.head, snap.tree) !== snap.diff_sha256) return { ok: false, reason: 'snapshot_diff_digest_mismatch' };
   const projectDir = path.join(stateRoot, 'projects', slug);
-  for (const [rel, expectedSha, errCode, filterJsonl] of [
-    [snap.source_digests.review_log_rel, snap.source_digests.review_log_sha256, 'predecessor_review_log_digest_mismatch', true],
-    [snap.source_digests.ledger_rel, snap.source_digests.ledger_sha256, 'predecessor_ledger_digest_mismatch', false],
-    [snap.source_digests.convergence_rel, snap.source_digests.convergence_sha256, 'predecessor_convergence_digest_mismatch', false],
-    [snap.source_digests.approvals_rel, snap.source_digests.approvals_sha256, 'predecessor_approvals_digest_mismatch', true],
+  const branchId = sha256(snap.branch);
+  for (const [rel, expectedSha, errCode, shaOpts] of [
+    [snap.source_digests.review_log_rel, snap.source_digests.review_log_sha256, 'predecessor_review_log_digest_mismatch', { filterJsonlAuthoritative: true, branchFilterId: branchId }],
+    [snap.source_digests.ledger_rel, snap.source_digests.ledger_sha256, 'predecessor_ledger_digest_mismatch', { filterLedgerAuthoritative: true }],
+    [snap.source_digests.convergence_rel, snap.source_digests.convergence_sha256, 'predecessor_convergence_digest_mismatch', {}],
+    [snap.source_digests.approvals_rel, snap.source_digests.approvals_sha256, 'predecessor_approvals_digest_mismatch', { filterJsonlAuthoritative: true }],
   ] as const) {
-    const live = computeFileShaOrNull(stateRoot, path.join(projectDir, rel), env, filterJsonl);
+    const live = computeFileShaOrNull(stateRoot, path.join(projectDir, rel), env, shaOpts);
     if (!live.ok || live.sha !== expectedSha) return { ok: false, reason: errCode };
   }
   if (!snap.source_digests.review_log_sha256 && !snap.source_digests.ledger_sha256 && !opts.allowEmptyViaPredecessorHop) {

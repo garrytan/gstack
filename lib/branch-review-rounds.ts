@@ -788,12 +788,28 @@ export function readBranchRoundSummary(
     && (isCleanWithoutOpen(latestLocalSub) || (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, latestLocalSub, getRuled(), getGated()))),
   );
   const localFullCleanAtHead = Boolean(localCleanAtHead && latestLocalSub!.round_kind !== 'scoped');
-  const taskContinuity = evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, skipDepScan: opts.skipDepScan, localCleanAtHead }) ?? undefined;
+  const taskContinuity = evaluateTaskContinuity(cwd, env, { base: opts.base, branch: rev.branch, rev: evidenceRev, claimedTaskId: opts.claimedTaskId, skipDepScan: opts.skipDepScan, localCleanAtHead, localFullCleanAtHead }) ?? undefined;
   const carried = taskContinuity && (taskContinuity.status === 'verified_unchanged' || taskContinuity.status === 'verified_changed') ? taskContinuity.carried_history : null;
-  const effRounds = carried ? Math.max(rounds, carried.rounds + fixRecords.length) : rounds;
-  const effFull = carried ? Math.max(full, carried.full + fixRecords.filter(r => r.round_kind === 'full').length) : full;
-  const effScoped = carried ? Math.max(scoped, carried.scoped + fixRecords.filter(r => r.round_kind === 'scoped').length) : scoped;
-  const effRecords = carried ? (records.length > 0 ? [...carried.records, ...records] : [...carried.records]) : records;
+  const carriedVoiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+  const carriedStep9Keys = new Set((carried?.records ?? []).filter(r => !r.read_only && !r.voices_only).map(r => `${r.head}:${r.tree}`));
+  const carriedSharedFileKeys = new Set(
+    (carried?.records ?? [])
+      .filter(r => r.evidence_paths.includes(loc.reviewLog))
+      .map(r => `${r.head}:${r.tree}:${r.round_kind}:${Boolean(r.read_only)}:${r.completed_at ?? r.started_at}`),
+  );
+  const isLocalVoiceOnCarried = (r: BranchReviewRound) => Boolean(
+    carried && carriedStep9Keys.has(`${r.head}:${r.tree}`) && (r.voices_only || (r.source === 'review-log' && typeof r.pass_id === 'string' && carriedVoiceSkillIds.has(r.pass_id))),
+  );
+  const isSharedLogDup = (r: BranchReviewRound) => Boolean(
+    carried && r.source === 'review-log' && r.evidence_paths.includes(loc.reviewLog)
+    && carriedSharedFileKeys.has(`${r.head}:${r.tree}:${r.round_kind}:${Boolean(r.read_only)}:${r.completed_at ?? r.started_at}`),
+  );
+  const localUniqueRecords = carried ? records.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r)) : records;
+  const localUniqueFixRecords = localUniqueRecords.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
+  const effRounds = carried ? Math.max(carried.rounds + localUniqueFixRecords.length, localUniqueFixRecords.length + effExtR, fromHistR, prh?.rounds ?? 0) : rounds;
+  const effFull = carried ? Math.max(carried.full + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, localUniqueFixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prh?.full ?? 0) : full;
+  const effScoped = carried ? Math.max(carried.scoped + localUniqueFixRecords.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0) : scoped;
+  const effRecords = carried ? (localUniqueRecords.length > 0 ? [...carried.records, ...localUniqueRecords] : [...carried.records]) : records;
   const effPreserved = carried ? [...new Set([...preserved_evidence, carried.review_log_path, carried.ledger_path, ...carried.lineage_logs.map(l => l.review_log_path)])].sort() : preserved_evidence;
   const openCarriedBlockers = carried && !localFullCleanAtHead
     ? carried.unresolved_blockers.filter(b => !(canCheckApprovals && isFindingClosed(cwd, targetHead, b, getRuled(), getGated())))
@@ -812,7 +828,7 @@ export function readBranchRoundSummary(
     && !continuityBlocksShip
     && effBlockers.length === 0
     && !carriedUnlocatedActive
-    && records.length === 0
+    && localUniqueFixRecords.length === 0
     ? { valid: true, reason: taskContinuity!.reason, head: evidenceRev.head, tree: evidenceRev.tree, wtree: evidenceRev.wtree, dirty: evidenceRev.dirty, reviewed_head: taskContinuity!.predecessor_head, reviewed_tree: taskContinuity!.predecessor_tree, round_count: effRounds, matching_round: effRounds, preserved_paths: effPreserved, invalidated_by_tree_change: false }
     : baseEvidence;
   return {
@@ -1409,6 +1425,17 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const blockerCapRefusalAtHead = summary.unresolved_blockers.length > 0
     && ledger.stops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && s.unresolved_blockers.some(b => b && b !== '?::'));
   if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done' && !opts.postReview) {
+    const authDoneStops = ledger.stops.filter(s => isAuthoritativeForChannel(s, env));
+    const authDoneRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
+    const doneExtStop = isExternalStopLocked(summary, ledger, opts, false, env);
+    const doneLocalPermStop = authDoneStops.some(s => isStopPermanentWithLedger(s, authDoneStops, authDoneRecs) && !isSupersededCapRefusal(s, rev, summary, env));
+    if (doneExtStop || doneLocalPermStop) {
+      const why = doneExtStop
+        ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
+        : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+      const lines = formatCapEscalation(summary, why, env);
+      return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+    }
     if (opts.hosted?.hostedError) {
       const why = `PR_HISTORY_UNAVAILABLE: hosted PR history check failed (${opts.hosted.hostedError})`;
       return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [why, ...formatCapEscalation(summary, why, env)] };

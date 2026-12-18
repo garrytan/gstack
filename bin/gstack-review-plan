@@ -32,7 +32,7 @@ import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, consumerScanCap, hydrateRemoved, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { excludeLines, fallbackLine, reviewExclude, type Exclusion } from '../lib/review-exclude';
-import { isUnavailable } from '../lib/ship-policy';
+import { isUnavailable, matchesAny } from '../lib/ship-policy';
 import { reviewPolicy } from '../lib/ship-policy-review';
 import { platformReviewAt } from '../lib/review-platform';
 import { loadPolicyAt } from '../lib/ship-policy-at';
@@ -320,13 +320,14 @@ function main(): number {
     return EXIT.refused;
   }
   const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  const coveredClasses = new Set(taskContinuity?.carried_history?.covered_targeted_classes ?? []);
   const predNeedsVoices = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice' || d.role === 'adversarial-native') && !taskContinuity.carried_history?.voice_covered);
-  const predNeedsTargeted = Boolean(taskContinuity?.status === 'verified_unchanged' && targeted.classes.length > 0 && !taskContinuity.carried_history?.targeted_covered);
+  const predNeedsTargeted = Boolean(taskContinuity?.status === 'verified_unchanged' && targeted.classes.some(c => !coveredClasses.has(c)));
   if (
     taskContinuity?.status === 'verified_unchanged'
     && taskContinuity.decision.review_action === 'reuse_verified_review'
     && !postReview && !has('--force')
-    && (plan.next.step === 'full' || plan.next.step === 'stop')
+    && plan.next.step === 'full'
   ) {
     if (!predNeedsVoices && !predNeedsTargeted) {
       plan.next = { step: 'done', reason: taskContinuity.reason };
@@ -335,6 +336,9 @@ function main(): number {
       plan.next = { step: 'voices', reason: `${taskContinuity.reason} (Step 11 voices still required)` };
       plan.dispatches = plan.dispatches.filter(d => d.role === 'outside-voice' || d.role === 'adversarial-native');
     }
+  } else if (taskContinuity?.status === 'ambiguous_fail_closed' && plan.next.step === 'done' && !branchSummary?.evidence.valid) {
+    plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
+    plan.next = { ...plan.next, reason: `${plan.next.reason} (continuity fail-closed: ${taskContinuity.reason})` };
   }
   let branchGate: DispatchGateResult | null = null;
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
@@ -375,24 +379,27 @@ function main(): number {
     }
   }
   if (taskContinuity && taskContinuity.status !== 'none') {
-    const planHasRiskPaths = (review.risk_paths ?? []).length > 0 && Boolean(taskContinuity.delta && [...taskContinuity.delta.changed_files, ...taskContinuity.delta.affected_dependencies].some(f => (review.risk_paths ?? []).some(rp => f === rp || f.startsWith(rp.endsWith('/') ? rp : `${rp}/`))));
+    const planHasRiskPaths = (review.risk_paths ?? []).length > 0 && Boolean(taskContinuity.delta && [...taskContinuity.delta.changed_files, ...taskContinuity.delta.affected_dependencies].some(f => matchesAny(review.risk_paths, f)));
+    const planHasRiskSignals = plan.detected.length > 0 || plan.declared.length > 0 || targeted.classes.length > 0 || planHasRiskPaths;
     if (taskContinuity.decision.review_action === 'blocked_by_hold') {
-      plan.next = { step: 'stop', reason: 'TASK_CONTINUITY_HOLD: stop_owner_hold active' };
+      const holdReason = branchGate && !branchGate.allowed && branchGate.reason
+        ? branchGate.reason
+        : (taskContinuity.active_holds.stop_owner_hold && !taskContinuity.carried_history?.permanent_stop_locked
+          ? 'TASK_CONTINUITY_HOLD: stop_owner_hold active'
+          : 'TASK_CONTINUITY_HOLD: carried permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)');
+      plan.next = { step: 'stop', reason: holdReason };
       plan.dispatches = [];
     } else if (
       taskContinuity.status === 'verified_changed'
       && taskContinuity.decision.review_action === 'verify_delta'
       && plan.next.step === 'full'
       && !postReview && !has('--force') && !has('--touched-gate')
-      && plan.class !== 'gate' && gateTagged === 0 && !planHasRiskPaths
+      && plan.class !== 'gate' && gateTagged === 0 && !planHasRiskSignals
       && (!branchGate || branchGate.allowed)
       && taskContinuity.predecessor_head && taskContinuity.delta
     ) {
       if (!fixRange) fixRange = { base: taskContinuity.predecessor_head, runtime_lines: taskContinuity.delta.delta_lines };
       plan.next = { step: 'scoped', reason: taskContinuity.reason };
-    } else if (taskContinuity.status === 'ambiguous_fail_closed' && plan.next.step === 'done') {
-      plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none' } });
-      plan.next = { ...plan.next, reason: `${plan.next.reason} (continuity fail-closed: ${taskContinuity.reason})` };
     }
   }
   const targetedDeltaOut = delta?.state === 'dispatch' ? { range_base: delta.range_base, paths: delta.paths, classes: targeted.classes } : null;

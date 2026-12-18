@@ -91,8 +91,11 @@ function makeFixture(branch = 'feat/auth-hardening'): ContinuityFixture {
 
   runGit(dir, ['checkout', '-qb', branch]);
 
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_')),
+  );
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...cleanEnv,
     PATH: path.join(ROOT, 'bin') + path.delimiter + (process.env.PATH ?? ''),
     GSTACK_STATE_ROOT: state,
     GSTACK_APPROVALS_MIRROR: '0',
@@ -153,7 +156,7 @@ function countManifests(dir: string): number {
   return total;
 }
 
-function seedThreeCleanRounds(fx: ContinuityFixture) {
+function seedThreeCleanRounds(fx: ContinuityFixture, includeOutsideVoice = true) {
   fx.commitFile('src/auth.ts', 'export function verifyToken(tok: string): boolean {\n  return tok.length > 0;\n}\n', 'feat: initial token check');
   fx.logReview({
     pass: 1,
@@ -193,6 +196,9 @@ function seedThreeCleanRounds(fx: ContinuityFixture) {
     findings: [],
   });
   fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] }, 'adversarial-review');
+  if (includeOutsideVoice) {
+    fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+  }
   return finalRev;
 }
 
@@ -745,5 +751,162 @@ describe('review-task-continuity library invariants', () => {
     expect(conflictEv?.status).toBe('ambiguous_fail_closed');
     expect(conflictEv?.reason).toBe('conflicting_task_bindings_for_branch');
     expect(conflictEv?.decision.approval_transferred).toBe(false);
+  }, 30_000);
+
+  test('Case 6: 2-family Step 11 voices on renamed branch transition cleanly without double-counting rounds and partial targeted classes never satisfy missing classes', () => {
+    const fx = makeFixture('feat/two-family');
+    seedThreeCleanRounds(fx, false); // native adversarial-review ONLY, missing outside-voice
+    fx.git('checkout', '-qb', 'feat/two-family-renamed');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-two-family', fromBranch: 'feat/two-family', toBranch: 'feat/two-family-renamed', base: 'main' }).ok).toBe(true);
+
+    // Missing outside voice -> MUST request voices, NOT done
+    const planBefore = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(planBefore.task_continuity?.status).toBe('verified_unchanged');
+    expect(planBefore.task_continuity?.carried_history?.native_voice_covered).toBe(true);
+    expect(planBefore.task_continuity?.carried_history?.outside_voice_covered).toBe(false);
+    expect(planBefore.task_continuity?.carried_history?.voice_covered).toBe(false);
+    expect(planBefore.next.step).toBe('voices');
+
+    // Run outside voice directly on renamed branch -> transitions cleanly to done with rounds STILL 3 (not 4)
+    fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    const summaryAfter = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+    expect(summaryAfter?.rounds).toBe(3);
+    expect(summaryAfter?.evidence.valid).toBe(true);
+    const planAfter = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(planAfter.task_continuity?.carried_history?.voice_covered).toBe(true);
+    expect(planAfter.next.step).toBe('done');
+  }, 30_000);
+
+  test('Case 7: multi-hop lineage sums wall/costs, inherits strictest predecessor convergence policy, rejects cycles and cost lowering, and deduplicates slash/dash log collisions', async () => {
+    const { deriveAuthoritativeConvergenceInput } = await import('../lib/review-convergence-log');
+    const fx = makeFixture('feat/hop-a');
+    seedThreeCleanRounds(fx, true);
+    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'task-multihop', branch: 'feat/hop-a', base: 'main', reviewCostUsd: 40, implCostUsd: 10, elapsedWallSeconds: 7200 }).ok).toBe(true);
+
+    // Predecessor persisted convergence state with strict max_cost=90 and review_cap_mode=fixed2
+    const predLoc = branchRoundsPath(fx.dir, fx.env, 'feat/hop-a');
+    const convDir = path.join(path.dirname(predLoc.reviewLog), 'review-convergence');
+    fs.mkdirSync(convDir, { recursive: true });
+    const predKey = path.basename(predLoc.file, '.json');
+    fs.writeFileSync(path.join(convDir, `${predKey}.json`), JSON.stringify({
+      pilot_config: { pilot_enabled: true, review_cap_mode: 'fixed2', max_rounds: 3, max_cumulative_cost_usd: 90, max_cumulative_elapsed_hours: 4 },
+      lineage: { current_pr_review_cost_usd: 45, current_pr_implementation_cost_usd: 15, current_pr_elapsed_wall_seconds: 10800 },
+    }));
+
+    // Lowering cost hints below existing snapshot is refused
+    fx.git('checkout', '-qb', 'feat/hop-b');
+    const lowerCost = recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-multihop', fromBranch: 'feat/hop-a', toBranch: 'feat/hop-b', base: 'main', reviewCostUsd: 1 });
+    expect(lowerCost.ok).toBe(false);
+
+    // Valid hop A -> B -> C (with explicit hop B costs)
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-multihop', fromBranch: 'feat/hop-a', toBranch: 'feat/hop-b', base: 'main' }).ok).toBe(true);
+    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'task-multihop', branch: 'feat/hop-b', base: 'main', reviewCostUsd: 35, implCostUsd: 5, elapsedWallSeconds: 3600 }).ok).toBe(true);
+    fx.git('checkout', '-qb', 'feat/hop-c');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-multihop', fromBranch: 'feat/hop-b', toBranch: 'feat/hop-c', base: 'main' }).ok).toBe(true);
+
+    // Cycle C -> A is refused
+    fx.git('checkout', '-q', 'feat/hop-a');
+    const cycleRes = recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-multihop', fromBranch: 'feat/hop-c', toBranch: 'feat/hop-a', base: 'main' });
+    expect(cycleRes.ok).toBe(false);
+    fx.git('checkout', '-q', 'feat/hop-c');
+
+    const sumC = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+    expect(sumC?.rounds).toBe(3);
+    // Multi-hop sums hop A (max(45,40)=45 rev, max(15,10)=15 impl, max(10800,7200)=10800s) + hop B (35 rev, 5 impl, 3600s)
+    expect(sumC?.carried_costs?.review_cost_usd).toBeGreaterThanOrEqual(80);
+    expect(sumC?.carried_costs?.elapsed_wall_seconds).toBeGreaterThanOrEqual(14400);
+
+    // Convergence derivation adds carried wall seconds into current_pr_elapsed_wall_seconds and inherits strictest predecessor pilot_config
+    const ledgerC = { branch: 'feat/hop-c', slug: sumC!.slug, rounds: [], stops: [] };
+    const derived = deriveAuthoritativeConvergenceInput(fx.dir, fx.env, { summary: sumC!, ledger: ledgerC, base: 'main', persistedState: null, priorStopLocked: false });
+    expect(derived.ok, derived.reason).toBe(true);
+    expect(derived.input!.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(14400);
+    expect(derived.input!.pilot_config.review_cap_mode).toBe('fixed2');
+    expect(derived.input!.pilot_config.max_rounds).toBe(3);
+    expect(derived.input!.pilot_config.max_cumulative_cost_usd).toBe(90);
+    expect(derived.input!.pilot_config.max_cumulative_elapsed_hours).toBe(4);
+
+    // Slash/dash branch rename collision (feat/slash-x -> feat-slash-x) deduplicates cleanly without double-counting rounds
+    fx.git('checkout', '-qb', 'feat/slash-x', 'main');
+    seedThreeCleanRounds(fx, true);
+    fx.git('checkout', '-qb', 'feat-slash-x');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-slash', fromBranch: 'feat/slash-x', toBranch: 'feat-slash-x', base: 'main' }).ok).toBe(true);
+    const slashSum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+    expect(slashSum?.rounds).toBe(3);
+  }, 30_000);
+
+  test('Case 8: wrong task claim or tamper preserves predecessor stop lock, corrupt convergence fails closed, secrets rejected, refreshed head approval works, and local full review exits fail-closed loop', () => {
+    const fx = makeFixture('feat/stop-preserve');
+    const rev1 = fx.commitFile('src/util.ts', 'export const x = 1;\n', 'feat: util v1');
+    fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fx.logReview({ status: 'clean', converged: true, findings: [] }, 'adversarial-review');
+    fx.logReview({ status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+
+    // Secrets in hold/approval reason are rejected via redact-engine
+    const secretHold = recordTaskHold(fx.dir, fx.env, {
+      taskId: 'task-stop-preserve', kind: 'ship_hold', by: 'owner',
+      reason: 'leak sk-ant-api03-1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+    });
+    expect(secretHold.ok).toBe(false);
+
+    // Permanent stop recorded on predecessor branch
+    const predLoc = branchRoundsPath(fx.dir, fx.env, 'feat/stop-preserve');
+    fs.mkdirSync(path.dirname(predLoc.file), { recursive: true });
+    fs.writeFileSync(predLoc.file, JSON.stringify({
+      branch: 'feat/stop-preserve', slug: predLoc.slug, rounds: [],
+      stops: [{ at: new Date().toISOString(), head: rev1.head, tree: rev1.tree, rounds: 2, cap: 2, reason: 'explicit human stop', unresolved_blockers: [], source: 'stop', explicit_human_stop: true }],
+    }));
+
+    fx.git('checkout', '-qb', 'feat/stop-preserve-renamed');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-stop-preserve', fromBranch: 'feat/stop-preserve', toBranch: 'feat/stop-preserve-renamed', base: 'main' }).ok).toBe(true);
+
+    // Claiming wrong task ID CANNOT erase predecessor permanent stop lock
+    const wrongTaskEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main', claimedTaskId: 'task-wrong-claim' });
+    expect(wrongTaskEv?.status).toBe('ambiguous_fail_closed');
+    expect(wrongTaskEv?.active_holds.blocking_dispatch).toBe(true);
+    expect(wrongTaskEv?.active_holds.blocking_ship).toBe(true);
+
+    // gstack-review-plan preserves carried stop lock reason (does NOT overwrite with stop_owner_hold)
+    const stoppedPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--json']).stdout));
+    expect(stoppedPlan.next.step).toBe('stop');
+    expect(stoppedPlan.next.reason).not.toContain('stop_owner_hold');
+    expect(stoppedPlan.next.reason).toContain('stop');
+
+    // Fresh branch without stop: edit on renamed branch -> refreshed exact-head approval succeeds & clears refresh requirement
+    fx.git('checkout', '-qb', 'feat/refresh-a', 'main');
+    fx.commitFile('src/refresh.ts', 'export const v = 1;\n', 'feat: refresh v1');
+    fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fx.logReview({ status: 'clean', converged: true, findings: [] }, 'adversarial-review');
+    fx.logReview({ status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId: 'task-refresh', approvalId: 'appr-old', scope: 'ship v1', by: 'owner' }).ok).toBe(true);
+    fx.git('checkout', '-qb', 'feat/refresh-b');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'task-refresh', fromBranch: 'feat/refresh-a', toBranch: 'feat/refresh-b', base: 'main' }).ok).toBe(true);
+    fx.commitFile('src/refresh.ts', 'export const v = 2;\n', 'feat: refresh v2');
+    const beforeRefresh = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(beforeRefresh?.exact_head_approval.valid).toBe(false);
+    expect(beforeRefresh?.mandatory_fresh_checks.required_checks).toContain('refresh_exact_head_approval');
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId: 'task-refresh', approvalId: 'appr-new', scope: 'ship v2', by: 'owner' }).ok).toBe(true);
+    const afterRefresh = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(afterRefresh?.exact_head_approval.valid).toBe(true);
+    expect(afterRefresh?.exact_head_approval.approval_id).toBe('appr-new');
+    expect(afterRefresh?.decision.approval_transferred).toBe(false);
+    expect(afterRefresh?.mandatory_fresh_checks.required_checks).not.toContain('refresh_exact_head_approval');
+
+    // Corrupt predecessor convergence JSON fails closed (cannot silently drop costs/rollback)
+    const convDir = path.join(path.dirname(predLoc.reviewLog), 'review-convergence');
+    fs.mkdirSync(convDir, { recursive: true });
+    const refALoc = branchRoundsPath(fx.dir, fx.env, 'feat/refresh-a');
+    fs.writeFileSync(path.join(convDir, `${path.basename(refALoc.file, '.json')}.json`), '{corrupt-json');
+    const corruptEv = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+    expect(corruptEv?.carried_history?.persisted_convergence_rollback).toBe(true);
+    expect(corruptEv?.active_holds.blocking_dispatch).toBe(true);
+
+    // On an ambiguous_fail_closed branch, recording a local clean full review at HEAD exits the full-review loop cleanly
+    fx.git('checkout', '-qb', 'feat/recover-local', 'main');
+    fx.commitFile('src/rec.ts', 'export const ok = true;\n', 'feat: local recover');
+    fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    const recoveredPlan = JSON.parse(String(fx.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran', '--task', 'task-unbound-claim', '--json']).stdout));
+    expect(recoveredPlan.task_continuity?.status).toBe('ambiguous_fail_closed');
+    expect(recoveredPlan.next.step).toBe('done');
   }, 30_000);
 });
