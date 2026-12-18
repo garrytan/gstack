@@ -17,6 +17,7 @@ import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
 import { classifyPath, isAgentProse, isGatePath } from './review-depth';
 import { AGENT_SKILL_PROMPT_PATH, DOC_SECRET_LINE, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, usdMoney } from './review-risk';
+import { parseFragment } from './changelog-fragments';
 import { scan } from './redact-engine';
 
 function git(args: string[], cwd?: string): string | undefined {
@@ -144,7 +145,36 @@ function isSafeAutoCarryGeneratedDoc(repoRoot: string, from: string, to: string,
   return true;
 }
 
-function isSafeAutoCarryChangelogFragment(repoRoot: string, from: string, to: string, p: string, fragmentsDir: string | undefined, bookkeeping: readonly string[]): boolean {
+const BENIGN_SECTION_FRONTMATTER_RE = /^---\nsection:[ \t]*[A-Za-z][A-Za-z0-9 _-]{0,40}[ \t]*\n---\n?/;
+const FRAGMENT_CURRENCY_RE = /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i;
+
+export function isSafeChangelogFragmentContent(p: string, text: string, policyAbsent: boolean): boolean {
+  const norm = text.replace(/\r\n/g, '\n');
+  let bodyForParse = norm;
+  if (policyAbsent) {
+    if (norm.startsWith('---\n')) {
+      const m = BENIGN_SECTION_FRONTMATTER_RE.exec(norm);
+      if (!m) return false;
+      bodyForParse = norm.slice(m[0].length);
+      if (bodyForParse.startsWith('---\n')) return false;
+    }
+  }
+  if ('code' in parseFragment(p, bodyForParse)) return false;
+  const lines = bodyForParse.split('\n');
+  if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) return false;
+  if (policyAbsent && lines.some(l => usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)) || FRAGMENT_CURRENCY_RE.test(l))) return false;
+  return true;
+}
+
+function isSafeAutoCarryChangelogFragment(
+  repoRoot: string,
+  from: string,
+  to: string,
+  p: string,
+  fragmentsDir: string | undefined,
+  bookkeeping: readonly string[],
+  opts: { policyAbsent: boolean; baseRefs: readonly string[] },
+): boolean {
   if (!fragmentsDir) return false;
   const prefix = `${fragmentsDir}/`;
   if (!p.startsWith(prefix)) return false;
@@ -152,9 +182,24 @@ function isSafeAutoCarryChangelogFragment(repoRoot: string, from: string, to: st
   if (!rest || rest.includes('/') || !rest.endsWith('.md') || rest.toLowerCase() === 'readme.md') return false;
   if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
   if (classifyPath(p, repoRoot) !== 'docs' || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) return false;
+  for (const sibling of [`${prefix}SKILL.md`, `${prefix}SKILL.md.tmpl`]) {
+    const sibEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', sibling], repoRoot);
+    if (sibEntry === undefined || sibEntry !== '') return false;
+  }
+  for (const baseRef of opts.baseRefs) {
+    const baseEntry = git(['--literal-pathspecs', 'ls-tree', baseRef, '--', p], repoRoot);
+    if (baseEntry === undefined || baseEntry !== '') return false;
+  }
   const toEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', p], repoRoot);
-  if (!toEntry) return true;
-  return isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_FRAGMENT_BYTES);
+  if (toEntry === undefined) return false;
+  if (toEntry === '') {
+    const fromEntry = git(['--literal-pathspecs', 'ls-tree', from, '--', p], repoRoot);
+    return Boolean(fromEntry && fromEntry.startsWith('100644 blob '));
+  }
+  if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_FRAGMENT_BYTES)) return false;
+  const r = spawnSync('git', ['show', `${to}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_FRAGMENT_BYTES + 1024 });
+  if (r.status !== 0) return false;
+  return isSafeChangelogFragmentContent(p, r.stdout ?? '', opts.policyAbsent);
 }
 
 /**
@@ -180,11 +225,11 @@ function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: stri
   return !!pinnedA && !!pinnedB && blobA === pinnedA && blobB === pinnedB && JSON.stringify(restA) === JSON.stringify(restB);
 }
 
-export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[]; bookkeeping: readonly string[] }
+export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[]; bookkeeping: readonly string[]; policyAbsent?: boolean }
 export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = [], policyAbsent = false): ProductRules {
   const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
   const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments };
-  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [], bookkeeping: policy?.bookkeeping ?? [] };
+  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [], bookkeeping: policy?.bookkeeping ?? [], policyAbsent };
 }
 export function productRules(repoRoot: string, base: string, outputs: readonly string[]): ProductRules {
   const load = loadPolicyFromBase(repoRoot, base);
@@ -217,7 +262,14 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   const stamped = (p: string) => matchesAny(rules.metadata, p) && !matchesAny(rules.extra.outputs, p);
   const classify = (p: string, a: string, b: string) => {
     const cls = classifyCarryPath(p, rules.extra, stamped(p) ? { before: blobAt(a, p), after: blobAt(b, p), oldVersion: version(a), newVersion: version(b), templates: rules.templates, placeholders: rules.placeholders, side: a === from && b === to ? branch?.own(p) : undefined } : undefined);
-    if (cls === 'metadata' && rules.extra.fragments && p.startsWith(`${rules.extra.fragments}/`) && !isSafeAutoCarryChangelogFragment(repoRoot, a, b, p, rules.extra.fragments, rules.bookkeeping)) {
+    if (cls === 'metadata' && rules.extra.fragments && p.startsWith(`${rules.extra.fragments}/`) && (() => {
+      const baseRefs = !branch
+        ? [a]
+        : (a === from && b === to)
+          ? (branch.touched.has(p) ? [...new Set(branch.sides.map(([baseSide]) => baseSide))] : [])
+          : [a];
+      return !isSafeAutoCarryChangelogFragment(repoRoot, a, b, p, rules.extra.fragments, rules.bookkeeping, { policyAbsent: rules.policyAbsent === true, baseRefs });
+    })()) {
       return 'product' as const;
     }
     return cls;

@@ -1166,13 +1166,18 @@ function main(): number {
       const manifestReaderKey = flag('--reader') ?? reader;
       if (mf) {
         plan = readManifest(mf);
-        planReader = plan.readers.find(x => x.reader === manifestReaderKey)
+        planReader = plan.readers.find(x => !x.quarantined && !x.superseded_by && x.reader === manifestReaderKey)
           ?? (reader ? plan.readers.findLast(x => !x.quarantined && !x.superseded_by && x.role && readerKey(x.role, x.name, x.slice) === reader) : undefined);
         if (!planReader) {
-          process.stderr.write(`gstack-review-dispatch sent: no reader ${manifestReaderKey} in manifest ${mf}\n`);
+          process.stderr.write(`gstack-review-dispatch sent: no active reader ${manifestReaderKey} in manifest ${mf}\n`);
           return EXIT.fail;
         }
-        if (!reader) reader = planReader.role ? readerKey(planReader.role, planReader.name, planReader.slice) : planReader.reader;
+        const planKey = planReader.role ? readerKey(planReader.role, planReader.name, planReader.slice) : planReader.reader;
+        if (reader && flag('--reader') && reader !== planKey) {
+          process.stderr.write(`gstack-review-dispatch sent: --reader ${flag('--reader')} disagrees with --role/${reader} (manifest reader key is ${planKey})\n`);
+          return EXIT.usage;
+        }
+        if (!reader) reader = planKey;
         if (!['rendered', 'intent'].includes(planReader.state)) {
           process.stderr.write(`gstack-review-dispatch sent: ${planReader.reader} is in state ${planReader.state} in ${mf}; expected rendered or intent for atomic dispatch\n`);
           return EXIT.fail;

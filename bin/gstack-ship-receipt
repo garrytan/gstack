@@ -1896,8 +1896,9 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
         return { ok: true, field: existing.field, file: defaultOut };
       }
       const isLocalFailure = !existing.ok && existing.errors.some(e => MIRROR_SHADOW_CODES.has(e.code));
+      const isStaleHead = !existing.ok && parsedLocal.file.base === baseBranch && parsedLocal.file.head !== head && existing.errors.some(e => e.code === 'PREGATE_STALE');
       useMirror = !labSession && !isLocalFailure;
-      if (isLocalFailure && headTree && parsedLocal.file.tree === headTree) {
+      if ((isLocalFailure || isStaleHead) && headTree && parsedLocal.file.tree === headTree) {
         staleLocalBytes = rawLocal;
         fallbackReplaceBytes = rawLocal;
       } else if (headTree && parsedLocal.file.tree !== headTree) {
@@ -2357,8 +2358,15 @@ function cmdStop(rest: string[]): number {
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+      const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
+      const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
-      if (blocks && (!act || act === 'open')) { const fid = findingId(f); if (fid) stopOpen.add(fid); }
+      const fid = findingId(f);
+      if (!fid) continue;
+      const isClosed = (act !== 'open' && st !== 'open' && st !== 'reopened' && st !== 'new_regression' && disp !== 'open')
+        && (['fixed', 'auto-fixed', 'closed', 'resolved'].includes(act) || ['verified_closed', 'closed', 'resolved', 'fixed'].includes(st) || ['fixed', 'resolved', 'closed'].includes(disp));
+      if (blocks && (!act || act === 'open' || st === 'open' || st === 'reopened' || st === 'new_regression')) stopOpen.add(fid);
+      else if (isClosed) stopOpen.delete(fid);
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {

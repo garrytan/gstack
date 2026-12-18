@@ -406,6 +406,7 @@ function findingIdentifiers(f: DecisionPointInput["rounds"][number]["findings"][
   };
   add(f.root_cause_id);
   add(f.finding_id);
+  add(f.raw_finding_id);
   add(f.defect_fingerprint);
   add(f.replaces_root_cause_id);
   add(f.parent_root_cause_id);
@@ -421,38 +422,15 @@ export function findUnaccountedAncestorBlockers(
 ): string[] {
   const latest = rounds.at(-1);
   const openIds = new Set<string>();
-  const openRefs = new Set<string>();
-  let latestOpenSubstantiveCount = 0;
   for (const f of latest?.findings ?? []) {
     if (f.classification !== "substantive_blocker") continue;
     if (f.status !== "open" && f.status !== "reopened" && f.status !== "new_regression") continue;
-    latestOpenSubstantiveCount += 1;
     for (const id of findingIdentifiers(f)) openIds.add(id);
-    const ref = f.evidence?.reproducer_ref?.trim().toLowerCase();
-    if (ref) openRefs.add(ref);
   }
-  const latestRecordOpen = new Set<string>();
-  if (latest && latestOpenSubstantiveCount > 0) {
-    const lHead = latest.evaluated_head_sha.toLowerCase();
-    const lTree = (latest.evaluated_tree_sha ?? "").toLowerCase();
-    for (const r of summary.records) {
-      if (r.head.toLowerCase() === lHead && (!lTree || r.tree.toLowerCase() === lTree)) {
-        for (const b of r.blocking_open) if (b && b !== "?::") latestRecordOpen.add(b.trim().toLowerCase());
-      }
-    }
-  }
-  const isOpenAccounted = (b: string): boolean => {
-    const norm = b.trim().toLowerCase();
-    if (openIds.has(norm)) return true;
-    const m = /^([^:]+:\d+):/.exec(norm);
-    return Boolean(m && openRefs.has(m[1]!));
-  };
-  const isVerifiedClosedFor = (norm: string, stopHead?: string, stopTree?: string, stopAtMs?: number): boolean => {
+  const isOpenAccounted = (b: string): boolean => openIds.has(b.trim().toLowerCase());
+  const isVerifiedClosedFor = (norm: string, stopHead?: string, _stopTree?: string, stopAtMs?: number): boolean => {
     for (let i = rounds.length - 1; i >= 0; i -= 1) {
       const r = rounds[i]!;
-      const rHead = r.evaluated_head_sha.toLowerCase();
-      const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();
-      const sameAsStop = Boolean(stopHead && rHead === stopHead && (!stopTree || !rTree || rTree === stopTree));
       const rMs = Date.parse(r.evaluated_at_utc);
       const closedHere = r.findings.some((f) => f.classification === "substantive_blocker" && f.status === "verified_closed" && findingIdentifiers(f).has(norm));
       if (!closedHere) continue;
@@ -460,7 +438,7 @@ export function findUnaccountedAncestorBlockers(
         later.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed" && findingIdentifiers(f).has(norm)),
       );
       if (reopenedLater) continue;
-      if (!stopHead || sameAsStop) return true;
+      if (!stopHead && stopAtMs === undefined) return true;
       if (Number.isFinite(stopAtMs) && Number.isFinite(rMs) && rMs >= stopAtMs!) return true;
     }
     return false;
@@ -478,7 +456,6 @@ export function findUnaccountedAncestorBlockers(
     if (!trimmed || trimmed === "?::" || isOpenAccounted(trimmed)) continue;
     const norm = trimmed.toLowerCase();
     const matchingStops = entryByNorm.get(norm);
-    if (!matchingStops?.length && latestRecordOpen.has(norm)) continue;
     const closedAll = matchingStops?.length
       ? matchingStops.every((e) => isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs))
       : isVerifiedClosedFor(norm);

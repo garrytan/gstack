@@ -137,10 +137,17 @@ function git(cwd: string, args: string[], timeout = 15_000): string | null {
   return r.status === 0 ? (r.stdout ?? '').trim() : null;
 }
 
+function ancestorCheck(cwd: string, ancestor: string, descendant: string): 'yes' | 'no' | 'error' {
+  if (!SHA40.test(ancestor) || !SHA40.test(descendant)) return 'no';
+  if (ancestor.toLowerCase() === descendant.toLowerCase()) return 'yes';
+  const r = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd, encoding: 'utf8', timeout: 15_000 });
+  if (r.status === 0) return 'yes';
+  if (r.status === 1 && !r.error && !r.signal) return 'no';
+  return 'error';
+}
+
 function isAncestor(cwd: string, ancestor: string, descendant: string): boolean {
-  if (!SHA40.test(ancestor) || !SHA40.test(descendant)) return false;
-  if (ancestor.toLowerCase() === descendant.toLowerCase()) return true;
-  return spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
+  return ancestorCheck(cwd, ancestor, descendant) === 'yes';
 }
 
 const sanitizeReviewBranch = (branch: string) => sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown';
@@ -603,8 +610,8 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (active.length > 0 && active.every(x => x.state === 'collected')) {
     const latestAt = active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
     const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
-    if (lastJudgeRejected || !mergedEmpty) {
-      const resolved = resolveBlockers();
+    const resolved = resolveBlockers();
+    if (lastJudgeRejected || !mergedEmpty || !resolved.judgedClean) {
       return {
         state: 'completed',
         judgedClean: false,
@@ -1265,7 +1272,7 @@ export function readBranchRoundSummary(
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     const sameTarget = stop.head === targetHead || (Boolean(targetTree) && stop.tree === targetTree);
-    const ancestorStop = !sameTarget && SHA40.test(stop.head) && isAncestor(cwd, stop.head, targetHead);
+    const ancestorStop = !sameTarget && SHA40.test(stop.head) && ancestorCheck(cwd, stop.head, targetHead) !== 'no';
     if (!sameTarget && !ancestorStop) continue;
     const stopMs = Date.parse(stop.at);
     let clearedLater = false;
@@ -1293,7 +1300,7 @@ export function readBranchRoundSummary(
   const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(r => r.status === 'clean' || r.status === 'issues_found'), blockerCandidates, targetHead, targetTree, env);
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env)) blockerCandidates.add(b);
-  if (latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && isAncestor(cwd, latestSubstantive.head, targetHead)) {
+  if (latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && ancestorCheck(cwd, latestSubstantive.head, targetHead) !== 'no') {
     for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: latestSubstantive.head, tree: latestSubstantive.tree }, c => resolveCommit(cwd, c, ''), fCtx, env)) blockerCandidates.add(b);
   }
   const hasUnlocatedOpen = Boolean(

@@ -3,7 +3,7 @@ import { spawnSync } from "./spawn-sync";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { makeLazyOutsideDiff } from "./branch-review-starts";
+import { findingId, makeLazyOutsideDiff } from "./branch-review-starts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
@@ -347,7 +347,7 @@ export function scanAuthoritativeReviewLog(
 const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
 interface PrevOpenMeta {
   severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
-  rawRcId: string; aliases: string[]; defectFingerprint?: string;
+  rawRcId: string; rawFindingId?: string; aliases: string[]; defectFingerprint?: string;
   replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string;
 }
 
@@ -430,6 +430,7 @@ function mapLogFindingsForRound(
 
     for (const a of allAliases) seenIds.add(a);
     const emittedRcId = matchedPrevByTitle ? rootCauseId : (rawRcId ?? rootCauseId);
+    const rawFId = ((v: string) => (v && v !== "?::" ? v : undefined))(findingId(raw).trim());
     if (isOpen) {
       const prev = nextOpen.get(rootCauseId);
       const maxSev = prev && SEV_ORDER[prev.severity] > SEV_ORDER[sev] ? prev.severity : sev;
@@ -437,16 +438,14 @@ function mapLogFindingsForRound(
       nextOpen.set(rootCauseId, {
         severity: maxSev, ref: prev?.ref ?? fallbackRef, titleNorm: titleNorm || prev?.titleNorm || "",
         pathNorm: pathNorm || prev?.pathNorm || "", pathExact: pathExact || prev?.pathExact || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
-        rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, defectFingerprint: prev?.defectFingerprint ?? fp,
+        rawRcId: prev?.rawRcId ?? emittedRcId, rawFindingId: prev?.rawFindingId ?? rawFId, aliases: mergedAliases, defectFingerprint: prev?.defectFingerprint ?? fp,
         replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom,
       });
     }
     const fid = typeof raw.finding_id === "string" && raw.finding_id.trim() ? raw.finding_id.trim() : `r${roundNumber}-${rootCauseId}-${idx + 1}`;
     const vc = inferRawFindingVoiceClass(raw);
     mapped.push({
-      finding_id: fid,
-      root_cause_id: emittedRcId,
-      ...(fp ? { defect_fingerprint: fp } : {}),
+      finding_id: fid, root_cause_id: emittedRcId, ...(rawFId ? { raw_finding_id: rawFId } : {}), ...(fp ? { defect_fingerprint: fp } : {}),
       ...(rep ? { replaces_root_cause_id: rep } : {}),
       ...(par ? { parent_root_cause_id: par } : {}),
       ...(sp ? { split_from: sp } : {}),
@@ -470,9 +469,7 @@ function mapLogFindingsForRound(
         else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
       mapped.push({
-        finding_id: `r${roundNumber}-closed-${rcId}`,
-        root_cause_id: prevInfo.rawRcId,
-        ...(prevInfo.defectFingerprint ? { defect_fingerprint: prevInfo.defectFingerprint } : {}),
+        finding_id: `r${roundNumber}-closed-${rcId}`, root_cause_id: prevInfo.rawRcId, ...(prevInfo.rawFindingId ? { raw_finding_id: prevInfo.rawFindingId } : {}), ...(prevInfo.defectFingerprint ? { defect_fingerprint: prevInfo.defectFingerprint } : {}),
         ...(prevInfo.replaces ? { replaces_root_cause_id: prevInfo.replaces } : {}),
         ...(prevInfo.parent ? { parent_root_cause_id: prevInfo.parent } : {}),
         ...(prevInfo.splitFrom ? { split_from: prevInfo.splitFrom } : {}),

@@ -41,7 +41,7 @@ import { classifyFiles } from './tree-receipt';
 import { comparePath } from './ship-patch';
 import { mergeChangelogs } from './changelog-check';
 import { bindReceipt, type ReceiptBindingCode } from './ship-receipt';
-import { AUTO_CARRY_GENERATED_DOC_PATHS, hasUnsafeAutoCarryGeneratedDocContent, productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
+import { AUTO_CARRY_GENERATED_DOC_PATHS, hasUnsafeAutoCarryGeneratedDocContent, isSafeChangelogFragmentContent, productPatchAgainstBase, productRulesFromPolicy } from './ship-receipt-patch';
 import { READ_REASONS, docsAuditPacket, readDocsAuditRead, type DocsAuditRead } from './docs-audit-read';
 import { carriedAudits, docsExceptionLine, parseReceiptDocs, sameRun, type CarriedAudit } from './ship-receipt-docs';
 import type { Env } from './approval-record';
@@ -955,9 +955,7 @@ function changelogFragmentStamps(root: string, base: string, baseSha: string, fr
     const buf = raw.stdout;
     if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') continue;
     const text = buf.toString('utf8');
-    const textToValidate = policyAbsent ? text.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n?/, '') : text;
-    if ('code' in parseFragment(p, textToValidate)) continue;
-    if (policyAbsent && text.split('\n').some(l => usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)) || /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i.test(l))) continue;
+    if (!isSafeChangelogFragmentContent(p, text, policyAbsent)) continue;
     if (fragmentHasSecret(p, text)) continue;
     out.push(p);
   }

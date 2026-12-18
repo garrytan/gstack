@@ -46,6 +46,7 @@ export interface Evidence {
 export interface Finding {
   finding_id: string;
   root_cause_id: string;
+  raw_finding_id?: string | null;
   defect_fingerprint?: string | null;
   replaces_root_cause_id?: string | null;
   parent_root_cause_id?: string | null;

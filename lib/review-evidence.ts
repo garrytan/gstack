@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { branchKey } from './approval-record';
-import { ledgerBlockers, readLedger, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, readerKey, readLedger, verify as verifyReviewLedger } from './review-ledger';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
@@ -342,7 +342,7 @@ export interface DispatchArtifactOptions {
 }
 
 const VALID_SHIP_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
-const PASS_NUM_RE = /^p([1-9]\d*)$/i;
+const PASS_NUM_RE = /^p([1-9]\d*)(-voices)?$/i;
 const TREE_HEX_RE = /^[0-9a-f]{40,64}$/i;
 
 function normTreeSha(raw: unknown): string | null {
@@ -392,7 +392,13 @@ function peekReviewStart(token: string, env: NodeJS.ProcessEnv): Record<string, 
   }
 }
 
-function discoverManifestFromBranchRounds(token: string, start: Record<string, any> | null, env: NodeJS.ProcessEnv): string | null {
+function discoverManifestFromBranchRounds(
+  rec: Record<string, any>,
+  token: string,
+  start: Record<string, any> | null,
+  env: NodeJS.ProcessEnv,
+  hasManualPayload: boolean,
+): { mfPath: string; boundByToken: boolean } | null {
   const reviewDir = env.GSTACK_REVIEW_DIR;
   const branch = (typeof start?.branch === 'string' && start.branch) || env.GSTACK_REVIEW_BRANCH || '';
   if (!reviewDir || !branch) return null;
@@ -400,12 +406,12 @@ function discoverManifestFromBranchRounds(token: string, start: Record<string, a
   let parsed: any;
   try { parsed = JSON.parse(readFileSync(roundsFile, 'utf8')); } catch { return null; }
   const rounds: any[] = Array.isArray(parsed?.rounds) ? parsed.rounds : [];
-  const startWtree = normTreeSha(start?.wtree);
-  const envTree = normTreeSha(env.GSTACK_STAMP_TREE);
-  const targetTree = startWtree ?? envTree;
+  const voiceSlots: any[] = Array.isArray(parsed?.voice_slots) ? parsed.voice_slots : [];
+  const candidates = [...rounds, ...voiceSlots];
   const inLab = isLabSession(env);
-  for (let i = rounds.length - 1; i >= 0; i -= 1) {
-    const r = rounds[i];
+  const loaded: Array<{ r: Record<string, any>; mfPath: string; mf: Record<string, any> }> = [];
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const r = candidates[i];
     if (!record(r) || typeof r.out !== 'string' || !r.out) continue;
     if (isLabOriginatedRecord(r) !== inLab) continue;
     const mfPath = join(r.out, 'pass-manifest.json');
@@ -414,8 +420,30 @@ function discoverManifestFromBranchRounds(token: string, start: Record<string, a
     try { mf = JSON.parse(readFileSync(mfPath, 'utf8')); } catch { continue; }
     if (!record(mf)) continue;
     const logStarts = record(mf.log_starts) ? Object.values(mf.log_starts) : [];
-    if (token && logStarts.includes(token)) return mfPath;
-    if (targetTree && (normTreeSha(r.tree) === targetTree || normTreeSha(mf.bound_tree) === targetTree)) return mfPath;
+    if (token && logStarts.includes(token)) return { mfPath, boundByToken: true };
+    loaded.push({ r, mfPath, mf });
+  }
+  const skillName = typeof rec.skill === 'string' && rec.skill.trim()
+    ? rec.skill.trim()
+    : (typeof start?.skill === 'string' && start.skill.trim() ? start.skill.trim() : undefined);
+  const omittedShipMeta = rec.via === undefined && rec.pass === undefined && rec.review_scope === undefined && rec.completed === undefined && rec.converged === undefined;
+  const allowTreeFallback = rec.via === 'ship' || (rec.via === undefined && (!hasManualPayload || omittedShipMeta));
+  if (!allowTreeFallback) return null;
+  const startWtree = normTreeSha(start?.wtree);
+  const envTree = normTreeSha(env.GSTACK_STAMP_TREE);
+  const targetTree = startWtree ?? envTree;
+  if (!targetTree) return null;
+  const wantsVoices = skillName !== undefined && skillName !== 'review' && skillName !== 'review-fix-check';
+  for (const { r, mfPath, mf } of loaded) {
+    if (normTreeSha(r.tree) !== targetTree && normTreeSha(mf.bound_tree) !== targetTree) continue;
+    const mfVoicesOnly = mf.voices_only === true;
+    if (wantsVoices) {
+      const hasCollectedVoices = Array.isArray(mf.readers) && mf.readers.some((x: any) => record(x) && !x.quarantined && !x.superseded_by && x.stage === 'voices' && x.state === 'collected');
+      if (!mfVoicesOnly && !hasCollectedVoices) continue;
+    } else if (mfVoicesOnly) {
+      continue;
+    }
+    return { mfPath, boundByToken: false };
   }
   return null;
 }
@@ -429,7 +457,8 @@ function deriveFromDispatchArtifacts(
 ): Record<string, any> {
   const explicit = Boolean(opts.manifestPath || opts.passDir || opts.ledgerPath);
   const hasManualPayload = Object.keys(rec).some(k => k !== 'status_source');
-  const needsMeta = rec.via === undefined || rec.pass === undefined || rec.review_scope === undefined || rec.completed === undefined || rec.converged === undefined || rec.skill === undefined;
+  const isVoiceSkillHint = typeof rec.skill === 'string' && rec.skill.trim() !== '' && rec.skill.trim() !== 'review' && rec.skill.trim() !== 'review-fix-check';
+  const needsMeta = rec.via === undefined || rec.pass === undefined || (!isVoiceSkillHint && rec.review_scope === undefined) || rec.completed === undefined || rec.converged === undefined || rec.skill === undefined;
   if (!explicit && (!needsMeta || !token || rec.completed === false || rec.status === 'stopped')) return rec;
   const start = peekReviewStart(token, env);
   let mfPath = opts.manifestPath
@@ -440,11 +469,12 @@ function deriveFromDispatchArtifacts(
         ? join(dirname(resolve(opts.ledgerPath)), 'pass-manifest.json')
         : null;
   if (!mfPath) {
-    mfPath = discoverManifestFromBranchRounds(token, start, env);
-    if (!mfPath) return rec;
+    const discovered = discoverManifestFromBranchRounds(rec, token, start, env, hasManualPayload);
+    if (!discovered) return rec;
+    mfPath = discovered.mfPath;
     if (hasManualPayload) {
       try { return deriveFromVerifiedManifest(rec, token, env, derivedRows, mfPath, undefined); } catch (err) {
-        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH') throw err;
+        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH' && (discovered.boundByToken || rec.via === 'ship')) throw err;
         return rec;
       }
     }
@@ -466,8 +496,8 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: missing version=1, pass, ledger, or readers`));
   }
   const passMatch = PASS_NUM_RE.exec(mf.pass.trim());
-  if (!passMatch) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not p<N>`));
+  if (!passMatch || (passMatch[2] && mf.voices_only !== true)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: pass ${JSON.stringify(mf.pass)} is not p<N>${mf.voices_only === true ? ' (or p<N>-voices)' : ''}`));
   }
   const passNum = Number(passMatch[1]);
   const canon = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
@@ -507,7 +537,10 @@ function deriveFromVerifiedManifest(
     if (r.state !== 'collected') {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} is ${String(r.state)} (incomplete)`));
     }
-    const rend = latestRendered.get(String(r.reader));
+    const rKey = typeof r.role === 'string' && r.role
+      ? readerKey(r.role, typeof r.name === 'string' ? r.name : undefined, record(r.slice) && typeof r.slice.index === 'number' && typeof r.slice.total === 'number' ? { index: r.slice.index, total: r.slice.total } : undefined)
+      : String(r.reader).replace(/#[1-9]\d*$/, '');
+    const rend = latestRendered.get(String(r.reader)) ?? latestRendered.get(rKey);
     if (!rend || typeof r.sha256 !== 'string' || rend.sha256 !== r.sha256) {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`));
     }
@@ -531,8 +564,14 @@ function deriveFromVerifiedManifest(
   } catch (e: any) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: ${e?.message ?? 'cannot verify blockers'}`));
   }
-  if ((mergedHasLines || ledgerOpenBlockers.length > 0) && !events.some(e => e.event === 'judge' && e.ok === true)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing judge verification`));
+  let lastJudgeIdx = -1;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
+  }
+  const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
+  const outputAfterJudge = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e.event === 'output');
+  if ((mergedHasLines || ledgerOpenBlockers.length > 0) && (!lastJudge || lastJudge.ok !== true || outputAfterJudge)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing latest judge verification`));
   }
   const derivedVia = typeof mf.via === 'string' && mf.via.trim() ? mf.via.trim() : 'ship';
   const rawScope = typeof mf.review_scope === 'string' && mf.review_scope.trim()
@@ -550,22 +589,65 @@ function deriveFromVerifiedManifest(
   const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
   const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
   stampGateFindings(stampedRows, env.GSTACK_STAMP_SESSION_KIND);
-  const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && isOpenFinding(f));
-  const isAccountedBlocker = (f: unknown): boolean =>
-    isRowOpen(f)
-    || (record(f) && (f.blocking === true || isCriticalFinding(f) || f.action === 'fixed' || f.action === 'auto-fixed' || isVerifiedOutsideDeferred(f)));
-  const providedOpenCount = stampedRows.filter(isRowOpen).length;
-  const accountedBlockerCount = stampedRows.filter(isAccountedBlocker).length;
-  if (ledgerOpenBlockers.length > 0 && (stampedRows.length < ledgerOpenBlockers.length || accountedBlockerCount < ledgerOpenBlockers.length)) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${ledgerOpenBlockers.length} blocker(s), but findings only account for ${accountedBlockerCount}`));
+  const isInfoNotedOrDeferred = (f: unknown): boolean =>
+    record(f) && (f.action === 'noted' || f.action === 'deferred') && f.blocking !== true && !isCriticalFinding(f) && !f.gate && !f.gate_id;
+  const isRowOpen = (f: unknown): boolean => holdsOpen(f) || (record(f) && !isInfoNotedOrDeferred(f) && isOpenFinding(f));
+  const isRowFixed = (f: unknown): boolean => record(f) && (f.action === 'fixed' || f.action === 'auto-fixed');
+  const isSubstantiveAccountRow = (f: unknown): boolean => {
+    if (!record(f)) return false;
+    const sev = typeof f.severity === 'string' ? f.severity.trim().toLowerCase() : '';
+    const isInfoOnly = (sev === 'informational' || sev === 'info' || sev === 'low') && f.blocking !== true;
+    if (isInfoOnly) return false;
+    return isRowOpen(f) || f.blocking === true || isCriticalFinding(f) || isRowFixed(f) || isVerifiedOutsideDeferred(f);
+  };
+  const matchesLedgerBlocker = (f: unknown, b: { id: string; locus: string | null }): boolean => {
+    if (!isSubstantiveAccountRow(f) || !record(f)) return false;
+    const bId = b.id.trim().toLowerCase();
+    for (const rawId of [f.ledger_id, f.id]) {
+      if (typeof rawId !== 'string' || !rawId.trim()) continue;
+      const norm = rawId.trim().toLowerCase();
+      if (norm === bId) return true;
+      const parsed = parsePassQualifiedLedgerId(rawId.trim());
+      const passNames = new Set([mf.pass.trim().toLowerCase(), basename(outDir).toLowerCase()]);
+      if (parsed && parsed.bareId.toLowerCase() === bId && passNames.has(parsed.passDir.toLowerCase())) return true;
+    }
+    if (b.locus) {
+      const bLoc = b.locus.trim().toLowerCase();
+      const bPathLine = /^([^:]+:\d+):/.exec(bLoc)?.[1];
+      if (typeof f.fingerprint === 'string' && f.fingerprint.trim().toLowerCase() === bLoc) return true;
+      if (typeof f.path === 'string' && typeof f.line === 'number' && Number.isFinite(f.line)) {
+        const fPathLine = `${f.path.trim().toLowerCase()}:${f.line}`;
+        if (bPathLine && fPathLine === bPathLine) return true;
+      }
+    }
+    return false;
+  };
+  const usedRows = new Set<number>();
+  let matchedBlockers = 0;
+  let fixedBlockers = 0;
+  for (const b of ledgerOpenBlockers) {
+    const idx = stampedRows.findIndex((row, i) => !usedRows.has(i) && matchesLedgerBlocker(row, b));
+    if (idx < 0) continue;
+    usedRows.add(idx);
+    matchedBlockers += 1;
+    if (isRowFixed(stampedRows[idx])) fixedBlockers += 1;
   }
+  if (ledgerOpenBlockers.length > 0 && matchedBlockers < ledgerOpenBlockers.length) {
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${ledgerOpenBlockers.length} blocker(s), but findings only match ${matchedBlockers} by ledger_id or locus`));
+  }
+  const hasAnyFixed = fixedBlockers > 0 || stampedRows.some(r => isSubstantiveAccountRow(r) && isRowFixed(r));
+  const unchangedTree = Boolean(start?.wtree && env.GSTACK_STAMP_WTREE && start.wtree === env.GSTACK_STAMP_WTREE);
+  if (hasAnyFixed && unchangedTree) {
+    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed/auto-fixed on an unchanged working tree (${String(start!.wtree).slice(0, 12)})`));
+  }
+  const providedOpenCount = stampedRows.filter(isRowOpen).length;
   const openBlocking = providedOpenCount > 0;
   const derivedMeta: Record<string, unknown> = {
     via: derivedVia,
     pass: passNum,
-    review_scope: rawScope,
+    ...(!isVoicesSkill ? { review_scope: rawScope } : {}),
     completed: true,
-    converged: !openBlocking,
+    converged: !openBlocking && !hasAnyFixed,
   };
   const conflicts: string[] = [];
   for (const [k, val] of Object.entries(derivedMeta)) {
@@ -576,7 +658,7 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch artifact disagrees with claimed metadata: ${conflicts.join('; ')}`));
   }
   if (out.status === undefined && !derivedRows) {
-    out.status = openBlocking ? 'issues_found' : 'clean';
+    out.status = (openBlocking || hasAnyFixed) ? 'issues_found' : 'clean';
   }
   return out;
 }

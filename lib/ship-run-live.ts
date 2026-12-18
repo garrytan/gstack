@@ -76,14 +76,34 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
  * ledger belongs to another run (a later run that wrote no ledger of its own, such as an unmetered start, sits behind it), so its late
  * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
-function runHasActiveReadersOrBlockers(stateRoot: string, run: string, inLab: boolean): boolean {
+function manifestHasActiveDispatch(outDir: string, ledgerPath?: string): boolean {
+  const mf = json(path.join(outDir, 'pass-manifest.json'));
+  if (!mf || !Array.isArray(mf.readers)) return true;
+  if (mf.log_starts && typeof mf.log_starts === 'object' && Object.keys(mf.log_starts).length > 0) return true;
+  if (mf.sweeps && typeof mf.sweeps === 'object' && Object.values(mf.sweeps).some((s: any) => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0))))) return true;
+  const effLedger = typeof ledgerPath === 'string' && ledgerPath ? ledgerPath : (typeof mf.ledger === 'string' ? mf.ledger : '');
+  if (effLedger && fs.existsSync(effLedger)) {
+    try {
+      const lines = fs.readFileSync(effLedger, 'utf8').split('\n').filter(l => l.trim());
+      for (const line of lines) {
+        const ev = JSON.parse(line);
+        if (['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked'].includes(String(ev?.event ?? ''))) return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return mf.readers.some((x: any) => Boolean(x?.path || x?.output || x?.quarantined || (x?.state && x.state !== 'planned' && x.state !== 'rendered')));
+}
+
+function runHasActiveReadersOrBlockers(stateRoot: string, run: string, inLab: boolean, recordStartedMs?: number): boolean {
   const sameRunId = (a: unknown, b: string) => typeof a === 'string' && a.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) === b.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
   for (const project of dirs(path.join(stateRoot, 'projects'))) {
     for (const file of files(path.join(project, 'review-rounds'), '.json')) {
       const ledger = json(file);
-      if (!ledger) continue;
+      if (!ledger) return true;
       const stops: any[] = Array.isArray(ledger.stops) ? ledger.stops : [];
-      if (stops.some(s => isLabOriginatedRecord(s) === inLab && sameRunId(s?.run, run) && Array.isArray(s?.unresolved_blockers) && s.unresolved_blockers.some((b: unknown) => typeof b === 'string' && b && b !== '?::'))) {
+      if (stops.some(s => isLabOriginatedRecord(s) === inLab && sameRunId(s?.run, run))) {
         return true;
       }
       const rounds: any[] = Array.isArray(ledger.rounds) ? ledger.rounds : [];
@@ -95,25 +115,27 @@ function runHasActiveReadersOrBlockers(stateRoot: string, run: string, inLab: bo
         if (Array.isArray(r.superseded_attempts) && r.superseded_attempts.length > 0) return true;
         if (r.status === 'in_progress' && !r.completed_at) {
           if (typeof r.out !== 'string' || !r.out) return true;
-          const mf = json(path.join(r.out, 'pass-manifest.json'));
-          if (!mf || !Array.isArray(mf.readers)) return true;
-          if (mf.log_starts && typeof mf.log_starts === 'object' && Object.keys(mf.log_starts).length > 0) return true;
-          if (mf.sweeps && typeof mf.sweeps === 'object' && Object.values(mf.sweeps).some((s: any) => Boolean(s && (s.start || s.end || (Array.isArray(s.history) && s.history.length > 0))))) return true;
-          if (typeof r.ledger === 'string' && r.ledger && fs.existsSync(r.ledger)) {
-            try {
-              const lines = fs.readFileSync(r.ledger, 'utf8').split('\n').filter(l => l.trim());
-              for (const line of lines) {
-                const ev = JSON.parse(line);
-                if (['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked'].includes(String(ev?.event ?? ''))) return true;
-              }
-            } catch {
-              return true;
-            }
-          }
-          const hasDispatched = mf.readers.some((x: any) => Boolean(x?.path || x?.output || x?.quarantined || (x?.state && x.state !== 'planned' && x.state !== 'rendered')));
-          if (hasDispatched) return true;
+          if (manifestHasActiveDispatch(r.out, r.ledger)) return true;
         }
       }
+      const voiceSlots: any[] = Array.isArray(ledger.voice_slots) ? ledger.voice_slots : [];
+      for (const v of voiceSlots) {
+        if (!v || isLabOriginatedRecord(v) !== inLab) continue;
+        if (typeof v.out !== 'string' || !v.out) return true;
+        const vMf = json(path.join(v.out, 'pass-manifest.json'));
+        const vStartedMs = Date.parse(String(v.started_at ?? ''));
+        const belongsToRun = sameRunId(path.dirname(v.out), run)
+          || sameRunId(v.out, run)
+          || sameRunId(vMf?.run, run)
+          || (recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(vStartedMs) || vStartedMs >= recordStartedMs));
+        if (!belongsToRun) continue;
+        if (!vMf || manifestHasActiveDispatch(v.out)) return true;
+      }
+    }
+    for (const startFile of files(path.join(project, '.review-starts'), '.json')) {
+      const st = json(startFile);
+      if (!st || isLabOriginatedRecord(st) !== inLab) continue;
+      if (sameRunId(st.run, run) || sameRunId(st.claim?.run, run)) return true;
     }
   }
   return false;
@@ -130,13 +152,20 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(closed.file))} closed at ${closed.l.closed_at})` : null;
   }
+  const startedMs = Date.parse(read.record.started_at);
   const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.superseded_by);
-  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, run, inLab)) {
+  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, run, inLab, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:superseded-budget (its budget ledger ${path.basename(path.dirname(superseded.file))} was superseded by ${superseded.l.superseded_by})` : null;
   }
-  const hasOpenBoundLedger = ledgers.some(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && !x.l.closed_at && !x.l.superseded_by);
-  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, run, inLab)) {
+  const hasOpenBoundLedger = ledgers.some(x =>
+    isLabOriginatedRecord(x.l) === inLab
+    && x.l.checkout === checkout
+    && !x.l.closed_at
+    && !x.l.superseded_by
+    && (x.l.ship_run === run || (!x.l.ship_run && (!Number.isFinite(startedMs) || !Number.isFinite(created(x.l)) || created(x.l) <= startedMs))),
+  );
+  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, run, inLab, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:stale-zero-reader' }, { env });
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:stale-zero-reader (owner process ${read.record.owner?.pid ?? 'unknown'} exited with zero active readers or unresolved blockers)` : null;
   }
