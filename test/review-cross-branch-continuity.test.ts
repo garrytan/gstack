@@ -1249,5 +1249,50 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(evDual.active_holds.blocking_dispatch).toBe(true);
     expect(evDual.active_holds.blocking_ship).toBe(true);
     expect(inspectBoundContinuityOutsideRepo(labEnvD, dualSlug, 'feat/dual-v1').error).toContain('lab_stable_binding_conflict');
+
+    // 8a: Local rev.branch persisted rollback / prior_r171_stop_locked MUST block verified_unchanged continuity, evaluateDispatchGate(done), and unresolvedCapStopAt
+    const fxLocRb = makeFixture('feat/loc-rb-v1');
+    fxLocRb.commitFile('src/lrb.ts', 'export const l = 1;\n', 'feat: l');
+    seedThreeCleanRounds(fxLocRb, true);
+    expect(recordTaskSnapshot(fxLocRb.dir, fxLocRb.env, { taskId: 'TASK-LRB', base: 'main' }).ok).toBe(true);
+    fxLocRb.git('checkout', '-qb', 'feat/loc-rb-v2');
+    expect(recordTaskBranchTransition(fxLocRb.dir, fxLocRb.env, { taskId: 'TASK-LRB', fromBranch: 'feat/loc-rb-v1', toBranch: 'feat/loc-rb-v2', base: 'main' }).ok).toBe(true);
+    const lrbSlug = branchRoundsPath(fxLocRb.dir, fxLocRb.env).slug;
+    const lrbConvDir = path.join(fxLocRb.env.GSTACK_STATE_ROOT!, 'projects', lrbSlug, 'review-convergence');
+    fs.mkdirSync(lrbConvDir, { recursive: true });
+    fs.writeFileSync(path.join(lrbConvDir, `${branchKey('feat/loc-rb-v2')}.json`), JSON.stringify({
+      schema_version: '2.0.0', pilot_config: { rollback_state: { active: false } }, lineage: { prior_r171_stop_locked: true },
+    }) + '\n');
+    const evLrb = evaluateTaskContinuity(fxLocRb.dir, fxLocRb.env, { base: 'main' })!;
+    expect(evLrb.active_holds.blocking_dispatch).toBe(true);
+    expect(evLrb.active_holds.blocking_ship).toBe(true);
+    expect(evLrb.decision.review_action).toBe('blocked_by_hold');
+    expect(evaluateDispatchGate(fxLocRb.dir, fxLocRb.env, { kind: 'plan', nextStep: 'done', base: 'main' })!.allowed).toBe(false);
+    expect(unresolvedCapStopAt(fxLocRb.dir, fxLocRb.env, { head: fxLocRb.head(), tree: fxLocRb.tree(), base: 'main' }).blocked).toBe(true);
+
+    // 8b: Mutating tool_channel to "lab" on a stable hold in tasks/<key>.json MUST fail closed (governance_invalid), never silently drop the hold
+    const fxTamperCh = makeFixture('feat/tch-v1');
+    fxTamperCh.commitFile('src/tch.ts', 'export const t = 1;\n', 'feat: t');
+    seedThreeCleanRounds(fxTamperCh, true);
+    expect(recordTaskSnapshot(fxTamperCh.dir, fxTamperCh.env, { taskId: 'TASK-TCH', base: 'main' }).ok).toBe(true);
+    expect(recordTaskHold(fxTamperCh.dir, fxTamperCh.env, { taskId: 'TASK-TCH', kind: 'ship_hold', reason: 'Hold', by: 'Garry Tan' }).ok).toBe(true);
+    const tchSlug = branchRoundsPath(fxTamperCh.dir, fxTamperCh.env).slug;
+    const tchFile = continuityPaths(fxTamperCh.env, tchSlug).taskFile('TASK-TCH');
+    const tchJson = JSON.parse(fs.readFileSync(tchFile, 'utf8'));
+    tchJson.holds[0].tool_channel = 'lab';
+    fs.writeFileSync(tchFile, JSON.stringify(tchJson, null, 2) + '\n');
+    const evTch = evaluateTaskContinuity(fxTamperCh.dir, fxTamperCh.env, { base: 'main' })!;
+    expect(evTch.status).toBe('ambiguous_fail_closed');
+    expect(evTch.active_holds.blocking_dispatch).toBe(true);
+    expect(evTch.active_holds.blocking_ship).toBe(true);
+
+    // 8c: Non-array/null holds in lab task file MUST fail closed (governance_invalid) without throwing TypeError
+    const labTchEnv: NodeJS.ProcessEnv = { ...fxTamperCh.env, GSTACK_LAB_ACTIVE: 'sandbox-test' };
+    const labTchFile = continuityPaths(labTchEnv, tchSlug).taskFile('TASK-TCH');
+    fs.writeFileSync(labTchFile, JSON.stringify({ ...tchJson, holds: { corrupt: true }, tool_channel: 'lab' }) + '\n');
+    const evCorLab = evaluateTaskContinuity(fxTamperCh.dir, labTchEnv, { base: 'main' })!;
+    expect(evCorLab.status).toBe('ambiguous_fail_closed');
+    expect(evCorLab.active_holds.blocking_dispatch).toBe(true);
+    expect(inspectBoundContinuityOutsideRepo(labTchEnv, tchSlug, 'feat/tch-v1').error).toBeTruthy();
   }, 120_000);
 });

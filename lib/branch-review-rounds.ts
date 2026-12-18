@@ -1923,6 +1923,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const isClearableOwnerHold = Boolean(
       summary.task_continuity.status !== 'ambiguous_fail_closed'
       && summary.task_continuity.active_holds.stop_owner_hold
+      && summary.task_continuity.reason === 'stop_owner_hold active'
       && !summary.task_continuity.carried_history?.permanent_stop_locked
       && !summary.task_continuity.carried_history?.persisted_convergence_rollback,
     );
@@ -1983,6 +1984,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
   if ((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done' && !opts.postReview) {
+    const donePersisted = isPersistedRollbackActive(env, summary.slug, summary.branch);
+    if (donePersisted.active) {
+      const why = `persisted convergence state lock (${donePersisted.reason ?? 'persisted_rollback_active'})`;
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+    }
+    if (donePersisted.state) {
+      const doneVal = validatePersistedConvergenceState(donePersisted.state, Date.now());
+      if (!doneVal.ok || doneVal.data.priorStopLocked) {
+        const why = !doneVal.ok
+          ? `persisted convergence state lock (${doneVal.reason})`
+          : 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)';
+        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+      }
+    }
     if (opts.hosted?.hostedError) {
       const why = `PR_HISTORY_UNAVAILABLE: hosted PR history check failed (${opts.hosted.hostedError})`;
       return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [why, ...formatCapEscalation(summary, why, env)] };
@@ -2967,6 +2982,18 @@ export function unresolvedCapStopAt(
         reason: `persisted convergence state lock on ${rbBranch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${livePersisted.reason ?? 'persisted_rollback_active'})`,
         blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
       };
+    }
+    if (livePersisted.state) {
+      const vState = validatePersistedConvergenceState(livePersisted.state, Date.now());
+      if (!vState.ok || vState.data.priorStopLocked) {
+        return {
+          blocked: true,
+          reason: !vState.ok
+            ? `persisted convergence state lock on ${rbBranch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${vState.reason})`
+            : `permanent persisted convergence stop lock on ${rbBranch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)`,
+          blockers: [], head, tree, evidence_paths: summary?.preserved_evidence ?? [],
+        };
+      }
     }
   }
 

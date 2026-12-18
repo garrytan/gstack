@@ -142,7 +142,7 @@ function resolveBindingFile(paths: ReturnType<typeof continuityPaths>, branch: s
   const lb = lr.data, sb = sr.data; return lb.task_id === sb.task_id && lb.transition_id === sb.transition_id && lb.snapshot_id === sb.snapshot_id && lb.lineage_digest === sb.lineage_digest && Boolean(lb.origin) === Boolean(sb.origin) ? { state: 'file', file: stF } : { state: 'error', reason: 'lab_stable_binding_conflict' };
 }
 function loadTaskRecord(paths: ReturnType<typeof continuityPaths>, taskId: string, slug: string, env: Env): { ok: true; data: TaskContinuityRecord } | { ok: false; reason: string } {
-  const valid = (d: TaskContinuityRecord) => isAuthoritativeForChannel(d, env) && d.v === 1 && d.task_id === taskId && d.slug === slug;
+  const valid = (d: TaskContinuityRecord) => isAuthoritativeForChannel(d, env) && d.v === 1 && d.task_id === taskId && d.slug === slug && Array.isArray(d.snapshots) && Array.isArray(d.transitions) && Array.isArray(d.test_receipts) && Array.isArray(d.holds) && Array.isArray(d.exact_head_approvals);
   const r = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.taskFile(taskId));
   if (!isLabSession(env)) return !r.ok ? r : valid(r.data) ? r : { ok: false, reason: 'identity_mismatch' };
   const s = readSafeJson<TaskContinuityRecord>(paths.stateRoot, paths.stableTaskFile(taskId));
@@ -304,10 +304,9 @@ function verifyGovList<T extends StampedProvenanceFields>(arr: unknown, env: Env
   const out: T[] = [];
   for (const item of arr) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    if (!isAuthoritativeForChannel(item as T, env)) continue;
-    const rec = item as Record<string, unknown>, sig = rec[shaKey as string];
-    const rest = { ...rec }; delete rest[shaKey as string];
+    const rec = item as Record<string, unknown>, sig = rec[shaKey as string], rest = { ...rec }; delete rest[shaKey as string];
     if (typeof sig !== 'string' || !SHA64_RE.test(sig) || hashGov(kind, tid, rest) !== sig || (checkActor && !checkActor(item as T))) return null;
+    if (!isAuthoritativeForChannel(item as T, env)) { if (!isLabSession(env)) return null; continue; }
     out.push(item as T);
   }
   return out;
@@ -454,17 +453,19 @@ export function evaluateTaskContinuity(
   const { task, snap, gov } = v, carried = readPredecessorEvidence(cwd, env, rev.slug, snap, baseRef, rev.branch, rev.head, rev.tree);
   carried.test_receipts = gov.receipts;
   const holds = activeHoldsOf(gov.holds);
-  const localOpen = opts.localHasOpen ?? (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); return Boolean(ls && (ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || ls.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && (r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0))))); } catch { return true; } })();
-  const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked || carried.persisted_convergence_rollback;
+  const curConv = readSafeJson<Record<string, unknown>>(paths.stateRoot, path.join(paths.projectDir, branchRels(rev.branch).convergence_rel)), curConvVal = curConv.ok ? validatePersistedConvergenceState(curConv.data, Date.now()) : null;
+  const curConvBlocked = (!curConv.ok && curConv.reason !== 'missing') || Boolean(curConvVal && (!curConvVal.ok || curConvVal.data.rollbackActive || curConvVal.data.priorStopLocked));
+  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || lAuthStops.some(x => isHardPermanentStopLock(x) || (isPreservedMachineLocalStopReason(x.reason) && (x.head === rev.head || x.tree === rev.tree)))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || lAuthRecs.some(r => r.head === rev.head && r.tree === rev.tree && (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)))); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
+  const localOpen = (opts.localHasOpen ?? false) || localState.open || localState.stopLocked || curConvBlocked;
+  const blockingDispatch = holds.blocking_dispatch || carried.permanent_stop_locked || carried.persisted_convergence_rollback || curConvBlocked || localState.stopLocked;
   const blockingShip = holds.blocking_ship || carried.permanent_stop_locked || carried.persisted_convergence_rollback || localOpen || (opts.localFullCleanAtHead !== true && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0));
-  const exactContent = !rev.dirty && rev.tree === snap.tree && mb === snap.merge_base && dsha === snap.diff_sha256;
-  const exactHead = exactContent && rev.head === snap.head;
+  const exactContent = !rev.dirty && rev.tree === snap.tree && mb === snap.merge_base && dsha === snap.diff_sha256, exactHead = exactContent && rev.head === snap.head;
   const latestByCmd = new Map<string, TaskTestReceipt>(); for (const r of gov.receipts) latestByCmd.set(r.command, r);
   const latestRecs = [...latestByCmd.values()], staleIds = latestRecs.filter(r => !(r.status === 'pass' && !rev.dirty && r.tree === rev.tree && r.merge_base === mb && r.diff_sha256 === dsha)).map(r => r.id), receiptsFresh = latestRecs.length > 0 && staleIds.length === 0;
   const latestAppr = gov.approvals.at(-1) ?? null, apprValid = Boolean(latestAppr && !rev.dirty && latestAppr.approved_head === rev.head && latestAppr.approved_tree === rev.tree && !blockingShip && !blockingDispatch);
   const apprReason = !latestAppr ? 'no exact-head approval recorded' : rev.dirty ? 'working tree is dirty; exact-head approval requires clean tree' : latestAppr.approved_head !== rev.head ? `approval bound to ${latestAppr.approved_head.slice(0, 12)}, current HEAD is ${rev.head.slice(0, 12)}; approval does not transfer across changed commits` : latestAppr.approved_tree !== rev.tree ? 'approved tree differs from current tree' : blockingShip ? 'active hold, stop lock, or open blocker prevents shipping approval' : 'exact-head approval verified for HEAD+tree';
   const predClean = !localOpen && !snap.dirty && carried.rounds > 0 && carried.unresolved_blockers.length === 0 && !carried.unlocated_blocking && !carried.permanent_stop_locked && !carried.persisted_convergence_rollback && carried.latest_certified === true && carried.latest_reviewed_tree === snap.tree;
-  const stopWhy = holds.stop_owner_hold && !carried.permanent_stop_locked && !carried.persisted_convergence_rollback ? 'stop_owner_hold active' : carried.persisted_convergence_rollback ? 'carried persisted convergence rollback active' : 'carried permanent stop lock active (stop_retroactive_unlock_forbidden)';
+  const stopWhy = holds.stop_owner_hold && !carried.permanent_stop_locked && !carried.persisted_convergence_rollback && !curConvBlocked && !localState.stopLocked ? 'stop_owner_hold active' : (curConvBlocked || carried.persisted_convergence_rollback) ? 'persisted convergence rollback or stop lock active' : 'permanent stop lock active (stop_retroactive_unlock_forbidden)';
   const changedFiles = exactContent ? [] : (gitOut(cwd, ['diff', '--name-only', '--no-renames', snap.tree, rev.tree]) ?? '').split('\n').map(s => s.trim()).filter(Boolean);
   const action = blockingDispatch ? 'blocked_by_hold' : (exactContent && predClean) ? 'reuse_verified_review' : 'full_review_required';
   const reason = blockingDispatch ? stopWhy : exactContent ? (predClean ? `verified identical task ${task.task_id} (${snap.branch} -> ${rev.branch}): ${carried.rounds} verified round(s) retained on unchanged tree+diff` : `verified task ${task.task_id} unchanged on ${rev.branch} but predecessor has unreviewed head, open blockers, or unverified status`) : `verified task ${task.task_id} changed (${changedFiles.length} file(s), dirty=${rev.dirty}, base_moved=${mb !== snap.merge_base}): retaining ${carried.rounds} prior round(s) and blockers; full review and fresh approval required`;
