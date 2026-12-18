@@ -1,0 +1,1 @@
+- Reuse verified prior review boundary for bounded existing-code-file edits on renamed branches while keeping full fail-closed expansion on policy, exclusion, risk, or blocker gaps.
