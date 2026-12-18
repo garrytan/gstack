@@ -27,7 +27,9 @@ Before each dispatch batch, reserve the batch as one sum, one role per `DISPATCH
 
 ```bash
 ~/.claude/skills/gstack/bin/gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading "$READING"
-~/.claude/skills/gstack/bin/gstack-review-log --start review --reservation "$RESERVATION_ID"
+~/.claude/skills/gstack/bin/gstack-review-dispatch pass --base <base> --out "$PASS_DIR" --pass <id>  # release reservation if pass refuses
+REVIEW_START=$(~/.claude/skills/gstack/bin/gstack-review-log --start review --reservation "$RESERVATION_ID")
+~/.claude/skills/gstack/bin/gstack-review-dispatch mark --manifest "$PASS_DIR/pass-manifest.json" --log-start pass:review --token "$REVIEW_START"
 ```
 
 On `ADMIT: k of n (remaining=<roles>)`, dispatch only those k and re-check the remaining roles
@@ -35,8 +37,10 @@ after they settle; `close` flags roles never re-checked. `--finish` settles the 
 
 **One program per review pass.** On Capy one execute program runs a whole pass, in order (elsewhere
 the same order): `gstack-review-plan` (its `DISPATCH:` lines), `check --step <n> --next dispatch:<roles>`,
+`gstack-review-dispatch pass` (or `pass --voices` in Step 11; release the reservation via `gstack-ship-budget release` if `pass` refuses),
 `gstack-review-log --start <skill> --reservation <id>` once per
-row the step logs, the reading `BEFORE`, the readers exactly as the step dispatches them (their
+row the step logs, `gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start <key> --token <token>`
+(distinct key per token, e.g. `pass:review`, `voices:adversarial-review`, `voices:adversarial-review#2`), the reading `BEFORE`, the readers exactly as the step dispatches them (their
 prompts unchanged), the wait until the last settles (`done`, `failed` or a final summary; a fresh `idle`
 has not run), the reading `AFTER`, `gstack-ship-budget settle`;
 a later batch of the same pass (the Red Team or an ADMIT remainder) takes no start and repeats the
