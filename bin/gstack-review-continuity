@@ -55,8 +55,10 @@ function main(): number {
     return i >= 0 && i + 1 < rest.length ? rest[i + 1] : undefined;
   };
   const optNum = (f: string): number | undefined => {
-    const raw = flag(f);
-    if (raw === undefined) return undefined;
+    const i = rest.indexOf(f);
+    if (i < 0) return undefined;
+    const raw = i + 1 < rest.length ? rest[i + 1] : undefined;
+    if (raw === undefined || !raw.trim()) throw new Error(`${f} requires a non-negative number`);
     const n = Number(raw);
     if (!Number.isFinite(n) || n < 0) throw new Error(`${f} must be a non-negative number`);
     return n;

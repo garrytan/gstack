@@ -42,7 +42,7 @@ const canonicalJson = (v: unknown): string => v === null || typeof v !== 'object
 const isValidActor = (by: string): boolean => { const t = by.trim(); if (!t || isGstackActor(t)) return false; const toks = t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean); return toks.length > 0 && !toks.some(x => x !== 'gstack' && DISALLOWED_ACTORS.has(x)); };
 const gitOut = (cwd: string, args: string[]): string | null => { const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024, env: GIT_ENV }); return r.status === 0 ? (r.stdout ?? '').trim() : null; };
 const gitRawOut = (cwd: string, args: string[]): Buffer | null => { const r = spawnSync('git', ['--no-replace-objects', '-c', 'core.quotePath=false', ...args], { cwd, timeout: 20_000, maxBuffer: 64 * 1024 * 1024, env: GIT_ENV }); return r.status === 0 ? (Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(String(r.stdout ?? ''), 'utf8')) : null; };
-const claimSlug = (cwd: string, env: Env): string => { const s = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()); return (s && s !== '.' && s !== '..') ? s : (slugFromEnvironment(resolveStateRoot(env), cwd, { scope: 'repository' }) || branchRoundsPath(cwd, env).slug); };
+const claimSlug = (cwd: string, env: Env): string => { const s = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()); return (s && s !== '.' && s !== '..') ? s : (slugFromEnvironment(resolveStateRoot(env), cwd, { scope: 'repository', env }) || branchRoundsPath(cwd, env).slug); };
 const taskKey = (id: string): string => `${sanitizeSlug(id).slice(0, 40) || 'task'}-${sha256(id).slice(0, 12)}`;
 function readTargetRev(cwd: string, env: Env, explicitBranch?: string, targetRef?: string): ExactRevision | null {
   if (!targetRef || targetRef === 'HEAD') return readExactRevision(cwd, env, explicitBranch);
@@ -311,20 +311,21 @@ function activeHoldsOf(holds: readonly TaskHoldRecord[]) {
   for (const h of holds) { if (h.kind === 'ship_hold') ship = h.active ? h : null; if (h.kind === 'stop_owner_hold') stop = h.active ? h : null; }
   return { ship_hold: ship, stop_owner_hold: stop, blocking_dispatch: Boolean(stop), blocking_ship: Boolean(ship || stop) };
 }
-function verifySnapshot(cwd: string, env: Env, stateRoot: string, slug: string, snap: TaskSnapshotPointer): { ok: true } | { ok: false; reason: string } {
+function verifySnapshotFiles(env: Env, stateRoot: string, slug: string, snap: TaskSnapshotPointer): { ok: true } | { ok: false; reason: string } {
   if (!snap || typeof snap !== 'object' || Array.isArray(snap) || !isAuthoritativeForChannel(snap, env) || snap.slug !== slug || !snap.branch?.trim()) return { ok: false, reason: 'snapshot_invalid' };
-  const { snapshot_digest: d, snapshot_id: id, ...rest } = snap;
+  const { snapshot_digest: d, snapshot_id: id, ...rest } = snap, sd = snap.source_digests, expRels = branchRels(snap.branch);
   if (typeof d !== 'string' || !SHA64_RE.test(d) || hashTagged('snapshot', rest) !== d || id !== `snap-${d.slice(0, 16)}`) return { ok: false, reason: 'snapshot_digest_mismatch' };
   if (!SHA40_RE.test(String(snap.head ?? '')) || !SHA40_RE.test(String(snap.tree ?? '')) || !SHA40_RE.test(String(snap.merge_base ?? ''))) return { ok: false, reason: 'snapshot_invalid' };
-  const sd = snap.source_digests, expRels = branchRels(snap.branch);
   if (!sd || typeof sd !== 'object' || Array.isArray(sd) || sd.review_log_rel !== expRels.review_log_rel || sd.ledger_rel !== expRels.ledger_rel || sd.convergence_rel !== expRels.convergence_rel || sd.approvals_rel !== expRels.approvals_rel) return { ok: false, reason: 'snapshot_source_digests_invalid' };
-  const sTree = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase(), sDiff = canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree);
-  if (!sTree || sTree !== snap.tree || !sDiff || sDiff !== snap.diff_sha256) return { ok: false, reason: 'snapshot_git_integrity_mismatch' };
   const pDir = path.join(stateRoot, 'projects', slug), bid = sha256(snap.branch), st = !isLabOriginatedRecord(snap);
   const checks = [[fileShaOrNull(pDir, path.join(pDir, sd.review_log_rel), env, { filterJsonl: true, branchFilterId: bid, filterAsStable: st }), sd.review_log_sha256], [fileShaOrNull(pDir, path.join(pDir, sd.ledger_rel), env, { filterLedger: true, filterAsStable: st }), sd.ledger_sha256], [fileShaOrNull(pDir, path.join(pDir, sd.convergence_rel), env), sd.convergence_sha256], [fileShaOrNull(pDir, path.join(pDir, sd.approvals_rel), env, { filterJsonl: true, filterAsStable: st }), sd.approvals_sha256]] as const;
   if (checks.some(([r]) => !r.ok)) return { ok: false, reason: 'predecessor_artifact_unsafe' };
   if (checks.some(([r, exp]) => r.ok && r.sha !== exp)) return { ok: false, reason: 'predecessor_artifact_modified_after_snapshot' };
   return (checks[0][0].ok && !checks[0][0].sha && checks[1][0].ok && !checks[1][0].sha) ? { ok: false, reason: 'predecessor_has_no_review_artifacts' } : { ok: true };
+}
+function verifySnapshot(cwd: string, env: Env, stateRoot: string, slug: string, snap: TaskSnapshotPointer): { ok: true } | { ok: false; reason: string } {
+  const f = verifySnapshotFiles(env, stateRoot, slug, snap); if (!f.ok) return f;
+  const sTree = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase(), sDiff = canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree); return sTree && sTree === snap.tree && sDiff && sDiff === snap.diff_sha256 ? { ok: true } : { ok: false, reason: 'snapshot_git_integrity_mismatch' };
 }
 function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string) {
   let nativeVoice = false, outsideVoice = false, findingsClosed = 0;
@@ -385,8 +386,7 @@ const emptyEval = (rev: ExactRevision, status: TaskContinuityStatus, reason: str
 function loadBound(cwd: string, env: Env, rev: ExactRevision, bindFile: string, claimedTask: string | undefined) {
   const paths = continuityPaths(env, rev.slug), bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bindFile);
   if (!bRes.ok) return { ok: false as const, reason: `branch_binding_unreadable: ${bRes.reason}`, taskId: claimedTask ?? null, tamper: true, task: null, snap: null };
-  const b = bRes.data;
-  if (!isAuthoritativeForChannel(b, env)) return { ok: false as const, reason: 'lab_binding_non_authoritative', taskId: b.task_id ?? null, tamper: !bindFile.endsWith('.lab.json'), task: null, snap: null };
+  const b = bRes.data; if (!isAuthoritativeForChannel(b, env)) return { ok: false as const, reason: 'lab_binding_non_authoritative', taskId: b.task_id ?? null, tamper: !bindFile.endsWith('.lab.json'), task: null, snap: null };
   const tRes = b.slug === rev.slug && b.branch === rev.branch && isValidTaskId(b.task_id) ? readSafeJson<TaskContinuityRecord>(paths.stateRoot, readableFile(paths.taskFile(b.task_id), paths.stableTaskFile(b.task_id), env)) : null;
   const task = tRes?.ok && isAuthoritativeForChannel(tRes.data, env) && tRes.data.v === 1 && tRes.data.task_id === b.task_id && tRes.data.slug === rev.slug ? tRes.data : null;
   const snap = task && b.origin !== true ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.slug === rev.slug && s.branch?.trim() && s.branch !== rev.branch && isAuthoritativeForChannel(s, env)) ?? null : null;
@@ -419,9 +419,8 @@ export function evaluateTaskContinuity(
   if (!rev) return null;
   const claimedTask = opts.claimedTaskId?.trim() || (env.GSTACK_REVIEW_TASK_ID || '').trim() || undefined;
   const paths = continuityPaths(env, rev.slug), bindFile = readableFile(paths.branchFile(rev.branch), paths.stableBranchFile(rev.branch), env), bindLs = lstatSafe(bindFile);
-  if (!bindLs.exists && bindLs.enoent) {
-    return claimedTask ? emptyEval(rev, 'ambiguous_fail_closed', `unbound_branch_for_claimed_task (${claimedTask}): task name alone never transfers review continuity or approval`, { task_id: claimedTask }) : emptyEval(rev, 'none', 'no cross-branch task continuity binding for this branch');
-  }
+  if (!isSafeUnderRoot(paths.stateRoot, bindFile)) return emptyEval(rev, 'ambiguous_fail_closed', 'branch_binding_unreadable: unsafe_or_symlink_path', { task_id: claimedTask ?? null, active_holds: { ship_hold: null, stop_owner_hold: null, blocking_dispatch: true, blocking_ship: true }, decision: { review_action: 'blocked_by_hold', gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false } });
+  if (!bindLs.exists && bindLs.enoent) return claimedTask ? emptyEval(rev, 'ambiguous_fail_closed', `unbound_branch_for_claimed_task (${claimedTask}): task name alone never transfers review continuity or approval`, { task_id: claimedTask }) : emptyEval(rev, 'none', 'no cross-branch task continuity binding for this branch');
   const baseRef = resolveBaseBranch(cwd, opts.base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
   const v = loadBound(cwd, env, rev, bindFile, claimedTask);
   if (v.ok && v.origin) {
@@ -479,6 +478,7 @@ export function evaluateTaskContinuity(
 export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string): { predecessorBranch: string | null; holdReason: string | null; error?: string } {
   if (!slug || !branch.trim()) return { predecessorBranch: null, holdReason: null };
   const paths = continuityPaths(env, slug), bf = readableFile(paths.branchFile(branch), paths.stableBranchFile(branch), env), ls = lstatSafe(bf);
+  if (!isSafeUnderRoot(paths.stateRoot, bf)) return { predecessorBranch: null, holdReason: null, error: 'continuity_binding_unreadable: unsafe_or_symlink_path' };
   if (!ls.exists && ls.enoent) return { predecessorBranch: null, holdReason: null };
   const bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf); if (!bRes.ok) return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${bRes.reason}` };
   const b = bRes.data, { binding_sha256, ...bRest } = b;
@@ -492,7 +492,7 @@ export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch
   const tr = (task.transitions ?? []).find(t => t && typeof t === 'object' && t.transition_id === b.transition_id && isAuthoritativeForChannel(t, env));
   const snap = tr ? (task.snapshots ?? []).find(s => s && typeof s === 'object' && s.snapshot_id === b.snapshot_id && s.snapshot_digest === tr.snapshot_digest && s.branch === tr.from_branch && s.slug === slug && isAuthoritativeForChannel(s, env)) : null;
   if (!tr || !snap || tr.to_branch !== branch || !tr.from_branch?.trim() || tr.from_branch === branch) return { predecessorBranch: null, holdReason, error: 'continuity_transition_invalid' };
-  const { lineage_digest: ld, transition_id: tid, ...trRest } = tr, exp = hashTagged('transition', { ...trRest, slug });
-  return exp === ld && ld === b.lineage_digest && tid === `tr-${exp.slice(0, 16)}` ? { predecessorBranch: tr.from_branch, holdReason } : { predecessorBranch: null, holdReason, error: 'continuity_lineage_digest_mismatch' };
+  const { lineage_digest: ld, transition_id: tid, ...trRest } = tr, exp = hashTagged('transition', { ...trRest, slug }); if (exp !== ld || ld !== b.lineage_digest || tid !== `tr-${exp.slice(0, 16)}`) return { predecessorBranch: null, holdReason, error: 'continuity_lineage_digest_mismatch' };
+  const sf = verifySnapshotFiles(env, paths.stateRoot, slug, snap); return sf.ok ? { predecessorBranch: tr.from_branch, holdReason } : { predecessorBranch: null, holdReason, error: sf.reason };
 }
 export const formatTaskContinuityLine = (ev: TaskContinuityEvaluation): string => `TASK_CONTINUITY: ${[`status=${ev.status}`, `action=${ev.decision.review_action}`, ...(ev.task_id ? [`task=${ev.task_id}`] : []), ...(ev.predecessor_branch ? [`from=${ev.predecessor_branch}`] : []), ...(ev.carried_history ? [`carried_rounds=${ev.carried_history.rounds}`] : []), ...(ev.changed_files.length ? [`changed_files=${ev.changed_files.length}`] : []), `approval_valid=${ev.exact_head_approval.valid}`, `blocking_ship=${ev.active_holds.blocking_ship}`].join(' ')} (${ev.reason})`;

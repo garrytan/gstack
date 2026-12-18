@@ -30,6 +30,7 @@ import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput }
 import {
   continuityPaths,
   evaluateTaskContinuity,
+  inspectBoundContinuityOutsideRepo,
   recordExactHeadApproval,
   recordTaskBranchTransition,
   recordTaskHold,
@@ -1115,5 +1116,78 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(recordTaskBranchTransition(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', fromBranch: 'feat/vd-v1', toBranch: 'feat/vd-v2', base: 'main' }).ok).toBe(true);
     const vdGate = evaluateDispatchGate(fxVd.dir, { ...fxVd.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' })!;
     expect(vdGate.allowed).toBe(false);
+
+    // 7u: Outside-repo continuity MUST fail closed when predecessor approvals/ledger are deleted or modified after transition
+    const fxDel = makeFixture('feat/del-v1');
+    fxDel.commitFile('src/del.ts', 'export const d = 1;\n', 'feat: d');
+    seedThreeCleanRounds(fxDel, true);
+    const delSlug = branchRoundsPath(fxDel.dir, fxDel.env).slug;
+    const delApprDir = path.join(fxDel.env.GSTACK_STATE_ROOT!, 'projects', delSlug, 'approvals');
+    fs.mkdirSync(delApprDir, { recursive: true });
+    const delApprFile = path.join(delApprDir, `${branchKey('feat/del-v1')}.jsonl`);
+    fs.writeFileSync(delApprFile, JSON.stringify({ schema_version: 1, id: 'a-del-1', scope: 'ship_hold', outcome: 'rejected', by: 'Garry Tan', words: 'Hold', ask: 'ship?', recorded_at: '2026-12-18T01:00:00Z' }) + '\n');
+    expect(recordTaskSnapshot(fxDel.dir, fxDel.env, { taskId: 'TASK-DEL', base: 'main' }).ok).toBe(true);
+    fxDel.git('checkout', '-qb', 'feat/del-v2');
+    expect(recordTaskBranchTransition(fxDel.dir, fxDel.env, { taskId: 'TASK-DEL', fromBranch: 'feat/del-v1', toBranch: 'feat/del-v2', base: 'main' }).ok).toBe(true);
+    fs.unlinkSync(delApprFile);
+    const outsideTmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-del-'));
+    try {
+      expect(inspectBoundContinuityOutsideRepo(fxDel.env, delSlug, 'feat/del-v2').error).toContain('modified_after_snapshot');
+      const delOut = checkOutsideRepoHoldsAndStops(outsideTmp2, { ...fxDel.env, GSTACK_PROJECT_SLUG: delSlug }, { branch: 'feat/del-v2', head: fxDel.head(), tree: fxDel.tree() });
+      expect(delOut.blocked).toBe(true);
+      expect(delOut.blocked ? delOut.reason : '').toContain('APPROVAL_RECORD_UNREADABLE');
+
+      // 7v: Outside-repo checkOutsideRepoHoldsAndStops MUST block on lineage.prior_r171_stop_locked even when rollback_state.active=false
+      const fxR171 = makeFixture('feat/r171-v1');
+      fxR171.commitFile('src/r171.ts', 'export const r = 1;\n', 'feat: r');
+      seedThreeCleanRounds(fxR171, true);
+      const r171Slug = branchRoundsPath(fxR171.dir, fxR171.env).slug;
+      const r171ConvDir = path.join(fxR171.env.GSTACK_STATE_ROOT!, 'projects', r171Slug, 'review-convergence');
+      fs.mkdirSync(r171ConvDir, { recursive: true });
+      fs.writeFileSync(path.join(r171ConvDir, `${branchKey('feat/r171-v1')}.json`), JSON.stringify({
+        schema_version: '2.0.0', pilot_config: { rollback_state: { active: false } }, lineage: { prior_r171_stop_locked: true },
+      }) + '\n');
+      const r171Out = checkOutsideRepoHoldsAndStops(outsideTmp2, { ...fxR171.env, GSTACK_PROJECT_SLUG: r171Slug }, { branch: 'feat/r171-v1', head: fxR171.head(), tree: fxR171.tree() });
+      expect(r171Out.blocked).toBe(true);
+      expect(r171Out.blocked ? r171Out.reason : '').toContain('prior_r171_stop_locked');
+
+      // 7w: Symlinked review-continuity dir MUST fail closed (ambiguous_fail_closed + blocking_ship) instead of none/unbound
+      const fxSym = makeFixture('feat/sym-v1');
+      fxSym.commitFile('src/sym.ts', 'export const s = 1;\n', 'feat: s');
+      const symSlug = branchRoundsPath(fxSym.dir, fxSym.env).slug;
+      const symProjDir = path.join(fxSym.env.GSTACK_STATE_ROOT!, 'projects', symSlug);
+      fs.mkdirSync(symProjDir, { recursive: true });
+      fs.symlinkSync(outsideTmp2, path.join(symProjDir, 'review-continuity'));
+      const evSym = evaluateTaskContinuity(fxSym.dir, fxSym.env, { base: 'main' })!;
+      expect(evSym.status).toBe('ambiguous_fail_closed');
+      expect(evSym.active_holds.blocking_dispatch).toBe(true);
+      expect(evSym.active_holds.blocking_ship).toBe(true);
+      const outSym = checkOutsideRepoHoldsAndStops(outsideTmp2, { ...fxSym.env, GSTACK_PROJECT_SLUG: symSlug }, { branch: 'feat/sym-v1', head: fxSym.head(), tree: fxSym.tree() });
+      expect(outSym.blocked).toBe(true);
+    } finally {
+      fs.rmSync(outsideTmp2, { recursive: true, force: true });
+    }
+
+    // 7x: claimSlug MUST honor caller env instead of ambient process.env.GSTACK_PROJECT_SLUG
+    const fxEnv = makeFixture('feat/env-slug-v1');
+    fxEnv.commitFile('src/es.ts', 'export const es = 1;\n', 'feat: es');
+    seedThreeCleanRounds(fxEnv, true);
+    const prevAmbientSlug = process.env.GSTACK_PROJECT_SLUG;
+    try {
+      process.env.GSTACK_PROJECT_SLUG = 'wrong-ambient-slug';
+      expect(recordTaskSnapshot(fxEnv.dir, fxEnv.env, { taskId: 'TASK-ENV', base: 'main' }).ok).toBe(true);
+      expect(recordTaskHold(fxEnv.dir, fxEnv.env, { taskId: 'TASK-ENV', kind: 'ship_hold', reason: 'Ambient test', by: 'Garry Tan' }).ok).toBe(true);
+      const evEnv = evaluateTaskContinuity(fxEnv.dir, fxEnv.env, { base: 'main' })!;
+      expect(evEnv.active_holds.blocking_ship).toBe(true);
+    } finally {
+      if (prevAmbientSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG;
+      else process.env.GSTACK_PROJECT_SLUG = prevAmbientSlug;
+    }
+
+    // 7y: CLI rejects empty ('') or missing trailing numeric cost flags with exit code 2
+    const emptyCost = fxVd.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-VD', '--review-cost', '']);
+    expect(emptyCost.status).toBe(2);
+    const missingCost = fxVd.run('gstack-review-continuity', ['snapshot', '--task', 'TASK-VD', '--review-cost']);
+    expect(missingCost.status).toBe(2);
   }, 120_000);
 });

@@ -24,7 +24,7 @@ import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review
 import { remoteSlug } from './remote-identity';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
-import { isPersistedRollbackActive } from './review-convergence-log';
+import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
@@ -995,6 +995,18 @@ export function checkOutsideRepoHoldsAndStops(
           reason: `persisted convergence state lock on ${checkBranch} (${persisted.reason ?? 'persisted_rollback_active'})`,
           blockers: [],
         };
+      }
+      if (persisted.state) {
+        const vState = validatePersistedConvergenceState(persisted.state, Date.now());
+        if (!vState.ok || vState.data.priorStopLocked) {
+          return {
+            blocked: true,
+            reason: !vState.ok
+              ? `persisted convergence state lock on ${checkBranch} (${vState.reason})`
+              : `permanent persisted convergence stop lock on ${checkBranch} (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)`,
+            blockers: [],
+          };
+        }
       }
       const ledgerFile = path.join(stateRoot, 'projects', envSlug, 'review-rounds', `${branchKey(checkBranch)}.json`);
       const ancestorErr = probeAncestors(ledgerFile, [stateRoot]);
