@@ -719,10 +719,12 @@ export function readVoiceOpenBlockersAt(
   resolveCommitFn: (commit: string) => { head: string; tree: string },
   findingsCtx?: { stateRoot: string; cwd: string; base?: string },
   env: Env = process.env,
+  branchId?: string,
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
+  const expBid = branchId?.toLowerCase();
   const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
   const out = new Set<string>();
   for (const line of text.split('\n')) {
@@ -730,6 +732,8 @@ export function readVoiceOpenBlockersAt(
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
+    const rowBid = rowBranchIdOf(r);
+    if (expBid && rowBid && rowBid !== expBid) continue;
     const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
@@ -747,16 +751,20 @@ export function hasUnlocatedVoiceBlockerAt(
   resolveCommitFn: (commit: string) => { head: string; tree: string },
   findingsCtx?: { stateRoot: string; cwd: string; base?: string },
   env: Env = process.env,
+  branchId?: string,
 ): boolean {
   if (!fs.existsSync(reviewLogPath)) return false;
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
+  const expBid = branchId?.toLowerCase();
   const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r || typeof r !== 'object' || Array.isArray(r) || r.via !== 'ship' || !VOICE_START_SKILLS.has(String(r.skill ?? '')) || !isAuthoritativeForChannel(r, env)) continue;
+    const rowBid = rowBranchIdOf(r);
+    if (expBid && rowBid && rowBid !== expBid) continue;
     const rawCommit = typeof r.commit_full === 'string' && SHA40_RE.test(r.commit_full) ? r.commit_full : String(r.commit ?? '');
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);

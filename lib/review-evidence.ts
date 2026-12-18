@@ -381,6 +381,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
   for (const key of PROVENANCE_SPOOF_KEYS) delete rec[key];
   Object.assign(rec, stampToolProvenance(env));
+  if (typeof env.GSTACK_REVIEW_BRANCH === 'string' && env.GSTACK_REVIEW_BRANCH.length > 0) rec.logged_branch_id = sha256(env.GSTACK_REVIEW_BRANCH);
   if (!DIFF_REVIEWS.has(rec.skill)) {
     if (env.GSTACK_STAMP_WTREE) rec.wtree = env.GSTACK_STAMP_WTREE;
     return rec;
@@ -419,7 +420,6 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   const state = !start || !end ? 'uncaptured'
     : start.wtree !== end ? 'changed'
     : rec.completed !== true || rec.converged !== true ? 'incomplete' : 'verified';
-  if (typeof env.GSTACK_REVIEW_BRANCH === 'string' && env.GSTACK_REVIEW_BRANCH.length > 0) rec.logged_branch_id = sha256(env.GSTACK_REVIEW_BRANCH);
   const branchId = typeof start?.branch === 'string' && start.branch.length > 0 ? { branch_id: sha256(start.branch) } : {};
   const narrowed = start?.scope === 'fix-range' || start?.fix_base !== undefined;
   if (narrowed) {

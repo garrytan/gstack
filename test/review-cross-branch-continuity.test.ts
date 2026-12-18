@@ -29,7 +29,6 @@ import { deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-l
 import {
   continuityPaths,
   evaluateTaskContinuity,
-  isValidTaskId,
   recordExactHeadApproval,
   recordTaskBranchTransition,
   recordTaskHold,
@@ -581,13 +580,12 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
   }, 30_000);
 
   test('Case 5: security guards — voice spoofing strip, logged_branch_id slash/dash isolation, missing voices step, and invalid inputs rejected', () => {
-    // 5a: Invalid task IDs, self-actors, secrets, dirty receipts/approvals, cycles, cost lowering
-    expect(isValidTaskId('TASK-123')).toBe(true);
-    expect(isValidTaskId('../escape')).toBe(false);
-    expect(isValidTaskId('a/b')).toBe(false);
-    expect(isValidTaskId('..')).toBe(false);
-
+    // 5a: Invalid task IDs at public API & CLI boundaries, self-actors, secrets, dirty receipts/approvals, cycles, cost lowering
     const fx = makeFixture('feat/guard-v1');
+    for (const badId of ['../escape', 'a/b', '..']) {
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: badId, base: 'main' }).ok).toBe(false);
+      expect(fx.run('gstack-review-continuity', ['snapshot', '--task', badId, '--base', 'main']).status).toBe(EXIT.refused);
+    }
     seedThreeCleanRounds(fx, false); // native voice only, NO outside voice
     expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-501', kind: 'ship_hold', reason: 'test', by: 'agent' }).ok).toBe(false);
     expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-501', kind: 'ship_hold', reason: 'test', by: 'claude' }).ok).toBe(false);
@@ -654,4 +652,133 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(colSummary?.rounds).toBe(0);
     expect(colSummary?.evidence.valid).toBe(false);
   }, 30_000);
+
+  test('Case 6: p7 regressions — origin holds/cross-task split, multi-hop refusal, production voices, voice-only rejection, tamper dispatch lock, state-matrix clear cells, predCost sum, and lab ledger isolation', () => {
+    // 6a: Origin-branch ownership enforces holds, blocks cross-task split, refuses multi-hop B->C, and validates ship_hold/stop_owner_hold clear round-trips
+    const fx = makeFixture('feat/p7-orig');
+    seedThreeCleanRounds(fx);
+    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-P7', base: 'main', reviewCostUsd: 40 }).ok).toBe(true);
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId: 'TASK-P7', base: 'main', command: 'bun test', status: 'pass' }).ok).toBe(true);
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId: 'TASK-P7', scope: 'ship', by: 'maintainer-alice' }).ok).toBe(true);
+
+    // ship_hold on origin branch blocks unresolvedCapStopAt directly on origin
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-P7', kind: 'ship_hold', reason: 'freeze', by: 'maintainer-alice' }).ok).toBe(true);
+    expect(unresolvedCapStopAt(fx.dir, fx.env, { branch: 'feat/p7-orig', head: fx.head(), base: 'main' }).blocked).toBe(true);
+
+    // Cross-task split from snapshotted origin under a different task ID MUST be refused
+    fx.git('checkout', '-qb', 'feat/p7-hijack');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-OTHER', fromBranch: 'feat/p7-orig', toBranch: 'feat/p7-hijack', base: 'main' }).ok).toBe(false);
+
+    // Valid transition from origin -> B inherits holds; test ship_hold × clear & stop_owner_hold × clear state-matrix cells
+    fx.git('checkout', '-qb', 'feat/p7-b', 'feat/p7-orig');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-P7', fromBranch: 'feat/p7-orig', toBranch: 'feat/p7-b', base: 'main' }).ok).toBe(true);
+
+    // Multi-hop transition B -> C MUST be refused explicitly
+    fx.git('checkout', '-qb', 'feat/p7-c');
+    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-P7', fromBranch: 'feat/p7-b', toBranch: 'feat/p7-c', base: 'main' }).ok).toBe(false);
+    fx.git('checkout', 'feat/p7-b');
+
+    // Set stop_owner_hold beside ship_hold -> both active; clear ONLY stop_owner_hold -> dispatch unblocked while ship_hold remains active
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-P7', kind: 'stop_owner_hold', reason: 'pause', by: 'maintainer-alice' }).ok).toBe(true);
+    let ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+    expect(ev.active_holds.ship_hold).not.toBeNull();
+    expect(ev.active_holds.stop_owner_hold).not.toBeNull();
+    expect(ev.active_holds.blocking_dispatch).toBe(true);
+    expect(ev.active_holds.blocking_ship).toBe(true);
+    expect(evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-P7', kind: 'stop_owner_hold', reason: 'resume', by: 'maintainer-alice', clear: true }).ok).toBe(true);
+    ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+    expect(ev.active_holds.stop_owner_hold).toBeNull();
+    expect(ev.active_holds.ship_hold).not.toBeNull();
+    expect(ev.active_holds.blocking_dispatch).toBe(false);
+    expect(ev.active_holds.blocking_ship).toBe(true);
+    expect(ev.decision.ship_allowed).toBe(false);
+    expect(unresolvedCapStopAt(fx.dir, fx.env, { branch: 'feat/p7-b', head: fx.head(), base: 'main' }).blocked).toBe(true);
+
+    // Clear ship_hold -> both holds cleared, ship_allowed=true, unresolvedCapStopAt unblocked
+    expect(recordTaskHold(fx.dir, fx.env, { taskId: 'TASK-P7', kind: 'ship_hold', reason: 'unfreeze', by: 'maintainer-alice', clear: true }).ok).toBe(true);
+    ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+    expect(ev.active_holds.ship_hold).toBeNull();
+    expect(ev.active_holds.blocking_ship).toBe(false);
+    expect(ev.decision.ship_allowed).toBe(true);
+    expect(unresolvedCapStopAt(fx.dir, fx.env, { branch: 'feat/p7-b', head: fx.head(), base: 'main' }).blocked).toBe(false);
+
+    // Lab-only ledger created on origin after stable snapshot MUST NOT trip false tamper on stable branch B
+    const origLedFile = branchRoundsPath(fx.dir, fx.env, 'feat/p7-orig').file;
+    fs.mkdirSync(path.dirname(origLedFile), { recursive: true });
+    fs.writeFileSync(origLedFile, JSON.stringify({
+      v: 1, branch: 'feat/p7-orig', slug: branchRoundsPath(fx.dir, fx.env).slug, updated_at: new Date().toISOString(),
+      rounds: [{ id: 'lab-r1', round_kind: 'full', source: 'dispatch', head: fx.head(), tree: fx.tree(), wtree: fx.tree(), started_at: new Date().toISOString(), status: 'clean', blocking_open: [], evidence_paths: [], tool_channel: 'lab', lab_name: 'sandbox' }],
+      stops: [],
+    }));
+    expect(evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })?.status).toBe('verified_unchanged');
+
+    // Tampering task.holds digest MUST fail closed for BOTH dispatch and ship
+    const taskPath = continuityPaths(fx.env, branchRoundsPath(fx.dir, fx.env).slug).taskFile('TASK-P7');
+    const rawTask = JSON.parse(fs.readFileSync(taskPath, 'utf8'));
+    rawTask.holds[0].hold_sha256 = '0'.repeat(64);
+    fs.writeFileSync(taskPath, JSON.stringify(rawTask, null, 2));
+    const evTamper = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+    expect(evTamper.status).toBe('ambiguous_fail_closed');
+    expect(evTamper.active_holds.blocking_dispatch).toBe(true);
+    expect(evTamper.active_holds.blocking_ship).toBe(true);
+    expect(evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })?.allowed).toBe(false);
+
+    // 6b: Production adversarial-review outside-voice row & native row with outside_status=unavailable
+    const fxV = makeFixture('feat/prod-voice-v1');
+    fxV.commitFile('src/v.ts', 'export const v = 1;\n', 'feat: v');
+    fxV.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxV.logReview({ status: 'clean', converged: true, findings: [], source: 'in-host', outside_status: 'unavailable' }, 'adversarial-review');
+    fxV.logReview({ status: 'clean', converged: true, findings: [], source: 'host-subagent', outside_provider: 'anthropic', outside_status: 'completed' }, 'adversarial-review');
+    expect(recordTaskSnapshot(fxV.dir, fxV.env, { taskId: 'TASK-PV', base: 'main' }).ok).toBe(true);
+    fxV.git('checkout', '-qb', 'feat/prod-voice-v2');
+    expect(recordTaskBranchTransition(fxV.dir, fxV.env, { taskId: 'TASK-PV', fromBranch: 'feat/prod-voice-v1', toBranch: 'feat/prod-voice-v2', base: 'main' }).ok).toBe(true);
+    const evV = evaluateTaskContinuity(fxV.dir, fxV.env, { base: 'main' })!;
+    expect(evV.carried_history?.native_voice_covered).toBe(true);
+    expect(evV.carried_history?.outside_voice_covered).toBe(true);
+    expect(JSON.parse(String(fxV.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('done');
+
+    // 6c: Voice-only predecessor (zero Step 9 skill=review) MUST NOT reuse verified review
+    const fxVO = makeFixture('feat/voice-only-v1');
+    fxVO.commitFile('src/vo.ts', 'export const vo = 1;\n', 'feat: vo');
+    fxVO.logReview({ status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxVO.logReview({ status: 'clean', converged: true, findings: [], source: 'host-subagent', outside_provider: 'anthropic', outside_status: 'completed' }, 'adversarial-review');
+    expect(recordTaskSnapshot(fxVO.dir, fxVO.env, { taskId: 'TASK-VO', base: 'main' }).ok).toBe(true);
+    fxVO.git('checkout', '-qb', 'feat/voice-only-v2');
+    expect(recordTaskBranchTransition(fxVO.dir, fxVO.env, { taskId: 'TASK-VO', fromBranch: 'feat/voice-only-v1', toBranch: 'feat/voice-only-v2', base: 'main' }).ok).toBe(true);
+    const evVO = evaluateTaskContinuity(fxVO.dir, fxVO.env, { base: 'main' })!;
+    expect(evVO.decision.review_action).toBe('full_review_required');
+    expect(JSON.parse(String(fxVO.run('gstack-review-plan', ['--base', 'main', '--json']).stdout)).next.step).toBe('full');
+
+    // 6d: Predecessor convergence predCost/predWall & local persisted curRev sum cleanly
+    const fxPc = makeFixture('feat/predcost-v1');
+    seedThreeCleanRounds(fxPc);
+    const pcSlug = branchRoundsPath(fxPc.dir, fxPc.env).slug;
+    const convFile = path.join(continuityPaths(fxPc.env, pcSlug).projectDir, 'review-convergence', path.basename(branchRoundsPath(fxPc.dir, fxPc.env, 'feat/predcost-v1').file));
+    fs.mkdirSync(path.dirname(convFile), { recursive: true });
+    fs.writeFileSync(convFile, JSON.stringify({
+      lineage: {
+        current_pr_review_cost_usd: 50, current_pr_implementation_cost_usd: 10, current_pr_elapsed_wall_seconds: 600,
+        predecessor_attempts: [{ review_cost_usd: 40, implementation_cost_usd: 10, elapsed_wall_seconds: 1200 }],
+      },
+    }));
+    expect(recordTaskSnapshot(fxPc.dir, fxPc.env, { taskId: 'TASK-PC', base: 'main' }).ok).toBe(true);
+    fxPc.git('checkout', '-qb', 'feat/predcost-v2');
+    expect(recordTaskBranchTransition(fxPc.dir, fxPc.env, { taskId: 'TASK-PC', fromBranch: 'feat/predcost-v1', toBranch: 'feat/predcost-v2', base: 'main' }).ok).toBe(true);
+    const evPc = evaluateTaskContinuity(fxPc.dir, fxPc.env, { base: 'main' })!;
+    expect(evPc.carried_history?.costs.total_cost_usd).toBeGreaterThanOrEqual(110);
+    expect(evPc.carried_history?.costs.elapsed_wall_seconds).toBeGreaterThanOrEqual(1800);
+    const sumPc = readBranchRoundSummary(fxPc.dir, fxPc.env, { base: 'main' })!;
+    const derPc = deriveAuthoritativeConvergenceInput(fxPc.dir, fxPc.env, {
+      summary: sumPc,
+      ledger: { branch: sumPc.branch, slug: sumPc.slug, rounds: sumPc.records, stops: sumPc.stops },
+      base: 'main',
+      persistedState: { lineage: { current_pr_review_cost_usd: 60, current_pr_implementation_cost_usd: 0, current_pr_elapsed_wall_seconds: 300 } },
+      priorStopLocked: false,
+    });
+    expect(derPc.ok).toBe(true);
+    expect(derPc.input?.lineage.current_pr_review_cost_usd).toBeGreaterThanOrEqual(150);
+    expect(derPc.input?.lineage.current_pr_elapsed_wall_seconds).toBeGreaterThanOrEqual(2100);
+  }, 45_000);
 });

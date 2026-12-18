@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /**
- * gstack-review-continuity — CLI for explicit, cryptographically verified
+ * gstack-review-continuity — CLI for explicit, SHA-256 integrity-verified
  * cross-branch review continuity.
  *
  * Subcommands:
@@ -24,7 +24,7 @@ import {
 } from '../lib/review-task-continuity';
 import { spawnSync } from '../lib/spawn-sync';
 
-const HELP = `gstack-review-continuity — cryptographically verified cross-branch review continuity
+const HELP = `gstack-review-continuity — SHA-256 integrity-verified cross-branch review continuity
 
 Usage:
   gstack-review-continuity snapshot     --task <id> [--base <ref>] [--branch <name>] [--review-cost <usd>] [--impl-cost <usd>] [--elapsed-sec <n>] [--json]

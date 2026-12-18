@@ -537,8 +537,8 @@ function mergeMonotonicLineage(
   const envCost = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors)].filter((v): v is number => v !== null);
   if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
   const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
-  const rawRevUsd = Math.max(pData?.curRev ?? 0, (pData?.roundsRevUsd ?? 0) + cRev);
-  const rawImplUsd = Math.max(pData?.curImpl ?? 0, (pData?.roundsImplUsd ?? 0) + cImpl);
+  const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + cRev;
+  const rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + cImpl;
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
   const residualWallSec = Math.max(0, liveElapsedSec - predWall), envTotal = envCost.length > 0 ? Math.max(...envCost) : 0;
   const shortfall = Math.max(0, envTotal - (predCost + rawRevUsd + rawImplUsd));
@@ -550,7 +550,7 @@ function mergeMonotonicLineage(
     current_pr_ref: prNumber != null ? `pr#${prNumber}` : typeof rawLin?.current_pr_ref === "string" && rawLin.current_pr_ref.trim() ? rawLin.current_pr_ref.trim() : `branch:${summary.branch}`,
     supersedes_ref: typeof rawLin?.supersedes_ref === "string" && rawLin.supersedes_ref.trim() ? rawLin.supersedes_ref.trim() : null,
     objective_started_at_utc: new Date(startMs).toISOString(),
-    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, rawElapsedSec, branchWallSec, localActiveSec + carriedWallSec),
+    current_pr_elapsed_wall_seconds: Math.max(residualWallSec, branchWallSec, Math.max(rawElapsedSec, localActiveSec) + carriedWallSec),
     current_pr_review_cost_usd: rawRevUsd + shortfall, current_pr_implementation_cost_usd: rawImplUsd, predecessor_attempts: preds,
     material_redesign_declared: rawLin?.material_redesign_declared === true,
     material_redesign_rationale: typeof rawLin?.material_redesign_rationale === "string" ? rawLin.material_redesign_rationale : null,
