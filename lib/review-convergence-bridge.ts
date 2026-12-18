@@ -596,7 +596,7 @@ export function checkActiveConvergenceGuard(
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
-  const guardStops = args.ledger?.stops?.length ? args.ledger.stops : args.summary.stops;
+  const guardStops = args.summary.stops.length >= (args.ledger?.stops?.length ?? 0) ? args.summary.stops : args.ledger!.stops;
   const preservedSameHeadStop = guardStops.findLast(
     s =>
       isAuthoritativeForChannel(s, env)

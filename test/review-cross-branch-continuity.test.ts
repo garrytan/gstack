@@ -24,7 +24,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
-import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
 import {
@@ -1047,5 +1047,73 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(sumRhCleared.rejected_ship_holds.length).toBe(0);
     const gateRhCleared = evaluateDispatchGate(fxRh.dir, fxRh.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
     expect(gateRhCleared.allowed).toBe(true);
+
+    // 7q: Predecessor persisted rollback_state.active=true MUST block verified_unchanged continuity, dispatch, and unresolvedCapStopAt
+    const fxRb = makeFixture('feat/rb-v1');
+    fxRb.commitFile('src/rb.ts', 'export const rb = 1;\n', 'feat: rb');
+    seedThreeCleanRounds(fxRb, true);
+    const rbSlug = branchRoundsPath(fxRb.dir, fxRb.env).slug;
+    const rbConvDir = path.join(fxRb.env.GSTACK_STATE_ROOT!, 'projects', rbSlug, 'review-convergence');
+    fs.mkdirSync(rbConvDir, { recursive: true });
+    fs.writeFileSync(path.join(rbConvDir, `${branchKey('feat/rb-v1')}.json`), JSON.stringify({
+      schema_version: '2.0.0', pilot_config: { rollback_state: { active: true, reason: 'manual_rollback', activated_at: '2026-12-18T01:00:00Z' } },
+    }) + '\n');
+    expect(recordTaskSnapshot(fxRb.dir, fxRb.env, { taskId: 'TASK-RB', base: 'main' }).ok).toBe(true);
+    fxRb.git('checkout', '-qb', 'feat/rb-v2');
+    expect(recordTaskBranchTransition(fxRb.dir, fxRb.env, { taskId: 'TASK-RB', fromBranch: 'feat/rb-v1', toBranch: 'feat/rb-v2', base: 'main' }).ok).toBe(true);
+    const evRb = evaluateTaskContinuity(fxRb.dir, fxRb.env, { base: 'main' })!;
+    expect(evRb.active_holds.blocking_dispatch).toBe(true);
+    expect(evRb.active_holds.blocking_ship).toBe(true);
+    expect(evRb.decision.review_action).toBe('blocked_by_hold');
+    expect(evRb.decision.ship_allowed).toBe(false);
+    const gateRb = evaluateDispatchGate(fxRb.dir, fxRb.env, { kind: 'plan', nextStep: 'done', base: 'main' })!;
+    expect(gateRb.allowed).toBe(false);
+    expect(gateRb.transientRefusal).toBeUndefined();
+    expect(unresolvedCapStopAt(fxRb.dir, fxRb.env, { head: fxRb.head(), tree: fxRb.tree(), base: 'main' }).blocked).toBe(true);
+
+    // 7r: Non-permanent predecessor cap-refusal stop at unreviewed H2 MUST carry into summary.stops and block unresolvedCapStopAt on branch-b
+    const fxCap = makeFixture('feat/cap-v1');
+    fxCap.commitFile('src/cap.ts', 'export const cap = 1;\n', 'feat: cap1');
+    seedThreeCleanRounds(fxCap, true);
+    fxCap.commitFile('src/cap.ts', 'export const cap = 2;\n', 'feat: cap2');
+    const capLoc = branchRoundsPath(fxCap.dir, fxCap.env, 'feat/cap-v1');
+    fs.mkdirSync(path.dirname(capLoc.file), { recursive: true });
+    const capLed = fs.existsSync(capLoc.file) ? JSON.parse(fs.readFileSync(capLoc.file, 'utf8')) : { v: 1, branch: 'feat/cap-v1', slug: capLoc.slug, rounds: [], stops: [] };
+    capLed.stops = [...(capLed.stops ?? []), {
+      at: '2026-12-18T02:00:00Z', head: fxCap.head(), tree: fxCap.tree(), rounds: 3, cap: 2,
+      reason: 'PR_ROUND_CAP: reached the 2-round review cap (3/2)', unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal',
+    }];
+    fs.writeFileSync(capLoc.file, JSON.stringify(capLed, null, 2) + '\n');
+    expect(recordTaskSnapshot(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', base: 'main' }).ok).toBe(true);
+    fxCap.git('checkout', '-qb', 'feat/cap-v2');
+    expect(recordTaskBranchTransition(fxCap.dir, fxCap.env, { taskId: 'TASK-CAP', fromBranch: 'feat/cap-v1', toBranch: 'feat/cap-v2', base: 'main' }).ok).toBe(true);
+    expect(unresolvedCapStopAt(fxCap.dir, fxCap.env, { head: fxCap.head(), tree: fxCap.tree(), base: 'main' }).blocked).toBe(true);
+
+    // 7s: Outside-repo checkOutsideRepoHoldsAndStops MUST enforce task ship_hold, origin tamper, and predecessor rollback/hard stops
+    const outsideTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-outside-cont-'));
+    try {
+      const rbOut = checkOutsideRepoHoldsAndStops(outsideTmp, { ...fxRb.env, GSTACK_PROJECT_SLUG: rbSlug }, { branch: 'feat/rb-v2', head: fxRb.head(), tree: fxRb.tree() });
+      expect(rbOut.blocked).toBe(true);
+      const fxHoldOut = makeFixture('feat/hold-out-v1');
+      fxHoldOut.commitFile('src/ho.ts', 'export const ho = 1;\n', 'feat: ho');
+      seedThreeCleanRounds(fxHoldOut, true);
+      expect(recordTaskSnapshot(fxHoldOut.dir, fxHoldOut.env, { taskId: 'TASK-HO', base: 'main' }).ok).toBe(true);
+      expect(recordTaskHold(fxHoldOut.dir, fxHoldOut.env, { taskId: 'TASK-HO', kind: 'ship_hold', reason: 'Owner hold', by: 'Garry Tan' }).ok).toBe(true);
+      const hoSlug = branchRoundsPath(fxHoldOut.dir, fxHoldOut.env).slug;
+      const hoOut = checkOutsideRepoHoldsAndStops(outsideTmp, { ...fxHoldOut.env, GSTACK_PROJECT_SLUG: hoSlug }, { branch: 'feat/hold-out-v1', head: fxHoldOut.head(), tree: fxHoldOut.tree() });
+      expect(hoOut.blocked).toBe(true);
+    } finally {
+      fs.rmSync(outsideTmp, { recursive: true, force: true });
+    }
+
+    // 7t: Verified unchanged rename with carried voices covered MUST NOT dispatch duplicate paid Step-11 voices at cap (fixed2)
+    const fxVd = makeFixture('feat/vd-v1');
+    fxVd.commitFile('src/vd.ts', 'export const vd = 1;\n', 'feat: vd');
+    seedThreeCleanRounds(fxVd, true);
+    expect(recordTaskSnapshot(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', base: 'main' }).ok).toBe(true);
+    fxVd.git('checkout', '-qb', 'feat/vd-v2');
+    expect(recordTaskBranchTransition(fxVd.dir, fxVd.env, { taskId: 'TASK-VD', fromBranch: 'feat/vd-v1', toBranch: 'feat/vd-v2', base: 'main' }).ok).toBe(true);
+    const vdGate = evaluateDispatchGate(fxVd.dir, { ...fxVd.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' })!;
+    expect(vdGate.allowed).toBe(false);
   }, 120_000);
 });

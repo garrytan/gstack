@@ -383,9 +383,13 @@ function main(): number {
   if (taskContinuity && taskContinuity.decision.review_action === 'blocked_by_hold') {
     const holdReason = branchGate && !branchGate.allowed && branchGate.reason
       ? branchGate.reason
-      : (taskContinuity.active_holds.stop_owner_hold && !taskContinuity.carried_history?.permanent_stop_locked
+      : (taskContinuity.status !== 'ambiguous_fail_closed' && taskContinuity.active_holds.stop_owner_hold && !taskContinuity.carried_history?.permanent_stop_locked && !taskContinuity.carried_history?.persisted_convergence_rollback
         ? 'TASK_CONTINUITY_HOLD: stop_owner_hold active'
-        : 'TASK_CONTINUITY_HOLD: carried permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)');
+        : taskContinuity.status === 'ambiguous_fail_closed'
+          ? `TASK_CONTINUITY_HOLD: ${taskContinuity.reason}`
+          : taskContinuity.carried_history?.persisted_convergence_rollback
+            ? 'TASK_CONTINUITY_HOLD: carried persisted convergence rollback active'
+            : 'TASK_CONTINUITY_HOLD: carried permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)');
     plan.next = { step: 'stop', reason: holdReason };
     plan.dispatches = [];
   }
