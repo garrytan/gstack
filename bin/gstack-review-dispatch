@@ -729,13 +729,16 @@ function pass(): number {
   const effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
     ? withPriorPlanArgs(planArgs, hydratedPass.priorRounds, hydratedPass.priorFull)
     : planArgs;
-  const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
+  const planArgsForCall = flag('--diff-base') && !effectivePlanArgs.includes('--no-continuity-bounded')
+    ? [...effectivePlanArgs, '--no-continuity-bounded']
+    : effectivePlanArgs;
+  const text = runPlan('gstack-review-dispatch pass', base, planArgsForCall, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
-  const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
+  const j = runPlan('gstack-review-dispatch pass', base, planArgsForCall, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string; error?: string; touched_gate?: true } | null; continuity_bounded_diff?: boolean; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; predecessor_tree?: string | null; carried_history?: { voice_covered?: boolean; native_voice_covered?: boolean } | null; decision?: { review_action?: string; verified_diff_base?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -796,18 +799,37 @@ function pass(): number {
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
-  const requested = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
-  const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
+  const continuityDiffBase = (() => {
+    if (explicitBase || p.next.readOnly || p.continuity_bounded_diff !== true || p.fix_range?.error || p.fix_range?.touched_gate || p.task_continuity?.status !== 'verified_changed' || p.task_continuity?.decision?.review_action !== 'targeted_diff_review') return undefined;
+    const cand = p.task_continuity.decision.verified_diff_base;
+    if (typeof cand !== 'string' || p.fix_range?.base !== cand) return undefined;
+    const resolved = git(['rev-parse', '--verify', '--quiet', `${cand}^{commit}`])?.trim().toLowerCase();
+    const resolvedTree = resolved ? git(['rev-parse', '--verify', '--quiet', `${resolved}^{tree}`])?.trim().toLowerCase() : undefined;
+    const expTree = typeof p.task_continuity.predecessor_tree === 'string' ? p.task_continuity.predecessor_tree.toLowerCase() : undefined;
+    if (!resolved || !resolvedTree || !expTree || resolvedTree !== expTree) return undefined;
+    if (spawnSync('git', ['merge-base', '--is-ancestor', resolved, 'HEAD'], { encoding: 'utf8', timeout: 15_000 }).status !== 0) return undefined;
+    return resolved;
+  })();
+  const requested = explicitBase ?? continuityDiffBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
+  const ancStatus = !!requested && !!mergeBase && requested !== mergeBase
+    ? spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status
+    : 0;
+  const baseMerged = ancStatus === 1;
+  if (p.continuity_bounded_diff === true && (!continuityDiffBase || ancStatus !== 0)) {
+    throw new BriefError('continuity-bounded diff base failed dispatch verification or base moved since snapshot; rerun without continuity-bounded narrowing');
+  }
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
   const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
   if (!diffBase) throw new BriefError(`no merge base between ${base} and HEAD`);
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
+  const needsOutsideVoice = p.dispatches.some(d => d.role === 'outside-voice');
+  const voicesCovered = planArgs.includes('--adversarial-ran') || Boolean(continuityDiffBase && (needsOutsideVoice ? p.task_continuity?.carried_history?.voice_covered : p.task_continuity?.carried_history?.native_voice_covered));
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
-    voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
+    voiceBase: mergeBase && diffBase !== mergeBase && !voicesCovered ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);

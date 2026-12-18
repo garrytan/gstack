@@ -113,6 +113,82 @@ export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff
   return false;
 }
 
+const VOICE_BLOCKER_COUNT_KEYS = [
+  'blocking_count', 'blocking_found', 'critical', 'critical_gaps',
+  'findings_open', 'unresolved', 'issues_open', 'unrecorded',
+] as const;
+const VOICE_ALL_COUNT_KEYS = [...VOICE_BLOCKER_COUNT_KEYS, 'issues_found', 'findings_total', 'findings_fixed', 'informational'] as const;
+
+export function hasUnlocatedVoiceBlocker(
+  row: Record<string, any>,
+  outsideDiff?: (p: string) => boolean,
+  findingsCtx?: { stateRoot: string; cwd: string },
+): boolean {
+  if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
+  if (row.findings !== undefined && row.findings !== null && !Array.isArray(row.findings) && typeof row.findings !== 'number') return true;
+  for (const k of VOICE_ALL_COUNT_KEYS) {
+    const v = row[k];
+    if (v !== undefined && v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) return true;
+  }
+  if (typeof row.unrecorded === 'number' && row.unrecorded > 0) return true;
+  const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const clean = rawSt === 'clean' || rawSt === 'passed' || (rawSt === 'completed' && (String(row.gate ?? '').toLowerCase() === 'passed' || row.converged === true));
+  if (clean) {
+    for (const k of ['blocking_count', 'critical_gaps', 'findings_open', 'unresolved', 'issues_open'] as const) {
+      if (typeof row[k] === 'number' && row[k] > 0) return true;
+    }
+  }
+  const hasArray = Array.isArray(row.findings) && row.findings.length > 0;
+  if (!hasArray) {
+    if (rawSt === 'issues_found' || rawSt === 'issues_open') return true;
+    for (const k of VOICE_BLOCKER_COUNT_KEYS) {
+      if (typeof row[k] === 'number' && row[k] > 0) return true;
+    }
+    if (typeof row.findings === 'number') {
+      if (!Number.isInteger(row.findings) || row.findings < 0) return true;
+      if (row.findings > 0) {
+        const fixed = typeof row.findings_fixed === 'number' && Number.isInteger(row.findings_fixed) && row.findings_fixed >= 0 ? row.findings_fixed : undefined;
+        const allowedCleanScalar = clean && fixed === undefined && row.skill !== 'codex-review';
+        if (!(fixed !== undefined && fixed >= row.findings) && !allowedCleanScalar) return true;
+      }
+    }
+    if (row.findings_file != null && !findingsCtx) return true;
+    if (clean) {
+      const cleanRow: Record<string, unknown> = { ...row };
+      for (const k of VOICE_ALL_COUNT_KEYS) if (cleanRow[k] === null) delete cleanRow[k];
+      if (cleanRow.findings === null) delete cleanRow.findings;
+      if (!resolveAuthoritativeRowFindings(cleanRow, findingsCtx?.stateRoot ?? '', findingsCtx?.cwd ?? '').ok) return true;
+    }
+    return false;
+  }
+  if (clean && ((typeof row.issues_found === 'number' && row.issues_found > row.findings.length) || (typeof row.findings_total === 'number' && row.findings_total > row.findings.length))) return true;
+  const isDerived = row.status_source === 'derived';
+  let openTotal = 0;
+  let openBlocking = 0;
+  let openCrit = 0;
+  let allBlocking = 0;
+  let allCrit = 0;
+  for (const f of row.findings) {
+    if (!f || typeof f !== 'object') continue;
+    const blocks = findingBlocks(f);
+    const crit = isRank4(f.severity) || isRank4(f.severity_tier);
+    if (blocks) allBlocking += 1;
+    if (crit) allCrit += 1;
+    if (!isFindingOpenLocal(f, outsideDiff)) continue;
+    openTotal += 1;
+    if (blocks) { openBlocking += 1; if (crit) openCrit += 1; }
+  }
+  if (typeof row.blocking_count === 'number' && row.blocking_count > openBlocking) return true;
+  if (typeof row.blocking_found === 'number' && row.blocking_found > allBlocking) return true;
+  if (typeof row.critical === 'number' && row.critical > allCrit) return true;
+  if (!isDerived && typeof row.critical_gaps === 'number' && row.critical_gaps > openCrit) return true;
+  if (!isDerived && typeof row.findings_open === 'number' && row.findings_open > openTotal) return true;
+  if (!isDerived && typeof row.unresolved === 'number' && row.unresolved > openTotal) return true;
+  if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
+  if (!isDerived && rawSt === 'issues_open' && openTotal === 0) return true;
+  return false;
+}
+
 export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
@@ -624,7 +700,7 @@ export function readShipReviewRows(
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row, outsideDiff)) mergedVoiceAnonBlocking.add(cov.key);
+      if (vEff.failed || hasUnlocatedVoiceBlocker(vEff.row, outsideDiff, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -657,7 +733,7 @@ export function readShipReviewRows(
     for (const rawR of group) {
       const eff = resolveRowFindingsIfDerived(rawR, findingsCtx);
       const r = eff.row;
-      if (eff.failed) { anyFailed = true; anyIssues = true; allClean = false; }
+      if (eff.failed || hasUnlocatedVoiceBlocker(r, outsideDiff, findingsCtx)) { anyFailed = true; anyIssues = true; allClean = false; }
       const open = rowOpenBlockers(r, outsideDiff);
       const cls = eff.failed ? 'issues_found' : classifyReviewLogRowStatus(r, open, outsideDiff);
       if (cls === 'issues_found') anyIssues = true;
@@ -773,7 +849,7 @@ export function hasUnlocatedVoiceBlockerAt(
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
     if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
-    if (eff.failed || rowHasAnonymousOpenBlocker(eff.row, outsideDiff)) return true;
+    if (eff.failed || hasUnlocatedVoiceBlocker(eff.row, outsideDiff, findingsCtx)) return true;
   }
   return false;
 }
