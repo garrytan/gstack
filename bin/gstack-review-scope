@@ -238,21 +238,14 @@ function cmdSummary(rest: string[], json: boolean): number {
       ? { currentTree: `${reviewedTree} ${fs.realpathSync(process.cwd())}`, workdirClean: true }
       : { base: flag(rest, '--base'), carryCheck: checkStageTreeCarry }),
   }) : null;
-  const exactHeadClearing = files.length && scopeRoot && scopeHead && runStages
-    ? computeExactHeadClearedPasses({
-      workdir: scopeRoot,
-      head: scopeHead,
-      base: resolvedBase,
-      since,
-      run,
-      files,
-      rows,
-      ledgers,
-      ledgerPasses,
-      runStages,
-      reviewedTree,
-    })
-    : { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
+  let exactHeadClearing = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };
+  if (files.length && scopeRoot && scopeHead && runStages) {
+    try {
+      exactHeadClearing = computeExactHeadClearedPasses({
+        workdir: scopeRoot, head: scopeHead, base: resolvedBase, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree,
+      });
+    } catch { /* fail closed to no clearing and keep standard summary refusals */ }
+  }
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
     clearedFileIndices: exactHeadClearing.clearedFileIndices,
     clearedFindingFiles: exactHeadClearing.clearedFindingFiles,

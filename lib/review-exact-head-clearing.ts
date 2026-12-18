@@ -178,30 +178,33 @@ function collectReaderExcludes(readers: readonly PassReader[]): Map<string, stri
 }
 
 function exclusionsCompatible(
-  priorPassKeys: readonly string[], priorReaderExcludes: ReadonlyMap<string, string>, priorChecklists: ReadonlySet<string>,
-  latestPassKeys: readonly string[], latestReaderExcludes: ReadonlyMap<string, string>,
+  priorPassKeys: readonly string[], priorReaderExcludes: ReadonlyMap<string, string>, priorCov: PassCoverage,
+  latestPassKeys: readonly string[], latestReaderExcludes: ReadonlyMap<string, string>, latestCov: PassCoverage,
 ): boolean {
   if (!priorPassKeys.length || !latestPassKeys.length) return false;
   const latestKeySet = new Set(latestPassKeys);
   if (latestKeySet.size !== 1 || priorPassKeys.some(pk => pk !== [...latestKeySet][0])) return false;
+  const coversEx = (latestEx: string | undefined, priorEx: string) => latestEx !== undefined && (latestEx === priorEx || latestEx === '');
+  const checklistEx = (c: string): string | undefined => (c === 'red-team'
+    ? (latestReaderExcludes.get('red-team') ?? (latestCov.checklists.has('red-team') ? latestReaderExcludes.get('specialist-batched') : latestReaderExcludes.get('specialist/red-team')))
+    : (latestCov.checklists.has(c) && latestReaderExcludes.has('specialist-batched') ? latestReaderExcludes.get('specialist-batched') : latestReaderExcludes.get(`specialist/${c}`)));
   for (const [role, priorEx] of priorReaderExcludes) {
     const direct = latestReaderExcludes.get(role);
     if (direct !== undefined) {
-      if (direct !== priorEx) return false;
-      if (role === 'specialist-batched' && priorChecklists.has('red-team') && latestReaderExcludes.has('red-team') && latestReaderExcludes.get('red-team') !== priorEx) return false;
+      if (!coversEx(direct, priorEx)) return false;
+      if (role === 'specialist-batched') {
+        for (const c of priorCov.checklists) if (!latestCov.checklists.has(c) && !coversEx(checklistEx(c), priorEx)) return false;
+      } else if (role === 'adversarial-native') {
+        for (const c of priorCov.adversarialChecklists) if (!latestCov.adversarialChecklists.has(c) && !coversEx(checklistEx(c), priorEx)) return false;
+      }
       continue;
     }
     if (role.startsWith('specialist/') && latestReaderExcludes.has('specialist-batched')) {
-      if (latestReaderExcludes.get('specialist-batched') !== priorEx) return false;
+      if (!coversEx(latestReaderExcludes.get('specialist-batched'), priorEx)) return false;
       continue;
     }
-    if (role === 'specialist-batched' && priorChecklists.size > 0) {
-      for (const c of priorChecklists) {
-        const latestEx = c === 'red-team'
-          ? (latestReaderExcludes.get('red-team') ?? latestReaderExcludes.get('specialist/red-team'))
-          : latestReaderExcludes.get(`specialist/${c}`);
-        if (latestEx !== priorEx) return false;
-      }
+    if (role === 'specialist-batched' && priorCov.checklists.size > 0) {
+      for (const c of priorCov.checklists) if (!coversEx(checklistEx(c), priorEx)) return false;
       continue;
     }
     return false;
@@ -469,10 +472,13 @@ function verifyLatestPass(
   return { manifests: loaded.map(s => s.manifest), coverage, passKeys: loaded.map(s => s.passKey), readerExcludes, earliestStart: Math.min(...starts) };
 }
 
-function coversWholePrRow(row: Row, workdir: string, mergeBase: string): boolean {
+function coversWholePrRow(row: Row, workdir: string, mergeBase: string, expectedHead: string): boolean {
   if (row.scope === 'scoped' || (typeof row.fix_base === 'string' && row.fix_base.trim())) return false;
   if (row.diff_base !== undefined && row.diff_base !== null && resolveCommit(workdir, row.diff_base) !== mergeBase) return false;
-  if (row.range_base !== undefined && row.range_base !== null && resolveCommit(workdir, row.range_base) !== mergeBase) return false;
+  if (row.range_base !== undefined && row.range_base !== null) {
+    const rb = resolveCommit(workdir, row.range_base);
+    if (!rb || spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', rb, expectedHead], { cwd: workdir, timeout: 30_000 }).status !== 0) return false;
+  }
   return true;
 }
 
@@ -547,81 +553,65 @@ function extractFindingFilePath(f: Row): string | null {
   return null;
 }
 
-function collectDisposedIds(findings: unknown): { deferredOutsideIds: Set<string>; notedNonBlockingIds: Set<string>; deferredOutsideFiles: Set<string> } {
+function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferredOutsideIds: Set<string>; notedNonBlockingIds: Set<string> } {
   const deferredOutsideIds = new Set<string>();
   const notedNonBlockingIds = new Set<string>();
-  const deferredOutsideFiles = new Set<string>();
-  if (!Array.isArray(findings)) return { deferredOutsideIds, notedNonBlockingIds, deferredOutsideFiles };
-  const addId = (set: Set<string>, raw: unknown) => {
-    if (typeof raw !== 'string' || !raw.trim()) return;
-    const s = raw.trim();
-    set.add(s);
-    const slash = s.indexOf('/');
-    if (slash > 0 && /^p\d+$/.test(s.slice(0, slash))) set.add(s.slice(slash + 1));
-  };
+  if (!Array.isArray(findings)) return { deferredOutsideIds, notedNonBlockingIds };
+  const addExact = (set: Set<string>, raw: unknown) => { if (typeof raw === 'string' && raw.trim()) set.add(raw.trim()); };
   for (const f of findings) {
     if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
     const sev = rank(f.severity);
-    const isDefOut = f.action === 'deferred' && f.locus === 'outside' && f.blocking !== true;
+    const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
     const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
-    if (isDefOut) {
-      addId(deferredOutsideIds, f.ledger_id);
-      addId(deferredOutsideIds, f.id);
-      if (!f.ledger_id && !f.id) {
-        const fp = extractFindingFilePath(f);
-        if (fp) deferredOutsideFiles.add(fp.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''));
-      }
-    } else if (isNotedNonBlk) {
-      addId(notedNonBlockingIds, f.ledger_id);
-      addId(notedNonBlockingIds, f.id);
-    }
+    if (isDefOut) { addExact(deferredOutsideIds, f.ledger_id); addExact(deferredOutsideIds, f.id); }
+    else if (isNotedNonBlk) { addExact(notedNonBlockingIds, f.ledger_id); addExact(notedNonBlockingIds, f.id); }
   }
-  return { deferredOutsideIds, notedNonBlockingIds, deferredOutsideFiles };
+  return { deferredOutsideIds, notedNonBlockingIds };
 }
 
 function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
-  const { deferredOutsideIds, notedNonBlockingIds, deferredOutsideFiles } = collectDisposedIds(priorRow.findings);
-  const isNoted = (id?: string, key?: string) => Boolean((id && notedNonBlockingIds.has(id)) || (key && notedNonBlockingIds.has(key)));
-  const isDefOut = (id?: string, key?: string, fp?: string | null) => Boolean(
-    (id && deferredOutsideIds.has(id)) || (key && deferredOutsideIds.has(key))
-    || (!id && !key && fp && deferredOutsideFiles.has(fp.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''))),
-  );
+  const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
+  const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
   const out: LedgerBlocker[] = [];
+  const baseKeys = new Set<string>();
   const seenUndisposedFiles = new Set<string>();
   let hasUndisposedPathless = false;
   for (const b of base) {
-    if (isNoted(b.id, b.key)) continue;
-    const fp = b.locus?.replace(/:\d+$/, '') ?? null;
-    const defOut = isDefOut(b.id, b.key, fp) || Boolean(fp && deferredOutsideFiles.has(fp.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')));
-    if (defOut) deferredOutsideIds.add(b.key ?? b.id);
+    if (b.key) baseKeys.add(b.key);
+    baseKeys.add(b.id);
+    if (keyMatch(notedNonBlockingIds, b.key, b.id)) continue;
+    const fp = b.locus?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null;
+    const defOut = keyMatch(deferredOutsideIds, b.key, b.id);
     out.push(b);
-    if (!defOut) {
-      if (fp) seenUndisposedFiles.add(fp);
-      else hasUndisposedPathless = true;
-    }
+    if (!defOut) { if (fp) seenUndisposedFiles.add(fp); else hasUndisposedPathless = true; }
   }
-  const addFrom = (list: readonly Row[]) => {
+  const addFrom = (list: readonly Row[], dirPrefix?: string) => {
     for (const f of list) {
       if (!f || typeof f !== 'object' || f.duplicate_of) continue;
-      const id = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
-      if (isNoted(id, undefined)) continue;
+      const rawId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
+      const qKey = rawId && dirPrefix && !rawId.includes('/') ? `${dirPrefix}/${rawId}` : rawId;
+      if (keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
       const sev = rank(f.severity);
-      const defOutEntry = (f.action === 'deferred' && f.locus === 'outside' && f.blocking !== true) || isDefOut(id, undefined, extractFindingFilePath(f));
+      const isFrozenDefOut = priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
+      const defOutEntry = isFrozenDefOut || keyMatch(deferredOutsideIds, qKey, rawId);
       const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
       if (!isBlocker && !defOutEntry) continue;
-      if (defOutEntry) { if (id) deferredOutsideIds.add(id); continue; }
+      if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
       const fp = extractFindingFilePath(f);
       if (fp) {
-        if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: id ?? fp, locus: `${fp}:1` }); }
+        if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
+      } else if (dirPrefix && qKey && baseKeys.has(qKey)) {
+        continue;
       } else if (!hasUndisposedPathless) {
         hasUndisposedPathless = true;
-        out.push({ id: id ?? 'pathless', locus: null });
+        out.push({ id: rawId ?? 'pathless', ...(qKey ? { key: qKey } : {}), locus: null });
       }
     }
   };
   if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings);
   for (const jf of priorJudgedFiles) {
-    try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows); } catch { /* already verified */ }
+    const dirName = path.basename(path.dirname(jf));
+    try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows, dirName); } catch { /* already verified */ }
   }
   return { blockers: out, deferredOutsideIds };
 }
@@ -687,7 +677,7 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
     foldExecutedReaderCoverage(priorCoverage, r, ren, 'require');
   }
   const priorReaderExcludes = collectReaderExcludes(priorEffectiveReaders.map(v => v.reader));
-  if (!priorReaderExcludes || !exclusionsCompatible(priorPassKeys, priorReaderExcludes, priorCoverage.checklists, ctx.latest.passKeys, ctx.latest.readerExcludes)) return null;
+  if (!priorReaderExcludes || !exclusionsCompatible(priorPassKeys, priorReaderExcludes, priorCoverage, ctx.latest.passKeys, ctx.latest.readerExcludes, ctx.latest.coverage)) return null;
   if (!priorTrees.size || priorTrees.has(ctx.expectedTree) || (resolvedPriorDerived && !priorJudgedFiles.has(resolvedPriorDerived))) return null;
 
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
@@ -776,7 +766,7 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   const baseRef = resolveBaseRef(workdir, baseName);
   const mergeBase = baseRef ? uniqueMergeBase(workdir, baseRef, expectedHead) : null;
   const latestRowTime = rowTimeMs(latestRow);
-  if (!baseRef || !mergeBase || !coversWholePrRow(latestRow, workdir, mergeBase) || hasOpenSiblingRowAtOrAfter(inRunRows, Number.isFinite(latestRowTime) ? latestRowTime : Infinity, expectedHead, expectedTree, runDirReal)) return none();
+  if (!baseRef || !mergeBase || !coversWholePrRow(latestRow, workdir, mergeBase, expectedHead) || hasOpenSiblingRowAtOrAfter(inRunRows, Number.isFinite(latestRowTime) ? latestRowTime : Infinity, expectedHead, expectedTree, runDirReal)) return none();
 
   const latest = verifyLatestPass(latestEntries, runDirReal, workdir, baseName, mergeBase, expectedTree, new Set(runStages.bound.map(s => s.reader)), ledgerPasses);
   if (!latest) return none();

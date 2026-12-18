@@ -20,7 +20,7 @@ export const CLEAN_STATUS = new Set(['clean', 'passed', 'clear', 'no_findings'])
 export const ZERO_COUNT_KEYS = ['issues_found', 'critical', 'critical_gaps', 'unresolved', 'findings_open', 'blocking_found', 'unrecorded'] as const;
 const VALID_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted']);
-const REOPENED_VALUES = new Set(['reopened', 'new_regression']);
+const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
 const DOC_EXT_RE = /\.(?:md|markdown|mdx|txt|rst|adoc)$/i;
 const DOC_PREFIX_RE = /^(?:docs\/|changelog\.d\/|\.context\/)/i;
@@ -92,7 +92,7 @@ export function resolveSafeFile(file: string, runDirReal?: string): string | nul
 
 export function isReopenedFinding(f: Row): boolean {
   if (!f || typeof f !== 'object') return false;
-  if (f.reopened === true) return true;
+  if (f.reopened === true || f.is_regression === true) return true;
   for (const field of [f.status, f.action, f.disposition]) {
     if (typeof field === 'string' && REOPENED_VALUES.has(field.trim().toLowerCase())) return true;
   }
@@ -277,10 +277,7 @@ export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {
   if (!ZERO_COUNT_KEYS.every(k => isZeroCount(row[k]))) return false;
   if (row.findings !== undefined && !Array.isArray(row.findings)) return false;
   if (Array.isArray(row.findings)) {
-    const isHydrated = typeof row.findings_from === 'string' && row.findings_from.length > 0;
-    for (const f of row.findings) {
-      if (isOpenFindingEntry(f, isHydrated)) return false;
-    }
+    for (const f of row.findings) if (isOpenFindingEntry(f, false)) return false;
   }
   return true;
 }
@@ -407,8 +404,10 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
     const chosenBase = [...group].reverse().find(r => r.status_source !== 'derived' && !(typeof r.findings_from === 'string' && r.findings_from.length > 0));
     if (!chosenBase || (unmatchedDerived.length > 0 && canonicalFindings.length === 0)) return null;
     const closedDerived = unmatchedDerived.map(f => {
-      const { status: _s, disposition: _d, ...rest } = f;
-      return { ...rest, blocking: false, action: typeof f.action === 'string' && f.action !== 'open' ? f.action : 'noted' };
+      const { status: _s, disposition: rawDisp, ...rest } = f;
+      const dTok = typeof rawDisp === 'string' ? rawDisp.trim().toLowerCase() : '';
+      const act = typeof f.action === 'string' && f.action !== 'open' ? f.action : (CLOSED_ACTIONS.has(dTok) ? dTok : 'noted');
+      return { ...rest, blocking: false, action: act };
     });
     const merged = { ...chosenBase, ...(outsideVoice !== undefined ? { outside_voice: outsideVoice } : {}), findings: [...canonicalFindings, ...closedDerived] };
     return isVerifiedCleanPassRow(merged, runDirReal) ? merged : null;
@@ -458,8 +457,14 @@ export function collapseVerifiedCleanPassRowsInPlace(
     const lastIdx = idxs[idxs.length - 1]!;
     const idxsSet = new Set(idxs);
     const hasInterveningFindings = rows.slice(firstIdx + 1, lastIdx).some((ir, off) => !idxsSet.has(firstIdx + 1 + off) && Array.isArray(ir.findings) && ir.findings.length > 0);
-    const earlierHasFindings = idxs.slice(0, -1).some(i => Array.isArray(rows[i]!.findings) && rows[i]!.findings.length > 0);
-    if (hasInterveningFindings && earlierHasFindings) continue;
+    const rowHasFindings = (r: Row): boolean => {
+      if (Array.isArray(r.findings) && r.findings.length > 0) return true;
+      if (r.status_source !== 'derived') return false;
+      if (Number(r.findings_total ?? 0) > 0 || Number(r.issues_found ?? 0) > 0) return true;
+      const disk = typeof r.findings_file === 'string' && r.findings_file ? readVerifiedZeroBlockerRows(r.findings_file, r.findings_sha256, runDirReal) : null;
+      return !disk || disk.length > 0;
+    };
+    if (hasInterveningFindings && idxs.slice(0, -1).some(i => rowHasFindings(rows[i]!))) continue;
     const merged = mergeConsistentVerifiedCleanGroup(grp, runDirReal);
     if (!merged) continue;
     for (let j = 0; j < idxs.length - 1; j++) dropIndices.add(idxs[j]!);
@@ -734,41 +739,35 @@ export function hasRealCodeChangeSincePriorPass(input: NetPrChangeInput): boolea
   const changedAll = new Set<string>();
   const changedCode = new Set<string>();
   const needPatchFiles: string[] = [];
-  const allFiles = new Set<string>([...priorPr.keys(), ...latestPr.keys()]);
-  for (const file of allFiles) {
+  const edgeFiles: string[] = [];
+  for (const file of new Set<string>([...priorPr.keys(), ...latestPr.keys()])) {
     if (isPathExcludedByManifests(file, latestManifests)) continue;
-    const p = priorPr.get(file);
-    const l = latestPr.get(file);
+    const p = priorPr.get(file), l = latestPr.get(file);
     if (!p || !l) {
-      changedAll.add(file);
-      if (!isDocPath(file)) changedCode.add(file);
+      if (priorMb === latestMb) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
+      else edgeFiles.push(file);
     } else if (priorMb === latestMb) {
-      if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) {
-        changedAll.add(file);
-        if (!isDocPath(file)) changedCode.add(file);
-      }
-    } else if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) {
-      needPatchFiles.push(file);
-    }
+      if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
+    } else if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) needPatchFiles.push(file);
+  }
+  if (edgeFiles.length > 0) {
+    const between = prFileBlobs(workdir, resolvedPrior, expectedHead);
+    if (!between) return false;
+    for (const file of edgeFiles) if (between.has(file)) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
   }
   if (needPatchFiles.length > 0) {
     const priorPatchIds = batchFilePatchIds(workdir, priorMb, resolvedPrior, needPatchFiles);
     const latestPatchIds = batchFilePatchIds(workdir, latestMb, expectedHead, needPatchFiles);
     if (!priorPatchIds || !latestPatchIds) return false;
-    for (const file of needPatchFiles) {
-      if (priorPatchIds.get(file) !== latestPatchIds.get(file)) {
-        changedAll.add(file);
-        if (!isDocPath(file)) changedCode.add(file);
-      }
-    }
+    for (const file of needPatchFiles) if (priorPatchIds.get(file) !== latestPatchIds.get(file)) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
   }
 
   const locatedBlockerFiles = new Set<string>();
   let hasPathlessBlocker = false;
   for (const b of priorBlockers) {
-    const isDefOut = Boolean(deferredOutsideIds && (deferredOutsideIds.has(b.id) || (b.key && deferredOutsideIds.has(b.key))));
+    const isDefOut = Boolean(deferredOutsideIds && ((b.key && deferredOutsideIds.has(b.key)) || (!b.key && deferredOutsideIds.has(b.id))));
     if (!b.locus) { if (!isDefOut) hasPathlessBlocker = true; continue; }
-    const f = b.locus.replace(/:\d+$/, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    const f = b.locus.replace(/:\d+(?:[:-]\d+)*$/, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
     if (!f) { if (!isDefOut) hasPathlessBlocker = true; continue; }
     if (isDefOut && !priorPr.has(f)) continue;
     if (isPathExcludedByManifests(f, latestManifests)) return false;

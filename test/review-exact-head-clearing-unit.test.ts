@@ -1149,10 +1149,11 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found',
       commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
       review_binding: { state: 'verified', started_at: '2026-12-17T00:01:00Z', start_wtree: t1, end_wtree: t1 },
-      findings: [{ ledger_id: 'p1/specialist-batched#2', locus: 'outside', blocking: false, action: 'deferred', path: 'src/outside.ts', line: 1 }],
+      findings: [{ ledger_id: 'p1/specialist-batched#2', locus: 'outside', scope: 'defer', blocking: true, action: 'deferred', path: 'src/outside.ts', line: 1 }],
     };
     const p2Row = {
       skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, status: 'clean',
+      range_base: c1,
       commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:00Z',
       review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: t2, end_wtree: t2 },
       findings: [],
@@ -1234,9 +1235,122 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(hasRealCodeChangeSincePriorPass({
       workdir: work, baseRef: 'main', priorCommit: cDoc, expectedHead: cWs, expectedTree: tWs,
       priorTrees: new Set([tDoc]),
-      priorBlockers: [{ id: 'ws#1', locus: 'src/a.ts:1' }],
+      priorBlockers: [{ id: 'ws#1', locus: 'src/a.ts:1-2' }],
       latestManifests: [],
     })).toBe(true);
+
+    // Pure base merge absorbing an identical stacked file from main must NOT count as a PR code change
+    git('checkout', 'feat');
+    fs.writeFileSync(path.join(work, 'src', 'stacked.ts'), 'export const stacked = 1;\n');
+    git('add', '.');
+    git('commit', '-m', 'add stacked file');
+    const cStack = git('rev-parse', 'HEAD');
+    const tStack = git('rev-parse', 'HEAD^{tree}');
+    git('checkout', 'main');
+    fs.writeFileSync(path.join(work, 'src', 'stacked.ts'), 'export const stacked = 1;\n');
+    git('add', '.');
+    git('commit', '-m', 'land stacked file on main');
+    git('checkout', 'feat');
+    git('merge', '--no-edit', 'main');
+    const cAbsorb = git('rev-parse', 'HEAD');
+    const tAbsorb = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: work, baseRef: 'main', priorCommit: cStack, expectedHead: cAbsorb, expectedTree: tAbsorb,
+      priorTrees: new Set([tStack]),
+      priorBlockers: [{ id: 'pathless#1', locus: null }],
+      latestManifests: [],
+    })).toBe(false);
+  });
+
+  test('Pass 2 hardening: unhydrated derived teleportation, split-pass key qualification, pass-omitted voices attribution, uncleared paired ledger, undisposed reopen, and is_regression', () => {
+    const dir = mkTmp('exact-head-v2-p2-');
+
+    // 1. Unhydrated derived clean row with disk notes cannot teleport past an intervening adversarial-review CRITICAL
+    const diskNoteFile = path.join(dir, 'p2-disk.jsonl');
+    fs.writeFileSync(diskNoteFile, JSON.stringify({ fingerprint: 'src/a.ts:1:bug', severity: 'LOW', blocking: false, action: 'noted' }) + '\n');
+    const diskNoteSha = crypto.createHash('sha256').update(fs.readFileSync(diskNoteFile)).digest('hex');
+    const unhydClean = {
+      ...cleanReviewRow({ pass: 2, status: 'clean', status_source: 'derived', findings_file: diskNoteFile, findings_sha256: diskNoteSha }),
+      findings_total: 1, findings_open: 0, findings_resolved: 1, unresolved: 0, issues_found: 1, critical_gaps: 0, findings: undefined,
+    };
+    const advCrit = {
+      skill: 'adversarial-review', via: 'ship', pass: 2, status: 'issues_open', commit_full: HEAD, tree: TREE,
+      timestamp: '2026-12-17T00:11:00Z',
+      findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+    };
+    const laterClean = cleanReviewRow({
+      pass: 2, timestamp: '2026-12-17T00:12:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:11:30Z', start_wtree: TREE, end_wtree: TREE },
+      findings: [{ fingerprint: 'src/other.ts:2:style', severity: 'LOW', blocking: false, action: 'noted' }],
+    });
+    expect(collapseVerifiedCleanPassRowsInPlace([unhydClean, advCrit, laterClean], { runDirReal: dir, keyByChannel: true }).length).toBe(3);
+    const teleSum = summarizeReviewLoop([unhydClean, advCrit, laterClean], SINCE, [], [], [], { runDirReal: dir });
+    expect(teleSum.open).toContain('src/a.ts:1:bug');
+
+    // 2. Pass-omitted adversarial-review on uncleared Pass 2 (c2/t2) never borrows clearance from Pass 1 (commit_full=c2, start_wtree=t1, end_wtree=t2)
+    const p1Changed = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false, status: 'issues_found',
+      commit_full: 'b'.repeat(40), tree: '2'.repeat(40),
+      review_binding: { state: 'changed', started_at: '2026-12-17T00:01:00Z', start_wtree: '1'.repeat(40), end_wtree: '2'.repeat(40) },
+      findings: [],
+    };
+    const p2Uncleared = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false, status: 'issues_found',
+      commit_full: 'b'.repeat(40), tree: '2'.repeat(40),
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: '2'.repeat(40), end_wtree: '2'.repeat(40) },
+      findings: [],
+    };
+    const p2OmittedVoices = {
+      skill: 'adversarial-review', via: 'ship', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), timestamp: '2026-12-17T00:02:30Z',
+      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', blocking: true }],
+    };
+    const omitSum = summarizeReviewLoop(
+      [p1Changed, p2Uncleared, p2OmittedVoices], SINCE,
+      [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/a.ts:1' }], []],
+      [
+        { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/specialist-batched#1'] },
+        { name: 'p2', started: Date.parse('2026-12-17T00:02:00Z'), fixCheck: false, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([0]), clearedPassNumbers: new Set([1]) },
+    );
+    expect(omitSum.unrecorded).toBe(1);
+
+    // 3. Uncleared earlier paired ledger cannot be masked when a later cleared ledger pairs with the same seen entry
+    const p1RowUnc = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false, status: 'issues_found',
+      commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z', findings: [],
+    };
+    const p2RowClr = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false, status: 'issues_found',
+      commit_full: 'b'.repeat(40), tree: '2'.repeat(40), timestamp: '2026-12-17T00:02:00Z',
+      findings: [{ path: 'src/a.ts', line: 10, category: 'sec', severity: 'CRITICAL', blocking: true }],
+    };
+    const dualPair = summarizeReviewLoop(
+      [p1RowUnc, p2RowClr, cleanReviewRow({ pass: 3, timestamp: '2026-12-17T00:03:00Z' })], SINCE,
+      [[{ id: 'spec#1', key: 'p1/spec#1', locus: 'src/a.ts:10' }], [{ id: 'spec#1', key: 'p2/spec#1', locus: 'src/a.ts:10' }], []],
+      [
+        { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/spec#1'] },
+        { name: 'p2', started: Date.parse('2026-12-17T00:02:00Z'), fixCheck: false, ids: ['p2/spec#1'] },
+        { name: 'p3', started: Date.parse('2026-12-17T00:03:00Z'), fixCheck: false, ids: [] },
+      ],
+      [],
+      { clearedFileIndices: new Set([1]), clearedPassNumbers: new Set([2]) },
+    );
+    expect(dualPair.unrecorded).toBe(1);
+
+    // 4. Undisposed concrete CRITICAL re-occurrence (no action/status) reopens previously fixed finding; ?:: LOW note never clobbers prior action:'open'; is_regression counts as reopened
+    const p1Fix = cleanReviewRow({ pass: 1, findings: [{ fingerprint: 'src/x.ts:5:sec', severity: 'CRITICAL', blocking: true, action: 'fixed' }] });
+    const p2Re = { skill: 'edge-case-audit', via: 'ship', pass: 2, commit_full: HEAD, tree: TREE, timestamp: '2026-12-17T00:15:00Z', findings: [{ fingerprint: 'src/x.ts:5:sec', severity: 'CRITICAL' }] };
+    const reSum = summarizeReviewLoop([p1Fix, p2Re], SINCE);
+    expect(reSum.unrecorded).toBe(1);
+    expect(reSum.open).toContain('src/x.ts:5:sec');
+    expect(reSum.fixed).toBe(0);
+
+    const openPathless = cleanReviewRow({ pass: 1, status: 'issues_open', converged: false, critical: 1, findings: [{ severity: 'CRITICAL', blocking: true, action: 'open' }] });
+    const notePathless = cleanReviewRow({ pass: 2, timestamp: '2026-12-17T00:16:00Z', findings: [{ severity: 'LOW', blocking: false, action: 'noted' }] });
+    expect(summarizeReviewLoop([openPathless, notePathless], SINCE).open?.length).toBe(1);
+    expect(isOpenFindingEntry({ severity: 'LOW', is_regression: true }, false)).toBe(true);
   });
 
   if (process.platform !== 'win32') {
