@@ -248,10 +248,15 @@ describe('task-class model routing defaults — 5 control cases', () => {
       parallel_slice_reasoning: 'xhigh',
       review_model_id: 'openai/gpt-6.3-astra',
       review_cross_family: true,
-      max_hops: 2,
+      cap_usd: null,
+      audit_budget_usd: null,
+      max_hops: null,
     });
-    expect(esc.cap_usd).toBeGreaterThanOrEqual(25);
-    expect(esc.cap_usd).toBeLessThanOrEqual(100);
+    const escCapped = classifyEscalation(
+      { tags: ['hard'], capUsd: 75, providers: ['anthropic', 'openai', 'google'] },
+      { env },
+    );
+    expect(escCapped.cap_usd).toBe(75);
 
     for (const rel of [
       'docs/model-policy.md',
