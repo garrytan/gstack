@@ -424,4 +424,408 @@ describe('Capy pass program (fake host, real bins)', () => {
       expect(badMf.log_starts?.['pass:' + logEntry], label).toBeUndefined();
     }
   }, 240_000);
+
+  // Value: protects=lib/capy-review-pass.js observes live USD cost via tools.thread.get('this') even when input.record/input.jam are omitted, injects GSTACK_OBJECTIVE_LIST_COST_USD and GSTACK_OBJECTIVE_CHARGED_COST_USD before pass and stage while preserving caller env overrides and fail-soft harness behavior, and emits an explicit BUDGET_NOTE: skipped line when input.record/input.step are missing;
+  //   fails_when=cost env vars remain unset when input.record is omitted, caller env overrides are clobbered, a throwing thread.get breaks the pass, or budget note skips silently;
+  //   seam=lib/capy-review-pass.js reading(), costEnv(), passCmd, stage, budget note; no_claim=live Capy billing backend
+  test('injects live USD cost env vars before pass/stage without input.record, respects explicit env overrides, fails soft on thread.get errors, and emits BUDGET_NOTE skipped', async () => {
+    const makeDispatchSpy = (dir: string, baseEnv: NodeJS.ProcessEnv, label: string) => {
+      const spyDir = path.join(dir, '.state/spy-' + label);
+      const logFile = path.join(spyDir, 'env.jsonl');
+      fs.mkdirSync(spyDir, { recursive: true });
+      const shimPath = path.join(spyDir, 'gstack-review-dispatch');
+      const realBin = path.join(BIN, 'gstack-review-dispatch');
+      fs.writeFileSync(
+        shimPath,
+        [
+          '#!/bin/sh',
+          'printf \'{"sub":"%s","list":"%s","charged":"%s"}\\n\' "$1" "${GSTACK_OBJECTIVE_LIST_COST_USD-}" "${GSTACK_OBJECTIVE_CHARGED_COST_USD-}" >> ' + JSON.stringify(logFile),
+          'exec ' + JSON.stringify(realBin) + ' "$@"',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      const cleanEnv: NodeJS.ProcessEnv = { ...baseEnv, PATH: spyDir + path.delimiter + baseEnv.PATH };
+      delete cleanEnv.GSTACK_OBJECTIVE_LIST_COST_USD;
+      delete cleanEnv.GSTACK_OBJECTIVE_CHARGED_COST_USD;
+      delete cleanEnv.GSTACK_OBJECTIVE_COST_USD;
+      const readSpy = () =>
+        fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { sub: string; list: string; charged: string });
+      return { env: cleanEnv, readSpy };
+    };
+
+    // 1. Omitted input.record and input.jam: queries thread_id='this', injects list/charged USD before pass & stage, emits explicit BUDGET_NOTE skipped
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'default');
+      const h = host(dir, env);
+      const seenIds: string[] = [];
+      let call = 0;
+      (h.tools.thread as { get: (a: { thread_id: string }) => Promise<unknown> }).get = async ({ thread_id }) => {
+        seenIds.push(thread_id);
+        call++;
+        return { cost: { tokens: 1000 * call, dollars: call === 1 ? '$42.50' : '$48.75', charged_dollars: '$1.25' } };
+      };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost1', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing input.record/input.step)');
+      expect(seenIds.length).toBeGreaterThanOrEqual(2);
+      expect(seenIds.every(id => id === 'this')).toBe(true);
+      const calls = readSpy();
+      expect(calls.find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '42.5', charged: '1.25' });
+      expect(calls.find(c => c.sub === 'stage')).toEqual({ sub: 'stage', list: '48.75', charged: '1.25' });
+    }
+
+    // 2. Explicit caller env override wins over tools.thread.get reading
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'override');
+      const overriddenEnv: NodeJS.ProcessEnv = {
+        ...env,
+        GSTACK_OBJECTIVE_LIST_COST_USD: '12.34',
+        GSTACK_OBJECTIVE_CHARGED_COST_USD: '0.50',
+      };
+      const h = host(dir, overriddenEnv);
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$99.00', charged_dollars: '$7.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost2', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '12.34', charged: '0.50' });
+    }
+
+    // 3. Pass 1/2 stay fail-soft when tools.thread.get throws without input.jam and never poison dispatch env
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'failsoft');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const h = host(dir, env);
+      h.tools.thread.get = async () => { throw new Error('thread API unavailable'); };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost3', planFlags: ['--depth-floor', 'full'], record: rec, step: '9' });
+      expect(res).not.toContain('STOP:');
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing input.jam)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
+    }
+
+    // 4. Omitting input.jam with record+step on a capped ledger never feeds thread_id='this' into ship-budget
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env } = makeDispatchSpy(dir, rawEnv, 'nojam-capped');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const started = spawnSync(path.join(BIN, 'gstack-ship-budget'), ['start', '--mode', 'observe', '--record', rec, '--token-cap', '5M', '--reading', '1000'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(started.status, started.stderr).toBe(0);
+      const h = host(dir, env);
+      h.tools.thread.get = async () => ({ cost: { tokens: 90_000_000, dollars: '$12.00', charged_dollars: '$1.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost4', planFlags: ['--depth-floor', 'full'], record: rec, step: '9' });
+      expect(res).not.toContain('STOP:');
+      expect(res).toContain('BUDGET_NOTE: skipped (missing input.jam)');
+      expect(res).toContain('NEXT: judge (Phase 4)');
+    }
+
+    // 5a. Metered run (record+step+jam) still enforces --token-cap when initial reading fails transiently
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env } = makeDispatchSpy(dir, rawEnv, 'metered-transient');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const started = spawnSync(path.join(BIN, 'gstack-ship-budget'), ['start', '--mode', 'observe', '--record', rec, '--token-cap', '5M', '--reading', '1000'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(started.status, started.stderr).toBe(0);
+      const h = host(dir, env);
+      let calls = 0;
+      h.tools.thread.get = async () => {
+        calls++;
+        if (calls <= 3) throw new Error('transient thread error');
+        return { cost: { tokens: 20_000_000, dollars: '$20.00', charged_dollars: '$2.00' } } as never;
+      };
+      const out5a = path.join(dir, '.state/run/p1');
+      const res = await runPass(h, { base: 'main', out: out5a, pass: 'cost5a', planFlags: ['--depth-floor', 'full'], record: rec, step: '9', jam: 'jam_metered' });
+      const mf5a = JSON.parse(fs.readFileSync(path.join(out5a, 'pass-manifest.json'), 'utf8')) as { before?: unknown };
+      expect(mf5a.before).toBeUndefined();
+      expect(res).not.toContain('readers_tokens=');
+      expect(res).toContain('STOP:');
+      expect(res).toContain('budget_exhausted');
+      expect(res).not.toContain('NEXT: judge');
+    }
+
+    // 5b. Metered run (record+step+jam) fails closed via BUDGET_READING_MISSING when reading fails at pass end
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env } = makeDispatchSpy(dir, rawEnv, 'metered-endfail');
+      const rec = path.join(dir, '.state/rec.md');
+      fs.mkdirSync(path.dirname(rec), { recursive: true });
+      const started = spawnSync(path.join(BIN, 'gstack-ship-budget'), ['start', '--mode', 'observe', '--record', rec, '--token-cap', '50M', '--reading', '1000'], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(started.status, started.stderr).toBe(0);
+      const h = host(dir, env);
+      h.tools.thread.get = async () => { throw new Error('thread API down'); };
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost5b', planFlags: ['--depth-floor', 'full'], record: rec, step: '9', jam: 'jam_metered' });
+      expect(res).toContain('BUDGET_READING_MISSING');
+      expect(res).toContain('STOP: gstack-ship-budget note exited 2');
+      expect(res).not.toContain('NEXT: judge');
+    }
+
+    // 6. Single-var overrides (LIST or legacy COST_USD) suppress live charged_dollars; $0.00 formats as '0' and negative dollars are omitted
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'single-override');
+      const h = host(dir, { ...env, GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$180.00', charged_dollars: '$180.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6a', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '25', charged: '' });
+    }
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'legacy-override');
+      const h = host(dir, { ...env, GSTACK_OBJECTIVE_COST_USD: '19.5' });
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$180.00', charged_dollars: '$180.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6b', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '', charged: '' });
+    }
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'zero-neg');
+      const h = host(dir, env);
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$0.00', charged_dollars: '-5.00' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6c', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '0', charged: '' });
+    }
+    // 6d. Whitespace-only caller env var does not suppress live USD export
+    {
+      const { dir, env: rawEnv } = repo();
+      const { env, readSpy } = makeDispatchSpy(dir, rawEnv, 'ws-env');
+      const h = host(dir, { ...env, GSTACK_OBJECTIVE_LIST_COST_USD: '   ' });
+      h.tools.thread.get = async () => ({ cost: { tokens: 5000, dollars: '$77.50', charged_dollars: '$2.25' } }) as never;
+      const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/p1'), pass: 'cost6d', planFlags: ['--depth-floor', 'full'] });
+      expect(res).toContain('NEXT: judge (Phase 4)');
+      expect(readSpy().find(c => c.sub === 'pass')).toEqual({ sub: 'pass', list: '77.5', charged: '2.25' });
+    }
+
+    // 7. Mismatched pass id and transient PR_HISTORY_UNAVAILABLE/PR_HISTORY_PERSIST_FAILED never kill active subagents
+    {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1');
+      const h = host(dir, env, { hang: () => true });
+      const r1 = await runPass(h, { base: 'main', out, pass: 'p1', budgetMs: 1, tickMs: 1, planFlags: ['--depth-floor', 'full'] });
+      expect(r1).toContain('NEXT: poll');
+      expect(h.creates.length).toBe(1);
+      expect(h.stops).toEqual([]);
+
+      // Mismatched pass id on same --out must not stop p1's running subagent
+      const rWrong = await runPass(h, { base: 'main', out, pass: 'p2', planFlags: ['--depth-floor', 'full'] });
+      expect(rWrong).toContain('STOP:');
+      expect(h.stops).toEqual([]);
+
+      // Transient multi-line PR_HISTORY_UNAVAILABLE (rounds < cap) on pass must not stop p1's running subagent
+      const shimDir = path.join(dir, '.state/shim-transient');
+      fs.mkdirSync(shimDir, { recursive: true });
+      const shimPath = path.join(shimDir, 'gstack-review-dispatch');
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then printf "PR_HISTORY_UNAVAILABLE: branch=feat rounds=1/2 (hosted PR history check failed: gh auth login\\nAlternatively set GH_TOKEN)\\n"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const hShim = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH });
+      const rTrans = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rTrans).toContain('STOP: PR_HISTORY_UNAVAILABLE:');
+      expect(rTrans).toContain('existing active subagent(s) 1 left running');
+      expect(rTrans).not.toContain('zero prompts or subagents dispatched');
+      expect(hShim.stops).toEqual([]);
+
+      // Transient STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (rounds < cap) preserves subagents
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "STOP_RECORD: reason=PR_HISTORY_PERSIST_FAILED (discovered PR review history could not be persisted: EACCES)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rPersist1 = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rPersist1).toContain('STOP: PR_HISTORY_PERSIST_FAILED:');
+      expect(rPersist1).toContain('existing active subagent(s) 1 left running');
+      expect(hShim.stops).toEqual([]);
+
+      // PR_ROUND_CAP with mismatched pass id must NOT stop p1's running subagent (exercises manifestOwned false)
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rMismatchCap = await runPass(hShim, { base: 'main', out, pass: 'p9', planFlags: ['--depth-floor', 'full'] });
+      expect(rMismatchCap).toContain('STOP: PR_ROUND_CAP:');
+      expect(rMismatchCap).toContain('zero prompts or subagents dispatched');
+      expect(hShim.stops).toEqual([]);
+
+      // Unmatched intent reader (empty subagent.list) reports unresolvedIntents instead of zero prompts dispatched
+      const mfPath7 = path.join(out, 'pass-manifest.json');
+      const mf7 = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      const sp7 = mf7.readers.find(x => x.stage === 'specialists')!;
+      sp7.state = 'intent';
+      delete sp7.path;
+      fs.writeFileSync(mfPath7, JSON.stringify(mf7));
+      hShim.tools.subagent.list = (async () => ({ tasks: [] })) as never;
+      const rUnres = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rUnres).toContain('STOP: PR_ROUND_CAP:');
+      expect(rUnres).toContain('unresolved intent reader(s) specialist-batched');
+      expect(rUnres).not.toContain('zero prompts or subagents dispatched');
+
+      // Standalone AMBIGUOUS_REVIEW_START (rounds < cap, no PR_ROUND_CAP) preserves active subagents
+      sp7.state = 'created';
+      sp7.path = '1';
+      fs.writeFileSync(mfPath7, JSON.stringify(mf7));
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "AMBIGUOUS_REVIEW_START: unconsumed start on branch"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rAmbig = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rAmbig).toContain('STOP: AMBIGUOUS_REVIEW_START:');
+      expect(rAmbig).toContain('existing active subagent(s) 1 left running');
+      expect(hShim.stops).toEqual([]);
+
+      // Informational REVIEW_EVIDENCE on non-cap error (e.g. REVIEW_DIFF_TOO_LARGE) preserves real stderr, never AMBIGUOUS_REVIEW_START
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "REVIEW_EVIDENCE: none head=abc tree=def"; echo "REVIEW_DIFF_TOO_LARGE: diff exceeds 2MB" >&2; exit 2; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rNonCap = await runPass(hShim, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rNonCap).toContain('REVIEW_DIFF_TOO_LARGE');
+      expect(rNonCap).not.toContain('AMBIGUOUS_REVIEW_START');
+      expect(hShim.stops).toEqual([]);
+
+      // Mismatched ledger path (and failing canonPath on non-existent/mismatched dir) fails closed in manifestOwned; symlinked ledger matches
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=fix/(PR_HISTORY_PERSIST_FAILED) rounds=2/2 dirty=false (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const rBadLedger = await runPass(hShim, { base: 'main', out, ledger: path.join(dir, '.state/other/review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rBadLedger).toContain('STOP: PR_ROUND_CAP:');
+      expect(rBadLedger).toContain('zero prompts or subagents dispatched');
+      expect(hShim.stops).toEqual([]);
+
+      // PR_ROUND_CAP-prefixed hosted-history and persist failures at rounds>=cap preserve active subagents (transient), while authoritative cap+ambig stops them
+      for (const [label, script, wantStop, expectStopped] of [
+        ['cap+unavail', 'echo "PR_ROUND_CAP: branch=feat rounds=2/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: 503)"; exit 3', 'STOP: PR_ROUND_CAP: hosted PR history check failed', false],
+        ['cap+persist', 'echo "PR_ROUND_CAP: branch=feat rounds=3/2 (discovered PR review history could not be persisted: EACCES)"; echo "gstack-review-dispatch pass: PR_HISTORY_PERSIST_FAILED (EACCES)" >&2; exit 3', 'STOP: PR_ROUND_CAP: discovered PR review history could not be persisted', false],
+        ['cap+ambig', 'printf "PR_ROUND_CAP: branch=feat rounds=3/2 (objective_cost_ceiling_reached)\\nAMBIGUOUS_REVIEW_START: stray start\\nSTOP_RECORD: branch=feat rounds=3 cap=2 reason=PR_ROUND_CAP\\n"; exit 3', 'STOP: PR_ROUND_CAP: branch two-round review cap reached', true],
+      ] as const) {
+        const mfCap = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+        const spCap = mfCap.readers.find(x => x.stage === 'specialists')!;
+        spCap.state = 'created';
+        spCap.path = '1';
+        delete spCap.error;
+        fs.writeFileSync(mfPath7, JSON.stringify(mfCap));
+        fs.writeFileSync(
+          shimPath,
+          '#!/usr/bin/env bash\n'
+          + 'if [ "$1" = "pass" ]; then ' + script + '; fi\n'
+          + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+          { mode: 0o755 },
+        );
+        const hCap = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH }, { hang: () => true });
+        await hCap.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: label }], start: { machine: 'shared' } });
+        const rCapCase = await runPass(hCap, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+        expect(rCapCase, label).toContain(wantStop);
+        const mfCapAfter = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<{ stage: string; state: string }> };
+        if (expectStopped) {
+          expect(rCapCase, label).toContain('stopped active subagent(s) 1');
+          expect(hCap.stops, label).toEqual(['1']);
+          expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('failed');
+        } else {
+          expect(rCapCase, label).toContain('existing active subagent(s) 1 left running');
+          expect(hCap.stops, label).toEqual([]);
+          expect(mfCapAfter.readers.find(x => x.stage === 'specialists')!.state, label).toBe('created');
+        }
+      }
+      // Restore specialist-batched state='created' for subsequent locked-ledger & symlink checks
+      sp7.state = 'created';
+      sp7.path = '1';
+      fs.writeFileSync(mfPath7, JSON.stringify(mf7));
+
+      // Unreadable ledger directory makes canonPath exit 1 (null) and fail closed in manifestOwned
+      fs.writeFileSync(
+        shimPath,
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then printf "PR_ROUND_CAP: branch=fix/reason=PR_HISTORY_PERSIST_FAILED rounds=2/2 dirty=false (objective_cost_ceiling_reached)\\nSTOP_RECORD: branch=fix/reason=PR_HISTORY_PERSIST_FAILED head=abc tree=def rounds=2 cap=2 reason=PR_ROUND_CAP\\n"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      if (process.platform !== 'win32' && (!process.getuid || process.getuid() !== 0)) {
+        const locked = path.join(dir, '.state/locked-ledger');
+        fs.mkdirSync(locked, { recursive: true });
+        fs.chmodSync(locked, 0o000);
+        try {
+          const rLocked = await runPass(hShim, { base: 'main', out, ledger: path.join(locked, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+          expect(rLocked).toContain('STOP: PR_ROUND_CAP:');
+          expect(rLocked).toContain('zero prompts or subagents dispatched');
+          expect(hShim.stops).toEqual([]);
+        } finally {
+          fs.chmodSync(locked, 0o755);
+        }
+      }
+
+      // Symlinked ledger matches manifestOwned and branch containing reason=PR_HISTORY_PERSIST_FAILED still stops active subagent
+      const mfSym = JSON.parse(fs.readFileSync(mfPath7, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      mfSym.readers.find(x => x.stage === 'specialists')!.state = 'created';
+      mfSym.readers.find(x => x.stage === 'specialists')!.path = '1';
+      mfSym.readers.find(x => x.stage === 'red-team')!.state = 'planned';
+      fs.writeFileSync(mfPath7, JSON.stringify(mfSym));
+      const symOut = path.join(dir, '.state/run/p1-link');
+      fs.symlinkSync(out, symOut);
+      await hShim.tools.subagent.create({ tasks: [{ title: 'ship p1 specialist-batched', prompt: 'running' }], start: { machine: 'shared' } });
+      const rSymMatch = await runPass(hShim, { base: 'main', out, ledger: path.join(symOut, 'review-ledger.jsonl'), pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rSymMatch).toContain('STOP: PR_ROUND_CAP:');
+      expect(rSymMatch).toContain('stopped active subagent(s) 1');
+      expect(hShim.stops).toEqual(['1']);
+    }
+
+    // 8. Partial subagent.stop failure marks stopped reader failed, preserves unstopped reader, and reports both in STOP
+    {
+      const { dir, env } = repo();
+      const out = path.join(dir, '.state/run/p1');
+      const h = host(dir, env, { hang: () => true });
+      const r1 = await runPass(h, { base: 'main', out, pass: 'p1', budgetMs: 1, tickMs: 1, planFlags: ['--depth-floor', 'full'] });
+      expect(r1).toContain('NEXT: poll');
+      const mfPath = path.join(out, 'pass-manifest.json');
+      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      const rt = mf.readers.find(x => x.stage === 'red-team')!;
+      rt.state = 'created';
+      rt.path = '2';
+      fs.writeFileSync(mfPath, JSON.stringify(mf));
+
+      const shimDir = path.join(dir, '.state/shim-cap');
+      fs.mkdirSync(shimDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then echo "PR_ROUND_CAP: branch=feat rounds=2/2 (objective_cost_ceiling_reached)"; exit 3; fi\n'
+        + 'exec ' + JSON.stringify(path.join(BIN, 'gstack-review-dispatch')) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const hPart = host(dir, { ...env, PATH: shimDir + path.delimiter + env.PATH });
+      hPart.tools.subagent.stop = (async ({ paths }: { paths: string[] }) => ({
+        results: paths.map(p => ({ path: p, ok: p === '1' })),
+      })) as never;
+      const rCap = await runPass(hPart, { base: 'main', out, pass: 'p1', planFlags: ['--depth-floor', 'full'] });
+      expect(rCap).toContain('STOP:');
+      expect(rCap).toContain('stopped active subagent(s) 1');
+      expect(rCap).toContain('active subagent(s) 2 could not be stopped');
+      const mfAfter = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<Record<string, unknown>> };
+      expect(mfAfter.readers.find(x => x.stage === 'specialists')!.state).toBe('failed');
+      expect(mfAfter.readers.find(x => x.stage === 'red-team')!.state).toBe('created');
+    }
+  }, 300_000);
 });
