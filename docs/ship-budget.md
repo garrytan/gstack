@@ -246,7 +246,9 @@ reservation ([BUDGET_CHECK_SKIPPED](../crew/docs/troubleshooting.md#budget-check
 
 ```bash
 gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading <n>
-gstack-review-log --start review --reservation <id>
+gstack-review-dispatch pass --base <base> --out <dir> --pass <id> -- <plan flags>  # release reservation if pass refuses
+REVIEW_START=$(gstack-review-log --start review --reservation <id>)
+gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"
 ```
 
 Name one role per `DISPATCH:` line (six specialists are `specialist` six times): drift and the

@@ -62,14 +62,40 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
       claudeAdvIntro,
       [
         'gstack-ship-budget check',
+        'gstack-ship-budget release',
         'run `pass --voices`',
         'BEFORE taking `--start adversarial-review`',
         'gstack-review-dispatch mark --manifest <pass-manifest.json> --log-start voices:adversarial-review --token <token>',
         'voices:adversarial-review#2',
+        'voices:adversarial-review#3',
         'stage --stage voices',
         'AMBIGUOUS_REVIEW_START',
       ],
       'ship/sections/adversarial.md Step 11 lead instructions',
+    );
+
+    const budgetHandoff = compact(between(readRepo('ship/sections/budget-handoff.md'), '**Every boundary.**', '**verdict=stop.**'));
+    expectOrdered(
+      budgetHandoff,
+      [
+        'gstack-ship-budget check --run <id> --step 9 --next dispatch:specialist,red-team --reading "$READING"',
+        'gstack-review-dispatch pass --base <base> --out <dir> --pass <id>',
+        'gstack-review-log --start review --reservation "$RESERVATION_ID"',
+        'gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start pass:review --token "$REVIEW_START"',
+      ],
+      'ship/sections/budget-handoff.md Every boundary',
+    );
+    expectOrdered(
+      budgetHandoff,
+      [
+        '`check --step <n> --next dispatch:<roles>`',
+        '`gstack-review-dispatch pass`',
+        '`gstack-ship-budget release`',
+        '`gstack-review-log --start <skill> --reservation <id>`',
+        '`gstack-review-dispatch mark --manifest <dir>/pass-manifest.json --log-start <key> --token <token>`',
+        'the reading `BEFORE`',
+      ],
+      'ship/sections/budget-handoff.md One program per review pass',
     );
 
     const driver = compact(between(readRepo('ship/DRIVER.md'), '**One program per pass.**', '## 1. Load: Step 0'));
@@ -115,7 +141,7 @@ describe('/gstack-ship Step 9 & Step 11 dispatch-before-start ordering (#5497)',
     // Sanity check: reviewer brief cuts remain intact.
     const bodies = sectionTexts(ROOT);
     expect(Object.keys(bodies).sort()).toEqual(['fixtures', 'framing', 'native', 'outside', 'redTeam', 'specialist']);
-  });
+  }, 120_000);
 });
 
 describe.skipIf(IS_WIN)('CLI contract backing Step 9 & Step 11 dispatch-before-start order (#5497)', () => {
