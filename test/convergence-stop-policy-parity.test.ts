@@ -59,7 +59,7 @@ import {
   type ShadowBranchLedger,
   type ShadowBranchStop,
 } from "../lib/review-convergence-types";
-import { earliestRecordStartMs, isReversibleTwoRoundCapReason } from "../lib/review-stop-policy";
+import { earliestRecordStartMs, isMachineLocalRefusalReason, isReversibleTwoRoundCapReason } from "../lib/review-stop-policy";
 import { publicReceiptLeaks, receiptRuns } from "../lib/ship-receipt";
 import { gitArgvIn } from "./helpers/scratch-repo";
 
@@ -380,7 +380,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       preserved_reproducers: ["test/pred-1.test.ts"],
       stopped_at_utc: predStopped,
     };
-    // Broken lineage: claimed_cumulative_rounds reset to 1 and supersedes_ref omitted
+    // Broken lineage (missing supersedes_ref without counter reset) is attempt-scoped and recovers when repaired on H2
     fs.writeFileSync(stateFile, JSON.stringify({
       lineage: {
         objective_id: "obj-t3",
@@ -390,7 +390,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
         supersedes_ref: null,
         material_redesign_declared: false,
         inherited_reproducers: [],
-        claimed_cumulative_rounds: 1,
+        claimed_cumulative_rounds: 3,
       },
     }) + "\n");
 
@@ -453,19 +453,17 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(gH1.decision?.decision).toBe("stop_lineage_violation");
     branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: `PR_ROUND_CAP: (${gH1.reason})` });
 
-    // Commit H2 WITHOUT repairing lineage
+    // Commit H2 WITHOUT repairing lineage: counter_reset_detected is a permanent integrity lock
     s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 unrepaired lineage");
     const led = s.fx.readLedger();
     const sum = s.fx.readSummary();
-    expect(hasAuthoritativePriorStopLock(led, sum.stops)).toBe(false);
+    expect(hasAuthoritativePriorStopLock(led, sum.stops)).toBe(true);
     const gH2 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: sum, ledger: led, nowMs: s.nowMs });
     expect(gH2.allowed).toBe(false);
-    expect(gH2.decision?.decision).toBe("stop_lineage_violation");
-    expect(gH2.stopReasons).toContain("counter_reset_detected");
-    expect(gH2.stopReasons).toContain("missing_supersedes_lineage");
+    expect(gH2.reason).toContain("stop_retroactive_unlock_forbidden");
   }, 30_000);
 
-  test("T5 (anti_hindsight_corrected_retry): benign <=5s skew passes; real future timestamp rejects then valid recompute on H2 succeeds (local & hosted)", () => {
+  test("T5 (anti_hindsight_permanent_lock): benign <=5s skew passes; real future timestamp triggers permanent tamper stop lock across H2 (local & hosted)", () => {
     // 5a: Benign +3.5s and exact +5.0s clock skew pass cleanly without false stop_anti_hindsight_violation
     for (const skewMs of [3_500, FUTURE_CLOCK_SKEW_MS]) {
       const sk = seedConvergingTwoRounds(`feat/t5-skew-${skewMs}`, { r2TsOffsetMs: skewMs });
@@ -474,7 +472,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       expect(gSkew.decision?.decision).toBe("allow_converging_continue");
     }
 
-    // 5b: Real future predecessor timestamp (>5s) stops with stop_anti_hindsight_violation (temporarily_blocked); repairing lets H2 succeed
+    // 5b: Real future predecessor timestamp (>5s) stops with stop_anti_hindsight_violation and stays permanently locked across H2
     const s = seedConvergingTwoRounds("feat/t5-hindsight-retry");
     const stateFile = convergenceStatePath(s.fx.env, s.fx.slug, s.fx.branch);
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
@@ -505,7 +503,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     branchRounds.recordCapRefusal(s.fx.repoDir, s.fx.env, { reason: refusalReason });
     const prBody = mkPrStopBody({ head: s.h2, tree: s.t2, run: "t5-stop", reason: refusalReason });
 
-    // Commit H2 and recompute with valid pre-decision timestamp
+    // Commit H2 and rewrite timestamps: stop_anti_hindsight_violation stays a permanent tamper/integrity stop lock (local & hosted)
     s.fx.commitFile("app.ts", "export const v = 3;\n", "r3 valid timestamps");
     fs.writeFileSync(stateFile, JSON.stringify({
       lineage: {
@@ -526,16 +524,15 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     }) + "\n");
 
     const localGate = branchRounds.evaluateDispatchGate(s.fx.repoDir, s.fx.env, { kind: "pass", nextStep: "full", base: "main" });
-    expect(localGate?.allowed, localGate?.reason).toBe(true);
-    expect(localGate?.mode).toBe("convergence-continue");
-    expect(localGate?.convergenceRound).toBe(3);
+    expect(localGate?.allowed, localGate?.reason).toBe(false);
+    expect(localGate?.reason).toContain("stop_retroactive_unlock_forbidden");
 
     const hostedGate = branchRounds.evaluateDispatchGate(s.fx.repoDir, s.fx.env, { kind: "pass", nextStep: "full", base: "main", prBody });
-    expect(hostedGate?.allowed, hostedGate?.reason).toBe(true);
-    expect(hostedGate?.mode).toBe("convergence-continue");
+    expect(hostedGate?.allowed, hostedGate?.reason).toBe(false);
+    expect(hostedGate?.reason).toContain("stop_retroactive_unlock_forbidden");
   }, 30_000);
 
-  test("T6 (anti_hindsight_negative_control): >5s future timestamp or forbidden hindsight key on H2 still fails closed as temporarily_blocked", () => {
+  test("T6 (anti_hindsight_negative_control): >5s future timestamp or forbidden hindsight key on H2 stays permanently locked / fails closed", () => {
     // 6a: >5s future review-log timestamp rejected as future_round_timestamp
     const skBad = seedConvergingTwoRounds("feat/t6-skew-over", { r2TsOffsetMs: FUTURE_CLOCK_SKEW_MS + 1_000 });
     const derivedBad = deriveAuthoritativeConvergenceInput(skBad.fx.repoDir, skBad.fx.env, {
@@ -570,11 +567,10 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
 
     const led = s.fx.readLedger();
     const sum = s.fx.readSummary();
-    expect(hasAuthoritativePriorStopLock(led, sum.stops)).toBe(false);
+    expect(hasAuthoritativePriorStopLock(led, sum.stops)).toBe(true);
     const gH2 = evaluateLiveConvergenceGate(s.fx.repoDir, s.fx.env, { summary: sum, ledger: led, nowMs: s.nowMs });
     expect(gH2.allowed).toBe(false);
-    expect(gH2.decision?.decision).toBe("stop_anti_hindsight_violation");
-    expect(gH2.decision?.r171_recommended_disposition).toBe("temporarily_blocked");
+    expect(gH2.reason).toContain("stop_retroactive_unlock_forbidden");
 
     // 6c: Forbidden hindsight key fails closed directly with temporarily_blocked
     const hA = "a".repeat(40);
@@ -690,17 +686,13 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       "stop_risk_escalation",
       "risk_escalation_detected",
       "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_risk_escalation: risk_escalation_detected))",
-      // Lineage violation (bare + dispatch)
+      // Non-tamper lineage violation (bare + dispatch without counter reset)
       "stop_lineage_violation",
       "lineage_violation",
-      "counter_reset_detected",
       "missing_supersedes_ref",
-      "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_lineage_violation: counter_reset_detected,missing_supersedes_lineage))",
-      // Anti-hindsight (bare + dispatch)
-      "stop_anti_hindsight_violation",
-      "anti_hindsight",
+      "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_lineage_violation: missing_supersedes_lineage))",
+      // Attempt-scoped future review-log timestamp (clock skew >5s without anti-hindsight tamper lock)
       "future_round_timestamp",
-      "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))",
       "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence fail-closed: future_round_timestamp)",
       // Round 4 / explicit max_rounds (bare + dispatch + active ceiling)
       "hard_stop_after_r4",
@@ -733,13 +725,16 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_critical_defect: unresolved_critical_defect,risk_escalation_detected))",
       "stop_severe_regression",
       "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_severe_regression: serious_regression_detected))",
-      "stop_objective_cost_ceiling",
-      "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round", // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       "stop_objective_elapsed_ceiling",
       "cumulative objective elapsed time (90000s) reached ceiling (24h); halting active convergence round",
       "stop_captain_rescope",
       "stop_scope_drift",
-      "stop_retroactive_unlock_forbidden",
+      "stop_anti_hindsight_violation",
+      "anti_hindsight",
+      "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_anti_hindsight_violation: anti_hindsight_violation))",
+      "counter_reset_detected",
+      "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_lineage_violation: counter_reset_detected,missing_supersedes_lineage))",
+      "prior_r171_stop_locked",
     ];
     for (const reason of permanentReasons) {
       const stop: ShadowBranchStop = { at: new Date().toISOString(), head: h1, tree: t1, rounds: 2, cap: 2, reason, unresolved_blockers: [], source: "cap-refusal" };
@@ -751,6 +746,30 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       expect(isPermanentReceiptStop({ mark: "stop", reason, review_loop: { passes: 1, blocking_found: 0 } }), `hosted(${reason})`).toBe(true);
       expect(hasAuthoritativePriorStopLock(ledger, [stop], prBody), `bridge(${reason})`).toBe(true);
       expect(hasPriorLockedStop(ledger, [stop], prBody), `shadow(${reason})`).toBe(true);
+    }
+
+    const machineLocalRefusalReasons = [
+      "stop_objective_cost_ceiling",
+      "cumulative objective cost ($160.00) reached ceiling ($150.00); halting active convergence round",
+      "stop_churning",
+      "PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_churning: no_net_progress))",
+      "convergence fail-closed: persisted_state_corrupt_json",
+      "stop_retroactive_unlock_forbidden",
+    ];
+    for (const reason of machineLocalRefusalReasons) {
+      const stop: ShadowBranchStop = { at: new Date().toISOString(), head: h1, tree: t1, rounds: 2, cap: 2, reason, unresolved_blockers: [], source: "cap-refusal" };
+      const ledger: ShadowBranchLedger = { branch: "feat/x", slug: "s", rounds: [], stops: [stop] };
+      const prBody = mkPrStopBody({ head: h1, tree: t1, run: "t10-local", reason });
+      const hostedPermanent = !/persisted_state_corrupt_json/i.test(reason);
+
+      expect(isMachineLocalRefusalReason(reason), `machineLocal(${reason})`).toBe(true);
+      expect(isPermanentStopLock(stop), `policy(${reason})`).toBe(false);
+      expect(isPermanentConvergenceStop(stop), `local(${reason})`).toBe(false);
+      expect(hasAuthoritativePriorStopLock(ledger, [stop]), `bridge-local(${reason})`).toBe(false);
+      expect(hasPriorLockedStop(ledger, [stop]), `shadow-local(${reason})`).toBe(false);
+      expect(isPermanentReceiptStop({ mark: "stop", reason, review_loop: { passes: 1, blocking_found: 0 } }), `hosted(${reason})`).toBe(hostedPermanent);
+      expect(hasAuthoritativePriorStopLock(ledger, [stop], prBody), `bridge-hosted(${reason})`).toBe(hostedPermanent);
+      expect(hasPriorLockedStop(ledger, [stop], prBody), `shadow-hosted(${reason})`).toBe(hostedPermanent);
     }
 
     const reversibleReasons = [
@@ -855,26 +874,26 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       expect(isPermanentConvergenceStop(latestLocal)).toBe(true);
     }
 
-    // D1b: gstack-ship-receipt stop never drops an existing real permanent convergence stop reason (stop_objective_cost_ceiling)
-    const fxCost = makeParityRepo("feat/t11-d1b-cost-preserve");
+    // D1b: gstack-ship-receipt stop never drops an existing real permanent convergence stop reason (stop_objective_elapsed_ceiling)
+    const fxCost = makeParityRepo("feat/t11-d1b-elapsed-preserve");
     const hc1 = fxCost.head();
     const tc1 = fxCost.tree();
     const tsCost = new Date(Date.now() - 60_000).toISOString();
     fxCost.appendReviewRow(mkVerifiedRow({ pass: 1, head: hc1, tree: tc1, ts: tsCost, findings: [], status: "clean" }));
-    const costReason = "PR_ROUND_CAP: branch=feat/t11-d1b-cost-preserve rounds=2/2 (convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached))";
-    branchRounds.recordCapRefusal(fxCost.repoDir, fxCost.env, { reason: costReason });
-    const costBodyPath = path.join(fxCost.root, "cost-pr.md");
-    fs.writeFileSync(costBodyPath, "## Summary\n\nCost ceiling stop.\n");
+    const elapsedReason = "PR_ROUND_CAP: branch=feat/t11-d1b-elapsed-preserve rounds=2/2 (convergence stopped (stop_objective_elapsed_ceiling: objective_elapsed_ceiling_reached))";
+    branchRounds.recordCapRefusal(fxCost.repoDir, fxCost.env, { reason: elapsedReason });
+    const costBodyPath = path.join(fxCost.root, "elapsed-pr.md");
+    fs.writeFileSync(costBodyPath, "## Summary\n\nElapsed ceiling stop.\n");
     const costStop = spawnSync(
       "bun",
-      [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", costBodyPath, "--run", "d1b-cost-1", "--since", new Date(Date.now() - 120_000).toISOString(), "--reason", "working_tree_dirty"],
+      [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", costBodyPath, "--run", "d1b-elapsed-1", "--since", new Date(Date.now() - 120_000).toISOString(), "--reason", "working_tree_dirty"],
       { cwd: fxCost.repoDir, env: fxCost.env, encoding: "utf8", timeout: 30_000 },
     );
     expect(costStop.status, String(costStop.stdout) + String(costStop.stderr)).toBe(0);
     const costRun = receiptRuns(fs.readFileSync(costBodyPath, "utf8")).at(-1)!;
-    expect(costRun.reason).toContain("stop_objective_cost_ceiling");
+    expect(costRun.reason).toContain("stop_objective_elapsed_ceiling");
     expect(isPermanentReceiptStop(costRun)).toBe(true);
-    expect(fxCost.readLedger().stops.at(-1)?.reason).toContain("stop_objective_cost_ceiling");
+    expect(fxCost.readLedger().stops.at(-1)?.reason).toContain("stop_objective_elapsed_ceiling");
   }, 30_000);
 
   test("T12 (history_preserved_on_retry): corrected retry H2 after attempt-scoped D2 stop leaves prior ledger.stops and review-log.jsonl intact (append-only)", () => {
@@ -949,7 +968,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(gate?.convergenceRound).toBe(3);
 
     // Negative controls: real permanent convergence stop (even with crafted legacy substring) & D1 explicit human stops stay locked
-    const craftedPerm = `PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_churning: no_net_progress); reached the 2-round review cap (2/2))`;
+    const craftedPerm = `PR_ROUND_CAP: branch=feat/x rounds=2/2 (convergence stopped (stop_critical_defect: unresolved_critical_defect); reached the 2-round review cap (2/2))`;
     expect(isTransientOrReversibleStopReason(craftedPerm)).toBe(false);
     expect(isPermanentStopLock({ source: "cap-refusal", reason: craftedPerm, rounds: 2 })).toBe(true);
     const d1Human: ShadowBranchStop = { at: new Date().toISOString(), head: s.h2, tree: s.t2, rounds: 1, cap: 2, reason: "Human stop: architecture rejected", unresolved_blockers: [], source: "stop" };
@@ -1731,7 +1750,9 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
       expect(isAttemptScopedStopReason(attemptReason), attemptReason).toBe(true);
       expect(isPermanentStopLock({ source: "cap-refusal", reason: attemptReason, rounds: 2 }), attemptReason).toBe(false);
     }
-    expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_state_corrupt_json", rounds: 2 })).toBe(true);
+    expect(isMachineLocalRefusalReason("convergence fail-closed: persisted_state_corrupt_json")).toBe(true);
+    expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_state_corrupt_json", rounds: 2 })).toBe(false);
+    expect(isPermanentStopLock({ source: "cap-refusal", reason: "convergence fail-closed: persisted_rollback_active", rounds: 2 })).toBe(true);
     expect(isAttemptScopedStopReason("convergence fail-closed: persisted_rollback_active")).toBe(false);
 
     const fxV = makeParityRepo("feat/t24-voice-spoof-dup");
@@ -2168,10 +2189,12 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(saScan.ok).toBe(true);
     expect(saScan.rounds.length).toBe(0);
 
-    // 4. appendCapRefusalStop persists permanent stop_objective_cost_ceiling after bare PR_ROUND_CAP on same (head, tree)
+    // 4. appendCapRefusalStop persists permanent stop_objective_elapsed_ceiling and distinct machine-local cost ceiling after bare PR_ROUND_CAP on same (head, tree)
     const fxCap = makeParityRepo("feat/t27-cap-refusal-perm-dedup");
     branchRounds.recordCapRefusal(fxCap.repoDir, fxCap.env, { reason: "PR_ROUND_CAP" });
     branchRounds.recordCapRefusal(fxCap.repoDir, fxCap.env, { reason: "PR_ROUND_CAP: (convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached))" });
+    expect(fxCap.readLedger().stops.some((st) => (st.reason ?? "").includes("stop_objective_cost_ceiling"))).toBe(true);
+    branchRounds.recordCapRefusal(fxCap.repoDir, fxCap.env, { reason: "PR_ROUND_CAP: (convergence stopped (stop_objective_elapsed_ceiling: objective_elapsed_ceiling_reached))" });
     expect(fxCap.readLedger().stops.some((st) => isPermanentConvergenceStop(st))).toBe(true);
 
     // 5. isLegacyReasonlessCapStopReconciled sanitizes branch name, enforces head/tree agreement over run, and rejects passes > 2

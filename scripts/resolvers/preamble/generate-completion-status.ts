@@ -67,7 +67,7 @@ When completing a skill workflow, report status using one of:
 - **BLOCKED** — cannot proceed; state blocker and what was tried.
 - **NEEDS_CONTEXT** — missing info; state exactly what is needed.
 
-Escalate after 3 failed attempts, uncertain security-sensitive changes, or scope you cannot verify. Format: \`STATUS\`, \`REASON\`, \`ATTEMPTED\`, \`RECOMMENDATION\`.${operationalSelfImprovement}
+On failure, treat it as an engineering lead: separate whether this version can ship from whether the goal is worth pursuing, diagnose whether implementation, evaluator, assumption, or evidence failed, and take the smallest in-scope fix or simplification without weakening checks. Escalate on non-progressing churn (failing count fails to shrink, or the same root cause recurs after testing the premise), on uncertain security-sensitive changes, on scope you cannot verify, or when an explicit user hold or decision is required (never override a user hold). Format: \`STATUS\`, \`REASON\`, \`ATTEMPTED\`, \`RECOMMENDATION\`.${operationalSelfImprovement}
 
 ## Telemetry (run last)
 

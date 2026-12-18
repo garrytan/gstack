@@ -121,10 +121,10 @@ Hypothesis + minimal replay; edit responsible files only. Env failures & unclear
 Match nearby tests; run detected command before repair so failure proves defect, not fixture/import.
 
 ### 8b. Fix
-Minimal fix only.
+Minimal fix.
 
 ### 8c. Re-test
-Rerun regression/probe/happy path; fail → 1 retry, else revert.
+Rerun regression/probe/happy path; fail → diagnose; churn→revert.
 Browser only:
 > **STOP.** Before recheck, Read `sections/browser-verify.md` relative to the installed `qa`/`gstack-qa` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.

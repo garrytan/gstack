@@ -52,8 +52,11 @@ are never conflated with always-on prompt overhead:
 | `reference-doc` | Opt-in via `--include-docs`: `docs/adr/**`, `docs/adrs/**`, `docs/architecture/**`, plus repo-relative Markdown/text files linked or `@file`-included from root `always-on` files. | Separate from `always-on` budget. |
 
 Source templates (`*.tmpl`), dependency/build folders (`node_modules`, `.git`,
-`dist`, `build`, `.venv`, `target`, `vendor`, etc.), and nested test fixture
-folders (`test/fixtures`, `tests/fixtures`, `__fixtures__`) are excluded.
+`dist`, `build`, `.venv`, `target`, `vendor`, etc.), nested test fixture
+folders (`test/fixtures`, `tests/fixtures`, `__fixtures__`), and untracked
+gitignored directories (such as local host-render output folders) are excluded,
+while tracked files inside partially-ignored trees and individual gitignored
+files like `CLAUDE.local.md` remain billed.
 Intra-repo symlinks pointing to another file in the same tier (for example,
 `CLAUDE.md -> AGENTS.md`) are listed in `files` with `symlinkTarget` and
 `deduplicated: true`, counted once in tier totals, and never flagged as duplicate

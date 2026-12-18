@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { evaluateDispatchGate, readBranchRoundSummary } from "../lib/branch-review-rounds";
 import { buildPilotPolicyConfig, evaluateConvergence, type DecisionPointInput } from "../lib/review-convergence";
 import { convergenceStatePath } from "../lib/review-convergence-approvals";
-import { isAttemptScopedStopReason, isPermanentStopLock } from "../lib/review-convergence-types";
+import { isAttemptScopedStopReason, isMachineLocalRefusalReason, isPermanentStopLock } from "../lib/review-convergence-types";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DISPATCH_BIN = path.join(ROOT, "bin", "gstack-review-dispatch");
@@ -602,7 +602,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(isAttemptScopedStopReason("stop_risk_escalation")).toBe(true);
     }
 
-    // 3. Default cost is uncapped; explicit caller cost/elapsed ceilings still halt on post-convergence new-HEAD
+    // 3. Default cost is uncapped; explicit caller cost and elapsed ceiling breaches on post-convergence new-HEAD halt the current pass (not converged_zero_blockers):
+    // cost ceiling is a machine-local refusal while elapsed ceiling stays a permanent stop lock
     {
       const fx = initTestRepo();
       seedVerifiedCleanR3(fx.repo, fx.env, fx.commits);
@@ -612,7 +613,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       const costGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_COST_USD: "200", GSTACK_OBJECTIVE_MAX_COST_USD: "150" }, { kind: "pass", base: "main" }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
       expect(costGate?.allowed).toBe(false);
       expect(costGate?.reason).not.toContain("converged_zero_blockers");
-      expect(isPermanentStopLock({ source: "cap-refusal", reason: costGate?.reason, rounds: 3 })).toBe(true);
+      expect(isMachineLocalRefusalReason(costGate?.reason)).toBe(true);
+      expect(isPermanentStopLock({ source: "cap-refusal", reason: costGate?.reason, rounds: 3 })).toBe(false);
 
       const elapsedGate = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: "0.001" }, { kind: "pass", base: "main" });
       expect(elapsedGate?.allowed).toBe(false);

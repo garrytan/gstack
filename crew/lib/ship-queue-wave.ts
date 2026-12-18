@@ -25,11 +25,12 @@ import { EXIT, formatResult } from '../../lib/headless-artifacts';
 import { RESULT_CODES } from '../../lib/result-codes';
 import { versionAtRef } from '../../lib/restamp';
 import { globToRegExp, type ShipPolicy } from '../../lib/ship-policy';
+import { unresolvedCapStopAt } from '../../lib/branch-review-rounds';
 import { ciAtHead, type QueueContext } from '../../lib/ship-queue';
 import { guardVorfluxComment, isVorfluxHost } from '../../lib/vorflux-guard';
 import { git, sha256, type QueueFailure } from './ship-queue-gate';
 import { fetchBase, mergeCommit, mergeStep, outFailed, outOk, outRefused, parsePins, trainEnv, type TrainEnv, type TrainOut } from './ship-queue-train';
-import { prInfo, type PrInfo } from './ship-queue-train-github';
+import { checkWaveConstituentHoldsForContext, prInfo, type PrInfo } from './ship-queue-train-github';
 import { listWaves, loadWave, nowIso, persist, queueRoot, rebuildFromNotes, redactCause, wavePath, type ReadyReceipt, type WaveRecord } from './ship-queue-train-record';
 
 export const WAVE_TRIGGER = 6;
@@ -178,14 +179,21 @@ function ensureCommit(env: TrainEnv, sha: string, pr: string): boolean {
 }
 
 /** One constituent's GitHub state against its pin: null when it is open, same-repo and unmoved. */
-function constituentProblem(ctx: QueueContext, pr: string, pin: string): { failure: QueueFailure } | null {
-  const info = prInfo(ctx, pr);
+function constituentProblem(ctx: QueueContext, pr: string, pin: string, prefetchedInfo?: PrInfo): { failure: QueueFailure } | null {
+  const info = prefetchedInfo ?? prInfo(ctx, pr);
   if ('error' in info) return { failure: fail('QUEUE_PROOF_MISSING', info.error) };
   if (info.isCrossRepository) return { failure: fail('QUEUE_TRAIN_UNTRUSTED', `#${pr}'s head repository is not the base repository; fork work stays on the trusted-branch path`) };
   if (info.state !== 'OPEN') return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`) };
   if (info.baseRefName && info.baseRefName !== ctx.base) return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} targets ${info.baseRefName}, not ${ctx.base}; a stacked PR would carry its parent's commits into the wave`) };
   if (info.headRefOid !== pin) return { failure: fail('QUEUE_WAVE_MOVED', `#${pr} moved: pinned ${short(pin)}, head is now ${short(info.headRefOid)}`) };
+  const stop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+  if (stop.blocked) return { failure: fail('QUEUE_NOT_READY', stop.reason) };
   return null;
+}
+
+/** Pre-merge wave constituent hold check (works on both pinned and stamped wave heads). */
+export function checkWaveConstituentHolds(env: TrainEnv, branch: string): QueueFailure | null {
+  return checkWaveConstituentHoldsForContext(env.ctx, branch, env.remote, env.repo.keys);
 }
 
 /**
@@ -278,6 +286,8 @@ export function wavePlan(ctx: QueueContext, o: { trigger: number; min: number; m
     const info = prInfo(ctx, r.pr);
     if ('error' in info) { unreadable.push(`#${r.pr} (${info.error})`); continue; }
     if (info.state !== 'OPEN' || info.headRefOid !== r.head || info.isCrossRepository || info.headRefName.startsWith('wave/')) continue;
+    const planStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: info.headRefOid, body: info.body ?? '', base: ctx.base });
+    if (planStop.blocked) { lines.push(`HELD: #${r.pr} (${planStop.reason}; left out until hold or stop lock is resolved)`); continue; }
     const ci = ciAtHead(ctx, r.head);
     if (ci.line.startsWith('unknown')) { unreadable.push(`#${r.pr} (CI ${ci.line})`); continue; }
     if (!ci.green) { lines.push(`NOT_GREEN: #${r.pr} (${ci.line}; left out until CI is green at the READY head)`); continue; }
@@ -336,10 +346,13 @@ function newWave(env: TrainEnv, o: WaveBuildOptions, supersedes: WaveRecord | nu
     const info = prInfo(env.ctx, p.pr);
     if ('error' in info) return outRefused(fail('QUEUE_PROOF_MISSING', info.error), [], 'none', 'none');
     if (!info.headRefOid.startsWith(p.sha)) return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} moved: pinned ${p.sha.slice(0, 12)}, head is now ${short(info.headRefOid)}`), [], `${Q} wave build --prs <pins with #${p.pr}@${short(info.headRefOid)}>`, 'none');
-    const problem = constituentProblem(env.ctx, p.pr, info.headRefOid);
-    if (problem) return outRefused(problem.failure, [], 'none', 'none');
     if (info.headRefName.startsWith('wave/')) return outRefused(fail('QUEUE_WAVE_DUPLICATE', `#${p.pr} is itself a wave PR; waves do not nest`), [], 'none', 'none');
+    if (info.isCrossRepository) return outRefused(fail('QUEUE_TRAIN_UNTRUSTED', `#${p.pr}'s head repository is not the base repository; fork work stays on the trusted-branch path`), [], 'none', 'none');
+    if (info.state !== 'OPEN') return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} is ${info.state.toLowerCase()}; a wave carries open PRs only`), [], 'none', 'none');
+    if (info.baseRefName && info.baseRefName !== env.ctx.base) return outRefused(fail('QUEUE_WAVE_MOVED', `#${p.pr} targets ${info.baseRefName}, not ${env.ctx.base}; a stacked PR would carry its parent's commits into the wave`), [], 'none', 'none');
     if (!ensureCommit(env, info.headRefOid, p.pr)) return outRefused(fail('QUEUE_PROOF_MISSING', `cannot fetch #${p.pr}'s head`), [], 'none', 'none');
+    const problem = constituentProblem(env.ctx, p.pr, info.headRefOid, info);
+    if (problem) return outRefused(problem.failure, [], 'none', 'none');
     pins.push({ pr: p.pr, head: info.headRefOid });
   }
   const baseSha = git(env.ctx.repoRoot, ['rev-parse', `${env.remote}/${env.ctx.base}`]).out;
@@ -480,6 +493,20 @@ function confirmFrozenNotices(env: TrainEnv, w: WaveRecord, prefixLines: string[
 }
 
 function publish(env: TrainEnv, w: WaveRecord, lines: string[], dryRun: boolean): TrainOut {
+  for (const c of w.constituents) {
+    const problem = constituentProblem(env.ctx, c.pr, c.head);
+    if (problem) {
+      const nextCmd = problem.failure.code === 'QUEUE_PROOF_MISSING'
+        ? `${Q} wave build --wave ${w.nonce}`
+        : `${Q} wave build --wave ${w.nonce} --drop ${c.pr}`;
+      return outRefused(
+        { ...problem.failure, message: `wave ${w.nonce}: ${problem.failure.message}` },
+        lines,
+        nextCmd,
+        wavePath(w.nonce),
+      );
+    }
+  }
   const repo = env.ctx.repoRoot;
   const remote = git(repo, ['ls-remote', env.remote, `refs/heads/${w.branch}`]);
   if (!remote.ok) return outFailed(fail('QUEUE_PROOF_MISSING', `cannot read ${env.remote} refs/heads/${w.branch}: ${remote.err.slice(0, 120)}`), lines, `${Q} wave build --wave ${w.nonce}`, wavePath(w.nonce));

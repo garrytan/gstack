@@ -64,7 +64,7 @@ describe('/captain skill', () => {
     expect(doc).toMatch(/^## Spend ceilings and self-correction sweeps$/m);
     expect(doc).toMatch(/^\| 5 \| [^\n]*\(#spend-ceilings-and-self-correction-sweeps\)/m);
     const flatDoc = doc.replace(/\s+/g, ' ');
-    for (const s of ['never a billed or charged figure', 'starts no new threads until the week resets', 'zero-sum', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
+    for (const s of ['never a billed or charged figure', 'no agent-imposed weekly-share pauses', 'explicit owner-set caps', 'never flagged for archiving']) expect(flatDoc, s).toContain(s);
     const ceiling = read('captain/templates/spend-ceiling.md');
     expect(ceiling, 'archived threads count toward the week').toContain('updated_since: WEEK_RESET, include_archived: true');
     expect(ceiling).toContain('BASELINE_TAKEN');
@@ -221,7 +221,7 @@ describe('/captain skill', () => {
       'tools.drive.history({ location })',
     ]) expect(card, entry).toContain(entry);
     const doc = read('crew/docs/captain.md').replace(/\s+/g, ' ');
-    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'twice the crew\'s median lane spend', '`handoffs/<code>/next.md`']) expect(doc, s).toContain(s);
+    for (const s of ['`duration_seconds: 240`', 'stops re-issuing the timer', 'The controller never warm-waits', '4k characters or less', 'no agent-imposed dollar/token stops', 'explicit owner-set caps']) expect(doc, s).toContain(s);
     expect(read('captain/templates/brief.md')).toMatch(/^Read: <[^>]+>$/m);
   });
 

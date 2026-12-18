@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
+import { foldIntoUnreleased, parseFragment } from '../lib/changelog-fragments';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 import { generateHotPathPreambleStub, HOT_PATH_PREAMBLE_MAX_BYTES } from '../scripts/resolvers/preamble/generate-hot-path-stub';
 import { generateRecoverableSpeed, RECOVERABLE_SPEED_HOT_PATH } from '../scripts/resolvers/reversibility';
@@ -299,6 +300,94 @@ describe('Principle 11: Move fast where you can recover', () => {
     }
   });
 
+  const PRINCIPLE_11_FRAGMENT = 'changelog.d/feat-ethos-move-fast-where-recoverable.md';
+  const PRINCIPLE_11_CHANGELOG_MARKER = '**Move fast where you can recover (ETHOS.md Principle 11):**';
+  const PRINCIPLE_11_ENTRY_START =
+    /^[ \t]{0,3}(?:[-*][ \t]+)?\*\*Move fast where you can recover \(ETHOS\.md Principle 11\):\*\*/;
+  const PRINCIPLE_11_CHANGELOG_REQUIRED = [
+    PRINCIPLE_11_CHANGELOG_MARKER,
+    'ETHOS.md',
+    'scripts/resolvers/reversibility.ts',
+    'user-harm reversibility',
+  ] as const;
+  const FORBIDDEN_INTERNAL_ID = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH|ETHOS|BACKTEST)-\d+\b/;
+
+  const isHeadingOrBreak = (line: string) =>
+    /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/.test(line) ||
+    /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+
+  function extractFoldedPrinciple11Entries(changelogText: string): string | null {
+    const lines = changelogText.replace(/\r\n/g, '\n').split('\n');
+    const blocks: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!PRINCIPLE_11_ENTRY_START.test(lines[i]!)) continue;
+      const block: string[] = [lines[i]!];
+      const pendingBlanks: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const line = lines[j]!;
+        if (line.trim() === '') {
+          pendingBlanks.push(line);
+          j++;
+          continue;
+        }
+        if (pendingBlanks.length > 0) {
+          if (/^[ \t]+\S/.test(line) && !isHeadingOrBreak(line)) {
+            block.push(...pendingBlanks, line);
+            pendingBlanks.length = 0;
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (isHeadingOrBreak(line) || /^(?:[-*]|\d+[.)])[ \t]+/.test(line)) {
+          break;
+        }
+        block.push(line);
+        j++;
+      }
+      blocks.push(block.join('\n'));
+      i = j - 1;
+    }
+    return blocks.length > 0 ? blocks.join('\n\n') : null;
+  }
+
+  function readPrinciple11Changelog(rootDir: string): { source: string; text: string } {
+    const fragmentPath = path.join(rootDir, PRINCIPLE_11_FRAGMENT);
+    if (fs.existsSync(fragmentPath)) {
+      return {
+        source: PRINCIPLE_11_FRAGMENT,
+        text: fs.readFileSync(fragmentPath, 'utf8').replace(/\r\n/g, '\n'),
+      };
+    }
+    const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+    if (!fs.existsSync(changelogPath)) {
+      throw new Error(
+        `Principle 11 changelog entry missing: neither ${PRINCIPLE_11_FRAGMENT} nor CHANGELOG.md exists under ${rootDir}`,
+      );
+    }
+    const changelogText = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
+    const folded = extractFoldedPrinciple11Entries(changelogText);
+    if (folded === null) {
+      throw new Error(
+        `Principle 11 changelog entry missing: ${PRINCIPLE_11_FRAGMENT} was folded/removed and CHANGELOG.md has no "${PRINCIPLE_11_CHANGELOG_MARKER}" entry`,
+      );
+    }
+    return {
+      source: 'CHANGELOG.md (Principle 11 entry)',
+      text: folded,
+    };
+  }
+
+  function assertPrinciple11Changelog(rootDir: string): { source: string; text: string } {
+    const entry = readPrinciple11Changelog(rootDir);
+    for (const phrase of PRINCIPLE_11_CHANGELOG_REQUIRED) {
+      expect(entry.text, `${entry.source} missing required Principle 11 text`).toContain(phrase);
+    }
+    expect(entry.text, `${entry.source} leaked internal identifier`).not.toMatch(FORBIDDEN_INTERNAL_ID);
+    return entry;
+  }
+
   test('public Principle 11 prose stays free of internal tracker IDs and private org names', () => {
     const publicFiles = [
       'ETHOS.md',
@@ -321,11 +410,89 @@ describe('Principle 11: Move fast where you can recover', () => {
       'ship/SKILL.md',
       'ship/sections/preflight.md.tmpl',
       'ship/sections/preflight.md',
-      'changelog.d/feat-ethos-move-fast-where-recoverable.md',
     ];
-    const forbidden = /\b(?:GST|GSTA|GBRA|GEVA|FOUN|HARN|ALPH|ETHOS|BACKTEST)-\d+\b/;
     for (const file of publicFiles) {
-      expect(read(file), `${file} leaked internal identifier`).not.toMatch(forbidden);
+      expect(read(file), `${file} leaked internal identifier`).not.toMatch(FORBIDDEN_INTERNAL_ID);
+    }
+    assertPrinciple11Changelog(ROOT);
+  });
+
+  test('Principle 11 changelog guard passes for unfolded fragment and folded CHANGELOG.md, and fails when missing, incomplete, or leaking internal IDs', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p11-changelog-'));
+    try {
+      const sampleFragment = [
+        '### Added',
+        '- **Move fast where you can recover (ETHOS.md Principle 11):** Added the named principle to `ETHOS.md` and wired it from `scripts/resolvers/reversibility.ts` emphasizing user-harm reversibility over code revertability.',
+        '',
+      ].join('\n');
+      const baseChangelog = [
+        '# Changelog',
+        '',
+        '## [1.112.1.0] - 2026-12-17',
+        '',
+        '### Fixed',
+        '- Historical release note with legacy tracker reference (GST-4292).',
+        '',
+      ].join('\n');
+
+      // 1. Unfolded fragment present: reads changelog.d fragment and passes.
+      fs.mkdirSync(path.join(tmp, 'changelog.d'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, PRINCIPLE_11_FRAGMENT), sampleFragment);
+      fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), baseChangelog);
+      const unfolded = assertPrinciple11Changelog(tmp);
+      expect(unfolded.source).toBe(PRINCIPLE_11_FRAGMENT);
+      expect(unfolded.text).toContain(PRINCIPLE_11_CHANGELOG_MARKER);
+
+      // 2. Folded into CHANGELOG.md via release-stamp folding and fragment deleted: passes without tripping on historical IDs.
+      const parsed = parseFragment(PRINCIPLE_11_FRAGMENT, sampleFragment);
+      expect('code' in parsed).toBe(false);
+      if ('code' in parsed) throw new Error(parsed.message);
+      const foldedChangelog = foldIntoUnreleased(baseChangelog, [parsed])
+        .replace('## [Unreleased]', '## [1.113.0.0] - 2026-12-18')
+        .replace(
+          'over code revertability.',
+          'over code revertability.\n- Adjacent bullet with unrelated legacy ID (GST-9999).',
+        );
+      fs.rmSync(path.join(tmp, PRINCIPLE_11_FRAGMENT));
+      fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), foldedChangelog);
+      const folded = assertPrinciple11Changelog(tmp);
+      expect(folded.source).toBe('CHANGELOG.md (Principle 11 entry)');
+      expect(folded.text).toContain('user-harm reversibility');
+      expect(folded.text).not.toContain('GST-9999');
+
+      // 3. Folded entry leaking an internal ID on an indented continuation sub-bullet: must still fail.
+      fs.writeFileSync(
+        path.join(tmp, 'CHANGELOG.md'),
+        foldedChangelog.replace(
+          'over code revertability.',
+          'over code revertability.\n\n  - Indented follow-up leaking GSTA-999.',
+        ),
+      );
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow();
+
+      // 4. Folded entry truncated / missing required Principle 11 content: must still fail.
+      fs.writeFileSync(
+        path.join(tmp, 'CHANGELOG.md'),
+        '# Changelog\n\n## [1.113.0.0] - 2026-12-18\n\n### Added\n- **Move fast where you can recover (ETHOS.md Principle 11):** Stub only.\n',
+      );
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow();
+
+      // 5. Neither fragment nor CHANGELOG.md holds the entry: must fail clearly.
+      fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), baseChangelog);
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow(/Principle 11 changelog entry missing/);
+
+      // 6. Neither file exists at all: must fail clearly.
+      fs.rmSync(path.join(tmp, 'CHANGELOG.md'));
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow(/neither .* nor CHANGELOG\.md exists/);
+
+      // 7. Unfolded fragment leaking an internal ID: must still fail.
+      fs.writeFileSync(
+        path.join(tmp, PRINCIPLE_11_FRAGMENT),
+        sampleFragment.replace('over code revertability.', 'over code revertability (GST-1234).'),
+      );
+      expect(() => assertPrinciple11Changelog(tmp)).toThrow();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

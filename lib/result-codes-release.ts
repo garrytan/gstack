@@ -773,4 +773,9 @@ export const RELEASE_RESULT_CODES = {
     summary: 'HEAD^{tree} changed or the working tree has uncommitted tracked edits since prior review stages were bound, so prior functional credit is invalidated (zero stale credit)',
     fix: 'commit or revert tracked working-tree edits and start a fresh review pass on the current committed tree before writing a receipt',
   },
+  REVIEW_FINISH_TOKEN_MISSING: {
+    anchor: 'review-finish-token-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'a completed /ship review row was logged without --finish <token>, so its reviewed tree cannot be verified',
+    fix: 'pass --finish <REVIEW_START token> from gstack-review-log --start review (or pass-manifest.json log_starts) and rerun gstack-review-log',
+  },
 } as const satisfies Record<string, ResultCode>;

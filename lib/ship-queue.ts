@@ -44,6 +44,7 @@ import {
   type AttemptRecord, type QueueFailure,
 } from '../crew/lib/ship-queue-gate';
 import { wtreeFingerprint } from './script-invocation';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { nowIso, persistReadyReceipt, readyNoteUnpushed, readyPath, repoIdentity } from '../crew/lib/ship-queue-train-record';
 import { buildReceipt, type TreeReceipt } from './tree-receipt';
 import { gateAcceptance } from './gate-dispositions';
@@ -409,9 +410,28 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   }
   const foreign = accepted && exceptionConsumerProblem(accepted, head, o.pr);
   if (foreign) { pregateOk = false; accepted = null; pregateLine += ` — ${foreign} (PREGATE_REMOTE_UNCLEARED)`; }
+  const hasHeadRefNameKey = Object.prototype.hasOwnProperty.call(info, 'headRefName');
+  const prBranch = typeof info.headRefName === 'string' && info.headRefName.trim() ? info.headRefName.trim() : undefined;
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', o.pr, acceptedReceiptHeads(ctx, policy, head, info.body ?? ''));
-  const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
-  const capStop = receipt.ok ? unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName ?? undefined, head, body: info.body ?? '', base: ctx.base }) : { blocked: false as const };
+  const gates = receipt.ok ? gateAcceptance({ cwd: ctx.repoRoot, branch: prBranch ?? '', pin: head, body: info.body ?? '', receipt: receipt.receipt }) : null;
+  const capStop = (() => {
+    if (!receipt.ok) return { blocked: false as const };
+    const heads = [head, ...(receipt.receipt.head.toLowerCase() !== head.toLowerCase() ? [receipt.receipt.head] : [])];
+    for (const h of heads) {
+      const check = unresolvedCapStopAt(ctx.repoRoot, process.env, {
+        branch: prBranch,
+        requireBranch: hasHeadRefNameKey,
+        requireResolvedBranch: true,
+        head: h,
+        body: info.body ?? '',
+        base: ctx.base,
+      });
+      if (check.blocked) return check;
+    }
+    return { blocked: false as const };
+  })();
+  const waveBranch = prBranch || (!hasHeadRefNameKey ? git(ctx.repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).out.trim() : '');
+  const waveHold = receipt.ok && waveBranch.startsWith('wave/') ? checkWaveConstituentHoldsForContext(ctx, waveBranch, ctx.remote ?? 'origin', undefined, { requirePinnedHead: true }) : null;
   const attempt = currentAttempt(ctx.repoRoot, o.pr);
   const changed = git(ctx.repoRoot, ['-c', 'core.quotePath=false', 'diff', '--name-only', `${baseSha}...${head}`]).out.split('\n').filter(Boolean);
   const hint = conflictHint(info.mergeable, ci, info.headRefName, info.isCrossRepository === true, head);
@@ -444,6 +464,7 @@ export function ready(ctx: QueueContext, o: { pr: string; pregate?: string; gate
   if (!receipt.ok) return fail({ code: receipt.code, message: receipt.message }, lines, run);
   if (gates?.failure) return fail(gates.failure, lines, run);
   if (capStop.blocked) return fail({ code: 'QUEUE_NOT_READY', message: capStop.reason }, lines, run);
+  if (waveHold) return fail(waveHold, lines, run);
   if (stalled.length) return fail({ code: 'QUEUE_NOT_READY', message: `the trial merges (rule 14) ran out of time waiting on git fetch ${ctx.remote ?? 'origin'} ${stalled.join(' ')}`, fix: `fetch those refs by hand (git fetch ${ctx.remote ?? 'origin'} <ref>), then rerun ready; GSTACK_TRIAL_FETCH_TIMEOUT_MS raises the limit` }, lines, run);
   const plan: ReturnType<typeof readyPlan> = policy.policy.train ? {} : readyPlan({ cwd: ctx.repoRoot, env: process.env, body: info.body ?? '', policyValue: policy.policy.plan_record, changed, fragmentsDir: policy.policy.changelog_fragments?.dir, finishLine: finishPlanLine(ctx.repoRoot, info.headRefName, head) });
   if (plan.line) lines.push(plan.line);

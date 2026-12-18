@@ -108,7 +108,7 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     },
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
-  fx.gh('exit 0');
+  fx.gh('case "$*" in *" -q "*|*" --jq "*) ;; "pr view "*--json*body*) echo \'{}\' ;; esac; exit 0');
   return fx;
 }
 

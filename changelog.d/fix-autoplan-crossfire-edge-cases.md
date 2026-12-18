@@ -1,2 +1,0 @@
-### Fixed
-- **Adaptive Crossfire spend-cap retries and Round-2 finding corroboration in `/autoplan`:** Always upgrade open attempt spend reservations against `--spend-cap` when retrying a preflight-aborted run with an unpriced third-seat model or `--runner codex-cli`, and check live severity spread across surviving findings in Round-2 confirm rounds so excluding a settled `Low` member no longer drops a corroborated `High` finding.

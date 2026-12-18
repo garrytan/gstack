@@ -1,0 +1,2 @@
+### Fixed
+- Verify that the selected `make-pdf` executable actually launches via `--version` during `MAKE-PDF SETUP` preflight instead of checking execute bits alone, so bun-shebang scripts fail preflight cleanly with actionable guidance when `bun` is missing on `PATH` while standalone compiled binaries continue to report `MAKE_PDF_READY` without `bun` on `PATH` (Fixes #5507; thanks to @bomj987 and @qq2514568380).
