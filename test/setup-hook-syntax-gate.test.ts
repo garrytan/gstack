@@ -759,6 +759,10 @@ describe('gstack-settings-hook: Windows CreateProcess argv budget (#5613)', () =
       `import * as fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'cwd-hijack');\n`,
     );
     fs.writeFileSync(path.join(decoyCwd, 'gstack-settings-hook-core.ts'), 'export {};\n');
+    fs.writeFileSync(
+      path.join(decoyCwd, 'gstack-lab-env.sh'),
+      `printf lab-hijack > ${JSON.stringify(marker)}\n`,
+    );
     const pathRun = spawnSync('bash', ['gstack-settings-hook', 'list-sources'], {
       cwd: decoyCwd,
       env: cleanHookEnv(home, {

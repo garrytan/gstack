@@ -302,11 +302,27 @@ describe('settings hook preserves the resolved settings target', () => {
   test('symlinked gstack-settings-hook resolves sibling runner, lock, and config helpers on mutations', () => {
     const linkDir = path.join(root, 'symlink-bin');
     fs.mkdirSync(linkDir, { recursive: true });
-    // Place a decoy runner beside the symlink (without core.ts) to prove the loop
-    // follows the symlink all the way to the target instead of short-circuiting.
+    // Place decoy runner and gstack-lab-env.sh beside the symlink to prove the loop
+    // follows the symlink all the way to the target before sourcing any sibling helper.
+    const labMarker = path.join(root, 'decoy-lab-sourced');
     fs.writeFileSync(path.join(linkDir, 'gstack-settings-hook-runner.ts'), 'throw new Error("decoy runner");\n');
+    fs.writeFileSync(
+      path.join(linkDir, 'gstack-lab-env.sh'),
+      `printf decoy > ${JSON.stringify(labMarker)}\ngstack_lab_active() { return 1; }\n`,
+    );
     const hookLink = path.join(linkDir, 'gstack-settings-hook');
     fs.symlinkSync(hook, hookLink);
+
+    const claudeSettings = path.join(root, '.claude', 'settings.json');
+    fs.mkdirSync(path.dirname(claudeSettings), { recursive: true });
+    fs.writeFileSync(claudeSettings, '{}\n');
+    const labRefused = spawnSync(
+      'bash',
+      [hookLink, 'add-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'],
+      { env: { ...env(claudeSettings), GSTACK_LAB_ACTIVE: '1' }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(labRefused.status, `labRefused stderr=${labRefused.stderr}`).toBe(3);
+    expect(fs.existsSync(labMarker)).toBe(false);
 
     const add = spawnSync(
       'bash',

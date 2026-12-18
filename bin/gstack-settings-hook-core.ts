@@ -413,7 +413,7 @@ export function gsCallerCwd(): string {
 export function gsResolveCallerPath(raw: string): string {
   const win = gsWinPath(raw);
   if (!win) return "";
-  if (/^[A-Za-z]:[\\/]/.test(win)) return win;
+  if (path.isAbsolute(win) || /^[A-Za-z]:[\\/]/.test(win)) return win;
   return path.resolve(gsCallerCwd(), win);
 }
 
