@@ -23,6 +23,7 @@ export interface PassSpec {
   leaveIncompleteReader?: string;
   extraInlineFindings?: Record<string, unknown>[];
   rowPatch?: Record<string, unknown>;
+  findingFile?: string;
 }
 
 export const ALL_ROLES = ['specialist-batched', 'targeted', 'red-team', 'adversarial-native', 'outside-voice'] as const;
@@ -67,6 +68,7 @@ export function makeMultiPassRepo(branch = 'feat-exact-head-clearing', repos?: F
   const since = new Date(Date.now() - 2_000).toISOString();
 
   function commitChange(file: string, body: string, message: string): { head: string; tree: string } {
+    fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
     fs.writeFileSync(path.join(work, file), body);
     git('add', file);
     git('commit', '-qm', message);
@@ -137,12 +139,13 @@ export function makeMultiPassRepo(branch = 'feat-exact-head-clearing', repos?: F
         const key = voices ? `voices:${role}` : role;
         const blockCount = spec.blockersByRole?.[key] ?? 0;
         const infoCount = spec.infoByRole?.[key] ?? 0;
+        const locusFile = spec.findingFile ?? 'worker.ts';
         const findingLines: string[] = [];
         for (let n = 0; n < blockCount; n++) {
-          findingLines.push(`[CRITICAL] [B-${spec.passNum}-${role}-${n + 1}] worker.ts:${n + 1} — Blocking issue ${n + 1} in ${role}\nBlocks: yes\n`);
+          findingLines.push(`[CRITICAL] [B-${spec.passNum}-${role}-${n + 1}] ${locusFile}:${n + 1} — Blocking issue ${n + 1} in ${role}\nBlocks: yes\n`);
         }
         for (let n = 0; n < infoCount; n++) {
-          findingLines.push(`[LOW] [L-${spec.passNum}-${role}-${n + 1}] worker.ts:${n + 1} — Minor note ${n + 1} in ${role}\nBlocks: no\n`);
+          findingLines.push(`[LOW] [L-${spec.passNum}-${role}-${n + 1}] ${locusFile}:${n + 1} — Minor note ${n + 1} in ${role}\nBlocks: no\n`);
         }
         const output = path.join(dir, `${role}.md`);
         fs.writeFileSync(

@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { deriveReviewStatus, readJsonl } from './headless-artifacts';
 import { isLabOriginatedRecord } from './lab-provenance';
+import { classifyPath } from './review-depth';
 import { forbiddenPath } from './review-fetch';
 import { rank, type LedgerBlocker } from './review-ledger';
 import { parsePassQualifiedLedgerId } from './review-ledger-id';
@@ -22,15 +23,12 @@ const VALID_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
-const DOC_EXT_RE = /\.(?:md|markdown|mdx|txt|rst|adoc)$/i;
-const DOC_PREFIX_RE = /^(?:docs\/|changelog\.d\/|\.context\/)/i;
-const DOC_BASENAME_RE = /^(?:README|CHANGELOG|CONTRIBUTING|LICENSE|NOTICE|ARCHITECTURE|AUTHORS|HISTORY)(?:\.[A-Za-z0-9_-]+)?$/i;
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const RAW_GATE_OR_REOPENED_RE = /(?:"(?:category|kind)"\s*:\s*"(?:gate|gate-integrity|prereg-with-results)"|(?:^|[\s|,(*_`[-])(?:category|kind)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:gate|gate-integrity|prereg-with-results)\b|"(?:gate|gate_id)"\s*:\s*(?!false\b|null\b|""|0\b)(?:true|"[^"\s][^"]*"|[1-9]\d*)|(?:^|[\s|,(*_`[-])(?:gate|gate_id)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?!false\b|null\b|none\b|0\b)[A-Za-z0-9_.-]+|"(?:reopened|is_regression)"\s*:\s*true|(?:^|[\s|,(*_`[-])(?:reopened|is_regression)[*_`]*\s*[:=][*_`]*\s*[*_`"']*true\b|"(?:action|status|disposition)"\s*:\s*"(?:reopened|new_regression|regression)"|(?:^|[\s|,(*_`[-])(?:action|status|disposition)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:reopened|new_regression|regression)\b|\breopened[*_`]*\s*[:=]|\b(?:gate-integrity|prereg-with-results|new_regression)\b)/i;
 
 export const isZeroCount = (v: unknown): boolean => v === undefined || v === null || v === 0;
 export const validScope = (s: unknown): boolean => typeof s === 'string' && VALID_SCOPES.has(s);
-const strictPass = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined);
+export const strictPass = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined);
 
 export function parseTreeSha(v: unknown): string | null {
   if (typeof v !== 'string') return null;
@@ -160,7 +158,8 @@ function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirR
       if (!line) continue;
       const f = JSON.parse(line);
       if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-      if (isReopenedFinding(f) || isGateFinding(f) || f.blocking === true) return null;
+      const fAct = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+      if (isReopenedFinding(f) || isGateFinding(f) || f.blocking === true || fAct === 'open') return null;
       const r = rank(f.severity);
       if (r === null || r >= 4) return null;
       rows.push(f as Row);
@@ -508,9 +507,9 @@ export function dedupeVerifiedCleanPassRows(rows: readonly Row[], options?: { ru
   return collapsed.filter(r => r.skill === 'review');
 }
 
-export function isDocPath(file: string): boolean {
+export function isDocPath(file: string, workdir?: string): boolean {
   const norm = file.replace(/\\/g, '/').replace(/^\.\//, '');
-  return DOC_PREFIX_RE.test(norm) || DOC_EXT_RE.test(norm) || DOC_BASENAME_RE.test(path.posix.basename(norm));
+  return classifyPath(norm, workdir) === 'docs';
 }
 
 function stripPathspecPrefix(raw: string): string {
@@ -643,15 +642,25 @@ function batchFilePatchIds(workdir: string, baseSha: string, commitSha: string, 
     });
     if (diff.status !== 0) return null;
     let curFile: string | null = null;
+    let inHunk = false;
     for (const line of (diff.stdout ?? '').split('\n')) {
       if (line.startsWith('diff --git ')) {
         const parsed = parseDiffGitPath(line);
         curFile = parsed && wanted.has(parsed) ? parsed : null;
+        inHunk = false;
         if (curFile) {
           const prev = sections.get(curFile);
           if (prev) prev.push(line); else sections.set(curFile, [line]);
         }
       } else if (curFile) {
+        if (!inHunk) {
+          if (line.startsWith('@@ ') || line === 'GIT binary patch' || line.startsWith('Binary files ')) inHunk = true;
+          else if (/^(?:old|new) mode 100(?:644|755)$/.test(line)) continue;
+          else if (/^(?:new|deleted) file mode 100755$/.test(line)) {
+            sections.get(curFile)!.push(line.replace(/100755$/, '100644'));
+            continue;
+          }
+        }
         sections.get(curFile)!.push(line);
       }
     }
@@ -749,42 +758,40 @@ export function hasRealCodeChangeSincePriorPass(input: NetPrChangeInput): boolea
 
   const changedAll = new Set<string>();
   const changedCode = new Set<string>();
+  const markChanged = (file: string) => { changedAll.add(file); if (!isDocPath(file, workdir)) changedCode.add(file); };
   const needPatchFiles: string[] = [];
   const edgeFiles: string[] = [];
   for (const file of new Set<string>([...priorPr.keys(), ...latestPr.keys()])) {
     if (isPathExcludedByManifests(file, latestManifests)) continue;
     const p = priorPr.get(file), l = latestPr.get(file);
-    if (!p || !l) {
-      if (priorMb === latestMb) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
-      else edgeFiles.push(file);
-    } else if (priorMb === latestMb) {
-      if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
-    } else if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) needPatchFiles.push(file);
+    if (!p || !l) { if (priorMb === latestMb) markChanged(file); else edgeFiles.push(file); }
+    else if (priorMb === latestMb) { if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) markChanged(file); }
+    else if (p.oldBlob !== l.oldBlob || p.newBlob !== l.newBlob) needPatchFiles.push(file);
   }
   if (edgeFiles.length > 0) {
     const between = prFileBlobs(workdir, resolvedPrior, expectedHead);
     if (!between) return false;
-    for (const file of edgeFiles) if (between.has(file)) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
+    for (const file of edgeFiles) if (between.has(file)) markChanged(file);
   }
   if (needPatchFiles.length > 0) {
     const priorPatchIds = batchFilePatchIds(workdir, priorMb, resolvedPrior, needPatchFiles);
     const latestPatchIds = batchFilePatchIds(workdir, latestMb, expectedHead, needPatchFiles);
     if (!priorPatchIds || !latestPatchIds) return false;
-    for (const file of needPatchFiles) if (priorPatchIds.get(file) !== latestPatchIds.get(file)) { changedAll.add(file); if (!isDocPath(file)) changedCode.add(file); }
+    for (const file of needPatchFiles) if (priorPatchIds.get(file) !== latestPatchIds.get(file)) markChanged(file);
   }
 
   const locatedBlockerFiles = new Set<string>();
   let hasPathlessBlocker = false;
   for (const b of priorBlockers) {
     const isDefOut = Boolean(deferredOutsideIds && ((b.key && deferredOutsideIds.has(b.key)) || (!b.key && deferredOutsideIds.has(b.id))));
-    if (!b.locus) { if (!isDefOut) hasPathlessBlocker = true; continue; }
+    if (!b.locus) { hasPathlessBlocker = true; continue; }
     const f = b.locus.replace(/:\d+(?:[:-]\d+)*$/, '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-    if (!f) { if (!isDefOut) hasPathlessBlocker = true; continue; }
+    if (!f) { hasPathlessBlocker = true; continue; }
     if (isDefOut && !priorPr.has(f)) continue;
     if (isPathExcludedByManifests(f, latestManifests)) return false;
     locatedBlockerFiles.add(f);
   }
   for (const bf of locatedBlockerFiles) if (!changedAll.has(bf)) return false;
   if (hasPathlessBlocker || locatedBlockerFiles.size === 0) return changedCode.size > 0;
-  return changedCode.size > 0 || [...locatedBlockerFiles].every(bf => isDocPath(bf) && changedAll.has(bf));
+  return changedCode.size > 0 || [...locatedBlockerFiles].every(bf => isDocPath(bf, workdir) && changedAll.has(bf));
 }

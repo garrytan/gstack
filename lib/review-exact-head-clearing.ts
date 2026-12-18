@@ -12,7 +12,7 @@ import {
   hasZeroBlockersInFindingsFile, isEnforcedGateFinding, isGateFinding, isOpenFindingEntry,
   isRealInside, isReopenedFinding, isVerifiedCleanPassRow, isVerifiedDerivedZeroBlockerRow,
   isZeroCount, mergedFileHasReopenedOrGate, parseTreeSha, resolveSafeFile, rowTimeMs,
-  sha256Bytes, validScope, type Row,
+  sha256Bytes, strictPass, validScope, type Row,
 } from './review-clean-row-dedupe';
 import { familyOf, unprovenCoverage } from './outside-voice-record';
 import { checkReviewedTree, promptHash } from './review-brief-check';
@@ -468,7 +468,8 @@ function verifyLatestPass(
 }
 
 function coversWholePrRow(row: Row, workdir: string, mergeBase: string, expectedHead: string): boolean {
-  if (row.scope === 'scoped' || (typeof row.fix_base === 'string' && row.fix_base.trim())) return false;
+  if (row.fix_base !== undefined && row.fix_base !== null) return false;
+  if (row.scope !== undefined && row.scope !== null && row.scope !== 'full') return false;
   if (row.diff_base !== undefined && row.diff_base !== null && resolveCommit(workdir, row.diff_base) !== mergeBase) return false;
   if (row.range_base !== undefined && row.range_base !== null) {
     const rb = resolveCommit(workdir, row.range_base);
@@ -557,15 +558,15 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   for (const f of findings) {
     if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
     const sev = rank(f.severity);
-    const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
+    const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true) && extractFindingFilePath(f) !== null;
     const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
-    if (isDefOut) { addExact(deferredOutsideIds, f.ledger_id); addExact(deferredOutsideIds, f.id); }
-    else if (isNotedNonBlk) { addExact(notedNonBlockingIds, f.ledger_id); addExact(notedNonBlockingIds, f.id); }
+    if (isDefOut) addExact(deferredOutsideIds, f.ledger_id);
+    else if (isNotedNonBlk) addExact(notedNonBlockingIds, f.ledger_id);
   }
   return { deferredOutsideIds, notedNonBlockingIds };
 }
 
-function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
+function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
   const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
   const out: LedgerBlocker[] = [];
@@ -588,15 +589,15 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const qKey = rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId;
       if (keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
       const sev = rank(f.severity);
-      const isFrozenDefOut = priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
-      const defOutEntry = isFrozenDefOut || keyMatch(deferredOutsideIds, qKey, rawId);
+      const fp = extractFindingFilePath(f);
+      const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
+      const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
       const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
-      const fp = extractFindingFilePath(f);
       if (fp) {
         if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
-      } else if (dirPrefix && qKey && baseKeys.has(qKey)) {
+      } else if ((dirPrefix || (qKey && parsePassQualifiedLedgerId(qKey))) && qKey && baseKeys.has(qKey)) {
         continue;
       } else if (!hasUndisposedPathless) {
         hasUndisposedPathless = true;
@@ -604,7 +605,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       }
     }
   };
-  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings);
+  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix);
   for (const jf of priorJudgedFiles) {
     const dirName = path.basename(path.dirname(jf));
     try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows, dirName); } catch { /* already verified */ }
@@ -678,7 +679,8 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
 
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
   if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return null;
-  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles);
+  const hydratedDirPrefix = priorRow.status_source === 'derived' && resolvedPriorDerived && priorJudgedFiles.has(resolvedPriorDerived) && priorRow.findings_from === priorRow.findings_file ? path.basename(path.dirname(resolvedPriorDerived)) : undefined;
+  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix);
   if (!hasRealCodeChangeSincePriorPass({
     workdir: ctx.workdir, baseRef: ctx.baseRef, priorCommit, expectedHead: ctx.expectedHead,
     expectedTree: ctx.expectedTree, priorTrees, priorBlockers, deferredOutsideIds, latestManifests: ctx.latest.manifests,
@@ -732,7 +734,7 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   if (!entries || entries.length < 2) return none();
 
   const latestPassNum = Math.max(...entries.map(e => e.passNum));
-  if (inRunRows.some(r => r.skill === 'review' && (positivePassNumber(r.pass) === undefined || Number(r.pass) > latestPassNum))) return none();
+  if (inRunRows.some(r => r.skill === 'review' && (strictPass(r.pass) === undefined || Number(r.pass) > latestPassNum))) return none();
   const latestEntries = entries.filter(e => e.passNum === latestPassNum);
   if (!latestEntries.some(e => !e.isVoices) || latestEntries.some(e => e.indices.some(idx => (ledgers[idx]?.length ?? 0) > 0))) return none();
 

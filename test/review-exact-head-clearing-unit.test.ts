@@ -1701,6 +1701,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
           { severity: 'CRITICAL', gate: '', gate_id: null, disposition: 'open' },
           { severity: 'LOW', blocking: false, gate: false, disposition: 'a-1234567890ab' },
           { severity: 'CRITICAL', gate: 'G-1', disposition: 'open' },
+          { severity: 'CRITICAL', gate: 'G-1', disposition: 'reopened' },
+          { severity: 'CRITICAL', gate: 'G-1', disposition: 'a-9999999999ab' },
         ],
       }) + '\n');
       const rr = spawnSync('bash', [path.resolve('bin/gstack-review-read'), '--json'], {
@@ -1714,7 +1716,325 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       expect(parsed.findings[0].disposition).toBe('reopened');
       expect(parsed.findings[1].disposition).toBe('open');
       expect(parsed.findings[2].disposition).toBeUndefined();
-      expect(parsed.findings[3].disposition).toBeUndefined();
+      expect(parsed.findings[3].disposition).toBe('open');
+      expect(parsed.findings[4].disposition).toBe('reopened');
+      expect(parsed.findings[5].disposition).toBeUndefined();
     }
+  });
+
+  test('p4 hardening: anonKey category/gate-blocking isolation, anon open reopen, gate_id-only fix-check guard, deferred-outside id/pathless guards, chmod-only patch-id, strictPass, action=open, scope allowlist, and canonical SKILL.md code classification', () => {
+    // 1a. Anonymous findings with distinct categories (?:line:category) never collapse onto '?::'
+    const anonCatSummary = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z',
+          findings: [
+            { line: 12, category: 'security', severity: 'CRITICAL', blocking: true, action: 'fixed' },
+            { line: 12, category: 'correctness', severity: 'CRITICAL', blocking: true },
+          ],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+    );
+    expect(anonCatSummary.blocking_found).toBe(2);
+    expect(anonCatSummary.fixed).toBe(1);
+    expect(anonCatSummary.unrecorded).toBe(1);
+
+    // 1b. Anonymous non-blocking gate note never collides with anonymous blocking gate finding
+    const anonGateSummary = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z',
+          findings: [
+            { severity: 'LOW', blocking: false, gate: 'G-1', action: 'noted' },
+            { severity: 'CRITICAL', blocking: true, gate: 'G-1' },
+          ],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+    );
+    expect(anonGateSummary.blocking_found).toBe(1);
+    expect(anonGateSummary.noted).toBe(1);
+    expect(anonGateSummary.unrecorded).toBe(1);
+
+    // 1c. Anonymous finding closed then explicitly re-logged with status:'open' reopens cleanly
+    const anonReopenSummary = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ line: 20, category: 'auth', severity: 'CRITICAL', blocking: true, action: 'fixed' }],
+        },
+        {
+          skill: 'review', via: 'ship', pass: 2, review_scope: 'all', completed: true, converged: false,
+          commit_full: 'b'.repeat(40), tree: '2'.repeat(40), timestamp: '2026-12-17T00:02:00Z',
+          findings: [{ line: 20, category: 'auth', severity: 'CRITICAL', blocking: true, status: 'open' }],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+    );
+    expect(anonReopenSummary.unrecorded).toBe(1);
+    expect(anonReopenSummary.open?.length).toBe(1);
+
+    // 2. gate_id-only finding (without gate field) is NOT auto-cleared by a later fix-check pass
+    const gateIdFixCheck = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ ledger_id: 'p1/red-team#1', gate_id: 'G-9', severity: 'CRITICAL', blocking: true }],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+      [[{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'app.ts:1' }]],
+      [
+        { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, judged: true, ids: ['p1/red-team#1'] },
+        { name: 'fix-check', started: Date.parse('2026-12-17T00:02:00Z'), fixCheck: true, judged: true, ids: [] },
+      ],
+    );
+    expect(gateIdFixCheck.unrecorded).toBe(1);
+    expect(gateIdFixCheck.fixed).toBe(0);
+
+    // Setup git repo for exact-head clearing & net-PR patch-id checks (3, 4, 5a-5e)
+    const baseDir = mkTmp('p4-hardening-');
+    const work = path.join(baseDir, 'repo');
+    fs.mkdirSync(work, { recursive: true });
+    const git = (...a: string[]) => {
+      const r = spawnSync('git', a, { cwd: work, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test User');
+    fs.mkdirSync(path.join(work, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'app.ts'), 'export const x = 1;\n');
+    fs.writeFileSync(path.join(work, 'other.ts'), 'export const o = 1;\n');
+    fs.writeFileSync(path.join(work, 'SKILL.md'), '# Skill\noriginal\n');
+    fs.writeFileSync(path.join(work, 'docs/guide.md'), '# Guide\noriginal\n');
+    git('add', '.');
+    git('commit', '-m', 'base');
+    const baseSha1 = git('rev-parse', 'HEAD');
+
+    git('checkout', '-b', 'feat');
+    fs.writeFileSync(path.join(work, 'app.ts'), 'export const x = 2;\n');
+    fs.writeFileSync(path.join(work, 'docs/guide.md'), '# Guide\nv1\n');
+    git('add', '.');
+    git('commit', '-m', 'feat v1');
+    const c1 = git('rev-parse', 'HEAD');
+    const t1 = git('rev-parse', 'HEAD^{tree}');
+
+    // 5a. Base moves + chmod-only change on app.ts across merge must NOT pass net-PR change check
+    git('checkout', 'main');
+    fs.writeFileSync(path.join(work, 'main-only.ts'), 'export const m = 1;\n');
+    git('add', '.');
+    git('commit', '-m', 'main advance');
+    const baseSha2 = git('rev-parse', 'HEAD');
+    git('checkout', 'feat');
+    git('merge', '--no-edit', 'main');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(work, 'app.ts'), 0o755);
+      git('add', 'app.ts');
+      git('commit', '-m', 'chmod only');
+      const cChmod = git('rev-parse', 'HEAD');
+      const tChmod = git('rev-parse', 'HEAD^{tree}');
+      expect(hasRealCodeChangeSincePriorPass({
+        workdir: work, baseRef: 'main', priorCommit: c1, expectedHead: cChmod, expectedTree: tChmod,
+        priorTrees: new Set([t1]), priorBlockers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'app.ts:1' }],
+        latestManifests: [],
+      })).toBe(false);
+    }
+
+    // 5e. Canonical classifyPath treats SKILL.md as code (not docs), while docs/guide.md stays docs
+    fs.writeFileSync(path.join(work, 'docs/guide.md'), '# Guide\nv2\n');
+    git('add', 'docs/guide.md');
+    git('commit', '-m', 'docs only edit');
+    const cDocs = git('rev-parse', 'HEAD');
+    const tDocs = git('rev-parse', 'HEAD^{tree}');
+    // Pathless deferred-outside blocker MUST still require a real non-doc code change (3b)
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: work, baseRef: 'main', priorCommit: c1, expectedHead: cDocs, expectedTree: tDocs,
+      priorTrees: new Set([t1]),
+      priorBlockers: [{ id: 'outside#1', key: 'p1/outside#1', locus: null }],
+      deferredOutsideIds: new Set(['p1/outside#1']),
+      latestManifests: [],
+    })).toBe(false);
+
+    fs.writeFileSync(path.join(work, 'SKILL.md'), '# Skill\nupdated behavior\n');
+    git('add', 'SKILL.md');
+    git('commit', '-m', 'skill prompt fix');
+    const cSkill = git('rev-parse', 'HEAD');
+    const tSkill = git('rev-parse', 'HEAD^{tree}');
+    expect(hasRealCodeChangeSincePriorPass({
+      workdir: work, baseRef: 'main', priorCommit: c1, expectedHead: cSkill, expectedTree: tSkill,
+      priorTrees: new Set([t1]),
+      priorBlockers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: null }],
+      latestManifests: [],
+    })).toBe(true);
+
+    // Helper for clean pass-2 setup on cDocs (with reviewedTree) or cSkill (HEAD)
+    const mkRun = (name: string, opts: {
+      priorRow: Record<string, any>;
+      priorJudged: Array<Record<string, any>>;
+      priorLedgers: Array<{ id: string; key?: string; locus: string | null }>;
+      latestHead: string;
+      latestTree: string;
+      reviewedTree?: string;
+      latestJudged?: Array<Record<string, any>>;
+      latestRowPatch?: Record<string, any>;
+      extraRows?: Array<Record<string, any>>;
+    }) => {
+      const runDir = path.join(baseDir, name);
+      const mkPass = (passName: string, tree: string, diffBase: string, judgedRows: Array<Record<string, any>>, blkIds: string[]) => {
+        const dir = path.join(runDir, passName);
+        fs.mkdirSync(dir, { recursive: true });
+        const brief = path.join(dir, 'rt.md');
+        fs.writeFileSync(brief, `brief-${passName}`);
+        const briefSha = promptHash(`brief-${passName}`);
+        const out = path.join(dir, 'rt.txt');
+        const outText = `REVIEWED_TREE: ${tree} ${work}\nREVIEW_VERDICT: blocking=${blkIds.length}\n\n${blkIds.length ? '[CRITICAL] issue\n' : 'NO FINDINGS\nRecommendation: ship\n'}`;
+        fs.writeFileSync(out, outText);
+        const outSha = promptHash(outText);
+        const merged = path.join(dir, 'merged.jsonl');
+        fs.writeFileSync(merged, '');
+        const judged = path.join(dir, 'judged.jsonl');
+        const judgedText = judgedRows.map(x => JSON.stringify(x)).join('\n') + (judgedRows.length ? '\n' : '');
+        fs.writeFileSync(judged, judgedText);
+        const judgedSha = promptHash(judgedText);
+        const ledger = path.join(dir, 'review-ledger.jsonl');
+        const treeFull = `${tree} ${work}`;
+        const events = [
+          { event: 'rendered', reader: 'red-team', role: 'red-team', pass: passName, tree: treeFull, file: brief, sha256: briefSha, diff_base: diffBase },
+          { event: 'sent', reader: 'red-team', pass: passName, sha256: briefSha },
+          { event: 'output', reader: 'red-team', pass: passName, tree: treeFull, reported_tree: treeFull, tree_ok: true, file: out, sha256: outSha, review: true, ids: blkIds, merged },
+          { event: 'judge', ok: true, judged, judged_sha256: judgedSha, merged, merged_ids: [] },
+        ];
+        fs.writeFileSync(ledger, events.map(e => JSON.stringify(e)).join('\n') + '\n');
+        fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({
+          version: 1, pass: passName, base: 'main', diff_base: diffBase, out: dir, ledger, merged, next: 'full',
+          readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', diff_base: diffBase }],
+        }));
+        return { ledger, judged, judgedSha: crypto.createHash('sha256').update(Buffer.from(judgedText, 'utf8')).digest('hex') };
+      };
+      const p1 = mkPass('p1', t1, baseSha1, opts.priorJudged, opts.priorLedgers.map(b => b.id));
+      const p2 = mkPass('p2', opts.latestTree, baseSha2, opts.latestJudged ?? [], []);
+      const p1Row = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found',
+        commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+        review_binding: { state: 'verified', started_at: '2026-12-17T00:01:00Z', start_wtree: t1, end_wtree: t1 },
+        status_source: 'derived', findings_file: p1.judged, findings_from: p1.judged, findings_sha256: p1.judgedSha,
+        ...opts.priorRow,
+      };
+      const p2Row = {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, status: 'clean',
+        commit_full: opts.latestHead, tree: opts.latestTree, wtree: opts.latestTree, timestamp: '2026-12-17T00:02:00Z',
+        review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: opts.latestTree, end_wtree: opts.latestTree },
+        status_source: 'derived', findings_file: p2.judged, findings_from: p2.judged, findings_sha256: p2.judgedSha, findings: [],
+        ...(opts.latestRowPatch ?? {}),
+      };
+      const stages = {
+        review_complete: true, workdir_clean: true, tree: opts.latestTree, incomplete: [], stale: [],
+        bound: [{ reader: 'red-team', stage: 'red-team', role: 'red-team', lane: 'security', mandatory: true, status: 'bound', tree: opts.latestTree }],
+      } as any;
+      return computeExactHeadClearedPasses({
+        workdir: work, head: cSkill, base: 'main', since: '2026-12-17T00:00:00Z', run: runDir,
+        ...(opts.reviewedTree ? { reviewedTree: opts.reviewedTree } : {}),
+        files: [p1.ledger, p2.ledger],
+        rows: [p1Row, ...(opts.extraRows ?? []), p2Row],
+        ledgers: [opts.priorLedgers, []],
+        ledgerPasses: [
+          { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, judged: true, ids: opts.priorLedgers.map(b => b.key ?? b.id) },
+          { name: 'p2', started: Date.parse('2026-12-17T00:02:00Z'), fixCheck: false, judged: true, ids: [] },
+        ],
+        runStages: stages,
+      });
+    };
+
+    // 4. Docs-only hydrated derived priorRow (p1 blocker on docs/guide.md, raw judged.jsonl without file field) clears when docs/guide.md is edited (no phantom pathless blocker!)
+    const docsHydratedRes = mkRun('run-docs-hydrated', {
+      priorRow: {
+        findings: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, status: 'open' }],
+      },
+      priorJudged: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, status: 'open' }],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'docs/guide.md:1' }],
+      latestHead: cDocs,
+      latestTree: tDocs,
+      reviewedTree: tDocs,
+    });
+    expect([...docsHydratedRes.clearedPassNumbers]).toEqual([1]);
+    expect(docsHydratedRes.clearedFileIndices.has(0)).toBe(true);
+
+    // Passing control on cSkill so each negative control below proves a single isolated rejection
+    const skillBaseRes = mkRun('run-skill-control', {
+      priorRow: {},
+      priorJudged: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' }],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+    });
+    expect([...skillBaseRes.clearedPassNumbers]).toEqual([1]);
+
+    // 3a. Deferred outside finding sharing bare f.id with a real in-diff blocker on another file does NOT suppress that blocker
+    const sharedIdRes = mkRun('run-shared-id-defout', {
+      priorRow: {
+        findings: [
+          { id: 'shared-1', ledger_id: 'p1/outside#1', severity: 'CRITICAL', blocking: false, action: 'deferred', locus: 'outside', scope: 'defer', file: 'other.ts' },
+          { id: 'shared-1', ledger_id: 'p1/red-team#1', severity: 'CRITICAL', blocking: true, file: 'app.ts' },
+        ],
+      },
+      priorJudged: [
+        { id: 'outside#1', severity: 'CRITICAL', blocking: false, action: 'deferred', locus: 'outside', scope: 'defer', file: 'other.ts' },
+        { id: 'red-team#1', severity: 'CRITICAL', blocking: true, file: 'app.ts' },
+      ],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'app.ts:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+    });
+    expect(sharedIdRes.clearedPassNumbers.size).toBe(0);
+
+    // 5b. Fractional pass number (pass: 1.5) in in-run review rows fails closed
+    const fracPassRes = mkRun('run-frac-pass', {
+      priorRow: {},
+      priorJudged: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' }],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+      extraRows: [{ skill: 'review', via: 'ship', pass: 1.5, review_scope: 'frozen', completed: true, commit_full: c1, tree: t1, timestamp: '2026-12-17T00:01:30Z' }],
+    });
+    expect(fracPassRes.clearedPassNumbers.size).toBe(0);
+
+    // 5c. Latest findings file with action: 'open' on a non-blocking row fails closed
+    const actionOpenRes = mkRun('run-action-open', {
+      priorRow: {},
+      priorJudged: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' }],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+      latestJudged: [{ id: 'red-team#1', severity: 'LOW', blocking: false, action: 'open' }],
+    });
+    expect(actionOpenRes.clearedPassNumbers.size).toBe(0);
+
+    // 5d. coversWholePrRow rejects unknown scope ('partial') and non-null non-string fix_base (123)
+    const partialScopeRes = mkRun('run-partial-scope', {
+      priorRow: {},
+      priorJudged: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' }],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+      latestRowPatch: { scope: 'partial' },
+    });
+    expect(partialScopeRes.clearedPassNumbers.size).toBe(0);
+
+    const nonStringFixBaseRes = mkRun('run-fix-base-num', {
+      priorRow: {},
+      priorJudged: [{ id: 'red-team#1', severity: 'CRITICAL', blocking: true, file: 'SKILL.md' }],
+      priorLedgers: [{ id: 'red-team#1', key: 'p1/red-team#1', locus: 'SKILL.md:1' }],
+      latestHead: cSkill,
+      latestTree: tSkill,
+      latestRowPatch: { fix_base: 123 },
+    });
+    expect(nonStringFixBaseRes.clearedPassNumbers.size).toBe(0);
   });
 });

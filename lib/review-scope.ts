@@ -552,28 +552,21 @@ function applyFixTrailer(
 
 const sameNonEmptyStr = (a: unknown, b: unknown): boolean => typeof a === 'string' && a.length > 0 && a === b;
 
-function voicesRowMatchesParentReview(
-  row: Record<string, any>,
-  loopRows: readonly Record<string, any>[],
-  opts?: { requireDerivedFile?: string; requiredPass?: number; clearedPassNumbers?: ReadonlySet<number> },
-): boolean {
+function voicesRowMatchesParentReview(row: Record<string, any>, loopRows: readonly Record<string, any>[], opts?: { requireDerivedFile?: string; requiredPass?: number; clearedPassNumbers?: ReadonlySet<number> }): boolean {
   if (!VOICES_SKILLS.includes(row.skill)) return false;
   const rowPass = positivePass(row.pass);
   if (opts?.requiredPass !== undefined && rowPass !== undefined && rowPass !== opts.requiredPass) return false;
-  const matchesRow = (r: Record<string, any>): boolean => {
+  const matched = loopRows.filter(r => {
     if (r.skill !== 'review' || r.via !== row.via || isLabOriginatedRecord(r) !== isLabOriginatedRecord(row)) return false;
     const rp = positivePass(r.pass);
-    if (opts?.requiredPass !== undefined && rp !== opts.requiredPass) return false;
-    if (rowPass !== undefined && rp !== rowPass) return false;
+    if ((opts?.requiredPass !== undefined && rp !== opts.requiredPass) || (rowPass !== undefined && rp !== rowPass)) return false;
     if (!sameNonEmptyStr(r.commit_full, row.commit_full)) return false;
     const reviewTree = r.review_binding?.state === 'changed' ? r.review_binding?.start_wtree : (r.review_binding?.start_wtree ?? r.tree);
     const rowStartTree = row.review_binding?.start_wtree;
     const sameReviewed = sameNonEmptyStr(reviewTree, rowStartTree ?? row.wtree ?? row.tree);
     const sameEnd = rowPass !== undefined && (!rowStartTree || sameNonEmptyStr(reviewTree, rowStartTree)) && (!row.wtree || sameNonEmptyStr(reviewTree, row.wtree)) && sameNonEmptyStr(r.review_binding?.end_wtree, row.review_binding?.end_wtree);
-    if (!sameReviewed && !sameEnd) return false;
-    return !opts?.requireDerivedFile || (r.status_source === 'derived' && r.findings_file === opts.requireDerivedFile && r.findings_from === opts.requireDerivedFile);
-  };
-  const matched = loopRows.filter(matchesRow);
+    return (sameReviewed || sameEnd) && (!opts?.requireDerivedFile || (r.status_source === 'derived' && r.findings_file === opts.requireDerivedFile && r.findings_from === opts.requireDerivedFile));
+  });
   if (!matched.length) return false;
   if (!opts?.clearedPassNumbers) return true;
   if (rowPass === undefined && matched.some(r => { const rp = positivePass(r.pass); return rp === undefined || !opts.clearedPassNumbers!.has(rp); })) return false;
@@ -582,18 +575,14 @@ function voicesRowMatchesParentReview(
 
 function rowHydratedFindingFile(row: Record<string, any>, loopRows: readonly Record<string, any>[]): string | undefined {
   if ((row.skill === 'review' || VOICES_SKILLS.includes(row.skill)) && row.status_source === 'derived') {
-    if (typeof row.findings_file === 'string' && typeof row.findings_from === 'string' && row.findings_file && row.findings_from === row.findings_file) {
+    if (typeof row.findings_file === 'string' && row.findings_file && row.findings_from === row.findings_file) {
       try { return fs.realpathSync(row.findings_file); } catch { return undefined; }
     }
     if (row.skill === 'review') return undefined;
   }
-  if (VOICES_SKILLS.includes(row.skill) && typeof row.findings_from === 'string') {
-    const m = /^the pass (\d+) review row \((.+)\)$/.exec(row.findings_from);
-    if (!m) return undefined;
-    const refPass = Number(m[1]);
-    const refFile = m[2]!;
-    if (!voicesRowMatchesParentReview(row, loopRows, { requireDerivedFile: refFile, requiredPass: refPass })) return undefined;
-    try { return fs.realpathSync(refFile); } catch { return undefined; }
+  const m = VOICES_SKILLS.includes(row.skill) && typeof row.findings_from === 'string' ? /^the pass (\d+) review row \((.+)\)$/.exec(row.findings_from) : null;
+  if (m && voicesRowMatchesParentReview(row, loopRows, { requireDerivedFile: m[2]!, requiredPass: Number(m[1]) })) {
+    try { return fs.realpathSync(m[2]!); } catch { return undefined; }
   }
   return undefined;
 }
@@ -602,15 +591,13 @@ function classifyFindingOpenState(f: Record<string, any>, prior: SeenFinding | u
   const tok = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const actTok = tok(f.action), statusTok = tok(f.status), dispTok = tok(f.disposition);
   const explicitReopenBlocks = isReopenedFinding(f) && f.blocking !== false;
-  const disposedNow = DISPOSITIONS.includes(f.action);
-  const closedNow = disposedNow && actTok !== 'open';
+  const disposedNow = DISPOSITIONS.includes(f.action), closedNow = disposedNow && actTok !== 'open';
   const hydratedInitialOpen = isVerifiedHydrated && !prior?.disposed && f.action === undefined && !explicitReopenBlocks && (statusTok === 'open' || dispTok === 'open');
   const explicitOpenNow = !closedNow && !hydratedInitialOpen && (actTok === 'open' || statusTok === 'open' || dispTok === 'open');
-  const undisposedBlockingReopen = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && !disposedNow && entryBlocks);
-  const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && ((explicitOpenNow && entryBlocks) || undisposedBlockingReopen));
-  const reopenedOrOpen = !closedNow && (explicitReopenBlocks || reopenedPreviouslyClosed || (explicitOpenNow && entryBlocks && (hasConcreteId || !prior?.disposed)));
+  const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && (explicitOpenNow || !disposedNow));
+  const reopenedOrOpen = !closedNow && (explicitReopenBlocks || reopenedPreviouslyClosed || (explicitOpenNow && entryBlocks));
   const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
-  const unrecordedOpen = !disposedNow && ((explicitReopenBlocks && !closedNow) || (explicitOpenNow && entryBlocks && (hasConcreteId || !prior?.disposed)) || reopenedPreviouslyClosed || undisposedAnonAfterClosed);
+  const unrecordedOpen = !disposedNow && ((explicitReopenBlocks && !closedNow) || (explicitOpenNow && entryBlocks) || reopenedPreviouslyClosed || undisposedAnonAfterClosed);
   return { reopenedNow: explicitReopenBlocks || reopenedPreviouslyClosed, disposedNow, reopenedOrOpen, unrecordedOpen, isBlockingEntry: entryBlocks || explicitReopenBlocks };
 }
 
@@ -661,6 +648,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       || (Boolean(options?.clearedPassNumbers?.size) && voicesRowMatchesParentReview(row, loopRows, { clearedPassNumbers: options?.clearedPassNumbers }));
     const rowIsClearedHydrated = Boolean(hydratedFile && rowInClearedPass && options?.clearedFindingFiles?.has(hydratedFile));
     const rowFindings = Array.isArray(row.findings) ? row.findings : [];
+    const seenInRow = new Set<string>();
     for (let findingIdx = 0; findingIdx < rowFindings.length; findingIdx++) {
       const f = rowFindings[findingIdx];
       if (!f || typeof f !== 'object') continue;
@@ -679,12 +667,17 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ? [...seen].find(([, s]) => !s.bareLedgerId && s.locus !== null && s.locus === rowLocus(f) && s.raiser === raiserOf(f.raised_by))?.[0]
         : undefined;
       const hasConcreteId = Boolean(resolvedLedgerId || curFp || same || unboundBareId);
+      const baseAnon = findingIdentity(f);
       const anonReopen = isReopenedFinding(f) && f.blocking !== false;
-      const anonKey = isGateFinding(f) ? '?::gate' : ((typeof f.blocking === 'boolean' ? f.blocking : (f.severity !== undefined ? rowBlocks(f) : (f.action === 'fixed' || f.action === 'auto-fixed' || anonReopen))) || anonReopen ? '?::' : '?::note');
+      const anonBlk = (typeof f.blocking === 'boolean' ? f.blocking : (f.severity !== undefined ? rowBlocks(f) : (f.action === 'fixed' || f.action === 'auto-fixed' || anonReopen))) || anonReopen;
+      const anonKey = isGateFinding(f)
+        ? `${baseAnon}:gate:${typeof f.gate === 'string' ? f.gate.trim() : ''}:${typeof f.gate_id === 'string' ? f.gate_id.trim() : ''}:${anonBlk ? 'blk' : 'note'}`
+        : (anonBlk ? (!hydratedFile && baseAnon === '?::' && seenInRow.has('?::') ? `anon:r${rowIdx}:f${findingIdx}` : baseAnon) : `${baseAnon}:note`);
       const id = resolvedLedgerId
         ?? (unboundBareId
           ? (rowPass !== undefined && curFp ? `bare:p${rowPass}:${unboundBareId}:${curFp}` : `bare:r${rowIdx}:f${findingIdx}:${unboundBareId}`)
-          : (hasConcreteId ? (same ?? findingIdentity(f)) : anonKey));
+          : (hasConcreteId ? (same ?? baseAnon) : anonKey));
+      seenInRow.add(id);
       const prior = qualifiedLedgerId ? demoteConflictingLegacy(id, seen.get(id), f, curFp, seen, [deferred, noted, fixed], unbound, rowIdx, findingIdx) : seen.get(id);
       const classified = typeof f.blocking === 'boolean';
       const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy)
@@ -756,7 +749,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const claimsBlocker = (s: SeenFinding) => s.action === 'open' && !!s.bareLedgerId && (entriesByBareId.get(s.bareLedgerId) ?? []).some(c => c.blocker !== undefined);
   const blockers = [...seen].filter(([k, s]) => s.blocks || (!s.classified && (pairedIds.has(k) || claimsBlocker(s))));
   for (const [k, s] of blockers) {
-    const byFix = !s.enforcedGate && followedIds.has(k);
+    const byFix = !s.gate && followedIds.has(k);
     const byExact = !s.gate && (verifiedClearedIds.has(k) || (!pairedIds.has(k) && s.fromClearedHydrated && !s.fromUnhydratedClearedPass)) && !s.fromUncleanRow;
     if (!s.disposed && !s.reopened && s.action !== 'open' && (byFix || byExact)) { s.disposed = true; fixed.add(k); }
   }

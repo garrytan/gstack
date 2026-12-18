@@ -169,4 +169,64 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     const out = JSON.parse(res.out);
     expect(out.unrecorded).toBe(5);
   });
+
+  test('docs-only --findings derived pass clears when every cited doc file is edited (no phantom pathless blocker)', () => {
+    const f = makeMultiPassRepo('feat-docs-derived-clear', repos);
+    f.commitChange('docs/guide.md', '# Guide\nv1\n', 'add guide doc');
+
+    f.dispatchPass({
+      passNum: 1,
+      roles: FAST_ROLES,
+      findingFile: 'docs/guide.md',
+      blockersByRole: { 'red-team': 1 },
+      logMode: 'derived',
+      converged: false,
+      commitFixBeforeFinish: {
+        file: 'docs/guide.md',
+        content: '# Guide\nv2 fixed accuracy\n',
+        message: 'fix docs/guide.md blocker',
+      },
+    });
+
+    f.dispatchPass({
+      passNum: 2,
+      roles: FAST_ROLES,
+      logMode: 'derived',
+      converged: true,
+    });
+
+    const res = f.summarize();
+    expect(res.status, res.err).toBe(EXIT.ok);
+    expect(res.err).toContain('REVIEW_ELIGIBILITY: mode=strict');
+    const out = JSON.parse(res.out);
+    expect(out.blocking_found).toBe(2);
+    expect(out.fixed).toBe(2);
+    expect(out.unrecorded).toBeUndefined();
+
+    // Negative control: editing a different doc file (docs/other.md) does not clear a blocker on docs/guide.md
+    const neg = makeMultiPassRepo('feat-docs-wrong-file', repos);
+    neg.commitChange('docs/guide.md', '# Guide\nv1\n', 'add guide doc');
+    neg.dispatchPass({
+      passNum: 1,
+      roles: FAST_ROLES,
+      findingFile: 'docs/guide.md',
+      blockersByRole: { 'red-team': 1 },
+      logMode: 'derived',
+      converged: false,
+      commitFixBeforeFinish: {
+        file: 'docs/other.md',
+        content: '# Other\nunrelated doc\n',
+        message: 'edit unrelated doc only',
+      },
+    });
+    neg.dispatchPass({
+      passNum: 2,
+      roles: FAST_ROLES,
+      logMode: 'derived',
+      converged: true,
+    });
+    const negRes = neg.summarize();
+    expect(negRes.status).toBe(EXIT.refused);
+    expect(negRes.err).toContain('REVIEW_UNRECORDED_BLOCKERS');
+  });
 });
