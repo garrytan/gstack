@@ -8,6 +8,9 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { deriveFromFindings } from '../lib/review-evidence';
+import { classifyFindingState, hydrateRowFindings, isRank4Severity } from '../lib/review-finding-state';
+import { doesRecordClearStop, isVerifiedCleanRecord } from '../lib/review-stop-clearing';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -85,9 +88,19 @@ describe('single-owner review policy helper ratchet', () => {
     }
   });
 
-  test('lib/review-evidence.ts owns write-time REVIEW_HYBRID_FINDINGS_REFUSED and registers its result code', () => {
+  test('lib/review-evidence.ts owns write-time REVIEW_HYBRID_FINDINGS_REFUSED and canonical exports behave consistently', () => {
     expect(read('lib/review-evidence.ts')).toContain('REVIEW_HYBRID_FINDINGS_REFUSED');
     expect(read('lib/result-codes-release.ts')).toContain('REVIEW_HYBRID_FINDINGS_REFUSED');
+    expect(isRank4Severity('CRITICAL')).toBe(true);
+    expect(classifyFindingState({ severity: 'CRITICAL', action: 'open' }, { mode: 'disposition' }).isOpen).toBe(true);
+    expect(hydrateRowFindings({ status_source: 'claimed', findings_file: 'missing.jsonl' }).ok).toBe(false);
+    expect(isVerifiedCleanRecord({ status: 'clean', blocking_open: [] })).toBe(true);
+    expect(doesRecordClearStop(
+      { source: 'stop', explicit_human_stop: true, at: '2026-12-18T10:00:00Z', head: '1'.repeat(40), tree: 'a'.repeat(40) },
+      { status: 'clean', head: '2'.repeat(40), tree: 'b'.repeat(40), completed_at: '2026-12-18T10:05:00Z', blocking_open: [] },
+      () => true,
+    )).toBe(false);
+    expect(() => deriveFromFindings({ skill: 'review', findings: [{ id: 'x' }] }, 'missing.jsonl')).toThrow('REVIEW_HYBRID_FINDINGS_REFUSED');
   });
 
   test('consolidated modules stay within their size and headroom ceilings', () => {
