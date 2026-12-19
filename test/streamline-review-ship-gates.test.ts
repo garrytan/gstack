@@ -58,6 +58,7 @@ import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, pro
 import { classifyReviewLogRowStatus, isUnstartedZeroReaderManifest } from '../lib/branch-review-starts';
 import { scan as redactScan } from '../lib/redact-engine';
 import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
+import { withCollectedFindings } from '../lib/review-evidence';
 import { renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { endClosedRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
@@ -3335,4 +3336,143 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).run).toBe('ship-newer-run');
     }
   }, 90_000);
+
+  test('Pass 18 regressions: trailing clean voices_only/read_only/scoped rounds preserve cleared same-head stops while trailing stopped/blocking rounds still block, and withCollectedFindings hydrates derived clean --findings rows with sha256 verification', () => {
+    // 1. Same-head stop cleared by a full clean pass stays cleared after trailing clean voices_only/read_only/scoped rounds,
+    //    while trailing blocking voices_only or trailing stopped rounds still fail closed across all three surfaces.
+    {
+      const f = makeRepo('feat/pass18-same-head-cleared');
+      const c1 = f.commitFiles({ 'src/x.ts': 'export const x = 1;\n' }, 'feat: x1');
+      const sum0 = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      const baseLedger = {
+        v: 1 as const,
+        branch: 'feat/pass18-same-head-cleared',
+        slug: sum0.slug,
+        stops: [{
+          at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree,
+          source: 'cap-refusal' as const, reason: 'stop_budget_exhausted', rounds: 1, cap: 2,
+          unresolved_blockers: ['src/x.ts:1:bug'], evidence_paths: [],
+        }],
+        rounds: [
+          {
+            id: 'r-full-clean', round_kind: 'full' as const, source: 'dispatch' as const,
+            head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z',
+            status: 'clean' as const, blocking_open: [] as string[], evidence_paths: [] as string[],
+          },
+          {
+            id: 'r-voices-clean', round_kind: 'full' as const, source: 'dispatch' as const, voices_only: true,
+            head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:08:00.000Z', completed_at: '2026-12-18T10:08:00.000Z',
+            status: 'clean' as const, blocking_open: [] as string[], evidence_paths: [] as string[],
+          },
+          {
+            id: 'r-ro-clean', round_kind: 'full' as const, source: 'dispatch' as const, read_only: true,
+            head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:09:00.000Z', completed_at: '2026-12-18T10:09:00.000Z',
+            status: 'clean' as const, blocking_open: [] as string[], evidence_paths: [] as string[],
+          },
+          {
+            id: 'r-scoped-clean', round_kind: 'scoped' as const, source: 'dispatch' as const,
+            head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:10:00.000Z', completed_at: '2026-12-18T10:10:00.000Z',
+            status: 'clean' as const, blocking_open: [] as string[], evidence_paths: [] as string[],
+          },
+        ],
+      };
+      fs.writeFileSync(sum0.file, JSON.stringify(baseLedger, null, 2));
+      const clearedSum = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      expect(clearedSum.unresolved_blockers).toEqual([]);
+      const clearedVoices = collectUnclearedAncestorStopBlockers(f.repo, f.env, clearedSum, readBranchRoundLedger(sum0.file, clearedSum.branch, clearedSum.slug));
+      expect(clearedVoices.ok).toBe(true);
+      if (clearedVoices.ok) expect(clearedVoices.entries).toEqual([]);
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(false);
+
+      // Negative control 1a: trailing voices_only round with blocking_open still fails closed across all 3 surfaces
+      const blockingVoiceLedger = structuredClone(baseLedger);
+      blockingVoiceLedger.rounds.push({
+        id: 'r-voices-block', round_kind: 'full', source: 'dispatch', voices_only: true,
+        head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:11:00.000Z', completed_at: '2026-12-18T10:11:00.000Z',
+        status: 'issues_found', blocking_open: ['src/x.ts:1:voice-bug'], evidence_paths: [],
+      } as any);
+      fs.writeFileSync(sum0.file, JSON.stringify(blockingVoiceLedger, null, 2));
+      const blockedVoiceSum = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      expect(blockedVoiceSum.unresolved_blockers).toContain('src/x.ts:1:bug');
+      const blockedVoiceAnc = collectUnclearedAncestorStopBlockers(f.repo, f.env, blockedVoiceSum, readBranchRoundLedger(sum0.file, blockedVoiceSum.branch, blockedVoiceSum.slug));
+      expect(blockedVoiceAnc.ok && blockedVoiceAnc.entries.length > 0).toBe(true);
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(true);
+
+      // Negative control 1b: trailing stopped round after the full clean pass invalidates clearing across all 3 surfaces
+      const trailingStopLedger = structuredClone(baseLedger);
+      trailingStopLedger.rounds.push({
+        id: 'r-later-stop', round_kind: 'full', source: 'dispatch',
+        head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:12:00.000Z', completed_at: '2026-12-18T10:12:00.000Z',
+        status: 'stopped', blocking_open: [], evidence_paths: [],
+      } as any);
+      fs.writeFileSync(sum0.file, JSON.stringify(trailingStopLedger, null, 2));
+      const stoppedSum = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      expect(stoppedSum.unresolved_blockers).toContain('src/x.ts:1:bug');
+      const stoppedAnc = collectUnclearedAncestorStopBlockers(f.repo, f.env, stoppedSum, readBranchRoundLedger(sum0.file, stoppedSum.branch, stoppedSum.slug));
+      expect(stoppedAnc.ok && stoppedAnc.entries.length > 0).toBe(true);
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(true);
+
+      // Negative control 1c: without a full clean pass, trailing clean voices_only/scoped/read_only rounds never clear the stop
+      const noFullLedger = structuredClone(baseLedger);
+      noFullLedger.rounds = noFullLedger.rounds.filter(r => r.id !== 'r-full-clean');
+      fs.writeFileSync(sum0.file, JSON.stringify(noFullLedger, null, 2));
+      const noFullSum = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      expect(noFullSum.unresolved_blockers).toContain('src/x.ts:1:bug');
+      const noFullAnc = collectUnclearedAncestorStopBlockers(f.repo, f.env, noFullSum, readBranchRoundLedger(sum0.file, noFullSum.branch, noFullSum.slug));
+      expect(noFullAnc.ok && noFullAnc.entries.length > 0).toBe(true);
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(true);
+    }
+
+    // 2. withCollectedFindings hydrates derived clean --findings rows (findings_total >= 1) and rejects sha256 tampering
+    {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p18-findings-'));
+      try {
+        const resolvedLine = JSON.stringify({
+          id: 'p1/f1', fingerprint: 'src/x.ts:1:bug', severity: 'CRITICAL',
+          path: 'src/x.ts', line: 1, category: 'bug', action: 'fixed', summary: 'fixed bug',
+        }) + '\n';
+        const fPath = path.join(tmpDir, 'findings.jsonl');
+        fs.writeFileSync(fPath, resolvedLine);
+        const fSha = createHash('sha256').update(Buffer.from(resolvedLine)).digest('hex');
+
+        const derivedCleanRow: Record<string, any> = {
+          skill: 'review', via: 'ship', status: 'clean', status_source: 'derived',
+          completed: true, converged: true, unresolved: 0, issues_found: 1, critical_gaps: 0,
+          findings_total: 1, findings_open: 0, findings_file: fPath, findings_sha256: fSha,
+        };
+        const emptyCleanRow: Record<string, any> = {
+          skill: 'review', via: 'ship', status: 'clean', status_source: 'derived',
+          completed: true, converged: true, unresolved: 0, issues_found: 0, critical_gaps: 0,
+          findings_total: 0, findings_open: 0, findings_file: path.join(tmpDir, 'missing-empty.jsonl'),
+        };
+        withCollectedFindings([derivedCleanRow, emptyCleanRow]);
+        expect(derivedCleanRow.findings_unread).toBeUndefined();
+        expect(derivedCleanRow.findings_from).toBe(fPath);
+        expect(Array.isArray(derivedCleanRow.findings)).toBe(true);
+        expect(derivedCleanRow.findings.length).toBe(1);
+        expect(derivedCleanRow.findings[0].action).toBe('fixed');
+        expect(emptyCleanRow.findings).toBeUndefined();
+        expect(emptyCleanRow.findings_unread).toBeUndefined();
+
+        // Mutating the findings file after logging (even preserving clean/0-open counts) must fail closed on sha256 mismatch
+        const tamperedLine = JSON.stringify({
+          id: 'p1/f-forged', fingerprint: 'src/other.ts:9:forged', severity: 'CRITICAL',
+          path: 'src/other.ts', line: 9, category: 'bug', action: 'fixed', summary: 'forged closure',
+        }) + '\n';
+        fs.writeFileSync(fPath, tamperedLine);
+        const tamperedRow: Record<string, any> = {
+          skill: 'review', via: 'ship', status: 'clean', status_source: 'derived',
+          completed: true, converged: true, unresolved: 0, issues_found: 1, critical_gaps: 0,
+          findings_total: 1, findings_open: 0, findings_file: fPath, findings_sha256: fSha,
+        };
+        withCollectedFindings([tamperedRow]);
+        expect(tamperedRow.findings).toBeUndefined();
+        expect(tamperedRow.findings_from).toBeUndefined();
+        expect(tamperedRow.findings_unread).toContain('sha256');
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
 });

@@ -27,7 +27,7 @@ import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConve
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
-import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, isStrictAncestorStopClearedBy } from './review-convergence-voices';
+import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isSameHeadStopCleared, isStopPermanentWithLedger, isStrictAncestorStopClearedBy } from './review-convergence-voices';
 import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -1353,17 +1353,7 @@ export function readBranchRoundSummary(
     const stopMs = Date.parse(stop.at);
     let clearedLater = false;
     if (sameHead) {
-      const latestMs = latestCompleted ? Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) : Number.NaN;
-      clearedLater = Boolean(
-        latestCompleted
-        && !latestCompleted.read_only
-        && latestCompleted.source !== 'stop'
-        && latestCompleted.round_kind !== 'scoped'
-        && !isVoiceRound(latestCompleted)
-        && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
-        && Number.isFinite(stopMs) && Number.isFinite(latestMs) && latestMs >= stopMs
-        && ((isCleanWithoutOpen(latestCompleted) && !hasSameHeadBlocker(targetHead, targetTree)) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestCompleted.status === 'issues_found')),
-      );
+      clearedLater = isSameHeadStopCleared(stop, authCompleted as unknown as Record<string, any>[], { head: targetHead, tree: targetTree }, env, hasSameHeadBlocker, { allowTransientIssuesFound: true });
     } else if (ancestorStop) {
       clearedLater = authCompleted.some(r => {
         if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
@@ -3299,14 +3289,9 @@ export function unresolvedCapStopAt(
     }
     const latestStop = permanentStop ?? sameRevStops.at(-1);
     const latestIsPermanent = Boolean(permanentStop);
-    const capVoiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
-    const isCapVoiceRound = (r: BranchReviewRound) => Boolean(
-      r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && capVoiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && capVoiceSkillIds.has(r.pass_id)))),
-    );
     const authCompletedAtCap = summary.records.filter(r =>
       isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
     );
-    const latestCompletedAtCap = authCompletedAtCap.at(-1);
     const capTargetTree = tree || summary.revision.tree;
     const capBranchIdHex = createHash('sha256').update(summary.branch).digest('hex');
     const capFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
@@ -3323,21 +3308,10 @@ export function unresolvedCapStopAt(
         || readVoiceOpenBlockersAt(summary.review_log, { head: hl, tree: tl }, c => resolveCommit(cwd, c, ''), capFCtx, env, capBranchIdHex).length > 0
         || hasUnlocatedVoiceBlockerAt(summary.review_log, { head: hl, tree: tl }, c => resolveCommit(cwd, c, ''), capFCtx, env, capBranchIdHex);
     };
-    const latestCompletedMs = latestCompletedAtCap ? Date.parse(latestCompletedAtCap.completed_at ?? latestCompletedAtCap.started_at) : Number.NaN;
-    const latestStopMs = latestStop ? Date.parse(latestStop.at) : Number.NaN;
     const cleanAfterStop = !latestIsPermanent
       && Boolean(latestStop)
       && latestStop!.head === head
-      && Boolean(latestCompletedAtCap)
-      && !latestCompletedAtCap!.read_only
-      && latestCompletedAtCap!.source !== 'stop'
-      && latestCompletedAtCap!.round_kind !== 'scoped'
-      && !isCapVoiceRound(latestCompletedAtCap!)
-      && latestCompletedAtCap!.head === head
-      && (!tree || latestCompletedAtCap!.tree === tree)
-      && Number.isFinite(latestCompletedMs) && Number.isFinite(latestStopMs) && latestCompletedMs >= latestStopMs
-      && isCleanWithoutOpen(latestCompletedAtCap!)
-      && !hasSameHeadBlockerAtCap(head, capTargetTree);
+      && isSameHeadStopCleared(latestStop!, authCompletedAtCap as unknown as Record<string, any>[], { head, tree: capTargetTree }, env, hasSameHeadBlockerAtCap, { allowTransientIssuesFound: false });
     if (latestStop && !cleanAfterStop) {
       const stopRealBlockers = latestStop.unresolved_blockers.filter(b => b && b !== '?::');
       const stopHadLegacyPlaceholder = latestStop.unresolved_blockers.includes('?::');

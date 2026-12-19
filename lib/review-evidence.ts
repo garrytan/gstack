@@ -959,7 +959,17 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
   for (const rec of rows) {
     delete rec.findings_from;
     delete rec.findings_unread;
-    if (rec.status_source !== 'derived' || rec.status === 'clean' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    const emptyDerivedClean = rec.status === 'clean' && rec.converged !== false && Number(rec.findings_total ?? 0) === 0 && Number(rec.issues_found ?? 0) === 0;
+    if (rec.status_source !== 'derived' || emptyDerivedClean || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    if (typeof rec.findings_sha256 === 'string' && rec.findings_sha256) {
+      let actualSha: string;
+      try { actualSha = createHash('sha256').update(readFileSync(rec.findings_file)).digest('hex'); }
+      catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
+      if (actualSha !== rec.findings_sha256) {
+        rec.findings_unread = `its findings file ${rec.findings_file} sha256 no longer matches what the row recorded`;
+        continue;
+      }
+    }
     let read;
     try { read = readJsonl(rec.findings_file); }
     catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }

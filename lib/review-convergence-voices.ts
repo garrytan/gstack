@@ -415,6 +415,52 @@ function makeFallbackReviewLogVoiceBlockerAt(
   };
 }
 
+export function isSameHeadStopCleared(
+  stop: { at: string; head: string; tree: string; reason: string; source?: string; explicit_human_stop?: true; reversible_opt_out?: true; transient_refusal?: true; review_loop?: unknown },
+  rounds: readonly Record<string, any>[],
+  target: { head: string; tree: string },
+  env: NodeJS.ProcessEnv,
+  hasBlockerAt: (head: string, tree: string) => boolean,
+  opts: { allowTransientIssuesFound?: boolean } = {},
+): boolean {
+  const stopMs = Date.parse(stop.at);
+  if (!Number.isFinite(stopMs)) return false;
+  const head = target.head.toLowerCase();
+  const tree = target.tree.toLowerCase();
+  const isStandaloneVoice = (r: Record<string, any>) => Boolean(
+    r.voices_only
+    || (r.source === "review-log" && ((typeof r.log_skill === "string" && VOICE_SKILL_IDS.has(r.log_skill)) || (typeof r.pass_id === "string" && VOICE_SKILL_IDS.has(r.pass_id)))),
+  );
+  const atTargetChrono = rounds
+    .map((r, idx) => ({ r, idx, ms: Date.parse(String(r.completed_at ?? r.started_at ?? "")) }))
+    .filter(({ r }) =>
+      isAuthoritativeForChannel(r, env)
+      && !r.read_only
+      && typeof r.head === "string" && r.head.toLowerCase() === head
+      && (!tree || (typeof r.tree === "string" && r.tree.toLowerCase() === tree))
+      && (r.status === "clean" || r.status === "issues_found" || r.status === "stopped"),
+    )
+    .sort((a, b) => (Number.isFinite(a.ms) && Number.isFinite(b.ms) && a.ms !== b.ms ? a.ms - b.ms : a.idx - b.idx));
+  const fullSubstantive = atTargetChrono.filter(({ r }) =>
+    r.source !== "stop" && r.round_kind !== "scoped" && !isStandaloneVoice(r) && (r.status === "clean" || r.status === "issues_found"),
+  );
+  const latest = fullSubstantive.at(-1);
+  if (!latest || !Number.isFinite(latest.ms) || latest.ms < stopMs) return false;
+  const hasLaterStopped = atTargetChrono.some(({ r, ms, idx }) =>
+    r.status === "stopped"
+    && ((Number.isFinite(ms) && ms > latest.ms) || (Number.isFinite(ms) && ms === latest.ms && idx > latest.idx)),
+  );
+  if (hasLaterStopped) return false;
+  const latestR = latest.r;
+  const latestBlocking = Array.isArray(latestR.blocking_open) ? latestR.blocking_open.filter((b: unknown) => typeof b === "string" && b && b !== "?::") : [];
+  const latestClean = latestR.status === "clean" && latestBlocking.length === 0 && !latestR.unlocated_blocking && !hasBlockerAt(head, tree);
+  if (latestClean) return true;
+  if (opts.allowTransientIssuesFound !== false && (isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestR.status === "issues_found") {
+    return true;
+  }
+  return false;
+}
+
 export function collectUnclearedAncestorStopBlockers(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -462,13 +508,8 @@ export function collectUnclearedAncestorStopBlockers(
     blockerAtCache.set(key, hit);
     return hit;
   };
-  const authCompletedChrono = mergedRounds
-    .map((r, idx) => ({ r, idx, ms: Date.parse(r.completed_at ?? r.started_at) }))
-    .filter(({ r }) => isAuthoritativeForChannel(r, env) && !r.read_only && (r.status === "clean" || r.status === "issues_found" || r.status === "stopped"))
-    .sort((a, b) => (Number.isFinite(a.ms) && Number.isFinite(b.ms) && a.ms !== b.ms ? a.ms - b.ms : a.idx - b.idx))
-    .map(({ r }) => r);
-  const latestCompleted = authCompletedChrono.at(-1);
-  const authCompleted = authCompletedChrono.filter((r) => {
+  const authCompleted = mergedRounds.filter((r) => {
+    if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;
     const rec = r as Record<string, any>;
     if (rec.source === "stop" || rec.round_kind === "scoped" || isStandaloneVoice(rec)) return false;
     return r.status === "clean" || r.status === "issues_found";
@@ -494,21 +535,7 @@ export function collectUnclearedAncestorStopBlockers(
     let cleared = false;
     if (Number.isFinite(stopMs)) {
       if (sameHead) {
-        const latestRec = latestCompleted as Record<string, any> | undefined;
-        const latestMs = latestCompleted ? Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) : Number.NaN;
-        const latestEligible = Boolean(
-          latestCompleted && latestRec
-          && latestRec.source !== "stop" && latestRec.round_kind !== "scoped" && !isStandaloneVoice(latestRec)
-          && latestCompleted.head.toLowerCase() === head && latestCompleted.tree.toLowerCase() === tree
-          && Number.isFinite(latestMs) && latestMs >= stopMs,
-        );
-        const latestClean = latestEligible && latestCompleted!.status === "clean"
-          && Array.isArray(latestCompleted!.blocking_open) && latestCompleted!.blocking_open.length === 0
-          && !latestCompleted!.unlocated_blocking && !hasBlockerAt(latestCompleted!.head, latestCompleted!.tree);
-        cleared = latestEligible && (
-          latestClean
-          || ((isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason)) && latestCompleted!.status === "issues_found")
-        );
+        cleared = isSameHeadStopCleared(s, mergedRounds as unknown as Record<string, any>[], { head, tree }, env, hasBlockerAt, { allowTransientIssuesFound: true });
       } else if (isStrictAncestor) {
         for (const r of authCompleted) {
           const rMs = Date.parse(r.completed_at ?? r.started_at);
