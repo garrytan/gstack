@@ -595,7 +595,7 @@ function deriveFromVerifiedManifest(
   }
   let ledgerOpenBlockers: Array<{ id: string; locus: string | null }> = [];
   try {
-    ledgerOpenBlockers = ledgerBlockers(ledgerFile, requiredLedgerKeys, isVoicesSkill);
+    ledgerOpenBlockers = ledgerBlockers(ledgerFile, requiredLedgerKeys, isVoicesSkill && mf.voices_only !== true);
   } catch (e: any) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: ${e?.message ?? 'cannot verify blockers'}`));
   }

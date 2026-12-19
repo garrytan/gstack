@@ -459,9 +459,11 @@ export function isSameHeadStopCleared(
   const latestClean = latestR.status === "clean" && latestBlocking.length === 0 && !latestR.unlocated_blocking && !hasBlockerAt(head, tree);
   if (latestClean) return true;
   if (opts.allowTransientIssuesFound !== false && latestR.status === "issues_found") {
+    const noPriorCompletedAtTarget = !fullSubstantive.some(({ ms }) => Number.isFinite(ms) && ms <= stopMs);
     const isInterruptedActiveRound = opts.allowInterruptedActiveRound === true
       && stop.source === "cap-refusal"
       && latestR.convergence_mode === true
+      && noPriorCompletedAtTarget
       && /working tree changed during active convergence round/i.test(stop.reason);
     if (isInterruptedActiveRound && latestBlocking.length > 0) return true;
     if (isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) {

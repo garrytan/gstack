@@ -616,12 +616,15 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
 }
 
 function activeLedgers(marker: string): Ledger[] {
-  let pointer: { ledger?: string; custom_ledgers?: unknown[] };
+  let pointer: { ledger?: unknown; custom_ledgers?: unknown };
   try { pointer = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') return []; throw e; }
+  if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer) || typeof pointer.ledger !== 'string' || !pointer.ledger.trim()
+    || (pointer.custom_ledgers !== undefined && (!Array.isArray(pointer.custom_ledgers) || pointer.custom_ledgers.some(x => typeof x !== 'string' || !x.trim())))) {
+    throw new BudgetError('BUDGET_LEDGER_INVALID', resultLine('gstack-ship-budget', 'BUDGET_LEDGER_INVALID', `${marker}: malformed budget marker`), 1);
+  }
   const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const out: Ledger[] = [], seen = new Set<string>();
-  for (const f of [pointer.ledger, ...(Array.isArray(pointer.custom_ledgers) ? pointer.custom_ledgers : [])]) {
-    if (typeof f !== 'string' || !f.trim()) continue;
+  for (const f of [pointer.ledger, ...((pointer.custom_ledgers as string[] | undefined) ?? [])]) {
     try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw e; }
     const k = norm(f);
     if (seen.has(k)) continue;

@@ -4046,4 +4046,179 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(ver.stdout + ver.stderr).toContain('src/f.ts:1:bug');
     }
   }, 60_000);
+
+  test('Pass 25 regressions: latestSubstantive excludes trailing voice/scoped rounds, prior-completed interrupted stop retains dropped blockers, voices_only/Step-11 lead CRITICALs enforced, dangling primary budget marker retained, and repoMatchesFlag rejects nested subgroups', () => {
+    // 1. Trailing clean voices_only round on (H1, T1) never erases blocking_open from full issues_found round R1
+    {
+      const f1 = makeRepo('feat/pass25-trailing-voice');
+      const c1 = f1.commitFiles({ 'src/a.ts': 'export const a = 1;\n' }, 'feat: a1');
+      const sum0 = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/pass25-trailing-voice', slug: sum0.slug,
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'cap-refusal', reason: 'transient network timeout', rounds: 1, cap: 2, unresolved_blockers: ['src/a.ts:1:bug'], evidence_paths: [] }],
+        rounds: [
+          { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-18T10:01:00.000Z', completed_at: '2026-12-18T10:02:00.000Z', status: 'issues_found', blocking_open: ['src/a.ts:1:bug'], evidence_paths: [] },
+          { id: 'v1', pass_id: 'p1-voices', round_kind: 'full', voices_only: true, source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-18T10:03:00.000Z', completed_at: '2026-12-18T10:04:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+      }, null, 2));
+      const sum1 = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      expect(sum1.unresolved_blockers).toContain('src/a.ts:1:bug');
+    }
+
+    // 2. Interrupted active-round cap-refusal AFTER a completed round on (H1, T1) never drops unrepeated stop blockers
+    {
+      const f2 = makeRepo('feat/pass25-prior-completed-stop');
+      const c1 = f2.commitFiles({ 'src/b.ts': 'export const b = 1;\n' }, 'feat: b1');
+      const sum0 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/pass25-prior-completed-stop', slug: sum0.slug,
+        stops: [{ at: '2026-12-18T10:05:00.000Z', head: c1.head, tree: c1.tree, source: 'cap-refusal', reason: 'working tree changed during active convergence round', rounds: 2, cap: 2, unresolved_blockers: ['b1', 'b2'], evidence_paths: [] }],
+        rounds: [
+          { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-18T10:01:00.000Z', completed_at: '2026-12-18T10:02:00.000Z', status: 'issues_found', convergence_mode: true, blocking_open: ['b1', 'b2'], evidence_paths: [] },
+          { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-18T10:06:00.000Z', completed_at: '2026-12-18T10:07:00.000Z', status: 'issues_found', convergence_mode: true, blocking_open: ['b2'], evidence_paths: [] },
+        ],
+      }, null, 2));
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      expect(sum2.unresolved_blockers).toContain('b1');
+      expect(sum2.unresolved_blockers).toContain('b2');
+    }
+
+    // 3. Dedicated voices_only manifest enforces lead-added CRITICAL; shared manifest skips Step-9 lead CRITICAL but enforces new Step-11 lead CRITICAL
+    {
+      const f3 = makeRepo('feat/pass25-voice-lead-crit');
+      const c1 = f3.commitFiles({ 'src/v.ts': 'export const v = 1;\n' }, 'feat: v1');
+      const tLine = `${c1.tree} ${f3.repo}`;
+
+      // 3a. voices_only: true manifest with lead#1 CRITICAL -> refuses clean
+      const voDir = path.join(f3.stateRoot, 'ship-runs', 'p25-vo');
+      fs.mkdirSync(voDir, { recursive: true });
+      const voLed = path.join(voDir, 'review-ledger.jsonl');
+      const voMrg = path.join(voDir, 'merged.jsonl');
+      const voBrief = path.join(voDir, 'ov.brief.md');
+      fs.writeFileSync(voBrief, 'Voice brief\n');
+      const voSha = promptHash('Voice brief\n');
+      appendEvent(voLed, { event: 'rendered', reader: 'outside-voice', file: voBrief, sha256: voSha, tree: tLine });
+      expect(recordSent(voLed, 'outside-voice', 'Voice brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const voOut = path.join(voDir, 'ov.out.txt');
+      const voBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nRecommendation: Ship as-is.\n`;
+      fs.writeFileSync(voOut, voBody);
+      fs.writeFileSync(voMrg, '');
+      const voCol = collectLedger(voLed, 'outside-voice', voBody, voMrg, voOut);
+      const voJudge = path.join(voDir, 'judged.jsonl');
+      const voRows = [{ id: 'lead#1', severity: 'CRITICAL' as const, action: 'keep' as const, reason: 'src/v.ts:1 lead catch' }];
+      fs.writeFileSync(voJudge, voRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(voLed, voCol.lines, voRows, voJudge, voMrg).ok).toBe(true);
+      const voMf = path.join(voDir, 'pass-manifest.json');
+      fs.writeFileSync(voMf, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: voDir, ledger: voLed, merged: voMrg, review_scope: 'frozen',
+        readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: voSha, tree: tLine }],
+      }, null, 2));
+      const voTok = runBin(f3.repo, 'gstack-review-log', ['--start', 'codex-review'], f3.env).stdout.trim();
+      const voFin = runBin(f3.repo, 'gstack-review-log', ['--finish', voTok, '--manifest', voMf, '--payload', JSON.stringify({ skill: 'codex-review', status: 'clean', findings: [] })], f3.env);
+      expect(voFin.status).not.toBe(0);
+      expect(voFin.stdout + voFin.stderr).toContain('REVIEW_STATUS_MISMATCH');
+
+      // 3b. Shared manifest: Step 9 lead#1 CRITICAL before Step 11 voice output allows clean voice; adding new lead#2 CRITICAL in Step 11 judge refuses clean voice
+      const shDir = path.join(f3.stateRoot, 'ship-runs', 'p25-shared');
+      fs.mkdirSync(shDir, { recursive: true });
+      const shLed = path.join(shDir, 'review-ledger.jsonl');
+      const shMrg = path.join(shDir, 'merged.jsonl');
+      const spB = path.join(shDir, 'sp.brief.md');
+      fs.writeFileSync(spB, 'SP brief\n');
+      const spSha = promptHash('SP brief\n');
+      appendEvent(shLed, { event: 'rendered', reader: 'specialist', file: spB, sha256: spSha, tree: tLine });
+      expect(recordSent(shLed, 'specialist', 'SP brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const spOut = path.join(shDir, 'sp.out.txt');
+      const spBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(spOut, spBody);
+      fs.writeFileSync(shMrg, '');
+      const spCol = collectLedger(shLed, 'specialist', spBody, shMrg, spOut);
+      const shJudge = path.join(shDir, 'judged.jsonl');
+      const s9Rows = [{ id: 'lead#1', severity: 'CRITICAL' as const, action: 'keep' as const, reason: 'src/v.ts:1 step9 lead catch' }];
+      fs.writeFileSync(shJudge, s9Rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(shLed, spCol.lines, s9Rows, shJudge, shMrg).ok).toBe(true);
+      const ovB = path.join(shDir, 'ov.brief.md');
+      fs.writeFileSync(ovB, 'OV brief\n');
+      const ovSha = promptHash('OV brief\n');
+      appendEvent(shLed, { event: 'rendered', reader: 'outside-voice', file: ovB, sha256: ovSha, tree: tLine });
+      expect(recordSent(shLed, 'outside-voice', 'OV brief\n', { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOut = path.join(shDir, 'ov.out.txt');
+      fs.writeFileSync(ovOut, voBody);
+      const ovCol = collectLedger(shLed, 'outside-voice', voBody, shMrg, ovOut);
+      const shMf = path.join(shDir, 'pass-manifest.json');
+      fs.writeFileSync(shMf, JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: shDir, ledger: shLed, merged: shMrg, review_scope: 'frozen',
+        readers: [
+          { reader: 'specialist', role: 'specialist', stage: 'specialists', state: 'collected', sha256: spSha, tree: tLine },
+          { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha, tree: tLine },
+        ],
+      }, null, 2));
+      // Step 11 judge runs overwriting shJudge in place carrying forward ONLY Step 9's lead#1 -> Step 11 voice clean succeeds
+      fs.writeFileSync(shJudge, s9Rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(shLed, [...spCol.lines, ...ovCol.lines], s9Rows, shJudge, shMrg).ok).toBe(true);
+      const shTok1 = runBin(f3.repo, 'gstack-review-log', ['--start', 'codex-review'], f3.env).stdout.trim();
+      const shFin1 = runBin(f3.repo, 'gstack-review-log', ['--finish', shTok1, '--manifest', shMf, '--payload', JSON.stringify({ skill: 'codex-review', status: 'clean', findings: [] })], f3.env);
+      expect(shFin1.status, shFin1.stdout + shFin1.stderr).toBe(0);
+      // Now Step 11 judge adds brand-new lead#2 CRITICAL -> Step 11 voice clean refuses
+      const s11Rows = [...s9Rows, { id: 'lead#2', severity: 'CRITICAL' as const, action: 'keep' as const, reason: 'src/v.ts:1 step11 lead catch' }];
+      fs.writeFileSync(shJudge, s11Rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(shLed, [...spCol.lines, ...ovCol.lines], s11Rows, shJudge, shMrg).ok).toBe(true);
+      const shTok2 = runBin(f3.repo, 'gstack-review-log', ['--start', 'codex-review'], f3.env).stdout.trim();
+      const shFin2 = runBin(f3.repo, 'gstack-review-log', ['--finish', shTok2, '--manifest', shMf, '--payload', JSON.stringify({ skill: 'codex-review', status: 'clean', findings: [] })], f3.env);
+      expect(shFin2.status).not.toBe(0);
+      expect(shFin2.stdout + shFin2.stderr).toContain('REVIEW_STATUS_MISMATCH');
+    }
+
+    // 4. Sibling custom close preserves dangling-symlink primary budget marker; malformed {} marker throws BUDGET_LEDGER_INVALID
+    {
+      const f4 = makeRepo('feat/pass25-dangling-primary');
+      f4.commitFiles({ 'src/d.ts': 'export const d = 1;\n' }, 'feat: d1');
+      const customLed = path.join(f4.root, 'custom.json');
+      const recA = path.join(f4.root, 'rec-a.md');
+      const recB = path.join(f4.root, 'rec-b.md');
+      fs.writeFileSync(recA, '# A\n');
+      fs.writeFileSync(recB, '# B\n');
+      expect(runBin(f4.repo, 'gstack-ship-budget', ['start', '--record', recA, '--ledger', customLed, '--token-cap', '50M', '--reading', '1000'], f4.env).status).toBe(0);
+      expect(runBin(f4.repo, 'gstack-ship-budget', ['start', '--record', recB, '--token-cap', '50M', '--reading', '1000'], f4.env).status).toBe(0);
+      const sum4 = readBranchRoundSummary(f4.repo, f4.env, { base: 'main' })!;
+      const marker4 = path.join(path.dirname(sum4.review_log), 'feat-pass25-dangling-primary-ship-budget.json');
+      const primaryPath = JSON.parse(fs.readFileSync(marker4, 'utf8')).ledger as string;
+      fs.unlinkSync(primaryPath);
+      fs.symlinkSync(path.join(f4.root, 'does-not-exist.json'), primaryPath);
+      expect(runBin(f4.repo, 'gstack-ship-budget', ['close', '--record', recA, '--reading', '1100'], f4.env).status).toBe(0);
+      expect(fs.existsSync(marker4)).toBe(true);
+      expect(() => admitReviewStart(marker4, undefined, () => 'tok', f4.env)).toThrow();
+      fs.writeFileSync(marker4, '{}');
+      expect(() => admitReviewStart(marker4, undefined, () => 'tok', f4.env)).toThrow(/BUDGET_LEDGER_INVALID/);
+    }
+
+    // 5. verify --repo owner/repo does not bind to a checkout whose remote is a nested 3-segment subgroup
+    {
+      const f5 = makeRepo('feat/pass25-subgroup-remote');
+      git(f5.repo, ['remote', 'set-url', 'origin', 'https://gitlab.example.com/team/acme/app.git']);
+      const c1 = f5.commitFiles({ 'src/s.ts': 'export const s = 1;\n' }, 'feat: s1');
+      const bodyFile = path.join(f5.root, 'pr-body.md');
+      const receipt = renderReceiptBlock({
+        schema_version: 1, pr: 42, head: c1.head, head_tree: c1.tree, base: 'main', skill_version: '1.113.0.0', checks: { tests: 'pass' },
+      } as any);
+      fs.writeFileSync(bodyFile, `Summary.\n\n<!-- gstack:agent-notes -->\n${receipt}\n`);
+      const env5 = { ...f5.env };
+      delete env5.GSTACK_PROJECT_SLUG;
+      const ver = runBin(f5.repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--repo', 'acme/app', '--head', c1.head, '--branch', 'feat/pass25-subgroup-remote'], env5);
+      // With remote mismatch (3-segment gitlab subgroup != 2-segment acme/app), verify does not treat checkout as owning treeRoot
+      expect(ver.status).toBe(0);
+      // Confirm via a stop under gitlab subgroup slug NOT blocking acme/app (and vice versa):
+      const sum5 = readBranchRoundSummary(f5.repo, env5, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum5.file), { recursive: true });
+      fs.writeFileSync(sum5.file, JSON.stringify({
+        v: 1, branch: 'feat/pass25-subgroup-remote', slug: sum5.slug,
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop', reason: 'stop_critical_defect', rounds: 2, cap: 2, unresolved_blockers: ['src/s.ts:1:other-repo'], evidence_paths: [] }],
+        rounds: [],
+      }, null, 2));
+      const ver2 = runBin(f5.repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--repo', 'acme/app', '--head', c1.head, '--branch', 'feat/pass25-subgroup-remote'], env5);
+      expect(ver2.status, ver2.stdout + ver2.stderr).toBe(0);
+    }
+  }, 60_000);
 });

@@ -911,7 +911,7 @@ function lineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
-export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<string>, excludeLeadAdditions = false): LedgerBlocker[] {
+export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<string>, excludePriorLeadAdditions = false): LedgerBlocker[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
   const read = (file: unknown, what: string): string => {
     try { return fs.readFileSync(String(file), 'utf8'); } catch { return fail(`${what} ${String(file)} is unreadable`); }
@@ -974,14 +974,27 @@ export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<stri
       loci.set(id, lineLocus(line.raw));
     }
   }
+  const priorLeadBlockingIds = new Set<string>();
+  if (allowedReaders && excludePriorLeadAdditions) {
+    const firstAllowedOutputIdx = events.findIndex(e => e.event === 'output' && allowedReaders.has(String(e.reader ?? '')));
+    let lastPriorOkJudgeIdx = -1;
+    for (let i = 0; i < firstAllowedOutputIdx; i += 1) {
+      if (events[i]?.event === 'judge' && events[i]?.ok === true) lastPriorOkJudgeIdx = i;
+    }
+    for (let i = 0; i < lastPriorOkJudgeIdx; i += 1) {
+      const ev = events[i];
+      if (ev?.event === 'judgment' && ev.kind === 'added' && typeof ev.id === 'string' && (rank(ev.to) ?? 0) >= 4) {
+        priorLeadBlockingIds.add(ev.id);
+      }
+    }
+  }
   const verdict = [...events].reverse().find(e => e.event === 'judge');
   if (verdict?.ok === true) {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
       if (excludedIds.has(j.id)) continue;
-      const jReader = typeof (j as any).reader === 'string' ? (j as any).reader : String(j.id ?? '').split('#')[0]!;
-      if (allowedReaders && excludeLeadAdditions && !ranks.has(j.id) && !allowedReaders.has(jReader)) continue;
+      if (allowedReaders && excludePriorLeadAdditions && !ranks.has(j.id) && priorLeadBlockingIds.has(j.id)) continue;
       if (j.duplicate_of) { ranks.delete(j.id); continue; }
       const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', rank(j.severity) ?? 0));
       ranks.set(j.id, dismissed ? rank(j.severity) ?? 0 : Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0));

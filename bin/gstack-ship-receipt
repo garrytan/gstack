@@ -2622,16 +2622,19 @@ function cmdVerify(rest: string[], json: boolean): number {
         ? trimmed
         : (isHostlessPair ? `https://github.com/${trimmed}` : `https://${trimmed}`),
     ).canonical.toLowerCase();
-    const pairSuffix = isHostlessPair ? `/${trimmed.replace(/\.git$/i, '').toLowerCase()}` : '';
+    const pairParts = isHostlessPair ? trimmed.replace(/\.git$/i, '').toLowerCase().split('/') : null;
     const remotesOut = git(['remote'], root);
     if (!remotesOut) return false;
     for (const remoteName of remotesOut.split('\n').map(s => s.trim()).filter(Boolean)) {
       const url = git(['remote', 'get-url', remoteName], root);
       if (!url) continue;
-      const can = canonicalRemote(url).canonical.toLowerCase();
+      const parsed = canonicalRemote(url);
+      const can = parsed.canonical.toLowerCase();
       if (!can) continue;
       if (targetCanonical && can === targetCanonical) return true;
-      if (pairSuffix && can.endsWith(pairSuffix)) return true;
+      if (pairParts && parsed.hosted && parsed.segments.length === 2
+        && parsed.segments[0]!.toLowerCase() === pairParts[0]
+        && parsed.segments[1]!.toLowerCase() === pairParts[1]) return true;
     }
     return false;
   };

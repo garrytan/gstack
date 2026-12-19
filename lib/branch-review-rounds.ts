@@ -1291,19 +1291,27 @@ export function readBranchRoundSummary(
   const completed = records.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped');
   const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
   const latestCompleted = authCompleted.at(-1);
-  const latestSubstantive = authCompleted.findLast(r => r.status === 'clean' || r.status === 'issues_found');
-  const blockerCandidates = new Set<string>();
-  if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
-    for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
-  }
-  for (let i = (latestSubstantive ? authCompleted.lastIndexOf(latestSubstantive) + 1 : 0); i < authCompleted.length; i++) {
-    for (const b of authCompleted[i]!.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
-  }
+  const voiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+  const isVoiceRound = (r: BranchReviewRound) => Boolean(
+    r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
+  );
+  const isFullSubstantive = (r: BranchReviewRound) => !r.read_only && r.source !== 'stop' && r.round_kind !== 'scoped' && !isVoiceRound(r) && (r.status === 'clean' || r.status === 'issues_found');
+  const latestSubstantive = authCompleted.findLast(isFullSubstantive);
   const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
   const optTree = opts.tree && SHA40.test(opts.tree) ? opts.tree.toLowerCase() : '';
   const targetTree = targetHead === rev.head
     ? rev.tree
     : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
+  const blockerCandidates = new Set<string>();
+  if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
+    for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
+  }
+  let postSubstantiveUnlocated = false;
+  for (let i = (latestSubstantive ? authCompleted.lastIndexOf(latestSubstantive) + 1 : 0); i < authCompleted.length; i++) {
+    const r = authCompleted[i]!;
+    for (const b of r.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
+    if (r.unlocated_blocking && r.head === targetHead && (!targetTree || r.tree === targetTree)) postSubstantiveUnlocated = true;
+  }
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
   const resolveCommitForSummary = (c: string) => resolveCommit(cwd, c, '');
@@ -1326,10 +1334,6 @@ export function readBranchRoundSummary(
     sameHeadBlockerCache.set(key, hit);
     return hit;
   };
-  const voiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
-  const isVoiceRound = (r: BranchReviewRound) => Boolean(
-    r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
-  );
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     const sameHead = stop.head === targetHead;
@@ -1350,7 +1354,7 @@ export function readBranchRoundSummary(
     }
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
-  const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(r => r.status === 'clean' || r.status === 'issues_found'), blockerCandidates, targetHead, targetTree, env);
+  const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(isFullSubstantive), blockerCandidates, targetHead, targetTree, env);
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) blockerCandidates.add(b);
   const latestSubstantiveIsAncestor = Boolean(
     latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && ancestorCheck(cwd, latestSubstantive.head, targetHead) !== 'no',
@@ -1360,6 +1364,7 @@ export function readBranchRoundSummary(
   }
   const hasUnlocatedOpen = Boolean(
     hasStableUnlocatedOpen
+    || postSubstantiveUnlocated
     || (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
     || (latestCompleted && latestCompleted.unlocated_blocking && latestCompleted.head === targetHead && latestCompleted.tree === targetTree)
     || hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)

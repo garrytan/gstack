@@ -723,8 +723,8 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   const runDirReal = resolveEffectiveRunDir(run, files);
   const none = (): ExactHeadClearingResult => ({ clearedFileIndices: new Set(), clearedFindingFiles: new Set(), clearedPassNumbers: new Set(), ...(runDirReal ? { runDirReal } : {}) });
   const carriedTreeSha = runStages.carried ? parseTreeSha(runStages.carried.pass_from_tree ?? runStages.carried.from_tree) : '';
-  const carryOkForReviewedTree = Boolean(reviewedTree && carriedTreeSha && carriedTreeSha === reviewedTree.toLowerCase());
-  if (!runDirReal || files.length < 2 || !SHA.test(head) || !runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length || runStages.stale.length || (runStages.carried !== undefined && !carryOkForReviewedTree) || !runStages.bound.length) return none();
+  const carryOk = Boolean(carriedTreeSha && (!reviewedTree || carriedTreeSha === reviewedTree.toLowerCase()));
+  if (!runDirReal || files.length < 2 || !SHA.test(head) || !runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length || runStages.stale.length || (runStages.carried !== undefined && !carryOk) || !runStages.bound.length) return none();
 
   const sinceMs = Date.parse(since);
   const inRunRows = rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && Number.isFinite(rowTimeMs(r)) && (!Number.isFinite(sinceMs) || rowTimeMs(r) >= sinceMs));
@@ -742,22 +742,23 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   const latestRow = latestRows[0]!;
   if (!isVerifiedCleanPassRow(latestRow, runDirReal)) return none();
 
+  const targetTree = reviewedTree ? reviewedTree.toLowerCase() : (carryOk ? carriedTreeSha : '');
   let expectedHead = head.toLowerCase();
   let expectedTree = '';
-  if (reviewedTree) {
-    if (!SHA.test(reviewedTree)) return none();
+  if (targetTree) {
+    if (!SHA.test(targetTree) || (!reviewedTree && !isWorkdirClean(workdir))) return none();
     const rowHead = typeof latestRow.commit_full === 'string' && SHA.test(latestRow.commit_full) ? latestRow.commit_full.toLowerCase() : '';
     if (!rowHead || spawnSync('git', ['merge-base', '--is-ancestor', rowHead, head], { cwd: workdir, timeout: 30_000 }).status !== 0) return none();
-    if (gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${rowHead}^{tree}`]).toLowerCase() !== reviewedTree.toLowerCase()) return none();
+    if (gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${rowHead}^{tree}`]).toLowerCase() !== targetTree) return none();
     expectedHead = rowHead;
-    expectedTree = reviewedTree.toLowerCase();
+    expectedTree = targetTree;
   } else {
     if (!isWorkdirClean(workdir)) return none();
     expectedTree = gitOut(workdir, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]).toLowerCase();
     if (!SHA.test(expectedTree)) return none();
   }
 
-  const stageBoundTree = carryOkForReviewedTree ? carriedTreeSha : parseTreeSha(runStages.tree);
+  const stageBoundTree = carryOk ? carriedTreeSha : parseTreeSha(runStages.tree);
   if (stageBoundTree !== expectedTree || latestRow.commit_full.toLowerCase() !== expectedHead || parseTreeSha(latestRow.tree) !== expectedTree || parseTreeSha(latestRow.wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.start_wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.end_wtree) !== expectedTree) return none();
 
   const baseName = base.replace(/^origin\//, '');

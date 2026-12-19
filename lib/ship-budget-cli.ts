@@ -563,8 +563,8 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
           try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); openCustom.push(ex); } }
           catch { seen.add(k); corruptCustom.push(c); }
         }
-        const primaryOpen = !isPrimary && typeof m?.ledger === 'string' && fs.existsSync(m.ledger)
-          && (() => { try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by; } catch { return true; } })();
+        const primaryOpen = !isPrimary && typeof m?.ledger === 'string' && m.ledger.trim() !== ''
+          && (() => { try { fs.lstatSync(m.ledger); } catch (e: any) { return e?.code !== 'ENOENT'; } try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by; } catch { return true; } })();
         if (!primaryOpen) {
           if (openCustom.length === 0 && corruptCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
           const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe' && !x.stopped)
