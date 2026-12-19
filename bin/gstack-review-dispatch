@@ -1363,22 +1363,25 @@ function main(): number {
       const mf = flag('--manifest');
       let plan: ReturnType<typeof readManifest> | undefined;
       try { plan = mf ? readManifest(mf) : undefined; } catch (e) { process.stderr.write(`gstack-review-dispatch collect: ${(e as Error).message}; native FIXABLE collects as CRITICAL\n`); }
+      const activePlanReader = plan
+        ? (plan.readers.find(x => !x.quarantined && !x.superseded_by && (x.reader === reader || readerKey(x.role, x.name, x.slice) === reader))?.reader ?? reader)
+        : reader;
       const effectiveTree = refusalWithoutTree && tree && !tree.ok ? undefined : tree;
       const r = collect(ledger, reader, output, merged, path.resolve(outFile!), unavailable, effectiveTree, fixableRaises(plan && path.resolve(plan.ledger) === path.resolve(ledger) ? plan.plan_lines : undefined), outside);
       if (effectiveTree && !effectiveTree.ok) {
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `reviewed another tree: ${effectiveTree.reported}` }); writeManifest(mf, plan); }
+        if (mf && plan) { markReader(plan, activePlanReader, 'failed', { output: outFile, error: `reviewed another tree: ${effectiveTree.reported}` }); writeManifest(mf, plan); }
         process.stdout.write(wrongTree(reader, effectiveTree));
         return EXIT.fail;
       }
       if (r.incompleteInput) {
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `missing required input: ${r.incompleteInput}` }); writeManifest(mf, plan); }
+        if (mf && plan) { markReader(plan, activePlanReader, 'failed', { output: outFile, error: `missing required input: ${r.incompleteInput}` }); writeManifest(mf, plan); }
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} missing_required_input=${JSON.stringify(r.incompleteInput)} (the reader reported a missing or unreadable required review input; nothing merged; verify reports this brief NOT_COLLECTED and OUTPUT NOT_REVIEWED)\n`);
         return EXIT.fail;
       }
       if (unavailable !== undefined) { process.stdout.write(`COLLECT_UNAVAILABLE: reader=${reader} sha256=${r.sha} reason=${JSON.stringify(unavailable)} (missing outside coverage: unavailable, never clean)\n`); return EXIT.ok; }
       if (!r.review && r.returnedRefusal) {
         const errPrefix = r.returnedRefusal.code === 'cyber_policy_refused' ? 'returned_refusal (refused under cyber_policy)' : 'returned_refusal';
-        if (mf && plan) { markReader(plan, reader, 'failed', { output: outFile, error: `${errPrefix}: ${r.returnedRefusal.reason}` }); writeManifest(mf, plan); }
+        if (mf && plan) { markReader(plan, activePlanReader, 'failed', { output: outFile, error: `${errPrefix}: ${r.returnedRefusal.reason}` }); writeManifest(mf, plan); }
         const nextAction = DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal;
         const passId = typeof rendered?.pass === 'string' && rendered.pass.trim() ? rendered.pass.trim() : (plan?.pass ?? 'none');
         const briefSha = typeof rendered?.sha256 === 'string' ? rendered.sha256 : 'none';

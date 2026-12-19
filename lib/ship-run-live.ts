@@ -22,7 +22,7 @@ import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { withCollectedFindings } from './review-evidence';
 import { ledgerBlockers, mayBeUnavailable, verify as verifyReviewLedger } from './review-ledger';
 import { spawnSync } from './spawn-sync';
-import { isRetiredChildLedger, mutateLedger } from './ship-budget';
+import { isRetiredChildLedger, mutateLedger, parseBudgetMarker } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
 
@@ -357,32 +357,24 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
   for (const pDir of projectDirs) {
     for (const suffix of suffixes) {
       for (const mf of files(pDir, suffix)) {
-        const marker = json(mf);
-        const primary = marker && !Array.isArray(marker) && typeof marker.ledger === 'string' && marker.ledger.trim() ? marker.ledger.trim() : '';
-        if (!marker || !primary) {
-          unreadableMarker = true;
-          continue;
-        }
-        const candidates = [primary];
-        if (Array.isArray(marker.custom_ledgers)) {
-          for (const c of marker.custom_ledgers) {
-            if (typeof c === 'string' && c.trim()) candidates.push(c.trim());
-            else unreadableMarker = true;
-          }
-        } else if (marker.custom_ledgers !== undefined) {
-          unreadableMarker = true;
-        }
-        for (const customFile of candidates) {
+        let parsed: ReturnType<typeof parseBudgetMarker>;
+        try { parsed = parseBudgetMarker(mf); } catch { unreadableMarker = true; continue; }
+        if (!parsed) continue;
+        for (const customFile of [parsed.ledger, ...parsed.custom_ledgers]) {
           let key: string;
           try { key = fs.realpathSync(customFile); } catch { key = path.resolve(customFile); }
           if (seenLedgerFiles.has(key)) continue;
-          let targetExists = false;
-          try { fs.lstatSync(customFile); targetExists = true; } catch (e: any) {
+          let st: fs.Stats | null = null;
+          try { st = fs.lstatSync(customFile); } catch (e: any) {
             if (e?.code !== 'ENOENT') unreadableMarker = true;
           }
-          if (!targetExists) continue;
+          if (!st) continue;
+          if (st.isSymbolicLink() || !st.isFile()) {
+            unreadableMarker = true;
+            continue;
+          }
           const l = json(customFile);
-          if (l?.kind !== 'gstack-ship-budget') {
+          if (l?.kind !== 'gstack-ship-budget' || l?.schema_version !== 1) {
             unreadableMarker = true;
             continue;
           }

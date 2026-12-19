@@ -551,9 +551,25 @@ function deriveFromVerifiedManifest(
   }
   const expectedTree = normTreeSha(start?.wtree) ?? normTreeSha(env.GSTACK_STAMP_TREE);
   const activeReaders = (mf.readers as any[]).filter(r => record(r) && !r.quarantined && !r.superseded_by && !r.prompt_file);
-  const requiredReaders = activeReaders.filter(r => isVoicesSkill ? r.stage === 'voices' : (r.stage !== 'voices' || r.state !== 'planned'));
+  const isOutsideReader = (r: any): boolean => String(r.role) === 'outside-voice' || mayBeUnavailable(String(r.reader));
+  const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
+  const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
+  const claimsCompletedOutside = skillName === 'codex-review'
+    || skillName === 'outside-voice'
+    || rec.outside_status === 'completed'
+    || (Boolean(rawSource) && !isExplicitNative && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
+    || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
+  const isOutsideOnlyRow = isVoicesSkill && (skillName === 'codex-review' || skillName === 'outside-voice' || (Boolean(rawSource) && !isExplicitNative));
+  const isNativeOnlyRow = isVoicesSkill && isExplicitNative && !claimsCompletedOutside;
+  const allVoiceReaders = activeReaders.filter(r => r.stage === 'voices');
+  const requiredReaders = isVoicesSkill
+    ? (isOutsideOnlyRow
+      ? allVoiceReaders.filter(isOutsideReader)
+      : (isNativeOnlyRow ? allVoiceReaders.filter(r => !isOutsideReader(r)) : allVoiceReaders))
+    : activeReaders.filter(r => r.stage !== 'voices' || r.state !== 'planned');
   if (requiredReaders.length === 0) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: no active readers for ${skillName}`));
+    const why = isOutsideOnlyRow ? 'no matched outside-voice reader' : (isNativeOnlyRow ? `no matched native reader for ${skillName}` : `no active readers for ${skillName}`);
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: ${why}`));
   }
   const normBriefReader = (name: string) => name.replace(/@\d+$/, '');
   const latestBriefStatus = new Map<string, string>();
@@ -566,20 +582,16 @@ function deriveFromVerifiedManifest(
       : String(r.reader).replace(/#[1-9]\d*$/, '');
     return latestBriefStatus.get(String(r.reader)) ?? latestBriefStatus.get(rKey);
   };
-  const isOutsideReader = (r: any): boolean => String(r.role) === 'outside-voice' || mayBeUnavailable(String(r.reader));
   const matchedRequired = requiredReaders.filter(r => briefStatusOf(r) === 'MATCH');
   const missingOutsideReaders = requiredReaders.filter(r => isOutsideReader(r) && briefStatusOf(r) === 'UNAVAILABLE');
   if (matchedRequired.length === 0) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has zero matched required readers (${missingOutsideReaders.map(r => `${String(r.reader)}:UNAVAILABLE`).join(', ') || 'none matched'}); cannot certify ${skillName}`));
   }
-  if ((skillName === 'adversarial-review' || skillName === 'edge-case-audit') && !matchedRequired.some(r => !isOutsideReader(r))) {
+  if (!isOutsideOnlyRow && (skillName === 'adversarial-review' || skillName === 'edge-case-audit')
+    && !(claimsCompletedOutside && allVoiceReaders.every(isOutsideReader))
+    && !matchedRequired.some(r => !isOutsideReader(r))) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has no matched native reader for ${skillName}`));
   }
-  const claimsCompletedOutside = skillName === 'codex-review'
-    || skillName === 'outside-voice'
-    || rec.outside_status === 'completed'
-    || (typeof rec.source === 'string' && rec.source !== 'in-host' && rec.source !== 'claude' && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
-    || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
   if (claimsCompletedOutside && (missingOutsideReaders.length > 0 || !matchedRequired.some(isOutsideReader))) {
     const why = missingOutsideReaders.length > 0 ? `outside-voice:UNAVAILABLE (${missingOutsideReaders.map(r => String(r.reader)).join(', ')})` : 'no matched outside-voice reader';
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has ${why}; cannot certify completed outside coverage for ${skillName}`));

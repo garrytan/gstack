@@ -327,13 +327,19 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     return { outcome: { stdout: lines, exit: exitFor(h.status) }, post: { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } } };
   });
   if (res.post) {
-    for (const cf of res.post.childLedgers) {
-      try {
-        fs.lstatSync(cf);
-        mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = res.post!.reconciledAt; if (!c.superseded_by) c.superseded_by = res.post!.run; });
-      } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+    const childErrors: unknown[] = [];
+    try {
+      for (const cf of res.post.childLedgers) {
+        try {
+          const st = fs.lstatSync(cf);
+          if (st.isSymbolicLink() || !st.isFile()) { childErrors.push(budgetError('BUDGET_LEDGER_INVALID', `${cf}: child ledger must be a regular file`)); continue; }
+          mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = res.post!.reconciledAt; if (!c.superseded_by) c.superseded_by = res.post!.run; });
+        } catch (e: any) { if (e?.code !== 'ENOENT') childErrors.push(e); }
+      }
+    } finally {
+      pointMarker(res.post.marker, res.post.ledger);
     }
-    pointMarker(res.post.marker, res.post.ledger);
+    if (childErrors.length) throw childErrors[0];
   }
   return res.outcome;
 }

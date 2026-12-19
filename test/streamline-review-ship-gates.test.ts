@@ -4819,4 +4819,105 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(beforeLedger);
     }
   }, 60_000);
+
+  test('Pass 32 regressions: per-voice adversarial-review rows scope blockers by voice class, outside-voice-only manifest certifies outside adversarial-review row, and collectMarkerLedgers rejects symlinked markers and invalid schema_version', () => {
+    // 1. Mixed voices manifest: adversarial-native clean + outside-voice CRITICAL blocker -> native row (source:'in-host') logs clean, while outside row (source:'host-subagent') refuses clean
+    {
+      const f1 = makeRepo('feat/pass32-per-voice');
+      const c1 = f1.commitFiles({ 'src/pv.ts': 'export const pv = 1;\n' }, 'feat: pv');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p32-pv');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const anB = path.join(outDir, 'an.brief.md');
+      const ovB = path.join(outDir, 'ov.brief.md');
+      fs.writeFileSync(anB, 'AN brief\n');
+      fs.writeFileSync(ovB, 'OV brief\n');
+      const anSha = promptHash('AN brief\n');
+      const ovSha = promptHash('OV brief\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'adversarial-native', file: anB, sha256: anSha, tree: tLine });
+      expect(recordSent(ledger, 'adversarial-native', 'AN brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const anOut = path.join(outDir, 'an.out.txt');
+      const anBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(anOut, anBody);
+      fs.writeFileSync(merged, '');
+      const anCol = collectLedger(ledger, 'adversarial-native', anBody, merged, anOut);
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovB, sha256: ovSha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice', 'OV brief\n', { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOut = path.join(outDir, 'ov.out.txt');
+      const ovBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=1 at=src/pv.ts:1\n${JSON.stringify({ severity: 'CRITICAL', path: 'src/pv.ts', line: 1, category: 'bug', summary: 'outside bug', fix: 'fix' })}\n`;
+      fs.writeFileSync(ovOut, ovBody);
+      const ovCol = collectLedger(ledger, 'outside-voice', ovBody, merged, ovOut);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      const jRows = ovCol.lines.map(l => ({ id: l.id, action: 'keep' as const, severity: 'CRITICAL' as const, reason: 'confirmed' }));
+      fs.writeFileSync(jFile, jRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(ledger, [...anCol.lines, ...ovCol.lines], jRows, jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [
+          { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: anSha, tree: tLine },
+          { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha, tree: tLine },
+        ],
+      }, null, 2));
+      const tokNat = runBin(f1.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f1.env).stdout.trim();
+      const okNat = runBin(f1.repo, 'gstack-review-log', ['--finish', tokNat, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', source: 'in-host', status: 'clean', findings: [] })], f1.env);
+      expect(okNat.status, okNat.stdout + okNat.stderr).toBe(0);
+      const tokOut = runBin(f1.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f1.env).stdout.trim();
+      const badOut = runBin(f1.repo, 'gstack-review-log', ['--finish', tokOut, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', source: 'host-subagent', outside_status: 'completed', status: 'clean', findings: [] })], f1.env);
+      expect(badOut.status).not.toBe(0);
+      expect(badOut.stdout + badOut.stderr).toContain('REVIEW_STATUS_MISMATCH');
+    }
+
+    // 2. Outside-voice-only manifest certifies adversarial-review row with source:'host-subagent' cleanly
+    {
+      const f2 = makeRepo('feat/pass32-ov-only');
+      const c1 = f2.commitFiles({ 'src/ov.ts': 'export const ov = 1;\n' }, 'feat: ov');
+      const outDir = path.join(f2.stateRoot, 'ship-runs', 'p32-ov');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f2.repo}`;
+      const ovB = path.join(outDir, 'ov.brief.md');
+      fs.writeFileSync(ovB, 'OV brief\n');
+      const ovSha = promptHash('OV brief\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovB, sha256: ovSha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice', 'OV brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOut = path.join(outDir, 'ov.out.txt');
+      const ovBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nRecommendation: Ship as-is.\n`;
+      fs.writeFileSync(ovOut, ovBody);
+      fs.writeFileSync(merged, '');
+      collectLedger(ledger, 'outside-voice', ovBody, merged, ovOut);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile, '');
+      expect(recordJudgment(ledger, [], [], jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha, tree: tLine }],
+      }, null, 2));
+      const tok = runBin(f2.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f2.env).stdout.trim();
+      const ok = runBin(f2.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', source: 'host-subagent', outside_status: 'completed' })], f2.env);
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    }
+
+    // 3. Symlinked budget marker pointing to valid JSON with nonexistent ledger still holds liveRun & blocks endClosedRun
+    {
+      const f3 = makeRepo('feat/pass32-sym-marker');
+      f3.commitFiles({ 'src/sm.ts': 'export const sm = 1;\n' }, 'feat: sm');
+      const sum3 = readBranchRoundSummary(f3.repo, f3.env, { base: 'main' })!;
+      const markerDir = path.dirname(sum3.review_log);
+      fs.mkdirSync(markerDir, { recursive: true });
+      const target = path.join(f3.root, 'fake-marker.json');
+      fs.writeFileSync(target, JSON.stringify({ ledger: path.join(f3.root, 'missing-ledger.json') }) + '\n');
+      const marker3 = path.join(markerDir, 'feat-pass32-sym-marker-ship-budget.json');
+      fs.symlinkSync(target, marker3);
+      const live = liveRun(f3.stateRoot, Date.now(), f3.env);
+      expect(live.live).toContain('unreadable budget marker');
+      const runMarker = path.join(f3.repo, '.git', 'gstack-ship-run');
+      fs.writeFileSync(runMarker, 'run=ship-p32\nbranch=feat/pass32-sym-marker\nstate=open\nstarted_at=2026-12-18T10:00:00.000Z\n');
+      expect(endClosedRun(fs.realpathSync(f3.repo), f3.stateRoot, f3.env)).toBeNull();
+    }
+  }, 60_000);
 });
