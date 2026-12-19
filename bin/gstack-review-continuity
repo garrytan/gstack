@@ -12,7 +12,6 @@
  *   verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
  *   metrics      [--base <ref>] [--branch <name>] [--input <path>] [--cutoff <iso>] [--json]
  */
-import * as path from 'node:path';
 import { formatChangeMetricsScorecard, projectRepoChangeMetrics } from '../lib/change-metrics';
 import { EXIT } from '../lib/headless-artifacts';
 import {
@@ -75,10 +74,9 @@ function main(): number {
       if (o['--input'] !== undefined && (o['--base'] !== undefined || o['--branch'] !== undefined)) throw new Error('--input cannot be combined with --base or --branch');
       const cwd = o['--input'] !== undefined ? process.cwd() : repoRoot();
       if (!cwd) { process.stderr.write('gstack-review-continuity: must run inside a git repository\n'); return EXIT.fail; }
-      const res = projectRepoChangeMetrics(cwd, process.env, { base: o['--base'], branch: o['--branch'], inputPath: o['--input'] !== undefined ? path.resolve(cwd, o['--input']) : undefined, cutoffUtc: o['--cutoff'] });
+      const res = projectRepoChangeMetrics(cwd, process.env, { base: o['--base'], branch: o['--branch'], inputPath: o['--input'], cutoffUtc: o['--cutoff'] });
       if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
-      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : formatChangeMetricsScorecard(res.summary) + '\n');
-      return EXIT.ok;
+      process.stdout.write((json ? JSON.stringify(res, null, 2) : formatChangeMetricsScorecard(res.summary)) + '\n'); return EXIT.ok;
     } catch (e: unknown) { process.stderr.write(`gstack-review-continuity: ${(e as Error)?.message ?? String(e)}\n`); return EXIT.usage; }
   }
   const root = repoRoot();
@@ -166,7 +164,6 @@ function main(): number {
       process.stdout.write(json ? JSON.stringify(ev, null, 2) + '\n' : formatTaskContinuityLine(ev) + '\n');
       return EXIT.ok;
     }
-
     process.stderr.write(`gstack-review-continuity: unknown subcommand '${cmd}'\n`);
     return EXIT.usage;
   } catch (e: unknown) {

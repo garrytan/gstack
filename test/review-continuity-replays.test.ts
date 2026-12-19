@@ -857,7 +857,7 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       objective_id: 'garrytan/gstack#9999',
       repo: 'garrytan/gstack',
       outcome: 'merged',
-      attempts: [],
+      attempts: [{ pr_number: 9999, branch: 'feat/timing-check', state: 'merged', supersedes_pr: null, created_at_utc: tc.start_utc, closed_or_merged_at_utc: tc.end_utc, review_passes: 1, stop_reasons: [], list_usd: 12, charged_usd: 0.3 }],
       timestamps: {
         t_intent_or_first_edit_utc: tc.start_utc,
         t_complete_or_censor_utc: tc.end_utc,
@@ -871,6 +871,9 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       missing_fields: [],
     };
     expect(validateWholeChangeRecord(validRec)).toEqual({ ok: true, errors: [] });
+    expect(validateWholeChangeRecord({ ...validRec, attempts: [] }).errors).toContain('outcome_evidence_mismatch');
+    expect(validateWholeChangeRecord({ ...validRec, attempts: [{ ...validRec.attempts[0]!, state: 'open' }] }).errors).toContain('outcome_evidence_mismatch');
+    expect(validateWholeChangeRecord({ ...validRec, attempts: [validRec.attempts[0]!, validRec.attempts[0]!] }).errors).toContain('duplicate_pr_in_record');
 
     // Negative controls: double-counted wait, unexplained gap folded into avoidable, coerced missing timestamp, unknown treated as green
     const doubleCounted = structuredClone(validRec);
@@ -1053,13 +1056,12 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(unkSum.timing_totals_s.total_elapsed_s).toBeNull();
     expect(unkSum.timing_totals_s.unexplained_gap_s).toBeNull();
 
-    // 4. Reverted competing risk lowers completion probability; re-landed reverted PR supersedes to merged; duplicate repo#pr rows unify
+    // 4. Reverted competing risk lowers completion probability; re-landed reverted PR supersedes to merged; duplicate repo#pr fails closed
     const revRecs = linkObjectiveLineages([
       { pr_number: 30, branch: 'rev', state: 'reverted', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T00:00:00Z', closed_or_merged_at_utc: '2026-12-18T00:10:00Z' },
       { pr_number: 31, branch: 'ok', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T00:00:00Z', closed_or_merged_at_utc: '2026-12-18T00:20:00Z' },
       { pr_number: 32, branch: 'reland-1', state: 'reverted', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T00:00:00Z', closed_or_merged_at_utc: '2026-12-18T00:05:00Z' },
       { pr_number: 33, branch: 'reland-2', state: 'merged', repo: 'r/x', supersedes_pr: 32, t_intent_or_first_edit_utc: '2026-12-18T00:06:00Z', closed_or_merged_at_utc: '2026-12-18T00:30:00Z' },
-      { pr_number: 33, branch: 'reland-2', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T00:07:00Z', closed_or_merged_at_utc: '2026-12-18T00:30:00Z' },
     ]);
     expect(revRecs).toHaveLength(3);
     expect(revRecs.find((r) => r.attempts.some((a) => a.pr_number === 33))!.outcome).toBe('merged');
@@ -1086,11 +1088,10 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(shLinked[0]!.attempts.map((a) => a.list_usd)).toEqual([40, 25]);
     expect(shLinked[0]!.attempts.map((a) => a.charged_usd)).toEqual([1.2, 0.8]);
 
-    const [dupPr] = linkObjectiveLineages([
+    expect(() => linkObjectiveLineages([
       { pr_number: 33, branch: 'b', state: 'merged', repo: 'r/x', list_usd: 25, charged_usd: 0.5 },
       { pr_number: 33, branch: 'b', state: 'merged', repo: 'r/x', list_usd: 25, charged_usd: 0.5 },
-    ]);
-    expect(dupPr!.cost).toEqual({ list_usd: 25, charged_usd: 0.5 });
+    ])).toThrow(/duplicate attempt for PR/);
 
     const [unobsSucc] = linkObjectiveLineages([
       { pr_number: 51, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: 2 } } as any },
@@ -1177,30 +1178,15 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(validateWholeChangeRecord({ ...mixedOk!, attempts: [{ ...mixedOk!.attempts[0]!, list_usd: -5 }] }).errors).toContain('invalid_cost');
     expect(validateWholeChangeRecord({ ...shLinked[0]!, timestamps: { ...shLinked[0]!.timestamps, t_merged_utc: 'bad' } }).errors).toContain('invalid_timestamp');
 
-    // Duplicate PR safety: preserves focused flag, state precedence, non-null cost, distinct branches with shared PR, and rejects conflicting cost / non-monotonic shadow
-    const [dupSafe] = linkObjectiveLineages([
-      { pr_number: 90, branch: 'f', state: 'merged', repo: 'r/x', created_at_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-01-01T01:00:00Z', list_usd: 25, focused_verdict_unknown_treated_as_green: 1 },
-      { pr_number: 90, branch: 'f', state: 'open', repo: 'r/x', created_at_utc: '2026-01-01T02:00:00Z', list_usd: null, focused_verdict_unknown_treated_as_green: 0 },
-    ]);
-    expect(dupSafe!.outcome).toBe('merged');
-    expect(dupSafe!.cost.list_usd).toBe(25);
-    expect(validateWholeChangeRecord(dupSafe!).ok).toBe(false);
+    // Duplicate PR and duplicate pre-PR branch attempts fail closed instead of merging conflicting snapshots
     expect(() => linkObjectiveLineages([
-      { pr_number: 91, branch: 'f', state: 'open', repo: 'r/x', list_usd: 25 },
-      { pr_number: 91, branch: 'f', state: 'merged', repo: 'r/x', list_usd: 10 },
-    ])).toThrow(/conflicting/);
-    // Same (repo, pr_number) with renamed branch or refs/heads/ prefix deduplicates instead of double-counting, and rejects conflicting spend
-    const [renamedPr] = linkObjectiveLineages([
-      { pr_number: 92, branch: 'refs/heads/feat/a', state: 'open', repo: 'r/x', task_id: 'T-SH', list_usd: 40, review_passes: 2 },
-      { pr_number: 92, branch: 'feat/a-renamed', state: 'merged', repo: 'r/x', task_id: 'T-SH', list_usd: 40, review_passes: 2 },
-    ]);
-    expect(renamedPr!.attempts).toHaveLength(1);
-    expect(renamedPr!.cost.list_usd).toBe(40);
-    expect(renamedPr!.retries.total_review_passes).toBe(2);
+      { pr_number: 90, branch: 'f', state: 'open', repo: 'r/x', list_usd: 25 },
+      { pr_number: 90, branch: 'f', state: 'merged', repo: 'r/x', list_usd: 25 },
+    ])).toThrow(/duplicate attempt for PR/);
     expect(() => linkObjectiveLineages([
-      { pr_number: 92, branch: 'old', state: 'open', repo: 'r/x', task_id: 'T-SH', list_usd: 80 },
-      { pr_number: 92, branch: 'new', state: 'merged', repo: 'r/x', task_id: 'T-SH', list_usd: 20 },
-    ])).toThrow(/conflicting/);
+      { pr_number: null, branch: 'refs/heads/feat/pre', state: 'open', repo: 'r/x', list_usd: 10 },
+      { pr_number: null, branch: 'feat/pre', state: 'closed_abandoned', repo: 'r/x', list_usd: 20 },
+    ])).toThrow(/duplicate pre-PR attempt/);
 
     // Continuity predecessor_branch is marked superseded so abandoned successor does not flip to open_right_censored
     const [contSup] = linkObjectiveLineages([
@@ -1213,6 +1199,7 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
   describe.skipIf(process.platform === 'win32')('live cross-branch continuity metrics and strict CLI/input negative guards', () => {
     test('carried review_passes, monotonic & negative shadow costs, strict --input/CLI guards, and tampered continuity fail closed', () => {
       const fx = makeRepoFixture('feat/live-pred');
+      fx.git('remote', 'set-url', 'origin', 'https://github.com/garrytan/gstack.git');
       fx.commitFile('src/a.ts', 'export const x = 1;\n', 'feat: pred');
       fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed' }] });
       fx.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
@@ -1243,10 +1230,10 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
         expect(liveCarry.records[0]!.timing.total_elapsed_s).toBe(7200);
       }
 
-      // Pre-start live --cutoff excludes objectives not yet started at cutoff (zero records, no batch crash)
+      // Retrospective live --cutoff before observed shadow timestamps fails closed
       const preStartCut = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2025-01-01T00:00:00Z' });
-      expect(preStartCut.ok).toBe(true);
-      if (preStartCut.ok) expect(preStartCut.records).toHaveLength(0);
+      expect(preStartCut.ok).toBe(false);
+      if (!preStartCut.ok) expect(preStartCut.error).toMatch(/retrospective --cutoff/);
 
       // 2 carried + 1 local round -> total_review_passes=3; predL=80 + curL=120 -> 120
       fs.writeFileSync(predSf, mkShadow('feat/live-pred', 2, 80, '2026-12-18T01:00:00Z'));
@@ -1362,49 +1349,21 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     }, 30_000);
   });
 
-  test('pre-dedup ordering, shadow field-merge & HWM, scoped reused branches, URL/parse_errors, envelope, outcomes, --cutoff censoring, and non-overlapping shadow active time', () => {
-    // 1. Pre-dedup ordering: open(10) -> closed_superseded(25) merges cleanly; missing created_at_utc + merged merges cleanly; late supersedes_pr merges before DAG sort
-    const [openToSup] = linkObjectiveLineages([
-      { pr_number: 10, branch: 'a', state: 'open', objective_id: 'O-D1', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T01:00:00Z', cost: { decision_point_cumulative_list_usd: 10 } } as any },
-      { pr_number: 10, branch: 'a', state: 'closed_superseded', objective_id: 'O-D1', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T02:00:00Z', cost: { decision_point_cumulative_list_usd: 25 } } as any },
-      { pr_number: 11, branch: 'b', state: 'merged', objective_id: 'O-D1', supersedes_pr: 10, repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T03:00:00Z', cost: { decision_point_cumulative_list_usd: 40 } } as any },
+  test('lineage ordering, monotonic shadow HWM, scoped reused branches, envelope/prebuilt checks, prospective --cutoff, and non-overlapping shadow active time', () => {
+    // 1. Out-of-order supersession DAG sorts predecessors before successors, checks cumulative shadow monotonicity, and explicit null overrides shadow
+    const [dagMon] = linkObjectiveLineages([
+      { pr_number: 11, branch: 'b', state: 'merged', objective_id: 'O-D1', supersedes_pr: 10, repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T03:00:00Z', cost: { decision_point_cumulative_list_usd: 40, decision_point_cumulative_charged_usd: 1.2 } } as any },
+      { pr_number: 10, branch: 'a', state: 'closed_superseded', objective_id: 'O-D1', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T02:00:00Z', cost: { decision_point_cumulative_list_usd: 25, decision_point_cumulative_charged_usd: 0.8 } } as any },
     ]);
-    expect(openToSup!.cost.list_usd).toBe(40);
-    const [openNoCrToMerged] = linkObjectiveLineages([
-      { pr_number: 12, branch: 'a', state: 'open', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T10:30:00Z', cost: { decision_point_cumulative_list_usd: 10 } } as any },
-      { pr_number: 12, branch: 'a', state: 'merged', repo: 'r/x', created_at_utc: '2026-01-01T10:00:00Z', closed_or_merged_at_utc: '2026-01-01T11:00:00Z', shadow: { recorded_at_utc: '2026-01-01T11:00:00Z', cost: { decision_point_cumulative_list_usd: 25 } } as any },
-    ]);
-    expect(openNoCrToMerged!.cost.list_usd).toBe(25);
-    const [lateSupDag] = linkObjectiveLineages([
-      { pr_number: 20, branch: 'b', state: 'open', repo: 'r/x' },
-      { pr_number: 19, branch: 'a', state: 'closed_superseded', repo: 'r/x' },
-      { pr_number: 20, branch: 'b', state: 'merged', supersedes_pr: 19, repo: 'r/x' },
-    ]);
-    expect(lateSupDag!.objective_id).toBe('r/x#19');
-    expect(lateSupDag!.attempts.map((a) => a.pr_number)).toEqual([19, 20]);
-
-    // 2. Reverted strictly outranks merged; split shadow cost preserves timing & HWM without promoting stale spend; explicit null beats shadow symmetrically
-    const [revWins] = linkObjectiveLineages([
-      { pr_number: 30, branch: 'r', state: 'reverted', repo: 'r/x', created_at_utc: '2026-01-01T08:00:00Z', closed_or_merged_at_utc: '2026-01-01T15:00:00Z' },
-      { pr_number: 30, branch: 'r', state: 'merged', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T12:00:00Z' },
-    ]);
-    expect(revWins!.outcome).toBe('reverted');
-    expect(revWins!.timestamps.t_complete_or_censor_utc).toBe('2026-01-01T15:00:00.000Z');
-
-    const [splitSh] = linkObjectiveLineages([
-      { pr_number: 31, branch: 's', state: 'open', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T01:00:00Z', timing: { objective_started_at_utc: '2026-01-01T00:00:00Z', active_execution_ms: 1000 }, cost: { decision_point_cumulative_list_usd: 50, decision_point_cumulative_charged_usd: 1.5 } } as any },
-      { pr_number: 31, branch: 's', state: 'merged', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T02:00:00Z', shadow: { recorded_at_utc: '2026-01-01T02:00:00Z', cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: null } } as any },
-    ]);
-    expect(splitSh!.timestamps.t_intent_or_first_edit_utc).toBe('2026-01-01T00:00:00.000Z');
-    expect(splitSh!.cost).toEqual({ list_usd: 80, charged_usd: null });
+    expect(dagMon!.attempts.map((a) => a.pr_number)).toEqual([10, 11]);
+    expect(dagMon!.cost).toEqual({ list_usd: 40, charged_usd: 1.2 });
+    expect(dagMon!.attempts.map((a) => a.list_usd)).toEqual([25, 15]);
     expect(() => linkObjectiveLineages([
-      { pr_number: 31, branch: 's', state: 'open', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T01:00:00Z', cost: { decision_point_cumulative_list_usd: 50, decision_point_cumulative_charged_usd: 1.5 } } as any },
-      { pr_number: 31, branch: 's', state: 'closed_superseded', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T02:00:00Z', cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: null } } as any },
+      { pr_number: 31, branch: 's', state: 'closed_superseded', repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T02:00:00Z', cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: 1.5 } } as any },
       { pr_number: 32, branch: 's2', state: 'merged', supersedes_pr: 31, repo: 'r/x', shadow: { recorded_at_utc: '2026-01-01T03:00:00Z', cost: { decision_point_cumulative_list_usd: 100, decision_point_cumulative_charged_usd: 0.9 } } as any },
     ])).toThrow(/non-monotonic/);
     const [expNullSym] = linkObjectiveLineages([
-      { pr_number: 33, branch: 'n', state: 'open', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 50 } } as any },
-      { pr_number: 33, branch: 'n', state: 'merged', repo: 'r/x', list_usd: null },
+      { pr_number: 33, branch: 'n', state: 'merged', repo: 'r/x', list_usd: null, shadow: { cost: { decision_point_cumulative_list_usd: 50 } } as any },
     ]);
     expect(expNullSym!.cost.list_usd).toBeNull();
 
@@ -1437,12 +1396,16 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       { pr_number: 403, branch: 'a', state: 'closed_superseded', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-01-01T01:00:00Z' },
     ]);
     expect(danglingSup!.outcome).toBe('open_right_censored');
-    const [cutPostMerge] = linkObjectiveLineages([
+    // Retrospective --cutoff before observed merge fails closed; prospective --cutoff censors genuinely still-open objectives cleanly
+    expect(() => linkObjectiveLineages([
       { pr_number: 404, branch: 'a', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-03-01T00:00:00Z' },
+    ], '2026-01-15T00:00:00Z')).toThrow(/retrospective --cutoff/);
+    const [cutOpenProsp] = linkObjectiveLineages([
+      { pr_number: 404, branch: 'a', state: 'open', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', created_at_utc: '2026-01-01T01:00:00Z' },
     ], '2026-01-15T00:00:00Z');
-    expect(cutPostMerge!.outcome).toBe('open_right_censored');
-    expect(cutPostMerge!.timestamps.t_merged_utc).toBeNull();
-    expect(cutPostMerge!.timestamps.t_complete_or_censor_utc).toBe('2026-01-15T00:00:00.000Z');
+    expect(cutOpenProsp!.outcome).toBe('open_right_censored');
+    expect(cutOpenProsp!.timestamps.t_merged_utc).toBeNull();
+    expect(cutOpenProsp!.timestamps.t_complete_or_censor_utc).toBe('2026-01-15T00:00:00.000Z');
     const [noWaitSteal] = linkObjectiveLineages([{
       pr_number: 405, branch: 'w', state: 'merged', repo: 'r/x',
       t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-01-01T00:01:00Z',
@@ -1462,6 +1425,12 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       const envRes = projectRepoChangeMetrics(envDir, process.env, { inputPath: envPath });
       expect(envRes.ok).toBe(true);
       if (envRes.ok) expect(envRes.records).toHaveLength(1);
+      // Duplicate objective_id across pre-built schema_version:1 records fails closed
+      const dupRecPath = path.join(envDir, 'dup-recs.json');
+      fs.writeFileSync(dupRecPath, JSON.stringify({ schema_version: 1, records: [noWaitSteal!, noWaitSteal!] }));
+      const dupRecRes = projectRepoChangeMetrics(envDir, process.env, { inputPath: dupRecPath });
+      expect(dupRecRes.ok).toBe(false);
+      if (!dupRecRes.ok) expect(dupRecRes.error).toMatch(/duplicate objective_id/);
 
       const branchSupPath = path.join(envDir, 'branch-sup.json');
       fs.writeFileSync(branchSupPath, JSON.stringify([{
@@ -1487,24 +1456,7 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       fs.rmSync(envDir, { recursive: true, force: true });
     }
 
-    // 7. Pass 1 + Auto-Review regressions: pre-PR dedup & null->PR merge, offline shadow incremental rounds, retrospective --cutoff censoring, effState consistency, 50->null->30 conflict, stale open explicit vs merged shadow, attemptPr fallback, startMs=null shadow active_execution_ms
-    const [prePrDedup] = linkObjectiveLineages([
-      { pr_number: null, branch: 'feat/pre', state: 'open', repo: 'r/x', task_id: 'T-PRE', list_usd: 25, review_passes: 1 },
-      { pr_number: null, branch: 'feat/pre', state: 'closed_abandoned', repo: 'r/x', task_id: 'T-PRE', list_usd: 25, review_passes: 1 },
-    ]);
-    expect(prePrDedup!.outcome).toBe('abandoned');
-    expect(prePrDedup!.attempts).toHaveLength(1);
-    expect(prePrDedup!.cost.list_usd).toBe(25);
-    expect(prePrDedup!.retries.total_review_passes).toBe(1);
-
-    const [nullToPr] = linkObjectiveLineages([
-      { pr_number: null, branch: 'feat/x', state: 'open', repo: 'r/x', task_id: 'T-NP', list_usd: 50 },
-      { pr_number: 500, branch: 'feat/x', state: 'merged', repo: 'r/x', task_id: 'T-NP', list_usd: 50 },
-    ]);
-    expect(nullToPr!.attempts).toHaveLength(1);
-    expect(nullToPr!.cost.list_usd).toBe(50);
-
-    // Offline cumulative shadow completed_rounds (2 -> 3) sums to 3, not 5; shadow.lineage.pr_number links when top-level pr_number is null; startMs=null preserves active_execution_ms
+    // 7. Offline shadow incremental rounds, attemptPr fallback, prospective --cutoff across mixed cohort, effState consistency, and startMs=null active_execution_ms
     const [shadowRoundsAndPr] = linkObjectiveLineages([
       { pr_number: null, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { completed_rounds: 2, timing: { active_execution_ms: 15_000 }, lineage: { repo: 'r/x', pr_number: 5626, supersedes_pr: null } } as any },
       { pr_number: 5627, branch: 'b', state: 'merged', supersedes_pr: 5626, repo: 'r/x', shadow: { completed_rounds: 3, lineage: { repo: 'r/x', pr_number: 5627, supersedes_pr: 5626 } } as any },
@@ -1513,33 +1465,17 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(shadowRoundsAndPr!.retries.total_review_passes).toBe(3);
     expect(shadowRoundsAndPr!.timing.active_execution_union_s).toBe(15);
 
-    // Multi-objective cohort --cutoff excludes post-cutoff objective & post-cutoff successor PR/cost/release cleanly
-    const cohortCut = linkObjectiveLineages([
-      { pr_number: 601, branch: 'a1', state: 'closed_superseded', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-01T10:00:00Z', created_at_utc: '2026-12-01T10:00:00Z', closed_or_merged_at_utc: '2026-12-01T12:00:00Z', list_usd: 10, review_passes: 2 },
-      { pr_number: 602, branch: 'a2', state: 'merged', supersedes_pr: 601, repo: 'r/x', created_at_utc: '2026-12-01T15:00:00Z', closed_or_merged_at_utc: '2026-12-01T16:00:00Z', t_usable_release_utc: '2026-12-01T17:00:00Z', list_usd: 20, review_passes: 3 },
-      { pr_number: 603, branch: 'b1', state: 'open', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-02T00:00:00Z' },
+    // Prospective --cutoff >= all observed timestamps preserves merged terminal timestamp while right-censoring genuinely open objective
+    const cohortProsp = linkObjectiveLineages([
+      { pr_number: 601, branch: 'a1', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-01T10:00:00Z', closed_or_merged_at_utc: '2026-12-01T12:00:00Z', list_usd: 10, charged_usd: 0.2, review_passes: 2 },
+      { pr_number: 603, branch: 'b1', state: 'open', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-01T11:00:00Z', list_usd: 5, charged_usd: 0.1 },
     ], '2026-12-01T14:00:00Z');
-    expect(cohortCut).toHaveLength(1);
-    expect(cohortCut[0]!.outcome).toBe('open_right_censored');
-    expect(cohortCut[0]!.timestamps.t_merged_utc).toBeNull();
-    expect(cohortCut[0]!.timestamps.t_usable_release_utc).toBeNull();
-    expect(cohortCut[0]!.cost.list_usd).toBe(10);
-    expect(cohortCut[0]!.retries.total_review_passes).toBe(2);
-    expect(validateWholeChangeRecord(cohortCut[0]!).ok).toBe(true);
-
-    // Pre-cutoff merge with post-cutoff release nulls t_usable_release_utc; post-cutoff merge masks cost & state
-    const [preMergePostRel] = linkObjectiveLineages([
-      { pr_number: 604, branch: 'r', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', created_at_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-01-10T00:00:00Z', t_usable_release_utc: '2026-03-01T00:00:00Z', list_usd: 50 },
-    ], '2026-02-01T00:00:00Z');
-    expect(preMergePostRel!.outcome).toBe('merged');
-    expect(preMergePostRel!.timestamps.t_usable_release_utc).toBeNull();
-    const [postMergeMasked] = linkObjectiveLineages([
-      { pr_number: 605, branch: 'm', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', created_at_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-06-01T00:00:00Z', t_usable_release_utc: '2026-06-02T00:00:00Z', list_usd: 999, review_passes: 4 },
-    ], '2026-02-01T00:00:00Z');
-    expect(postMergeMasked!.outcome).toBe('open_right_censored');
-    expect(postMergeMasked!.cost.list_usd).toBeNull();
-    expect(postMergeMasked!.retries.total_review_passes).toBe(0);
-    expect(postMergeMasked!.timestamps.t_usable_release_utc).toBeNull();
+    expect(cohortProsp).toHaveLength(2);
+    expect(cohortProsp[0]!.outcome).toBe('merged');
+    expect(cohortProsp[0]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-01T12:00:00.000Z');
+    expect(cohortProsp[1]!.outcome).toBe('open_right_censored');
+    expect(cohortProsp[1]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-01T14:00:00.000Z');
+    expect(cohortProsp.every((r) => validateWholeChangeRecord(r).ok)).toBe(true);
 
     // effState consistency: dangling closed_abandoned + superseded_by_pr -> open_right_censored; reverted + open successor -> open_right_censored
     const [danglingEff] = linkObjectiveLineages([
@@ -1552,28 +1488,6 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       { pr_number: 609, branch: 'r2', state: 'open', supersedes_pr: 608, repo: 'r/x' },
     ]);
     expect(revOpenSucc!.outcome).toBe('open_right_censored');
-
-    // Intermediate null cannot hide 50 -> null -> 30 conflict; stale open explicit cost does not beat merged shadow; equal-tie [25,null] vs [null,25] deterministic
-    expect(() => linkObjectiveLineages([
-      { pr_number: 610, branch: 'c', state: 'open', repo: 'r/x', list_usd: 50 },
-      { pr_number: 610, branch: 'c', state: 'open', repo: 'r/x', list_usd: null },
-      { pr_number: 610, branch: 'c', state: 'merged', repo: 'r/x', list_usd: 30 },
-    ])).toThrow(/conflicting/);
-    const [openExpMergedSh] = linkObjectiveLineages([
-      { pr_number: 611, branch: 's', state: 'open', repo: 'r/x', list_usd: 50 },
-      { pr_number: 611, branch: 's', state: 'merged', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 80 } } as any },
-    ]);
-    expect(openExpMergedSh!.cost.list_usd).toBe(80);
-    const [tieA] = linkObjectiveLineages([
-      { pr_number: 612, branch: 't', state: 'merged', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T01:00:00Z', list_usd: 25 },
-      { pr_number: 612, branch: 't', state: 'merged', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T01:00:00Z', list_usd: null },
-    ]);
-    const [tieB] = linkObjectiveLineages([
-      { pr_number: 612, branch: 't', state: 'merged', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T01:00:00Z', list_usd: null },
-      { pr_number: 612, branch: 't', state: 'merged', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T01:00:00Z', list_usd: 25 },
-    ]);
-    expect(tieA!.cost.list_usd).toBeNull();
-    expect(tieB!.cost.list_usd).toBeNull();
   });
 
   describe.skipIf(process.platform === 'win32')('live shadow HWM carry across pre-PR->PR, trailing null/parse_errors, symlink guard, and non-git CLI', () => {
@@ -1624,37 +1538,37 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       }
     }, 30_000);
   });
-  test('anti-hindsight --cutoff, single-sided clipping, active-over-wait, objective_rounds_total, null-first dedup, release isolation, reused branch, validator, and O(n log n) scale', () => {
-    // 1. Retrospective --cutoff anti-hindsight: preserves pre-cutoff shadow rounds & lineage, clears post-cutoff superseded_by_pr/stop_reasons/costs/undated merges
-    const [cutReland] = linkObjectiveLineages([
-      { pr_number: 1, branch: 'a', state: 'reverted', repo: 'r/x', created_at_utc: '2026-12-18T00:00:00Z', closed_or_merged_at_utc: '2026-12-18T01:00:00Z', t_intent_or_first_edit_utc: '2026-12-18T00:00:00Z', t_usable_release_utc: '2026-12-18T01:05:00Z', shadow: { recorded_at_utc: '2026-12-18T01:00:00Z', completed_rounds: 2, cost: { decision_point_cumulative_list_usd: 40, decision_point_cumulative_charged_usd: 1.0 }, lineage: { repo: 'r/x', pr_number: 1, supersedes_pr: null } } as any },
-      { pr_number: 2, branch: 'b', state: 'closed_superseded', repo: 'r/x', created_at_utc: '2026-12-18T01:30:00Z', closed_or_merged_at_utc: '2026-12-18T05:00:00Z', superseded_by_pr: 3, stop_reasons: ['post_cut_reason'], shadow: { recorded_at_utc: '2026-12-18T05:00:00Z', completed_rounds: 4, cost: { decision_point_cumulative_list_usd: 200, decision_point_cumulative_charged_usd: 5.0 }, timing: { objective_started_at_utc: '2026-12-18T00:00:00Z', active_execution_ms: 9_000_000 }, lineage: { repo: 'r/x', pr_number: 2, supersedes_pr: 1 } } as any },
-      { pr_number: 3, branch: 'c', state: 'merged', repo: 'r/x', created_at_utc: '2026-12-18T06:00:00Z', closed_or_merged_at_utc: '2026-12-18T07:00:00Z', supersedes_pr: 2, list_usd: 300, charged_usd: 8.0 },
-    ], '2026-12-18T02:00:00Z');
-    expect(cutReland!.outcome).toBe('open_right_censored');
-    expect(cutReland!.attempts).toHaveLength(2);
-    expect(cutReland!.retries.total_review_passes).toBe(2);
-    expect(cutReland!.cost.list_usd).toBeNull();
-    expect(cutReland!.attempts[1]!.stop_reasons).toEqual([]);
-    expect(cutReland!.timestamps.t_usable_release_utc).toBeNull();
+  test('Pass 3 regressions: Kahn predecessor ordering, chronological sort, overlapping wait union, cross-repo prRef, shadow objective_id, retrospective --cutoff refusal, and O(m log m) scale', () => {
+    // 1. Direct predecessor_branch DAG edge without virtual-node heap inversion orders [10, 11, 12] even when input & clocks are skewed
+    const [kahnPred] = linkObjectiveLineages([
+      { pr_number: 12, branch: 'c', state: 'merged', supersedes_pr: 11, objective_id: 'O-KAHN', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T11:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 120, decision_point_cumulative_charged_usd: 3.0 } } as any },
+      { pr_number: 10, branch: 'a', state: 'closed_superseded', objective_id: 'O-KAHN', repo: 'r/x', created_at_utc: '2026-12-18T10:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 40, decision_point_cumulative_charged_usd: 1.0 } } as any },
+      { pr_number: 11, branch: 'b', state: 'closed_superseded', objective_id: 'O-KAHN', repo: 'r/x', created_at_utc: '2026-12-18T09:30:00Z', continuity: { predecessor_branch: 'a', task_id: 'O-KAHN' } as any, shadow: { cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: 2.0 } } as any },
+    ]);
+    expect(kahnPred!.attempts.map((a) => a.pr_number)).toEqual([10, 11, 12]);
+    expect(kahnPred!.outcome).toBe('merged');
+    expect(kahnPred!.cost).toEqual({ list_usd: 120, charged_usd: 3.0 });
 
-    // Post-cutoff open snapshot & undated merged snapshot & omitted shadow.recorded_at_utc all mask post-cutoff data
-    const [cutOpen] = linkObjectiveLineages([
-      { pr_number: 10, branch: 'o', state: 'open', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', t_intent_or_first_edit_utc: '2026-12-18T09:00:00Z', cutoff_utc: '2026-12-18T15:00:00Z', list_usd: 99, charged_usd: 3.0, stop_reasons: ['late'], shadow: { recorded_at_utc: '2026-12-18T15:00:00Z', completed_rounds: 5, cost: { decision_point_cumulative_list_usd: 99, decision_point_cumulative_charged_usd: 3.0 }, timing: { objective_started_at_utc: '2026-12-18T09:00:00Z', active_execution_ms: 3_600_000 } } as any },
-    ], '2026-12-18T11:00:00Z');
-    expect(cutOpen!.cost.list_usd).toBeNull();
-    expect(cutOpen!.retries.total_review_passes).toBe(0);
-    expect(cutOpen!.timing.active_execution_union_s).toBe(0);
-    expect(cutOpen!.attempts[0]!.stop_reasons).toEqual([]);
-    const [cutUndated] = linkObjectiveLineages([
-      { pr_number: 11, branch: 'u', state: 'merged', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', list_usd: 50, charged_usd: 1.0 },
-    ], '2026-12-18T11:00:00Z');
-    expect(cutUndated!.outcome).toBe('open_right_censored');
-    expect(cutUndated!.cost.list_usd).toBeNull();
-    const [cutNoRecAt] = linkObjectiveLineages([
-      { pr_number: 12, branch: 'nr', state: 'merged', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T15:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 88, decision_point_cumulative_charged_usd: 2.0 }, lineage: { repo: 'r/x', pr_number: 12 } } as any },
-    ], '2026-12-18T11:00:00Z');
-    expect(cutNoRecAt!.cost.list_usd).toBeNull();
+    // Chronological abandoned attempt at 08:00 stays before closed_superseded at 09:00 (no isSup-before-ms inversion)
+    const [chronoOrder] = linkObjectiveLineages([
+      { pr_number: 2, branch: 'b', state: 'closed_superseded', objective_id: 'O-CHR', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 80 } } as any },
+      { pr_number: 1, branch: 'a', state: 'closed_abandoned', objective_id: 'O-CHR', repo: 'r/x', created_at_utc: '2026-12-18T08:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 30 } } as any },
+      { pr_number: 3, branch: 'c', state: 'merged', supersedes_pr: 2, objective_id: 'O-CHR', repo: 'r/x', created_at_utc: '2026-12-18T10:00:00Z', closed_or_merged_at_utc: '2026-12-18T11:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 120 } } as any },
+    ]);
+    expect(chronoOrder!.attempts.map((a) => a.pr_number)).toEqual([1, 2, 3]);
+    expect(chronoOrder!.outcome).toBe('merged');
+    expect(chronoOrder!.cost.list_usd).toBe(120);
+
+    // Retrospective --cutoff before any observed timestamp (merge, release, shadow, or interval) fails closed
+    expect(() => linkObjectiveLineages([
+      { pr_number: 10, branch: 'o', state: 'open', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', shadow: { recorded_at_utc: '2026-12-18T15:00:00Z' } as any },
+    ], '2026-12-18T11:00:00Z')).toThrow(/retrospective --cutoff/);
+    expect(() => linkObjectiveLineages([
+      { pr_number: 11, branch: 'r', state: 'merged', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T10:00:00Z', t_usable_release_utc: '2026-12-18T13:00:00Z' },
+    ], '2026-12-18T11:00:00Z')).toThrow(/retrospective --cutoff/);
+    expect(() => linkObjectiveLineages([
+      { pr_number: 12, branch: 'iv', state: 'open', repo: 'r/x', active_intervals: [{ start_utc: '2026-12-18T09:00:00Z', end_utc: '2026-12-18T12:00:00Z' }] },
+    ], '2026-12-18T11:00:00Z')).toThrow(/retrospective --cutoff/);
 
     // 2. Single-sided clipping in computeDisjointTiming (null startMs or null endMs) + shadow active-over-wait priority
     const clipEndOnly = computeDisjointTiming({
@@ -1702,31 +1616,42 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(mixedRounds!.attempts.map((a) => a.review_passes)).toEqual([2, 3]);
     expect(mixedRounds!.retries.total_review_passes).toBe(5);
 
-    // 4. Null-first duplicate-PR bucket sorting, mergeDupAttempt cs<pe / null-shadow promotion, and offline min-cost reset detection
-    const [untimestampedDup] = linkObjectiveLineages([
-      { pr_number: 300, branch: 'd1', state: 'open', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 20, decision_point_cumulative_charged_usd: 0.5 } } as any },
-      { pr_number: 300, branch: 'd1', state: 'open', repo: 'r/x', shadow: { recorded_at_utc: '2026-12-18T12:00:00Z', cost: { decision_point_cumulative_list_usd: 50, decision_point_cumulative_charged_usd: 1.5 } } as any },
+    // 4. Overlapping mechanical_wait_intervals with shadow active fallback (zero double-spend), cross-repo prRef isolation, shadow objective_id linking, and carried_history.rounds validation
+    const [overlapWait] = linkObjectiveLineages([{
+      pr_number: 300, branch: 'ow', state: 'merged', repo: 'r/x',
+      t_intent_or_first_edit_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T10:00:00Z',
+      mechanical_wait_intervals: [
+        { start_utc: '2026-12-18T09:00:00Z', end_utc: '2026-12-18T09:20:00Z' },
+        { start_utc: '2026-12-18T09:10:00Z', end_utc: '2026-12-18T09:30:00Z' },
+      ],
+      shadow: { timing: { objective_started_at_utc: '2026-12-18T09:00:00Z', active_execution_ms: 1_200_000 } } as any,
+    }]);
+    expect(overlapWait!.timing.active_execution_union_s).toBe(1200);
+    expect(overlapWait!.timing.measured_mechanical_wait_s).toBe(1800);
+    expect(overlapWait!.timing.unexplained_gap_s).toBe(600);
+    expect(validateWholeChangeRecord(overlapWait!).ok).toBe(true);
+
+    // Cross-repo qualified supersedes_pr does not false-link to same-number PR in another repo; shadow.lineage.objective_id links when non-branch-derived
+    const crossRepo = linkObjectiveLineages([
+      { pr_number: 55, branch: 'a', state: 'closed_abandoned', repo: 'garrytan/gstack' },
+      { pr_number: 56, branch: 'b', state: 'merged', repo: 'garrytan/gstack', supersedes_pr: 'other/repo#55' },
     ]);
-    expect(untimestampedDup!.cost.list_usd).toBe(50);
-    const [cutDup] = linkObjectiveLineages([
-      { pr_number: 301, branch: 'd2', state: 'open', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', cutoff_utc: '2026-12-18T10:00:00Z', list_usd: 40, charged_usd: 1.0 },
-      { pr_number: 301, branch: 'd2', state: 'merged', repo: 'r/x', created_at_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T15:00:00Z', list_usd: 120, charged_usd: 3.0 },
-    ], '2026-12-18T12:00:00Z');
-    expect(cutDup!.cost.list_usd).toBe(40);
-    expect(() => linkObjectiveLineages([
-      { pr_number: 302, branch: 'd3', state: 'open', repo: 'r/x', list_usd: 80 },
-      { pr_number: 302, branch: 'd3', state: 'merged', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 50, decision_point_cumulative_charged_usd: 1.0 } } as any },
-    ])).toThrow(/non-monotonic/);
-    const [nullShadowMerge] = linkObjectiveLineages([
-      { pr_number: 303, branch: 'd4', state: 'open', repo: 'r/x', charged_usd: 1.5 },
-      { pr_number: 303, branch: 'd4', state: 'merged', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 60, decision_point_cumulative_charged_usd: null } } as any },
+    expect(crossRepo).toHaveLength(2);
+    expect(crossRepo.find((r) => r.attempts[0]!.pr_number === 56)!.attempts[0]!.supersedes_pr).toBeNull();
+    const shObjLinked = linkObjectiveLineages([
+      { pr_number: 310, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { lineage: { repo: 'r/x', pr_number: 310, objective_id: 'OBJ-SH-LINK' } } as any },
+      { pr_number: 311, branch: 'b', state: 'merged', repo: 'r/x', shadow: { lineage: { repo: 'r/x', pr_number: 311, objective_id: 'OBJ-SH-LINK' } } as any },
     ]);
-    expect(nullShadowMerge!.cost.charged_usd).toBeNull();
-    expect(() => linkObjectiveLineages([
-      { pr_number: 304, branch: 'd5a', state: 'closed_superseded', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 60, decision_point_cumulative_charged_usd: 1.0 } } as any },
-      { pr_number: 305, branch: 'd5b', state: 'open', repo: 'r/x', supersedes_pr: 304, shadow: { recorded_at_utc: '2026-12-18T01:00:00Z', cost: { decision_point_cumulative_list_usd: 50, decision_point_cumulative_charged_usd: 1.0 } } as any },
-      { pr_number: 305, branch: 'd5b', state: 'merged', repo: 'r/x', supersedes_pr: 304, shadow: { recorded_at_utc: '2026-12-18T02:00:00Z', cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: 2.0 } } as any },
-    ])).toThrow(/non-monotonic/);
+    expect(shObjLinked).toHaveLength(1);
+    expect(shObjLinked[0]!.objective_id).toBe('OBJ-SH-LINK');
+    const badCarryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-bad-carry-'));
+    try {
+      const badCarryPath = path.join(badCarryDir, 'bad-carry.json');
+      fs.writeFileSync(badCarryPath, JSON.stringify([{ pr_number: 312, branch: 'x', state: 'open', repo: 'r/x', continuity: { carried_history: { rounds: -3 } } }]));
+      expect(projectRepoChangeMetrics(badCarryDir, process.env, { inputPath: badCarryPath }).ok).toBe(false);
+    } finally {
+      fs.rmSync(badCarryDir, { recursive: true, force: true });
+    }
 
     // 5. Reverted release timestamp isolation + reused branch supersession + untagged pre-PR+PR predecessor linking
     const [relandRel] = linkObjectiveLineages([
@@ -1743,18 +1668,16 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     ]);
     expect(reusedBr!.outcome).toBe('open_right_censored');
     const untLinked = linkObjectiveLineages([
-      { pr_number: null, branch: 'feat/old', state: 'open', repo: 'r/x' },
-      { pr_number: 100, branch: 'feat/old', state: 'closed_superseded', repo: 'r/x' },
+      { pr_number: null, branch: 'feat/old', state: 'closed_superseded', repo: 'r/x' },
       { pr_number: 101, branch: 'feat/new', state: 'merged', repo: 'r/x', continuity: { predecessor_branch: 'feat/old' } as any },
     ]);
     expect(untLinked).toHaveLength(1);
     expect(untLinked[0]!.outcome).toBe('merged');
 
-    // 6. Strict direct-API / validator / empty & tied cohort / nearestRank guards + O(n log n) scale check
+    // 6. Strict direct-API / validator / empty & tied cohort / nearestRank guards + O(m log m) scale check
     expect(() => linkObjectiveLineages([], 'not-a-date')).toThrow(/invalid --cutoff/);
     expect(() => linkObjectiveLineages([
-      { pr_number: 500, branch: 'neg', state: 'open', repo: 'r/x', list_usd: -5 },
-      { pr_number: 500, branch: 'neg', state: 'merged', repo: 'r/x', list_usd: 10 },
+      { pr_number: 500, branch: 'neg', state: 'merged', repo: 'r/x', list_usd: -5 },
     ])).toThrow(/invalid list_usd/);
     const emptySum = summarizeCompetingOutcomes([]);
     expect(emptySum.total_objectives).toBe(0);
@@ -1774,9 +1697,8 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(nearestRank([1, 2, 3], Number.NaN)).toBeNull();
     expect(validateWholeChangeRecord({ ...tiedRecs[0]!, timing: { ...tiedRecs[0]!.timing, productive_core_s: 100 } }).errors).toContain('active_union_partition_mismatch');
     expect(validateWholeChangeRecord({ ...tiedRecs[0]!, observation_status: 'complete', missing_fields: [] }).errors).toContain('inconsistent_observation_status');
-    const bigAttempts: any[] = [];
+    const bigAttempts: any[] = [{ pr_number: 700, branch: 'shared-a', state: 'closed_superseded', repo: 'r/x' }];
     for (let i = 0; i < 400; i++) {
-      bigAttempts.push({ pr_number: 700, branch: 'shared-a', state: 'open', repo: 'r/x', stop_reasons: ['r' + (i % 5)] });
       bigAttempts.push({ pr_number: 701 + i, branch: 'succ-' + i, state: 'open', repo: 'r/x', continuity: { predecessor_branch: 'shared-a' } });
     }
     const t0 = Date.now();
@@ -1785,8 +1707,8 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(bigOut).toHaveLength(1);
   });
 
-  describe.skipIf(process.platform === 'win32')('live shadow Pass 2 anti-hindsight, pre-PR reset, min-cost reset, pr_number preservation, and same-PR continuity', () => {
-    test('live cutoff selects pre-cutoff shadow row, pre-PR HWM resets across PRs, successor counter reset fails closed, pr_number=null preserves lineage, and same-PR continuity succeeds', () => {
+  describe.skipIf(process.platform === 'win32')('live shadow rotated .1 archive, prospective --cutoff, single-PR branch guard, pr_number preservation, and same-PR continuity', () => {
+    test('prospective live cutoff succeeds, retrospective cutoff & multi-PR reused shadow fail closed, rotated .1 archive carries HWM & start time, pr_number=null preserves lineage, and same-PR continuity succeeds', () => {
       const fx = makeRepoFixture('feat/p2-pred');
       fx.commitFile('src/p2.ts', 'export const p2 = 1;\n', 'feat: p2');
       fx.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
@@ -1794,29 +1716,47 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       const loc = branchRoundsPath(fx.dir, fx.env, 'feat/p2-pred');
       const predSf = convergenceShadowPath(fx.env, loc.slug, 'feat/p2-pred');
       fs.mkdirSync(path.dirname(predSf), { recursive: true });
-      const mk = (pr: number | null, sup: string | null, rounds: number, list: number | null, chg: number | null, rec: string, actMs = 600_000) => JSON.stringify({
+      const mk = (pr: number | null, sup: string | null, rounds: number, list: number | null, chg: number | null, rec: string, actMs = 600_000, started = '2026-12-18T09:00:00Z', objId?: string) => JSON.stringify({
         recorded_at_utc: rec, completed_rounds: rounds,
-        timing: { objective_started_at_utc: '2026-12-18T09:00:00Z', active_execution_ms: actMs },
+        timing: { objective_started_at_utc: started, active_execution_ms: actMs },
         cost: { decision_point_cumulative_list_usd: list, decision_point_cumulative_charged_usd: chg },
-        lineage: { repo: loc.slug, pr_number: pr, supersedes_pr: sup },
+        lineage: { repo: loc.slug, branch: 'feat/p2-pred', pr_number: pr, supersedes_pr: sup, ...(objId !== undefined ? { objective_id: objId } : {}) },
       }) + '\n';
 
-      // 1. Live anti-hindsight --cutoff selects 10:00Z ($40, 1 round, 600s) over 15:00Z ($220, 4 rounds, 7200s)
+      // 1. Retrospective live --cutoff fails closed; prospective live --cutoff censors open objective cleanly
       fs.writeFileSync(predSf, mk(500, '#499', 1, 40, 1.0, '2026-12-18T10:00:00Z', 600_000) + mk(500, '#499', 4, 220, 5.0, '2026-12-18T15:00:00Z', 7_200_000));
-      const cutLive = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2026-12-18T11:00:00Z' });
-      expect(cutLive.ok).toBe(true);
-      if (cutLive.ok) {
-        expect(cutLive.records[0]!.cost.list_usd).toBe(40);
-        expect(cutLive.records[0]!.retries.total_review_passes).toBe(1);
-        expect(cutLive.records[0]!.timing.active_execution_union_s).toBe(600);
-        expect(cutLive.records[0]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-18T11:00:00.000Z');
+      const cutRetro = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2026-12-18T11:00:00Z' });
+      expect(cutRetro.ok).toBe(false);
+      if (!cutRetro.ok) expect(cutRetro.error).toMatch(/retrospective --cutoff/);
+      const cutProsp = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2026-12-18T16:00:00Z' });
+      expect(cutProsp.ok).toBe(true);
+      if (cutProsp.ok) {
+        expect(cutProsp.records[0]!.cost.list_usd).toBe(220);
+        expect(cutProsp.records[0]!.retries.total_review_passes).toBe(4);
+        expect(cutProsp.records[0]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-18T16:00:00.000Z');
       }
 
-      // 2. Pre-PR ($150, pr=null) -> PR 100 ($200) -> reused branch PR 200 ($20) succeeds cleanly (preL reset on PR 100)
+      // 2. Multi-PR reused branch shadow fails closed; rotated .1 archive carries start timestamp & monotonic HWM
       fs.writeFileSync(predSf, mk(null, null, 1, 150, 2.0, '2026-12-18T10:00:00Z') + mk(100, null, 2, 200, 3.0, '2026-12-18T11:00:00Z') + mk(200, null, 1, 20, 0.5, '2026-12-18T12:00:00Z'));
-      const reusedOk = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
-      expect(reusedOk.ok).toBe(true);
-      if (reusedOk.ok) expect(reusedOk.records[0]!.cost.list_usd).toBe(20);
+      const reusedFail = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
+      expect(reusedFail.ok).toBe(false);
+      if (!reusedFail.ok) expect(reusedFail.error).toMatch(/reused branch shadow/);
+      fs.writeFileSync(predSf + '.1', mk(500, '#499', 1, 150, 2.0, '2026-12-18T10:00:00Z', 600_000, '2026-12-18T08:00:00Z'));
+      fs.writeFileSync(predSf, mk(500, '#499', 2, 40, 0.5, '2026-12-18T11:00:00Z', 900_000, '2026-12-18T09:00:00Z'));
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+      fs.writeFileSync(predSf, mk(500, '#499', 2, 210, 3.0, '2026-12-18T11:00:00Z', 900_000, '2026-12-18T09:00:00Z'));
+      const rotOk = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
+      expect(rotOk.ok).toBe(true);
+      if (rotOk.ok) {
+        expect(rotOk.records[0]!.cost).toEqual({ list_usd: 210, charged_usd: 3.0 });
+        expect(rotOk.records[0]!.timestamps.t_intent_or_first_edit_utc).toBe('2026-12-18T08:00:00.000Z');
+      }
+      fs.rmSync(predSf + '.1', { force: true });
+      // Branch-derived fallback objective_id upgrading to explicit objective_id succeeds, while distinct explicit objective_ids fail closed
+      fs.writeFileSync(predSf, mk(500, null, 1, 50, 1.0, '2026-12-18T10:00:00Z', 600_000, '2026-12-18T09:00:00Z', `${loc.slug}:feat/p2-pred`) + mk(500, null, 2, 80, 1.5, '2026-12-18T11:00:00Z', 900_000, '2026-12-18T09:00:00Z', 'OBJ-UPGRADED'));
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(true);
+      fs.writeFileSync(predSf, mk(500, null, 1, 50, 1.0, '2026-12-18T10:00:00Z', 600_000, '2026-12-18T09:00:00Z', 'OBJ-ONE') + mk(500, null, 2, 80, 1.5, '2026-12-18T11:00:00Z', 900_000, '2026-12-18T09:00:00Z', 'OBJ-TWO'));
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
 
       // 3. Follow-up row with pr_number: null preserves active PR 500 + supersedes_pr #499 (and #500 objective_id without taskId)
       fs.writeFileSync(predSf, mk(500, '#499', 1, 40, 1.0, '2026-12-18T10:00:00Z') + mk(null, null, 2, 60, 1.5, '2026-12-18T11:00:00Z'));
