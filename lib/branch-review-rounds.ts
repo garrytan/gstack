@@ -1780,6 +1780,17 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   if (preservedManifestStop) {
     return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
   }
+  if (meta.continuity_bounded_diff === true) {
+    const normBase = (b?: string) => (b ?? '').trim().replace(/^origin\//, '');
+    if (opts.base && meta.base && normBase(opts.base) !== normBase(meta.base)) {
+      const why = `continuity-bounded manifest base mismatch in manifest gate (${opts.kind}: expected ${meta.base}, got ${opts.base})`;
+      return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
+    }
+    const pin = verifyContinuityRevisionPin(cwd, { base: meta.base ?? opts.base, head: meta.bound_head, tree: meta.bound_tree, mergeBase: meta.bound_merge_base, diffBase: meta.diff_base, requireDiffBase: true }, `manifest gate (${opts.kind})`);
+    if (!pin.ok) {
+      return { allowed: false, mode: 'blocked', summary, reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] };
+    }
+  }
   if (summary.unconsumed_starts.length > 0) {
     const admittedConvForResume = !isRetiredZero && !meta.read_only && boundCleanEarly
       && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
@@ -1879,17 +1890,6 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && isVoicesCall && cleanUnchangedTree && step9AllowsVoices && !capRefusedVoices
     && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice) && !otherSharedStarted,
   );
-  if (meta.continuity_bounded_diff === true) {
-    const normBase = (b?: string) => (b ?? '').trim().replace(/^origin\//, '');
-    if (opts.base && meta.base && normBase(opts.base) !== normBase(meta.base)) {
-      const why = `continuity-bounded manifest base mismatch in manifest gate (${opts.kind}: expected ${meta.base}, got ${opts.base})`;
-      return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
-    }
-    const pin = verifyContinuityRevisionPin(cwd, { base: meta.base ?? opts.base, head: meta.bound_head, tree: meta.bound_tree, mergeBase: meta.bound_merge_base, diffBase: meta.diff_base, requireDiffBase: true }, `manifest gate (${opts.kind})`);
-    if (!pin.ok) {
-      return { allowed: false, mode: 'blocked', summary, reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] };
-    }
-  }
   if (meta.read_only) {
     const readOnlyAdmitted = Boolean(
       matched?.read_only === true

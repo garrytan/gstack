@@ -22,7 +22,7 @@
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
 import { spawnSync } from '../lib/spawn-sync';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -328,8 +328,10 @@ function render(): number {
   const diffBase = flag('--diff-base');
   if (renderManifest?.continuity_bounded_diff === true && diffBase) {
     const rKey = readerKey(role, name);
-    const expectedDb = renderManifest.readers.find(x => x.reader === rKey)?.diff_base
-      ?? ((role === 'adversarial-native' || role === 'outside-voice') ? (renderManifest.bound_merge_base ?? renderManifest.diff_base) : renderManifest.diff_base);
+    const mfReader = renderManifest.readers.find(x => x.reader === rKey);
+    const expectedDb = mfReader
+      ? (mfReader.diff_base ?? renderManifest.diff_base)
+      : ((role === 'adversarial-native' || role === 'outside-voice') ? (renderManifest.bound_merge_base ?? renderManifest.diff_base) : renderManifest.diff_base);
     const reqDb = git(['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`])?.trim().toLowerCase();
     const mfDb = git(['rev-parse', '--verify', '--quiet', `${expectedDb}^{commit}`])?.trim().toLowerCase();
     if (!reqDb || !mfDb || reqDb !== mfDb) {
@@ -359,48 +361,69 @@ function render(): number {
   const base = reads ? getRenderBase().branch : undefined;
   const sel = base && diffBase ? standaloneSelection(readerKey(role, name), base, diffBase, readers) : { reader: readerKey(role, name), exclude: flag('--exclude'), keep: parseTail(flag('--keep')).filter(s => s !== '--'), disclosure: flag('--disclosure') };
   const policyItems = parseTail(sel.exclude).filter(s => s.startsWith(':(top,exclude,glob)'));
-  if (base && diffBase) {
-    const over = ceiling('gstack-review-dispatch render', base, out, [{ ...sel, role }], diffBase, undefined, renderPin?.head);
-    if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
-    settleExcerpt(sel, diffBase, path.resolve(out), renderPin?.head);
-    if (role === 'outside-voice') diff = branchDiff(diffBase, sel, renderPin?.head);
-  }
+  const outAbs = path.resolve(out);
+  const outExistedBeforeRender = fs.existsSync(outAbs);
+  const priorOutExcerpts = outExistedBeforeRender ? new Set(fs.readdirSync(outAbs)) : null;
+  let text: string;
+  let tree: string;
+  let workdir: string;
+  let outsideDocsOnly = false;
   let diffFile: Slots = {};
-  if (diff !== undefined) {
-    if (renderManifest && renderPin) assertContinuityManifestPinned(renderManifest, renderRoot, 'render pre-diff-write');
-    fs.mkdirSync(out, { recursive: true, mode: 0o700 });
-    const f = path.join(path.resolve(out), 'outside-voice.diff');
-    const s = sliceDiff(diff, REVIEW_DIFF_MAX_BYTES);
-    fs.writeFileSync(f, s.text, { mode: 0o600 });
-    diffFile = { diff_file: f, diff_bytes: String(s.bytes), diff_sha256: createHash('sha256').update(s.text).digest('hex'), ...(s.sliced ? { diff_slice: sliceNote(s, REVIEW_DIFF_MAX_BYTES) } : {}) };
-  }
-  const workdir = checkoutRoot();
-  const planMatchesDiffBase = 'plan' in sel && !!sel.plan && !!diffBase && !!base && mergeBaseWith(base)?.toLowerCase() === diffBase.toLowerCase();
-  const outsideDocsOnly = role === 'outside-voice' && !!diffBase
-    ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
-    : false;
-  const slots: Slots = {
-    name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
-    learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),
-    findings: readFile(flag('--findings-file'), 'findings'), specialists: flag('--specialists'), ...diffFile,
-    ...(outsideDocsOnly ? { docs_only: '1' } : {}),
-    classes: flag('--classes'), brief, ...(merged ? { checklist: path.join(ROOT, 'review/specialists/targeted.md') } : {}),
-    policy_exclude: policyItems.map(quote).join(' ') || undefined, ...(sel.disclosure ? { disclosure: sel.disclosure, keep: sel.keep?.map(quote).join(' ') || undefined } : {}),
-    ...(sel.disclosure && 'excerpt_file' in sel && sel.excerpt_file ? { excerpt_file: sel.excerpt_file.file, excerpt_bytes: String(sel.excerpt_file.bytes), excerpt_sha256: sel.excerpt_file.sha256, excerpt_files: String(sel.excerpt_file.files) } : {}),
-    fix_list: readFile(flag('--fix-list'), 'fix list'), hunks: readFile(flag('--hunks'), 'hunks'), tests: readFile(flag('--tests'), 'tests'), callers: readFile(flag('--callers'), 'callers'),
-    ...(own.includes('--light-reliability') ? { light_reliability: '1' } : {}),
-  };
-  const tree = checkoutTree(workdir);
-  if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
-  if (renderManifest && renderPin) {
-    assertContinuityManifestPinned(renderManifest, renderRoot, 'render post-render');
-    if (tree.split(/\s+/)[0]?.toLowerCase() !== renderPin.tree) {
-      throw new BriefError(`continuity-bounded render ${readerKey(role, name)} saw drifted tree; start a fresh pass`);
+  let pendingDiffWrite: { file: string; text: string } | null = null;
+  try {
+    if (base && diffBase) {
+      const over = ceiling('gstack-review-dispatch render', base, out, [{ ...sel, role }], diffBase, undefined, renderPin?.head);
+      if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+      settleExcerpt(sel, diffBase, outAbs, renderPin?.head);
+      if (role === 'outside-voice') diff = branchDiff(diffBase, sel, renderPin?.head);
     }
+    if (diff !== undefined) {
+      if (renderManifest && renderPin) assertContinuityManifestPinned(renderManifest, renderRoot, 'render pre-diff-write');
+      const f = path.join(outAbs, 'outside-voice.diff');
+      const s = sliceDiff(diff, REVIEW_DIFF_MAX_BYTES);
+      pendingDiffWrite = { file: f, text: s.text };
+      diffFile = { diff_file: f, diff_bytes: String(s.bytes), diff_sha256: createHash('sha256').update(s.text).digest('hex'), ...(s.sliced ? { diff_slice: sliceNote(s, REVIEW_DIFF_MAX_BYTES) } : {}) };
+    }
+    workdir = checkoutRoot();
+    const planMatchesDiffBase = 'plan' in sel && !!sel.plan && !!diffBase && !!base && mergeBaseWith(base)?.toLowerCase() === diffBase.toLowerCase();
+    outsideDocsOnly = role === 'outside-voice' && !!diffBase
+      ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
+      : false;
+    const slots: Slots = {
+      name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
+      learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),
+      findings: readFile(flag('--findings-file'), 'findings'), specialists: flag('--specialists'), ...diffFile,
+      ...(outsideDocsOnly ? { docs_only: '1' } : {}),
+      classes: flag('--classes'), brief, ...(merged ? { checklist: path.join(ROOT, 'review/specialists/targeted.md') } : {}),
+      policy_exclude: policyItems.map(quote).join(' ') || undefined, ...(sel.disclosure ? { disclosure: sel.disclosure, keep: sel.keep?.map(quote).join(' ') || undefined } : {}),
+      ...(sel.disclosure && 'excerpt_file' in sel && sel.excerpt_file ? { excerpt_file: sel.excerpt_file.file, excerpt_bytes: String(sel.excerpt_file.bytes), excerpt_sha256: sel.excerpt_file.sha256, excerpt_files: String(sel.excerpt_file.files) } : {}),
+      fix_list: readFile(flag('--fix-list'), 'fix list'), hunks: readFile(flag('--hunks'), 'hunks'), tests: readFile(flag('--tests'), 'tests'), callers: readFile(flag('--callers'), 'callers'),
+      ...(own.includes('--light-reliability') ? { light_reliability: '1' } : {}),
+    };
+    const t0 = checkoutTree(workdir);
+    if (!t0) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
+    tree = t0;
+    if (renderManifest && renderPin) {
+      assertContinuityManifestPinned(renderManifest, renderRoot, 'render post-render');
+      if (tree.split(/\s+/)[0]?.toLowerCase() !== renderPin.tree) {
+        throw new BriefError(`continuity-bounded render ${readerKey(role, name)} saw drifted tree; start a fresh pass`);
+      }
+    }
+    text = withWorkspace(renderBrief(role, slots, sectionTextsAll(ROOT)), workdir, readers, { verdict: true });
+  } catch (e) {
+    try {
+      if (!outExistedBeforeRender) fs.rmSync(outAbs, { recursive: true, force: true });
+      else if (priorOutExcerpts && fs.existsSync(outAbs)) {
+        for (const ent of fs.readdirSync(outAbs)) {
+          if (!priorOutExcerpts.has(ent) && ent.startsWith('excerpt-')) fs.rmSync(path.join(outAbs, ent), { force: true });
+        }
+      }
+    } catch { /* best-effort cleanup of newly written excerpts on failed render */ }
+    throw e;
   }
-  const text = withWorkspace(renderBrief(role, slots, sectionTextsAll(ROOT)), workdir, readers, { verdict: true });
   fs.mkdirSync(out, { recursive: true, mode: 0o700 });
-  const file = path.join(path.resolve(out), briefFile(role, name));
+  if (pendingDiffWrite) fs.writeFileSync(pendingDiffWrite.file, pendingDiffWrite.text, { mode: 0o600 });
+  const file = path.join(outAbs, briefFile(role, name));
   fs.writeFileSync(file, text, { mode: 0o600 });
   const ledger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const sha = promptHash(text);
@@ -604,22 +627,27 @@ function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { rem
       priorBriefFiles.set(ent.name, ent.isFile() ? fs.readFileSync(full) : null);
     }
   }
+  const scratchLedger = path.join(path.resolve(outDir), `.stage-ledger-${process.pid}-${randomUUID()}.jsonl`);
+  const cleanScratch = () => { try { fs.rmSync(scratchLedger, { force: true }); } catch {} };
   return {
-    rollback(abortedReaders: readonly string[] = []) {
+    scratchLedger,
+    commitLedger(beforeCommit?: () => void) {
+      const staged = fs.existsSync(scratchLedger) ? fs.readFileSync(scratchLedger, 'utf8') : '';
+      cleanScratch();
+      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true, mode: 0o700 });
+      withFileLock(canonicalPath(ledgerPath), () => {
+        if (beforeCommit) beforeCommit();
+        if (staged) fs.appendFileSync(ledgerPath, staged, { mode: 0o600 });
+      });
+    },
+    rollback() {
+      cleanScratch();
       try {
         if (opts.removeNewOutDir && !outExistedBefore) {
           fs.rmSync(outDir, { recursive: true, force: true });
           return;
         }
-        if (!ledgerExistedBefore) {
-          fs.rmSync(ledgerPath, { force: true });
-        } else if (abortedReaders.length > 0 && fs.existsSync(ledgerPath)) {
-          withFileLock(canonicalPath(ledgerPath), () => {
-            for (const reader of new Set(abortedReaders)) {
-              recordCancelled(ledgerPath, reader, 'render aborted before manifest update');
-            }
-          });
-        }
+        if (!ledgerExistedBefore) fs.rmSync(ledgerPath, { force: true });
         if (!briefsExistedBefore) {
           fs.rmSync(briefsDir, { recursive: true, force: true });
         } else if (fs.existsSync(briefsDir)) {
@@ -950,7 +978,7 @@ function pass(): number {
     m.bound_merge_base = continuityPin.plannedMb;
   }
   const renderSnap = snapshotRenderArtifacts(m.out, passLedger, { removeNewOutDir: true });
-  const cleanupUnadmittedOut = () => renderSnap.rollback(m.readers.filter(r => r.state === 'rendered').map(r => r.reader));
+  const cleanupUnadmittedOut = () => renderSnap.rollback();
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   try {
@@ -960,8 +988,9 @@ function pass(): number {
     settleExcerpts(m, pinnedHead);
     const t = sectionTextsAll(ROOT);
     const diffForPass = pinnedHead ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, pinnedHead) : branchDiff;
-    const renderedFirst = renderStage(m, 'first', t, diffForPass);
-    const renderedSpec = renderStage(m, 'specialists', t, diffForPass);
+    const stagedM: Manifest = { ...m, ledger: renderSnap.scratchLedger };
+    const renderedFirst = renderStage(stagedM, 'first', t, diffForPass);
+    const renderedSpec = renderStage(stagedM, 'specialists', t, diffForPass);
     if (continuityPin) {
       assertContinuityPinned('post-render');
       for (const r of [...renderedFirst, ...renderedSpec]) {
@@ -1005,6 +1034,7 @@ function pass(): number {
     } else if (continuityPin) {
       assertContinuityPinned('pre-manifest-write');
     }
+    renderSnap.commitLedger();
   } catch (e) {
     cleanupUnadmittedOut();
     throw e;
@@ -1063,7 +1093,8 @@ function passStep(cmd: string): number {
     const stageSnap = snapshotRenderArtifacts(m.out, m.ledger);
     let done: PassReader[];
     try {
-      done = renderStage(m, stage, sectionTextsAll(ROOT), diffForStage);
+      const stageM: Manifest = { ...m, ledger: stageSnap.scratchLedger };
+      done = renderStage(stageM, stage, sectionTextsAll(ROOT), diffForStage);
       if (stagePin) {
         assertContinuityManifestPinned(m, stageRoot, `stage ${stage} post-render`);
         for (const r of done) {
@@ -1072,8 +1103,9 @@ function passStep(cmd: string): number {
           }
         }
       }
+      stageSnap.commitLedger();
     } catch (e) {
-      stageSnap.rollback(pending.filter(r => r.state === 'rendered').map(r => r.reader));
+      stageSnap.rollback();
       throw e;
     }
     writeManifest(file, m);
@@ -1231,35 +1263,41 @@ function resumeStage(): number {
   }
   const resumeSnap = snapshotRenderArtifacts(m.out, m.ledger);
   try {
-    if (lastRenderIdx >= 0) {
-      const inside = ledgerEvents.slice(lastRenderIdx + 1).filter(e => e.reader === r.reader);
-      const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
-        || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
-      if (!hasTerminal) {
-        const retired = withFileLock(canonicalPath(m.ledger), () =>
-          recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`)
-        );
-        if (!retired.ok) {
-          throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
-        }
-      }
-    }
-    // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
-    delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
-    if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
-    r.state = 'planned';
-    r.resume_attempts = check.attempt;
-    appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
+    // Stage brief generation + post-render continuity pin against a scratch ledger before writing any
+    // episode-retiring events (cancelled / stage-resumed / rendered) to the real append-only pass ledger.
+    const rStaged: PassReader = structuredClone(r);
+    delete rStaged.file; delete rStaged.sha256; delete rStaged.bytes; delete rStaged.chunks; delete rStaged.findings_sha256; delete rStaged.tree; delete rStaged.path; delete rStaged.output; delete rStaged.error; delete rStaged.state_at;
+    if (rStaged.docs_only && !outsideDocsScopeAt(checkoutRoot(), rStaged.diff_base ?? m.diff_base)) delete rStaged.docs_only;
+    rStaged.state = 'planned';
+    rStaged.resume_attempts = check.attempt;
     const diffForResume = resumePin ? (b: string, reader?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, reader, resumePin.head) : branchDiff;
-    renderReader(m, r, sectionTextsAll(ROOT), diffForResume);
+    renderReader({ ...m, ledger: resumeSnap.scratchLedger }, rStaged, sectionTextsAll(ROOT), diffForResume);
     if (resumePin) {
       assertContinuityManifestPinned(m, resumeRoot, 'resume post-render');
-      if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== resumePin.tree) {
-        throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree during resume`);
+      if (!rStaged.tree || rStaged.tree.split(/\s+/)[0]?.toLowerCase() !== resumePin.tree) {
+        throw new BriefError(`continuity-bounded reader ${rStaged.reader} rendered against drifted tree during resume`);
       }
     }
+    resumeSnap.commitLedger(() => {
+      const freshEvents = readLedger(m.ledger);
+      const freshLastRenderIdx = freshEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === r.reader ? i : last), -1);
+      if (freshLastRenderIdx >= 0) {
+        const inside = freshEvents.slice(freshLastRenderIdx + 1).filter(e => e.reader === r.reader);
+        const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
+          || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
+        if (!hasTerminal) {
+          const retired = recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`);
+          if (!retired.ok) {
+            throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
+          }
+        }
+      }
+      appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
+    });
+    for (const k of Object.keys(r) as (keyof PassReader)[]) delete r[k];
+    Object.assign(r, rStaged);
   } catch (e) {
-    resumeSnap.rollback(r.state === 'rendered' ? [r.reader] : []);
+    resumeSnap.rollback();
     throw e;
   }
   writeManifest(file, m);

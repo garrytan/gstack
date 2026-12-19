@@ -3762,7 +3762,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(stopCount()).toBe(0);
     }
 
-    // 4. Existing ledger rollback: when pass() aborts after rendering into a pre-existing ledger, pre-existing lines are preserved (no truncateSync) and each rendered reader gets a matching cancelled event
+    // 4. Existing ledger rollback: when pass() aborts mid-render with a pre-existing ledger, scratch-ledger staging leaves preLedger byte-for-byte untouched (no truncateSync, zero leaked rendered/cancelled events)
     {
       const fx = makeFixture('feat/ledger-trunc-v1');
       fx.commitFile('src/lt.ts', 'export const lt = 1;\n', 'feat: lt1');
@@ -3774,15 +3774,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       fs.writeFileSync(extrasPath, JSON.stringify([{ name: 'missing-extra', prompt_file: path.join(outDir, 'no-such-prompt.md') }]) + '\n');
       const res = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--ledger', preLedger, '--extras', extrasPath, '--', '--base', 'main']);
       expect(res.status).not.toBe(0);
-      const rawAfter = fs.readFileSync(preLedger, 'utf8');
-      expect(rawAfter.startsWith(preContent)).toBe(true);
-      const evs = rawAfter.trim().split('\n').map(l => JSON.parse(l));
-      const rendered = evs.filter((e: any) => e.event === 'rendered');
-      const cancelled = evs.filter((e: any) => e.event === 'cancelled');
-      expect(rendered.length).toBeGreaterThan(0);
-      for (const r of rendered) {
-        expect(cancelled.some((c: any) => c.reader === r.reader && c.rendered === r.sha256)).toBe(true);
-      }
+      expect(fs.readFileSync(preLedger, 'utf8')).toBe(preContent);
       expect(fs.existsSync(path.join(outDir, 'pass-manifest.json'))).toBe(false);
     }
   }, 180_000);
@@ -3911,23 +3903,110 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(rOriginResume.status, String(rOriginResume.stderr)).toBe(0);
       expect(String(rOriginResume.stdout)).toContain('resumed');
 
-      // 3d. Existing shared ledger lines & briefs/outside-voice.diff survive an aborted pass/stage (no truncateSync)
+      // 3d. Real mid-render stage failure: reader #1 (outside-voice) overwrites briefs/outside-voice.diff and creates its brief BEFORE reader #2 (missing prompt_file) throws inside renderStage -> stageSnap.rollback() MUST restore ORIGINAL-DIFF-BYTES, remove new briefs, and leave shared m.ledger (incl. concurrent marker) byte-for-byte untouched!
+      const mfPath = path.join(succOut, 'pass-manifest.json');
+      const mfWithSidecarFail = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      mfWithSidecarFail.readers.push(
+        { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'planned', diff_base: mb },
+        { reader: 'broken-voice', stage: 'voices', state: 'planned', prompt_file: path.join(succOut, 'missing-voice-prompt.md') },
+      );
+      fs.writeFileSync(mfPath, JSON.stringify(mfWithSidecarFail, null, 2) + '\n');
       const briefsDir = path.join(succOut, 'briefs');
       fs.mkdirSync(briefsDir, { recursive: true });
       const sidecar = path.join(briefsDir, 'outside-voice.diff');
       fs.writeFileSync(sidecar, 'ORIGINAL-DIFF-BYTES\n');
       const ledgerPath = path.join(succOut, 'review-ledger.jsonl');
-      const beforeLedger = fs.readFileSync(ledgerPath, 'utf8');
       const concurrentMarker = JSON.stringify({ event: 'note', concurrent: 'keep-me' }) + '\n';
       fs.appendFileSync(ledgerPath, concurrentMarker);
-      // Trigger a post-gate continuity failure on stage (dirty file) and verify concurrent ledger line + sidecar are preserved intact
-      fs.writeFileSync(path.join(fx.dir, 'src/vr.ts'), 'export const vr = 999;\n');
-      const stFail = fx.run('gstack-review-dispatch', ['stage', '--manifest', path.join(succOut, 'pass-manifest.json'), '--stage', 'voices']);
+      const exactLedgerBefore = fs.readFileSync(ledgerPath, 'utf8');
+      const stFail = fx.run('gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']);
       expect(stFail.status).not.toBe(0);
+      expect(String(stFail.stderr)).toContain('cannot read broken-voice');
       expect(fs.readFileSync(sidecar, 'utf8')).toBe('ORIGINAL-DIFF-BYTES\n');
-      expect(fs.readFileSync(ledgerPath, 'utf8')).toContain(beforeLedger);
-      expect(fs.readFileSync(ledgerPath, 'utf8')).toContain(concurrentMarker);
-      fx.git('checkout', '--', 'src/vr.ts');
+      expect(fs.existsSync(path.join(briefsDir, 'outside-voice.prompt.md'))).toBe(false);
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(exactLedgerBefore);
+    }
+
+    // 4. Covered Step 11 voices (r.diff_base === undefined, inherits m.diff_base === snapHead under review.panel=off):
+    //    render --role adversarial-native --diff-base <snapHead> MUST succeed, while --diff-base <mb> refuses!
+    {
+      const fx = makeFixture('feat/cov-voice-render-v1');
+      fx.git('checkout', '-q', 'main');
+      fx.commitFile('.gstack/ship-policy.json', JSON.stringify({ min_gstack_version: '1.94.30.0', review: { panel: 'off' } }, null, 2) + '\n', 'chore: panel=off policy');
+      fx.git('push', '-q', 'origin', 'main');
+      fx.git('checkout', '-q', 'feat/cov-voice-render-v1');
+      fx.git('rebase', '-q', 'main');
+      fx.commitFile('src/cv.ts', 'export const cv = 1;\n', 'feat: cv1');
+      const predOut = path.join(mkTmp('cbc-cv-pred-'), 'p1');
+      expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      const snapHead = fx.head();
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-COV-VOICE', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/cov-voice-render-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-COV-VOICE', fromBranch: 'feat/cov-voice-render-v1', toBranch: 'feat/cov-voice-render-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/cv.ts', 'export const cv = 2;\n', 'fix: cv2');
+      const succOut = path.join(mkTmp('cbc-cv-succ-'), 'p2');
+      const dp = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(dp.status, String(dp.stderr)).toBe(0);
+      const mf = JSON.parse(fs.readFileSync(path.join(succOut, 'pass-manifest.json'), 'utf8'));
+      expect(mf.continuity_bounded_diff).toBe(true);
+      expect(mf.diff_base).toBe(snapHead);
+      const adv = mf.readers.find((r: any) => r.role === 'adversarial-native');
+      expect(adv).toBeTruthy();
+      expect(adv.diff_base).toBeUndefined();
+      // Covered voice accepts m.diff_base (snapHead) and rejects mergeBase
+      const rNarrowOk = fx.run('gstack-review-dispatch', ['render', '--role', 'adversarial-native', '--diff-base', snapHead, '--out', succOut, '--base', 'main']);
+      expect(rNarrowOk.status, String(rNarrowOk.stderr)).toBe(0);
+      const rFullRefused = fx.run('gstack-review-dispatch', ['render', '--role', 'adversarial-native', '--diff-base', mb, '--out', succOut, '--base', 'main']);
+      expect(rFullRefused.status).not.toBe(0);
+      expect(String(rFullRefused.stderr)).toContain('continuity-bounded manifest diff_base mismatch on render');
+
+      // 5. Failed resumeStage() inside renderReader MUST NOT mutate m.ledger (zero cancelled, zero stage-resumed), MUST preserve briefs/, and MUST leave the 1/1 resume attempt slot intact!
+      const mfPath = path.join(succOut, 'pass-manifest.json');
+      const ledgerPath = path.join(succOut, 'review-ledger.jsonl');
+      const stVoices = fx.run('gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices']);
+      expect(stVoices.status, String(stVoices.stderr)).toBe(0);
+      const mfAfterStage = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      const spec = mfAfterStage.readers.find((r: any) => r.state === 'rendered');
+      expect(spec).toBeTruthy();
+      const origPrompt = fs.readFileSync(spec.file, 'utf8');
+      const ledgerBeforeFail = fs.readFileSync(ledgerPath, 'utf8');
+      // Temporarily point spec.prompt_file at a missing path so renderReader fails mid-resume
+      const brokenMf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      const brokenSpec = brokenMf.readers.find((r: any) => r.reader === spec.reader);
+      brokenSpec.prompt_file = path.join(succOut, 'missing-resume-prompt.md');
+      fs.writeFileSync(mfPath, JSON.stringify(brokenMf, null, 2) + '\n');
+      const resFail = fx.run('gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', spec.reader]);
+      expect(resFail.status).not.toBe(0);
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(ledgerBeforeFail);
+      expect(fs.readFileSync(spec.file, 'utf8')).toBe(origPrompt);
+      // Restore valid manifest (without broken prompt_file) -> real resume MUST succeed (attempt slot was NOT exhausted!)
+      fs.writeFileSync(mfPath, JSON.stringify(mfAfterStage, null, 2) + '\n');
+      const resOk = fx.run('gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', spec.reader]);
+      expect(resOk.status, String(resOk.stderr)).toBe(0);
+      expect(String(resOk.stdout)).toContain('STAGE_RESUME:');
+
+      // 6. checkManifestGate() enforces continuity_bounded_diff pin BEFORE unconsumed_starts early resume return!
+      const stTok = fx.run('gstack-review-log', ['--start', 'review']);
+      expect(stTok.status, String(stTok.stderr)).toBe(0);
+      const token = String(stTok.stdout).trim();
+      const mkTok = fx.run('gstack-review-dispatch', ['mark', '--manifest', mfPath, '--log-start', 'review', '--token', token]);
+      expect(mkTok.status, String(mkTok.stderr)).toBe(0);
+      // Dirty the worktree -> evaluateDispatchGate MUST refuse even though unconsumed_starts matches this manifest!
+      fs.writeFileSync(path.join(fx.dir, 'src/cv.ts'), 'export const cv = 999;\n');
+      const gDirtyStart = evaluateDispatchGate(fx.dir, fx.env, { kind: 'stage', out: succOut, manifestPath: mfPath, stage: 'voices', base: 'main' })!;
+      expect(gDirtyStart.allowed).toBe(false);
+      expect(gDirtyStart.transientRefusal).toBe(true);
+      expect(gDirtyStart.reason).toContain('continuity-bounded revision moved during manifest gate (stage)');
+      fx.git('checkout', '--', 'src/cv.ts');
+      // Base mismatch with unconsumed start MUST also refuse!
+      const gBaseStart = evaluateDispatchGate(fx.dir, fx.env, { kind: 'stage', out: succOut, manifestPath: mfPath, stage: 'voices', base: 'other-branch' })!;
+      expect(gBaseStart.allowed).toBe(false);
+      expect(gBaseStart.transientRefusal).toBe(true);
+      expect(gBaseStart.reason).toContain('continuity-bounded manifest base mismatch');
     }
   }, 180_000);
 });
