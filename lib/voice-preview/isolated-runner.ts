@@ -53,7 +53,7 @@ export interface FixtureServerHandle {
   port: number;
   url: string;
   pid: number;
-  isolationMode: 'mntns+netns' | 'host_loopback';
+  isolationMode: 'mntns+netns' | 'netns' | 'host_loopback';
   stop: () => Promise<void>;
 }
 
@@ -601,11 +601,12 @@ export async function startFixtureServer(
   } = {},
 ): Promise<FixtureServerHandle> {
   const entry = opts.entryFile ?? 'server.ts';
-  const osCapable = sandbox.egressIsolation === 'netns' && sandbox.fsIsolation === 'mntns';
-  if (opts.requireOsIsolation && !osCapable) {
+  const wantOsIsolation = opts.useOsIsolation ?? true;
+  const useNetns = wantOsIsolation && sandbox.egressIsolation === 'netns';
+  const useMntns = wantOsIsolation && sandbox.fsIsolation === 'mntns';
+  if (opts.requireOsIsolation && (!useNetns || !useMntns)) {
     throw new Error('OS mount+network namespace isolation required for startFixtureServer, but unavailable on this host');
   }
-  const useOsIsolation = (opts.useOsIsolation ?? osCapable) && osCapable;
   const env = buildScrubbedEnv(sandbox.homeDir, sandbox.tmpDir, opts.extraEnv);
 
   let sockDir: string | null = null;
@@ -613,7 +614,7 @@ export async function startFixtureServer(
   let bridge: { port: number; url: string; stop: () => void } | null = null;
 
   const entryArgs = [...(opts.args ?? [])];
-  if (useOsIsolation) {
+  if (useNetns) {
     const shortBase = process.platform !== 'win32' && os.tmpdir().length > 40 ? '/tmp' : os.tmpdir();
     sockDir = fs.mkdtempSync(path.join(shortBase, 'vp-sock-'));
     sockPath = path.join(sockDir, 'srv.sock');
@@ -626,8 +627,8 @@ export async function startFixtureServer(
     workRoot: sandbox.workRoot,
     tmpDir: sandbox.tmpDir,
     maskedDirs: sandbox.maskedHostDirs,
-    useNetns: useOsIsolation,
-    useMntns: useOsIsolation,
+    useNetns,
+    useMntns,
   });
 
   const child: ChildProcess = spawn(execSpec.cmd, execSpec.args, {
@@ -690,7 +691,7 @@ export async function startFixtureServer(
       });
     });
 
-    if (useOsIsolation && sockPath) {
+    if (useNetns && sockPath) {
       bridge = startUnixSocketHttpBridge(sockPath);
     }
     const finalUrl = bridge ? bridge.url : readyInfo.url!;
@@ -721,7 +722,7 @@ export async function startFixtureServer(
             resolve();
           });
           try {
-            child.kill('SIGTERM');
+            child.kill(useMntns ? 'SIGKILL' : 'SIGTERM');
           } catch {
             clearTimeout(killTimer);
             resolve();
@@ -735,7 +736,7 @@ export async function startFixtureServer(
       port: finalPort,
       url: finalUrl,
       pid: child.pid ?? 0,
-      isolationMode: useOsIsolation ? 'mntns+netns' : 'host_loopback',
+      isolationMode: useNetns && useMntns ? 'mntns+netns' : useNetns ? 'netns' : 'host_loopback',
       stop,
     };
   } catch (err) {

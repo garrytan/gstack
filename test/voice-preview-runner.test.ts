@@ -17,6 +17,7 @@ import {
   startFixtureServer,
   type MobileViewportSpec,
 } from '../lib/voice-preview/isolated-runner';
+import { computeMaskedHostDirs } from '../lib/voice-preview/sandbox-os';
 import { spawnSync } from '../lib/spawn-sync';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
@@ -296,6 +297,7 @@ describe('lib/voice-preview/isolated-runner', () => {
         });
         const probeEntry = 'probe-server.ts';
         const checkoutPkg = path.join(fs.realpathSync(REPO_ROOT), 'package.json');
+        const hostPid = process.pid;
         applyFixtureEdits(sandbox, [
           {
             relativePath: probeEntry,
@@ -309,6 +311,8 @@ const handler = async (req: Request) => {
   if (url.pathname === '/health') return Response.json({ ok: true });
   if (url.pathname === '/probe') {
     const canReadCheckout = fs.existsSync(${JSON.stringify(checkoutPkg)});
+    const canReadViaHostProc = fs.existsSync('/proc/' + ${hostPid} + '/root' + ${JSON.stringify(checkoutPkg)});
+    const canReadViaPid1Proc = fs.existsSync('/proc/1/root' + ${JSON.stringify(checkoutPkg)});
     let egressReached = false;
     try {
       await fetch(${JSON.stringify(`http://127.0.0.1:${hostListener.port}/`)}, { signal: AbortSignal.timeout(1500) });
@@ -316,7 +320,7 @@ const handler = async (req: Request) => {
     } catch {
       egressReached = false;
     }
-    return Response.json({ canReadCheckout, egressReached });
+    return Response.json({ canReadCheckout, canReadViaHostProc, canReadViaPid1Proc, egressReached });
   }
   return new Response('Not Found', { status: 404 });
 };
@@ -334,17 +338,55 @@ if (unixSock) {
           entryFile: probeEntry,
           requireOsIsolation: true,
         });
+        const netnsOnlySandbox = { ...sandbox, fsIsolation: 'env_only' as const };
+        const netnsOnlySrv = await startFixtureServer(netnsOnlySandbox, {
+          entryFile: probeEntry,
+        });
         try {
           const probeJson = (await (await fetch(`${hostile.url}/probe`)).json()) as {
             canReadCheckout: boolean;
+            canReadViaHostProc: boolean;
+            canReadViaPid1Proc: boolean;
             egressReached: boolean;
           };
           expect(probeJson.canReadCheckout).toBe(false);
+          expect(probeJson.canReadViaHostProc).toBe(false);
+          expect(probeJson.canReadViaPid1Proc).toBe(false);
           expect(probeJson.egressReached).toBe(false);
+
+          expect(netnsOnlySrv.isolationMode).toBe('netns');
+          const netnsOnlyProbe = (await (await fetch(`${netnsOnlySrv.url}/probe`)).json()) as {
+            egressReached: boolean;
+          };
+          expect(netnsOnlyProbe.egressReached).toBe(false);
           expect(hostListenerHits).toBe(0);
         } finally {
+          await netnsOnlySrv.stop();
           await hostile.stop();
           hostListener.stop(true);
+        }
+
+        // Verify nested checkout inside HOME deduplicates cleanly and repeated masked-binary execs avoid EACCES
+        const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-vp-fhome-'));
+        try {
+          const nestedCheckout = path.join(fakeHome, 'src', 'repo');
+          fs.mkdirSync(nestedCheckout, { recursive: true });
+          const masked = computeMaskedHostDirs(sandbox.workRoot, nestedCheckout, fakeHome);
+          expect(masked).toEqual([fs.realpathSync(fakeHome)]);
+
+          const fakeBinDir = path.join(fakeHome, '.bin');
+          fs.mkdirSync(fakeBinDir, { recursive: true });
+          const fakeScript = path.join(fakeBinDir, 'echo-ok.sh');
+          fs.writeFileSync(fakeScript, '#!/bin/sh\necho MASKED_BIN_OK\n', { mode: 0o755 });
+          const maskedBinSandbox = { ...sandbox, maskedHostDirs: [fs.realpathSync(fakeHome)] };
+          const run1 = runIsolatedCommand(maskedBinSandbox, fakeScript, []);
+          const run2 = runIsolatedCommand(maskedBinSandbox, fakeScript, []);
+          expect(run1.status).toBe(0);
+          expect(run1.stdout.trim()).toBe('MASKED_BIN_OK');
+          expect(run2.status).toBe(0);
+          expect(run2.stdout.trim()).toBe('MASKED_BIN_OK');
+        } finally {
+          fs.rmSync(fakeHome, { recursive: true, force: true });
         }
       }
     } finally {

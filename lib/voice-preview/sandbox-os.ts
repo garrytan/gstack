@@ -39,10 +39,11 @@ export function probeLinuxMountNetnsIsolation(): boolean {
   const tmpProbe = fs.mkdtempSync(path.join('/tmp', 'gstack-mnt-probe-'));
   try {
     const sh = 'mount -t tmpfs -o ro,size=1m tmpfs "$1" && true';
-    const probe = spawnSync('unshare', ['-rmn', 'sh', '-c', sh, '--', tmpProbe], {
-      encoding: 'utf8',
-      timeout: 3000,
-    });
+    const probe = spawnSync(
+      'unshare',
+      ['--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--mount-proc', '--kill-child=SIGKILL', 'sh', '-c', sh, '--', tmpProbe],
+      { encoding: 'utf8', timeout: 3000 },
+    );
     cachedMntnsProbe = probe.status === 0 && !probe.error;
     return cachedMntnsProbe;
   } finally {
@@ -64,29 +65,42 @@ function resolveExecutablePath(command: string): string {
 export function computeMaskedHostDirs(
   workRoot: string,
   forbiddenCheckoutRoot?: string,
+  hostHomeOverride?: string,
 ): string[] {
   const candidates: string[] = [];
-  const hostHome = os.homedir();
+  const hostHome = hostHomeOverride ?? os.homedir();
   if (hostHome && fs.existsSync(hostHome)) candidates.push(fs.realpathSync(hostHome));
   if (forbiddenCheckoutRoot && fs.existsSync(forbiddenCheckoutRoot)) {
     candidates.push(fs.realpathSync(forbiddenCheckoutRoot));
   }
   const workReal = fs.realpathSync(workRoot);
+  // Sort shallowest first so parent masks automatically cover nested children (e.g. ~/src/gstack inside $HOME).
+  candidates.sort((a, b) => a.length - b.length);
   const dirs: string[] = [];
   for (const dir of candidates) {
-    if (dirs.includes(dir)) continue;
-    // Never mount over a directory that contains the sandbox workRoot itself.
     if (isRelativeSubpath(path.relative(dir, workReal))) continue;
+    if (dirs.some((kept) => isRelativeSubpath(path.relative(kept, dir)))) continue;
     dirs.push(dir);
   }
   return dirs;
 }
 
+function ensureBindPlaceholder(tmpDir: string): string {
+  const bindPlaceholder = path.join(tmpDir, '.exec-bin');
+  try {
+    fs.writeFileSync(bindPlaceholder, '', { flag: 'wx', mode: 0o700 });
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EEXIST') throw err;
+  }
+  return bindPlaceholder;
+}
+
 /**
- * Builds an OS-isolated exec invocation using Linux user+mount+network namespaces
- * (`unshare -rmn`). Masks every host directory in `maskedDirs` with an empty
- * read-only tmpfs so untrusted fixture code cannot access host HOME credentials
- * or the active repository checkout even by absolute path.
+ * Builds an OS-isolated exec invocation using Linux user+mount+PID+network namespaces.
+ * Masks every host directory in `maskedDirs` with an empty read-only tmpfs and isolates
+ * `/proc` via `--pid --fork --mount-proc --kill-child` so untrusted fixture code cannot
+ * access host HOME credentials or the active repository checkout directly or via `/proc/<ppid>/root`.
  */
 export function buildNamespaceExec(opts: {
   command: string;
@@ -108,12 +122,18 @@ export function buildNamespaceExec(opts: {
   const cmdInsideMasked = opts.maskedDirs.some(
     (d) => fs.existsSync(realCmd) && isInsideRoot(realCmd, d),
   );
-  const bindPlaceholder = path.join(opts.tmpDir, '.exec-bin');
-  if (cmdInsideMasked) {
-    fs.writeFileSync(bindPlaceholder, '', { mode: 0o500 });
-  }
+  const bindPlaceholder = cmdInsideMasked ? ensureBindPlaceholder(opts.tmpDir) : '';
 
-  const flags = opts.useNetns ? '-rmn' : '-rm';
+  const nsFlags = [
+    '--user',
+    '--map-root-user',
+    '--mount',
+    ...(opts.useNetns ? ['--net'] : []),
+    '--pid',
+    '--fork',
+    '--mount-proc',
+    '--kill-child=SIGKILL',
+  ];
   const preludeLines: string[] = ['set -e'];
   if (cmdInsideMasked) {
     preludeLines.push('mount --bind "$1" "$2"');
@@ -133,7 +153,7 @@ export function buildNamespaceExec(opts: {
   preludeLines.push('exec "$TARGET_BIN" "$@"');
 
   const shArgs: string[] = [
-    flags,
+    ...nsFlags,
     'sh',
     '-c',
     preludeLines.join('\n'),
