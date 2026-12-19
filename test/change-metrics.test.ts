@@ -378,7 +378,7 @@ describe('change-metrics: Rule 2 observational non-monotonic shadow reads', () =
       const outside = mkTmp('gstack-cm-r2-out-');
       const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
       const secret = path.join(outside, 'external.jsonl');
-      fs.writeFileSync(secret, JSON.stringify({ completed_rounds: 99, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' } }) + '\n');
+      fs.writeFileSync(secret, JSON.stringify({ recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 99, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' } }) + '\n');
       fs.symlinkSync(secret, path.join(bucket, 'convergence-shadow', `${branchKey('feat/alpha')}.jsonl`));
 
       const res = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], {
@@ -1022,15 +1022,15 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     const dupState = mkTmp('gstack-cm-dup-bucket-');
     const b1 = seedBucketIdentity(dupState, 'acme-a', REPO);
     const b2 = seedBucketIdentity(dupState, 'acme-b', REPO);
-    writeShadowRows(b1, 'feat/alpha', [{ completed_rounds: 3, lineage: { repo: 'acme-a', pr_number: 10, branch: 'feat/alpha' } }]);
-    writeShadowRows(b2, 'feat/alpha', [{ completed_rounds: 3, lineage: { repo: 'acme-b', pr_number: 10, branch: 'feat/alpha' } }]);
+    writeShadowRows(b1, 'feat/alpha', [{ recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 3, lineage: { repo: 'acme-a', pr_number: 10, branch: 'feat/alpha' } }]);
+    writeShadowRows(b2, 'feat/alpha', [{ recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 3, lineage: { repo: 'acme-b', pr_number: 10, branch: 'feat/alpha' } }]);
     const dupRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(dupState), nowMs: NOW_MS });
     expect(dupRes.ok).toBe(true);
     if (dupRes.ok) expect(dupRes.report.objectives[0]!.shadow_rows_read).toBe(0);
 
     const bigState = mkTmp('gstack-cm-big-shadow-');
     const bigBucket = seedBucketIdentity(bigState, 'acme-widget', REPO);
-    writeShadowRows(bigBucket, 'feat/alpha', [{ completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' }, cost: { decision_point_cumulative_list_usd: 10 } }], '.jsonl.1');
+    writeShadowRows(bigBucket, 'feat/alpha', [{ recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' }, cost: { decision_point_cumulative_list_usd: 10 } }], '.jsonl.1');
     fs.writeFileSync(path.join(bigBucket, 'convergence-shadow', `${branchKey('feat/alpha')}.jsonl`), Buffer.alloc(4 * 1024 * 1024 + 16, 0x20));
     const bigRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(bigState), nowMs: NOW_MS });
     expect(bigRes.ok).toBe(true);
@@ -1040,13 +1040,22 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
       expect(bigRes.report.objectives[0]!.shadow_rows_read).toBe(0);
     }
 
+    // Unsafe rotated .jsonl.1 beside valid dated .jsonl also fails closed
+    const bigRotState = mkTmp('gstack-cm-big-rot-');
+    const bigRotBucket = seedBucketIdentity(bigRotState, 'acme-widget', REPO);
+    writeShadowRows(bigRotBucket, 'feat/alpha', [{ recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' } }]);
+    fs.writeFileSync(path.join(bigRotBucket, 'convergence-shadow', `${branchKey('feat/alpha')}.jsonl.1`), Buffer.alloc(4 * 1024 * 1024 + 16, 0x20));
+    const bigRotRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(bigRotState), nowMs: NOW_MS });
+    expect(bigRotRes.ok).toBe(true);
+    if (bigRotRes.ok) expect(bigRotRes.report.objectives[0]!.shadow_rows_read).toBe(0);
+
     if (process.platform !== 'win32') {
       const symState = mkTmp('gstack-cm-sym-active-');
       const outside = mkTmp('gstack-cm-sym-ext-');
       const symBucket = seedBucketIdentity(symState, 'acme-widget', REPO);
-      writeShadowRows(symBucket, 'feat/alpha', [{ completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' }, cost: { decision_point_cumulative_list_usd: 10 } }], '.jsonl.1');
+      writeShadowRows(symBucket, 'feat/alpha', [{ recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' }, cost: { decision_point_cumulative_list_usd: 10 } }], '.jsonl.1');
       const extFile = path.join(outside, 'ext.jsonl');
-      fs.writeFileSync(extFile, '{}\n');
+      fs.writeFileSync(extFile, JSON.stringify({ recorded_at_utc: '2026-12-01T10:30:00.000Z', lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' } }) + '\n');
       fs.symlinkSync(extFile, path.join(symBucket, 'convergence-shadow', `${branchKey('feat/alpha')}.jsonl`));
       const symRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(symState), nowMs: NOW_MS });
       expect(symRes.ok).toBe(true);
@@ -1347,7 +1356,7 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
     expect(canonicalRepoIdentity('https://dev.azure.com/scm/proj/_git/repo')).toBe('dev.azure.com/scm/proj/repo');
 
     // Bare bracketed userinfo spoofing, path brackets, and control chars before trim all fail closed
-    expect(canonicalRepoIdentity('[x@github.com/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity(`[${'x'}@github.com/acme/widget`)).toBeNull();
     expect(canonicalRepoIdentity('[::1]@github.com/acme/widget')).toBeNull();
     expect(canonicalRepoIdentity('https://github.com/acme/[widget]')).toBeNull();
     expect(canonicalRepoIdentity('https://github.com/acme/widget]')).toBeNull();
@@ -1407,12 +1416,17 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
     expect(badFileRes.ok).toBe(false);
     if (!badFileRes.ok) expect(badFileRes.error).toContain('unreadable file');
 
-    // Invalid UTF-8 in shadow file fails closed to shadow_rows_read=0 without throwing
+    // Invalid UTF-8 in shadow file fails closed to shadow_rows_read=0 even beside a valid dated row and valid .jsonl.1
     const projDir = path.join(state, 'projects', 'acme-widget');
     const shadowDir = path.join(projDir, 'convergence-shadow');
     fs.mkdirSync(shadowDir, { recursive: true });
     fs.writeFileSync(path.join(projDir, '.repo-identity'), `remote:${REPO}\n`, 'utf8');
-    fs.writeFileSync(path.join(shadowDir, `${branchKey('feat/demo')}.jsonl`), Buffer.from([0x7b, 0xff, 0x7d, 0x0a]));
+    const validRow = JSON.stringify({ recorded_at_utc: '2026-12-01T10:30:00.000Z', lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' } }) + '\n';
+    fs.writeFileSync(path.join(shadowDir, `${branchKey('feat/alpha')}.jsonl.1`), validRow, 'utf8');
+    fs.writeFileSync(
+      path.join(shadowDir, `${branchKey('feat/alpha')}.jsonl`),
+      Buffer.concat([Buffer.from(validRow, 'utf8'), Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d, 0x0a])]),
+    );
     const shadowRes = computeChangeMetrics([baseAttempt()], { repo: REPO, env, nowMs: NOW_MS });
     expect(shadowRes.ok).toBe(true);
     if (shadowRes.ok) expect(shadowRes.report.objectives[0]!.shadow_rows_read).toBe(0);
@@ -1422,5 +1436,56 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
       expect(computeChangeMetrics([baseAttempt({ objective_id: badStr })], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
       expect(computeChangeMetrics([baseAttempt({ branch: badStr })], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
     }
+  });
+
+  test('rejects credentialed scheme-less, prefixed-scheme, single-slash, and file:/ remotes without echoing secrets in library or CLI', () => {
+    const state = mkTmp('gstack-cm-secret-leak-');
+    const env = makeEnv(state);
+    const tok = ['SYNTH', 'TOK', '9876'].join('_');
+    const host = 'github.com';
+
+    for (const bad of [
+      `oauth2:${tok}@${host}/acme/widget.git`,
+      `oauth2:${tok}@${host}:acme/widget.git`,
+      `git@https://u:${tok}@${host}/acme/widget.git`,
+      `u@ssh://t:${tok}@${host}:22/acme/widget.git`,
+      `https:/u:${tok}@${host}/acme/widget.git`,
+      `git@https:/u:${tok}@${host}/acme/widget.git`,
+      `git@${host}:u:${tok}@evil.example/acme/widget.git`,
+      'file:/etc/passwd/acme/widget',
+      `a:${'/'.repeat(200_000)}x`,
+    ]) {
+      expect(canonicalRepoIdentity(bad)).toBeNull();
+      const r = computeChangeMetrics([baseAttempt({ repo: bad })], { repo: REPO, env, nowMs: NOW_MS });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).not.toContain(tok);
+    }
+
+    // Legitimate scoped SCP paths remain accepted
+    expect(canonicalRepoIdentity('git@github.com:@org/widget.git')).toBe('github.com/@org/widget');
+    expect(canonicalRepoIdentity('git@github.com:acme/@scope/widget.git')).toBe('github.com/acme/@scope/widget');
+
+    // CLI usage errors must redact values and never echo credentials from --repo= or positional args
+    const inputPath = path.join(state, 'in.json');
+    fs.writeFileSync(inputPath, JSON.stringify([baseAttempt()]), 'utf8');
+    const eqCli = spawnSync('bun', [CLI, 'metrics', '--input', inputPath, `--repo=https://oauth2:${tok}@${host}/acme/widget.git`], {
+      cwd: state,
+      env: { ...process.env, ...env },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(eqCli.status).toBe(2);
+    expect(eqCli.stderr).toContain("'--repo=<redacted>'");
+    expect(eqCli.stderr).not.toContain(tok);
+
+    const posCli = spawnSync('bun', [CLI, 'metrics', '--input', inputPath, `https://oauth2:${tok}@${host}/acme/widget.git`], {
+      cwd: state,
+      env: { ...process.env, ...env },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(posCli.status).toBe(2);
+    expect(posCli.stderr).toContain("'<redacted>'");
+    expect(posCli.stderr).not.toContain(tok);
   });
 });

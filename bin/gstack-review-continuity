@@ -72,7 +72,7 @@ function main(): number {
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i]!;
       if (a === '--json') mJson = true; else if (a === '--input' && input === undefined && i + 1 < rest.length) input = rest[++i];
-      else if (a === '--repo' && repo === undefined && i + 1 < rest.length) repo = rest[++i]; else { process.stderr.write(`gstack-review-continuity metrics: unsupported arg '${a}'\n`); return EXIT.usage; }
+      else if (a === '--repo' && repo === undefined && i + 1 < rest.length) repo = rest[++i]; else { const m = /^(--[a-z][a-z0-9-]*)(?:=.*)?$/i.exec(a); process.stderr.write(`gstack-review-continuity metrics: unsupported arg '${m ? (a.includes('=') ? `${m[1]}=<redacted>` : m[1]) : '<redacted>'}'\n`); return EXIT.usage; }
     }
     if (!input) { process.stderr.write('gstack-review-continuity metrics: --input <file> is required\n'); return EXIT.usage; }
     const res = computeChangeMetricsFromFile(process.cwd(), process.env, { inputPath: input, repo });

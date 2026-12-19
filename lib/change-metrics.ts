@@ -42,7 +42,7 @@ function canonicalRepo(raw: string, allowBare: boolean): string | null {
     else if (hp.includes('[') || hp.includes(']')) return null; else { const ci = hp.indexOf(':'), h = ci >= 0 ? hp.slice(0, ci) : hp; if (!validHost(h) || (ci >= 0 && !validPort(hp.slice(ci + 1)))) return null; }
   } else if (s.includes('[') || s.includes(']')) return null;
   const firstSlash = s.indexOf('/'), headSeg = firstSlash >= 0 ? s.slice(0, firstSlash) : s, barePath = allowBare && !hasScheme && !bareIpv6 && !headSeg.includes(':') && !headSeg.includes('@');
-  if (!hasScheme && !bareIpv6) rawPath = barePath ? (firstSlash >= 0 ? s.slice(firstSlash + 1) : '') : (headSeg.includes(':') ? s.slice(s.indexOf(':') + 1) : '');
+  if (!hasScheme && !bareIpv6) { if (barePath) rawPath = firstSlash >= 0 ? s.slice(firstSlash + 1) : ''; else if (headSeg.includes(':')) { const ci = s.indexOf(':'); rawPath = s.slice(ci + 1); if (rawPath.startsWith('//') || /^\/?[^/@]+@/.test(rawPath) || (s.slice(0, ci).toLowerCase() === 'file' && rawPath.startsWith('/'))) return null; } }
   let id = bareIpv6 ? canonicalRemote(`https://${s}`) : canonicalRemote(s), pEnd = rawPath.length;
   if (!id.hosted && barePath) { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end--; const p = s.slice(0, end).split('/'); if (p.length >= 3 && p.every(Boolean) && validHost(p[0]!)) id = canonicalRemote(`https://${s}`); }
   while (pEnd > 0 && rawPath.charCodeAt(pEnd - 1) === 47) pEnd--; const pTrim = rawPath.slice(0, pEnd), rawSegs = (pTrim.endsWith('.git') ? pTrim.slice(0, -4) : pTrim).split('/').filter(Boolean), host = id.canonical.split('/')[0] ?? '';
