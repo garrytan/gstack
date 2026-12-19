@@ -52,6 +52,7 @@ export const PR_CHAIN_5626_5637_DATA: { readonly rebase_scenario: RebaseChainSce
 export interface FindingsRowFixture {
   readonly id: string;
   readonly ledger_id: string;
+  readonly fingerprint: string;
   readonly path: string;
   readonly line: number;
   readonly severity: 'critical' | 'informational';
@@ -67,8 +68,9 @@ export const FINDINGS_CONTRACT_5630_5633_DATA = {
     {
       id: 'p1/specialist-batched#1',
       ledger_id: 'p1/specialist-batched#1',
-      path: 'lib/aside-render.ts',
-      line: 42,
+      fingerprint: 'src/render.ts:1:render-bug',
+      path: 'src/render.ts',
+      line: 1,
       severity: 'critical',
       blocking: true,
       action: 'open',
@@ -79,8 +81,9 @@ export const FINDINGS_CONTRACT_5630_5633_DATA = {
     {
       id: 'p1/red-team#1',
       ledger_id: 'p1/red-team#1',
-      path: 'lib/design-lint/render-probe.ts',
-      line: 88,
+      fingerprint: 'src/probe.ts:1:probe-note',
+      path: 'src/probe.ts',
+      line: 1,
       severity: 'informational',
       blocking: false,
       action: 'fixed',
@@ -93,8 +96,9 @@ export const FINDINGS_CONTRACT_5630_5633_DATA = {
     {
       id: 'p1/specialist-batched#1',
       ledger_id: 'p1/specialist-batched#1',
-      path: 'lib/aside-render.ts',
-      line: 42,
+      fingerprint: 'src/render.ts:1:render-bug',
+      path: 'src/render.ts',
+      line: 1,
       severity: 'critical',
       blocking: true,
       action: 'fixed',
@@ -105,8 +109,9 @@ export const FINDINGS_CONTRACT_5630_5633_DATA = {
     {
       id: 'p1/red-team#1',
       ledger_id: 'p1/red-team#1',
-      path: 'lib/design-lint/render-probe.ts',
-      line: 88,
+      fingerprint: 'src/probe.ts:1:probe-note',
+      path: 'src/probe.ts',
+      line: 1,
       severity: 'informational',
       blocking: false,
       action: 'fixed',
@@ -266,7 +271,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
 export const UNFINISHED_OBLIGATION_5544_DATA = {
   branch: 'feat/main-sync-obligation-guard',
   feature_file: 'src/auditor.ts',
-  sync_conflict_file: 'config/ratchet-snapshot.json',
+  sync_conflict_file: 'src/ratchet-snapshot.ts',
   open_finding: {
     id: 'p1/specialist-batched#1',
     file: 'src/auditor.ts',

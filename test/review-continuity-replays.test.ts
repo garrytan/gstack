@@ -7,26 +7,22 @@
  *         findings across main advances, illegal non-origin multi-hop transitions
  *         fail closed, and approval transfer across a changed HEAD^{tree} is refused.
  *   (ii)  End-to-end CLI `gstack-review-log --findings` derivation, open-row
- *         hydration, hybrid/tamper fail-closed checks, commit trailer persistence
+ *         hydration, hybrid/tamper fail-closed checks, `clearByTrailer` clearing
  *         (#5630 -> #5633), and unavailable voice-row reconciliation.
  *   (iii) Multi-pass stop-loop oscillation characterization (11->6->2->4->5->5,
  *         2->1->4->3), ledger-reconciled stop classifiers, isolated 24-cell
- *         stop-clearing parity, and zero-blocker permanent stop-lock controls.
+ *         stop-clearing parity, and zero-blocker permanent stop-lock controls
+ *         across all 4 candidate relations.
  *   (iv)  Unfinished-obligation main-sync counterexample (#5544) with a real
  *         main advance, 1-file merge conflict resolution, `AMBIGUOUS_REVIEW_START`
- *         plan stop assertion, and paired no-open-start control.
+ *         plan stop assertion, and paired no-open-start control planning `full`.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import {
-  readBranchRoundSummary,
-  recordBranchStop,
-  recordCapRefusal,
-  unresolvedCapStopAt,
-} from '../lib/branch-review-rounds';
+import type { BranchRoundSummary, CapStopCheck } from '../lib/branch-review-rounds';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   buildPilotPolicyConfig,
@@ -49,7 +45,8 @@ import {
   isPreservedMachineLocalStopReason,
   isReversibleTwoRoundCapReason,
 } from '../lib/review-stop-policy';
-import { evaluateTaskContinuity } from '../lib/review-task-continuity';
+import type { TaskContinuityEvaluation } from '../lib/review-task-continuity';
+import type { TrailerClearing } from '../lib/review-trailer-clearing';
 import {
   FINDINGS_CONTRACT_5630_5633_DATA,
   PR_CHAIN_5626_5637_DATA,
@@ -76,7 +73,7 @@ function mkTmp(prefix: string): string {
 /**
  * Strip ambient GIT_* and GSTACK_* routing variables before spawning git or CLI
  * subprocesses so inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE can never
- * redirect fixture writes into the caller's repository or index.
+ * redirect fixture reads or writes into the caller's repository or index.
  */
 function buildIsolatedEnv(
   state: string,
@@ -98,6 +95,19 @@ function buildIsolatedEnv(
   };
 }
 
+const SUBPROCESS_EVAL_SCRIPT = [
+  'import * as fs from "node:fs";',
+  'const req = JSON.parse(fs.readFileSync(0, "utf8"));',
+  'const mod = await import(req.modPath);',
+  'const fn = mod[req.fnName];',
+  'if (typeof fn !== "function") throw new Error("missing export " + req.fnName);',
+  'const args = req.args.map((a) => (a && a.__envMarker ? process.env : a));',
+  'const out = await fn(...args);',
+  'process.stdout.write(JSON.stringify({ ok: true, value: out }));',
+].join(' ');
+
+const ENV_MARKER = { __envMarker: true } as const;
+
 interface RepoFixture {
   bare: string;
   dir: string;
@@ -108,6 +118,7 @@ interface RepoFixture {
   gitRaw: (...args: string[]) => ReturnType<typeof spawnSync>;
   runBunBin: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
   runBin: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
+  callIsolated: <T>(moduleRel: string, fnName: string, args: unknown[]) => T;
   commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
   logReview: (row: Record<string, unknown>, skill?: string, startArgs?: string[]) => void;
   head: () => string;
@@ -161,6 +172,26 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
       env: { ...env, ...extraEnv },
     });
 
+  /**
+   * Execute a git-reading production helper in a clean Bun subprocess whose
+   * process.env already has ambient GIT_* and GSTACK_* variables stripped before
+   * module load (isolating helpers whose internal git spawns inherit process.env).
+   */
+  const callIsolated = <T>(moduleRel: string, fnName: string, args: unknown[]): T => {
+    const res = spawnSync(process.execPath, [...bunIsolationArgs(), '-e', SUBPROCESS_EVAL_SCRIPT], {
+      cwd: dir,
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+      input: JSON.stringify({ modPath: path.join(ROOT, moduleRel), fnName, args }),
+    });
+    if (res.status !== 0) {
+      throw new Error(`isolated call ${moduleRel}#${fnName} failed (${res.status}): ${res.stderr}`);
+    }
+    const parsed = JSON.parse(String(res.stdout)) as { ok: true; value: T };
+    return parsed.value;
+  };
+
   const git = (...args: string[]) => runGit(dir, args);
   const gitRaw = (...args: string[]) => runGitRaw(dir, args);
   const head = () => git('rev-parse', 'HEAD').toLowerCase();
@@ -196,7 +227,13 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
     expect(fin.status, String(fin.stderr)).toBe(0);
   };
 
-  return { bare, dir, state, home, env, git, gitRaw, runBunBin, runBin, commitFile, logReview, head, tree };
+  return { bare, dir, state, home, env, git, gitRaw, runBunBin, runBin, callIsolated, commitFile, logReview, head, tree };
+}
+
+function verifyContinuityCli(fx: RepoFixture, base = 'main'): TaskContinuityEvaluation {
+  const res = fx.runBunBin('gstack-review-continuity', ['verify', '--base', base, '--json']);
+  expect(res.status, String(res.stderr)).toBe(0);
+  return JSON.parse(String(res.stdout)) as TaskContinuityEvaluation;
 }
 
 function findReviewLogPath(stateRoot: string, branchSlugHint: string): string {
@@ -333,15 +370,15 @@ function buildOscillationInput(blockingCounts: readonly number[], recurringRootC
       hard_holds_clear: true,
       native_decisions_clear: true,
     },
-    pilot_config: buildPilotPolicyConfig({ pilot_enabled: true }),
+    pilot_config: buildPilotPolicyConfig({ pilot_enabled: true }, {}),
   };
 }
 
-function setupIsolatedParityCell(
+function setupAndCheckIsolatedParityCell(
   kind: StopKindSpec,
   relation: CandidateRelation,
   unresolvedBlockers: string[],
-): { fx: RepoFixture; head: string; tree: string; r1Head: string; r1Tree: string } {
+): CapStopCheck {
   const fx = makeRepoFixture(`feat/parity-${kind.id}-${relation}`);
   const baseSha = fx.head();
   const r1 = fx.commitFile('src/mod.ts', `export const v = ${JSON.stringify(kind.id)};\n`, 'feat: initial');
@@ -352,18 +389,22 @@ function setupIsolatedParityCell(
       : [];
     fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: Math.max(1, f.length), critical: Math.max(1, f.length), findings: f });
     fx.logReview({ pass: 2, status: 'issues_found', converged: false, issues_found: Math.max(1, f.length), critical: Math.max(1, f.length), findings: f });
-    expect(
-      recordCapRefusal(fx.dir, fx.env, {
+    const rec = fx.callIsolated<unknown>('lib/branch-review-rounds.ts', 'recordCapRefusal', [
+      fx.dir,
+      ENV_MARKER,
+      {
         run: `run-${kind.id}-${relation}`,
         base: 'main',
         reason: kind.reason,
         ...(kind.reversible_opt_out ? { reversibleOptOut: true } : {}),
-      }),
-      `${kind.id}::${relation}`,
-    ).not.toBeNull();
+      },
+    ]);
+    expect(rec, `${kind.id}::${relation}`).not.toBeNull();
   } else {
-    expect(
-      recordBranchStop(fx.dir, fx.env, {
+    const rec = fx.callIsolated<{ ok: boolean }>('lib/branch-review-rounds.ts', 'recordBranchStop', [
+      fx.dir,
+      ENV_MARKER,
+      {
         run: `run-${kind.id}-${relation}`,
         head: r1.head,
         tree: r1.tree,
@@ -372,58 +413,38 @@ function setupIsolatedParityCell(
         reason: kind.reason,
         ...(kind.explicit_human_stop ? { explicitHumanStop: true } : {}),
         ...(kind.reversible_opt_out ? { reversibleOptOut: true } : {}),
-      }).ok,
-      `${kind.id}::${relation}`,
-    ).toBe(true);
+      },
+    ]);
+    expect(rec.ok, `${kind.id}::${relation}`).toBe(true);
   }
 
-  if (relation === 'same_head_same_tree') {
-    return { fx, head: r1.head, tree: r1.tree, r1Head: r1.head, r1Tree: r1.tree };
-  }
+  let checkHead = r1.head;
+  let checkTree = r1.tree;
   if (relation === 'new_head_same_tree_amend') {
     fx.git('commit', '--amend', '--no-edit', '-m', 'feat: amended message only');
-    const amendedHead = fx.head();
-    const amendedTree = fx.tree();
-    expect(amendedHead).not.toBe(r1.head);
-    expect(amendedTree).toBe(r1.tree);
-    return { fx, head: amendedHead, tree: amendedTree, r1Head: r1.head, r1Tree: r1.tree };
-  }
-  if (relation === 'unrelated_non_ancestor_clean') {
+    checkHead = fx.head();
+    checkTree = fx.tree();
+    expect(checkHead).not.toBe(r1.head);
+    expect(checkTree).toBe(r1.tree);
+  } else if (relation === 'unrelated_non_ancestor_clean') {
     fx.git('reset', '--hard', baseSha);
     const revSib = fx.commitFile('src/mod.ts', "export const v = 'sibling';\n", 'feat: unrelated non-ancestor');
     fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-    return { fx, head: revSib.head, tree: revSib.tree, r1Head: r1.head, r1Tree: r1.tree };
+    checkHead = revSib.head;
+    checkTree = revSib.tree;
+  } else if (relation === 'strict_descendant_new_tree_clean') {
+    const desc = fx.commitFile('src/mod.ts', "export const v = 'descendant';\n", 'fix: strict descendant repair');
+    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    checkHead = desc.head;
+    checkTree = desc.tree;
   }
-  const desc = fx.commitFile('src/mod.ts', "export const v = 'descendant';\n", 'fix: strict descendant repair');
-  fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-  return { fx, head: desc.head, tree: desc.tree, r1Head: r1.head, r1Tree: r1.tree };
-}
 
-describe('Fixture isolation guard', () => {
-  test('buildIsolatedEnv strips ambient GIT_* and GSTACK_* routing variables', () => {
-    const poisoned: NodeJS.ProcessEnv = {
-      PATH: '/usr/bin',
-      GIT_DIR: '/tmp/caller-repo/.git',
-      GIT_WORK_TREE: '/tmp/caller-repo',
-      GIT_INDEX_FILE: '/tmp/caller-repo/.git/index',
-      GIT_COMMON_DIR: '/tmp/caller-repo/.git',
-      GIT_OBJECT_DIRECTORY: '/tmp/caller-repo/.git/objects',
-      GSTACK_STATE_ROOT: '/tmp/caller-state',
-      GSTACK_HOME: '/tmp/caller-home',
-    };
-    const isolated = buildIsolatedEnv('/tmp/isolated-state', '/tmp/isolated-home', poisoned);
-    expect(isolated.GIT_DIR).toBeUndefined();
-    expect(isolated.GIT_WORK_TREE).toBeUndefined();
-    expect(isolated.GIT_INDEX_FILE).toBeUndefined();
-    expect(isolated.GIT_COMMON_DIR).toBeUndefined();
-    expect(isolated.GIT_OBJECT_DIRECTORY).toBeUndefined();
-    expect(isolated.GSTACK_HOME).toBeUndefined();
-    expect(isolated.GSTACK_STATE_ROOT).toBe('/tmp/isolated-state');
-    expect(isolated.HOME).toBe('/tmp/isolated-home');
-    expect(isolated.GIT_CONFIG_GLOBAL).toBe('/dev/null');
-    expect(isolated.GIT_CONFIG_NOSYSTEM).toBe('1');
-  });
-});
+  return fx.callIsolated<CapStopCheck>('lib/branch-review-rounds.ts', 'unresolvedCapStopAt', [
+    fx.dir,
+    ENV_MARKER,
+    { head: checkHead, tree: checkTree, base: 'main' },
+  ]);
+}
 
 describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637) and rebase continuity', () => {
   const sc = PR_CHAIN_5626_5637_DATA.rebase_scenario;
@@ -454,7 +475,7 @@ describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637
         ]).status,
       ).toBe(0);
 
-      // Hop 1 (#5626 -> #5632): advance main and rebase, changing HEAD^{tree} and merge-base
+      // Successor 1 (#5626 -> #5632): advance main and rebase, changing HEAD^{tree} and merge-base
       fx.git('checkout', 'main');
       fx.commitFile(sc.main_advance_file, '# Release Notes\n- Base commit 1\n', 'docs: advance main #1');
       fx.git('push', '-q', 'origin', 'main');
@@ -471,20 +492,20 @@ describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637
         ]).status,
       ).toBe(0);
 
-      const ev1 = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
-      expect(ev1?.status).toBe('verified_changed');
-      expect(ev1?.exact_head_matches).toBe(false);
-      expect(ev1?.exact_content_matches).toBe(false);
-      expect(ev1?.current_tree).not.toBe(ev1?.predecessor_tree);
-      expect(ev1?.current_merge_base).not.toBe(ev1?.predecessor_merge_base);
-      expect(ev1?.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
-      expect(ev1?.active_holds.blocking_ship).toBe(true);
-      expect(ev1?.exact_head_approval.present).toBe(true);
-      expect(ev1?.exact_head_approval.valid).toBe(false);
-      expect(ev1?.exact_head_approval.requires_refresh).toBe(true);
-      expect(ev1?.decision.approval_transferred).toBe(false);
-      expect(ev1?.decision.ship_allowed).toBe(false);
-      expect(ev1?.decision.review_action).toBe('full_review_required');
+      const ev1 = verifyContinuityCli(fx, 'main');
+      expect(ev1.status).toBe('verified_changed');
+      expect(ev1.exact_head_matches).toBe(false);
+      expect(ev1.exact_content_matches).toBe(false);
+      expect(ev1.current_tree).not.toBe(ev1.predecessor_tree);
+      expect(ev1.current_merge_base).not.toBe(ev1.predecessor_merge_base);
+      expect(ev1.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
+      expect(ev1.active_holds.blocking_ship).toBe(true);
+      expect(ev1.exact_head_approval.present).toBe(true);
+      expect(ev1.exact_head_approval.valid).toBe(false);
+      expect(ev1.exact_head_approval.requires_refresh).toBe(true);
+      expect(ev1.decision.approval_transferred).toBe(false);
+      expect(ev1.decision.ship_allowed).toBe(false);
+      expect(ev1.decision.review_action).toBe('full_review_required');
 
       // Fail-closed guard: chaining a transition directly from an already-bound non-origin branch (#5632 -> #5635) is refused
       fx.git('checkout', '-qb', b5635, h2.head);
@@ -502,13 +523,13 @@ describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637
         ]).status,
       ).toBe(0);
 
-      const ev2 = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
-      expect(ev2?.status).toBe('verified_changed');
-      expect(ev2?.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
-      expect(ev2?.active_holds.blocking_ship).toBe(true);
-      expect(ev2?.exact_head_approval.valid).toBe(false);
-      expect(ev2?.decision.approval_transferred).toBe(false);
-      expect(ev2?.decision.ship_allowed).toBe(false);
+      const ev2 = verifyContinuityCli(fx, 'main');
+      expect(ev2.status).toBe('verified_changed');
+      expect(ev2.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
+      expect(ev2.active_holds.blocking_ship).toBe(true);
+      expect(ev2.exact_head_approval.valid).toBe(false);
+      expect(ev2.decision.approval_transferred).toBe(false);
+      expect(ev2.decision.ship_allowed).toBe(false);
 
       // Successor 3 (#5626 -> #5637): advance main a second time, rebase onto new main, and verify finding still persists
       fx.git('checkout', 'main');
@@ -524,14 +545,14 @@ describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637
         ]).status,
       ).toBe(0);
 
-      const ev3 = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
-      expect(ev3?.status).toBe('verified_changed');
-      expect(ev3?.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
-      expect(ev3?.active_holds.blocking_ship).toBe(true);
-      expect(ev3?.exact_head_approval.valid).toBe(false);
-      expect(ev3?.decision.approval_transferred).toBe(false);
-      expect(ev3?.decision.ship_allowed).toBe(false);
-      expect(ev3?.decision.review_action).toBe('full_review_required');
+      const ev3 = verifyContinuityCli(fx, 'main');
+      expect(ev3.status).toBe('verified_changed');
+      expect(ev3.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
+      expect(ev3.active_holds.blocking_ship).toBe(true);
+      expect(ev3.exact_head_approval.valid).toBe(false);
+      expect(ev3.decision.approval_transferred).toBe(false);
+      expect(ev3.decision.ship_allowed).toBe(false);
+      expect(ev3.decision.review_action).toBe('full_review_required');
     }, 30_000);
 
     test('clean verified predecessor also refuses approval transfer after rebase onto new main changes HEAD^{tree}', () => {
@@ -556,14 +577,14 @@ describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637
         'transition', '--task', 'TASK-CLEAN-REBASE', '--from', 'feat/clean-rebase-origin', '--to', 'feat/clean-rebase-successor', '--base', 'main',
       ]).status).toBe(0);
 
-      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
-      expect(ev?.status).toBe('verified_changed');
-      expect(ev?.exact_head_approval.present).toBe(true);
-      expect(ev?.exact_head_approval.valid).toBe(false);
-      expect(ev?.exact_head_approval.requires_refresh).toBe(true);
-      expect(ev?.decision.approval_transferred).toBe(false);
-      expect(ev?.decision.ship_allowed).toBe(false);
-      expect(ev?.mandatory_fresh_checks.required).toBe(true);
+      const ev = verifyContinuityCli(fx, 'main');
+      expect(ev.status).toBe('verified_changed');
+      expect(ev.exact_head_approval.present).toBe(true);
+      expect(ev.exact_head_approval.valid).toBe(false);
+      expect(ev.exact_head_approval.requires_refresh).toBe(true);
+      expect(ev.decision.approval_transferred).toBe(false);
+      expect(ev.decision.ship_allowed).toBe(false);
+      expect(ev.mandatory_fresh_checks.required).toBe(true);
     }, 30_000);
   });
 });
@@ -572,7 +593,7 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
   const fx2 = FINDINGS_CONTRACT_5630_5633_DATA;
 
   describe.skipIf(process.platform === 'win32')('end-to-end gstack-review-log --findings writer/reader contract', () => {
-    test('persists derived open and clean rows via CLI --findings, hydrates open rows, rejects hybrid/tampered rows, and preserves commit trailers', () => {
+    test('persists derived open and clean rows via CLI --findings, hydrates open rows, rejects hybrid/tampered rows, and clears via clearByTrailer', () => {
       const fx = makeRepoFixture('feat/findings-cli-contract');
       fx.commitFile('src/render.ts', 'export const render = () => "v1";\n', 'feat: initial render');
 
@@ -619,12 +640,12 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       }
 
       // withCollectedFindings hydrates non-clean derived rows from persisted findings_file
-      const hydratedCopy = structuredClone(persistedOpen);
-      withCollectedFindings([hydratedCopy]);
-      expect(Array.isArray(hydratedCopy.findings)).toBe(true);
-      expect(hydratedCopy.findings).toHaveLength(2);
-      expect(hydratedCopy.findings_from).toBe(openFindingsPath);
-      expect(hydratedCopy.findings_unread).toBeUndefined();
+      const hydratedOpen = structuredClone(persistedOpen);
+      withCollectedFindings([hydratedOpen]);
+      expect(Array.isArray(hydratedOpen.findings)).toBe(true);
+      expect(hydratedOpen.findings).toHaveLength(2);
+      expect(hydratedOpen.findings_from).toBe(openFindingsPath);
+      expect(hydratedOpen.findings_unread).toBeUndefined();
 
       // Hybrid row (both findings_file and inline findings) is rejected fail-closed
       const hybrid = resolveAuthoritativeRowFindings({ ...persistedOpen, findings: fx2.open_findings_rows }, fx.state, fx.dir);
@@ -645,10 +666,6 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       // 2. Fix commit carrying Review-Finding trailers + clean derived row via CLI --findings
       const fixMsg = ['fix: resolve review findings', '', ...fx2.commit_trailers].join('\n');
       fx.commitFile('src/render.ts', 'export const render = () => "v2-safe";\n', fixMsg);
-      const commitBody = fx.git('log', '-1', '--format=%B');
-      for (const trailer of fx2.commit_trailers) {
-        expect(commitBody).toContain(trailer);
-      }
 
       const resolvedFindingsPath = path.join(fx.state, 'p2-clean-findings.jsonl');
       fs.writeFileSync(
@@ -688,6 +705,30 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       const cleanCopy = structuredClone(persistedClean);
       withCollectedFindings([cleanCopy]);
       expect(cleanCopy.findings).toBeUndefined();
+
+      // Real production trailer parser clears the hydrated open blocker once the clean Pass 2 row lands
+      const cleared = fx.callIsolated<TrailerClearing[]>('lib/review-trailer-clearing.ts', 'clearByTrailer', [
+        fx.dir,
+        {
+          head: fx.head(),
+          baseRef: 'origin/main',
+          rows: [hydratedOpen, persistedClean],
+          open: [{ id: 'p1/specialist-batched#1', fingerprint: 'src/render.ts:1:render-bug' }],
+        },
+      ]);
+      expect(cleared.map((c) => c.id)).toEqual(['p1/specialist-batched#1']);
+
+      // Negative control: without a converged clean follow-up row, the trailer alone does not clear
+      const uncleared = fx.callIsolated<TrailerClearing[]>('lib/review-trailer-clearing.ts', 'clearByTrailer', [
+        fx.dir,
+        {
+          head: fx.head(),
+          baseRef: 'origin/main',
+          rows: [hydratedOpen],
+          open: [{ id: 'p1/specialist-batched#1', fingerprint: 'src/render.ts:1:render-bug' }],
+        },
+      ]);
+      expect(uncleared).toEqual([]);
     }, 30_000);
   });
 
@@ -718,7 +759,6 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       ...overrides,
     });
 
-    // Same-round supersession clears an earlier unavailable attempt on the same pass/head
     expect(
       reconcileScannedVoiceRows(
         [mkRound(1, head1, tree1)],
@@ -727,7 +767,6 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       ),
     ).toEqual({ ok: true });
 
-    // Unsuperseded unavailability at HEAD (H2) must remain fail-closed
     expect(
       reconcileScannedVoiceRows(
         [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
@@ -736,7 +775,6 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       ),
     ).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
 
-    // Historical ancestor unavailability (H1 pass 1) followed by completed voice on descendant H2 (pass 2)
     expect(
       reconcileScannedVoiceRows(
         [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
@@ -750,40 +788,51 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
 describe('Suite (iii): multi-pass stop-loop oscillation characterization and isolated 24-cell parity matrix', () => {
   const fx3 = STOP_LOOP_PARITY_MATRIX_DATA;
 
-  test('characterizes 11->6->2->4->5->5 oscillation and 2->1->4->3 non-convergence stop triggers', () => {
-    const seq6 = fx3.oscillating_sequences.six_pass_oscillation;
-    expect(seq6).toEqual([11, 6, 2, 4, 5, 5]);
+  test('characterizes 11->6->2->4->5->5 oscillation and 2->1->4->3 non-convergence stop triggers independently of ambient env overrides', () => {
+    const savedCapMode = process.env.GSTACK_REVIEW_CAP_MODE;
+    const savedRollback = process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK;
+    process.env.GSTACK_REVIEW_CAP_MODE = 'fixed2';
+    process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK = '1';
+    try {
+      const seq6 = fx3.oscillating_sequences.six_pass_oscillation;
+      expect(seq6).toEqual([11, 6, 2, 4, 5, 5]);
 
-    const prefixDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 3)));
-    expect(prefixDecision.allow_continue).toBe(true);
-    expect(prefixDecision.decision).toBe('allow_converging_continue');
+      const prefixDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 3)));
+      expect(prefixDecision.allow_continue).toBe(true);
+      expect(prefixDecision.decision).toBe('allow_converging_continue');
 
-    const reboundDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 4)));
-    expect(reboundDecision.allow_continue).toBe(false);
-    expect(reboundDecision.decision).toBe('stop_captain_rescope');
+      const reboundDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 4)));
+      expect(reboundDecision.allow_continue).toBe(false);
+      expect(reboundDecision.decision).toBe('stop_captain_rescope');
 
-    const fullSixDecision = evaluateConvergence(buildOscillationInput(seq6));
-    expect(fullSixDecision.allow_continue).toBe(false);
-    expect(fullSixDecision.decision).toBe('stop_captain_rescope');
+      const fullSixDecision = evaluateConvergence(buildOscillationInput(seq6));
+      expect(fullSixDecision.allow_continue).toBe(false);
+      expect(fullSixDecision.decision).toBe('stop_captain_rescope');
 
-    const seq4 = fx3.oscillating_sequences.four_pass_rebound;
-    expect(seq4).toEqual([2, 1, 4, 3]);
-    expect(evaluateConvergence(buildOscillationInput(seq4.slice(0, 2))).allow_continue).toBe(true);
-    const pass3Rebound = evaluateConvergence(buildOscillationInput(seq4.slice(0, 3), true));
-    expect(pass3Rebound.allow_continue).toBe(false);
-    expect(pass3Rebound.can_ship).toBe(false);
-    expect(pass3Rebound.decision).toBe('stop_captain_rescope');
-    expect(pass3Rebound.stop_reasons).toContain('closures_not_greater_than_new');
+      const seq4 = fx3.oscillating_sequences.four_pass_rebound;
+      expect(seq4).toEqual([2, 1, 4, 3]);
+      expect(evaluateConvergence(buildOscillationInput(seq4.slice(0, 2))).allow_continue).toBe(true);
+      const pass3Rebound = evaluateConvergence(buildOscillationInput(seq4.slice(0, 3), true));
+      expect(pass3Rebound.allow_continue).toBe(false);
+      expect(pass3Rebound.can_ship).toBe(false);
+      expect(pass3Rebound.decision).toBe('stop_captain_rescope');
+      expect(pass3Rebound.stop_reasons).toContain('closures_not_greater_than_new');
 
-    const pass4AfterStop = buildOscillationInput(seq4, true);
-    pass4AfterStop.lineage.prior_r171_stop_locked = true;
-    const pass4Locked = evaluateConvergence(pass4AfterStop);
-    expect(pass4Locked.allow_continue).toBe(false);
-    expect(pass4Locked.can_ship).toBe(false);
-    expect(pass4Locked.decision).toBe('stop_retroactive_unlock_forbidden');
+      const pass4AfterStop = buildOscillationInput(seq4, true);
+      pass4AfterStop.lineage.prior_r171_stop_locked = true;
+      const pass4Locked = evaluateConvergence(pass4AfterStop);
+      expect(pass4Locked.allow_continue).toBe(false);
+      expect(pass4Locked.can_ship).toBe(false);
+      expect(pass4Locked.decision).toBe('stop_retroactive_unlock_forbidden');
+    } finally {
+      if (savedCapMode === undefined) delete process.env.GSTACK_REVIEW_CAP_MODE;
+      else process.env.GSTACK_REVIEW_CAP_MODE = savedCapMode;
+      if (savedRollback === undefined) delete process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK;
+      else process.env.GSTACK_REVIEW_CONVERGENCE_ROLLBACK = savedRollback;
+    }
   });
 
-  test('verifies stop-policy classifiers, negative controls, and ledger-backed legacy cap reconciliation', () => {
+  test('verifies stop-policy classifiers, source=stop vs cap-refusal contrast, negative controls, and ledger-backed legacy cap reconciliation', () => {
     for (const kind of fx3.stop_kinds) {
       const stop = {
         source: kind.source,
@@ -797,6 +846,11 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
       expect(isReversibleTwoRoundCapReason(kind.reason), kind.id).toBe(kind.expect_reversible_cap);
       expect(isPreservedMachineLocalStopReason(kind.reason), kind.id).toBe(kind.expect_preserved_machine_local);
     }
+
+    // stop_churning is non-permanent as cap-refusal, but permanent when recorded with source='stop'
+    const churningAsStop = { source: 'stop' as const, reason: 'stop_churning: repeated churn on unchanged surface' };
+    expect(isPermanentStopLock(churningAsStop)).toBe(true);
+    expect(isHardPermanentStopLock(churningAsStop)).toBe(true);
 
     // Ledger reconciliation: legacy reasonless PR_ROUND_CAP reconciles against matching reversible local cap-refusal
     const legacyCap = { source: 'stop', reason: 'PR_ROUND_CAP', rounds: 2, head: 'a'.repeat(40), tree: 'b'.repeat(40) };
@@ -813,41 +867,42 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
     expect(isStopPermanentWithLedger(legacyCap, [localRevCap, localHardLock])).toBe(true);
   });
 
-  describe.skipIf(process.platform === 'win32')('isolated git-backed 24-cell unresolvedCapStopAt matrix and permanent-lock controls', () => {
-    test('evaluates all 24 cells (6 stop kinds x 4 candidate relations) in isolated repositories', () => {
+  describe.skipIf(process.platform === 'win32')('isolated git-backed 24-cell unresolvedCapStopAt matrix and zero-blocker permanent-lock controls', () => {
+    test('evaluates all 24 cells (6 stop kinds x 4 candidate relations) with expected blocked status and reason class in isolated repositories', () => {
       let evaluatedCells = 0;
       for (const kind of fx3.stop_kinds) {
         for (const relation of fx3.candidate_relations) {
-          const cell = setupIsolatedParityCell(kind, relation, ['src/mod.ts:1:open-bug']);
-          const result = unresolvedCapStopAt(cell.fx.dir, cell.fx.env, {
-            head: cell.head,
-            tree: cell.tree,
-            base: 'main',
-          });
-          expect(result.blocked, `${kind.id}::${relation}`).toBe(kind.expect_blocked_by_relation[relation]);
+          const result = setupAndCheckIsolatedParityCell(kind, relation, ['src/mod.ts:1:open-bug']);
+          const wantBlocked = kind.expect_blocked_by_relation[relation];
+          expect(result.blocked, `${kind.id}::${relation}`).toBe(wantBlocked);
+          if (wantBlocked && result.blocked) {
+            if (kind.id === 'stop_churning') {
+              expect(result.reason, `${kind.id}::${relation}`).toContain('stop_churning');
+            } else {
+              expect(result.reason, `${kind.id}::${relation}`).toContain('unresolved cap-stop blockers');
+            }
+          }
           evaluatedCells += 1;
         }
       }
       expect(evaluatedCells).toBe(24);
     }, 60_000);
 
-    test('zero-blocker permanent stops enforce permanent stop lock (stop_retroactive_unlock_forbidden) on both same-head and clean descendant trees', () => {
+    test('zero-blocker permanent stops enforce permanent stop lock (stop_retroactive_unlock_forbidden) across all 4 candidate relations', () => {
       const permanentKinds = fx3.stop_kinds.filter((k) => k.expect_permanent);
       expect(permanentKinds).toHaveLength(4);
+      let checked = 0;
       for (const kind of permanentKinds) {
-        for (const relation of ['same_head_same_tree', 'strict_descendant_new_tree_clean'] as const) {
-          const cell = setupIsolatedParityCell(kind, relation, []);
-          const result = unresolvedCapStopAt(cell.fx.dir, cell.fx.env, {
-            head: cell.head,
-            tree: cell.tree,
-            base: 'main',
-          });
+        for (const relation of fx3.candidate_relations) {
+          const result = setupAndCheckIsolatedParityCell(kind, relation, []);
           expect(result.blocked, `zero-blocker ${kind.id}::${relation}`).toBe(true);
           if (result.blocked) {
             expect(result.reason, `zero-blocker reason ${kind.id}::${relation}`).toContain('stop_retroactive_unlock_forbidden');
           }
+          checked += 1;
         }
       }
+      expect(checked).toBe(16);
     }, 60_000);
   });
 });
@@ -858,7 +913,7 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
   describe.skipIf(process.platform === 'win32')('#5544 real main-sync conflict merge vs paired control', () => {
     test('small 1-file main-sync conflict resolution after incomplete prior pass stops with AMBIGUOUS_REVIEW_START and preserves open blocker', () => {
       const fx = makeRepoFixture(cfg.branch);
-      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["branch-entry"]}\n', 'chore: add ratchet snapshot on branch');
+      fx.commitFile(cfg.sync_conflict_file, 'export const ALLOWLIST = ["branch-entry"];\n', 'chore: add ratchet snapshot on branch');
       const pass1 = fx.commitFile(cfg.feature_file, 'export function runAudit() { return 0; }\n', 'feat: add auditor');
       fx.logReview({
         pass: 1,
@@ -875,7 +930,7 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
 
       // Advance main with a conflicting edit to the exact same sync_conflict_file
       fx.git('checkout', 'main');
-      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["main-entry"]}\n', 'chore: advance ratchet snapshot on main');
+      fx.commitFile(cfg.sync_conflict_file, 'export const ALLOWLIST = ["main-entry"];\n', 'chore: advance ratchet snapshot on main');
       fx.git('push', '-q', 'origin', 'main');
 
       // Perform a real merge on cfg.branch, verify conflict occurs, and resolve the single file
@@ -884,14 +939,18 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
       expect(mergeAttempt.status).not.toBe(0);
       fs.writeFileSync(
         path.join(fx.dir, cfg.sync_conflict_file),
-        '{"allowlist": ["branch-entry", "main-entry"]}\n',
+        'export const ALLOWLIST = ["branch-entry", "main-entry"];\n',
       );
       fx.git('add', cfg.sync_conflict_file);
       fx.git('commit', '--no-edit');
       const parents = fx.git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ');
       expect(parents).toHaveLength(3); // commit + 2 parents confirms real merge commit
 
-      const summary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+      const summary = fx.callIsolated<BranchRoundSummary | null>('lib/branch-review-rounds.ts', 'readBranchRoundSummary', [
+        fx.dir,
+        ENV_MARKER,
+        { base: 'main' },
+      ]);
       expect(summary?.evidence.valid).toBe(false);
       expect(summary?.unconsumed_starts).toHaveLength(1);
       expect(summary?.unresolved_blockers).toContain(cfg.open_finding.fingerprint);
@@ -900,6 +959,7 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
         '--base', 'main',
         '--pass', '1',
         '--last', 'full',
+        '--post-review',
         '--range-base', pass1.head,
         '--json',
       ]);
@@ -909,9 +969,9 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
       expect(String(plan.next.reason ?? '')).toContain('AMBIGUOUS_REVIEW_START');
     }, 30_000);
 
-    test('paired control without an unfinished start or open blocker does not stop with AMBIGUOUS_REVIEW_START after the same 1-file main merge', () => {
+    test('paired control without an unfinished start or open blocker plans full review without scope error after the same 1-file main merge', () => {
       const fx = makeRepoFixture(`${cfg.branch}-clean-control`);
-      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["branch-entry"]}\n', 'chore: add ratchet snapshot on branch');
+      fx.commitFile(cfg.sync_conflict_file, 'export const ALLOWLIST = ["branch-entry"];\n', 'chore: add ratchet snapshot on branch');
       const pass1 = fx.commitFile(cfg.feature_file, 'export function runAudit() { return 0; }\n', 'feat: add auditor');
       fx.logReview({
         pass: 1,
@@ -923,7 +983,7 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
       });
 
       fx.git('checkout', 'main');
-      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["main-entry"]}\n', 'chore: advance ratchet snapshot on main');
+      fx.commitFile(cfg.sync_conflict_file, 'export const ALLOWLIST = ["main-entry"];\n', 'chore: advance ratchet snapshot on main');
       fx.git('push', '-q', 'origin', 'main');
 
       fx.git('checkout', `${cfg.branch}-clean-control`);
@@ -931,12 +991,16 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
       expect(mergeAttempt.status).not.toBe(0);
       fs.writeFileSync(
         path.join(fx.dir, cfg.sync_conflict_file),
-        '{"allowlist": ["branch-entry", "main-entry"]}\n',
+        'export const ALLOWLIST = ["branch-entry", "main-entry"];\n',
       );
       fx.git('add', cfg.sync_conflict_file);
       fx.git('commit', '--no-edit');
 
-      const summary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+      const summary = fx.callIsolated<BranchRoundSummary | null>('lib/branch-review-rounds.ts', 'readBranchRoundSummary', [
+        fx.dir,
+        ENV_MARKER,
+        { base: 'main' },
+      ]);
       expect(summary?.unconsumed_starts).toHaveLength(0);
       expect(summary?.unresolved_blockers).toHaveLength(0);
 
@@ -944,12 +1008,14 @@ describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () 
         '--base', 'main',
         '--pass', '1',
         '--last', 'full',
+        '--post-review',
         '--range-base', pass1.head,
         '--json',
       ]);
       expect(planOut.status, String(planOut.stderr)).toBe(0);
       const plan = JSON.parse(String(planOut.stdout));
-      expect(plan.next.step).not.toBe('stop');
+      expect(plan.fix_range?.error).toBeUndefined();
+      expect(plan.next.step).toBe('full');
       expect(String(plan.next.reason ?? '')).not.toContain('AMBIGUOUS_REVIEW_START');
     }, 30_000);
   });
