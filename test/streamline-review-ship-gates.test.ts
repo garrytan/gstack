@@ -1566,10 +1566,11 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     git(fm.repo, ['checkout', '--', 'changelog.d/README.md']);
 
-    // Secret payloads (PEM, ya29, lowercase api_key, ++-prefixed sk-ant) fail closed from root AND from a subdirectory
-    const subDir = path.join(fm.repo, 'sub');
-    fs.mkdirSync(subDir, { recursive: true });
-    fs.writeFileSync(path.join(subDir, 'CHANGELOG.md'), '# Clean subdir file\n');
+    // Secret payloads (PEM, ya29, lowercase api_key, ++-prefixed sk-ant), chmod 0o755, #!/bin/sh, and dirty TODOS.md fail closed with no masking untracked files
+    const subDir = path.join(fm.repo, 'src');
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n\n## 1.0.2\n- Clean entry before secret checks.\n');
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).toBe(0);
+    expect(runBin(subDir, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).toBe(0);
     const payloads = [
       ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join(''),
       ['ya29.', 'a0AfH6SM_synthetic_oauth_token_1234567890'].join(''),
@@ -1581,8 +1582,18 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
       expect(runBin(subDir, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     }
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '#!/bin/sh\necho pwn\n');
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n- Clean text\n');
+    fs.chmodSync(path.join(fm.repo, 'CHANGELOG.md'), 0o755);
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
+    fs.chmodSync(path.join(fm.repo, 'CHANGELOG.md'), 0o644);
     git(fm.repo, ['checkout', '--', 'CHANGELOG.md']);
-    fs.rmSync(subDir, { recursive: true, force: true });
+    fs.writeFileSync(path.join(fm.repo, 'TODOS.md'), '# Todos\n- staged todo\n');
+    git(fm.repo, ['add', 'TODOS.md']);
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
+    git(fm.repo, ['reset', '--hard', 'HEAD']);
+    if (fs.existsSync(path.join(fm.repo, 'TODOS.md'))) fs.unlinkSync(path.join(fm.repo, 'TODOS.md'));
 
     // 2. lib/ship-receipt-patch.ts: hardened generated-doc diff guard blocks code fences, currency, HTML, and non-index llms.txt directives while allowing clean updates
     const fg = makeRepo('feat/hardening-doc-diff');
