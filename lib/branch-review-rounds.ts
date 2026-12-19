@@ -517,7 +517,7 @@ function resolveCommit(cwd: string, commit: string, fallbackTree: string): { hea
   return { head, tree: resolvedTree && SHA40.test(resolvedTree) ? resolvedTree : fallbackTree };
 }
 
-function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string, env: Env = process.env) {
+function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string, env: Env = process.env, targetHead: string = rev.head) {
   const baseRecords = ledger.rounds.map(r => ({
     ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths],
   }));
@@ -532,8 +532,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }
   const expectedBranchId = createHash('sha256').update(rev.branch).digest('hex');
   const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
-  const outsideDiff = makeLazyOutsideDiff(cwd, base, env);
-  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env, branchId: expectedBranchId })) {
+  const outsideDiff = makeLazyOutsideDiff(cwd, base, env, targetHead);
+  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env, branchId: expectedBranchId, targetHead })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rowTree || rev.tree);
@@ -1067,6 +1067,11 @@ export function checkOutsideRepoHoldsAndStops(
   return { blocked: false };
 }
 
+const STANDALONE_VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+const isStandaloneVoiceRow = (r: BranchReviewRound): boolean => Boolean(
+  r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && STANDALONE_VOICE_SKILLS.has(r.log_skill)) || (typeof r.pass_id === 'string' && STANDALONE_VOICE_SKILLS.has(r.pass_id)))),
+);
+
 function buildExactEvidence(
   rev: ExactRevision,
   completed: readonly BranchReviewRound[],
@@ -1079,16 +1084,19 @@ function buildExactEvidence(
 ): ExactRevisionEvidence {
   const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
   const exactIdx = authCompleted.findLastIndex(
-    r => r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+    r => !isStandaloneVoiceRow(r) && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
   );
   const exactRecord = exactIdx >= 0 ? authCompleted[exactIdx]! : undefined;
-  const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
-    r => isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+  const laterBadExact = exactIdx >= 0 && authCompleted.slice(exactIdx + 1).some(
+    r => r.head === rev.head && r.tree === rev.tree && (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && !isRuledAtHead(r))),
   );
-  const exactClean = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
-  const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
+  const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
+    r => !isStandaloneVoiceRow(r) && isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+  );
+  const exactClean = !!exactRecord && !laterBadExact && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
+  const exactRuled = !!exactRecord && !laterBadExact && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
-  const lastValid = authCompleted.findLast(r => r.status === 'clean' || isRuledAtHead(r));
+  const lastValid = authCompleted.findLast(r => !isStandaloneVoiceRow(r) && (r.status === 'clean' || isRuledAtHead(r)));
   const invalidated = !valid && !!lastValid && (
     lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree)
   );
@@ -1122,9 +1130,10 @@ export function readBranchRoundSummary(
 ): BranchRoundSummary | null {
   const rev = readExactRevision(cwd, env, opts.branch);
   if (!rev) return null;
+  const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env);
+  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
@@ -1152,7 +1161,7 @@ export function readBranchRoundSummary(
   const completed = records.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped');
   const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
   const latestCompleted = authCompleted.at(-1);
-  const latestSubstantive = authCompleted.findLast(r => r.status === 'clean' || r.status === 'issues_found');
+  const latestSubstantive = authCompleted.findLast(r => !isStandaloneVoiceRow(r) && (r.status === 'clean' || r.status === 'issues_found'));
   const blockerCandidates = new Set<string>();
   if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
     for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
@@ -1160,7 +1169,6 @@ export function readBranchRoundSummary(
   for (let i = (latestSubstantive ? authCompleted.lastIndexOf(latestSubstantive) + 1 : 0); i < authCompleted.length; i++) {
     for (const b of authCompleted[i]!.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
   }
-  const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
   const optTree = opts.tree && SHA40.test(opts.tree) ? opts.tree.toLowerCase() : '';
   const targetTree = targetHead === rev.head
     ? rev.tree
@@ -1174,7 +1182,7 @@ export function readBranchRoundSummary(
       && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
-  const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(r => r.status === 'clean' || r.status === 'issues_found'), blockerCandidates, targetHead, targetTree, env);
+  const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(r => !isStandaloneVoiceRow(r) && (r.status === 'clean' || r.status === 'issues_found')), blockerCandidates, targetHead, targetTree, env);
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) blockerCandidates.add(b);
@@ -1245,8 +1253,7 @@ export function readBranchRoundSummary(
   const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
-  const carriedVoiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
-  const isStandaloneVoiceRow = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && carriedVoiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && carriedVoiceSkillIds.has(r.pass_id)))));
+
   const isLocalSubstantiveCleanAtHead = (subList: readonly BranchReviewRound[]) => {
     const latest = subList.at(-1);
     const clean = Boolean(

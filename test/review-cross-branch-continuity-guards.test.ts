@@ -19,6 +19,7 @@ import {
 } from '../lib/branch-review-rounds';
 import {
   classifyReviewLogRowStatus,
+  hasBlockingOrUnlocatedVoiceRow,
   hasUnlocatedVoiceBlocker,
   rowOpenBlockers,
 } from '../lib/branch-review-starts';
@@ -745,6 +746,29 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       const evFf = evaluateTaskContinuity(fxFf.dir, fxFf.env, { base: 'main' })!;
       expect(evFf.carried_history?.outside_voice_covered).toBe(false);
       expect(evFf.carried_history?.voice_covered).toBe(false);
+
+      // Inline open CRITICAL on status:clean voice row (hasUnlocatedVoiceBlocker=false, rowHasOpenBlockingFinding=true)
+      const fxInl = makeFixture('feat/tainted-inline-v1');
+      fxInl.commitFile('src/inl.ts', 'export const inl = 1;\n', 'feat: inl1');
+      fxInl.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      const inlineRow = {
+        skill: 'codex-review', timestamp: new Date().toISOString(), via: 'ship', pass: 1,
+        status: 'clean', completed: true, converged: true,
+        findings: [{ id: 'src/inl.ts:1:sec', fingerprint: 'src/inl.ts:1:sec', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'inline open' }],
+        commit_full: fxInl.head(), commit: fxInl.head().slice(0, 7), tree: fxInl.tree(), wtree: fxInl.tree(),
+        review_binding: { state: 'verified', start_wtree: fxInl.tree(), end_wtree: fxInl.tree() },
+        outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+      };
+      expect(hasUnlocatedVoiceBlocker(inlineRow)).toBe(false);
+      expect(hasBlockingOrUnlocatedVoiceRow(inlineRow)).toBe(true);
+      const inlSlug = branchRoundsPath(fxInl.dir, fxInl.env).slug;
+      fs.appendFileSync(path.join(fxInl.state, 'projects', inlSlug, 'feat-tainted-inline-v1-reviews.jsonl'), JSON.stringify(inlineRow) + '\n');
+      expect(recordTaskSnapshot(fxInl.dir, fxInl.env, { taskId: 'TASK-TAINT-INL', base: 'main' }).ok).toBe(true);
+      fxInl.git('checkout', '-qb', 'feat/tainted-inline-v2');
+      expect(recordTaskBranchTransition(fxInl.dir, fxInl.env, { taskId: 'TASK-TAINT-INL', fromBranch: 'feat/tainted-inline-v1', toBranch: 'feat/tainted-inline-v2', base: 'main' }).ok).toBe(true);
+      const evInl = evaluateTaskContinuity(fxInl.dir, fxInl.env, { base: 'main' })!;
+      expect(evInl.carried_history?.outside_voice_covered).toBe(false);
+      expect(evInl.carried_history?.voice_covered).toBe(false);
     }
 
     // 7. Unruled full issues_found round followed by clean scoped review or standalone codex-review MUST NOT satisfy lsSubClean or hasFullCleanAtSnap
@@ -810,7 +834,14 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
             review_binding: { state: 'verified', start_wtree: fxP.tree(), end_wtree: fxP.tree() },
           }) + '\n');
         } else {
-          fxP.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+          fxP.logReview({ pass: 2, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+        }
+        const sumA = readBranchRoundSummary(fxP.dir, fxP.env, { base: 'main' })!;
+        expect(sumA.records.length, trailing).toBe(2);
+        expect(sumA.full_clean_at_head, trailing).toBe(false);
+        if (trailing === 'voice') {
+          expect(sumA.evidence.valid, trailing).toBe(false);
+          expect(sumA.unresolved_blockers, trailing).toContain('src/p.ts:1:security');
         }
         const pTaskId = `TASK-UNR-PRED-${trailing.toUpperCase()}`;
         expect(recordTaskSnapshot(fxP.dir, fxP.env, { taskId: pTaskId, base: 'main' }).ok, trailing).toBe(true);
@@ -822,7 +853,37 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
         expect(evP.carried_history?.latest_certified, trailing).toBe(false);
         expect(evP.decision.review_action, trailing).toBe('full_review_required');
         expect(evP.decision.ship_allowed, trailing).toBe(false);
+        if (trailing === 'voice') {
+          expect(evP.carried_history?.unresolved_blockers).toContain('src/p.ts:1:security');
+          expect(evP.active_holds.blocking_ship).toBe(true);
+          expect(evP.exact_head_approval.valid).toBe(false);
+          expect(evP.decision.approval_transferred).toBe(false);
+          // Changed successor MUST ALSO retain the predecessor's unruled CRITICAL blocker
+          fxP.commitFile('src/p.ts', 'export const p = 2;\n', 'feat: p2');
+          const evPChg = evaluateTaskContinuity(fxP.dir, fxP.env, { base: 'main' })!;
+          expect(evPChg.carried_history?.unresolved_blockers).toContain('src/p.ts:1:security');
+          expect(evPChg.active_holds.blocking_ship).toBe(true);
+          const sumPChg = readBranchRoundSummary(fxP.dir, fxP.env, { base: 'main' })!;
+          expect(sumPChg.unresolved_blockers).toContain('src/p.ts:1:security');
+        }
       }
+
+      // Negative control: clean Step 9 + owner-ruled standalone pass:2 voice finding STILL certifies evidence.valid
+      const fxRuledV = makeFixture('feat/ruled-voice-ctrl-v1');
+      fxRuledV.commitFile('src/rv.ts', 'export const rv = 1;\n', 'feat: rv1');
+      fxRuledV.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      fxRuledV.logReview({
+        pass: 2, status: 'issues_found', converged: false,
+        findings: [{ id: 'src/rv.ts:1:security', fingerprint: 'src/rv.ts:1:security', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'voice sec' }],
+        outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+      }, 'codex-review');
+      expect(readBranchRoundSummary(fxRuledV.dir, fxRuledV.env, { base: 'main' })!.evidence.valid).toBe(false);
+      const rvRule = fxRuledV.run('gstack-approvals', [
+        'rule', '--finding', 'src/rv.ts:1:security', '--head', fxRuledV.head(),
+        '--reason', 'accepted risk', '--words', 'ship with note', '--by', 'maintainer-alice',
+      ]);
+      expect(rvRule.status, String(rvRule.stderr)).toBe(0);
+      expect(readBranchRoundSummary(fxRuledV.dir, fxRuledV.env, { base: 'main' })!.evidence.valid).toBe(true);
 
       // 7c. opts.localFullCleanAtHead === false is honored even when branch has a local full clean round
       const fxOpt = makeFixture('feat/opt-false-v1');
@@ -873,6 +934,84 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(evNullSha.status).toBe('ambiguous_fail_closed');
       expect(evNullSha.reason).toBe('snapshot_invalid');
       expect(evNullSha.active_holds.blocking_dispatch).toBe(true);
+    }
+
+    // 9. Cross-branch outside-diff evaluation MUST use evaluated targetHead (not live checked-out HEAD/worktree)
+    {
+      const fxOd = makeFixture('feat/outdiff-v1');
+      fxOd.commitFile('src/auth.ts', 'export const auth = 1;\n', 'feat: add auth');
+      fxOd.git('checkout', '-q', 'main');
+      fxOd.commitFile('src/auth.ts', 'export const auth = 0;\n', 'chore: seed auth on main');
+      fxOd.git('push', '-q', 'origin', 'main');
+      fxOd.git('checkout', '-q', 'feat/outdiff-v1');
+      fxOd.git('reset', '--hard', 'origin/main');
+      fxOd.commitFile('src/auth.ts', 'export const auth = 2;\n', 'feat: modify auth');
+      fxOd.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      fxOd.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      const odSlug = branchRoundsPath(fxOd.dir, fxOd.env).slug;
+      fs.appendFileSync(path.join(fxOd.state, 'projects', odSlug, 'feat-outdiff-v1-reviews.jsonl'), JSON.stringify({
+        skill: 'codex-review', timestamp: new Date().toISOString(), via: 'ship', pass: 1,
+        status: 'clean', completed: true, converged: true,
+        findings: [{ id: 'src/auth.ts:1:sec', fingerprint: 'src/auth.ts:1:sec', path: 'src/auth.ts', severity: 'CRITICAL', blocking: true, action: 'deferred', locus: 'outside', scope: 'defer', summary: 'forged outside defer' }],
+        commit_full: fxOd.head(), commit: fxOd.head().slice(0, 7), tree: fxOd.tree(), wtree: fxOd.tree(),
+        review_binding: { state: 'verified', start_wtree: fxOd.tree(), end_wtree: fxOd.tree() },
+        outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+      }) + '\n');
+      expect(recordTaskSnapshot(fxOd.dir, fxOd.env, { taskId: 'TASK-OUTDIFF', base: 'main' }).ok).toBe(true);
+      expect(recordExactHeadApproval(fxOd.dir, fxOd.env, { taskId: 'TASK-OUTDIFF', scope: 'ship', by: 'maintainer-alice' }).ok).toBe(true);
+      expect(recordTaskTestReceipt(fxOd.dir, fxOd.env, { taskId: 'TASK-OUTDIFF', command: 'bun test', status: 'pass', base: 'main' }).ok).toBe(true);
+      fxOd.git('checkout', '-qb', 'feat/outdiff-v2');
+      const v2Head = fxOd.head();
+      expect(recordTaskBranchTransition(fxOd.dir, fxOd.env, { taskId: 'TASK-OUTDIFF', fromBranch: 'feat/outdiff-v1', toBranch: 'feat/outdiff-v2', base: 'main' }).ok).toBe(true);
+      // Check out an unrelated branch that does NOT touch src/auth.ts
+      fxOd.git('checkout', '-qb', 'other-work', 'origin/main');
+      fxOd.commitFile('src/other.ts', 'export const other = 1;\n', 'feat: unrelated');
+      const evRemote = evaluateTaskContinuity(fxOd.dir, fxOd.env, { branch: 'feat/outdiff-v2', base: 'main' })!;
+      expect(evRemote.decision.review_action).toBe('full_review_required');
+      expect(evRemote.carried_history?.outside_voice_covered).toBe(false);
+      expect(evRemote.carried_history?.unresolved_blockers).toContain('src/auth.ts:1:sec');
+      expect(evRemote.active_holds.blocking_ship).toBe(true);
+      const sumRemote = readBranchRoundSummary(fxOd.dir, fxOd.env, { branch: 'feat/outdiff-v2', head: v2Head, base: 'main' })!;
+      expect(sumRemote.unresolved_blockers).toContain('src/auth.ts:1:sec');
+    }
+
+    // 10. Diff-config pins (diff.submodule=log, diff.context=1, diff.interHunkContext=5, diff.relative=true) and direct evaluateTaskContinuity localState.fullClean parity
+    {
+      const fxCfg = makeFixture('feat/diff-cfg-v1');
+      fxCfg.commitFile('src/sub/cfg.ts', 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n', 'feat: cfg1');
+      fxCfg.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      expect(recordTaskSnapshot(fxCfg.dir, fxCfg.env, { taskId: 'TASK-DIFF-CFG', base: 'main' }).ok).toBe(true);
+      fxCfg.git('checkout', '-qb', 'feat/diff-cfg-v2');
+      expect(recordTaskBranchTransition(fxCfg.dir, fxCfg.env, { taskId: 'TASK-DIFF-CFG', fromBranch: 'feat/diff-cfg-v1', toBranch: 'feat/diff-cfg-v2', base: 'main' }).ok).toBe(true);
+      fxCfg.git('config', 'diff.submodule', 'log');
+      fxCfg.git('config', 'diff.context', '1');
+      fxCfg.git('config', 'diff.interHunkContext', '5');
+      fxCfg.git('config', 'diff.relative', 'true');
+      const evSubdir = evaluateTaskContinuity(path.join(fxCfg.dir, 'src'), fxCfg.env, { base: 'main' })!;
+      expect(evSubdir.status).toBe('verified_unchanged');
+      expect(evSubdir.exact_content_matches).toBe(true);
+      // Changed work from subdirectory with diff.relative=true still emits repo-relative changed_files
+      fxCfg.commitFile('src/sub/cfg.ts', 'export const a = 9;\nexport const b = 2;\nexport const c = 3;\n', 'feat: cfg2');
+      const evSubdirChg = evaluateTaskContinuity(path.join(fxCfg.dir, 'src'), fxCfg.env, { base: 'main' })!;
+      expect(evSubdirChg.status).toBe('verified_changed');
+      expect(evSubdirChg.changed_files).toEqual(['src/sub/cfg.ts']);
+
+      // Direct evaluateTaskContinuity (without opts.localFullCleanAtHead) honors localState.fullClean once successor fixes predecessor blocker
+      const fxDirect = makeFixture('feat/direct-clean-v1');
+      fxDirect.commitFile('src/d.ts', 'export const d = 1;\n', 'feat: d1');
+      fxDirect.logReview({
+        pass: 1, status: 'issues_found', converged: false, base: 'main',
+        findings: [{ id: 'src/d.ts:1:bug', fingerprint: 'src/d.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'bug' }],
+      });
+      expect(recordTaskSnapshot(fxDirect.dir, fxDirect.env, { taskId: 'TASK-DIRECT-CLEAN', base: 'main' }).ok).toBe(true);
+      fxDirect.git('checkout', '-qb', 'feat/direct-clean-v2');
+      expect(recordTaskBranchTransition(fxDirect.dir, fxDirect.env, { taskId: 'TASK-DIRECT-CLEAN', fromBranch: 'feat/direct-clean-v1', toBranch: 'feat/direct-clean-v2', base: 'main' }).ok).toBe(true);
+      fxDirect.commitFile('src/d.ts', 'export const d = 2;\n', 'fix: d2');
+      fxDirect.logReview({ pass: 2, status: 'clean', converged: true, base: 'main', findings: [] });
+      expect(recordExactHeadApproval(fxDirect.dir, fxDirect.env, { taskId: 'TASK-DIRECT-CLEAN', scope: 'ship', by: 'maintainer-alice' }).ok).toBe(true);
+      const evDirect = evaluateTaskContinuity(fxDirect.dir, fxDirect.env, { base: 'main' })!;
+      expect(evDirect.active_holds.blocking_ship).toBe(false);
+      expect(evDirect.exact_head_approval.valid).toBe(true);
     }
   }, 180_000);
 });

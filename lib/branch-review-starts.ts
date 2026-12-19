@@ -60,7 +60,7 @@ export function findingBlocks(f: Record<string, any>): boolean {
   return (isRank4(f.severity) || isRank4(f.severity_tier)) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
 }
 
-export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p: string) => boolean) | undefined {
+export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env, targetHead?: string): ((p: string) => boolean) | undefined {
   if (!cwd) return undefined;
   let loaded = false;
   let fn: ((p: string) => boolean) | undefined;
@@ -69,13 +69,13 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env): ((p
       loaded = true;
       const explicit = base?.trim();
       if (explicit) {
-        fn = prOutsideDiffChecker(cwd, explicit);
+        fn = prOutsideDiffChecker(cwd, explicit, undefined, targetHead);
       } else {
         const found = defaultBaseBranch(cwd, ['origin'], { ...(env ?? process.env), GSTACK_OFFLINE: '1' });
         if (found.branch && (!found.skipped || found.skipped.branch === found.branch)) {
-          fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`);
+          fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`, undefined, targetHead);
         } else if (!found.skipped) {
-          fn = prOutsideDiffChecker(cwd, 'main');
+          fn = prOutsideDiffChecker(cwd, 'main', undefined, targetHead);
         }
       }
     }
@@ -608,11 +608,11 @@ const rowBranchIdOf = (r: Record<string, any>): string => (
 
 export function readShipReviewRows(
   reviewLogPath: string,
-  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env; branchId?: string } = {},
+  opts: { dispatchedCommits?: ReadonlySet<string>; dispatchedTrees?: ReadonlySet<string>; stateRoot?: string; cwd?: string; base?: string; env?: Env; branchId?: string; targetHead?: string } = {},
 ): Record<string, any>[] {
   const expectedBranchId = opts.branchId?.trim().toLowerCase();
   const findingsCtx = opts.stateRoot && opts.cwd ? { stateRoot: opts.stateRoot, cwd: opts.cwd } : undefined;
-  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base, opts.env);
+  const outsideDiff = makeLazyOutsideDiff(opts.cwd, opts.base, opts.env, opts.targetHead);
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
@@ -851,7 +851,7 @@ export function readVoiceOpenBlockersAt(
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return []; }
   const expBid = branchId?.toLowerCase();
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
   const out = new Set<string>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -884,7 +884,7 @@ export function hasUnlocatedVoiceBlockerAt(
   let text = '';
   try { text = fs.readFileSync(reviewLogPath, 'utf8'); } catch { return false; }
   const expBid = branchId?.toLowerCase();
-  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env);
+  const outsideDiff = makeLazyOutsideDiff(findingsCtx?.cwd, findingsCtx?.base, env, rev.head);
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     let r: Record<string, any>;
