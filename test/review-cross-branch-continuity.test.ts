@@ -2599,7 +2599,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
       expect(ev.decision.review_action).toBe('full_review_required');
       expect(ev.decision.verified_diff_base).toBeUndefined();
-      expect(ev.active_holds.blocking_ship).toBe(true);
+      expect(ev.decision.ship_allowed).toBe(false);
+      expect(readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })?.evidence.valid).toBe(false);
       const pl = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
       expect(pl.status, String(pl.stderr)).toBe(0);
       expect(JSON.parse(String(pl.stdout)).continuity_bounded_diff).toBe(false);
@@ -2607,10 +2608,87 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       const dp = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', outDir, '--', '--base', 'main']);
       expect(dp.status, String(dp.stderr)).toBe(0);
       expect(JSON.parse(fs.readFileSync(path.join(outDir, 'pass-manifest.json'), 'utf8')).diff_base).toBe(mainBase);
-      // After a full clean review at v2, blocking_ship clears (no permanent deadlock)
+      // After a clean review at v2, shipping is unblocked (no permanent deadlock)
       fx.logReview({ pass: 2, status: 'clean', converged: true, findings: [] });
       const evCleared = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
       expect(evCleared.active_holds.blocking_ship).toBe(false);
+      expect(unresolvedCapStopAt(fx.dir, fx.env, { head: fx.head(), tree: fx.tree(), base: 'main' }).blocked).toBe(false);
     }
+
+    // 7. Regressions: owner-ruled target-branch voice blocker never deadlocks verified_unchanged or verified_changed,
+    //    and clean read_only at cap or clean scoped review at H2/T2 never deadlocks TASK_CONTINUITY_HOLD
+    // 7a. verified_unchanged + target-branch codex-review located blocker ruled via gstack-approvals rule at snap.head
+    const fxRuledUnch = makeFixture('feat/ruled-unch-v1');
+    fxRuledUnch.commitFile('src/r.ts', 'export const r = 1;\n', 'feat: r1');
+    fxRuledUnch.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxRuledUnch.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxRuledUnch.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    const hUnch = fxRuledUnch.head();
+    expect(recordTaskSnapshot(fxRuledUnch.dir, fxRuledUnch.env, { taskId: 'TASK-RULED-UNCH', base: 'main' }).ok).toBe(true);
+    expect(recordExactHeadApproval(fxRuledUnch.dir, fxRuledUnch.env, { taskId: 'TASK-RULED-UNCH', scope: 'ship', by: 'maintainer-alice' }).ok).toBe(true);
+    expect(recordTaskTestReceipt(fxRuledUnch.dir, fxRuledUnch.env, { taskId: 'TASK-RULED-UNCH', command: 'bun test', status: 'pass', base: 'main' }).ok).toBe(true);
+    fxRuledUnch.git('checkout', '-qb', 'feat/ruled-unch-v2');
+    expect(recordTaskBranchTransition(fxRuledUnch.dir, fxRuledUnch.env, { taskId: 'TASK-RULED-UNCH', fromBranch: 'feat/ruled-unch-v1', toBranch: 'feat/ruled-unch-v2', base: 'main' }).ok).toBe(true);
+    fxRuledUnch.logReview({
+      pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1,
+      findings: [{ id: 'src/r.ts:1:edge-case', file: 'src/r.ts', line: 1, fingerprint: 'src/r.ts:1:edge-case', severity: 'CRITICAL', summary: 'edge', blocking: true, action: 'open' }],
+      outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+    }, 'codex-review');
+    const ruleUnch = fxRuledUnch.run('gstack-approvals', ['rule', '--finding', 'src/r.ts:1:edge-case', '--head', hUnch, '--reason', 'accepted edge case', '--words', 'ship with note', '--by', 'maintainer-alice']);
+    expect(ruleUnch.status, String(ruleUnch.stderr)).toBe(0);
+    const evRuledUnch = evaluateTaskContinuity(fxRuledUnch.dir, fxRuledUnch.env, { base: 'main' })!;
+    expect(evRuledUnch.status).toBe('verified_unchanged');
+    expect(evRuledUnch.active_holds.blocking_ship).toBe(false);
+    expect(evRuledUnch.exact_head_approval.valid).toBe(true);
+    expect(evRuledUnch.decision.review_action).toBe('reuse_verified_review');
+    expect(evRuledUnch.decision.ship_allowed).toBe(true);
+    expect(unresolvedCapStopAt(fxRuledUnch.dir, fxRuledUnch.env, { head: hUnch, tree: fxRuledUnch.tree(), base: 'main' }).blocked).toBe(false);
+
+    // 7b. verified_changed after ruling target-branch located voice blocker at H1 preserves narrowing and does not deadlock ship
+    fxRuledUnch.commitFile('src/r.ts', 'export const r = 2;\n', 'fix: r2');
+    const evRuledChg = evaluateTaskContinuity(fxRuledUnch.dir, fxRuledUnch.env, { base: 'main' })!;
+    expect(evRuledChg.status).toBe('verified_changed');
+    expect(evRuledChg.active_holds.blocking_ship).toBe(false);
+    expect(evRuledChg.decision.review_action).toBe('targeted_diff_review');
+    expect(evRuledChg.decision.verified_diff_base).toBe(hUnch);
+    expect(unresolvedCapStopAt(fxRuledUnch.dir, fxRuledUnch.env, { head: fxRuledUnch.head(), tree: fxRuledUnch.tree(), base: 'main' }).blocked).toBe(false);
+
+    // 7c. verified_changed fixed at H2/T2 and certified via Captain-authorized read_only verification at fixed2 cap clears shipping
+    const fxRoCap = makeFixture('feat/ro-cap-v1');
+    const roCapEnv = { ...fxRoCap.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    fxRoCap.commitFile('src/c.ts', 'export const c = 1;\n', 'feat: c1');
+    fxRoCap.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxRoCap.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxRoCap.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxRoCap.dir, roCapEnv, { taskId: 'TASK-RO-CAP', base: 'main' }).ok).toBe(true);
+    fxRoCap.git('checkout', '-qb', 'feat/ro-cap-v2');
+    expect(recordTaskBranchTransition(fxRoCap.dir, roCapEnv, { taskId: 'TASK-RO-CAP', fromBranch: 'feat/ro-cap-v1', toBranch: 'feat/ro-cap-v2', base: 'main' }).ok).toBe(true);
+    fxRoCap.logReview({ status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    fxRoCap.commitFile('src/c.ts', 'export const c = 2;\n', 'fix: c2');
+    const h2Ro = fxRoCap.head();
+    const roAppr = fxRoCap.run('gstack-approvals', ['add', '--ask', 'authorize read-only verify', '--words', 'approved read-only', '--by', 'maintainer-alice', '--scope', `read_only_review ${h2Ro}`], roCapEnv);
+    expect(roAppr.status, String(roAppr.stderr)).toBe(0);
+    fxRoCap.logReview({ pass: 2, status: 'clean', converged: true, findings: [], read_only: true });
+    const evRoCap = evaluateTaskContinuity(fxRoCap.dir, roCapEnv, { base: 'main' })!;
+    expect(evRoCap.status).toBe('verified_changed');
+    expect(evRoCap.active_holds.blocking_ship).toBe(false);
+    expect(unresolvedCapStopAt(fxRoCap.dir, roCapEnv, { head: h2Ro, tree: fxRoCap.tree(), base: 'main' }).blocked).toBe(false);
+
+    // 7d. verified_changed fixed at H2/T2 and certified via clean scoped review clears shipping
+    const fxScoped = makeFixture('feat/scoped-clr-v1');
+    fxScoped.commitFile('src/sc.ts', 'export const sc = 1;\n', 'feat: sc1');
+    fxScoped.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxScoped.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxScoped.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxScoped.dir, fxScoped.env, { taskId: 'TASK-SCOPED-CLR', base: 'main' }).ok).toBe(true);
+    fxScoped.git('checkout', '-qb', 'feat/scoped-clr-v2');
+    expect(recordTaskBranchTransition(fxScoped.dir, fxScoped.env, { taskId: 'TASK-SCOPED-CLR', fromBranch: 'feat/scoped-clr-v1', toBranch: 'feat/scoped-clr-v2', base: 'main' }).ok).toBe(true);
+    fxScoped.logReview({ status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    fxScoped.commitFile('src/sc.ts', 'export const sc = 2;\n', 'fix: sc2');
+    fxScoped.logReview({ pass: 2, scope: 'scoped', status: 'clean', converged: true, findings: [] });
+    const evScoped = evaluateTaskContinuity(fxScoped.dir, fxScoped.env, { base: 'main' })!;
+    expect(evScoped.status).toBe('verified_changed');
+    expect(evScoped.active_holds.blocking_ship).toBe(false);
+    expect(unresolvedCapStopAt(fxScoped.dir, fxScoped.env, { head: fxScoped.head(), tree: fxScoped.tree(), base: 'main' }).blocked).toBe(false);
   }, 180_000);
 });

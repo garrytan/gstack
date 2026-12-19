@@ -251,7 +251,7 @@ function main(): number {
   const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const curNumbers = scanNumbers(kept(added));
   const predTree = taskContinuity?.predecessor_tree?.toLowerCase();
-  const predRecFailed = Boolean(predTree && branchSummary?.records.some(r => isAuthoritativeForChannel(r, process.env) && r.tree.toLowerCase() === predTree && (r.unlocated_blocking || r.status === 'issues_found' || r.status === 'stopped' || r.blocking_open.length > 0)));
+  const predRecFailed = Boolean(predTree && branchSummary?.records.some(r => isAuthoritativeForChannel(r, process.env) && r.tree.toLowerCase() === predTree && (r.unlocated_blocking || r.status === 'stopped' || (r.status === 'issues_found' && r.blocking_open.length === 0))));
   const branchCleanForBounded = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.unconsumed_starts.length === 0 && branchSummary.rejected_ship_holds.length === 0 && !predRecFailed && branchSummary.full < FULL_PASS_CAP && branchSummary.rounds < FULL_PASS_CAP)) && !has('--blocking-open') && effectivePriorFull < FULL_PASS_CAP && effectivePriorRounds < FULL_PASS_CAP;
   const continuityRangeBase = !rangeBase && !postReview && !has('--force') && !has('--no-continuity-bounded') && !floor && declared.length === 0 && !has('--critical-found') && !has('--fixed-blocking') && !has('--touched-gate') && pass === 0 && last === 'none' && branchCleanForBounded
     && taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && taskContinuity.decision.verified_diff_base
