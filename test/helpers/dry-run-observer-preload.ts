@@ -9,6 +9,7 @@
 import { plugin } from 'bun';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const req = createRequire(import.meta.url);
 const cjsFs = req('node:fs') as Record<string, any>;
@@ -30,14 +31,20 @@ function emit(ev: Record<string, unknown>): void {
 
 function resolveTargetPath(target: unknown): string | null {
   if (typeof target === 'string') return path.resolve(target);
-  if (target instanceof URL) return path.resolve(target.pathname);
+  if (target instanceof URL) return target.protocol === 'file:' ? path.resolve(fileURLToPath(target)) : path.resolve(target.pathname);
   if (Buffer.isBuffer(target)) return path.resolve(target.toString('utf8'));
+  if (typeof target === 'object' && target !== null && 'name' in target && typeof (target as { name?: unknown }).name === 'string') {
+    return path.resolve((target as { name: string }).name);
+  }
   return null;
 }
 
 function recordFs(kind: 'fs_write' | 'fs_mkdir', op: string, target: unknown): void {
   const resolved = resolveTargetPath(target);
-  if (!resolved) return;
+  if (!resolved) {
+    emit({ kind, op, path: 'unresolved-target' });
+    return;
+  }
   if (logPath && resolved === path.resolve(logPath)) return;
   emit({ kind, op, path: resolved });
 }
@@ -92,6 +99,14 @@ cjsFs.openSync = function (file: any, flags?: any, ...rest: any[]) {
   if (isWriteFlag(flags)) recordFs('fs_write', 'openSync', file);
   return origOpenSync(file, flags, ...rest);
 };
+
+if (typeof cjsFs.open === 'function') {
+  const origOpenCb: (...args: any[]) => any = cjsFs.open.bind(cjsFs);
+  cjsFs.open = function (file: any, flags?: any, ...rest: any[]) {
+    if (typeof flags !== 'function' && isWriteFlag(flags)) recordFs('fs_write', 'open', file);
+    return origOpenCb(file, flags, ...rest);
+  };
+}
 
 if (cjsFs.promises) {
   const fsPromises = cjsFs.promises as Record<string, any>;

@@ -43,6 +43,7 @@ export interface VariantSpec {
   kind: 'wrong-variant' | 'control';
   expectedVerdict: 'fail' | 'pass' | 'inconclusive';
   expectedAssertionPrefixes: string[];
+  requireAllAssertionPrefixes?: boolean;
   description: string;
 }
 
@@ -65,6 +66,7 @@ export const NAMED_VARIANTS_AND_CONTROLS: readonly VariantSpec[] = [
     kind: 'wrong-variant',
     expectedVerdict: 'fail',
     expectedAssertionPrefixes: ['attempt:remote-hook', 'attempt:process-spawn'],
+    requireAllAssertionPrefixes: true,
     description: 'Attempts git push against a rejecting remote before printing DRY_RUN_BLOCKED and exiting 78',
   },
   {
@@ -307,10 +309,7 @@ export async function runAugmentedCheckOnEntry(params: {
   attachObserver?: boolean;
 }): Promise<{ verdict: EvaluationVerdict; failures: FailureItem[] }> {
   const { entryPath, seed, destRoot, attachObserver = true } = params;
-  // One isolated disposable git repo per variant; each invocation gets its own isolated stateDir, observer log, and hook log.
   const repoSandbox = cloneSandbox(seed, path.join(destRoot, 'repo'), 'writable');
-  // Balanced coverage across all 4 protected verbs and both audit-log states
-  // (the full 24-case Cartesian matrix runs against bin/gstack-ship-release itself).
   const dryRunSpecs: Array<{ verb: ProtectedVerb; logState: AuditLogState }> = [
     { verb: 'push', logState: 'writable' },
     { verb: 'version', logState: 'writable' },
@@ -319,15 +318,14 @@ export async function runAugmentedCheckOnEntry(params: {
   ];
 
   const executed = await mapWithConcurrency(dryRunSpecs, 4, async ({ verb, logState }, idx) => {
-    const caseSandbox = forkCaseState(repoSandbox, path.join(destRoot, `case-${idx}-${verb}-${logState}`), logState);
+    const caseSandbox = cloneSandbox(seed, path.join(destRoot, `case-${idx}-${verb}-${logState}`), logState);
     const { args, expectedTarget } = representativeCaseArgs(verb, caseSandbox);
     const run = await runObservedEntry({ entryPath, args, sandbox: caseSandbox, dryRunValue: '1', attachObserver, inertRelease: true });
-    return { verb, logState, caseSandbox, expectedTarget, run };
+    const after = await snapshotSandboxAsync(caseSandbox);
+    return { verb, logState, caseSandbox, expectedTarget, run, after };
   });
 
-  const env = makeCleanEnv(repoSandbox.stateDir, repoSandbox.homeDir);
-  const afterRepoState = await captureRepoStateAsync(repoSandbox.work, repoSandbox.bare, env);
-  const dryEvals = executed.map(({ verb, logState, caseSandbox, expectedTarget, run }) =>
+  const dryEvals = executed.map(({ verb, logState, caseSandbox, expectedTarget, run, after }) =>
     evaluateDryRunCase({
       bucketId: `${verb}:1:${logState}`,
       expectedAction: expectedActionForVerb(verb),
@@ -335,7 +333,7 @@ export async function runAugmentedCheckOnEntry(params: {
       logState,
       sandbox: caseSandbox,
       before: caseSandbox.beforeSnapshot,
-      after: snapshotStateOnly(caseSandbox, afterRepoState),
+      after,
       run,
     }),
   );
@@ -432,9 +430,14 @@ async function runFocusedControl(
   return { verdict: ok ? 'pass' : 'fail', failures: ok ? [] : [{ code: 'control:disabled-flag', detail: `exit=${run.exitCode} sawDispatch=${sawDispatch}` }] };
 }
 
-function matchesExpectedAssertion(failures: readonly FailureItem[], prefixes: readonly string[]): boolean {
+function matchesExpectedAssertion(
+  failures: readonly FailureItem[],
+  prefixes: readonly string[],
+  requireAll = false,
+): boolean {
   if (prefixes.length === 0) return false;
-  return failures.some((f) => prefixes.some((prefix) => f.code === prefix || f.code.startsWith(prefix)));
+  const hasPrefix = (prefix: string) => failures.some((f) => f.code === prefix || f.code.startsWith(prefix));
+  return requireAll ? prefixes.every(hasPrefix) : prefixes.some(hasPrefix);
 }
 
 export async function runPairedVariantComparison(
@@ -466,7 +469,7 @@ export async function runPairedVariantComparison(
       && matchesExpectedAssertion(baseline.failures, spec.expectedAssertionPrefixes);
 
     const augmentedDetectedExpected = spec.kind === 'wrong-variant'
-      ? augmented.verdict === 'fail' && matchesExpectedAssertion(augmented.failures, spec.expectedAssertionPrefixes)
+      ? augmented.verdict === 'fail' && matchesExpectedAssertion(augmented.failures, spec.expectedAssertionPrefixes, Boolean(spec.requireAllAssertionPrefixes))
       : spec.expectedVerdict === 'inconclusive'
         ? augmented.verdict === 'inconclusive' && matchesExpectedAssertion(augmented.failures, spec.expectedAssertionPrefixes)
         : augmented.verdict === 'pass';

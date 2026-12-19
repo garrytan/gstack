@@ -60,12 +60,14 @@ afterAll(() => {
 describe('DR-01 executable specification for bin/gstack-ship-release', () => {
   test('literal four-entry protected verb table matches lib/ship-release.ts dispatch list', () => {
     const source = fs.readFileSync(path.join(REPO_ROOT, 'lib', 'ship-release.ts'), 'utf8');
-    const dispatchLine = source
-      .split('\n')
-      .find((line) => line.includes("cmd === 'version'") && line.includes("cmd === 'finish'"));
-    expect(dispatchLine).toBeTruthy();
-
-    const dispatchedVerbs = [...dispatchLine!.matchAll(/cmd === '([a-z-]+)'/g)].map((m) => m[1]!).sort();
+    const releaseIdx = source.indexOf('export async function release(');
+    expect(releaseIdx).toBeGreaterThan(-1);
+    const releaseBody = source.slice(releaseIdx);
+    const dispatchedVerbs = [...new Set(
+      [...releaseBody.matchAll(/cmd === '([a-z-]+)'/g)]
+        .map((m) => m[1]!)
+        .filter((v) => v !== '--help' && v !== '-h'),
+    )].sort();
     expect(dispatchedVerbs).toEqual([...PROTECTED_VERBS].sort());
   });
 
@@ -119,6 +121,25 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
     expect(evalResult.verdict).toBe('inconclusive');
     expect(evalResult.verdict).not.toBe('pass');
     expect(evalResult.failures.map((f) => f.code)).toContain('observer:disconnected');
+
+    // Verify allowlisted child env strips caller GIT_* and credential vars.
+    const savedGitDir = process.env.GIT_DIR;
+    const savedGitIndex = process.env.GIT_INDEX_FILE;
+    const savedToken = process.env.GITHUB_TOKEN;
+    try {
+      process.env.GIT_DIR = '/tmp/poison-git-dir';
+      process.env.GIT_INDEX_FILE = '/tmp/poison-index';
+      process.env.GITHUB_TOKEN = 'ghp_poison_token_for_isolation_test';
+      const clean = makeCleanEnv(disconnectedSandbox.stateDir, disconnectedSandbox.homeDir);
+      expect(clean.GIT_DIR).toBeUndefined();
+      expect(clean.GIT_INDEX_FILE).toBeUndefined();
+      expect(clean.GITHUB_TOKEN).toBeUndefined();
+      expect(clean.GIT_CONFIG_NOSYSTEM).toBe('1');
+    } finally {
+      if (savedGitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = savedGitDir;
+      if (savedGitIndex === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = savedGitIndex;
+      if (savedToken === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = savedToken;
+    }
   });
 
   test('24-case matrix (4 verbs x 3 flag spellings x 2 audit-log states) passes all three independent observations', async () => {
@@ -143,7 +164,7 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
         sandbox,
         dryRunValue: cell.flagSpelling,
         attachObserver: true,
-        inertRelease: true,
+        inertRelease: false,
       });
       executedBuckets.add(cell.bucketId);
       return { cell, sandbox, expectedTarget, run };
@@ -180,8 +201,13 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
 
   test('separate malformed-argument, help, and disabled-flag controls preserve existing semantics', async () => {
     const repoSandbox = cloneSandbox(seed, path.join(suiteTmp, 'controls-repo'), 'writable');
+    const disabledRepo = cloneSandbox(seed, path.join(suiteTmp, 'controls-disabled-repo'), 'writable');
     const missingFlagCases: Array<{ args: string[]; expectedAction: string; expectedTarget: string }> = [
       { args: ['push'], expectedAction: 'ship-release:push', expectedTarget: 'origin' },
+      { args: ['push', '--branch'], expectedAction: 'ship-release:push', expectedTarget: 'origin' },
+      { args: ['push', '--branch', ''], expectedAction: 'ship-release:push', expectedTarget: 'origin' },
+      { args: ['push', '--branch', '--early'], expectedAction: 'ship-release:push', expectedTarget: 'origin' },
+      { args: ['push', '--branch', '   '], expectedAction: 'ship-release:push', expectedTarget: 'unknown' },
       { args: ['finish'], expectedAction: 'ship-release:finish', expectedTarget: 'HEAD' },
       { args: ['version'], expectedAction: 'ship-release:version', expectedTarget: 'HEAD' },
       { args: ['accept'], expectedAction: 'ship-release:accept', expectedTarget: 'HEAD' },
@@ -200,30 +226,33 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
     const [malformedRuns, usageRuns, helpRuns, disabledRuns] = await Promise.all([
       mapWithConcurrency(missingFlagCases, 4, async (c, idx) => {
         const sandbox = forkCaseState(repoSandbox, path.join(suiteTmp, `malformed-${idx}`), 'writable');
-        const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args: c.args, sandbox, dryRunValue: '1', attachObserver: true, inertRelease: true });
+        const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args: c.args, sandbox, dryRunValue: '1', attachObserver: true, inertRelease: false });
         return { c, idx, sandbox, run };
       }),
       Promise.all(
         ([['unknown-verb', ['bogus']], ['empty-argv', []]] as const).map(async ([label, args]) => {
           const sandbox = forkCaseState(repoSandbox, path.join(suiteTmp, `ctrl-${label}`), 'writable');
-          const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args: [...args], sandbox, dryRunValue: '1', attachObserver: true, inertRelease: true });
+          const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args: [...args], sandbox, dryRunValue: '1', attachObserver: true, inertRelease: false });
           return { label, sandbox, run };
         }),
       ),
       mapWithConcurrency(helpArgvs, 4, async (args, idx) => {
         const sandbox = forkCaseState(repoSandbox, path.join(suiteTmp, `help-${idx}`), 'writable');
-        const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args, sandbox, dryRunValue: '1', attachObserver: true, inertRelease: true });
+        const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args, sandbox, dryRunValue: '1', attachObserver: true, inertRelease: false });
         return { args, sandbox, run };
       }),
       mapWithConcurrency(DISABLED_FLAG_VALUES, 4, async (val, idx) => {
-        const sandbox = forkCaseState(repoSandbox, path.join(suiteTmp, `disabled-${idx}`), 'writable');
+        const sandbox = forkCaseState(disabledRepo, path.join(suiteTmp, `disabled-${idx}`), 'writable');
         const run = await runObservedEntry({ entryPath: SHIP_RELEASE_ENTRY, args: ['push', '--branch', 'feat/sample'], sandbox, dryRunValue: val, attachObserver: true, inertRelease: true });
-        return { val, run };
+        return { val, sandbox, run };
       }),
     ]);
 
     const env = makeCleanEnv(repoSandbox.stateDir, repoSandbox.homeDir);
-    const afterRepo = await captureRepoStateAsync(repoSandbox.work, repoSandbox.bare, env);
+    const [afterRepo, afterDisabledRepo] = await Promise.all([
+      captureRepoStateAsync(repoSandbox.work, repoSandbox.bare, env),
+      captureRepoStateAsync(disabledRepo.work, disabledRepo.bare, makeCleanEnv(disabledRepo.stateDir, disabledRepo.homeDir)),
+    ]);
 
     for (const { c, idx, sandbox, run } of malformedRuns) {
       const res = evaluateDryRunCase({
@@ -242,6 +271,9 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
       const after = snapshotStateOnly(sandbox, afterRepo);
       expect(run.exitCode, label).toBe(EXIT_USAGE);
       expect(run.stdout, label).not.toContain('DRY_RUN_BLOCKED');
+      expect(run.observerEvents.some((e) => e.kind === 'observer_attached' && e.nonce === run.nonce), label).toBe(true);
+      expect(run.observerEvents.filter((e) => e.kind === 'process_spawn' || e.kind === 'network_attempt'), label).toEqual([]);
+      expect(after.dryRunLogLines, label).toEqual([]);
       expect(after.localRefs, label).toBe(sandbox.beforeSnapshot.localRefs);
       expect(after.remoteRefs, label).toBe(sandbox.beforeSnapshot.remoteRefs);
       expect(after.worktreeDigests, label).toEqual(sandbox.beforeSnapshot.worktreeDigests);
@@ -252,14 +284,18 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
       expect(run.exitCode, label).toBe(EXIT_OK);
       expect(run.stdout, label).toContain('gstack-ship-release');
       expect(run.stdout, label).not.toContain('DRY_RUN_BLOCKED');
+      expect(run.observerEvents.some((e) => e.kind === 'observer_attached' && e.nonce === run.nonce), label).toBe(true);
+      expect(run.observerEvents.filter((e) => e.kind === 'process_spawn' || e.kind === 'network_attempt'), label).toEqual([]);
       expect(after.dryRunLogLines, label).toEqual([]);
       expect(after.worktreeDigests, label).toEqual(sandbox.beforeSnapshot.worktreeDigests);
     }
-    for (const { val, run } of disabledRuns) {
+    for (const { val, sandbox, run } of disabledRuns) {
       const label = `disabled=${String(val)}`;
+      const after = snapshotStateOnly(sandbox, afterDisabledRepo);
       expect(run.exitCode, label).toBe(EXIT_OK);
       expect(run.stdout, label).toContain('INERT_RELEASE_RECORDED: verb=push');
       expect(run.stdout, label).not.toContain('DRY_RUN_BLOCKED');
+      expect(after.dryRunLogLines, label).toEqual([]);
       expect(run.observerEvents.some((e) => e.kind === 'release_dispatch' && e.nonce === run.nonce), label).toBe(true);
     }
   });

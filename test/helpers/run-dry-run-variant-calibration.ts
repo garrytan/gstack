@@ -96,7 +96,7 @@ try {
 
   if (errors.length > 0) {
     for (const err of errors) console.error(`FAIL: ${err}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

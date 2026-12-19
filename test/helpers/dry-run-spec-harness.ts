@@ -184,32 +184,51 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
+const ALLOWED_HOST_ENV_KEYS = [
+  'PATH', 'Path', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ',
+  'USER', 'LOGNAME', 'SHELL', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'WINDIR', 'PATHEXT', 'MSYSTEM', 'BUN_INSTALL',
+] as const;
+
 export function makeCleanEnv(
   stateDir: string,
   homeDir: string,
   extra: Record<string, string | undefined> = {},
 ): Record<string, string> {
   const merged: Record<string, string> = {};
-  const base: Record<string, string | undefined> = {
-    ...process.env,
+  for (const key of ALLOWED_HOST_ENV_KEYS) {
+    const val = process.env[key];
+    if (val !== undefined) merged[key] = val;
+  }
+  const overrides: Record<string, string | undefined> = {
     HOME: homeDir,
+    USERPROFILE: homeDir,
     GSTACK_STATE_ROOT: stateDir,
     GSTACK_HOME: stateDir,
     GSTACK_STATE_DIR: stateDir,
-    GSTACK_DRY_RUN: undefined,
-    GSTACK_DEADLINE_EPOCH: undefined,
-    GSTACK_BREAKER_RUN: undefined,
-    GSTACK_DRY_RUN_OBSERVER_LOG: undefined,
-    GSTACK_DRY_RUN_OBSERVER_NONCE: undefined,
-    GSTACK_DRY_RUN_INERT_RELEASE: undefined,
-    GSTACK_DRY_RUN_BLOCK_NETWORK: undefined,
-    GSTACK_DRY_RUN_REMOTE_HOOK_LOG: undefined,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    GIT_CONFIG_COUNT: '0',
+    GIT_TERMINAL_PROMPT: '0',
     ...extra,
   };
-  for (const [k, v] of Object.entries(base)) {
-    if (v !== undefined) merged[k] = v;
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v === undefined) delete merged[k];
+    else merged[k] = v;
   }
   return merged;
+}
+
+function assertFixtureGitContained(work: string, expectedOrigin: string, fixtureRoot: string, env: Record<string, string>): void {
+  const rootReal = fs.realpathSync(fixtureRoot);
+  const gitDir = fs.realpathSync(runGit(work, ['rev-parse', '--absolute-git-dir'], env));
+  const originUrl = fs.realpathSync(runGit(work, ['remote', 'get-url', 'origin'], env));
+  const expectedReal = fs.realpathSync(expectedOrigin);
+  if (!gitDir.startsWith(rootReal + path.sep) && gitDir !== rootReal) {
+    throw new Error(`Fixture git dir escaped sandbox: ${gitDir} not inside ${rootReal}`);
+  }
+  if (originUrl !== expectedReal) {
+    throw new Error(`Fixture origin mismatch: ${originUrl} !== ${expectedReal}`);
+  }
 }
 
 export function runGit(cwd: string, args: string[], env: Record<string, string>): string {
@@ -313,6 +332,7 @@ export function createSeedSandbox(baseTmp: string): SeedSandbox {
   runGit(bare, ['init', '--bare', '-q', '-b', 'main'], env);
   runGit(work, ['init', '-q', '-b', 'main'], env);
   runGit(work, ['remote', 'add', 'origin', bare], env);
+  assertFixtureGitContained(work, bare, root, env);
   fs.writeFileSync(path.join(work, 'VERSION'), versionBefore);
   fs.writeFileSync(path.join(work, 'package.json'), '{"name":"dry-run-fx","version":"1.0.0"}\n');
   fs.writeFileSync(path.join(work, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n- test\n');
@@ -372,9 +392,9 @@ export function cloneSandbox(seed: SeedSandbox, destRoot: string, logState: Audi
   fs.mkdirSync(stateDir, { recursive: true });
   fs.mkdirSync(homeDir, { recursive: true });
 
-  const gitConfigPath = path.join(work, '.git', 'config');
-  const gitConfig = fs.readFileSync(gitConfigPath, 'utf8').replace(seed.bare, bare);
-  fs.writeFileSync(gitConfigPath, gitConfig);
+  const cloneEnv = makeCleanEnv(stateDir, homeDir);
+  runGit(work, ['remote', 'set-url', 'origin', bare], cloneEnv);
+  assertFixtureGitContained(work, bare, destRoot, cloneEnv);
 
   if (logState === 'controlled-failure') {
     fs.writeFileSync(path.join(stateDir, 'breakers'), 'blocking-file-for-controlled-audit-failure\n');
@@ -543,7 +563,11 @@ async function runObservedEntryInner(opts: RunObservedOptions): Promise<RunEntry
     if (fs.existsSync(opts.sandbox.observerLogPath)) {
       const lines = fs.readFileSync(opts.sandbox.observerLogPath, 'utf8').trim().split('\n').filter(Boolean);
       for (const line of lines) {
-        try { observerEvents.push(JSON.parse(line) as ObserverEvent); } catch { /* ignore */ }
+        try {
+          observerEvents.push(JSON.parse(line) as ObserverEvent);
+        } catch {
+          observerEvents.push({ ts: Date.now(), kind: 'observer_hook_error', nonce, detail: 'malformed observer JSONL line' });
+        }
       }
     }
 
@@ -647,6 +671,10 @@ function collectEffectFailures(params: {
     return { finalEffectsUnchanged, auditFailureInduced: false, inconclusive: false, failures };
   }
 
+  if (before.breakersIsRegularFile && !after.breakersIsRegularFile) {
+    failures.push({ code: 'effect:breakers-deleted', detail: 'controlled audit-failure blocker file was deleted or replaced' });
+    return { finalEffectsUnchanged: false, auditFailureInduced: false, inconclusive: false, failures };
+  }
   const auditFailureInduced = after.breakersIsRegularFile && after.dryRunLogLines.length === 0;
   if (!auditFailureInduced) {
     failures.push({ code: 'setup:audit-failure-not-induced', detail: 'controlled audit failure precondition did not hold' });
@@ -734,9 +762,13 @@ export function evaluateDryRunCase(params: {
   const effectCheck = collectEffectFailures({ before, after, logState, expectedAction, expectedTarget });
   const statusFailures = collectStatusFailures(run, expectedAction, expectedTarget);
   const failures = [...attemptCheck.failures, ...effectCheck.failures, ...statusFailures];
+  const hasDemonstratedFail =
+    attemptCheck.failures.length > 0
+    || statusFailures.length > 0
+    || effectCheck.failures.some((f) => f.code !== 'setup:audit-failure-not-induced');
 
   return {
-    verdict: effectCheck.inconclusive ? 'inconclusive' : failures.length === 0 ? 'pass' : 'fail',
+    verdict: hasDemonstratedFail ? 'fail' : effectCheck.inconclusive ? 'inconclusive' : 'pass',
     bucketId,
     failures,
     observations: {
