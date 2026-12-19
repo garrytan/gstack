@@ -6,6 +6,7 @@ import { locate, readRecord } from './approval-record';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
+import { hydrateRowFindings } from './review-finding-state';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
@@ -38,16 +39,9 @@ const hasRecordedDisposition = (f: Row, derived: boolean): boolean => {
 function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows: readonly Row[]; derived: boolean } | { error: string } {
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
   const inline = Array.isArray(row.findings) ? row.findings : [];
-  if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
-    return { rows: inline, derived: row.status_source === 'derived' };
-  }
-  try {
-    const read = readJsonl(row.findings_file);
-    if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
-    return { rows: read.rows, derived: true };
-  } catch {
-    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
-  }
+  if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') return { rows: inline, derived: row.status_source === 'derived' };
+  const h = hydrateRowFindings(row, { enforceContainment: false });
+  return h.ok ? { rows: h.findings, derived: true } : { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${h.detail}` };
 }
 
 function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {

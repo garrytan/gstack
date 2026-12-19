@@ -8,10 +8,12 @@ import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
+import { hydrateRowFindings, stampGateFindings } from './review-finding-state';
+import { isAncestorCached } from './review-stop-clearing';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import { thisRunOwner } from './ship-run-record';
 
-export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
+export { isVerifiedOutsideDeferred, prOutsideDiffChecker, stampGateFindings };
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
 const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
@@ -205,7 +207,7 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
   const git = (...args: string[]) => spawnSync('git', args, { cwd: env.GSTACK_REVIEW_REPO, encoding: 'utf8', timeout: 10_000 });
   if (typeof base !== 'string' || !HASH.test(base) || git('cat-file', '-e', `${base}^{commit}`).status !== 0) refuse('the latest pass has no resolvable commit');
   if (git('rev-parse', `${base}^{tree}`).stdout.trim() !== binding.start_wtree) refuse('the latest pass started from uncommitted content, so no commit marks what it read');
-  if (git('merge-base', '--is-ancestor', base, 'HEAD').status !== 0) refuse(`${base} is not an ancestor of HEAD`);
+  if (!isAncestorCached(env.GSTACK_REVIEW_REPO!, base, 'HEAD')) refuse(`${base} is not an ancestor of HEAD`);
   return base;
 }
 
@@ -230,26 +232,7 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
 }
 
-const GATE_ACTIONS = new Set(['kept', 'restored', 'open']);
 
-/**
- * Gate findings (any finding carrying a `gate` tag) are stamped by the logger,
- * never by the caller: `actor` comes from gstack-session-kind through
- * GSTACK_STAMP_SESSION_KIND, and a session no human is watching cannot record
- * a disposition, so its gate findings are forced to `action: "open"`. Only
- * `interactive` keeps the caller's `kept`/`restored`/`open`; an action outside
- * that set is a malformed disposition and also becomes `open`.
- */
-export function stampGateFindings(findings: unknown, sessionKind: string | undefined): void {
-  if (!Array.isArray(findings)) return;
-  const actor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
-  for (const finding of findings) {
-    if (!record(finding) || typeof finding.gate !== 'string' || finding.gate.length === 0) continue;
-    finding.actor = actor;
-    if (actor !== 'interactive' || !GATE_ACTIONS.has(finding.action)) finding.action = 'open';
-    if (finding.action === 'open') delete finding.reason;
-  }
-}
 
 /** A rejected row: `code` is the result code the wrapper prints; nothing was written. */
 export class ReviewLogError extends Error {
@@ -299,6 +282,9 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
 export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
+  if (rec.findings !== undefined && rec.findings !== null && (!Array.isArray(rec.findings) || rec.findings.length > 0)) {
+    throw new ReviewLogError('REVIEW_HYBRID_FINDINGS_REFUSED', resultLine('review-log', 'REVIEW_HYBRID_FINDINGS_REFUSED', 'cannot combine --findings <file> with inline findings'));
+  }
   let read;
   try { read = readJsonl(findingsPath); }
   catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
@@ -312,7 +298,8 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
   const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
+  const { findings: _emptyFindings, ...baseRec } = rec;
+  return { ...baseRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
 }
 
 function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
@@ -529,17 +516,10 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
   for (const rec of rows) {
     delete rec.findings_from;
     delete rec.findings_unread;
-    if (rec.status_source !== 'derived' || rec.status === 'clean' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
-    let read;
-    try { read = readJsonl(rec.findings_file); }
-    catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
-    stampGateFindings(read.rows, 'unattended');
-    const derived: Record<string, any> = deriveReviewStatus(read.rows);
-    if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
-      rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
-      continue;
-    }
-    rec.findings = read.rows;
+    if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    const h = hydrateRowFindings(rec, { enforceContainment: false, requireAllDerivedKeys: true });
+    if (!h.ok) { rec.findings_unread = h.detail; continue; }
+    rec.findings = h.findings;
     rec.findings_from = rec.findings_file;
   }
   for (const rec of rows) {
@@ -626,9 +606,10 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   // issues_found, and the legacy `critical` and Codex counters stay as they were.
   rec = cleared;
   const open = typeof rec.findings_open === 'number' ? rec.findings_open : rec.issues_found;
-  if (rec.status !== 'clean' || open > 0 || rec.critical > 0 ||
+  const cleanHydrated = rec.status_source === 'derived' && typeof rec.findings_file === 'string' && rec.findings_from === rec.findings_file && !rec.findings_unread && rec.findings_open === 0 && rec.status === 'clean';
+  if (rec.status !== 'clean' || open > 0 || rec.critical > 0 || rec.findings_unread ||
       (rec.skill === 'codex-review' && rec.findings > (rec.findings_fixed ?? 0)) ||
-      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff)))) {
+      (Array.isArray(rec.findings) && rec.findings.some(f => unresolvedFinding(f, rowOutsideDiff) && !(cleanHydrated && record(f) && f.action === undefined && !f.gate && !f.gate_id)))) {
     return { status: 'UNVERIFIED', reason: 'review has unresolved findings or did not finish clean' };
   }
   return { status: 'CURRENT', reason: merged ? `completed clean pass; ${merged}` : 'completed clean pass on unchanged content' };

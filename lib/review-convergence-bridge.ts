@@ -18,6 +18,7 @@ import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
+import { isStrictAncestorCached } from "./review-stop-clearing";
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
@@ -286,15 +287,15 @@ export function hasAuthoritativePriorStopLock(
   prBody?: string,
   isSupersededStop?: (s: ShadowBranchStop) => boolean,
   env: Env = process.env,
+  isStrictAncestorFn?: (a: string, d: string) => boolean,
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const allStops = (ledger.stops.length > 0 ? ledger.stops : stops).filter((s) => isAuthoritativeForChannel(s, env));
   const authRounds = ledger.rounds.filter((r) => isAuthoritativeForChannel(r, env));
   const activeStop = (s: ShadowBranchStop): boolean =>
-    isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
-  if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
-  if (prBody && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, allStops, authRounds))) return true;
-  return false;
+    isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds, isStrictAncestorFn) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
+  return stops.some(activeStop) || ledger.stops.some(activeStop)
+    || Boolean(prBody && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, allStops, authRounds, isStrictAncestorFn)));
 }
 
 function findPredecessorPersistedRollback(env: Env, summary: ShadowBranchSummary, nowMs?: number): string | null {
@@ -352,7 +353,7 @@ export function evaluateLiveConvergenceGate(
   if (args.hostedError) {
     return failClosed("hosted_pr_history_unavailable", `convergence fail-closed: hosted PR history unavailable (${args.hostedError})`);
   }
-  if (hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env)) {
+  if (hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env, (a, d) => isStrictAncestorCached(cwd, a, d, env))) {
     return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
   }
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
@@ -670,7 +671,7 @@ export function checkActiveConvergenceGuard(
       reason: "prior PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
-  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop, env)) {
+  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop, env, (a, d) => isStrictAncestorCached(cwd, a, d, env))) {
     return {
       allowed: false,
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",

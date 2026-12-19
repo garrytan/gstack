@@ -4,11 +4,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
 import { sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { hasUnlocatedVoiceBlockerAt, readVoiceOpenBlockersAt, withLedgerFileLock, type UnconsumedReviewStart } from './branch-review-starts';
+import { hasUnlocatedVoiceBlockerAt, parseReviewLogOnce, readVoiceOpenBlockersAt, withLedgerFileLock, type UnconsumedReviewStart } from './branch-review-starts';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance, type StampedProvenanceFields } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { validatePersistedConvergenceState } from './review-convergence-log';
 import { isStopPermanentWithLedger, voiceClassFromLogRow } from './review-convergence-voices';
+import { findBlockingStopAt, isStopClearedByRecords, isStrictAncestorCached } from './review-stop-clearing';
 import { isHardPermanentStopLock, isPreservedMachineLocalStopReason } from './review-stop-policy';
 import { isGstackActor } from './ruled-notes';
 import { resolveBaseBranch } from './ship-policy';
@@ -189,16 +190,13 @@ function buildSnapshot(cwd: string, env: Env, branch: string, base: string | und
     else if (opts.allowMissingRef) { targetRef = findArtifactCommit(cwd, env, paths.projectDir, branch) ?? undefined; if (!targetRef) return { ok: false, error: `predecessor branch ${branch} not found and has no verified commit in review artifacts` }; }
     else return { ok: false, error: `branch ${branch} ref does not exist` };
   }
-  const rev = readTargetRev(cwd, env, branch, targetRef);
-  if (!rev) return { ok: false, error: `unable to read git revision for ${branch}` };
-  const baseRef = resolveBaseBranch(cwd, base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
-  if (!mb || !dsha) return { ok: false, error: `unable to resolve merge-base/diff against ${baseRef}` };
+  const rev = readTargetRev(cwd, env, branch, targetRef); if (!rev) return { ok: false, error: `unable to read git revision for ${branch}` };
+  const baseRef = resolveBaseBranch(cwd, base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null; if (!mb || !dsha) return { ok: false, error: `unable to resolve merge-base/diff against ${baseRef}` };
   const rels = branchRels(branch), bid = sha256(branch);
   const rSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.review_log_rel), env, { filterJsonl: true, branchFilterId: bid }), lSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.ledger_rel), env, { filterLedger: true });
   const cSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.convergence_rel), env), aSha = fileShaOrNull(paths.projectDir, path.join(paths.projectDir, rels.approvals_rel), env, { filterJsonl: true });
   const ledValid = readSafeJson<BranchRoundLedger>(paths.projectDir, path.join(paths.projectDir, rels.ledger_rel));
-  if (!rSha.ok || !lSha.ok || !cSha.ok || !aSha.ok || (!ledValid.ok && ledValid.reason !== 'missing')) return { ok: false, error: 'unsafe, corrupt, or unreadable predecessor review artifact' };
-  if (!rSha.sha && !lSha.sha) return { ok: false, error: `branch ${branch} has no review artifacts to snapshot` };
+  if (!rSha.ok || !lSha.ok || !cSha.ok || !aSha.ok || (!ledValid.ok && ledValid.reason !== 'missing')) return { ok: false, error: 'unsafe, corrupt, or unreadable predecessor review artifact' }; if (!rSha.sha && !lSha.sha) return { ok: false, error: `branch ${branch} has no review artifacts to snapshot` };
   const costHints = (opts.reviewCostUsd !== undefined || opts.implCostUsd !== undefined || opts.elapsedWallSeconds !== undefined) ? { ...(opts.reviewCostUsd !== undefined ? { review_cost_usd: opts.reviewCostUsd } : {}), ...(opts.implCostUsd !== undefined ? { implementation_cost_usd: opts.implCostUsd } : {}), ...(opts.elapsedWallSeconds !== undefined ? { elapsed_wall_seconds: opts.elapsedWallSeconds } : {}) } : undefined;
   const payload: Omit<TaskSnapshotPointer, 'snapshot_digest' | 'snapshot_id'> = { branch, slug, head: rev.head, tree: rev.tree, merge_base: mb, base_ref: baseRef, diff_sha256: dsha, ...(rev.dirty ? { dirty: true } : {}), source_digests: { ...rels, review_log_sha256: rSha.sha, ledger_sha256: lSha.sha, convergence_sha256: cSha.sha, approvals_sha256: aSha.sha }, ...(costHints ? { cost_hints: costHints } : {}), captured_at: new Date().toISOString(), ...stampToolProvenance(env) };
   const d = hashTagged('snapshot', payload);
@@ -210,8 +208,7 @@ function readOwnerBinding(paths: ReturnType<typeof continuityPaths>, branch: str
   return isAuthoritativeForChannel(r.data, env) ? { state: 'bound', binding: r.data } : rb.file.endsWith('.lab.json') ? { state: 'none' } : { state: 'error' };
 }
 function ensureOriginBinding(paths: ReturnType<typeof continuityPaths>, slug: string, taskId: string, branch: string, snapId: string, env: Env): void {
-  const bf = paths.branchFile(branch), ls = lstatSafe(bf);
-  if (ls.exists || !ls.enoent) return;
+  const bf = paths.branchFile(branch), ls = lstatSafe(bf); if (ls.exists || !ls.enoent) return;
   const bP: Omit<BranchContinuityBinding, 'binding_sha256'> = { v: 1, task_id: taskId, slug, branch, transition_id: 'origin', snapshot_id: snapId, lineage_digest: sha256(`origin:${slug}:${taskId}:${branch}`), origin: true, bound_at: new Date().toISOString(), ...stampToolProvenance(env) };
   writeSafeJsonAtomic(paths.stateRoot, bf, { ...bP, binding_sha256: hashTagged('binding', bP) });
 }
@@ -369,8 +366,9 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   if (!ledCorrupt) { try { s = readBranchRoundSummary(cwd, env, { branch: snap.branch, head: snap.head, base: baseRef, skipContinuity: true }); } catch { s = null; ledCorrupt = true; } }
   const convCheck = readSafeJson<Record<string, unknown>>(paths.stateRoot, convAbs), convVal = convCheck.ok ? validatePersistedConvergenceState(convCheck.data, Date.now()) : null, convCorrupt = (!convCheck.ok && convCheck.reason !== 'missing') || Boolean(convVal && !convVal.ok), vd = convVal?.ok ? convVal.data : null;
   const authStops = (s?.stops ?? []).filter(x => isAuthoritativeForChannel(x, env)), authRecs = (s?.records ?? []).filter(x => isAuthoritativeForChannel(x, env));
-  const preservedAtCur = curTree === snap.tree && authStops.some(x => isPreservedMachineLocalStopReason(x.reason) && (x.head === snap.head || x.tree === snap.tree));
-  const permStop = ledCorrupt || convCorrupt || preservedAtCur || Boolean(s?.external_prior_stop_locked || vd?.priorStopLocked || authStops.some(x => isStopPermanentWithLedger(x, authStops, authRecs))), hardStop = ledCorrupt || convCorrupt || Boolean(s?.external_prior_hard_stop_locked || vd?.priorStopLocked || authStops.some(x => isHardPermanentStopLock(x)));
+  const strictAnc = (a: string, d: string) => isStrictAncestorCached(cwd, a, d, env);
+  const preservedAtCur = curTree === snap.tree && authStops.some(x => isPreservedMachineLocalStopReason(x.reason) && !isStopClearedByRecords(x, authRecs, strictAnc) && (x.head === snap.head || x.tree === snap.tree));
+  const permStop = ledCorrupt || convCorrupt || preservedAtCur || Boolean(s?.external_prior_stop_locked || vd?.priorStopLocked || authStops.some(x => isStopPermanentWithLedger(x, authStops, authRecs, strictAnc))), hardStop = ledCorrupt || convCorrupt || Boolean(s?.external_prior_hard_stop_locked || vd?.priorStopLocked || authStops.some(x => isHardPermanentStopLock(x) && !isStopClearedByRecords(x, authRecs, strictAnc)));
   const implUsd = Math.max(vd?.curImpl ?? 0, vd?.roundsImplUsd ?? 0, snap.cost_hints?.implementation_cost_usd ?? 0), revUsd = Math.max(vd?.curRev ?? 0, vd?.roundsRevUsd ?? 0, snap.cost_hints?.review_cost_usd ?? 0, Math.max(0, (vd?.listCost ?? 0) - (vd?.predCost ?? 0) - implUsd)), wallSec = Math.max(vd?.curWall ?? 0, snap.cost_hints?.elapsed_wall_seconds ?? 0);
   const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree);
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree) : null;
@@ -428,7 +426,7 @@ export function evaluateTaskContinuity(
   const baseRef = resolveBaseBranch(cwd, opts.base), mb = resolveMergeBase(cwd, baseRef, rev.head), dsha = mb ? canonicalDiffSha(cwd, mb, rev.head, rev.tree) : null;
   const curRels = branchRels(rev.branch), curConv = readSafeJson<Record<string, unknown>>(paths.stateRoot, path.join(paths.projectDir, curRels.convergence_rel)), curConvVal = curConv.ok ? validatePersistedConvergenceState(curConv.data, Date.now()) : null;
   const curConvBlocked = (!curConv.ok && curConv.reason !== 'missing') || Boolean(curConvVal && (!curConvVal.ok || curConvVal.data.rollbackActive || curConvVal.data.priorStopLocked));
-  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || lAuthStops.some(x => isHardPermanentStopLock(x) || (isPreservedMachineLocalStopReason(x.reason) && (x.head === rev.head || x.tree === rev.tree)))); const lsSubClean = opts.localFullCleanAtHead === true || Boolean(ls.evidence.valid && lAuthRecs.some(r => !r.read_only && !isVoiceRec(r) && r.head === rev.head && r.tree === rev.tree && r.round_kind !== 'scoped' && (r.status === 'clean' || (r.status === 'issues_found' && r.ruled_certifiable === true)) && r.blocking_open.length === 0 && !r.unlocated_blocking)); const resC = (c: string) => { const h = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])?.toLowerCase() ?? ''; return { head: h, tree: h ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${h}^{tree}`])?.toLowerCase() ?? '' : '' }; }; const curLogAbs = path.join(paths.projectDir, curRels.review_log_rel), fCtx = { stateRoot: paths.stateRoot, cwd, base: baseRef }, bHex = sha256(rev.branch); const voiceTreeFail = !lsSubClean && (readVoiceOpenBlockersAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'amended-tree').length > 0 || hasUnlocatedVoiceBlockerAt(curLogAbs, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'tree')); const recFail = lAuthRecs.some(r => r.tree === rev.tree && (r.head === rev.head ? (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)) : (!lsSubClean && (r.status === 'stopped' || r.unlocated_blocking || r.blocking_open.length > 0 || r.status === 'issues_found')))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || voiceTreeFail || recFail); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
+  const localState = (() => { try { const ls = readBranchRoundSummary(cwd, env, { branch: rev.branch, head: rev.head, base: baseRef, skipContinuity: true }); if (!ls) return { open: false, stopLocked: false }; const lAuthStops = ls.stops.filter(x => isAuthoritativeForChannel(x, env)), lAuthRecs = ls.records.filter(x => isAuthoritativeForChannel(x, env)); const stopLocked = Boolean(ls.external_prior_stop_locked || findBlockingStopAt(lAuthStops, lAuthRecs, { head: rev.head, tree: rev.tree }, (a, d) => isStrictAncestorCached(cwd, a, d, env), { env })); const lsSubClean = opts.localFullCleanAtHead === true || Boolean(ls.evidence.valid && lAuthRecs.some(r => !r.read_only && !isVoiceRec(r) && r.head === rev.head && r.tree === rev.tree && r.round_kind !== 'scoped' && (r.status === 'clean' || (r.status === 'issues_found' && r.ruled_certifiable === true)) && r.blocking_open.length === 0 && !r.unlocated_blocking)); const resC = (c: string) => { const h = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${c}^{commit}`])?.toLowerCase() ?? ''; return { head: h, tree: h ? gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${h}^{tree}`])?.toLowerCase() ?? '' : '' }; }; const curLog = parseReviewLogOnce(path.join(paths.projectDir, curRels.review_log_rel)), fCtx = { stateRoot: paths.stateRoot, cwd, base: baseRef }, bHex = sha256(rev.branch); const voiceTreeFail = !lsSubClean && (readVoiceOpenBlockersAt(curLog, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'amended-tree').length > 0 || hasUnlocatedVoiceBlockerAt(curLog, { head: rev.head, tree: rev.tree }, resC, fCtx, env, bHex, 'tree')); const recFail = lAuthRecs.some(r => r.tree === rev.tree && (r.head === rev.head ? (r.status === 'stopped' || r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)) : (!lsSubClean && (r.status === 'stopped' || r.unlocated_blocking || r.blocking_open.length > 0 || r.status === 'issues_found')))); const open = Boolean(ls.unresolved_blockers.length > 0 || ls.unconsumed_starts.length > 0 || ls.rejected_ship_holds.length > 0 || voiceTreeFail || recFail); return { open, stopLocked }; } catch { return { open: true, stopLocked: true }; } })();
   const v = loadBound(cwd, env, rev, rb.file, claimedTask);
   if (v.ok && v.origin) {
     const ah = activeHoldsOf(v.gov.holds), bd = ah.blocking_dispatch || curConvBlocked || localState.stopLocked, bs = ah.blocking_ship || curConvBlocked || localState.open || localState.stopLocked;
@@ -476,16 +474,16 @@ export function evaluateTaskContinuity(
   };
 }
 export function inspectBoundContinuityOutsideRepo(env: Env, slug: string, branch: string): { predecessorBranch: string | null; holdReason: string | null; error?: string } {
-  if (!slug || !branch.trim()) return { predecessorBranch: null, holdReason: null };
+  const empty = { predecessorBranch: null, holdReason: null }; if (!slug || !branch.trim()) return empty;
+  const fail = (error: string) => ({ ...empty, error });
   const paths = continuityPaths(env, slug), rb = resolveBindingFile(paths, branch, env);
-  if (rb.state === 'error') return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${rb.reason}` };
-  if (rb.state === 'none') return { predecessorBranch: null, holdReason: null };
-  const bf = rb.file, bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf); if (!bRes.ok) return { predecessorBranch: null, holdReason: null, error: `continuity_binding_unreadable: ${bRes.reason}` };
+  if (rb.state !== 'file') return rb.state === 'error' ? fail(`continuity_binding_unreadable: ${rb.reason}`) : empty;
+  const bf = rb.file, bRes = readSafeJson<BranchContinuityBinding>(paths.stateRoot, bf); if (!bRes.ok) return fail(`continuity_binding_unreadable: ${bRes.reason}`);
   const b = bRes.data, { binding_sha256, ...bRest } = b;
-  if (!isAuthoritativeForChannel(b, env)) return bf.endsWith('.lab.json') ? { predecessorBranch: null, holdReason: null } : { predecessorBranch: null, holdReason: null, error: 'continuity_binding_non_authoritative' };
-  if (b.v !== 1 || b.slug !== slug || b.branch !== branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return { predecessorBranch: null, holdReason: null, error: 'continuity_binding_digest_mismatch' };
+  if (!isAuthoritativeForChannel(b, env)) return bf.endsWith('.lab.json') ? empty : fail('continuity_binding_non_authoritative');
+  if (b.v !== 1 || b.slug !== slug || b.branch !== branch || !isValidTaskId(b.task_id) || typeof binding_sha256 !== 'string' || !SHA64_RE.test(binding_sha256) || hashTagged('binding', bRest) !== binding_sha256) return fail('continuity_binding_digest_mismatch');
   const tRes = loadTaskRecord(paths, b.task_id, slug, env), task = tRes.ok ? tRes.data : null;
-  if (!task) return { predecessorBranch: null, holdReason: null, error: `task_record_invalid: ${tRes.ok ? 'identity_mismatch' : tRes.reason}` };
+  if (!task) return fail(`task_record_invalid: ${tRes.ok ? 'identity_mismatch' : tRes.reason}`);
   const gov = verifyGovernance(task, env); if (!gov.ok) return { predecessorBranch: null, holdReason: null, error: gov.reason };
   const ah = activeHoldsOf(gov.holds), holdReason = ah.stop_owner_hold ? 'TASK_CONTINUITY_HOLD (stop_owner_hold): stop_owner_hold active' : ah.ship_hold ? 'TASK_CONTINUITY_HOLD (ship_hold): ship_hold active' : null;
   if (b.origin === true) return b.transition_id === 'origin' && b.lineage_digest === sha256(`origin:${slug}:${b.task_id}:${branch}`) ? { predecessorBranch: null, holdReason } : { predecessorBranch: null, holdReason, error: 'origin_binding_mismatch' };

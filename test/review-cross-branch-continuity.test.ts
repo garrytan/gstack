@@ -26,7 +26,11 @@ import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
 import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
+import { evaluateConvergence } from '../lib/review-convergence';
 import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
+import { isStopPermanentWithLedger } from '../lib/review-convergence-voices';
+import { doesRecordClearStop } from '../lib/review-stop-clearing';
+import { isHardPermanentStopLock, isPermanentStopLock, isRescopableMechanicalStop, isUnconditionalPermanentStop } from '../lib/review-stop-policy';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
 import {
   continuityPaths,
@@ -1447,5 +1451,175 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const leanDone = fxLean.run('gstack-review-plan', ['--base', 'main', '--targeted-ran', String(leanJson.targeted.targeted_patch_id), '--json']);
     expect(leanDone.status, String(leanDone.stderr)).toBe(0);
     expect(JSON.parse(String(leanDone.stdout)).next.step).toBe('done');
+  }, 120_000);
+
+  test('stop-clearing 24-cell parity matrix across all 5 callsites and Captain-authorized v2 rescope', () => {
+    const H1 = '1'.repeat(40), T1 = 'a'.repeat(40);
+    const H2 = '2'.repeat(40), T2 = 'b'.repeat(40);
+    const H_UNREL = '3'.repeat(40), T3 = 'c'.repeat(40);
+    const STOP_AT = '2026-12-18T10:00:00.000Z';
+    const REC_BEFORE = '2026-12-18T09:59:00.000Z';
+    const REC_AFTER = '2026-12-18T10:05:00.000Z';
+
+    const stopKinds = [
+      { id: 'stop_captain_rescope', unconditional: false, stop: { source: 'stop' as const, reason: 'stop_captain_rescope', at: STOP_AT, head: H1, tree: T1 } },
+      { id: 'stop_churning', unconditional: false, stop: { source: 'stop' as const, reason: 'stop_churning', at: STOP_AT, head: H1, tree: T1 } },
+      { id: 'PR_ROUND_CAP_fixed2', unconditional: false, stop: { source: 'cap-refusal' as const, reversible_opt_out: true as const, reason: 'PR_ROUND_CAP: fixed2', at: STOP_AT, head: H1, tree: T1 } },
+      { id: 'explicit_human_stop', unconditional: true, stop: { source: 'stop' as const, explicit_human_stop: true as const, reason: 'Owner pause', at: STOP_AT, head: H1, tree: T1 } },
+      { id: 'stop_critical_defect_open', unconditional: true, stop: { source: 'stop' as const, reason: 'stop_critical_defect', at: STOP_AT, head: H1, tree: T1 } },
+      { id: 'stop_anti_hindsight_violation', unconditional: true, stop: { source: 'stop' as const, reason: 'stop_anti_hindsight_violation', at: STOP_AT, head: H1, tree: T1 } },
+    ];
+    const relations = [
+      { id: 'same_head_same_tree', head: H1, tree: T1, strictAnc: false },
+      { id: 'new_head_same_tree_amend', head: H2, tree: T1, strictAnc: true },
+      { id: 'strict_descendant_new_tree_clean', head: H2, tree: T2, strictAnc: true },
+      { id: 'unrelated_non_ancestor_clean', head: H_UNREL, tree: T3, strictAnc: false },
+    ];
+    const times = [
+      { id: 'rMs<=stopMs', at: REC_BEFORE, newer: false },
+      { id: 'rMs>stopMs', at: REC_AFTER, newer: true },
+    ];
+
+    // Verify all 6 x 4 x 2 = 48 truth cells for doesRecordClearStop + isStopPermanentWithLedger
+    for (const sk of stopKinds) {
+      expect(isUnconditionalPermanentStop(sk.stop)).toBe(sk.unconditional);
+      for (const rel of relations) {
+        for (const tm of times) {
+          const rec = { source: 'dispatch', status: 'clean', head: rel.head, tree: rel.tree, started_at: tm.at, completed_at: tm.at, blocking_open: [] as string[] };
+          const expectedCleared = !sk.unconditional && rel.id === 'strict_descendant_new_tree_clean' && tm.newer;
+          const strictAncFn = (a: string, d: string) => rel.strictAnc && a === H1 && d === rel.head;
+          expect(doesRecordClearStop(sk.stop, rec, strictAncFn), `${sk.id} x ${rel.id} x ${tm.id}`).toBe(expectedCleared);
+          if (isPermanentStopLock(sk.stop)) {
+            expect(isStopPermanentWithLedger(sk.stop, [sk.stop], [rec], strictAncFn), `ledger ${sk.id} x ${rel.id} x ${tm.id}`).toBe(!expectedCleared);
+          }
+        }
+      }
+    }
+
+    // End-to-end 5-callsite parity on real git fixture:
+    // 3a: stop_captain_rescope@H1 cleared on strict descendant H2 (new tree, rMs > stopMs)
+    // 3b: stop_captain_rescope@H1 NOT cleared on same-tree amend (tree(H2) === tree(H1))
+    // 3c: explicit_human_stop@H1 NEVER cleared even on strict descendant H2 (new tree, rMs > stopMs)
+    const runE2eStopCase = (branchPrefix: string, stopObj: Record<string, unknown>, sameTreeFollowup: boolean) => {
+      const fx = makeFixture(`${branchPrefix}-v1`);
+      fx.commitFile('src/p.ts', 'export const p = 1;\n', 'feat: p1');
+      const h1 = fx.head(), t1 = fx.tree();
+      const loc = branchRoundsPath(fx.dir, fx.env, `${branchPrefix}-v1`);
+      const tStop = new Date(Date.now() - 60_000).toISOString();
+      fx.logReview({
+        pass: 1, status: 'issues_found', issues_found: 1, critical: 1, findings_open: 1,
+        timestamp: new Date(Date.now() - 120_000).toISOString(),
+        findings: [{ fingerprint: 'src/p.ts:1:logic', path: 'src/p.ts', line: 1, severity: 'CRITICAL', blocking: true, action: 'open' }],
+      });
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      const st = { at: tStop, head: h1, tree: t1, rounds: 2, cap: 2, unresolved_blockers: ['src/p.ts:1:logic'], evidence_paths: [], ...stopObj };
+      fs.writeFileSync(loc.file, JSON.stringify({ v: 1, branch: `${branchPrefix}-v1`, slug: loc.slug, rounds: [], stops: [st] }, null, 2) + '\n');
+      if (sameTreeFollowup) {
+        fx.git('commit', '--allow-empty', '-qm', 'chore: empty amend-like commit same tree');
+      } else {
+        fx.commitFile('src/p.ts', 'export const p = 2;\n', 'fix: resolve p1');
+      }
+      const h2 = fx.head(), t2 = fx.tree();
+      fx.logReview({ pass: 2, status: 'clean', issues_found: 0, critical: 0, findings: [], timestamp: new Date().toISOString() });
+      const sum = readBranchRoundSummary(fx.dir, fx.env, { branch: `${branchPrefix}-v1`, head: h2, tree: t2, base: 'main' })!;
+      const unres = unresolvedCapStopAt(fx.dir, fx.env, { branch: `${branchPrefix}-v1`, head: h2, tree: t2, base: 'main' });
+      const taskId = `TASK-${branchPrefix.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+      const snapRes = recordTaskSnapshot(fx.dir, fx.env, { taskId, base: 'main' });
+      expect(snapRes.ok, snapRes.ok ? '' : snapRes.error).toBe(true);
+      fx.git('checkout', '-qb', `${branchPrefix}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId, fromBranch: `${branchPrefix}-v1`, toBranch: `${branchPrefix}-v2`, base: 'main' }).ok).toBe(true);
+      const cont = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      return {
+        summaryBlockers: sum.unresolved_blockers,
+        unresolvedBlocked: unres.blocked,
+        continuityBlockingDispatch: cont.active_holds.blocking_dispatch,
+      };
+    };
+
+    // 3a: stop_captain_rescope cleared on strict descendant new tree -> all callsites unblocked
+    const res3a = runE2eStopCase('feat/parity-3a', { source: 'stop', reason: 'stop_captain_rescope' }, false);
+    expect(res3a).toEqual({ summaryBlockers: [], unresolvedBlocked: false, continuityBlockingDispatch: false });
+
+    // 3b: same-tree follow-up never clears stop_captain_rescope -> all callsites stay blocked
+    const res3b = runE2eStopCase('feat/parity-3b', { source: 'stop', reason: 'stop_captain_rescope' }, true);
+    expect(res3b.unresolvedBlocked).toBe(true);
+    expect(res3b.continuityBlockingDispatch).toBe(true);
+
+    // 3c: explicit_human_stop never clears even on strict descendant new tree -> all callsites stay blocked
+    const res3c = runE2eStopCase('feat/parity-3c', { source: 'stop', explicit_human_stop: true, reason: 'Owner hold' }, false);
+    expect(res3c.unresolvedBlocked).toBe(true);
+    expect(res3c.continuityBlockingDispatch).toBe(true);
+
+    // 1-arg permanence compatibility preserved for stop_captain_rescope
+    expect(isPermanentStopLock({ source: 'stop', reason: 'stop_captain_rescope' })).toBe(true);
+    expect(isHardPermanentStopLock({ source: 'stop', reason: 'stop_captain_rescope' })).toBe(true);
+    expect(isRescopableMechanicalStop({ source: 'stop', reason: 'stop_captain_rescope' })).toBe(true);
+    expect(isUnconditionalPermanentStop({ source: 'stop', reason: 'stop_captain_rescope' })).toBe(false);
+
+    // 3d: evaluateConvergence — genuine non-convergence (2 -> 1 -> 4 -> 3) stops with stop_captain_rescope without authorization,
+    // and Captain-authorized v2 rescope on strict descendant new tree allows continuation while same-tree stays blocked
+    const mkFinding = (id: string, status: 'open' | 'verified_closed', head: string) => ({
+      finding_id: id, root_cause_id: id, classification: 'substantive_blocker' as const, severity: 'high' as const,
+      status, is_regression: false, evidence: { revision_sha: head, reproducer_type: 'trace_or_diff_proof' as const, reproducer_ref: 'ref', verification_receipt: 'rcpt' },
+    });
+    const baseConvInput = {
+      schema_version: '2.0.0' as const,
+      decision_timestamp_utc: '2026-12-18T10:10:00.000Z',
+      current_head_sha: H2,
+      current_tree_sha: T2,
+      pilot_config: { pilot_enabled: true, toggle_env_var: 'GSTACK_REVIEW_CONVERGENCE_PILOT' as const, review_cap_mode: 'convergence' as const, max_rounds: null, max_cumulative_cost_usd: null, max_cumulative_elapsed_hours: 24, rollback_state: { active: false, triggered_reasons: [] } },
+      lineage: {
+        objective_id: 'obj-rescope', owner_captain: 'cap', objective_started_at_utc: '2026-12-18T09:00:00.000Z',
+        current_pr_ref: 'org/repo#1', current_pr_elapsed_wall_seconds: 600, current_pr_review_cost_usd: 5, current_pr_implementation_cost_usd: 5,
+        predecessor_attempts: [], supersedes_ref: null, material_redesign_declared: false, inherited_reproducers: [], prior_r171_stop_locked: false,
+      },
+      ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true },
+      rounds: [
+        { round_number: 1, pr_ref: 'org/repo#1', evaluated_head_sha: H1, evaluated_tree_sha: T1, evaluated_at_utc: '2026-12-18T09:10:00.000Z', scope_drift_detected: false, findings: [mkFinding('rc-1', 'open', H1), mkFinding('rc-2', 'open', H1)] },
+        { round_number: 2, pr_ref: 'org/repo#1', evaluated_head_sha: H2, evaluated_tree_sha: T2, evaluated_at_utc: '2026-12-18T09:20:00.000Z', scope_drift_detected: false, findings: [mkFinding('rc-1', 'open', H2), mkFinding('rc-2', 'verified_closed', H2), mkFinding('rc-3', 'open', H2), mkFinding('rc-4', 'open', H2)] },
+      ],
+    };
+    const unauthDecision = evaluateConvergence(baseConvInput);
+    expect(unauthDecision.decision).toBe('stop_captain_rescope');
+
+    const authDescendant = evaluateConvergence({
+      ...baseConvInput,
+      captain_authorization: {
+        captain_id: 'cap', authorized_for_round: 3, rationale: 'Rescoped fix commit on new tree',
+        within_existing_authority: true, authorized_at_utc: '2026-12-18T10:00:00.000Z', target_head_sha: H2,
+      },
+    });
+    expect(authDescendant.decision).toBe('allow_converging_continue');
+    expect(authDescendant.allow_continue).toBe(true);
+
+    const authSameTree = evaluateConvergence({
+      ...baseConvInput,
+      current_tree_sha: T1,
+      rounds: [
+        baseConvInput.rounds[0]!,
+        { ...baseConvInput.rounds[1]!, evaluated_tree_sha: T1 },
+      ],
+      captain_authorization: {
+        captain_id: 'cap', authorized_for_round: 3, rationale: 'Same tree should still block',
+        within_existing_authority: true, authorized_at_utc: '2026-12-18T10:00:00.000Z', target_head_sha: H2,
+      },
+    });
+    expect(authSameTree.decision).toBe('stop_captain_rescope');
+    expect(authSameTree.allow_continue).toBe(false);
+
+    // Unconditional permanent stop (prior_r171_stop_locked / critical defect) stays blocked even with captain_authorization
+    const authCriticalBlocked = evaluateConvergence({
+      ...baseConvInput,
+      rounds: [
+        baseConvInput.rounds[0]!,
+        { ...baseConvInput.rounds[1]!, findings: [...baseConvInput.rounds[1]!.findings, { ...mkFinding('rc-crit', 'open', H2), severity: 'critical' as const }] },
+      ],
+      captain_authorization: {
+        captain_id: 'cap', authorized_for_round: 3, rationale: 'Cannot bypass unresolved critical defect',
+        within_existing_authority: true, authorized_at_utc: '2026-12-18T10:00:00.000Z', target_head_sha: H2,
+      },
+    });
+    expect(authCriticalBlocked.decision).toBe('stop_critical_defect');
+    expect(authCriticalBlocked.allow_continue).toBe(false);
   }, 120_000);
 });

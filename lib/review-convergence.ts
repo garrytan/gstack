@@ -572,7 +572,19 @@ function evaluateRoundTwoPlus(
   const convFail: string[] = [];
   if (!prevConvergedNewHead && !gates.closures_gt_new_substantive) convFail.push("closures_not_greater_than_new");
   if (!gates.zero_scope_drift) convFail.push("material_scope_drift");
-  if (convFail.length > 0) return make("stop_captain_rescope", "churning", convFail, baseOpts);
+  if (convFail.length > 0) {
+    const auth = input.captain_authorization;
+    const rescopeAuthorized = Boolean(
+      cfg.isV2 && gates.zero_scope_drift && auth && auth.within_existing_authority === true
+      && auth.authorized_for_round === currentRound.round_number + 1
+      && nonEmpty(auth.captain_id) && nonEmpty(auth.rationale)
+      && nonEmpty(auth.target_head_sha) && auth.target_head_sha.trim().toLowerCase() === currentRound.evaluated_head_sha.trim().toLowerCase()
+      && prevRound && nonEmpty(prevRound.evaluated_head_sha) && prevRound.evaluated_head_sha !== currentRound.evaluated_head_sha
+      && bothTrees && prevRound.evaluated_tree_sha !== currentRound.evaluated_tree_sha,
+    );
+    if (!rescopeAuthorized) return make("stop_captain_rescope", "churning", convFail, baseOpts);
+    advisorySignals.push(...convFail);
+  }
 
   if (cfg.isV2) {
     return make("allow_converging_continue", "converging", [], { ...baseOpts, allowContinue: true, nextRound: currentRound.round_number + 1, disposition: null });

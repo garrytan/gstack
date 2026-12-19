@@ -640,6 +640,11 @@ not written.
 **Fix.** Fix the findings file, not the claim, and log again. Omit the claimed
 fields and let the row be derived from the file.
 
+<a id="review-hybrid-findings-refused"></a>
+### `REVIEW_HYBRID_FINDINGS_REFUSED`
+
+**Meaning.** `gstack-review-log` was invoked with `--findings <file>` while the JSON payload also carried non-empty inline `findings`. Combining both creates a hybrid derived row that downstream convergence and receipt verification reject, so the write is refused immediately without consuming the start token. **Fix.** Omit inline `findings` when passing `--findings <file>` (or remove `--findings` to log inline findings) and retry with the same `--finish <token>`.
+
 <a id="review-finish-token-missing"></a>
 ### `REVIEW_FINISH_TOKEN_MISSING`
 
