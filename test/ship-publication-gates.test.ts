@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { foldSections } from '../lib/pr-body-shape';
 import { killGroup } from '../lib/pregate/supervise';
+import { CAPY_LAUNCH_MARKERS } from '../scripts/lib/shard-engine';
 import { expectMentions } from './helpers/prompt-structure';
 
 const template = readFileSync(new URL('../ship/sections/pr-body.md.tmpl', import.meta.url), 'utf8');
@@ -130,8 +131,10 @@ exit 0
   const stages = [`setup ${Math.round(setupDone - started)}ms`];
   const run = async (stage: string, script: string) => {
     const stageStart = performance.now();
+    const ambient: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of CAPY_LAUNCH_MARKERS) delete ambient[name];
     const child = Bun.spawn(['bash', '-c', script], {
-      cwd: root, env: { ...process.env, ...gitEnv, HOME: root, PATH: `${stubs}:${process.env.PATH}`, DOCS_SECTION_FILE: join(root, 'section.md'), TMPDIR: root },
+      cwd: root, env: { ...ambient, ...gitEnv, HOME: root, PATH: `${stubs}:${process.env.PATH}`, DOCS_SECTION_FILE: join(root, 'section.md'), TMPDIR: root },
       stdout: 'pipe', stderr: 'pipe', detached: process.platform !== 'win32',
     });
     const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
