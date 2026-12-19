@@ -547,7 +547,10 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try {
       const verified = verifyReviewLedger(r.ledger);
       if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
-      return !verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))));
+      if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))))) return false;
+      const latestBrief = new Map<string, string>();
+      for (const row of verified.rows) if (row.kind === 'BRIEF') latestBrief.set(row.reader.replace(/@\d+$/, ''), row.status);
+      return [...latestBrief.values()].some(st => st === 'MATCH');
     } catch {
       return false;
     }

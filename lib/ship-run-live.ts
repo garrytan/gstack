@@ -137,6 +137,9 @@ function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>):
     const verified = verifyReviewLedger(ledger);
     if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
     if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))))) return false;
+    const latestBrief = new Map<string, string>();
+    for (const row of verified.rows) if (row.kind === 'BRIEF') latestBrief.set(row.reader.replace(/@\d+$/, ''), row.status);
+    if (![...latestBrief.values()].some(st => st === 'MATCH')) return false;
     const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
     let lastJudgeIdx = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }

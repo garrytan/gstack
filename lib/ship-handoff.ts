@@ -27,7 +27,7 @@ import { resolveClaudeCommand } from './claude-bin';
 import { wtreeFingerprint } from './script-invocation';
 import { resultLine } from './result-codes';
 import {
-  MAX_CHAIN_DEPTH, SHIP_STEPS, budgetError, budgetLine, labelScope, ledgerFileFor, loadCalibration, mintRunId, mutateLedger, parseStep, pointMarker,
+  MAX_CHAIN_DEPTH, SHIP_STEPS, budgetError, budgetLine, labelScope, ledgerFileFor, loadCalibration, mintRunId, mutateLedger, parseBudgetMarker, parseStep, pointMarker,
   projector, readLedger, reserveIn, runDirFor, segmentEstimate, settleIn, tally, usageError, writeLedger, type Handoff, type Ledger,
 } from './ship-budget';
 import { loadMeterState, saveMeterState } from './claude-usage';
@@ -239,6 +239,7 @@ export function cmdVerifyHandoff(argv: string[], ctx: Ctx): Outcome {
   };
   if (parent.meter.contract.meter === 'claude' && !str(o, 'session')) throw usageError('verify-handoff on meter=claude needs --session <this child session id>');
   readMeter(child, o, !parentMetered);
+  if (child.marker) parseBudgetMarker(child.marker);
   mutateLedger(parent.file, ctx.env, p => {
     const ph = p.handoffs.find(x => x.sha === sha)!;
     ph.child_ledgers = [...(ph.child_ledgers ?? []), child.file];
@@ -303,8 +304,9 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     const h = l.handoffs.find(x => x.sha === sha);
     if (!h) throw usageError(`no handoff ${sha ?? '(none named)'} in run ${l.run}; pass --return <file> or --handoff <sha256>`);
     const exitFor = (s: string | undefined) => (s === 'complete' ? 0 : 3);
+    if (l.marker) parseBudgetMarker(l.marker);
     if (h.reconciled_at) {
-      return { outcome: { stdout: [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${h.child_used} (already reconciled at ${h.reconciled_at}; nothing charged twice)`, budgetLine(l, { call: null, next: '-', projected: 0, verdict: 'continue' })], exit: exitFor(h.status) }, post: null as null | { childLedgers: string[]; reconciledAt: string; run: string; marker?: string; ledger: Ledger } };
+      return { outcome: { stdout: [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${h.child_used} (already reconciled at ${h.reconciled_at}; nothing charged twice)`, budgetLine(l, { call: null, next: '-', projected: 0, verdict: 'continue' })], exit: exitFor(h.status) }, post: { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } } };
     }
     const own = !parsed && fs.existsSync(h.return_file) ? parseReturn(fs.readFileSync(h.return_file, 'utf8')) : undefined;
     const ret = parsed ?? (own?.handoff === h.sha ? own : undefined);

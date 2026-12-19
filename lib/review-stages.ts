@@ -426,7 +426,7 @@ function evaluateFromSources(opts: {
     stages,
     unblock,
     ...(reviewComplete && carriedMeta
-      ? { carried: { ...carriedMeta, ...(!passHasExact && passCarriedFromTree ? { pass_from_tree: passCarriedFromTree } : {}) } }
+      ? { carried: { ...carriedMeta, ...(!passHasExact && passCarriedFromTree ? { pass_from_tree: passCarriedFromTree } : (passHasExact && opts.currentTree ? { pass_from_tree: opts.currentTree } : {})) } }
       : {}),
   };
 }

@@ -357,6 +357,7 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     const call = readMeter(l, o, true);
     if (meter === 'claude') l.meter.baseline = l.meter.last ?? 0;
     const out = decide(l, '0.9', { kind: 'step', step: '1' }, call, true);
+    if (l.marker) parseBudgetMarker(l.marker);
     writeLedger(l, ctx.env);
     if (newer) { open!.superseded_by = run; writeLedger(open!, ctx.env); }
     pointMarker(l.marker, l);

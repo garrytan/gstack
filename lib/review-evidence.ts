@@ -536,7 +536,6 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`));
   }
   const verified = verifyReviewLedger(ledgerFile);
-  const unavailableReaders = verified.rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').map(r => r.reader);
   const hasActiveBriefFailure = verified.rows.some(r => r.kind === 'BRIEF' && (r.status === 'CANCELLED' || (r.status === 'UNAVAILABLE' && !mayBeUnavailable(r.reader))));
   if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || hasActiveBriefFailure) {
     const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
@@ -557,21 +556,27 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: no active readers for ${skillName}`));
   }
   const normBriefReader = (name: string) => name.replace(/@\d+$/, '');
-  const matchedBriefReaders = new Set(
-    verified.rows.filter(r => r.kind === 'BRIEF' && r.status === 'MATCH').map(r => normBriefReader(r.reader)),
-  );
-  const unavailableOutsideKeys = new Set(
-    unavailableReaders.filter(u => mayBeUnavailable(u)).map(u => normBriefReader(u)),
-  );
-  const missingOutsideReaders = requiredReaders.filter(r => {
-    if (String(r.role) !== 'outside-voice' && !mayBeUnavailable(String(r.reader))) return false;
+  const latestBriefStatus = new Map<string, string>();
+  for (const row of verified.rows) {
+    if (row.kind === 'BRIEF') latestBriefStatus.set(normBriefReader(row.reader), row.status);
+  }
+  const briefStatusOf = (r: any): string | undefined => {
     const rKey = typeof r.role === 'string' && r.role
       ? readerKey(r.role, typeof r.name === 'string' ? r.name : undefined, record(r.slice) && typeof r.slice.index === 'number' && typeof r.slice.total === 'number' ? { index: r.slice.index, total: r.slice.total } : undefined)
       : String(r.reader).replace(/#[1-9]\d*$/, '');
-    const matched = matchedBriefReaders.has(String(r.reader)) || matchedBriefReaders.has(rKey);
-    const unavail = unavailableOutsideKeys.has(String(r.reader)) || unavailableOutsideKeys.has(rKey);
-    return !matched && unavail;
-  });
+    return latestBriefStatus.get(String(r.reader)) ?? latestBriefStatus.get(rKey);
+  };
+  const matchedRequired = requiredReaders.filter(r => briefStatusOf(r) === 'MATCH');
+  const missingOutsideReaders = requiredReaders.filter(r =>
+    (String(r.role) === 'outside-voice' || mayBeUnavailable(String(r.reader))) && briefStatusOf(r) === 'UNAVAILABLE',
+  );
+  if (matchedRequired.length === 0) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has zero matched required readers (${missingOutsideReaders.map(r => `${String(r.reader)}:UNAVAILABLE`).join(', ') || 'none matched'}); cannot certify ${skillName}`));
+  }
+  if ((skillName === 'adversarial-review' || skillName === 'edge-case-audit')
+    && !matchedRequired.some(r => String(r.role) !== 'outside-voice' && !mayBeUnavailable(String(r.reader)))) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has no matched native reader for ${skillName}`));
+  }
   if (missingOutsideReaders.length > 0) {
     const claimsCompletedOutside = skillName === 'codex-review'
       || skillName === 'outside-voice'
