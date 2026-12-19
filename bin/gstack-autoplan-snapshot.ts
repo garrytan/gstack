@@ -27,7 +27,7 @@ function dxTermsFor(content: string) {
 }
 
 /** Byte-bound scope evidence; semantic product/user triggers can only enable DX. UI evidence (lib/autoplan-scope.ts) loads only here, so every other command still runs from a lone copy of this file. */
-const SNAP_PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|reuse\b|candidates?\b|live[\s-]+verification\b|verification\b|live[\s-]+status\b|contrary\b|attribution\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|budget\b|sources?\b|licen[cs]es?\b|local[\s-]+reuse\b)/i;
+const SNAP_PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|live[\s-]+verification\b|live[\s-]+status\b|contrary[\s-]+evidence\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|prior[\s-]+art[\s-]+(?:budget|sources?|candidates?|licen[cs]es?|reuse)\b|local[\s-]+reuse\b)/i;
 const normSnapHeading = (t: string) => t.replace(/[ \t]+#+[ \t]*$/, '').trim().replace(/^[`*_~]+|[`*_~]+$/g, '').trim();
 function stripPriorArtSubsection(content: string): string {
   const out: string[] = [];
@@ -42,7 +42,7 @@ function stripPriorArtSubsection(content: string): string {
       const h = /^ {0,3}(#{1,6})[ \t]+(.+)$/.exec(line);
       if (h) {
         const lvl = h[1]!.length, norm = normSnapHeading(h[2]!);
-        if (skipLevel > 0 && (lvl <= skipLevel || (skipLevel === 2 && lvl >= 3 && !SNAP_PRIOR_ART_SUB_RE.test(norm)))) skipLevel = 0;
+        if (skipLevel > 0 && (lvl <= skipLevel || (skipLevel === 2 && lvl === 3 && !SNAP_PRIOR_ART_SUB_RE.test(norm)))) skipLevel = 0;
         if (skipLevel === 0 && (lvl === 2 || lvl === 3) && /^prior[\s-]+art\b/i.test(norm)) { skipLevel = lvl; continue; }
       }
     }

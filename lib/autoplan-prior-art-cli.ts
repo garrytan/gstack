@@ -41,7 +41,7 @@ import { resultLine } from './result-codes';
 const PRIOR_ART_FILE = 'prior-art.json';
 const TERMINAL_STATUSES = new Set<RunState['status']>(['complete', 'reviewed', 'gate_pending', 'amend_pending', 'incomplete', 'refused', 'interrupted']);
 const VALID_TIERS = new Set<PriorArtTier>(['skip', 'standard', 'deep']);
-const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|reuse\b|candidates?\b|live[\s-]+verification\b|verification\b|live[\s-]+status\b|contrary\b|attribution\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|budget\b|sources?\b|licen[cs]es?\b|local[\s-]+reuse\b)/i;
+const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|live[\s-]+verification\b|live[\s-]+status\b|contrary[\s-]+evidence\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|prior[\s-]+art[\s-]+(?:budget|sources?|candidates?|licen[cs]es?|reuse)\b|local[\s-]+reuse\b)/i;
 const ESCAPED_PIPE = '\u0000PIPE\u0000';
 
 function normHeadingTitle(raw: string): string {
@@ -100,7 +100,7 @@ function extractPriorArtSection(planText: string): string | undefined {
       const h = /^ {0,3}(#{1,6})[ \t]+(.+)$/.exec(line);
       if (h) {
         const lvl = h[1]!.length, norm = normHeadingTitle(h[2]!);
-        if (activeLevel > 0 && (lvl <= activeLevel || (activeLevel === 2 && lvl >= 3 && !PRIOR_ART_SUB_RE.test(norm)))) {
+        if (activeLevel > 0 && (lvl <= activeLevel || (activeLevel === 2 && lvl === 3 && !PRIOR_ART_SUB_RE.test(norm)))) {
           blocks.push(buf.join('\n'));
           buf = [];
           activeLevel = 0;
@@ -259,7 +259,7 @@ function parseAttributionTables(tables: readonly GfmTable[]): AttributionRow[] {
       let unchangedNote = idxNote >= 0 ? stripCell(r[idxNote] ?? '') : undefined;
       const evidence = idxEv >= 0 ? stripCell(r[idxEv] ?? '') : '';
       const noteLooksUnchanged = Boolean(unchangedNote && (
-        (noteColIsUnchanged && !/^(?:-|—|–|n\/a|none)$/i.test(unchangedNote))
+        (noteColIsUnchanged && !/^(?:-|—|–|n\/a|none|no|false|0)(?:\b|$)/i.test(unchangedNote))
         || /^(?:unchanged|no\s+change)\b|\bunchanged\s*\(justified\)|^(?:confirmed|kept|retained)(?:\s*$|\s*[(:])/i.test(unchangedNote)
       ));
       const changed = idxChanged >= 0
@@ -391,7 +391,7 @@ function syncRunState(outDir: string, patch: { runtime?: PriorArtBudgetSummary; 
   writeState(state);
 }
 
-interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan }
+interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan; sessionKind?: string }
 
 function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { planText: string; priorArt: PriorArtPlan } {
   const abs = path.resolve(planFile);
@@ -410,7 +410,7 @@ function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { plan
     catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), 3); }
     const markerAmbition = scope.marker?.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined;
     const markerCrossfire = scope.marker?.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined;
-    const lean = leanMode({ kind: opts.kind, base: opts.base, sessionKind: process.env.GSTACK_SESSION_KIND ?? 'unattended', env: process.env });
+    const lean = leanMode({ kind: opts.kind, base: opts.base, sessionKind: opts.sessionKind ?? 'unattended', env: process.env });
     let diffText: string | undefined, changedFiles: string[] | undefined;
     if (opts.base || lean) {
       const draft = captureDraft(process.cwd(), tmpDir, tmpDir, opts.base ?? lean?.base);
@@ -525,7 +525,7 @@ export function preparePriorArtCommand(rawArgs: string[]): { help?: boolean; usa
   return { outDir, mutates, json };
 }
 
-function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: boolean): number {
+function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: boolean, sessionKind: string): number {
   const planFile = parsed.vals.get('--plan')!;
   const existingState = assertRunMutable(outDir, planFile);
   const file = path.join(outDir, PRIOR_ART_FILE);
@@ -539,6 +539,7 @@ function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: b
     base: parsed.vals.get('--base'),
     docsOnly: parsed.bools.has('--docs-only'),
     existingPriorArt: existingState?.prior_art,
+    sessionKind,
   });
   const tracker = new PriorArtBudgetTracker(priorArt.tier, { ceilings: priorArt.ceilings });
   writeSnapshot(outDir, tracker.toSnapshot());
@@ -600,7 +601,7 @@ function handlePriorArtPass(parsed: ParsedPriorArtFlags, outDir: string, json: b
   return refused ? EXIT.refused : EXIT.ok;
 }
 
-function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undefined, json: boolean): number {
+function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undefined, json: boolean, sessionKind: string): number {
   const planFile = parsed.vals.get('--plan')!;
   const existingState = outDir ? assertRunMutable(outDir, planFile) : undefined;
   const { planText, priorArt } = classifyPlanFile(planFile, {
@@ -609,6 +610,7 @@ function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undef
     base: parsed.vals.get('--base'),
     docsOnly: parsed.bools.has('--docs-only'),
     existingPriorArt: existingState?.prior_art,
+    sessionKind,
   });
   const check = inspectPlanPriorArt(planText, priorArt);
   if (outDir) syncRunState(outDir, { check, checkPlanFile: planFile });
@@ -617,7 +619,7 @@ function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undef
 }
 
 /** Operational CLI entrypoint for `bin/gstack-autoplan prior-art <init|record|pass|check|status>`. */
-export function runPriorArtCommand(rawArgs: string[], json: boolean): number {
+export function runPriorArtCommand(rawArgs: string[], json: boolean, sessionKind = 'unattended'): number {
   const prep = preparePriorArtCommand(rawArgs);
   if (prep.help) {
     process.stdout.write([
@@ -637,10 +639,10 @@ export function runPriorArtCommand(rawArgs: string[], json: boolean): number {
   const sub = rawArgs[0]!;
   const parsed = parsePriorArtFlags(sub, rawArgs.slice(1));
   try {
-    if (sub === 'init') return handlePriorArtInit(parsed, prep.outDir!, json);
+    if (sub === 'init') return handlePriorArtInit(parsed, prep.outDir!, json, sessionKind);
     if (sub === 'record') return handlePriorArtRecord(parsed, prep.outDir!, json);
     if (sub === 'pass') return handlePriorArtPass(parsed, prep.outDir!, json);
-    if (sub === 'check') return handlePriorArtCheck(parsed, prep.outDir, json);
+    if (sub === 'check') return handlePriorArtCheck(parsed, prep.outDir, json, sessionKind);
     if (sub === 'status') {
       const summary = loadPriorArtRuntime(prep.outDir!);
       if (!summary) { process.stderr.write(`no prior-art.json in ${prep.outDir}\n`); return EXIT.refused; }

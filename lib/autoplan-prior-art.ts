@@ -266,7 +266,7 @@ export class PriorArtBudgetTracker {
 
   private halt(reason: PriorArtStopReason, openFork?: string): PriorArtStopReason {
     this.terminated = true;
-    this.stopReason ??= reason;
+    if (!this.stopReason || this.stopReason === 'search_ceiling') this.stopReason = reason;
     this.trackFork(openFork);
     return this.stopReason;
   }
@@ -292,6 +292,7 @@ export class PriorArtBudgetTracker {
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     if (kind === 'search' && this.calls.search >= this.ceilings.max_searches) {
+      this.stopReason ??= 'search_ceiling';
       return { allowed: false, terminated: false, stop_reason: 'search_ceiling', escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     return { allowed: true, terminated: false, escalate_open_forks_to_gate: false };
@@ -322,7 +323,7 @@ export class PriorArtBudgetTracker {
       allowed: !hit,
       terminated: Boolean(hit),
       ...(hit ? { stop_reason: hit } : {}),
-      escalate_open_forks_to_gate: this.openForks.size > 0,
+      escalate_open_forks_to_gate: Boolean(hit) && this.openForks.size > 0,
     };
   }
 
@@ -380,7 +381,7 @@ export class PriorArtBudgetTracker {
       terminated: this.terminated,
       ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
       invariance_log: [...this.invarianceLog],
-      gate_forks_d: this.terminated && this.stopReason !== 'decision_invariant' ? [...this.openForks] : [],
+      gate_forks_d: this.stopReason && this.stopReason !== 'decision_invariant' ? [...this.openForks] : [],
     };
   }
 }
@@ -548,7 +549,7 @@ export function priorArtReviewPrompt(
     runtimeLines.push(
       `Recorded Phase 0.25 runtime budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${rc.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${rc.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
     );
-    const safeForks = runtime.terminated && runtime.stop_reason !== 'decision_invariant'
+    const safeForks = runtime.stop_reason && runtime.stop_reason !== 'decision_invariant'
       ? runtime.gate_forks_d.map(f => String(f).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200)).filter(Boolean)
       : [];
     if (safeForks.length) {

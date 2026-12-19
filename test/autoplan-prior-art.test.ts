@@ -1294,5 +1294,63 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
       planText: trivialPlan,
     });
     expect(paTriv.tier).toBe('skip');
+
+    // 7. Round 5 + Opus 5.5 r2 regressions: #### child heading stays inside ## Prior art, H2 ## Prior art does not truncate detectDocsOnly,
+    //    bare ### Verification is not stripped from risk checks, search_ceiling surfaces open forks, and Unchanged=no counts as changed
+    const h4InsidePriorArt = [
+      '## Implementation plan',
+      'Add auth revocation in src/auth/revoke.ts.',
+      '## Prior art & build-vs-reuse',
+      '### Q1 Local reuse',
+      '#### Notes on existing library',
+      '### Live verification',
+      '| Candidate | Kind | Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| bad-lead | search_snippet | verified_live | - | - | no | - |',
+      '## Review record',
+    ].join('\n');
+    expect(inspectPlanPriorArt(h4InsidePriorArt, deepPlan).issues.map(i => i.code)).toContain('SNIPPET_NOT_VERIFIED_LIVE');
+
+    const h2DocsCodePlan = writePlan('h2-docs-then-code.md', [
+      '## Implementation plan',
+      'Clarify onboarding prose in docs/guide.md.',
+      '## Prior art & build-vs-reuse',
+      'Nothing reusable.',
+      '### Step 2: Rewrite token revocation',
+      'Edit src/auth/revoke.ts and lib/session.ts.',
+      '## Review record',
+    ].join('\n'));
+    expect(detectScope(h2DocsCodePlan, ROOT, {}).docs_only).toBe(false);
+
+    const h3VerifDestructive = [
+      '## Implementation plan',
+      'Small tweak in lib/a.ts.',
+      '## Prior art & build-vs-reuse',
+      'Nothing reusable.',
+      '### Verification',
+      'Run DROP TABLE auth_tokens on prod after irreversible schema migration.',
+      '## Review record',
+    ].join('\n');
+    expect(planCrossfire({ planText: h3VerifDestructive, outsideEnabled: true, offline: false }).size_risk).toBe('high_risk_irreversible');
+
+    const scTracker = new PriorArtBudgetTracker('standard', { nowMs: () => 1_000 });
+    scTracker.recordCall({ kind: 'search', ok: true, openFork: 'd7: search cap fork', nowMs: 2_000 });
+    scTracker.recordCall({ kind: 'search', ok: true, nowMs: 3_000 });
+    scTracker.recordCall({ kind: 'search', ok: true, nowMs: 4_000 });
+    const sc4 = scTracker.recordCall({ kind: 'search', ok: true, nowMs: 5_000 });
+    expect(sc4.allowed).toBe(false);
+    expect(sc4.stop_reason).toBe('search_ceiling');
+    expect(scTracker.summary(5_000).gate_forks_d).toEqual(['d7: search cap fork']);
+
+    const unchangedNoPlan = [
+      '## Implementation plan',
+      '### Prior art & build-vs-reuse',
+      'External decision shifts: 1',
+      '| Decision | Origin | Unchanged | Evidence |',
+      '|---|---|---|---|',
+      '| Switch to lib X | external primary source | no | RFC 1 |',
+      '## Review record',
+    ].join('\n');
+    expect(inspectPlanPriorArt(unchangedNoPlan, deepPlan).status).toBe('ok');
   });
 });

@@ -223,7 +223,7 @@ function agentDecision(id: string, title: string, phase: string, why: string): G
 
 function priorArtForkItems(state: RunState, nextD: () => string): GateItem[] {
   const rt = state.prior_art_runtime;
-  if (!rt?.terminated || rt.stop_reason === 'decision_invariant') return [];
+  if (!rt?.stop_reason || rt.stop_reason === 'decision_invariant') return [];
   const forks = (rt.gate_forks_d ?? []).map(f => String(f).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200)).filter(Boolean);
   if (!forks.length) return [];
   const forkHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);

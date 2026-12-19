@@ -196,7 +196,7 @@ const capLines = (text: string, max = 1200): string => {
   for (const line of text.split('\n')) { if (len + line.length + (out.length ? 1 : 0) > max) break; out.push(line); len += line.length + (out.length > 1 ? 1 : 0); }
   return out.join('\n').trim();
 };
-const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|reuse\b|candidates?\b|live[\s-]+verification\b|verification\b|live[\s-]+status\b|contrary\b|attribution\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|budget\b|sources?\b|licen[cs]es?\b|local[\s-]+reuse\b)/i;
+const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|live[\s-]+verification\b|live[\s-]+status\b|contrary[\s-]+evidence\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|prior[\s-]+art[\s-]+(?:budget|sources?|candidates?|licen[cs]es?|reuse)\b|local[\s-]+reuse\b)/i;
 function stripSectionsMatching(planText: string, match: (h: { level: number; title: string }) => boolean, keepSub?: (h: { level: number; title: string }, depth: number) => boolean): string {
   const out: string[] = []; let skipDepth: number | null = null; let fence: string | null = null;
   for (const raw of planText.split('\n')) {
@@ -208,7 +208,7 @@ function stripSectionsMatching(planText: string, match: (h: { level: number; tit
   return out.join('\n');
 }
 const stripOwnerWordsSections = (t: string) => stripSectionsMatching(t, h => isOwnerWordsTitle(h.title));
-export const stripPriorArtSection = (t: string) => stripSectionsMatching(t, h => (h.level === 2 || h.level === 3) && /^prior[\s-]+art\b/i.test(normHeading(h.title)), (h, d) => d !== 2 || h.level < 3 || PRIOR_ART_SUB_RE.test(normHeading(h.title)));
+export const stripPriorArtSection = (t: string) => stripSectionsMatching(t, h => (h.level === 2 || h.level === 3) && /^prior[\s-]+art\b/i.test(normHeading(h.title)), (h, d) => d !== 2 || h.level !== 3 || PRIOR_ART_SUB_RE.test(normHeading(h.title)));
 /** Extract the user's original goal from non-owner Goal / Problem / Context sections of plan-source.md (never verbatim Owner's words). */
 export function extractOriginalGoal(planText: string): string {
   const clean = stripOwnerWordsSections(planText), lines = clean.split('\n');
