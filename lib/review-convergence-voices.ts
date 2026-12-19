@@ -10,8 +10,10 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
+import * as fs from "node:fs";
 import { spawnSync } from "./spawn-sync";
 import { gateKey, readGateDispositions, type GateDisposition } from "./gate-dispositions";
+import { isOpenFinding } from "./headless-artifacts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
 import { readRuledNotes, shiftedFinding, type RuledNote } from "./ruled-notes";
 import { isAttemptScopedStopReason, isHardPermanentStopLock, isPermanentStopLock, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type DecisionPointInput, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot, type ShadowBranchLedger, type ShadowBranchStop, type ShadowBranchSummary } from "./review-convergence-types";
@@ -361,12 +363,62 @@ export function isStrictAncestorStopClearedBy(
   return { ok: true, cleared: a2.isAncestor };
 }
 
+const VOICE_SKILL_IDS = new Set(["adversarial-review", "codex-review", "edge-case-audit", "outside-voice"]);
+
+function makeFallbackReviewLogVoiceBlockerAt(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  reviewLogPath: string | undefined,
+): (hl: string, tl: string) => boolean {
+  if (typeof reviewLogPath !== "string" || !reviewLogPath || !fs.existsSync(reviewLogPath)) return () => false;
+  const rows: Record<string, any>[] = [];
+  try {
+    for (const line of fs.readFileSync(reviewLogPath, "utf8").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) rows.push(parsed as Record<string, any>);
+      } catch { /* ignore malformed row in fallback scan */ }
+    }
+  } catch { /* unreadable review_log handled by caller */ }
+  if (rows.length === 0) return () => false;
+  return (hl: string, tl: string): boolean => {
+    for (const row of rows) {
+      if (!isAuthoritativeForChannel(row, env) || row.read_only === true) continue;
+      const skill = typeof row.skill === "string" ? row.skill.trim() : "";
+      const isVoice = VOICE_SKILL_IDS.has(skill)
+        || voiceClassFromLogRow({
+          skill,
+          source: typeof row.source === "string" ? row.source : null,
+          outsideProvider: typeof row.outside_provider === "string" ? row.outside_provider : null,
+          outsideStatus: typeof row.outside_status === "string" ? row.outside_status : null,
+        }) !== "step9";
+      if (!isVoice) continue;
+      let rowHead = typeof row.commit_full === "string" ? row.commit_full.trim().toLowerCase() : "";
+      if (!rowHead && typeof row.commit === "string" && row.commit.trim()) {
+        const resolved = spawnSync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${row.commit.trim()}^{commit}`], { encoding: "utf8", env, timeout: 10_000 });
+        if (resolved.status === 0 && resolved.stdout) rowHead = resolved.stdout.trim().toLowerCase();
+      }
+      const rowTree = typeof row.tree === "string" ? row.tree.trim().toLowerCase() : "";
+      const rowWtree = typeof row.wtree === "string" ? row.wtree.trim().toLowerCase() : "";
+      const headMatch = rowHead ? rowHead === hl : Boolean(tl && (rowTree === tl || rowWtree === tl));
+      if (!headMatch) continue;
+      if (tl && rowTree && rowTree !== tl) continue;
+      if (row.status === "issues_found" || row.status === "issues_open" || row.status === "stopped") return true;
+      if (Array.isArray(row.findings) && row.findings.some((f: unknown) => f && typeof f === "object" && isOpenFinding(f as Record<string, unknown>))) return true;
+    }
+    return false;
+  };
+}
+
 export function collectUnclearedAncestorStopBlockers(
   cwd: string,
   env: NodeJS.ProcessEnv,
   summary: ShadowBranchSummary,
   ledger: ShadowBranchLedger,
   isSupersededStop?: (s: ShadowBranchStop) => boolean,
+  hasExternalBlockerAt?: (head: string, tree: string) => boolean,
 ): { ok: true; entries: UnclearedAncestorBlockerEntry[] } | { ok: false; reason: string } {
   const seenStops = new Set<string>();
   const stops: ShadowBranchStop[] = [];
@@ -378,10 +430,9 @@ export function collectUnclearedAncestorStopBlockers(
     seenStops.add(key);
     stops.push(s);
   }
-  const voiceSkillIds = new Set(["adversarial-review", "codex-review", "edge-case-audit", "outside-voice"]);
   const isStandaloneVoice = (r: Record<string, any>) => Boolean(
     r.voices_only
-    || (r.source === "review-log" && ((typeof r.log_skill === "string" && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === "string" && voiceSkillIds.has(r.pass_id)))),
+    || (r.source === "review-log" && ((typeof r.log_skill === "string" && VOICE_SKILL_IDS.has(r.log_skill)) || (typeof r.pass_id === "string" && VOICE_SKILL_IDS.has(r.pass_id)))),
   );
   const summaryIds = new Set<string>(
     summary.records.map((r) => (typeof (r as Record<string, any>).id === "string" ? (r as Record<string, any>).id : "")).filter(Boolean),
@@ -390,16 +441,23 @@ export function collectUnclearedAncestorStopBlockers(
     ...summary.records,
     ...ledger.rounds.filter((r) => !(typeof (r as Record<string, any>).id === "string" && summaryIds.has((r as Record<string, any>).id))),
   ];
+  const externalVoiceBlockerAt = hasExternalBlockerAt ?? makeFallbackReviewLogVoiceBlockerAt(cwd, env, summary.review_log);
+  const blockerAtCache = new Map<string, boolean>();
   const hasBlockerAt = (h: string, t: string): boolean => {
     const hl = h.toLowerCase();
     const tl = t.toLowerCase();
-    return mergedRounds.some((m) => {
+    const key = `${hl}:${tl}`;
+    const cached = blockerAtCache.get(key);
+    if (cached !== undefined) return cached;
+    const hit = mergedRounds.some((m) => {
       if (!isAuthoritativeForChannel(m, env) || m.read_only) return false;
       const mRec = m as Record<string, any>;
       if (mRec.source === "stop") return false;
       if (m.head.toLowerCase() !== hl || (tl && m.tree.toLowerCase() !== tl)) return false;
       return Boolean(mRec.unlocated_blocking) || (Array.isArray(m.blocking_open) && m.blocking_open.length > 0);
-    });
+    }) || externalVoiceBlockerAt(hl, tl);
+    blockerAtCache.set(key, hit);
+    return hit;
   };
   const authCompleted = mergedRounds.filter((r) => {
     if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;

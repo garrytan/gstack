@@ -1124,8 +1124,11 @@ export function checkOutsideRepoHoldsAndStops(
           : (rawRepoFlag.split('/').length === 2 ? `https://github.com/${rawRepoFlag}` : `https://${rawRepoFlag}`),
       ))
     : '';
-  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()) || repoDerivedSlug;
-  const effBranch = opts.branch?.trim() || '';
+  const localGitRoot = !rawRepoFlag ? git(cwd, ['rev-parse', '--show-toplevel']) : null;
+  const localSlug = localGitRoot ? sanitizeSlug(slugFromEnvironment(resolveStateRoot(env), localGitRoot, { scope: 'repository', env }) || '') : '';
+  const localBranch = localGitRoot ? (git(localGitRoot, ['branch', '--show-current']) ?? '').trim() : '';
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()) || repoDerivedSlug || localSlug;
+  const effBranch = opts.branch?.trim() || localBranch;
   if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
     const stateRoot = resolveStateRoot(env);
     const cont = inspectBoundContinuityOutsideRepo(env, envSlug, effBranch);

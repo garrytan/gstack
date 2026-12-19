@@ -11,7 +11,7 @@ import { validateShipRow } from './review-eligibility';
 import { extractPassNumber, isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
-import { thisRunOwner } from './ship-run-record';
+import { readRunRecord, thisRunOwner } from './ship-run-record';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
@@ -427,7 +427,14 @@ function discoverManifestFromBranchRounds(
     ? rec.skill.trim()
     : (typeof start?.skill === 'string' && start.skill.trim() ? start.skill.trim() : undefined);
   const omittedShipMeta = rec.via === undefined && rec.pass === undefined && rec.review_scope === undefined && rec.completed === undefined && rec.converged === undefined;
-  const allowTreeFallback = rec.via === 'ship' || (rec.via === undefined && (!hasManualPayload || omittedShipMeta));
+  const checkoutDir = (typeof start?.repo === 'string' && start.repo.trim()) ? start.repo.trim() : process.cwd();
+  const hasOpenShipRun = (() => {
+    try {
+      const rr = readRunRecord(checkoutDir, undefined, env);
+      return rr.kind === 'record' && rr.record.state === 'open';
+    } catch { return false; }
+  })();
+  const allowTreeFallback = rec.via === 'ship' || !hasManualPayload || (rec.via === undefined && omittedShipMeta && hasOpenShipRun);
   if (!allowTreeFallback) return null;
   const startWtree = normTreeSha(start?.wtree);
   const envTree = normTreeSha(env.GSTACK_STAMP_TREE);
@@ -477,7 +484,7 @@ function deriveFromDispatchArtifacts(
     mfPath = discovered.mfPath;
     if (hasManualPayload && !discovered.boundByToken) {
       try { return deriveFromVerifiedManifest(rec, token, env, derivedRows, mfPath, undefined); } catch (err) {
-        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH' && rec.via === 'ship') throw err;
+        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH') throw err;
         return rec;
       }
     }

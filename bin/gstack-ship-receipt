@@ -2686,9 +2686,12 @@ function cmdVerify(rest: string[], json: boolean): number {
     ...((argOwnsHead || argOwnsPr) && argRoot ? [argRoot] : []),
     ...((cwdOwnsHead || cwdOwnsPr) && cwdRoot ? [cwdRoot] : []),
   ]);
+  const verifyRepoMismatch = Boolean(verifyRepoArg && !repoMatchesFlag(argRoot, verifyRepoArg) && !repoMatchesFlag(cwdRoot, verifyRepoArg));
   const verifyRoots = owningRoots.length > 0
     ? owningRoots
-    : (rawRecHead ? [] : dedupRootsByRepo([argRoot, cwdRoot].filter((x): x is string => Boolean(x))));
+    : (requestedPr === undefined && !verifyRepoMismatch
+      ? dedupRootsByRepo([argRoot, cwdRoot].filter((x): x is string => Boolean(x)))
+      : []);
   const checkCapStopsAtVerifyRoots = () => {
     const capOpts = { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined };
     if (verifyRoots.length > 0 && recHeadStr) {

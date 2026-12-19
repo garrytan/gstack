@@ -14,6 +14,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
+import { hasUnlocatedVoiceBlockerAt, readVoiceOpenBlockersAt } from "./branch-review-starts";
 import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
@@ -305,6 +306,43 @@ function findPredecessorPersistedRollback(env: Env, summary: ShadowBranchSummary
   return null;
 }
 
+function makeVoiceBlockerChecker(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  summary: ShadowBranchSummary,
+  base: string | undefined,
+): (head: string, tree: string) => boolean {
+  const reviewLog = summary.review_log;
+  if (typeof reviewLog !== "string" || !reviewLog) return () => false;
+  const fCtx = { stateRoot: resolveStateRoot(env), cwd, base };
+  const branchIdHex = crypto.createHash("sha256").update(summary.branch).digest("hex");
+  const commitCache = new Map<string, { head: string; tree: string }>();
+  const resolveCommitForSummary = (c: string): { head: string; tree: string } => {
+    const k = c.trim();
+    const cached = commitCache.get(k);
+    if (cached) return cached;
+    const hRes = spawnSync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${k}^{commit}`], { encoding: "utf8", env, timeout: 10_000 });
+    const h = hRes.status === 0 && hRes.stdout ? hRes.stdout.trim().toLowerCase() : "";
+    const tRes = h ? spawnSync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${h}^{tree}`], { encoding: "utf8", env, timeout: 10_000 }) : null;
+    const t = tRes && tRes.status === 0 && tRes.stdout ? tRes.stdout.trim().toLowerCase() : "";
+    const out = { head: h, tree: t };
+    commitCache.set(k, out);
+    return out;
+  };
+  const cache = new Map<string, boolean>();
+  return (head: string, tree: string): boolean => {
+    const hl = head.toLowerCase();
+    const tl = tree.toLowerCase();
+    const key = `${hl}:${tl}`;
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    const hit = readVoiceOpenBlockersAt(reviewLog, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex).length > 0
+      || hasUnlocatedVoiceBlockerAt(reviewLog, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex);
+    cache.set(key, hit);
+    return hit;
+  };
+}
+
 export function evaluateLiveConvergenceGate(
   cwd: string,
   env: Env,
@@ -356,7 +394,8 @@ export function evaluateLiveConvergenceGate(
     return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
   }
 
-  const ancestorBlockers = collectUnclearedAncestorStopBlockers(cwd, env, summary, ledger, args.isSupersededStop);
+  const voiceBlockerAt = makeVoiceBlockerChecker(cwd, env, summary, args.base);
+  const ancestorBlockers = collectUnclearedAncestorStopBlockers(cwd, env, summary, ledger, args.isSupersededStop, voiceBlockerAt);
   if (!ancestorBlockers.ok) {
     return failClosed("ancestor_blocker_lineage_unverifiable", `convergence fail-closed: ${ancestorBlockers.reason}`);
   }
@@ -677,7 +716,8 @@ export function checkActiveConvergenceGuard(
     };
   }
   const guardLedger = args.ledger ?? { branch: args.summary.branch, slug: args.summary.slug, rounds: args.summary.records, stops: args.summary.stops };
-  const guardAnc = collectUnclearedAncestorStopBlockers(cwd, env, args.summary, guardLedger, args.isSupersededStop);
+  const guardVoiceBlockerAt = makeVoiceBlockerChecker(cwd, env, args.summary, undefined);
+  const guardAnc = collectUnclearedAncestorStopBlockers(cwd, env, args.summary, guardLedger, args.isSupersededStop, guardVoiceBlockerAt);
   if (!guardAnc.ok) {
     return { allowed: false, reason: `ancestor blocker lineage unverifiable (${guardAnc.reason})` };
   }

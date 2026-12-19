@@ -27,6 +27,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   activeRunId,
+  checkOutsideRepoHoldsAndStops,
   evaluateDispatchGate,
   readBranchRoundLedger,
   readBranchRoundSummary,
@@ -2866,4 +2867,183 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(readRunRecord(fBud.repo, undefined, fBud.env).kind).toBe('record');
     }
   }, 60_000);
+
+  test('Pass 14 regressions: fail-closed budget markers and observe custom ledgers, active-blocker parity, review-log voice ancestor blockers, unfetched verify --body stops, and open-ship tree-fallback gating', () => {
+    const deadOwner = { pid: 999999999, machine: 'dead', boot: '0', start: 0, comm: 'bun' };
+
+    // 1. Corrupt *-ship-budget.json marker and custom-path observe-mode capped ledger both prevent stale-zero-reader auto-close
+    {
+      const fCorrupt = makeRepo('feat/corrupt-budget-marker');
+      const runId = 'corrupt-marker-run';
+      changeRunRecord(fCorrupt.repo, 'preflight', runId, { started_at: '2026-12-18T10:00:00.000Z', owner: deadOwner });
+      const sum0 = readBranchRoundSummary(fCorrupt.repo, fCorrupt.env, { base: 'main' })!;
+      const projDir = path.dirname(sum0.review_log);
+      const stateRoot = path.dirname(path.dirname(projDir));
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.writeFileSync(path.join(projDir, 'feat-corrupt-budget-marker-ship-budget.json'), '{not-valid-json');
+      expect(endClosedRun(fCorrupt.repo, stateRoot, fCorrupt.env)).toBeNull();
+      const rec = readRunRecord(fCorrupt.repo, undefined, fCorrupt.env);
+      expect(rec.kind === 'record' && rec.record.state).toBe('open');
+
+      // Custom-path observe-mode capped ledger persists marker so endClosedRun preserves the open run,
+      // while gstack-review-log --start still runs without a reservation in observe mode.
+      const fObs = makeRepo('feat/custom-observe-budget');
+      const obsRecord = path.join(fObs.root, 'ship-record.md');
+      fs.writeFileSync(obsRecord, '# ship record\n');
+      const customObsLedger = path.join(fObs.root, 'custom-obs', 'budget.json');
+      const sbStart = runBin(fObs.repo, 'gstack-ship-budget', [
+        'start', '--record', obsRecord, '--mode', 'observe', '--token-cap', '50M', '--reading', '1000000', '--ledger', customObsLedger,
+      ], fObs.env);
+      expect(sbStart.status, sbStart.stdout + sbStart.stderr).toBe(0);
+      const obsRunId = 'custom-obs-run';
+      changeRunRecord(fObs.repo, 'preflight', obsRunId, { started_at: new Date(Date.now() + 60_000).toISOString(), owner: deadOwner });
+      const obsSum = readBranchRoundSummary(fObs.repo, fObs.env, { base: 'main' })!;
+      const obsStateRoot = path.dirname(path.dirname(path.dirname(obsSum.review_log)));
+      expect(endClosedRun(fObs.repo, obsStateRoot, fObs.env)).toBeNull();
+      const obsStart = runBin(fObs.repo, 'gstack-review-log', ['--start', 'review'], fObs.env);
+      expect(obsStart.status, obsStart.stdout + obsStart.stderr).toBe(0);
+    }
+
+    // 2. runHasActiveReadersOrBlockers preserves runs with stopped/issues_found/legacy '?::' rounds, un-reconciled reviews.jsonl blockers, and non-review ancestor starts
+    {
+      const fBlk = makeRepo('feat/live-run-blocker-parity');
+      const c1 = fBlk.commitFiles({ 'src/a.ts': 'export const a = 1;\n' }, 'feat: a1');
+      const sum0 = readBranchRoundSummary(fBlk.repo, fBlk.env, { base: 'main' })!;
+      const projDir = path.dirname(sum0.review_log);
+      const stateRoot = path.dirname(path.dirname(projDir));
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      const runId = 'blk-parity-run';
+      changeRunRecord(fBlk.repo, 'preflight', runId, { started_at: '2026-12-18T10:00:00.000Z', owner: deadOwner });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/live-run-blocker-parity', slug: sum0.slug,
+        rounds: [{ id: 'r-legacy', run: runId, round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:01:00.000Z', status: 'in_progress', blocking_open: ['?::'], evidence_paths: [] }],
+        stops: [],
+      }, null, 2));
+      expect(endClosedRun(fBlk.repo, stateRoot, fBlk.env)).toBeNull();
+
+      // Un-reconciled reviews.jsonl blocker for the run also blocks auto-close
+      fs.writeFileSync(sum0.file, JSON.stringify({ v: 1, branch: 'feat/live-run-blocker-parity', slug: sum0.slug, rounds: [], stops: [] }, null, 2));
+      fs.writeFileSync(sum0.review_log, JSON.stringify({
+        skill: 'review', via: 'ship', run: runId, branch: 'feat/live-run-blocker-parity',
+        commit_full: c1.head, tree: c1.tree, wtree: c1.tree, timestamp: '2026-12-18T10:02:00.000Z',
+        status: 'issues_found', findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }) + '\n');
+      expect(endClosedRun(fBlk.repo, stateRoot, fBlk.env)).toBeNull();
+
+      // Non-review ancestor start token (adversarial-review) is NOT retired as an unconsumable zero-reader review start
+      fs.rmSync(sum0.review_log, { force: true });
+      fBlk.commitFiles({ 'src/a.ts': 'export const a = 2;\n' }, 'feat: a2');
+      const startsDir = path.join(projDir, '.review-starts');
+      fs.mkdirSync(startsDir, { recursive: true });
+      fs.writeFileSync(path.join(startsDir, '11111111-1111-4111-8111-111111111111.json'), JSON.stringify({
+        token: '11111111-1111-4111-8111-111111111111', skill: 'adversarial-review', repo: fBlk.repo,
+        head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', owner: deadOwner,
+      }));
+      expect(endClosedRun(fBlk.repo, stateRoot, fBlk.env)).toBeNull();
+    }
+
+    // 3. collectUnclearedAncestorStopBlockers detects same-(head,tree) voice open blockers from summary.review_log
+    {
+      const fV = makeRepo('feat/voice-log-anc-blocker');
+      const c1 = fV.commitFiles({ 'src/v.ts': 'export const v = 1;\n' }, 'feat: v1');
+      const c2 = fV.commitFiles({ 'src/v.ts': 'export const v = 2;\n' }, 'fix: v2');
+      const sum0 = readBranchRoundSummary(fV.repo, fV.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.review_log), { recursive: true });
+      fs.writeFileSync(sum0.review_log, JSON.stringify({
+        skill: 'codex-review', via: 'ship', branch: 'feat/voice-log-anc-blocker',
+        commit_full: c2.head, tree: c2.tree, wtree: c2.tree, timestamp: '2026-12-18T10:05:00.000Z',
+        status: 'issues_found', findings: [{ fingerprint: 'src/v.ts:2:voice-bug', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }) + '\n');
+      const stopEntry = { at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop' as const, reason: 'stop_critical_defect', rounds: 1, cap: 2, unresolved_blockers: ['src/v.ts:1:anc-bug'], evidence_paths: [] };
+      const cleanRec = { id: 'clean-c2', round_kind: 'full' as const, source: 'dispatch' as const, head: c2.head, tree: c2.tree, started_at: '2026-12-18T10:06:00.000Z', completed_at: '2026-12-18T10:06:00.000Z', status: 'clean' as const, blocking_open: [], evidence_paths: [] };
+      const res = collectUnclearedAncestorStopBlockers(
+        fV.repo, fV.env,
+        { ...sum0, revision: { ...sum0.revision, head: c2.head, tree: c2.tree }, records: [cleanRec], stops: [stopEntry] },
+        { branch: sum0.branch, slug: sum0.slug, rounds: [cleanRec], stops: [stopEntry] },
+      );
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.entries.map(e => e.blocker)).toContain('src/v.ts:1:anc-bug');
+    }
+
+    // 4. gstack-ship-receipt verify --body inside owning repo with unfetched receipt.head still enforces local branch stop locks
+    {
+      const fUnf = makeRepo('feat/unfetched-body-stop');
+      const c1 = fUnf.commitFiles({ 'src/u.ts': 'export const u = 1;\n' }, 'feat: u1');
+      const sum0 = readBranchRoundSummary(fUnf.repo, fUnf.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/unfetched-body-stop', slug: sum0.slug,
+        rounds: [],
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop', reason: 'explicit_human_stop', explicit_human_stop: true, unresolved_blockers: ['src/u.ts:1:halt'], evidence_paths: [] }],
+      }, null, 2));
+      const fakeHead = 'deadbeef'.repeat(5);
+      const receipt = renderReceiptBlock({
+        schema_version: 1, head: fakeHead, head_tree: c1.tree, base: 'main',
+        skill_version: '1.113.0.0', checks: { tests: 'pass' },
+      } as any);
+      const bodyFile = path.join(fUnf.root, 'body-unfetched.md');
+      fs.writeFileSync(bodyFile, '## Summary\n\nBody.\n\n<!-- gstack:agent-notes -->\n' + receipt + '\n');
+      const vRes = runBin(fUnf.repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile], fUnf.env);
+      expect(vRes.status).not.toBe(0);
+      expect(vRes.stdout + '\n' + vRes.stderr).toMatch(/permanent|explicit_human_stop|stop/i);
+
+      // Direct checkOutsideRepoHoldsAndStops inside git checkout without explicit branch/slug resolves local repo slug+branch
+      const outStop = checkOutsideRepoHoldsAndStops(fUnf.repo, fUnf.env, { head: fakeHead, tree: c1.tree, body: fs.readFileSync(bodyFile, 'utf8') });
+      expect(outStop.blocked).toBe(true);
+    }
+
+    // 5. Standalone non-ship /review omitting via is not promoted to via:'ship', and open-ship shorthand clean finish rejects manifest blockers with REVIEW_STATUS_MISMATCH
+    {
+      const fEv = makeRepo('feat/ev-tree-fallback');
+      const c1 = fEv.commitFiles({ 'src/e.ts': 'export const e = 1;\n' }, 'feat: e1');
+      const sum0 = readBranchRoundSummary(fEv.repo, fEv.env, { base: 'main' })!;
+      const pDir = path.join(fEv.root, 'run-ev', 'p1');
+      fs.mkdirSync(pDir, { recursive: true });
+      const lPath = path.join(pDir, 'review-ledger.jsonl');
+      const mPath = path.join(pDir, 'merged.jsonl');
+      const jPath = path.join(pDir, 'judged.jsonl');
+      const outFile = path.join(pDir, 'specialist-batched.out');
+      const briefFile = path.join(pDir, 'red-team.brief.md');
+      const briefBody = 'Brief ' + c1.tree + '\n';
+      const tLine = c1.tree + ' ' + fEv.repo;
+      const outBody = 'REVIEWED_TREE: ' + tLine + '\nREVIEW_VERDICT: blocking=1 at=src/e.ts:1\n' + JSON.stringify({ severity: 'CRITICAL', confidence: 9, path: 'src/e.ts', line: 1, category: 'bug', summary: 'bad e', fix: 'fix e', fingerprint: 'src/e.ts:1:bug', specialist: 'red-team' }) + '\n';
+      fs.writeFileSync(briefFile, briefBody);
+      fs.writeFileSync(outFile, outBody);
+      const briefSha = promptHash(briefBody);
+      const nowIso = new Date().toISOString();
+      appendEvent(lPath, { event: 'rendered', reader: 'red-team', role: 'red-team', sha256: briefSha, bytes: Buffer.byteLength(briefBody, 'utf8'), file: briefFile, tree: tLine });
+      expect(recordSent(lPath, 'red-team', briefBody, { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+      const col = collectLedger(lPath, 'red-team', outBody, mPath, outFile);
+      const jRows = col.lines.map(l => ({ id: l.id, severity: 'CRITICAL', reason: 'real bug' }));
+      fs.writeFileSync(jPath, jRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(lPath, col.lines, jRows, jPath, mPath).ok).toBe(true);
+      const mfPath = path.join(pDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', out: pDir, ledger: lPath, merged: mPath, base: 'main', via: 'ship', review_scope: 'all', bound_head: c1.head, bound_tree: c1.tree,
+        readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', sha256: briefSha, tree: c1.tree, path: '1' }],
+      }, null, 2));
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/ev-tree-fallback', slug: sum0.slug,
+        rounds: [{ id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, out: pDir, ledger: lPath, merged: mPath, started_at: nowIso, status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+        stops: [],
+      }, null, 2));
+
+      // No open /ship run record -> standalone /review omitting via must NOT be promoted to via:'ship'
+      const tokStandalone = runBin(fEv.repo, 'gstack-review-log', ['--start', 'review'], fEv.env).stdout.trim();
+      const resStandalone = runBin(fEv.repo, 'gstack-review-log', ['--finish', tokStandalone, JSON.stringify({ skill: 'review', status: 'clean', findings: [] })], fEv.env);
+      expect(resStandalone.status, resStandalone.stdout + resStandalone.stderr).toBe(0);
+      const rows1 = fs.readFileSync(sum0.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(rows1.at(-1)?.via).toBeUndefined();
+
+      // Open /ship run record -> shorthand clean finish omitting via must fail closed with REVIEW_STATUS_MISMATCH and preserve token
+      changeRunRecord(fEv.repo, 'preflight', 'ev-ship-run', { started_at: nowIso, owner: thisRunOwner() ?? undefined });
+      const tokShip = runBin(fEv.repo, 'gstack-review-log', ['--start', 'review'], fEv.env).stdout.trim();
+      const resMismatch = runBin(fEv.repo, 'gstack-review-log', ['--finish', tokShip, JSON.stringify({ skill: 'review', status: 'clean', findings: [] })], fEv.env);
+      expect(resMismatch.status).not.toBe(0);
+      expect(resMismatch.stdout + '\n' + resMismatch.stderr).toContain('REVIEW_STATUS_MISMATCH');
+      const startFile = path.join(path.dirname(sum0.review_log), '.review-starts', tokShip + '.json');
+      expect(fs.existsSync(startFile)).toBe(true);
+    }
+  }, 90_000);
 });

@@ -392,7 +392,7 @@ function proveLegacy(input: RunInput, row: Row) {
   const expected = [primary, path.join(dir, `${pass}-voices`)].filter(p => fs.existsSync(p));
   const fileReals = files.map(f => fs.realpathSync(f));
   if (files.length !== expected.length || !expected.every(p => fileReals.includes(fs.realpathSync(path.join(p, 'review-ledger.jsonl'))))) return ambiguous;
-  const root = process.cwd();
+  const root = git(process.cwd(), ['rev-parse', '--show-toplevel']) || process.cwd();
   const targetHead = input.reviewedTree
     ? (typeof row.commit_full === 'string' && /^[0-9a-f]{40,64}$/.test(row.commit_full) && spawnSync('git', ['merge-base', '--is-ancestor', row.commit_full, 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0 ? row.commit_full : '')
     : git(root, ['rev-parse', 'HEAD']);

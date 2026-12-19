@@ -590,7 +590,10 @@ export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: stri
 
 export function pointMarker(marker: string | undefined, l: Ledger): void {
   if (!marker) return;
-  if (l.cap === null || l.mode === 'observe') { try { fs.unlinkSync(marker); } catch {} return; }
+  const stateRoot = path.dirname(path.dirname(path.dirname(marker)));
+  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const inDefaultShipRuns = norm(l.file) === norm(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(l.file)), 'budget.json'));
+  if ((l.cap === null || l.mode === 'observe') && inDefaultShipRuns) { try { fs.unlinkSync(marker); } catch {} return; }
   writePrivate(marker, JSON.stringify({ run: l.run, ledger: l.file }) + '\n');
 }
 
