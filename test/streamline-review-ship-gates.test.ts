@@ -3871,4 +3871,95 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(unresolvedCapStopAt(f2.repo, f2.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(true);
     }
   }, 60_000);
+
+  test('Pass 23 regressions: resumeStage/incompatible normalize #2 rerun readerKey so verify() stays clean, and shared pass-manifest Step 11 clean voices do not inherit Step 9 blockers', () => {
+    // 1. Resuming a quarantined #2 rerun entry cancels its base-key rendered episode so verify() stays clean, and incompatible marks the #2 entry failed
+    {
+      const f1 = makeRepo('feat/pass23-rerun-key');
+      const c1 = f1.commitFiles({ 'src/r.ts': 'export const r = 1;\n' }, 'feat: r1');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p23-rerun');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const briefPath = path.join(outDir, 'specialist-security.brief.md');
+      const briefText = 'Brief for security\n';
+      fs.writeFileSync(briefPath, briefText);
+      const bSha = createHash('sha256').update(briefText).digest('hex');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      appendEvent(ledger, { event: 'rendered', reader: 'specialist/security', file: briefPath, sha256: bSha, tree: tLine });
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', diff_base: git(f1.repo, ['rev-parse', 'main']), out: outDir, ledger, merged,
+        checklist_root: process.cwd(),
+        bound_head: c1.head, bound_tree: c1.tree,
+        readers: [
+          { reader: 'specialist/security', role: 'specialist', name: 'security', stage: 'specialists', state: 'failed', quarantined: true, title: 'ship p1 specialist/security' },
+          { reader: 'specialist/security#2', role: 'specialist', name: 'security', stage: 'specialists', state: 'rendered', file: briefPath, sha256: bSha, tree: tLine, title: 'ship p1 specialist/security #2' },
+        ],
+      }, null, 2));
+      const res = runBin(f1.repo, 'gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'specialist/security#2'], f1.env);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      const evs = fs.readFileSync(ledger, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(evs.some((e: any) => e.event === 'cancelled' && e.reader === 'specialist/security')).toBe(true);
+      // incompatible with base key resolves and marks the active #2 rerun entry failed
+      const inc = runBin(f1.repo, 'gstack-review-dispatch', ['incompatible', '--ledger', ledger, '--manifest', mfPath, '--role', 'specialist', '--name', 'security', '--reason', 'provider unavailable'], f1.env);
+      expect(inc.status, inc.stdout + inc.stderr).toBe(0);
+      const updatedMf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      const activeR = updatedMf.readers.find((x: any) => x.reader === 'specialist/security#2');
+      expect(activeR?.state).toBe('failed');
+      expect(activeR?.error).toContain('pre_dispatch_incompatible');
+    }
+
+    // 2. Shared pass-manifest: Step 9 specialist CRITICAL blocker + judged in ledger does NOT block clean Step 11 voice row auto-capture
+    {
+      const f2 = makeRepo('feat/pass23-shared-voices');
+      const c1 = f2.commitFiles({ 'src/v.ts': 'export const v = 1;\n' }, 'feat: v1');
+      const outDir = path.join(f2.stateRoot, 'ship-runs', 'p23-shared');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f2.repo}`;
+      const spBrief = 'Specialist brief\n';
+      const ovBrief = 'Outside voice brief\n';
+      const spBriefFile = path.join(outDir, 'specialist.brief.md');
+      const ovBriefFile = path.join(outDir, 'outside-voice.brief.md');
+      fs.writeFileSync(spBriefFile, spBrief);
+      fs.writeFileSync(ovBriefFile, ovBrief);
+      const spSha = promptHash(spBrief);
+      const ovSha = promptHash(ovBrief);
+      appendEvent(ledger, { event: 'rendered', reader: 'specialist', file: spBriefFile, sha256: spSha, tree: tLine });
+      expect(recordSent(ledger, 'specialist', spBrief, { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const spOutFile = path.join(outDir, 'specialist.out.txt');
+      const spBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=1 at=src/v.ts:1\n${JSON.stringify({ severity: 'CRITICAL', path: 'src/v.ts', line: 1, category: 'bug', summary: 'step9 bug', fix: 'fix' })}\n`;
+      fs.writeFileSync(spOutFile, spBody);
+      const spCol = collectLedger(ledger, 'specialist', spBody, merged, spOutFile);
+      // Step 11 voice collected clean in the same pass-manifest/ledger before final judge
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovBriefFile, sha256: ovSha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice', ovBrief, { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOutFile = path.join(outDir, 'outside-voice.out.txt');
+      const ovBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nRecommendation: Ship as-is.\n`;
+      fs.writeFileSync(ovOutFile, ovBody);
+      collectLedger(ledger, 'outside-voice', ovBody, merged, ovOutFile);
+      const judgedFile = path.join(outDir, 'judged.jsonl');
+      const judgedRows = spCol.lines.map(l => ({ id: l.id, action: 'keep' as const, severity: 'CRITICAL' as const, reason: 'confirmed' }));
+      fs.writeFileSync(judgedFile, judgedRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(ledger, spCol.lines, judgedRows, judgedFile, merged).ok).toBe(true);
+
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [
+          { reader: 'specialist', role: 'specialist', stage: 'specialists', state: 'collected', sha256: spSha, tree: tLine },
+          { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha, tree: tLine },
+        ],
+      }, null, 2));
+
+      const tok = runBin(f2.repo, 'gstack-review-log', ['--start', 'codex-review'], f2.env).stdout.trim();
+      const fin = runBin(f2.repo, 'gstack-review-log', [
+        '--finish', tok, '--manifest', mfPath, '--payload',
+        JSON.stringify({ skill: 'codex-review', status: 'clean', findings: [] }),
+      ], f2.env);
+      expect(fin.status, fin.stdout + fin.stderr).toBe(0);
+    }
+  }, 60_000);
 });

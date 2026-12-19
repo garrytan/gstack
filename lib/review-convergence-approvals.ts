@@ -457,8 +457,10 @@ function matchDerivedFindings(
   const kind = (interactive ? "interactive" : (rawKind ?? "unattended")) as "interactive" | "unattended" | "spawned" | "headless";
   const stamped = findings.map((r) => {
     const copy = { ...r };
-    const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
-    if (hasG && !interactive) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
+    const hasGate = typeof copy.gate === "string" && copy.gate.trim().length > 0;
+    const hasGateId = typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0;
+    if (hasGate && !interactive) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
+    else if (!hasGate && hasGateId) { copy.action = "open"; }
     return copy;
   });
   stampGateFindings(stamped, kind);

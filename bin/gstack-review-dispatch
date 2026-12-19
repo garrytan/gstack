@@ -1041,11 +1041,13 @@ function resumeStage(): number {
   const over = ceiling('gstack-review-dispatch resume', m.base, m.out, [r], m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
   // Retire any open prior rendered episode (NOT_SENT / NOT_COLLECTED) so ledger verify() marks it SUPERSEDED once re-rendered, while preserving any collected outputs or mismatches.
+  const ledgerKeyOf = (pr: PassReader) => (pr.role ? readerKey(pr.role, pr.name, pr.slice) : pr.reader.replace(/#[1-9]\d*$/, ''));
+  const rLedgerKey = ledgerKeyOf(r);
   const ledgerEvents = readLedger(m.ledger);
-  const lastRenderIdx = ledgerEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === r.reader ? i : last), -1);
+  const lastRenderIdx = ledgerEvents.reduce((last, e, i) => (e.event === 'rendered' && (e.reader === rLedgerKey || e.reader === r.reader) ? i : last), -1);
   if (m.citation && (lastRenderIdx >= 0 || r.state !== 'planned')) {
     try {
-      if (r.state !== 'rendered' || ledgerEvents.slice(lastRenderIdx + 1).some(e => e.reader === r.reader))
+      if (r.state !== 'rendered' || ledgerEvents.slice(lastRenderIdx + 1).some(e => e.reader === rLedgerKey || e.reader === r.reader))
         throw new BriefError('the final factual read has already been dispatched or retired');
       citationSend(checkoutRoot(), m.ledger, ledgerEvents);
     } catch (e) {
@@ -1075,14 +1077,16 @@ function resumeStage(): number {
     }
     const freshR = freshM.readers.find(x => x.reader === freshCheck.reader.reader && !x.quarantined && !x.superseded_by);
     if (!freshR) throw new BriefError(`reader ${freshCheck.reader.reader} missing from manifest ${file}`);
+    const freshLedgerKey = ledgerKeyOf(freshR);
     const freshEvents = readLedger(freshM.ledger);
-    const freshLastRenderIdx = freshEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === freshR.reader ? i : last), -1);
+    const freshLastRenderIdx = freshEvents.reduce((last, e, i) => (e.event === 'rendered' && (e.reader === freshLedgerKey || e.reader === freshR.reader) ? i : last), -1);
     if (freshLastRenderIdx >= 0) {
-      const inside = freshEvents.slice(freshLastRenderIdx + 1).filter(e => e.reader === freshR.reader);
+      const matchedKey = String(freshEvents[freshLastRenderIdx]!.reader);
+      const inside = freshEvents.slice(freshLastRenderIdx + 1).filter(e => e.reader === matchedKey);
       const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
         || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
       if (!hasTerminal) {
-        const retired = recordCancelled(freshM.ledger, freshR.reader, `stage-resume attempt=${freshCheck.attempt} tree=${freshCheck.tree}`);
+        const retired = recordCancelled(freshM.ledger, matchedKey, `stage-resume attempt=${freshCheck.attempt} tree=${freshCheck.tree}`);
         if (!retired.ok) {
           throw new BriefError(`cannot resume ${freshR.reader} without discarding prior episode state: ${retired.error}`);
         }
@@ -1281,16 +1285,17 @@ function main(): number {
     const mf = flag('--manifest');
     return withFileLock(canonicalPath(ledger), () => {
       const plan = mf ? readManifest(mf) : undefined;
-      const planReader = plan?.readers.find(x => x.reader === reader);
+      const planReader = plan?.readers.find(x => !x.quarantined && !x.superseded_by && x.reader === reader)
+        ?? plan?.readers.findLast(x => !x.quarantined && !x.superseded_by && x.role && readerKey(x.role, x.name, x.slice) === reader);
       if (planReader && !['rendered', 'intent', 'queued'].includes(planReader.state)) {
-        process.stderr.write(`gstack-review-dispatch incompatible: reader ${reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
+        process.stderr.write(`gstack-review-dispatch incompatible: reader ${planReader.reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
         return EXIT.fail;
       }
       const rawPass = flag('--pass');
       const r = recordPreDispatchIncompatible(ledger, reader, { pass: rawPass ? normalizePassId(rawPass) : plan?.pass, reason, nextAction: flag('--next-action') });
       if (!r.ok) { process.stderr.write(`gstack-review-dispatch incompatible: ${r.error}\n`); return EXIT.fail; }
       if (mf && plan && planReader) {
-        markReader(plan, reader, 'failed', { error: `pre_dispatch_incompatible: ${r.record.reason}` });
+        markReader(plan, planReader.reader, 'failed', { error: `pre_dispatch_incompatible: ${r.record.reason}` });
         writeManifest(mf, plan);
       }
       process.stdout.write(`${formatReviewBlockedLine(r.record)}\n${gateOutcomeLine(`Outside review (${reader})`, 'pre_dispatch_incompatible', r.record.reason)}\n`);

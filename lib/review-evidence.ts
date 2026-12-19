@@ -314,7 +314,8 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
   const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  const hasInteractiveGate = sessionKind === 'interactive' && read.rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
+  const effectiveActor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
+  const hasInteractiveGate = effectiveActor === 'interactive' && read.rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
   const { findings_session_kind: _dropSessionKind, ...cleanRec } = rec;
   return { ...cleanRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha, ...(hasInteractiveGate ? { findings_session_kind: 'interactive' } : {}) };
 }
@@ -555,6 +556,7 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: no active readers for ${skillName}`));
   }
   let renderedTree: string | null = null;
+  const requiredLedgerKeys = new Set<string>();
   for (const r of requiredReaders) {
     if (r.state !== 'collected') {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} is ${String(r.state)} (incomplete)`));
@@ -562,6 +564,8 @@ function deriveFromVerifiedManifest(
     const rKey = typeof r.role === 'string' && r.role
       ? readerKey(r.role, typeof r.name === 'string' ? r.name : undefined, record(r.slice) && typeof r.slice.index === 'number' && typeof r.slice.total === 'number' ? { index: r.slice.index, total: r.slice.total } : undefined)
       : String(r.reader).replace(/#[1-9]\d*$/, '');
+    requiredLedgerKeys.add(rKey);
+    requiredLedgerKeys.add(String(r.reader));
     const rend = latestRendered.get(String(r.reader)) ?? latestRendered.get(rKey);
     if (!rend || typeof r.sha256 !== 'string' || rend.sha256 !== r.sha256) {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`));
@@ -579,11 +583,19 @@ function deriveFromVerifiedManifest(
     if (!mStat.isFile() || mStat.isSymbolicLink() || !pathInsideDir(mergedFile, outDir)) {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `merged findings ${mergedFile}: must be a regular non-symlink file inside ${outDir}`));
     }
-    mergedHasLines = readFileSync(mergedFile, 'utf8').trim().length > 0;
+    const mergedRaw = readFileSync(mergedFile, 'utf8').trim();
+    if (mergedRaw.length > 0) {
+      for (const line of mergedRaw.split('\n').filter(l => l.trim())) {
+        let parsed: any;
+        try { parsed = JSON.parse(line); } catch { mergedHasLines = true; break; }
+        const lineReader = typeof parsed?.reader === 'string' ? parsed.reader : '';
+        if (!lineReader || requiredLedgerKeys.has(lineReader)) { mergedHasLines = true; break; }
+      }
+    }
   }
   let ledgerOpenBlockers: Array<{ id: string; locus: string | null }> = [];
   try {
-    ledgerOpenBlockers = ledgerBlockers(ledgerFile);
+    ledgerOpenBlockers = ledgerBlockers(ledgerFile, requiredLedgerKeys);
   } catch (e: any) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: ${e?.message ?? 'cannot verify blockers'}`));
   }
@@ -592,7 +604,11 @@ function deriveFromVerifiedManifest(
     if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
   }
   const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
-  const outputAfterJudge = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e.event === 'output');
+  const outputAfterJudge = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e =>
+    e.event === 'output'
+    && requiredLedgerKeys.has(String(e.reader ?? ''))
+    && Array.isArray(e.ids) && e.ids.length > 0,
+  );
   if ((mergedHasLines || ledgerOpenBlockers.length > 0) && (!lastJudge || lastJudge.ok !== true || outputAfterJudge)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing latest judge verification`));
   }

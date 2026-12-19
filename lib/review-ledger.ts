@@ -911,7 +911,7 @@ function lineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
-export function ledgerBlockers(ledger: string): LedgerBlocker[] {
+export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<string>): LedgerBlocker[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
   const read = (file: unknown, what: string): string => {
     try { return fs.readFileSync(String(file), 'utf8'); } catch { return fail(`${what} ${String(file)} is unreadable`); }
@@ -929,6 +929,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   for (const [oi, o] of events.entries()) {
     if (o.event !== 'output' || !idsOf(o).some(id => !gone.has(id))) continue;
+    if (allowedReaders && !allowedReaders.has(String(o.reader))) continue;
     const lines = jsonLines(read(o.merged, `merged file of ${String(o.reader)}`), String(o.merged)) as MergedLine[];
     const oIds = idsOf(o);
     const reader = String(o.reader);
@@ -974,6 +975,8 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
+      const jReader = typeof (j as any).reader === 'string' ? (j as any).reader : String(j.id ?? '').split('#')[0]!;
+      if (allowedReaders && !ranks.has(j.id) && !allowedReaders.has(jReader)) continue;
       if (j.duplicate_of) { ranks.delete(j.id); continue; }
       const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', rank(j.severity) ?? 0));
       ranks.set(j.id, dismissed ? rank(j.severity) ?? 0 : Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0));
