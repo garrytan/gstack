@@ -2345,5 +2345,47 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       findings: [{ id: 'src/a.ts:1:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
       findings_file: validFile, findings_sha256: validSha,
     }, undefined, { stateRoot: hydDir, cwd: hydDir })).toBe(true);
+
+    // 3. Dispatch continuity verification tolerates untracked wtree cache files (.DS_Store, __pycache__, .bun/) and fails closed on non-cache untracked/tracked changes
+    const mkBoundedBranch = (slug: string, taskId: string) => {
+      const fx = makeFixture(`feat/${slug}-v1`);
+      fx.commitFile('src/cache-ok.ts', 'export const ok = 1;\n', 'feat: cache ok');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      const snap = fx.head();
+      const mainBase = fx.git('merge-base', 'origin/main', 'HEAD');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId, base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/${slug}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId, fromBranch: `feat/${slug}-v1`, toBranch: `feat/${slug}-v2`, base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/cache-ok.ts', 'export const ok = 2;\n', 'fix: bounded edit');
+      return { fx, snap, mainBase };
+    };
+    const bCache = mkBoundedBranch('disp-cache', 'TASK-CACHE');
+    fs.writeFileSync(path.join(bCache.fx.dir, '.DS_Store'), 'finder');
+    fs.mkdirSync(path.join(bCache.fx.dir, '__pycache__'), { recursive: true });
+    fs.writeFileSync(path.join(bCache.fx.dir, '__pycache__', 'mod.pyc'), 'pyc');
+    fs.mkdirSync(path.join(bCache.fx.dir, '.bun'), { recursive: true });
+    fs.writeFileSync(path.join(bCache.fx.dir, '.bun', 'cache.bin'), 'bun');
+    const outCache = mkTmp('cbc-disp-cache-');
+    const dCache = bCache.fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', outCache, '--', '--base', 'main']);
+    expect(dCache.status, String(dCache.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(outCache, 'pass-manifest.json'), 'utf8')).diff_base).toBe(bCache.snap);
+
+    // Bare .pyc outside __pycache__/ fails closed to full merge-base
+    const bPyc = mkBoundedBranch('disp-pyc', 'TASK-PYC');
+    fs.writeFileSync(path.join(bPyc.fx.dir, 'src/stray.pyc'), 'pyc');
+    const outPyc = mkTmp('cbc-disp-pyc-');
+    const dPyc = bPyc.fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', outPyc, '--', '--base', 'main']);
+    expect(dPyc.status, String(dPyc.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(outPyc, 'pass-manifest.json'), 'utf8')).diff_base).toBe(bPyc.mainBase);
+
+    // Tracked modification fails closed to full merge-base
+    const bDirty = mkBoundedBranch('disp-dirty', 'TASK-DIRTY');
+    fs.writeFileSync(path.join(bDirty.fx.dir, 'src/cache-ok.ts'), 'export const ok = 3;\n');
+    const outDirty = mkTmp('cbc-disp-dirty-');
+    const dDirty = bDirty.fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', outDirty, '--', '--base', 'main']);
+    expect(dDirty.status, String(dDirty.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(outDirty, 'pass-manifest.json'), 'utf8')).diff_base).toBe(bDirty.mainBase);
   }, 120_000);
 });

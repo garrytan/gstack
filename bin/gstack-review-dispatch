@@ -52,6 +52,7 @@ import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
+import { isWtreeCachePath } from '../lib/wtree-cache';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 
 function snapshotShadowSafe(
@@ -812,8 +813,9 @@ function pass(): number {
     const expHead = typeof p.task_continuity.current_head === 'string' ? p.task_continuity.current_head.toLowerCase() : undefined;
     const expCurTree = typeof p.task_continuity.current_tree === 'string' ? p.task_continuity.current_tree.toLowerCase() : undefined;
     if (!curHead || !curTree || !expHead || !expCurTree || curHead !== expHead || curTree !== expCurTree) return undefined;
-    const porcelain = git(['status', '--porcelain', '--untracked-files=normal']);
-    if (porcelain === null || porcelain.trim().length > 0) return undefined;
+    const porcelain = git(['-c', 'core.quotePath=false', '-c', 'diff.ignoreSubmodules=none', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none']);
+    if (porcelain === null) return undefined;
+    if (porcelain.split('\0').some(e => e.length > 0 && !(e.startsWith('?? ') && isWtreeCachePath(e.slice(3))))) return undefined;
     if (spawnSync('git', ['merge-base', '--is-ancestor', resolved, 'HEAD'], { encoding: 'utf8', timeout: 15_000 }).status !== 0) return undefined;
     return resolved;
   })();
