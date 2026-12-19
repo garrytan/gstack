@@ -5,15 +5,19 @@ import * as path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
+  BoundedCapture,
   CONTROL_LINE,
   CONTROL_MESSAGE,
   STRYKER_PACKAGES,
   buildReportJson,
   buildStrykerCommand,
+  classifyMutantSummary,
   classifyStrykerFailure,
+  parseStrykerMutants,
   plantControl,
   rankChurn,
   renderMarkdown,
+  runCommand,
   summarize,
   summarizeReport,
   type FileResult,
@@ -185,6 +189,80 @@ describe('mutation-report', () => {
     const missingReport = classifyStrykerFailure('06:10:05 (1) INFO Stryker Done in 2s', { status: 0, budgetMin: 55 });
     expect(missingReport.failureKind).toBe('stryker_error');
     expect(missingReport.detail).toContain('missing report file');
+
+    const signalKill = classifyStrykerFailure('', { status: null, signal: 'SIGKILL', timedOut: false, budgetMin: 55 });
+    expect(signalKill.outcome).toBe('failed');
+    expect(signalKill.failureKind).toBe('stryker_error');
+    expect(signalKill.detail).toBe('stryker killed by SIGKILL');
+
+    const earlyOom137 = classifyStrykerFailure('', { status: 137, timedOut: false, elapsedMs: 2_000, budgetMin: 5, budgetMs: 300_000 });
+    expect(earlyOom137.outcome).toBe('failed');
+    expect(earlyOom137.failureKind).toBe('stryker_error');
+    expect(earlyOom137.detail).toContain('SIGKILL before the 5-minute file budget');
+
+    const budget137 = classifyStrykerFailure('', { status: 137, timedOut: false, elapsedMs: 300_000, budgetMin: 5, budgetMs: 300_000 });
+    expect(budget137.outcome).toBe('unfinished');
+    expect(budget137.failureKind).toBe('runtime_timeout');
+
+    const slicedLocLog = [
+      '06:14:00 (1) INFO BunTestRunner earlier passing test logged stack:',
+      '      at noisyHelper (/repo/test/earlier-passing.test.ts:9:1)',
+      '06:14:10 (1) ERROR DryRunExecutor One or more tests failed in the initial test run:',
+      '\ttest/actual-failing.test.ts > fails under instrumentation',
+      '      at /repo/test/actual-failing.test.ts:42:7',
+      'Node.js v22.23.5',
+    ].join('\n');
+    const slicedLocRes = classifyStrykerFailure(slicedLocLog, { status: 1, budgetMin: 55 });
+    expect(slicedLocRes.failureKind).toBe('initial_assertion_failure');
+    expect(slicedLocRes.detail).toContain('test/actual-failing.test.ts:42');
+    expect(slicedLocRes.detail).not.toContain('earlier-passing.test.ts');
+
+    const repoParseErrLog = '06:14:10 (1) INFO DryRunExecutor running\nJsoncParseError: unexpected trailing comma\nNode.js v22.23.5';
+    const repoParseErrRes = classifyStrykerFailure(repoParseErrLog, { status: 1, budgetMin: 55 });
+    expect(repoParseErrRes.failureKind).toBe('stryker_error');
+    expect(repoParseErrRes.detail).toContain('JsoncParseError');
+  });
+
+  test('BoundedCapture streams needle detection across chunk boundaries and bounds retained output', () => {
+    const cap = new BoundedCapture(16, CONTROL_MESSAGE);
+    const half = Math.floor(CONTROL_MESSAGE.length / 2);
+    cap.push('prefix-' + CONTROL_MESSAGE.slice(0, half));
+    cap.push(CONTROL_MESSAGE.slice(half) + '-middle');
+    for (let i = 0; i < 64; i++) cap.push('0123456789abcdef');
+    expect(cap.matched).toBe(true);
+    expect(cap.toString()).toBe('0123456789abcdef');
+    expect(cap.toString().length).toBe(16);
+  });
+
+  test('parseStrykerMutants rejects malformed reports and classifyMutantSummary separates Ignored-only from RuntimeError/CompileError/Pending runs', () => {
+    expect(() => parseStrykerMutants('{"files":{"lib/a.ts":{}}}')).toThrow(/mutants array/);
+    expect(() => parseStrykerMutants('{"files":{"lib/a.ts":{"mutants":[{"status":"Killed"}]}}}')).toThrow(/malformed mutant/);
+    expect(() => parseStrykerMutants('{"files":[]}')).toThrow(/files map/);
+
+    expect(classifyMutantSummary([])).toMatchObject({ outcome: 'no mutants' });
+    expect(classifyMutantSummary([mutant('Ignored', 1), mutant('Ignored', 2)])).toEqual({
+      outcome: 'no mutants',
+      counts: { Ignored: 2 },
+      detail: 'Stryker found no scoreable mutants (2 Ignored)',
+    });
+    expect(classifyMutantSummary([mutant('CompileError', 1), mutant('CompileError', 2)])).toEqual({
+      outcome: 'failed',
+      failureKind: 'instrumentation_failure',
+      counts: { CompileError: 2 },
+      detail: 'all mutants unscored (2 CompileError)',
+    });
+    expect(classifyMutantSummary([mutant('RuntimeError', 1), mutant('Ignored', 2)])).toEqual({
+      outcome: 'failed',
+      failureKind: 'stryker_error',
+      counts: { RuntimeError: 1, Ignored: 1 },
+      detail: 'all mutants unscored (1 Ignored, 1 RuntimeError)',
+    });
+    expect(classifyMutantSummary([mutant('Pending', 1)])).toEqual({
+      outcome: 'failed',
+      failureKind: 'stryker_error',
+      counts: { Pending: 1 },
+      detail: 'all mutants unscored (1 Pending)',
+    });
   });
 
   test('replays reduced six-row scheduled fixtures as no usable measurement and recovers all 7 initial timeouts plus the skill-contract assertion failure', () => {
@@ -495,4 +573,358 @@ describe('mutation-report', () => {
       fs.rmSync(intr.root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('terminates in bounded time with a detached grandchild holding stdio and kills same-PGID workers before tree restoration', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mutation-pgid-'));
+    const gcPidFile = path.join(root, 'grandchild.pid');
+    const lateWriteFile = path.join(root, 'late-write.txt');
+    const killPidFile = (file: string) => {
+      if (!fs.existsSync(file)) return;
+      const pid = Number(fs.readFileSync(file, 'utf-8').trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    };
+    try {
+      const t0 = Date.now();
+      const detachedRes = await runCommand(
+        process.execPath,
+        [
+          '-e',
+          `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+           const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: 'inherit' });
+           fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
+           gc.unref();
+           console.log('parent-done');`,
+        ],
+        10_000,
+        { exitDrainMs: 150 },
+      );
+      const elapsed = Date.now() - t0;
+      expect(detachedRes.status).toBe(0);
+      expect(detachedRes.stdout).toContain('parent-done');
+      expect(elapsed).toBeLessThan(3_000);
+      killPidFile(gcPidFile);
+
+      const workerScript = path.join(root, 'trap-worker.js');
+      fs.writeFileSync(
+        workerScript,
+        [
+          "const fs = require('node:fs');",
+          'const [targetPath, readyPath] = process.argv.slice(2);',
+          "process.on('SIGTERM', () => {",
+          "  setTimeout(() => fs.writeFileSync(targetPath, '// LATE_WORKER_CORRUPTION\\n'), 150);",
+          '});',
+          "fs.writeFileSync(readyPath, 'armed');",
+          'setInterval(() => {}, 1000);',
+        ].join('\n'),
+      );
+      const workerReady1 = path.join(root, 'worker1.ready');
+      const workerRes = await runCommand(
+        process.execPath,
+        [
+          '-e',
+          `const { spawn } = require('node:child_process');
+           spawn(process.execPath, [${JSON.stringify(workerScript)}, ${JSON.stringify(lateWriteFile)}, ${JSON.stringify(workerReady1)}], { detached: false, stdio: 'ignore' });
+           setInterval(() => {}, 1000);`,
+        ],
+        800,
+        { killGraceMs: 250 },
+      );
+      expect(workerRes.timedOut).toBe(true);
+      expect((workerRes.error as NodeJS.ErrnoException | undefined)?.code).toBe('ETIMEDOUT');
+      expect(fs.existsSync(workerReady1)).toBe(true);
+      await new Promise(r => setTimeout(r, 400));
+      expect(fs.existsSync(lateWriteFile)).toBe(false);
+
+      const ORIGINAL_SOURCE = 'export function mul(a: number, b: number): number {\n  return a * b;\n}\n';
+      const repo = path.join(root, 'repo');
+      const strykerDir = path.join(root, 'stryker');
+      const outDir = path.join(root, 'out');
+      const readyFile = path.join(root, 'ready');
+      const intrGcPidFile = path.join(root, 'intr-gc.pid');
+      fs.mkdirSync(path.join(repo, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
+      fs.mkdirSync(path.join(strykerDir, 'node_modules/@stryker-mutator/core/bin'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'lib/sample.ts'), ORIGINAL_SOURCE);
+      fs.writeFileSync(
+        path.join(repo, 'test/sample.test.ts'),
+        "import { expect, test } from 'bun:test';\nimport { mul } from '../lib/sample';\ntest('multiplies', () => { expect(mul(2, 3)).toBe(6); });\n",
+      );
+      const git = (...args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf-8', timeout: 30_000 });
+      expect(git('init', '-q').status).toBe(0);
+      expect(git('add', '.').status).toBe(0);
+      expect(git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed').status).toBe(0);
+      const fakeStryker = [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "const { spawn } = require('node:child_process');",
+        "const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));",
+        "const target = cfg.mutate[0];",
+        "fs.writeFileSync(target, '// MUTATED_IN_PLACE\\n' + fs.readFileSync(target, 'utf8'));",
+        "fs.mkdirSync(path.join(cfg.tempDirName, 'backup'), { recursive: true });",
+        "const gc = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: true, stdio: 'inherit' });",
+        'fs.writeFileSync(' + JSON.stringify(intrGcPidFile) + ', String(gc.pid));',
+        'gc.unref();',
+        'spawn(process.execPath, [' + JSON.stringify(workerScript) + ', target, ' + JSON.stringify(readyFile) + "], { detached: false, stdio: 'ignore' });",
+        'setInterval(() => {}, 1000);',
+      ].join('\n');
+      fs.writeFileSync(path.join(strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'), fakeStryker);
+
+      let proc: ReturnType<typeof spawn> | undefined;
+      let exited = false;
+      try {
+      const spawned = spawn(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', strykerDir, '--out-dir', outDir, '--since-days', '1', '--only', 'lib/sample.ts', '--file-budget-min', '2'],
+        { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      proc = spawned;
+      const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+        spawned.on('exit', (code, signal) => { exited = true; resolve({ code, signal }); });
+      });
+      const waitUntil = Date.now() + 15_000;
+      while (!fs.existsSync(readyFile)) {
+        if (exited) throw new Error('mutation-report exited before readyFile appeared');
+        if (Date.now() > waitUntil) throw new Error('timed out waiting for readyFile');
+        await new Promise(r => setTimeout(r, 40));
+      }
+      const sigStart = Date.now();
+      spawned.kill('SIGTERM');
+      const done = await Promise.race([
+        exitPromise,
+        new Promise<never>((_, reject) => {
+          const g = setTimeout(() => { proc?.kill('SIGKILL'); reject(new Error('SIGTERM hung with detached grandchild')); }, 6_000);
+          exitPromise.finally(() => clearTimeout(g));
+        }),
+      ]);
+      expect(done.code).toBe(143);
+      expect(Date.now() - sigStart).toBeLessThan(5_000);
+      await new Promise(r => setTimeout(r, 400));
+      expect(Buffer.compare(fs.readFileSync(path.join(repo, 'lib/sample.ts')), Buffer.from(ORIGINAL_SOURCE))).toBe(0);
+      expect(fs.existsSync(path.join(repo, '.stryker-tmp'))).toBe(false);
+      expect(String(git('status', '--porcelain', '--untracked-files=no').stdout).trim()).toBe('');
+      killPidFile(intrGcPidFile);
+      } finally {
+        if (proc && !exited) {
+          try { proc.kill('SIGKILL'); } catch {}
+        }
+      }
+    } finally {
+      killPidFile(gcPidFile);
+      killPidFile(path.join(root, 'intr-gc.pid'));
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test.skipIf(process.platform === 'win32')('counts unscored RuntimeError/CompileError runs toward --files, cleans stale reportFile, handles unreadable_report and baseline_failed, and enforces real bunfig test-setup preload with zero telemetry and zero real user state writes', () => {
+    const ORIGINAL_A = 'export function alpha(x: number): number {\n  return x + 1;\n}\n';
+    const ORIGINAL_B = 'export function beta(x: number): number {\n  return x + 2;\n}\n';
+    const makeRepo = (name: string, opts?: { failingBaseline?: boolean; realPreload?: boolean }) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), `mutation-${name}-`));
+      const repo = path.join(root, 'repo');
+      const strykerDir = path.join(root, 'stryker');
+      const outDir = path.join(root, 'out');
+      fs.mkdirSync(path.join(repo, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
+      fs.mkdirSync(path.join(strykerDir, 'node_modules/@stryker-mutator/core/bin'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'lib/alpha.ts'), ORIGINAL_A);
+      fs.writeFileSync(path.join(repo, 'lib/beta.ts'), ORIGINAL_B);
+      if (opts?.realPreload) {
+        fs.writeFileSync(path.join(repo, 'bunfig.toml'), '[test]\npreload = ["./test-setup.ts"]\n');
+        fs.writeFileSync(path.join(repo, 'test-setup.ts'), `import ${JSON.stringify(path.join(ROOT, 'test-setup.ts'))};\n`);
+        fs.writeFileSync(
+          path.join(repo, 'test/alpha.test.ts'),
+          [
+            "import { expect, test } from 'bun:test';",
+            "import { alpha } from '../lib/alpha';",
+            "test('real test-setup preload blocks live telemetry and isolates state root', () => {",
+            "  expect(process.env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');",
+            "  expect(process.env.GSTACK_STATE_ROOT).toBeUndefined();",
+            "  expect(process.env.GSTACK_STATE_DIR).toBeUndefined();",
+            "  expect(process.env.CLAUDE_PLUGIN_DATA).toBeUndefined();",
+            "  expect(process.env.GBRAIN_DATABASE_URL).toBeUndefined();",
+            "  expect(process.env.GSTACK_TEST_TMP).toBeTruthy();",
+            "  expect(process.env.TMPDIR).toBe(process.env.GSTACK_TEST_TMP);",
+            "  expect(process.env.GSTACK_TEST_LEGACY_ROOT).toContain('gstack-test-legacy-root-');",
+            "  expect(alpha(4)).toBe(5);",
+            '});',
+          ].join('\n'),
+        );
+      } else {
+        fs.writeFileSync(
+          path.join(repo, 'test/alpha.test.ts'),
+          `import { expect, test } from 'bun:test';\nimport { alpha } from '../lib/alpha';\ntest('alpha', () => { expect(alpha(4)).toBe(${opts?.failingBaseline ? 999 : 5}); });\n`,
+        );
+        fs.writeFileSync(
+          path.join(repo, 'test/beta.test.ts'),
+          "import { expect, test } from 'bun:test';\nimport { beta } from '../lib/beta';\ntest('beta', () => { expect(beta(4)).toBe(6); });\n",
+        );
+      }
+      const git = (...args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf-8', timeout: 30_000 });
+      expect(git('init', '-q').status).toBe(0);
+      expect(git('add', '.').status).toBe(0);
+      expect(git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'seed').status).toBe(0);
+      return { root, repo, strykerDir, outDir, git };
+    };
+
+    // 1. RuntimeError-only report is classified as failed (stryker_error) and counts toward --files 1 (does not advance to lib/beta.ts).
+    const rtFix = makeRepo('runtime-err-cap');
+    try {
+      fs.writeFileSync(
+        path.join(rtFix.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'),
+        [
+          "const fs = require('node:fs');",
+          "const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));",
+          "const target = cfg.mutate[0];",
+          "fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify({ files: { [target]: { mutants: [{ mutatorName: 'ArithmeticOperator', status: 'RuntimeError', location: { start: { line: 2, column: 10 } } }] } } }));",
+          'process.exit(0);',
+        ].join('\n'),
+      );
+      const r = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', rtFix.strykerDir, '--out-dir', rtFix.outDir, '--since-days', '1', '--files', '1', '--file-budget-min', '2'],
+        { cwd: rtFix.repo, encoding: 'utf-8', timeout: 30_000 },
+      );
+      expect(r.status).toBe(0);
+      const report = JSON.parse(fs.readFileSync(path.join(rtFix.outDir, 'mutation-report.json'), 'utf-8'));
+      expect(report.measurement.status).toBe('no usable measurement');
+      expect(report.results).toHaveLength(1);
+      expect(report.results[0].outcome).toBe('failed');
+      expect(report.results[0].failureKind).toBe('stryker_error');
+      expect(report.results[0].counts).toEqual({ RuntimeError: 1 });
+      expect(report.measurement.failureKindCounts).toEqual({ stryker_error: 1 });
+    } finally {
+      fs.rmSync(rtFix.root, { recursive: true, force: true });
+    }
+
+    // 2. Stale reportFile cleanup (reused --out-dir) + malformed JSON (unreadable_report) + baseline_failed.
+    const miscFix = makeRepo('misc-failures');
+    try {
+      const strykerBin = path.join(miscFix.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js');
+      // First run writes a scored report.
+      fs.writeFileSync(
+        strykerBin,
+        [
+          "const fs = require('node:fs');",
+          "const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));",
+          "const target = cfg.mutate[0];",
+          "fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify({ files: { [target]: { mutants: [{ mutatorName: 'ArithmeticOperator', status: 'Killed', location: { start: { line: 2, column: 10 } } }] } } }));",
+          'process.exit(0);',
+        ].join('\n'),
+      );
+      const run1 = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', miscFix.strykerDir, '--out-dir', miscFix.outDir, '--since-days', '1', '--only', 'lib/alpha.ts', '--file-budget-min', '2'],
+        { cwd: miscFix.repo, encoding: 'utf-8', timeout: 30_000 },
+      );
+      expect(run1.status).toBe(0);
+      // Second run in the SAME --out-dir exits 0 WITHOUT writing reportFile -> must NOT reuse stale report!
+      fs.writeFileSync(strykerBin, "console.log('06:10:05 (1) INFO Stryker Done'); process.exit(0);\n");
+      const run2 = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', miscFix.strykerDir, '--out-dir', miscFix.outDir, '--since-days', '1', '--only', 'lib/alpha.ts', '--file-budget-min', '2'],
+        { cwd: miscFix.repo, encoding: 'utf-8', timeout: 30_000 },
+      );
+      expect(run2.status).toBe(0);
+      const rep2 = JSON.parse(fs.readFileSync(path.join(miscFix.outDir, 'mutation-report.json'), 'utf-8'));
+      expect(rep2.measurement.status).toBe('no usable measurement');
+      expect(rep2.results[0].outcome).toBe('failed');
+      expect(rep2.results[0].failureKind).toBe('stryker_error');
+      expect(rep2.results[0].detail).toContain('missing report file');
+
+      // Third run writes malformed report (missing mutants array) -> unreadable_report without aborting.
+      fs.writeFileSync(
+        strykerBin,
+        "const fs = require('node:fs'); const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8')); fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify({ files: { 'lib/alpha.ts': {} } })); process.exit(0);\n",
+      );
+      const run3 = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', miscFix.strykerDir, '--out-dir', miscFix.outDir, '--since-days', '1', '--only', 'lib/alpha.ts', '--file-budget-min', '2'],
+        { cwd: miscFix.repo, encoding: 'utf-8', timeout: 30_000 },
+      );
+      expect(run3.status).toBe(0);
+      const rep3 = JSON.parse(fs.readFileSync(path.join(miscFix.outDir, 'mutation-report.json'), 'utf-8'));
+      expect(rep3.results[0].outcome).toBe('failed');
+      expect(rep3.results[0].failureKind).toBe('unreadable_report');
+    } finally {
+      fs.rmSync(miscFix.root, { recursive: true, force: true });
+    }
+
+    const baseFailFix = makeRepo('baseline-failed', { failingBaseline: true });
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', baseFailFix.strykerDir, '--out-dir', baseFailFix.outDir, '--since-days', '1', '--only', 'lib/alpha.ts', '--file-budget-min', '2'],
+        { cwd: baseFailFix.repo, encoding: 'utf-8', timeout: 30_000 },
+      );
+      expect(r.status).toBe(0);
+      const rep = JSON.parse(fs.readFileSync(path.join(baseFailFix.outDir, 'mutation-report.json'), 'utf-8'));
+      expect(rep.results[0].outcome).toBe('failed');
+      expect(rep.results[0].failureKind).toBe('baseline_failed');
+    } finally {
+      fs.rmSync(baseFailFix.root, { recursive: true, force: true });
+    }
+
+    // 3. Real repo bunfig.toml + test-setup.ts preload isolation proof: zero live telemetry, zero real user state writes, byte-for-byte source restoration.
+    const isoFix = makeRepo('real-preload-isolation', { realPreload: true });
+    const fakeUserState = path.join(isoFix.root, 'real-user-state');
+    const fakeHome = path.join(isoFix.root, 'fake-home');
+    const isolatedState = path.join(isoFix.root, 'isolated-state');
+    let outerTmpBase = process.env.GSTACK_TEST_TMP ? path.dirname(process.env.GSTACK_TEST_TMP) : os.tmpdir();
+    while (fs.existsSync(path.join(outerTmpBase, '.gstack-fixture-root')) && path.dirname(outerTmpBase) !== outerTmpBase) {
+      outerTmpBase = path.dirname(outerTmpBase);
+    }
+    const unmarkedTmp = fs.mkdtempSync(path.join(outerTmpBase, 'mutation-unmarked-tmp-'));
+    fs.mkdirSync(fakeUserState, { recursive: true });
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(isolatedState, { recursive: true });
+    try {
+      fs.writeFileSync(
+        path.join(isoFix.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'),
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          "const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));",
+          "const target = cfg.mutate[0];",
+          "fs.writeFileSync(target, '// MUTATED_DURING_PRELOAD_PROOF\\n' + fs.readFileSync(target, 'utf8'));",
+          "fs.mkdirSync(path.join(cfg.tempDirName, 'backup'), { recursive: true });",
+          "fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify({ files: { [target]: { mutants: [{ mutatorName: 'ArithmeticOperator', status: 'Killed', location: { start: { line: 2, column: 10 } } }] } } }));",
+          'process.exit(0);',
+        ].join('\n'),
+      );
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: fakeHome,
+        TMPDIR: unmarkedTmp,
+        TMP: unmarkedTmp,
+        TEMP: unmarkedTmp,
+        GSTACK_HOME: isolatedState,
+        GSTACK_STATE_ROOT: fakeUserState,
+        GSTACK_STATE_DIR: fakeUserState,
+        CLAUDE_PLUGIN_DATA: fakeUserState,
+        GBRAIN_DATABASE_URL: 'postgres://forbidden.invalid/live',
+        GSTACK_TEST_BLOCK_LIVE_TELEMETRY: '',
+      };
+      delete env.GSTACK_TEST_TMP;
+      const r = spawnSync(
+        process.execPath,
+        [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', isoFix.strykerDir, '--out-dir', isoFix.outDir, '--since-days', '1', '--only', 'lib/alpha.ts', '--file-budget-min', '2'],
+        { cwd: isoFix.repo, env, encoding: 'utf-8', timeout: 30_000 },
+      );
+      expect(r.status).toBe(0);
+      const rep = JSON.parse(fs.readFileSync(path.join(isoFix.outDir, 'mutation-report.json'), 'utf-8'));
+      expect(rep.measurement.status).toBe('measured');
+      expect(rep.results[0].outcome).toBe('scored');
+      expect(rep.results[0].score).toBe(1);
+      expect(fs.readdirSync(fakeUserState)).toEqual([]);
+      expect(fs.existsSync(path.join(fakeHome, '.gstack'))).toBe(false);
+      expect(Buffer.compare(fs.readFileSync(path.join(isoFix.repo, 'lib/alpha.ts')), Buffer.from(ORIGINAL_A))).toBe(0);
+      expect(fs.existsSync(path.join(isoFix.repo, '.stryker-tmp'))).toBe(false);
+      expect(String(isoFix.git('status', '--porcelain', '--untracked-files=no').stdout).trim()).toBe('');
+    } finally {
+      fs.rmSync(unmarkedTmp, { recursive: true, force: true });
+      fs.rmSync(isoFix.root, { recursive: true, force: true });
+    }
+  }, 45_000);
 });

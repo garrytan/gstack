@@ -21,6 +21,7 @@
  * after every file so a job that hits its own limit still leaves the finished files.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
@@ -98,12 +99,76 @@ function isTimeoutError(err: Error | null | undefined): boolean {
   return (err as NodeJS.ErrnoException).code === 'ETIMEDOUT' || /\bETIMEDOUT\b/i.test(err.message);
 }
 
-/** Classify a Stryker failure or budget timeout from its cleaned log, exit status, and spawn error. */
+/** Parse and validate mutants from a Stryker JSON report. */
+export function parseStrykerMutants(rawJson: string): Mutant[] {
+  const parsed = JSON.parse(rawJson) as { files?: unknown };
+  if (!parsed || typeof parsed !== 'object' || !parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
+    throw new Error('missing files map in Stryker report');
+  }
+  const mutants: Mutant[] = [];
+  for (const entry of Object.values(parsed.files as Record<string, unknown>)) {
+    if (!entry || typeof entry !== 'object' || !Array.isArray((entry as { mutants?: unknown }).mutants)) {
+      throw new Error('missing mutants array in Stryker report');
+    }
+    for (const m of (entry as { mutants: unknown[] }).mutants) {
+      if (
+        !m || typeof m !== 'object'
+        || typeof (m as Mutant).status !== 'string'
+        || typeof (m as Mutant).location?.start?.line !== 'number'
+        || typeof (m as Mutant).location?.start?.column !== 'number'
+      ) {
+        throw new Error('malformed mutant entry in Stryker report');
+      }
+      mutants.push(m as Mutant);
+    }
+  }
+  return mutants;
+}
+
+/** Classify parsed Stryker mutants into scored, benign no-mutants, or unscored failure outcomes. */
+export function classifyMutantSummary(
+  mutants: Mutant[],
+): Pick<FileResult, 'outcome' | 'failureKind' | 'detail' | 'counts' | 'score' | 'survivors'> {
+  if (!mutants.length) {
+    return { outcome: 'no mutants', detail: 'Stryker found nothing to mutate (a data-only file)' };
+  }
+  const summary = summarize(mutants);
+  if (summary.score !== undefined) {
+    return { outcome: 'scored', ...summary };
+  }
+  const nonIgnored = Object.entries(summary.counts).filter(([status, n]) => n > 0 && status !== 'Ignored');
+  if (!nonIgnored.length) {
+    return {
+      outcome: 'no mutants',
+      counts: summary.counts,
+      detail: `Stryker found no scoreable mutants (${formatCounts(summary.counts)})`,
+    };
+  }
+  const onlyCompileErrors = nonIgnored.every(([status]) => status === 'CompileError');
+  return {
+    outcome: 'failed',
+    failureKind: onlyCompileErrors ? 'instrumentation_failure' : 'stryker_error',
+    counts: summary.counts,
+    detail: `all mutants unscored (${formatCounts(summary.counts)})`,
+  };
+}
+
+/** Classify a Stryker failure or budget timeout from its cleaned log, exit status, signal, and spawn error. */
 export function classifyStrykerFailure(
   log: string,
-  opts: { status: number | null; error?: Error | null; budgetMin: number },
+  opts: {
+    status: number | null;
+    signal?: NodeJS.Signals | null;
+    error?: Error | null;
+    timedOut?: boolean;
+    elapsedMs?: number;
+    budgetMin: number;
+    budgetMs?: number;
+  },
 ): { outcome: 'failed' | 'unfinished'; failureKind: FailureKind; detail: string } {
-  if (opts.status === 124 || opts.status === 137 || isTimeoutError(opts.error)) {
+  const budgetMs = opts.budgetMs ?? opts.budgetMin * 60_000;
+  const exit137AtBudget = opts.status === 137 && (opts.elapsedMs === undefined || opts.elapsedMs >= Math.max(0, budgetMs - 5_000));
+  if (opts.timedOut || opts.status === 124 || exit137AtBudget || isTimeoutError(opts.error)) {
     return {
       outcome: 'unfinished',
       failureKind: 'runtime_timeout',
@@ -120,10 +185,13 @@ export function classifyStrykerFailure(
       : 'initial test run timed out';
     return { outcome: 'failed', failureKind: 'initial_timeout', detail };
   }
-  if (/One or more tests failed in the initial test run:|There were failed tests in the initial test run/i.test(clean)) {
-    const firstLine = clean.match(/One or more tests failed in the initial test run:\s*\n([^\n]+)/i)?.[1]?.trim();
+  const initialFailMatch = clean.match(/One or more tests failed in the initial test run:|There were failed tests in the initial test run/i);
+  if (initialFailMatch) {
+    const afterMarker = clean.slice(initialFailMatch.index ?? 0);
+    const firstLine = afterMarker.match(/One or more tests failed in the initial test run:\s*\n([^\n]+)/i)?.[1]?.trim();
     const failingTest = firstLine && !STRYKER_LOG_LINE_RE.test(firstLine) ? firstLine : undefined;
-    const loc = clean.match(/\bat\s+[^\n]*\((?:[^\n()]*[\\/])?((?:test|design|browse|crew)\/[^:\s()]+:\d+)(?::\d+)?\)/)?.[1];
+    const locMatch = afterMarker.match(/\bat\s+(?:[^\n]*\((?:[^\n()]*[\\/])?((?:test|design|browse|crew)\/[^:\s()]+:\d+)(?::\d+)?\)|(?:[^\n\s]*[\\/])?((?:test|design|browse|crew)\/[^:\s()]+:\d+)(?::\d+)?)/);
+    const loc = locMatch?.[1] ?? locMatch?.[2];
     const where = loc ? ` (${loc})` : '';
     return {
       outcome: 'failed',
@@ -131,10 +199,12 @@ export function classifyStrykerFailure(
       detail: failingTest ? `initial test run failed${where}: ${failingTest}` : `initial test run failed${where}`,
     };
   }
-  if (/ParseError:|Parse error in\s|\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b/i.test(clean)
-    || (!/DryRunExecutor/.test(clean) && /\bSyntaxError:/i.test(clean))) {
+  const hasInstrError = /\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b/i.test(clean)
+    || /Parse error in\s/i.test(clean)
+    || (!/DryRunExecutor/.test(clean) && /\b(?:ParseError|SyntaxError):/i.test(clean));
+  if (hasInstrError) {
     const instrLine = clean.split('\n').map(l => l.trim()).find(l =>
-      /ParseError:|Parse error in\s|\bSyntaxError:|\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b/i.test(l),
+      /\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b|Parse error in\s|\b(?:ParseError|SyntaxError):/i.test(l),
     );
     return {
       outcome: 'failed',
@@ -151,7 +221,13 @@ export function classifyStrykerFailure(
     summaryLine = line;
     break;
   }
-  const prefix = opts.error ? `stryker ${opts.error.message}` : `stryker exit ${opts.status ?? 'unknown'}`;
+  const prefix = opts.error
+    ? `stryker ${opts.error.message}`
+    : opts.signal
+      ? `stryker killed by ${opts.signal}`
+      : opts.status === 137
+        ? `stryker killed by SIGKILL before the ${opts.budgetMin}-minute file budget`
+        : `stryker exit ${opts.status ?? 'unknown'}`;
   const suffix = opts.status === 0 && !opts.error
     ? (summaryLine ? `missing report file (${summaryLine})` : 'missing report file')
     : summaryLine;
@@ -253,15 +329,21 @@ function selectTests(graph: ReturnType<typeof buildGraph>, file: string): Pick<F
   return { tests: found.slice(0, MAX_TESTS), testsFound: found.length, testSource: direct.length ? 'direct' : found.length ? 'transitive' : 'none' };
 }
 
-interface RunResult {
+export interface RunResult {
   status: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
   error?: Error;
+  timedOut?: boolean;
+  matchedNeedle?: boolean;
 }
 
 const MAX_CAPTURED_CHARS = 4 * 1024 * 1024;
+const EXIT_DRAIN_MS = 500;
+const PGID_REAP_POLL_MS = 10;
+const PGID_REAP_TIMEOUT_MS = 500;
+const SIGNAL_GRACE_MS = 2_000;
 let activeChild: ChildProcess | null = null;
 let interruptedSignal: NodeJS.Signals | null = null;
 
@@ -272,39 +354,167 @@ function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
   try { child.kill(signal); } catch {}
 }
 
-function appendCapped(acc: string, chunk: string): string {
-  const next = acc + chunk;
-  return next.length > MAX_CAPTURED_CHARS ? next.slice(next.length - MAX_CAPTURED_CHARS) : next;
+function processGroupAlive(pid: number): boolean {
+  if (process.platform === 'win32') return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
-function runCommand(cmd: string, args: string[], timeoutMs: number): Promise<RunResult> {
+async function waitProcessGroupGone(pid: number, maxWaitMs: number): Promise<void> {
+  const stopAt = Date.now() + maxWaitMs;
+  while (processGroupAlive(pid) && Date.now() < stopAt) {
+    await new Promise(r => setTimeout(r, PGID_REAP_POLL_MS));
+  }
+}
+
+function waitProcessGroupGoneSync(pid: number, maxWaitMs: number): void {
+  const stopAt = Date.now() + maxWaitMs;
+  const buf = new Int32Array(new SharedArrayBuffer(4));
+  while (processGroupAlive(pid) && Date.now() < stopAt) {
+    Atomics.wait(buf, 0, 0, PGID_REAP_POLL_MS);
+  }
+}
+
+/** O(N) bounded tail capture with streaming needle detection so head eviction never drops a match. */
+export class BoundedCapture {
+  private chunks: string[] = [];
+  private head = 0;
+  private chars = 0;
+  private overlap = '';
+  matched = false;
+
+  constructor(private readonly maxChars: number = MAX_CAPTURED_CHARS, private readonly needle?: string) {}
+
+  push(chunk: string): void {
+    if (!chunk) return;
+    if (this.needle && !this.matched) {
+      const window = this.overlap + chunk;
+      if (window.includes(this.needle)) {
+        this.matched = true;
+        this.overlap = '';
+      } else {
+        const keep = Math.max(0, this.needle.length - 1);
+        this.overlap = keep > 0 ? window.slice(-keep) : '';
+      }
+    }
+    this.chunks.push(chunk);
+    this.chars += chunk.length;
+    while (this.chars > this.maxChars && this.head < this.chunks.length) {
+      const first = this.chunks[this.head]!;
+      const excess = this.chars - this.maxChars;
+      if (first.length <= excess) {
+        this.chars -= first.length;
+        this.chunks[this.head] = '';
+        this.head++;
+      } else {
+        this.chunks[this.head] = first.slice(excess);
+        this.chars -= excess;
+        break;
+      }
+    }
+    if (this.head > 1024 && this.head * 2 > this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+  }
+
+  toString(): string {
+    return this.chunks.slice(this.head).join('');
+  }
+}
+
+/** Spawn a command in its own process group with bounded exit-drain, SIGKILL escalation, and PGID reaping. */
+export function runCommand(
+  cmd: string,
+  args: string[],
+  timeoutMs: number,
+  opts?: { watchNeedle?: string; exitDrainMs?: number; killGraceMs?: number; cwd?: string },
+): Promise<RunResult> {
   return new Promise(resolve => {
-    const child = spawn(cmd, args, { detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, {
+      cwd: opts?.cwd,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     activeChild = child;
-    let stdout = '';
-    let stderr = '';
+    const out = new BoundedCapture(MAX_CAPTURED_CHARS, opts?.watchNeedle);
+    const err = new BoundedCapture(MAX_CAPTURED_CHARS, opts?.watchNeedle);
     let timedOut = false;
     let settled = false;
+    let exited = false;
+    let exitStatus: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
     let killEscalation: ReturnType<typeof setTimeout> | undefined;
-    const finish = (res: RunResult) => {
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const timeoutError = () => Object.assign(new Error(`${cmd} timed out after ${timeoutMs}ms (ETIMEDOUT)`), { code: 'ETIMEDOUT' });
+
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (killEscalation) clearTimeout(killEscalation);
-      if (activeChild === child) activeChild = null;
-      resolve(res);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      const finalize = () => {
+        if (activeChild === child) activeChild = null;
+        resolve({
+          status,
+          signal,
+          stdout: out.toString(),
+          stderr: err.toString(),
+          error,
+          timedOut,
+          matchedNeedle: out.matched || err.matched,
+        });
+      };
+      if (timedOut || interruptedSignal !== null) {
+        killProcessTree(child, 'SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        if (child.pid && process.platform !== 'win32') {
+          void waitProcessGroupGone(child.pid, PGID_REAP_TIMEOUT_MS).finally(finalize);
+          return;
+        }
+      }
+      finalize();
     };
-    child.stdout?.on('data', (d: Buffer | string) => { stdout = appendCapped(stdout, d.toString()); });
-    child.stderr?.on('data', (d: Buffer | string) => { stderr = appendCapped(stderr, d.toString()); });
+
+    child.stdout?.on('data', (d: Buffer | string) => out.push(d.toString()));
+    child.stderr?.on('data', (d: Buffer | string) => err.push(d.toString()));
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessTree(child, 'SIGTERM');
-      killEscalation = setTimeout(() => killProcessTree(child, 'SIGKILL'), 5_000);
-    }, Math.max(1_000, timeoutMs));
-    child.on('error', err => finish({ status: null, signal: null, stdout, stderr, error: err }));
+      killEscalation = setTimeout(() => {
+        killProcessTree(child, 'SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(exitStatus, exitSignal, timeoutError());
+      }, opts?.killGraceMs ?? 5_000);
+    }, Math.max(50, timeoutMs));
+
+    child.on('error', spawnErr => finish(null, null, spawnErr));
+    child.on('exit', (status, signal) => {
+      exited = true;
+      exitStatus = status;
+      exitSignal = signal;
+      if (timedOut || interruptedSignal !== null) {
+        finish(status, signal, timedOut ? timeoutError() : undefined);
+        return;
+      }
+      if (!settled && !exitDrainTimer) {
+        exitDrainTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(exitStatus, exitSignal);
+        }, opts?.exitDrainMs ?? EXIT_DRAIN_MS);
+      }
+    });
     child.on('close', (status, signal) => {
-      const error = timedOut ? Object.assign(new Error(`${cmd} timed out after ${timeoutMs}ms (ETIMEDOUT)`), { code: 'ETIMEDOUT' }) : undefined;
-      finish({ status, signal, stdout, stderr, error });
+      finish(exited ? exitStatus : status, exited ? exitSignal : signal, timedOut ? timeoutError() : undefined);
     });
   });
 }
@@ -331,11 +541,12 @@ export function buildStrykerCommand(
   };
 }
 
-function runTests(tests: string[], deadline: number): Promise<RunResult> {
+function runTests(tests: string[], deadline: number, watchNeedle?: string): Promise<RunResult> {
   return runCommand(
     process.execPath,
     ['test', ...tests.map(t => './' + t), `--timeout=${FREE_TEST_TIMEOUT_MS}`],
     Math.max(1_000, Math.min(CONTROL_MS, deadline - Date.now())),
+    watchNeedle ? { watchNeedle } : undefined,
   );
 }
 
@@ -355,12 +566,13 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
     };
   }
   if (baseline.status !== 0) {
-    return { ...base, failureKind: 'baseline_failed', detail: `the selected tests fail before any edit (exit ${baseline.status})` };
+    const why = baseline.signal ? `signal ${baseline.signal}` : `exit ${baseline.status ?? 'unknown'}`;
+    return { ...base, failureKind: 'baseline_failed', detail: `the selected tests fail before any edit (${why})` };
   }
   let control: RunResult;
   try {
     fs.writeFileSync(c.file, plantControl(fs.readFileSync(c.file, 'utf-8')));
-    control = await runTests(sel.tests, deadline);
+    control = await runTests(sel.tests, deadline, CONTROL_MESSAGE);
   } finally {
     restoreTree();
   }
@@ -372,12 +584,16 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
       detail: `positive control did not finish: ${control.error.message}`,
     };
   }
-  if (control.status === 0 || !`${control.stdout}${control.stderr}`.includes(CONTROL_MESSAGE))
+  if (control.status === 0 || !control.matchedNeedle)
     return { ...base, outcome: 'control survived', detail: 'the selected tests did not fail on the planted throw' };
 
-  const slug = c.file.replace(/[^a-zA-Z0-9]+/g, '-');
+  const slugHash = createHash('sha256').update(c.file).digest('hex').slice(0, 8);
+  const slug = `${c.file.replace(/[^a-zA-Z0-9]+/g, '-')}-${slugHash}`;
   const reportFile = path.join(o.outDir, `${slug}.json`);
+  const logFile = path.join(o.outDir, `${slug}.log`);
   const configFile = path.join(o.outDir, `${slug}.stryker.json`);
+  fs.rmSync(reportFile, { force: true });
+  fs.rmSync(logFile, { force: true });
   fs.writeFileSync(configFile, JSON.stringify({
     appendPlugins: [path.join(o.strykerDir, 'node_modules/@hughescr/stryker-bun-runner/dist/index.js')],
     testRunner: 'bun', mutate: [c.file], inPlace: true, ignoreStatic: true,
@@ -394,29 +610,40 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
     configFile,
     budgetS,
   );
+  const strykerStarted = Date.now();
   let run: RunResult;
   try {
     run = await runCommand(strykerCmd.cmd, strykerCmd.args, strykerCmd.timeoutMs);
   } finally {
     restoreTree();
   }
+  const strykerElapsedMs = Date.now() - strykerStarted;
   if (interruptedSignal) return { ...base, outcome: 'unfinished', detail: `interrupted by ${interruptedSignal}` };
   const strykerLog = (run.stdout ?? '') + (run.stderr ?? '');
-  fs.writeFileSync(path.join(o.outDir, `${slug}.log`), strykerLog);
+  fs.writeFileSync(logFile, strykerLog);
   const minutes = Math.round((Date.now() - started) / 60_000);
-  if (run.status === 124 || run.status === 137 || run.error || run.status !== 0 || !fs.existsSync(reportFile)) {
-    return { ...base, ...classifyStrykerFailure(strykerLog, { status: run.status, error: run.error, budgetMin }), minutes };
+  if (run.timedOut || run.status === 124 || run.status === 137 || run.error || run.status !== 0 || !fs.existsSync(reportFile)) {
+    return {
+      ...base,
+      ...classifyStrykerFailure(strykerLog, {
+        status: run.status,
+        signal: run.signal,
+        error: run.error,
+        timedOut: run.timedOut,
+        elapsedMs: strykerElapsedMs,
+        budgetMin,
+        budgetMs: budgetS * 1000,
+      }),
+      minutes,
+    };
   }
-  let mutants: Mutant[];
+  let parsedResult: Pick<FileResult, 'outcome' | 'failureKind' | 'detail' | 'counts' | 'score' | 'survivors'>;
   try {
-    mutants = Object.values((JSON.parse(fs.readFileSync(reportFile, 'utf-8')) as { files: Record<string, { mutants: Mutant[] }> }).files).flatMap(f => f.mutants);
+    parsedResult = classifyMutantSummary(parseStrykerMutants(fs.readFileSync(reportFile, 'utf-8')));
   } catch (error) {
     return { ...base, failureKind: 'unreadable_report', detail: `unreadable Stryker report: ${String(error).slice(0, 120)}`, minutes };
   }
-  if (!mutants.length) return { ...base, outcome: 'no mutants', detail: 'Stryker found nothing to mutate (a data-only file)', minutes };
-  const summary = summarize(mutants);
-  if (summary.score === undefined) return { ...base, outcome: 'no mutants', detail: 'Stryker found no scoreable mutants', minutes };
-  return { ...base, outcome: 'scored', ...summary, minutes };
+  return { ...base, ...parsedResult, minutes };
 }
 
 function arg(argv: string[], name: string): string | undefined {
@@ -462,16 +689,30 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(resolvedOut, 'mutation-report.json'), JSON.stringify(buildReportJson(results, meta), null, 2));
     return md;
   };
-  const onSignal = (sig: NodeJS.Signals) => {
-    interruptedSignal = sig;
+  let signalGraceTimer: ReturnType<typeof setTimeout> | undefined;
+  const forceSignalExit = (sig: NodeJS.Signals) => {
+    if (signalGraceTimer) { clearTimeout(signalGraceTimer); signalGraceTimer = undefined; }
     if (activeChild) {
       const target = activeChild;
-      killProcessTree(target, sig);
-      setTimeout(() => killProcessTree(target, 'SIGKILL'), 2_000).unref();
-      return;
+      killProcessTree(target, 'SIGKILL');
+      target.stdout?.destroy();
+      target.stderr?.destroy();
+      if (target.pid && process.platform !== 'win32') waitProcessGroupGoneSync(target.pid, PGID_REAP_TIMEOUT_MS);
+      activeChild = null;
     }
     restoreTree();
     process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  const onSignal = (sig: NodeJS.Signals) => {
+    const alreadyInterrupted = interruptedSignal !== null;
+    interruptedSignal = sig;
+    if (!activeChild || alreadyInterrupted) {
+      forceSignalExit(sig);
+      return;
+    }
+    const target = activeChild;
+    killProcessTree(target, sig);
+    signalGraceTimer = setTimeout(() => forceSignalExit(sig), SIGNAL_GRACE_MS);
   };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
@@ -488,6 +729,7 @@ async function main(): Promise<void> {
       process.stdout.write(`MUTATION_FILE: file=${r.file} outcome=${r.outcome.replace(/ /g, '_')}${r.failureKind ? ` failure_kind=${r.failureKind}` : ''} tests=${r.tests.length} survived=${r.counts?.Survived ?? '-'} score=${r.score === undefined ? '-' : r.score.toFixed(3)}\n`);
     }
   } finally {
+    if (signalGraceTimer) { clearTimeout(signalGraceTimer); signalGraceTimer = undefined; }
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     restoreTree();
