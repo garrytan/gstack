@@ -1781,14 +1781,14 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
   }
   if (meta.continuity_bounded_diff === true) {
-    const normBase = (b?: string) => (b ?? '').trim().replace(/^origin\//, '');
-    if (opts.base && meta.base && normBase(opts.base) !== normBase(meta.base)) {
-      const why = `continuity-bounded manifest base mismatch in manifest gate (${opts.kind}: expected ${meta.base}, got ${opts.base})`;
-      return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
-    }
     const pin = verifyContinuityRevisionPin(cwd, { base: meta.base ?? opts.base, head: meta.bound_head, tree: meta.bound_tree, mergeBase: meta.bound_merge_base, diffBase: meta.diff_base, requireDiffBase: true }, `manifest gate (${opts.kind})`);
     if (!pin.ok) {
       return { allowed: false, mode: 'blocked', summary, reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] };
+    }
+    const normBase = (b: unknown) => (typeof b === 'string' ? b.trim().replace(/^origin\//, '') : '');
+    if (opts.base && typeof meta.base === 'string' && normBase(opts.base) !== normBase(meta.base)) {
+      const why = `continuity-bounded manifest base mismatch in manifest gate (${opts.kind}: expected ${meta.base}, got ${opts.base})`;
+      return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
     }
   }
   if (summary.unconsumed_starts.length > 0) {
@@ -2827,6 +2827,10 @@ export function recordDispatchedRound(
       const pin = verifyContinuityRevisionPin(cwd, { base: opts.base, head: opts.expectedHead, tree: opts.expectedTree, mergeBase: opts.expectedMergeBase, diffBase: opts.diffBase, requireDiffBase: true }, 'dispatch admission');
       if (!pin.ok) {
         return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] } };
+      }
+      if (rev.dirty || rev.head !== pin.head || rev.tree !== pin.tree || rev.wtree !== pin.tree) {
+        const why = `continuity-bounded revision moved during dispatch admission: snapshot revision (${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} dirty=${rev.dirty}) diverged from verified pin (${pin.head.slice(0, 12)}/${pin.tree.slice(0, 12)})`;
+        return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
       }
     }
     const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);

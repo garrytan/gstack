@@ -251,7 +251,7 @@ function main(): number {
   const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const curNumbers = scanNumbers(kept(added));
   const branchCleanForBounded = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.unconsumed_starts.length === 0 && branchSummary.rejected_ship_holds.length === 0 && branchSummary.full < FULL_PASS_CAP && branchSummary.rounds < FULL_PASS_CAP)) && !has('--blocking-open') && effectivePriorFull < FULL_PASS_CAP && effectivePriorRounds < FULL_PASS_CAP;
-  const continuityRangeBase = !rangeBase && !postReview && !has('--force') && !has('--no-continuity-bounded') && !floor && declared.length === 0 && !has('--critical-found') && !has('--fixed-blocking') && !has('--touched-gate') && pass === 0 && last === 'none' && branchCleanForBounded
+  const continuityRangeBase = !rangeBase && !postReview && !has('--force') && !has('--no-continuity-bounded') && !has('--adversarial-ran') && !floor && declared.length === 0 && !has('--critical-found') && !has('--fixed-blocking') && !has('--touched-gate') && pass === 0 && last === 'none' && branchCleanForBounded
     && taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && taskContinuity.decision.verified_diff_base
     ? taskContinuity.decision.verified_diff_base
     : undefined;

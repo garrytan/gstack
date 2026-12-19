@@ -544,5 +544,82 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(spec).toBeTruthy();
       expect(spec.checklists).toContain('design');
     }
+
+    // 3. Continuity-bounded Pass 1 (--pass 0 --last none) with --adversarial-ran MUST expand to full review (keeping adversarial-native on full mergeBase) in both panel=all and panel=off!
+    for (const panelMode of ['all', 'off'] as const) {
+      const fx = makeFixture(`feat/adv-ran-${panelMode}-v1`);
+      if (panelMode === 'off') {
+        fx.git('checkout', '-q', 'main');
+        fx.commitFile('.gstack/ship-policy.json', JSON.stringify({ min_gstack_version: '1.94.30.0', review: { panel: 'off' } }, null, 2) + '\n', 'chore: panel=off');
+        fx.git('push', '-q', 'origin', 'main');
+        fx.git('checkout', '-q', `feat/adv-ran-${panelMode}-v1`);
+        fx.git('rebase', '-q', 'main');
+      }
+      fx.commitFile('src/adv.ts', 'export const adv = (x: number) => x + 1;\n', 'feat: adv1');
+      fx.seedDispatchedRound('main', 'p1');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      const mb = fx.git('merge-base', 'main', 'HEAD').toLowerCase();
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: `TASK-ADV-${panelMode}`, base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/adv-ran-${panelMode}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: `TASK-ADV-${panelMode}`, fromBranch: `feat/adv-ran-${panelMode}-v1`, toBranch: `feat/adv-ran-${panelMode}-v2`, base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/adv.ts', 'export const adv = (x: number) => x + 2;\n', 'fix: adv2');
+      const planRes = fx.run('gstack-review-plan', ['--base', 'main', '--adversarial-ran', '--json']);
+      expect(planRes.status, String(planRes.stderr)).toBe(0);
+      const planJson = JSON.parse(String(planRes.stdout));
+      expect(planJson.continuity_bounded_diff).toBe(false);
+      const outDir = path.join(mkTmp(`cbc-adv-${panelMode}-`), 'p1');
+      const dispRes = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--', '--base', 'main', '--adversarial-ran']);
+      expect(dispRes.status, String(dispRes.stderr)).toBe(0);
+      const mf = JSON.parse(fs.readFileSync(path.join(outDir, 'pass-manifest.json'), 'utf8'));
+      expect(mf.continuity_bounded_diff).toBeUndefined();
+      expect(mf.diff_base).toBe(mb);
+      const adv = mf.readers.find((r: any) => r.role === 'adversarial-native');
+      expect(adv).toBeTruthy();
+      expect(adv.diff_base ?? mf.diff_base).toBe(mb);
+    }
+
+    // 4. checkManifestGate refuses malformed non-string meta.base without TypeError; render() checks ledgerManifest even when --out holds a non-continuity manifest; brand-new --out rolls back committed ledger when recordDispatchedRound refuses!
+    {
+      const fx = makeFixture('feat/p15-info-v1');
+      fx.commitFile('src/p15.ts', 'export const p15 = 1;\n', 'feat: p15 v1');
+      fx.seedDispatchedRound('main', 'p1');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      const snapHead = fx.head();
+      const mb = fx.git('merge-base', 'main', 'HEAD').toLowerCase();
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-P15-INFO', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/p15-info-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-P15-INFO', fromBranch: 'feat/p15-info-v1', toBranch: 'feat/p15-info-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/p15.ts', 'export const p15 = 2;\n', 'fix: p15 v2');
+      const boundedOut = path.join(mkTmp('cbc-p15-bounded-'), 'p2');
+      const dp = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', boundedOut, '--', '--base', 'main']);
+      expect(dp.status, String(dp.stderr)).toBe(0);
+      const boundedMfPath = path.join(boundedOut, 'pass-manifest.json');
+      const boundedMf = JSON.parse(fs.readFileSync(boundedMfPath, 'utf8'));
+
+      // 4a. checkManifestGate with non-string meta.base returns transient refusal without throwing TypeError
+      const badMfPath = path.join(mkTmp('cbc-p15-badbase-'), 'pass-manifest.json');
+      fs.writeFileSync(badMfPath, JSON.stringify({ ...boundedMf, base: 12345 }, null, 2) + '\n');
+      const gateBad = evaluateDispatchGate(fx.dir, fx.env, { kind: 'stage', out: path.dirname(badMfPath), manifestPath: badMfPath, stage: 'voices', base: 'main' })!;
+      expect(gateBad.allowed).toBe(false);
+      expect(gateBad.transientRefusal).toBe(true);
+      expect(gateBad.reason).toContain('continuity-bounded manifest missing');
+
+      // 4b. render() with --out pointing at a non-continuity manifest dir while --ledger targets boundedOut's ledger MUST still enforce boundedOut's continuity diff_base/pin!
+      const decoyOut = mkTmp('cbc-p15-decoy-');
+      fs.writeFileSync(path.join(decoyOut, 'pass-manifest.json'), JSON.stringify({ ...boundedMf, continuity_bounded_diff: undefined, out: decoyOut }, null, 2) + '\n');
+      const rShadow = fx.run('gstack-review-dispatch', ['render', '--role', 'outside-voice', '--diff-base', snapHead, '--out', decoyOut, '--ledger', path.join(boundedOut, 'review-ledger.jsonl'), '--base', 'main']);
+      expect(rShadow.status).not.toBe(0);
+      expect(String(rShadow.stderr)).toContain('continuity-bounded manifest diff_base mismatch on render');
+
+      // 4c. Brand-new --out directory rolls back completely (removing --out and its committed review-ledger.jsonl) when recordDispatchedRound refuses!
+      // At rounds=2/2 (predecessor round 1 + boundedOut round 2), a fresh pass into a brand-new --out is refused by PR_ROUND_CAP inside recordDispatchedRound.
+      const brandNewOut = path.join(mkTmp('cbc-p15-newout-'), 'p3-unadmitted');
+      expect(fs.existsSync(brandNewOut)).toBe(false);
+      // Force admission refusal after render via cap: seed one more clean round at current branch so rounds reach cap
+      const resCap = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p3', '--out', brandNewOut, '--', '--base', 'main']);
+      expect(resCap.status).not.toBe(0);
+      expect(fs.existsSync(brandNewOut)).toBe(false);
+      expect(mb.length).toBe(40);
+    }
   }, 180_000);
 });

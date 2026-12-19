@@ -265,13 +265,30 @@ function render(): number {
   const ledgerFlag = flag('--ledger');
   const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
   const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
-  const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
-  const renderManifest = renderManifestPath ? readManifest(renderManifestPath) : null;
-  const renderPin = renderManifest ? assertContinuityManifestPinned(renderManifest, renderRoot, 'render pre-render') : null;
+  const outMfPath = fs.existsSync(outManifest) ? outManifest : undefined;
+  const ledgerMfPath = ledgerManifest && fs.existsSync(ledgerManifest) && (!outMfPath || canonicalPath(ledgerManifest) !== canonicalPath(outMfPath)) ? ledgerManifest : undefined;
+  const outMf = outMfPath ? readManifest(outMfPath) : null;
+  const ledgerMf = ledgerMfPath ? readManifest(ledgerMfPath) : null;
+  const renderManifestPath = ledgerMf?.continuity_bounded_diff === true ? ledgerMfPath : (outMfPath ?? ledgerMfPath);
+  const renderManifest = ledgerMf?.continuity_bounded_diff === true ? ledgerMf : (outMf ?? ledgerMf);
+  const continuityRenderManifests = [ledgerMf, outMf].filter((m): m is Manifest => m?.continuity_bounded_diff === true);
+  const assertAllContinuityPins = (phase: string) => {
+    let pin: { head: string; tree: string; mergeBase: string } | null = null;
+    for (const cm of continuityRenderManifests) {
+      const p = assertContinuityManifestPinned(cm, renderRoot, phase);
+      if (p) pin ??= p;
+    }
+    return pin;
+  };
+  const renderPin = assertAllContinuityPins('render pre-render');
   const explicitBase = flag('--base')?.trim() || undefined;
   const manifestBase = renderManifest?.continuity_bounded_diff === true && typeof renderManifest.base === 'string' && renderManifest.base.trim() ? renderManifest.base.trim() : undefined;
-  if (manifestBase && explicitBase && explicitBase.replace(/^origin\//, '') !== manifestBase.replace(/^origin\//, '')) {
-    throw new BriefError(`continuity-bounded manifest base mismatch on render (expected ${manifestBase}, got ${explicitBase}); start a fresh pass`);
+  for (const cm of continuityRenderManifests) {
+    const cmBase = cm.base.trim();
+    const targetBase = explicitBase ?? manifestBase;
+    if (targetBase && targetBase.replace(/^origin\//, '') !== cmBase.replace(/^origin\//, '')) {
+      throw new BriefError(`continuity-bounded manifest base mismatch on render (expected ${cmBase}, got ${targetBase}); start a fresh pass`);
+    }
   }
   const renderBaseFlag = explicitBase ?? manifestBase;
   let resolvedBaseCache: { branch: string; summaryBase: string | null; untrustedFallback?: boolean } | undefined;
@@ -324,19 +341,21 @@ function render(): number {
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
-  if (renderManifest && renderPin) assertContinuityManifestPinned(renderManifest, renderRoot, 'render post-gate');
+  if (renderPin) assertAllContinuityPins('render post-gate');
   const name = flag('--name');
   const diffBase = flag('--diff-base');
-  if (renderManifest?.continuity_bounded_diff === true && diffBase) {
+  if (continuityRenderManifests.length > 0 && diffBase) {
     const rKey = readerKey(role, name);
-    const mfReader = renderManifest.readers.find(x => x.reader === rKey);
-    const expectedDb = (role === 'adversarial-native' || role === 'outside-voice')
-      ? (renderManifest.bound_merge_base ?? renderManifest.diff_base)
-      : (mfReader ? (mfReader.diff_base ?? renderManifest.diff_base) : renderManifest.diff_base);
     const reqDb = git(['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`])?.trim().toLowerCase();
-    const mfDb = git(['rev-parse', '--verify', '--quiet', `${expectedDb}^{commit}`])?.trim().toLowerCase();
-    if (!reqDb || !mfDb || reqDb !== mfDb) {
-      throw new BriefError(`continuity-bounded manifest diff_base mismatch on render (expected ${expectedDb}, got ${diffBase}); start a fresh pass`);
+    for (const cm of continuityRenderManifests) {
+      const mfReader = cm.readers.find(x => x.reader === rKey);
+      const expectedDb = (role === 'adversarial-native' || role === 'outside-voice')
+        ? (cm.bound_merge_base ?? cm.diff_base)
+        : (mfReader ? (mfReader.diff_base ?? cm.diff_base) : cm.diff_base);
+      const mfDb = git(['rev-parse', '--verify', '--quiet', `${expectedDb}^{commit}`])?.trim().toLowerCase();
+      if (!reqDb || !mfDb || reqDb !== mfDb) {
+        throw new BriefError(`continuity-bounded manifest diff_base mismatch on render (expected ${expectedDb}, got ${diffBase}); start a fresh pass`);
+      }
     }
   }
   const rawChecklist = flag('--checklist');
@@ -379,7 +398,7 @@ function render(): number {
       if (role === 'outside-voice') diff = branchDiff(diffBase, sel, renderPin?.head);
     }
     if (diff !== undefined) {
-      if (renderManifest && renderPin) assertContinuityManifestPinned(renderManifest, renderRoot, 'render pre-diff-write');
+      if (renderPin) assertAllContinuityPins('render pre-diff-write');
       const f = path.join(outAbs, 'outside-voice.diff');
       const s = sliceDiff(diff, REVIEW_DIFF_MAX_BYTES);
       pendingDiffWrite = { file: f, text: s.text };
@@ -404,8 +423,8 @@ function render(): number {
     const t0 = checkoutTree(workdir);
     if (!t0) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
     tree = t0;
-    if (renderManifest && renderPin) {
-      assertContinuityManifestPinned(renderManifest, renderRoot, 'render post-render');
+    if (renderPin) {
+      assertAllContinuityPins('render post-render');
       if (tree.split(/\s+/)[0]?.toLowerCase() !== renderPin.tree) {
         throw new BriefError(`continuity-bounded render ${readerKey(role, name)} saw drifted tree; start a fresh pass`);
       }
@@ -956,7 +975,7 @@ function pass(): number {
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
-  const voicesCovered = planArgs.includes('--adversarial-ran');
+  const voicesCovered = !continuityPin && planArgs.includes('--adversarial-ran');
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
