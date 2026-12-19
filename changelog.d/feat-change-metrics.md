@@ -1,0 +1,1 @@
+- Add read-only linked-objective change metrics (`lib/change-metrics.ts`) and the `gstack-review-continuity metrics` subcommand with strict `canonicalRemote()` repo matching, fail-closed single-chain lineage, observational non-monotonic shadow reads, disjoint 3-way timing, and competing-outcome summary stats.
