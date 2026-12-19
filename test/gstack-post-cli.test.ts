@@ -11,6 +11,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { CAPY_LAUNCH_MARKERS } from "../scripts/lib/shard-engine";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const POST = path.join(ROOT, "bin", "gstack-post");
@@ -45,9 +46,11 @@ function calls(log: string, name: string) {
 
 function post(args: string[], extraEnv: Record<string, string> = {}) {
   const log = fs.mkdtempSync(path.join(tmp, "log-"));
+  const ambient: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of CAPY_LAUNCH_MARKERS) delete ambient[name];
   const r = spawnSync(process.execPath, [POST, ...args], {
     cwd: repo, encoding: "utf8", timeout: 30_000,
-    env: { ...process.env, ...gitEnv, PATH: `${stubs}${path.delimiter}${process.env.PATH}`, STUB_LOG: log, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, ...extraEnv },
+    env: { ...ambient, ...gitEnv, PATH: `${stubs}${path.delimiter}${process.env.PATH}`, STUB_LOG: log, GSTACK_STATE_ROOT: state, GSTACK_HOME: state, ...extraEnv },
   });
   return { ...r, log };
 }

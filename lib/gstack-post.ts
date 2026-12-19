@@ -819,9 +819,14 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
       return plainBody({ ...env, out: env.err }, folded, policy, () => undefined) ? EXIT.posted : EXIT.plainTitle;
     }
-    if (isLabSession(env.hostEnv ?? process.env)) {
+    const hostEnv = env.hostEnv ?? process.env;
+    if (isLabSession(hostEnv)) {
       env.err(`gstack-post ${req.op}: LAB_PR_MUTATION_REFUSED: refusing remote GitHub/GitLab mutation from an experimental lab session; roll back to stable gstack before posting to shared PRs or issues\n`);
       return EXIT.cliFailed;
+    }
+    if (req.op === "pr-create" && hostEnv.GSTACK_SESSION_KIND === "unattended") {
+      env.err("gstack-post pr-create: refused in unattended session (UNATTENDED_SHIP: no push, no new PR); hand off via Step 18-H so the parent opens the PR. Nothing was posted.\n");
+      return EXIT.refused;
     }
     const remote = resolveRemote(env, req.host);
     if (req.op === "reply" && remote.kind !== "github") throw new UsageError("reply is supported on GitHub only");

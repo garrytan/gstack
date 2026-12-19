@@ -10,6 +10,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { CAPY_LAUNCH_MARKERS } from "../scripts/lib/shard-engine";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const EARLY = path.join(ROOT, "bin", "gstack-greptile-early");
@@ -23,7 +24,9 @@ function repo(files: Record<string, string>) {
   fs.mkdirSync(stubs);
   fs.mkdirSync(log);
   fs.writeFileSync(path.join(tmp, "gitconfig"), "");
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmp, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GSTACK_HOME: path.join(dir, ".state"), PATH: `${stubs}${path.delimiter}${process.env.PATH}` };
+  const ambient: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of CAPY_LAUNCH_MARKERS) delete ambient[name];
+  const env = { ...ambient, GIT_CONFIG_GLOBAL: path.join(tmp, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GSTACK_HOME: path.join(dir, ".state"), PATH: `${stubs}${path.delimiter}${process.env.PATH}` };
   for (const args of [["init", "-q", "-b", "feature/x"], ["remote", "add", "origin", "https://github.com/acme/widget.git"]]) {
     spawnSync("git", args, { cwd: dir, env, timeout: 10_000 });
   }

@@ -39,7 +39,7 @@ const runs = (f: ShipFx) => { const p = path.join(f.root, 'free-runs'); return f
 function behind(baseFiles: Record<string, string> = { 'src/c.ts': 'export const c = 3;\n' }): ShipFx {
   const f = shipFixture(BASE, FEAT);
   fixtures.push(f);
-  expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+  expect((f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'])).status).toBe(0);
   f.advanceBase(baseFiles);
   expect(f.git('fetch', '-q', 'origin', 'main').status).toBe(0);
   return f;
@@ -128,7 +128,7 @@ describe('accept carries a run whose base moved when the pull request\'s own cha
     const earlier = sha(f, 'HEAD');
     f.write({ 'src/d.ts': 'export const d = 4;\n' });
     f.commit('second feat commit');
-    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+    expect((f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'])).status).toBe(0);
     prRun(f, mergeCommit(f, earlier));
     const out = f.run(path.join(BIN, 'gstack-ci-carry'), ['find', '--base', 'main']).stdout;
     expect(out).toContain('it does not count for the head: merge commit ');

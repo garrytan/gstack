@@ -2840,7 +2840,7 @@ origin cannot be reached, from its local stable ref and release tags.
 ### `PUSH_REFUSED`
 
 **Meaning.** `gstack-ship-release push` stopped before `git push` ran and
-ended with `PUSH: failed reason=PUSH_REFUSED`: a usage error, HEAD on another
+ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
 guards, or a never-pushed branch name that is not plain words. Nothing was
