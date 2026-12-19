@@ -102,7 +102,7 @@ function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Reco
   return { matched: resolvedOk && DERIVED_CHECK_KEYS.every(k => (requireAll ? row[k] === derived[k] : (row[k] === undefined || row[k] === null || row[k] === derived[k]))) ? stamped : null, derived };
 }
 
-export function hydrateRowFindings(row: Record<string, unknown>, ctx?: { stateRoot?: string; cwd?: string; enforceContainment?: boolean; requireAllDerivedKeys?: boolean; allowHydratedFrom?: boolean; requireSha256?: boolean }): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string } {
+export function hydrateRowFindings(row: Record<string, unknown>, ctx?: { stateRoot?: string; cwd?: string; enforceContainment?: boolean; requireAllDerivedKeys?: boolean; allowHydratedFrom?: boolean; requireSha256?: boolean; verifySha256?: boolean }): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string } {
   if (typeof row.findings_file !== 'string' || !row.findings_file.trim()) return { ok: false, reason: 'findings_file_invalid', detail: 'findings_file is empty or invalid' }; if (row.status_source !== 'derived') return { ok: false, reason: 'findings_file_not_derived', detail: 'findings_file requires status_source=derived' };
   const hydratedFrom = ctx?.allowHydratedFrom === true && typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
   if (Array.isArray(row.findings) && row.findings.length > 0 && !hydratedFrom) return { ok: false, reason: 'hybrid_derived_findings_row', detail: 'row carries both inline findings and findings_file' };
@@ -115,7 +115,7 @@ export function hydrateRowFindings(row: Record<string, unknown>, ctx?: { stateRo
     try { const real = fs.realpathSync(filePath); if (!roots.some(r => { try { return isContained(fs.realpathSync(r), real); } catch { return false; } })) return { ok: false, reason: 'findings_file_escapes_roots', detail: `findings_file ${rawFp} escapes allowed roots` }; } catch { return { ok: false, reason: 'findings_file_unreadable', detail: `its findings file ${rawFp} is unreadable` }; }
   }
   let rawBuf: Buffer; try { rawBuf = fs.readFileSync(filePath); } catch (e: any) { return { ok: false, reason: 'findings_file_unreadable', detail: `its findings file ${rawFp} is unreadable (${e?.code ?? e?.message})` }; }
-  const badDigest = (row.findings_sha256 !== undefined || ctx?.requireSha256 === true)
+  const badDigest = ctx?.verifySha256 !== false && (row.findings_sha256 !== undefined || ctx?.requireSha256 === true)
     ? (typeof row.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.findings_sha256.trim()) ? { ok: false as const, reason: 'findings_file_digest_invalid', detail: `its findings file ${rawFp} has invalid findings_sha256` } : createHash('sha256').update(rawBuf).digest('hex') !== row.findings_sha256.trim().toLowerCase() ? { ok: false as const, reason: 'findings_file_digest_mismatch', detail: `its findings file ${rawFp} digest no longer matches findings_sha256` } : null) : null;
   if (ctx?.requireAllDerivedKeys !== true && badDigest) return badDigest;
   const rows: Array<Record<string, unknown>> = [];

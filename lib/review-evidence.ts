@@ -517,7 +517,7 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     delete rec.findings_from;
     delete rec.findings_unread;
     if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
-    const h = hydrateRowFindings(rec, { enforceContainment: false, requireAllDerivedKeys: true });
+    const h = hydrateRowFindings(rec, { enforceContainment: false, requireAllDerivedKeys: true, verifySha256: rec.status === 'clean' });
     if (!h.ok) { rec.findings_unread = h.detail; continue; }
     rec.findings = h.findings;
     rec.findings_from = rec.findings_file;
