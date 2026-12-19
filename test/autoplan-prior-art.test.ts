@@ -806,5 +806,37 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     const revNext = runAutoplan(['next', '--out', outRev]);
     expect(revNext.status).toBe(3);
     expect(revNext.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED');
+
+    // HTTP cells with trailing status text ("200 OK", "HTTP 200", "200 (cached)") pass verified_live, while "504 Gateway Timeout" fails
+    const httpTextPlan = writePlan(
+      'http-status-text-plan.md',
+      [
+        '# Session Revocation Engine',
+        '',
+        '## Implementation plan',
+        'Add backend auth token revocation worker touching src/auth/revoke.ts.',
+        '',
+        '## Prior art & build-vs-reuse',
+        '',
+        '### Live verification',
+        '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+        '|---|---|---|---|---|---|---|',
+        '| rfc-7009 | spec_or_doc | verified_live | https://www.rfc-editor.org/rfc/rfc7009 | 200 OK | no | - |',
+        '| oauth-lib | repo_license | verified_live | https://api.github.com/repos/example/oauth | HTTP 200 (cached) | no | default_branch=main checked_branch=main license.spdx_id=MIT |',
+        '| vendor-doc | spec_or_doc | failed_fetch | https://example.org/doc | 504 Gateway Timeout | no | - |',
+      ].join('\n'),
+    );
+    const okHttpText = runAutoplan(['prior-art', 'check', '--plan', httpTextPlan]);
+    expect(okHttpText.status, okHttpText.stderr).toBe(0);
+    expect(okHttpText.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep verified_rows=3');
+
+    // Real `gstack-autoplan revise` refuses a Deep plan revised to an invalid prior-art section BEFORE committing
+    const outDirectRev = path.join(TMP, 'deep-direct-revise-refusal');
+    expect(runAutoplan(['next', '--out', outDirectRev, '--plan', httpTextPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']).status).toBe(0);
+    const badRevisedFile = writePlan('bad-revised-with-record.md', fs.readFileSync(backtickPlan, 'utf8') + '\n\n## Review record\n');
+    const directRev = runAutoplan(['revise', '--out', outDirectRev, '--plan', badRevisedFile]);
+    expect(directRev.status).toBe(3);
+    expect(directRev.stderr).toContain('PLAN_SECTIONS_INVALID');
+    expect(directRev.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED');
   });
 });

@@ -35,6 +35,8 @@ import { normalizeRevision, reviewHash, scaffold } from './autoplan-plan-text';
 import { parseScopeTokens } from './autoplan-scope';
 import { PHASES, detectScope, extractHeading, phaseOrder, type Phase, type ScopeFlags } from './autoplan-prompts';
 import { escalateCrossfirePlan, isOffline } from './autoplan-crossfire';
+import { classifyPriorArtNeed, formatPriorArtLine } from './autoplan-prior-art';
+import { formatPriorArtCheckLines, inspectPlanPriorArt } from './autoplan-prior-art-cli';
 import { hasUnansweredCoverageDegradation } from './autoplan-gate-crossfire';
 import { FILES, RunError, allPhaseRows, journal, now, pendingAmendments, readDecisions, readJournal, readState, seatsOf, voiceRows, writeState, type RunState } from './autoplan-state';
 import { outsideConsent } from './outside-consent';
@@ -43,6 +45,20 @@ export interface ReviseOptions { out: string; plan?: string; incorporates?: stri
 export interface ReviseResult { state: RunState; reopened: Phase[]; lines: string[] }
 
 const amendmentLine = (state: RunState) => `AMENDMENTS: pending=${pendingAmendments(state).map(a => a.decision).join(',') || 'none'}`;
+
+function revalidatePriorArtOnRevise(state: RunState, detected: RunState['scope'], text: string, staging: string): void {
+  if (!state.crossfire) return;
+  const revScope = { ...detected, ui: detected.ui || state.scope.ui, dx: detected.dx || state.scope.dx };
+  const revPriorArt = classifyPriorArtNeed({ kind: state.lean?.kind, scope: revScope, crossfire: state.crossfire, planText: text });
+  const revPriorArtCheck = revPriorArt.required ? inspectPlanPriorArt(text, revPriorArt) : undefined;
+  if (revPriorArtCheck?.status === 'invalid' && revPriorArt.tier === 'deep') {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw new RunError('PLAN_SECTIONS_INVALID', `Phase 0.25 prior-art check failed (${revPriorArtCheck.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(revPriorArt), ...formatPriorArtCheckLines(revPriorArtCheck)] });
+  }
+  state.prior_art = revPriorArt;
+  if (revPriorArtCheck) state.prior_art_check = revPriorArtCheck;
+  else delete state.prior_art_check;
+}
 
 /** Whether the run's first plan had no section headings, so init reviewed it whole: the restore point holds its exact bytes. */
 function firstPlanBare(state: RunState): boolean {
@@ -219,6 +235,7 @@ export function reviseRun(o: ReviseOptions): ReviseResult {
     if (opened.includes('eng') && [...merged].some(p => p !== 'eng')) merged.add('eng');
     touched = state.phase_order.filter(p => merged.has(p));
   }
+  revalidatePriorArtOnRevise(state, detected, text, staging);
   const highRiskNoQuiet = state.crossfire?.size_risk === 'high_risk_irreversible';
   // Below-High decisions only, every touched phase closed, nothing newly in scope (no added phase, docs-only still holds): the edit is theirs, so no re-review.
   const severities = incorporates.map(id => [id, decisionSeverity(state, id)] as const);

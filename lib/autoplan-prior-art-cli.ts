@@ -152,9 +152,9 @@ function parseVerificationTables(tables: readonly GfmTable[]): VerificationRecor
       const httpRaw = idxHttp >= 0 ? stripCell(r[idxHttp] ?? '').toLowerCase() : '';
       const httpOk = !httpRaw || httpRaw === '-'
         ? undefined
-        : /^(?:2\d\d|ok|true|yes)$/.test(httpRaw)
+        : /^(?:http\s+)?2\d\d(?:\b|$)|^(?:ok|true|yes)$/.test(httpRaw)
           ? true
-          : /^(?:[45]\d\d|fail|failed|false|no|timeout|error)$/.test(httpRaw)
+          : /^(?:http\s+)?[45]\d\d(?:\b|$)|^(?:fail|failed|false|no|timeout|error)\b/.test(httpRaw)
             ? false
             : undefined;
       const specRaw = idxSpec >= 0 ? stripCell(r[idxSpec] ?? '').toLowerCase() : '';
