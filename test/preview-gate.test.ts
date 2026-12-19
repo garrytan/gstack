@@ -64,10 +64,17 @@ function startMockUpstream(label: string): {
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
-    fetch(req: Request): Response {
+    async fetch(req: Request): Promise<Response> {
       const u = new URL(req.url);
       seenCookies.push(req.headers.get('cookie'));
       seenPaths.push(`${req.method} ${u.pathname}${u.search}`);
+      if (u.pathname === '/api/echo' && req.method === 'POST') {
+        const bodyText = await req.text();
+        return new Response(JSON.stringify({ app: label, echoed: bodyText }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
       if (u.pathname === '/api/ping') {
         const headers = new Headers({ 'content-type': 'application/json' });
         headers.append('set-cookie', 'app_ok=1; Path=/');
@@ -596,6 +603,8 @@ describe('crash recovery, concurrency rollback, fail-closed locks/symlinks, publ
 
     expect(runCli(['--help'], false).status).toBe(0);
     expect(runCli(['stage', '--upstream', up.url, '--access_mode', 'public']).status).toBe(2);
+    expect(runCli(['stage', '--upstream', up.url, '--expected-generation', '']).status).toBe(2);
+    expect(runCli(['stage', '--upstream', up.url, '--expected-generation', '   ']).status).toBe(2);
 
     const badPublic = runCli(['stage', '--upstream', up.url, '--access-mode', 'public', '--local-only', '--json']);
     expect(badPublic.status).toBe(3);
@@ -624,5 +633,292 @@ describe('crash recovery, concurrency rollback, fail-closed locks/symlinks, publ
     const tdJson = JSON.parse(runCli(['teardown', '--local-only', '--json']).stdout);
     expect(tdJson.result.revoked_revs).toEqual([1]);
     expect(tdJson.revocation_notice).toBe(REVOCATION_POLICY_NOTICE);
+  });
+});
+
+describe('Pass 2 state-matrix cells, shared-handle cutover, concurrency, schema validation, and HTTP branches', () => {
+  test('port_published x reconcile and port_published x teardown cells both heal cleanly', async () => {
+    // Cell 1: port_published x reconcile
+    const stateDir1 = makeTempStateDir();
+    const up1 = startMockUpstream('CELL_R1');
+    const up2 = startMockUpstream('CELL_R2');
+    const live1 = new Map<string, number>();
+    let seq1 = 0;
+    const basePub1: PortPublisher = {
+      async publish(req) {
+        const handle = `cell1-${++seq1}-rev-${req.rev}`;
+        live1.set(handle, req.rev);
+        return { handle, url: `http://127.0.0.1:${req.port}`, accessMode: assertPrivateAccessMode(req.accessMode) };
+      },
+      async unpublish(handle) { live1.delete(handle); },
+      async listPublished() { return [...live1.entries()].map(([handle, rev]) => ({ handle, rev })); },
+    };
+
+    stageRevision({ stateDir: stateDir1, upstreamUrl: up1.url, gatePort: 42101 });
+    const c1 = await confirmCutover({ stateDir: stateDir1, rev: 1, publisher: basePub1 });
+    stageRevision({ stateDir: stateDir1, upstreamUrl: up2.url, gatePort: 42101 });
+    const failOldUnpub1: PortPublisher = {
+      publish: (r) => basePub1.publish(r),
+      async unpublish(h, rev) {
+        if (h === c1.publishHandle) throw new Error('prior unpublish failed');
+        return basePub1.unpublish(h, rev);
+      },
+      listPublished: () => basePub1.listPublished!(),
+    };
+    await expect(confirmCutover({ stateDir: stateDir1, rev: 2, publisher: failOldUnpub1 })).rejects.toThrow('prior unpublish failed');
+    expect(readPreviewState(stateDir1).pendingCutover?.phase).toBe('port_published');
+    expect(live1.size).toBe(2);
+
+    const rec = await reconcileGate({ stateDir: stateDir1, publisher: basePub1 });
+    expect(rec.reconciled).toBe(true);
+    expect(rec.activeRev).toBe(2);
+    expect(rec.state.pendingCutover).toBeNull();
+    expect(rec.state.revisions['1']?.unpublishedAt).toBeDefined();
+    expect(live1.size).toBe(1);
+    expect([...live1.values()]).toEqual([2]);
+
+    // Cell 2: port_published x teardown
+    const stateDir2 = makeTempStateDir();
+    const live2 = new Map<string, number>();
+    let seq2 = 0;
+    const basePub2: PortPublisher = {
+      async publish(req) {
+        const handle = `cell2-${++seq2}-rev-${req.rev}`;
+        live2.set(handle, req.rev);
+        return { handle, url: `http://127.0.0.1:${req.port}`, accessMode: assertPrivateAccessMode(req.accessMode) };
+      },
+      async unpublish(handle) { live2.delete(handle); },
+      async listPublished() { return [...live2.entries()].map(([handle, rev]) => ({ handle, rev })); },
+    };
+
+    stageRevision({ stateDir: stateDir2, upstreamUrl: up1.url, gatePort: 42102 });
+    const c2a = await confirmCutover({ stateDir: stateDir2, rev: 1, publisher: basePub2 });
+    stageRevision({ stateDir: stateDir2, upstreamUrl: up2.url, gatePort: 42102 });
+    const failOldUnpub2: PortPublisher = {
+      publish: (r) => basePub2.publish(r),
+      async unpublish(h, rev) {
+        if (h === c2a.publishHandle) throw new Error('prior unpublish failed 2');
+        return basePub2.unpublish(h, rev);
+      },
+      listPublished: () => basePub2.listPublished!(),
+    };
+    await expect(confirmCutover({ stateDir: stateDir2, rev: 2, publisher: failOldUnpub2 })).rejects.toThrow('prior unpublish failed 2');
+    expect(readPreviewState(stateDir2).pendingCutover?.phase).toBe('port_published');
+    expect(live2.size).toBe(2);
+
+    const torn = await teardownGate({ stateDir: stateDir2, publisher: basePub2 });
+    expect(torn.state.activeRev).toBeNull();
+    expect(torn.state.pendingCutover).toBeNull();
+    expect(live2.size).toBe(0);
+    expect(torn.state.revisions['1']?.unpublishedAt).toBeDefined();
+    expect(torn.state.revisions['2']?.unpublishedAt).toBeDefined();
+    expect(torn.state.revisions['2']?.status).toBe('revoked');
+  });
+
+  test('reused port-keyed publish handle transfers ownership cleanly across cutovers and reconcile', async () => {
+    const stateDir = makeTempStateDir();
+    const up = startMockUpstream('SHARED_HANDLE');
+    const live = new Map<string, number>();
+    const sharedPub: PortPublisher = {
+      async publish(req) {
+        const handle = `port-${req.port}`;
+        live.set(handle, req.rev);
+        return { handle, url: `http://127.0.0.1:${req.port}`, accessMode: assertPrivateAccessMode(req.accessMode) };
+      },
+      async unpublish(handle) { live.delete(handle); },
+      async listPublished() { return [...live.entries()].map(([handle, rev]) => ({ handle, rev })); },
+    };
+
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42200 });
+    await confirmCutover({ stateDir, rev: 1, publisher: sharedPub });
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42200 });
+    const c2 = await confirmCutover({ stateDir, rev: 2, publisher: sharedPub });
+    expect(c2.publishHandle).toBe('port-42200');
+    expect(c2.unpublishedPrevious).toBe(false);
+    expect(c2.state.revisions['1']?.unpublishedAt).toBeDefined();
+    expect(live.size).toBe(1);
+
+    // Rev 3 MUST NOT wedge with VOICE_PREVIEW_RECONCILE_NEEDED
+    const s3 = stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42200 });
+    expect(s3.rev).toBe(3);
+    const c3 = await confirmCutover({ stateDir, rev: 3, publisher: sharedPub });
+    expect(c3.state.revisions['2']?.unpublishedAt).toBeDefined();
+    expect(live.size).toBe(1);
+
+    // Reconcile heals a crashed port_published state with a reused handle without unpublishing the live handle
+    const disk = readPreviewState(stateDir);
+    delete disk.revisions['2']!.unpublishedAt;
+    disk.pendingCutover = {
+      fromRev: 2, toRev: 3, phase: 'port_published', startedAt: Date.now(),
+      oldPublishHandle: 'port-42200', newPublishHandle: 'port-42200',
+    };
+    fs.writeFileSync(path.join(stateDir, STATE_FILE), JSON.stringify(disk, null, 2), { mode: 0o600 });
+    const rec = await reconcileGate({ stateDir, publisher: sharedPub });
+    expect(rec.activeRev).toBe(3);
+    expect(rec.state.pendingCutover).toBeNull();
+    expect(rec.state.revisions['2']?.unpublishedAt).toBeDefined();
+    expect(live.has('port-42200')).toBe(true);
+    expect(stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42200 }).rev).toBe(4);
+  });
+
+  test('confirmCutover rolls back handle on concurrent reconcileGate during Step 2, and failed teardown preserves pendingCutover fence', async () => {
+    const stateDir = makeTempStateDir();
+    const up = startMockUpstream('RACE_APP');
+    const live = new Map<string, number>();
+    let seq = 0;
+    const uniquePub: PortPublisher = {
+      async publish(req) {
+        const handle = `race-${++seq}-rev-${req.rev}`;
+        live.set(handle, req.rev);
+        return { handle, url: `http://127.0.0.1:${req.port}`, accessMode: assertPrivateAccessMode(req.accessMode) };
+      },
+      async unpublish(handle) { live.delete(handle); },
+      async listPublished() { return [...live.entries()].map(([handle, rev]) => ({ handle, rev })); },
+    };
+
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42300 });
+    await confirmCutover({ stateDir, rev: 1, publisher: uniquePub });
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42300 });
+
+    // Reconcile advances the cutover while confirmCutover is inside Step 2 publisher.publish()
+    const pubWithReconcileRace: PortPublisher = {
+      async publish(req) {
+        await reconcileGate({ stateDir, publisher: uniquePub });
+        return uniquePub.publish(req);
+      },
+      unpublish: (h, r) => uniquePub.unpublish(h, r),
+      listPublished: () => uniquePub.listPublished!(),
+    };
+    await expect(confirmCutover({ stateDir, rev: 2, publisher: pubWithReconcileRace })).rejects.toMatchObject({
+      code: 'VOICE_PREVIEW_CAS_CONFLICT',
+    });
+    expect(live.size).toBe(1);
+    expect(readPreviewState(stateDir).activeRev).toBe(2);
+
+    // Crash confirmCutover after remote publish (unrecorded handle), then fail teardownGate unpublish & listPublished
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42300 });
+    const crashAfterPub: PortPublisher = {
+      async publish(req) {
+        await uniquePub.publish(req);
+        throw new Error('crash after remote publish');
+      },
+      unpublish: (h, r) => uniquePub.unpublish(h, r),
+      listPublished: () => uniquePub.listPublished!(),
+    };
+    await expect(confirmCutover({ stateDir, rev: 3, publisher: crashAfterPub })).rejects.toThrow('crash after remote publish');
+
+    const failListPub: PortPublisher = {
+      publish: (r) => uniquePub.publish(r),
+      unpublish: (h, r) => uniquePub.unpublish(h, r),
+      listPublished: async () => { throw new Error('listPublished outage'); },
+    };
+    await expect(teardownGate({ stateDir, publisher: failListPub })).rejects.toThrow('listPublished outage');
+    expect(readPreviewState(stateDir).pendingCutover).not.toBeNull();
+    expect(() => stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42300 })).toThrow(/VOICE_PREVIEW_RECONCILE_NEEDED/);
+
+    // Now fail unpublish on the unrecorded remote handle: pendingCutover MUST still stay non-null
+    const failRemoteUnpub: PortPublisher = {
+      publish: (r) => uniquePub.publish(r),
+      unpublish: async () => { throw new Error('remote unpublish outage'); },
+      listPublished: () => uniquePub.listPublished!(),
+    };
+    await expect(teardownGate({ stateDir, publisher: failRemoteUnpub })).rejects.toThrow('remote unpublish outage');
+    expect(readPreviewState(stateDir).pendingCutover).not.toBeNull();
+    expect(() => stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42300 })).toThrow(/VOICE_PREVIEW_RECONCILE_NEEDED/);
+
+    // Recovery teardown clears everything cleanly
+    const recovered = await teardownGate({ stateDir, publisher: uniquePub });
+    expect(recovered.state.pendingCutover).toBeNull();
+    expect(live.size).toBe(0);
+    expect(stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42300 }).rev).toBe(4);
+  });
+
+  test('readPreviewState fails closed on malformed consumedTokens, activeRev, pendingCutover, or tampered public accessMode', () => {
+    const stateDir = makeTempStateDir();
+    const up = startMockUpstream('SCHEMA_APP');
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: 42400 });
+    const baseline = JSON.parse(fs.readFileSync(path.join(stateDir, STATE_FILE), 'utf8'));
+
+    const writeTampered = (patch: Record<string, unknown>) => {
+      fs.writeFileSync(path.join(stateDir, STATE_FILE), JSON.stringify({ ...baseline, ...patch }), { mode: 0o600 });
+    };
+
+    writeTampered({ consumedTokens: null });
+    expect(() => readPreviewState(stateDir)).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+
+    writeTampered({ consumedTokens: { bad: 'not-a-number' } });
+    expect(() => readPreviewState(stateDir)).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+
+    writeTampered({ activeRev: '1' });
+    expect(() => readPreviewState(stateDir)).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+
+    writeTampered({ pendingCutover: { phase: 'bogus', toRev: 1, fromRev: null, startedAt: 1 } });
+    expect(() => readPreviewState(stateDir)).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+
+    const badRev = structuredClone(baseline.revisions);
+    badRev['1'].accessMode = 'public';
+    writeTampered({ revisions: badRev });
+    expect(() => readPreviewState(stateDir)).toThrow(/VOICE_PREVIEW_PUBLIC_FORBIDDEN/);
+  });
+
+  test('proxy forwards POST bodies, rejects >10MB with 413, returns 503 on stopped upstream, serves /__preview/shell with embed chrome suppression, and reconcile expires past-TTL activeRev', async () => {
+    const stateDir = makeTempStateDir();
+    const up = startMockUpstream('BRANCH_APP');
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+    const live = new Map<string, number>();
+    const pub = createLocalPortPublisher(live);
+
+    const gate = startTrackedGate({ stateDir, now });
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: gate.port, ttlMs: 60_000, now });
+    await confirmCutover({ stateDir, rev: 1, publisher: pub, now });
+    const viewer = await redeemViewer(gate.baseUrl, mintRedeemToken({ stateDir, rev: 1, now }).token);
+
+    // POST body forwarding
+    const postRes = await fetch(`${gate.baseUrl}/api/echo`, {
+      method: 'POST',
+      headers: { cookie: viewer.cookieHeader, 'content-type': 'text/plain' },
+      body: 'hello-voice-preview',
+    });
+    expect(postRes.status).toBe(200);
+    expect((await postRes.json() as { echoed: string }).echoed).toBe('hello-voice-preview');
+
+    // >10MB body -> 413 Payload Too Large
+    const tooLarge = new Uint8Array(10 * 1024 * 1024 + 16);
+    const res413 = await fetch(`${gate.baseUrl}/api/echo`, {
+      method: 'POST',
+      headers: { cookie: viewer.cookieHeader, 'content-type': 'application/octet-stream' },
+      body: tooLarge,
+    });
+    expect(res413.status).toBe(413);
+
+    // /__preview/shell returns 200 with iframe to /?__preview_embed=1, and /?__preview_embed=1 suppresses chrome injection
+    const shellRes = await fetch(`${gate.baseUrl}/__preview/shell`, { headers: { cookie: viewer.cookieHeader } });
+    expect(shellRes.status).toBe(200);
+    const shellHtml = await shellRes.text();
+    expect(shellHtml).toContain('src="/?__preview_embed=1"');
+    expect(shellHtml).toContain('gstack-preview-shell-bar');
+
+    const embedRes = await fetch(`${gate.baseUrl}/?__preview_embed=1`, { headers: { cookie: viewer.cookieHeader } });
+    expect(embedRes.status).toBe(200);
+    const embedHtml = await embedRes.text();
+    expect(embedHtml).toContain('BRANCH_APP');
+    expect(embedHtml).not.toContain('gstack-preview-shell-bar');
+
+    // Stopped upstream -> 503 VOICE_PREVIEW_UNAVAILABLE
+    up.stop();
+    const downRes = await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer.cookieHeader } });
+    expect(downRes.status).toBe(503);
+    expect((await downRes.json() as { code: string }).code).toBe('VOICE_PREVIEW_UNAVAILABLE');
+
+    // reconcileGate expires an active revision past TTL and unpublishes its port
+    clock += 60_001;
+    const recExp = await reconcileGate({ stateDir, publisher: pub, now });
+    expect(recExp.reconciled).toBe(true);
+    expect(recExp.activeRev).toBeNull();
+    expect(recExp.actions).toContain('expired-active-rev-1');
+    expect(recExp.state.revisions['1']?.status).toBe('expired');
+    expect(recExp.state.revisions['1']?.unpublishedAt).toBeDefined();
+    expect(live.size).toBe(0);
   });
 });

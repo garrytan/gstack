@@ -72,8 +72,10 @@ function parseCliArgs(argv: string[]): ParsedArgs {
 
 function parseOptionalInt(raw: string | undefined, name: string): number | undefined {
   if (raw === undefined) return undefined;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) throw new Error(`${name} must be a non-negative integer`);
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) throw new Error(`${name} must be a non-negative integer`);
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n)) throw new Error(`${name} must be a non-negative integer`);
   return n;
 }
 
