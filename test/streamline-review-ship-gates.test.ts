@@ -3118,4 +3118,75 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(last.outside_provider).toBeUndefined();
     }
   }, 60_000);
+
+  test('Pass 16 regressions: cross-repo --repo hold/slug isolation, readBranchRoundSummary same-head scoped/read_only/voice guard, and unchanged-tree empty-commit stop preservation', () => {
+    // 1. Cross-repo checkOutsideRepoHoldsAndStops honors explicit --repo over cwd and ambient GSTACK_PROJECT_SLUG for holds & stops
+    {
+      const fA = makeRepo('feat/shared-branch');
+      const sumA = readBranchRoundSummary(fA.repo, fA.env, { base: 'main' })!;
+      const stateRoot = path.dirname(path.dirname(path.dirname(sumA.review_log)));
+      const addB = runBin(fA.repo, 'gstack-approvals', [
+        'add', '--branch', 'feat/shared-branch', '--ask', 'ship repoB?', '--words', 'hold repoB', '--by', 'Owner', '--scope', 'ship_hold', '--outcome', 'rejected',
+      ], { ...fA.env, GSTACK_PROJECT_SLUG: 'owner-repob' });
+      expect(addB.status, addB.stdout + addB.stderr).toBe(0);
+      const holdIdB = /APPROVAL_RECORDED:\s+(a-[0-9a-f]+)/.exec(addB.stdout)?.[1] ?? '';
+      expect(holdIdB).toMatch(/^a-/);
+      const ambientEnv = { ...fA.env, GSTACK_PROJECT_SLUG: sumA.slug };
+      const chkB = checkOutsideRepoHoldsAndStops(fA.repo, ambientEnv, { branch: 'feat/shared-branch', requireResolvedBranch: true, repo: 'owner/repob' });
+      expect(chkB.blocked).toBe(true);
+      if (chkB.blocked) expect(chkB.reason).toContain(holdIdB);
+
+      // Hold on repoA must NOT falsely block unrelated owner/repoc
+      const addA = runBin(fA.repo, 'gstack-approvals', [
+        'add', '--branch', 'feat/shared-branch', '--ask', 'ship repoA?', '--words', 'hold repoA', '--by', 'Owner', '--scope', 'ship_hold', '--outcome', 'rejected',
+      ], { ...fA.env, GSTACK_PROJECT_SLUG: sumA.slug });
+      expect(addA.status, addA.stdout + addA.stderr).toBe(0);
+      const chkC = checkOutsideRepoHoldsAndStops(fA.repo, ambientEnv, { branch: 'feat/shared-branch', requireResolvedBranch: true, repo: 'owner/repoc' });
+      expect(chkC.blocked).toBe(false);
+    }
+
+    // 2. readBranchRoundSummary same-head stop does NOT clear on clean scoped, read_only, or standalone voice rounds
+    {
+      const fSc = makeRepo('feat/same-head-nonfull-guard');
+      const c1 = fSc.commitFiles({ 'src/k.ts': 'export const k = 1;\n' }, 'feat: k1');
+      const sum0 = readBranchRoundSummary(fSc.repo, fSc.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      const stopAtC1 = { at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop', reason: 'stop_critical_defect', unresolved_blockers: ['src/k.ts:1:bug'], evidence_paths: [] };
+      for (const badClear of [
+        { id: 'r-scoped', round_kind: 'scoped', source: 'dispatch', head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        { id: 'r-ro', round_kind: 'full', read_only: true, source: 'dispatch', head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        { id: 'r-voice', round_kind: 'full', voices_only: true, source: 'dispatch', head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+      ]) {
+        fs.writeFileSync(sum0.file, JSON.stringify({ v: 1, branch: 'feat/same-head-nonfull-guard', slug: sum0.slug, stops: [stopAtC1], rounds: [badClear] }, null, 2));
+        const s = readBranchRoundSummary(fSc.repo, fSc.env, { base: 'main', head: c1.head })!;
+        expect(s.unresolved_blockers).toContain('src/k.ts:1:bug');
+      }
+    }
+
+    // 3. Unchanged-tree empty descendant commit (H1->H2, T1===T2) does NOT clear stop unresolved_blockers in readBranchRoundSummary or collectUnclearedAncestorStopBlockers
+    {
+      const fEmp = makeRepo('feat/unchanged-tree-stop');
+      const c1 = fEmp.commitFiles({ 'src/e.ts': 'export const e = 1;\n' }, 'feat: e1');
+      git(fEmp.repo, ['commit', '--allow-empty', '-m', 'empty commit keeping identical tree']);
+      const h2 = git(fEmp.repo, ['rev-parse', 'HEAD']);
+      const t2 = git(fEmp.repo, ['rev-parse', 'HEAD^{tree}']);
+      expect(h2).not.toBe(c1.head);
+      expect(t2).toBe(c1.tree);
+      const sum0 = readBranchRoundSummary(fEmp.repo, fEmp.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      const stopC1 = { at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop' as const, reason: 'stop_critical_defect', rounds: 1, cap: 2, unresolved_blockers: ['src/e.ts:1:bug'], evidence_paths: [] };
+      const issC1 = { id: 'r1-iss', round_kind: 'full' as const, source: 'dispatch' as const, head: c1.head, tree: c1.tree, started_at: '2026-12-18T09:59:00.000Z', completed_at: '2026-12-18T09:59:00.000Z', status: 'issues_found' as const, blocking_open: ['src/e.ts:1:bug'], evidence_paths: [] };
+      const cleanH2 = { id: 'r2-clean', round_kind: 'full' as const, source: 'dispatch' as const, head: h2, tree: t2, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'clean' as const, blocking_open: [], evidence_paths: [] };
+      fs.writeFileSync(sum0.file, JSON.stringify({ v: 1, branch: 'feat/unchanged-tree-stop', slug: sum0.slug, stops: [stopC1], rounds: [issC1, cleanH2] }, null, 2));
+      const sSum = readBranchRoundSummary(fEmp.repo, fEmp.env, { base: 'main', head: h2 })!;
+      expect(sSum.unresolved_blockers).toContain('src/e.ts:1:bug');
+      const sAnc = collectUnclearedAncestorStopBlockers(
+        fEmp.repo, fEmp.env,
+        { ...sSum, revision: { ...sSum.revision, head: h2, tree: t2 }, records: [issC1, cleanH2], stops: [stopC1] },
+        { branch: sSum.branch, slug: sSum.slug, rounds: [issC1, cleanH2], stops: [stopC1] },
+      );
+      expect(sAnc.ok).toBe(true);
+      if (sAnc.ok) expect(sAnc.entries.map(e => e.blocker)).toContain('src/e.ts:1:bug');
+    }
+  }, 60_000);
 });

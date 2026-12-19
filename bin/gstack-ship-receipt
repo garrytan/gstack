@@ -2657,11 +2657,14 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (!verifyRepoArg) return root === cwdRoot;
     return repoMatchesFlag(root, verifyRepoArg);
   };
+  const verifyRepoMismatch = Boolean(verifyRepoArg && !repoMatchesFlag(argRoot, verifyRepoArg) && !repoMatchesFlag(cwdRoot, verifyRepoArg));
   const argOwnsHead = hasRecCommit(argRoot);
   const cwdOwnsHead = hasRecCommit(cwdRoot);
   const argOwnsPr = repoOwnsPr(argRoot);
   const cwdOwnsPr = repoOwnsPr(cwdRoot);
-  const treeRoot = argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (argOwnsPr ? argRoot : (cwdOwnsPr ? cwdRoot : (cwdRoot ?? argRoot))));
+  const treeRoot = verifyRepoMismatch
+    ? null
+    : (argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (argOwnsPr ? argRoot : (cwdOwnsPr ? cwdRoot : (cwdRoot ?? argRoot)))));
   const commonDirKey = (root: string): string => {
     const cd = git(['rev-parse', '--git-common-dir'], root);
     const resolved = cd ? path.resolve(root, cd) : root;
@@ -2686,7 +2689,6 @@ function cmdVerify(rest: string[], json: boolean): number {
     ...((argOwnsHead || argOwnsPr) && argRoot ? [argRoot] : []),
     ...((cwdOwnsHead || cwdOwnsPr) && cwdRoot ? [cwdRoot] : []),
   ]);
-  const verifyRepoMismatch = Boolean(verifyRepoArg && !repoMatchesFlag(argRoot, verifyRepoArg) && !repoMatchesFlag(cwdRoot, verifyRepoArg));
   const verifyRoots = owningRoots.length > 0
     ? owningRoots
     : (requestedPr === undefined && !verifyRepoMismatch
@@ -2701,7 +2703,8 @@ function cmdVerify(rest: string[], json: boolean): number {
       }
       return { blocked: false, reason: '', blockers: [] as string[], head: recHeadStr, tree: recTreeStr ?? '', evidence_paths: [] as string[] };
     }
-    return checkOutsideRepoHoldsAndStops(treeRoot ?? process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body, ...(verifyRepoArg ? { repo: verifyRepoArg } : {}) });
+    const outsideCwd = verifyRepoMismatch ? os.tmpdir() : (treeRoot ?? process.cwd());
+    return checkOutsideRepoHoldsAndStops(outsideCwd, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body, ...(verifyRepoArg ? { repo: verifyRepoArg } : {}) });
   };
   if (headArg !== undefined) {
     const resolvedArg = (treeRoot && headArg.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${headArg}^{commit}`], treeRoot)?.toLowerCase() : null) ?? headArg.toLowerCase();

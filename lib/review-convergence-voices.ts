@@ -481,18 +481,19 @@ export function collectUnclearedAncestorStopBlockers(
     if (real.length === 0) continue;
     const sHead = s.head.toLowerCase();
     const sTree = s.tree.toLowerCase();
-    const sameTarget = sHead === head || (Boolean(tree) && sTree === tree);
+    const sameHead = sHead === head;
     let isStrictAncestor = false;
-    if (!sameTarget && SHA40_RE.test(sHead)) {
+    if (!sameHead && SHA40_RE.test(sHead)) {
       const anc = isGitAncestorStrict(cwd, sHead, head, env);
       if (!anc.ok) return { ok: false, reason: `ancestor_blocker_lineage_unverifiable (${sHead.slice(0, 12)})` };
       isStrictAncestor = anc.isAncestor;
     }
-    if (!sameTarget && !isStrictAncestor) continue;
+    const sameTreeOtherHead = !sameHead && !isStrictAncestor && Boolean(tree) && sTree === tree;
+    if (!sameHead && !isStrictAncestor && !sameTreeOtherHead) continue;
     const stopMs = Date.parse(s.at);
     let cleared = false;
     if (Number.isFinite(stopMs)) {
-      if (sameTarget) {
+      if (sameHead) {
         const latestRec = latestCompleted as Record<string, any> | undefined;
         const latestMs = latestCompleted ? Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) : Number.NaN;
         const latestEligible = Boolean(
@@ -508,7 +509,7 @@ export function collectUnclearedAncestorStopBlockers(
           latestClean
           || ((isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason)) && latestCompleted!.status === "issues_found")
         );
-      } else {
+      } else if (isStrictAncestor) {
         for (const r of authCompleted) {
           const rMs = Date.parse(r.completed_at ?? r.started_at);
           if (!Number.isFinite(rMs) || rMs < stopMs) continue;

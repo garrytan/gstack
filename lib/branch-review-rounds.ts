@@ -1097,7 +1097,17 @@ export function checkOutsideRepoHoldsAndStops(
   env: Env = process.env,
   opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head?: string; tree?: string; body?: string; repo?: string } = {},
 ): { blocked: true; reason: string; blockers: string[] } | { blocked: false } {
-  const holds = readActiveRejectedShipHolds(cwd, env, opts.branch, {
+  const rawRepoFlag = (opts.repo || '').trim().replace(/^\/+|\/+$/g, '');
+  const repoDerivedSlug = rawRepoFlag
+    ? sanitizeSlug(remoteSlug(
+        rawRepoFlag.includes('://') || rawRepoFlag.includes(':')
+          ? rawRepoFlag
+          : (rawRepoFlag.split('/').length === 2 ? `https://github.com/${rawRepoFlag}` : `https://${rawRepoFlag}`),
+      ))
+    : '';
+  const holdEnv: Env = repoDerivedSlug ? { ...env, GSTACK_PROJECT_SLUG: repoDerivedSlug } : env;
+  const holdCwd = repoDerivedSlug ? os.tmpdir() : cwd;
+  const holds = readActiveRejectedShipHolds(holdCwd, holdEnv, opts.branch, {
     requireBranch: opts.requireBranch,
     requireResolvedBranch: opts.requireResolvedBranch,
   });
@@ -1116,18 +1126,10 @@ export function checkOutsideRepoHoldsAndStops(
       blockers: [],
     };
   }
-  const rawRepoFlag = (opts.repo || '').trim().replace(/^\/+|\/+$/g, '');
-  const repoDerivedSlug = rawRepoFlag
-    ? sanitizeSlug(remoteSlug(
-        rawRepoFlag.includes('://') || rawRepoFlag.includes(':')
-          ? rawRepoFlag
-          : (rawRepoFlag.split('/').length === 2 ? `https://github.com/${rawRepoFlag}` : `https://${rawRepoFlag}`),
-      ))
-    : '';
   const localGitRoot = !rawRepoFlag ? git(cwd, ['rev-parse', '--show-toplevel']) : null;
   const localSlug = localGitRoot ? sanitizeSlug(slugFromEnvironment(resolveStateRoot(env), localGitRoot, { scope: 'repository', env }) || '') : '';
   const localBranch = localGitRoot ? (git(localGitRoot, ['branch', '--show-current']) ?? '').trim() : '';
-  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()) || repoDerivedSlug || localSlug;
+  const envSlug = repoDerivedSlug || sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()) || localSlug;
   const effBranch = opts.branch?.trim() || localBranch;
   if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
     const stateRoot = resolveStateRoot(env);
@@ -1338,26 +1340,31 @@ export function readBranchRoundSummary(
     sameHeadBlockerCache.set(key, hit);
     return hit;
   };
+  const voiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+  const isVoiceRound = (r: BranchReviewRound) => Boolean(
+    r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
+  );
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
-    const sameTarget = stop.head === targetHead || (Boolean(targetTree) && stop.tree === targetTree);
-    const ancestorStop = !sameTarget && SHA40.test(stop.head) && ancestorCheck(cwd, stop.head, targetHead) !== 'no';
-    if (!sameTarget && !ancestorStop) continue;
+    const sameHead = stop.head === targetHead;
+    const ancestorStop = !sameHead && SHA40.test(stop.head) && ancestorCheck(cwd, stop.head, targetHead) !== 'no';
+    const sameTreeOtherHead = !sameHead && !ancestorStop && Boolean(targetTree) && stop.tree === targetTree;
+    if (!sameHead && !ancestorStop && !sameTreeOtherHead) continue;
     const stopMs = Date.parse(stop.at);
     let clearedLater = false;
-    if (sameTarget) {
+    if (sameHead) {
       const latestMs = latestCompleted ? Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) : Number.NaN;
       clearedLater = Boolean(
         latestCompleted
+        && !latestCompleted.read_only
+        && latestCompleted.source !== 'stop'
+        && latestCompleted.round_kind !== 'scoped'
+        && !isVoiceRound(latestCompleted)
         && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
         && Number.isFinite(stopMs) && Number.isFinite(latestMs) && latestMs >= stopMs
         && ((isCleanWithoutOpen(latestCompleted) && !hasSameHeadBlocker(targetHead, targetTree)) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestCompleted.status === 'issues_found')),
       );
-    } else {
-      const voiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
-      const isVoiceRound = (r: BranchReviewRound) => Boolean(
-        r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
-      );
+    } else if (ancestorStop) {
       clearedLater = authCompleted.some(r => {
         if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
