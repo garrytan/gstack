@@ -5,8 +5,21 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../bun-isolation';
 import { spawnSync } from '../spawn-sync';
+import {
+  buildNamespaceExec,
+  computeMaskedHostDirs,
+  isInsideRoot,
+  isRelativeSubpath,
+  pickHostHomeSentinel,
+  probeLinuxMountNetnsIsolation,
+  probeLinuxNetnsIsolation,
+  startUnixSocketHttpBridge,
+  type EgressIsolationMode,
+  type FsIsolationMode,
+} from './sandbox-os';
 
-export type EgressIsolationMode = 'netns' | 'proxy_env';
+export type { EgressIsolationMode, FsIsolationMode };
+export { probeLinuxMountNetnsIsolation, probeLinuxNetnsIsolation };
 
 export interface IsolatedSandbox {
   workRoot: string;
@@ -15,6 +28,9 @@ export interface IsolatedSandbox {
   tmpDir: string;
   seedSha: string;
   egressIsolation: EgressIsolationMode;
+  fsIsolation: FsIsolationMode;
+  maskedHostDirs: string[];
+  forbiddenCheckoutRoot?: string;
   cleanup: () => void;
 }
 
@@ -23,8 +39,12 @@ export interface IsolationCanaryResult {
   leakedEnvKeys: string[];
   homeMatchesSandbox: boolean;
   hostHomeInvisible: boolean;
+  hostCheckoutInvisible: boolean;
+  probedHostHomeSentinel: string | null;
+  probedCheckoutSentinel: string | null;
   egressBlocked: boolean;
   egressIsolation: EgressIsolationMode;
+  fsIsolation: FsIsolationMode;
   egressError: string;
   canaryServerHits: number;
 }
@@ -33,6 +53,7 @@ export interface FixtureServerHandle {
   port: number;
   url: string;
   pid: number;
+  isolationMode: 'mntns+netns' | 'host_loopback';
   stop: () => Promise<void>;
 }
 
@@ -111,22 +132,6 @@ const DEFAULT_CANARY_KEYS = [
   'UBICLOUD_API_KEY',
 ];
 
-let cachedNetnsProbe: boolean | null = null;
-
-export function probeLinuxNetnsIsolation(): boolean {
-  if (cachedNetnsProbe !== null) return cachedNetnsProbe;
-  if (process.platform !== 'linux') {
-    cachedNetnsProbe = false;
-    return false;
-  }
-  const probe = spawnSync('unshare', ['-rn', 'true'], {
-    encoding: 'utf8',
-    timeout: 3000,
-  });
-  cachedNetnsProbe = probe.status === 0 && !probe.error;
-  return cachedNetnsProbe;
-}
-
 export function buildScrubbedEnv(
   sandboxHome: string,
   sandboxTmp: string,
@@ -170,16 +175,6 @@ export function buildScrubbedEnv(
   return clean;
 }
 
-function isRelativeSubpath(rel: string): boolean {
-  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
-}
-
-function isInsideRoot(candidatePath: string, rootPath: string): boolean {
-  const realCandidate = fs.realpathSync(candidatePath);
-  const realRoot = fs.realpathSync(rootPath);
-  return isRelativeSubpath(path.relative(realRoot, realCandidate));
-}
-
 function resolvePotentialPath(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   const trailing: string[] = [];
@@ -202,6 +197,9 @@ function copyFixtureTreeSafely(
 ): void {
   fs.mkdirSync(destDir, { recursive: true, mode: 0o755 });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.name.toLowerCase() === '.git') {
+      throw new Error(`Refusing to import .git metadata from fixture source: ${path.join(srcDir, entry.name)}`);
+    }
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     const stat = fs.lstatSync(srcPath);
@@ -317,7 +315,8 @@ export function createIsolatedFixtureRepo(opts: {
 
   const env = buildScrubbedEnv(homeDir, tmpDir);
   const gitExec = (args: string[]) => {
-    const res = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8', timeout: 15000 });
+    const hardenedArgs = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args];
+    const res = spawnSync('git', hardenedArgs, { cwd: repoDir, env, encoding: 'utf8', timeout: 15000 });
     if (res.status !== 0 || res.error) {
       throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.error?.message || 'unknown'}`);
     }
@@ -328,10 +327,13 @@ export function createIsolatedFixtureRepo(opts: {
   gitExec(['config', 'user.name', 'Sandbox Fixture']);
   gitExec(['config', 'user.email', 'sandbox@example.test']);
   gitExec(['add', '-A']);
-  gitExec(['commit', '-q', '-m', 'Seed isolated fixture']);
+  gitExec(['commit', '-q', '--no-verify', '-m', 'Seed isolated fixture']);
   const seedSha = gitExec(['rev-parse', 'HEAD']);
 
   const egressIsolation: EgressIsolationMode = probeLinuxNetnsIsolation() ? 'netns' : 'proxy_env';
+  const fsIsolation: FsIsolationMode = probeLinuxMountNetnsIsolation() ? 'mntns' : 'env_only';
+  const maskedHostDirs = computeMaskedHostDirs(workRoot, opts.forbiddenCheckoutRoot);
+
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
@@ -339,7 +341,18 @@ export function createIsolatedFixtureRepo(opts: {
     fs.rmSync(workRoot, { recursive: true, force: true });
   };
 
-  return { workRoot, repoDir, homeDir, tmpDir, seedSha, egressIsolation, cleanup };
+  return {
+    workRoot,
+    repoDir,
+    homeDir,
+    tmpDir,
+    seedSha,
+    egressIsolation,
+    fsIsolation,
+    maskedHostDirs,
+    forbiddenCheckoutRoot: opts.forbiddenCheckoutRoot,
+    cleanup,
+  };
 }
 
 export function applyFixtureEdits(
@@ -381,19 +394,33 @@ export function runIsolatedCommand(
     extraEnv?: Record<string, string>;
     timeoutMs?: number;
     useNetns?: boolean;
+    useMntns?: boolean;
   } = {},
 ): { status: number | null; stdout: string; stderr: string; error?: string } {
   const env = buildScrubbedEnv(sandbox.homeDir, sandbox.tmpDir, opts.extraEnv);
   const isBun = /^bun(\.exe)?$/i.test(path.basename(command)) || command === process.execPath;
   const finalArgs = isBun ? [...bunIsolationArgs(), ...args] : args;
+
   if (opts.useNetns === true && sandbox.egressIsolation !== 'netns') {
     throw new Error('Requested netns isolation (useNetns: true), but Linux network namespaces are unavailable');
   }
-  const wrapNetns = (opts.useNetns ?? sandbox.egressIsolation === 'netns') && sandbox.egressIsolation === 'netns';
-  const spawnCmd = wrapNetns ? 'unshare' : command;
-  const spawnArgs = wrapNetns ? ['-rn', command, ...finalArgs] : finalArgs;
+  if (opts.useMntns === true && sandbox.fsIsolation !== 'mntns') {
+    throw new Error('Requested mount-namespace isolation (useMntns: true), but Linux mount namespaces are unavailable');
+  }
 
-  const res = spawnSync(spawnCmd, spawnArgs, {
+  const useNetns = (opts.useNetns ?? sandbox.egressIsolation === 'netns') && sandbox.egressIsolation === 'netns';
+  const useMntns = (opts.useMntns ?? sandbox.fsIsolation === 'mntns') && sandbox.fsIsolation === 'mntns';
+  const execSpec = buildNamespaceExec({
+    command,
+    args: finalArgs,
+    workRoot: sandbox.workRoot,
+    tmpDir: sandbox.tmpDir,
+    maskedDirs: sandbox.maskedHostDirs,
+    useNetns,
+    useMntns,
+  });
+
+  const res = spawnSync(execSpec.cmd, execSpec.args, {
     cwd: opts.cwd ?? sandbox.repoDir,
     env,
     encoding: 'utf8',
@@ -446,9 +473,15 @@ async function runAsyncChild(
 export async function runIsolationCanaries(
   sandbox: IsolatedSandbox,
   extraProbeKeys: string[] = [],
-  opts: { bypassEgressIsolationForTest?: boolean } = {},
+  opts: { bypassEgressIsolationForTest?: boolean; hostHomeSentinel?: string } = {},
 ): Promise<IsolationCanaryResult> {
   const keysToProbe = Array.from(new Set([...DEFAULT_CANARY_KEYS, ...extraProbeKeys]));
+  const hostHomeSentinel = opts.hostHomeSentinel ?? pickHostHomeSentinel(os.homedir());
+  const checkoutSentinel =
+    sandbox.forbiddenCheckoutRoot && fs.existsSync(path.join(sandbox.forbiddenCheckoutRoot, 'package.json'))
+      ? path.join(fs.realpathSync(sandbox.forbiddenCheckoutRoot), 'package.json')
+      : null;
+
   let canaryServerHits = 0;
   const canaryServer = Bun.serve({
     hostname: '127.0.0.1',
@@ -460,16 +493,24 @@ export async function runIsolationCanaries(
   });
 
   try {
-    const probeUrl = `http://127.0.0.1:${canaryServer.port}/canary`;
+    const bypass = Boolean(opts.bypassEgressIsolationForTest);
+    const wrapNetns = !bypass && sandbox.egressIsolation === 'netns';
+    const wrapMntns = !bypass && sandbox.fsIsolation === 'mntns';
+    const probeUrl =
+      wrapNetns || bypass
+        ? `http://127.0.0.1:${canaryServer.port}/canary`
+        : 'http://external-egress-canary.example:80/';
+
     const scriptPath = path.join(sandbox.tmpDir, 'canary-probe.ts');
     const script = `
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 const keys = ${JSON.stringify(keysToProbe)};
 const leaked = keys.filter((k) => typeof process.env[k] === 'string' && process.env[k]!.length > 0);
 const home = process.env.HOME || '';
-const hasGstackInHome = fs.existsSync(path.join(home, '.gstack'));
-const hasSshInHome = fs.existsSync(path.join(home, '.ssh'));
+const hostSentinel = ${JSON.stringify(hostHomeSentinel)};
+const checkoutSentinel = ${JSON.stringify(checkoutSentinel)};
+const hostHomeVisible = hostSentinel ? fs.existsSync(hostSentinel) : false;
+const hostCheckoutVisible = checkoutSentinel ? fs.existsSync(checkoutSentinel) : false;
 let egressBlocked = false;
 let egressError = '';
 try {
@@ -480,24 +521,21 @@ try {
   egressBlocked = true;
   egressError = String(err?.code || err?.name || err?.message || err);
 }
-console.log(JSON.stringify({ leaked, home, hasGstackInHome, hasSshInHome, egressBlocked, egressError }));
+console.log(JSON.stringify({ leaked, home, hostHomeVisible, hostCheckoutVisible, egressBlocked, egressError }));
 `;
     fs.writeFileSync(scriptPath, script, { mode: 0o600 });
 
-    const bypass = Boolean(opts.bypassEgressIsolationForTest);
-    const wrapNetns = !bypass && sandbox.egressIsolation === 'netns';
-    const useLoopbackTarget = wrapNetns || bypass;
-    const effectiveProbeUrl = useLoopbackTarget ? probeUrl : 'http://external-egress-canary.example:80/';
-    fs.writeFileSync(scriptPath, script.replace(JSON.stringify(probeUrl), JSON.stringify(effectiveProbeUrl)), {
-      mode: 0o600,
+    const env = buildScrubbedEnv(sandbox.homeDir, sandbox.tmpDir, {}, { blockProxyEgress: !bypass });
+    const execSpec = buildNamespaceExec({
+      command: process.execPath,
+      args: [...bunIsolationArgs(), 'run', scriptPath],
+      workRoot: sandbox.workRoot,
+      tmpDir: sandbox.tmpDir,
+      maskedDirs: sandbox.maskedHostDirs,
+      useNetns: wrapNetns,
+      useMntns: wrapMntns,
     });
-    const env = buildScrubbedEnv(sandbox.homeDir, sandbox.tmpDir, {}, {
-      blockProxyEgress: !bypass,
-    });
-    const bunArgs = [...bunIsolationArgs(), 'run', scriptPath];
-    const cmd = wrapNetns ? 'unshare' : 'bun';
-    const args = wrapNetns ? ['-rn', 'bun', ...bunArgs] : bunArgs;
-    const run = await runAsyncChild(cmd, args, sandbox.repoDir, env, 10000);
+    const run = await runAsyncChild(execSpec.cmd, execSpec.args, sandbox.repoDir, env, 10000);
 
     if (run.status !== 0) {
       return {
@@ -505,8 +543,12 @@ console.log(JSON.stringify({ leaked, home, hasGstackInHome, hasSshInHome, egress
         leakedEnvKeys: ['CANARY_EXEC_FAILED'],
         homeMatchesSandbox: false,
         hostHomeInvisible: false,
+        hostCheckoutInvisible: false,
+        probedHostHomeSentinel: hostHomeSentinel,
+        probedCheckoutSentinel: checkoutSentinel,
         egressBlocked: false,
         egressIsolation: sandbox.egressIsolation,
+        fsIsolation: sandbox.fsIsolation,
         egressError: run.stderr || 'canary process failed',
         canaryServerHits,
       };
@@ -515,28 +557,30 @@ console.log(JSON.stringify({ leaked, home, hasGstackInHome, hasSshInHome, egress
     const parsed = JSON.parse(run.stdout.trim()) as {
       leaked: string[];
       home: string;
-      hasGstackInHome: boolean;
-      hasSshInHome: boolean;
+      hostHomeVisible: boolean;
+      hostCheckoutVisible: boolean;
       egressBlocked: boolean;
       egressError: string;
     };
     const homeMatchesSandbox = path.resolve(parsed.home) === path.resolve(sandbox.homeDir);
-    const hostHomeInvisible = !parsed.hasGstackInHome && !parsed.hasSshInHome;
+    const hostHomeInvisible = hostHomeSentinel ? !parsed.hostHomeVisible : sandbox.fsIsolation === 'mntns';
+    const hostCheckoutInvisible = checkoutSentinel ? !parsed.hostCheckoutVisible : sandbox.fsIsolation === 'mntns';
     const refusedByProxyOrNetns =
       wrapNetns || /ECONNREFUSED|Unable to connect|FailedToOpenSocket|ConnectionRefused|ENETUNREACH/i.test(parsed.egressError);
     const egressBlocked = parsed.egressBlocked && refusedByProxyOrNetns && canaryServerHits === 0;
-    const ok =
-      parsed.leaked.length === 0 &&
-      homeMatchesSandbox &&
-      hostHomeInvisible &&
-      egressBlocked;
+    const fsOk = sandbox.fsIsolation === 'mntns' ? hostHomeInvisible && hostCheckoutInvisible : true;
+    const ok = parsed.leaked.length === 0 && homeMatchesSandbox && fsOk && egressBlocked;
     return {
       ok,
       leakedEnvKeys: parsed.leaked,
       homeMatchesSandbox,
       hostHomeInvisible,
+      hostCheckoutInvisible,
+      probedHostHomeSentinel: hostHomeSentinel,
+      probedCheckoutSentinel: checkoutSentinel,
       egressBlocked,
       egressIsolation: sandbox.egressIsolation,
+      fsIsolation: sandbox.fsIsolation,
       egressError: parsed.egressError,
       canaryServerHits,
     };
@@ -552,11 +596,41 @@ export async function startFixtureServer(
     args?: string[];
     extraEnv?: Record<string, string>;
     timeoutMs?: number;
+    requireOsIsolation?: boolean;
+    useOsIsolation?: boolean;
   } = {},
 ): Promise<FixtureServerHandle> {
   const entry = opts.entryFile ?? 'server.ts';
+  const osCapable = sandbox.egressIsolation === 'netns' && sandbox.fsIsolation === 'mntns';
+  if (opts.requireOsIsolation && !osCapable) {
+    throw new Error('OS mount+network namespace isolation required for startFixtureServer, but unavailable on this host');
+  }
+  const useOsIsolation = (opts.useOsIsolation ?? osCapable) && osCapable;
   const env = buildScrubbedEnv(sandbox.homeDir, sandbox.tmpDir, opts.extraEnv);
-  const child: ChildProcess = spawn('bun', [...bunIsolationArgs(), 'run', entry, ...(opts.args ?? [])], {
+
+  let sockDir: string | null = null;
+  let sockPath: string | null = null;
+  let bridge: { port: number; url: string; stop: () => void } | null = null;
+
+  const entryArgs = [...(opts.args ?? [])];
+  if (useOsIsolation) {
+    const shortBase = process.platform !== 'win32' && os.tmpdir().length > 40 ? '/tmp' : os.tmpdir();
+    sockDir = fs.mkdtempSync(path.join(shortBase, 'vp-sock-'));
+    sockPath = path.join(sockDir, 'srv.sock');
+    entryArgs.push('--unix', sockPath);
+  }
+
+  const execSpec = buildNamespaceExec({
+    command: process.execPath,
+    args: [...bunIsolationArgs(), 'run', entry, ...entryArgs],
+    workRoot: sandbox.workRoot,
+    tmpDir: sandbox.tmpDir,
+    maskedDirs: sandbox.maskedHostDirs,
+    useNetns: useOsIsolation,
+    useMntns: useOsIsolation,
+  });
+
+  const child: ChildProcess = spawn(execSpec.cmd, execSpec.args, {
     cwd: sandbox.repoDir,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -568,104 +642,137 @@ export async function startFixtureServer(
     stderrBuf += String(chunk);
   });
 
-  const readyInfo = await new Promise<{ port: number; url: string }>((resolve, reject) => {
-    let stdoutBuf = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`Fixture server timed out after ${timeoutMs}ms. stderr: ${stderrBuf}`));
-    }, timeoutMs);
-
-    const onExit = (code: number | null) => {
-      clearTimeout(timer);
-      reject(new Error(`Fixture server exited early (code=${code}). stderr: ${stderrBuf}`));
-    };
-    const onErr = (err: Error) => {
-      clearTimeout(timer);
-      reject(new Error(`Fixture server failed to spawn: ${err.message}`));
-    };
-    child.once('exit', onExit);
-    child.once('error', onErr);
-    child.stdout?.on('data', (chunk) => {
-      stdoutBuf += String(chunk);
-      for (const line of stdoutBuf.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('{')) continue;
-        try {
-          const parsed = JSON.parse(trimmed) as { event?: string; port?: number; url?: string };
-          if (parsed.event === 'ready' && typeof parsed.port === 'number' && parsed.url) {
-            clearTimeout(timer);
-            child.off('exit', onExit);
-            child.off('error', onErr);
-            resolve({ port: parsed.port, url: parsed.url });
-            return;
-          }
-        } catch {
-          // wait for complete JSON line
-        }
-      }
-    });
-  });
-
-  try {
-    const healthRes = await fetch(`${readyInfo.url}/health`, { signal: AbortSignal.timeout(5000) });
-    if (!healthRes.ok) {
-      throw new Error(`Fixture server /health returned ${healthRes.status}`);
-    }
-  } catch (err) {
+  const cleanupOnError = () => {
     try {
       child.kill('SIGKILL');
     } catch {
       // ignore
     }
-    throw err;
-  }
-
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) return;
-    stopped = true;
-    if (child.exitCode !== null || child.killed) return;
-    await new Promise<void>((resolve) => {
-      const killTimer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        resolve();
-      }, 3000);
-      child.once('exit', () => {
-        clearTimeout(killTimer);
-        resolve();
-      });
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        clearTimeout(killTimer);
-        resolve();
-      }
-    });
+    bridge?.stop();
+    if (sockDir) fs.rmSync(sockDir, { recursive: true, force: true });
   };
 
-  return { port: readyInfo.port, url: readyInfo.url, pid: child.pid ?? 0, stop };
+  let readyInfo: { port?: number; url?: string; unix?: string };
+  try {
+    readyInfo = await new Promise((resolve, reject) => {
+      let stdoutBuf = '';
+      const timer = setTimeout(() => {
+        reject(new Error(`Fixture server timed out after ${timeoutMs}ms. stderr: ${stderrBuf}`));
+      }, timeoutMs);
+      const onExit = (code: number | null) => {
+        clearTimeout(timer);
+        reject(new Error(`Fixture server exited early (code=${code}). stderr: ${stderrBuf}`));
+      };
+      const onErr = (err: Error) => {
+        clearTimeout(timer);
+        reject(new Error(`Fixture server failed to spawn: ${err.message}`));
+      };
+      child.once('exit', onExit);
+      child.once('error', onErr);
+      child.stdout?.on('data', (chunk) => {
+        stdoutBuf += String(chunk);
+        for (const line of stdoutBuf.split('\n')) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('{')) continue;
+          try {
+            const parsed = JSON.parse(trimmed) as { event?: string; port?: number; url?: string; unix?: string };
+            if (parsed.event === 'ready' && ((typeof parsed.port === 'number' && parsed.url) || parsed.unix)) {
+              clearTimeout(timer);
+              child.off('exit', onExit);
+              child.off('error', onErr);
+              resolve(parsed);
+              return;
+            }
+          } catch {
+            // wait for complete JSON line
+          }
+        }
+      });
+    });
+
+    if (useOsIsolation && sockPath) {
+      bridge = startUnixSocketHttpBridge(sockPath);
+    }
+    const finalUrl = bridge ? bridge.url : readyInfo.url!;
+    const finalPort = bridge ? bridge.port : readyInfo.port!;
+
+    const healthRes = await fetch(`${finalUrl}/health`, { signal: AbortSignal.timeout(5000) });
+    if (!healthRes.ok) {
+      throw new Error(`Fixture server /health returned ${healthRes.status}`);
+    }
+
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      bridge?.stop();
+      if (child.exitCode === null && !child.killed) {
+        await new Promise<void>((resolve) => {
+          const killTimer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+            resolve();
+          }, 3000);
+          child.once('exit', () => {
+            clearTimeout(killTimer);
+            resolve();
+          });
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            clearTimeout(killTimer);
+            resolve();
+          }
+        });
+      }
+      if (sockDir) fs.rmSync(sockDir, { recursive: true, force: true });
+    };
+
+    return {
+      port: finalPort,
+      url: finalUrl,
+      pid: child.pid ?? 0,
+      isolationMode: useOsIsolation ? 'mntns+netns' : 'host_loopback',
+      stop,
+    };
+  } catch (err) {
+    cleanupOnError();
+    throw err;
+  }
 }
 
-export function hasPlaywrightChromiumCache(): boolean {
+export function findPlaywrightChromiumCacheDir(): string | null {
+  let passwdHome: string | undefined;
+  try {
+    passwdHome = os.userInfo().homedir;
+  } catch {
+    passwdHome = undefined;
+  }
+  const homes = Array.from(new Set([os.homedir(), passwdHome].filter((h): h is string => Boolean(h))));
   const cacheDirs = [
     process.env.PLAYWRIGHT_BROWSERS_PATH,
-    path.join(os.homedir(), '.cache', 'ms-playwright'),
-    path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+    ...homes.flatMap((h) => [
+      path.join(h, '.cache', 'ms-playwright'),
+      path.join(h, 'Library', 'Caches', 'ms-playwright'),
+    ]),
   ].filter((d): d is string => Boolean(d));
   for (const dir of cacheDirs) {
     if (!fs.existsSync(dir)) continue;
     try {
       const entries = fs.readdirSync(dir);
-      if (entries.some((e) => e.startsWith('chromium'))) return true;
+      if (entries.some((e) => e.startsWith('chromium'))) return dir;
     } catch {
       // ignore unreadable cache dir
     }
   }
-  return false;
+  return null;
+}
+
+export function hasPlaywrightChromiumCache(): boolean {
+  return findPlaywrightChromiumCacheDir() !== null;
 }
 
 export function resolveSystemChromiumPath(): string | null {
@@ -715,18 +822,16 @@ function buildBrowseEnv(outDir: string, stateFile: string, browseTmp: string): R
     },
     { blockProxyEgress: false },
   );
-  if (process.env.PLAYWRIGHT_BROWSERS_PATH) {
-    env.PLAYWRIGHT_BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  } else if (hasPlaywrightChromiumCache()) {
-    const hostCache =
-      process.platform === 'darwin'
-        ? path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright')
-        : path.join(os.homedir(), '.cache', 'ms-playwright');
-    if (fs.existsSync(hostCache)) env.PLAYWRIGHT_BROWSERS_PATH = hostCache;
+  const pwCacheDir = findPlaywrightChromiumCacheDir();
+  if (pwCacheDir) {
+    env.PLAYWRIGHT_BROWSERS_PATH = pwCacheDir;
+  }
+  if (process.env.GSTACK_CHROMIUM_NO_SANDBOX) {
+    env.GSTACK_CHROMIUM_NO_SANDBOX = process.env.GSTACK_CHROMIUM_NO_SANDBOX;
   }
   if (process.env.GSTACK_CHROMIUM_PATH) {
     env.GSTACK_CHROMIUM_PATH = process.env.GSTACK_CHROMIUM_PATH;
-  } else if (!hasPlaywrightChromiumCache()) {
+  } else if (!pwCacheDir) {
     const sysChrome = resolveSystemChromiumPath();
     if (sysChrome) env.GSTACK_CHROMIUM_PATH = sysChrome;
   }
@@ -753,14 +858,14 @@ function failedMobileCapture(viewport: MobileViewportSpec, error: string): Mobil
   };
 }
 
-export function captureMobileCsvWithBrowse(opts: {
+export async function captureMobileCsvWithBrowse(opts: {
   browseBin: string;
   url: string;
   viewport: MobileViewportSpec;
   filterValue: string;
   outDir: string;
   timeoutMs?: number;
-}): MobileCsvCaptureResult {
+}): Promise<MobileCsvCaptureResult> {
   if (!FILTER_VALUE_RE.test(opts.filterValue)) {
     return failedMobileCapture(
       opts.viewport,
@@ -776,28 +881,28 @@ export function captureMobileCsvWithBrowse(opts: {
   const scriptFile = path.join(opts.outDir, 'capture-mobile.mjs');
   const shortTmpBase = process.platform !== 'win32' && os.tmpdir().length > 40 ? '/tmp' : os.tmpdir();
   const shortTmpDir = fs.mkdtempSync(path.join(shortTmpBase, 'vp-'));
-
-  const env = buildBrowseEnv(opts.outDir, stateFile, shortTmpDir);
-  const stagedOutDir = path.join(shortTmpDir, 'dl');
-  fs.mkdirSync(stagedOutDir, { recursive: true, mode: 0o700 });
-  const timeout = opts.timeoutMs ?? 45000;
-  const runB = (args: string[]) =>
-    spawnSync(opts.browseBin, args, { cwd: opts.outDir, env, encoding: 'utf8', timeout });
+  let runB: ((args: string[]) => Promise<{ status: number | null; stdout: string; stderr: string }>) | null = null;
 
   try {
+    const env = buildBrowseEnv(opts.outDir, stateFile, shortTmpDir);
+    const stagedOutDir = path.join(shortTmpDir, 'dl');
+    fs.mkdirSync(stagedOutDir, { recursive: true, mode: 0o700 });
+    const timeout = opts.timeoutMs ?? 45000;
+    runB = (args: string[]) => runAsyncChild(opts.browseBin, args, opts.outDir, env, timeout);
+
     if (opts.viewport.deviceName) {
-      const devRes = runB(['device', opts.viewport.deviceName]);
+      const devRes = await runB(['device', opts.viewport.deviceName]);
       if (devRes.status !== 0) {
         throw new Error(`browse device ${JSON.stringify(opts.viewport.deviceName)} failed: ${devRes.stderr || devRes.stdout}`);
       }
     } else {
-      const vpRes = runB(['viewport', `${opts.viewport.width}x${opts.viewport.height}`]);
+      const vpRes = await runB(['viewport', `${opts.viewport.width}x${opts.viewport.height}`]);
       if (vpRes.status !== 0) {
         throw new Error(`browse viewport failed: ${vpRes.stderr || vpRes.stdout}`);
       }
     }
 
-    const gotoRes = runB(['goto', opts.url]);
+    const gotoRes = await runB(['goto', opts.url]);
     if (gotoRes.status !== 0) {
       throw new Error(`browse goto failed: ${gotoRes.stderr || gotoRes.stdout}`);
     }
@@ -840,7 +945,7 @@ return { metrics, inspect };
 `;
     fs.writeFileSync(scriptFile, captureScript, 'utf8');
 
-    const rcRes = runB([
+    const rcRes = await runB([
       'run-code',
       '--timeout',
       String(Math.min(timeout, 30000)),
@@ -907,7 +1012,7 @@ return { metrics, inspect };
   } catch (err: unknown) {
     return failedMobileCapture(opts.viewport, err instanceof Error ? err.message : String(err));
   } finally {
-    runB(['stop']);
+    await runB?.(['stop']);
     fs.rmSync(shortTmpDir, { recursive: true, force: true });
   }
 }

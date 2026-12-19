@@ -112,6 +112,27 @@ describe('lib/voice-preview/isolated-runner', () => {
       fs.rmSync(outsideTarget, { recursive: true, force: true });
     }
 
+    const gitHookFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-vp-githook-'));
+    try {
+      fs.mkdirSync(path.join(gitHookFixture, '.git', 'hooks'), { recursive: true });
+      fs.writeFileSync(path.join(gitHookFixture, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      expect(() =>
+        createIsolatedFixtureRepo({ fixtureDir: gitHookFixture, forbiddenCheckoutRoot: REPO_ROOT }),
+      ).toThrow(/\.git metadata/i);
+    } finally {
+      fs.rmSync(gitHookFixture, { recursive: true, force: true });
+    }
+
+    const gitDirFileFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-vp-gitfile-'));
+    try {
+      fs.writeFileSync(path.join(gitDirFileFixture, '.git'), 'gitdir: /tmp/external\n');
+      expect(() =>
+        createIsolatedFixtureRepo({ fixtureDir: gitDirFileFixture, forbiddenCheckoutRoot: REPO_ROOT }),
+      ).toThrow(/\.git metadata/i);
+    } finally {
+      fs.rmSync(gitDirFileFixture, { recursive: true, force: true });
+    }
+
     const afterStatus = spawnSync('git', ['status', '--short'], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
@@ -153,15 +174,21 @@ describe('lib/voice-preview/isolated-runner', () => {
       expect(canary.ok).toBe(true);
       expect(canary.leakedEnvKeys).toEqual([]);
       expect(canary.homeMatchesSandbox).toBe(true);
-      expect(canary.hostHomeInvisible).toBe(true);
       expect(canary.egressBlocked).toBe(true);
       expect(canary.canaryServerHits).toBe(0);
+      if (sandbox.fsIsolation === 'mntns') {
+        expect(canary.hostHomeInvisible).toBe(true);
+        expect(canary.hostCheckoutInvisible).toBe(true);
+      }
 
       const unisolated = await runIsolationCanaries(sandbox, [canaryEnvName], {
         bypassEgressIsolationForTest: true,
       });
       expect(unisolated.egressBlocked).toBe(false);
       expect(unisolated.canaryServerHits).toBeGreaterThanOrEqual(1);
+      if (unisolated.probedCheckoutSentinel) {
+        expect(unisolated.hostCheckoutInvisible).toBe(false);
+      }
 
       const cmdRes = runIsolatedCommand(sandbox, 'bun', ['-e', 'console.log(process.env.HOME)']);
       expect(cmdRes.status).toBe(0);
@@ -253,6 +280,73 @@ describe('lib/voice-preview/isolated-runner', () => {
       });
       expect(r2Verdict.ok).toBe(true);
       expect(r2Verdict.rowCount).toBe(2);
+
+      if (sandbox.egressIsolation === 'netns' && sandbox.fsIsolation === 'mntns') {
+        expect(rev1.isolationMode).toBe('mntns+netns');
+        expect(rev2.isolationMode).toBe('mntns+netns');
+
+        let hostListenerHits = 0;
+        const hostListener = Bun.serve({
+          hostname: '127.0.0.1',
+          port: 0,
+          fetch() {
+            hostListenerHits++;
+            return new Response('HOST_REACHED', { status: 200 });
+          },
+        });
+        const probeEntry = 'probe-server.ts';
+        const checkoutPkg = path.join(fs.realpathSync(REPO_ROOT), 'package.json');
+        applyFixtureEdits(sandbox, [
+          {
+            relativePath: probeEntry,
+            content: `#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+import * as fs from 'node:fs';
+const args = process.argv.slice(2);
+const unixIdx = args.indexOf('--unix');
+const unixSock = unixIdx >= 0 ? args[unixIdx + 1] : null;
+const handler = async (req: Request) => {
+  const url = new URL(req.url);
+  if (url.pathname === '/health') return Response.json({ ok: true });
+  if (url.pathname === '/probe') {
+    const canReadCheckout = fs.existsSync(${JSON.stringify(checkoutPkg)});
+    let egressReached = false;
+    try {
+      await fetch(${JSON.stringify(`http://127.0.0.1:${hostListener.port}/`)}, { signal: AbortSignal.timeout(1500) });
+      egressReached = true;
+    } catch {
+      egressReached = false;
+    }
+    return Response.json({ canReadCheckout, egressReached });
+  }
+  return new Response('Not Found', { status: 404 });
+};
+if (unixSock) {
+  Bun.serve({ unix: unixSock, fetch: handler });
+  console.log(JSON.stringify({ event: 'ready', unix: unixSock }));
+} else {
+  const s = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: handler });
+  console.log(JSON.stringify({ event: 'ready', url: 'http://127.0.0.1:' + s.port, port: s.port }));
+}
+`,
+          },
+        ]);
+        const hostile = await startFixtureServer(sandbox, {
+          entryFile: probeEntry,
+          requireOsIsolation: true,
+        });
+        try {
+          const probeJson = (await (await fetch(`${hostile.url}/probe`)).json()) as {
+            canReadCheckout: boolean;
+            egressReached: boolean;
+          };
+          expect(probeJson.canReadCheckout).toBe(false);
+          expect(probeJson.egressReached).toBe(false);
+          expect(hostListenerHits).toBe(0);
+        } finally {
+          await hostile.stop();
+          hostListener.stop(true);
+        }
+      }
     } finally {
       await rev1.stop();
       await rev2.stop();
@@ -260,8 +354,8 @@ describe('lib/voice-preview/isolated-runner', () => {
     }
   });
 
-  test('rejects malicious filterValue strings in captureMobileCsvWithBrowse before invoking browse', () => {
-    const res = captureMobileCsvWithBrowse({
+  test('rejects malicious filterValue strings in captureMobileCsvWithBrowse before invoking browse', async () => {
+    const res = await captureMobileCsvWithBrowse({
       browseBin: '/nonexistent/browse',
       url: 'http://127.0.0.1:9999',
       viewport: { label: 'test', width: 393, height: 659 },
@@ -313,7 +407,7 @@ describe.skipIf(process.platform === 'win32' || !browseBin || !hasBrowserRuntime
           ];
 
           for (const vp of viewports) {
-            const cap1 = captureMobileCsvWithBrowse({
+            const cap1 = await captureMobileCsvWithBrowse({
               browseBin: browseBin!,
               url: rev1.url,
               viewport: vp,
@@ -354,7 +448,7 @@ describe.skipIf(process.platform === 'win32' || !browseBin || !hasBrowserRuntime
           }
 
           // Rev 2 mobile capture proving email removed in actual downloaded bytes while keeping 2 filtered rows
-          const cap2 = captureMobileCsvWithBrowse({
+          const cap2 = await captureMobileCsvWithBrowse({
             browseBin: browseBin!,
             url: rev2.url,
             viewport: { label: 'iphone-15-rev2', width: 393, height: 659, deviceName: 'iPhone 15' },

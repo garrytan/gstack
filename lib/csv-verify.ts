@@ -8,6 +8,7 @@ export interface CsvParseError {
     | 'UNCLOSED_QUOTE'
     | 'INVALID_CHAR_AFTER_QUOTE'
     | 'UNESCAPED_QUOTE'
+    | 'BARE_CR'
     | 'RAGGED_ROW'
     | 'EMPTY_CSV'
     | 'DUPLICATE_HEADER';
@@ -236,14 +237,25 @@ function parseRawCsvGrid(text: string): { grid: string[][]; errors: CsvParseErro
       continue;
     }
 
-    if (ch === '\r' && text[i + 1] === '\n') {
-      i++;
-      row.push(cell);
-      grid.push(row);
-      row = [];
-      cell = '';
-      rowIndex++;
-      fieldStart = true;
+    if (ch === '\r') {
+      if (text[i + 1] === '\n') {
+        i++;
+        row.push(cell);
+        grid.push(row);
+        row = [];
+        cell = '';
+        rowIndex++;
+        fieldStart = true;
+        continue;
+      }
+      errors.push({
+        code: 'BARE_CR',
+        row: rowIndex,
+        column: row.length,
+        message: `Bare carriage return outside quoted field at row ${rowIndex} col ${row.length}`,
+      });
+      cell += ch;
+      fieldStart = false;
       continue;
     }
 

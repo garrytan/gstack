@@ -215,5 +215,17 @@ describe('lib/csv-verify', () => {
 
     const unescapedQuote = parseCsvBytes('a,b\r\nfoo"bar,2\r\n');
     expect(unescapedQuote.errors.some((e) => e.code === 'UNESCAPED_QUOTE')).toBe(true);
+
+    const bareCr = parseCsvBytes('a\r\nx\ry\r\n');
+    expect(bareCr.errors.some((e) => e.code === 'BARE_CR')).toBe(true);
+    const bareCrOracle = verifyCsvAgainstOracle('a\r\nx\ry\r\n', {
+      expectedColumns: ['a'],
+      expectedRows: [{ a: 'x\ry' }],
+    });
+    expect(bareCrOracle.ok).toBe(false);
+
+    const quotedCr = parseCsvBytes('a\r\n"x\ry"\r\n');
+    expect(quotedCr.errors).toEqual([]);
+    expect(quotedCr.rows[0].a).toBe('x\ry');
   });
 });

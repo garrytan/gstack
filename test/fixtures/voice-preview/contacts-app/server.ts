@@ -15,11 +15,13 @@ function escapeCsvCell(value: string): string {
 
 function parseConfig(): {
   port: number;
+  unixSocket: string | null;
   revision: number;
   omittedColumns: Set<string>;
 } {
   const args = process.argv.slice(2);
   let port = Number(process.env.FIXTURE_PORT ?? '0');
+  let unixSocket: string | null = process.env.FIXTURE_UNIX_SOCKET || null;
   let revision = Number(process.env.FIXTURE_REVISION ?? '1');
   const omitted = new Set<string>(
     (process.env.FIXTURE_OMIT_COLUMNS ?? '')
@@ -29,6 +31,7 @@ function parseConfig(): {
   );
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--port' && args[i + 1]) port = Number(args[++i]);
+    else if (args[i] === '--unix' && args[i + 1]) unixSocket = args[++i];
     else if (args[i] === '--revision' && args[i + 1]) revision = Number(args[++i]);
     else if (args[i] === '--omit-columns' && args[i + 1]) {
       for (const c of args[++i].split(',')) {
@@ -37,7 +40,7 @@ function parseConfig(): {
       }
     }
   }
-  return { port, revision, omittedColumns: omitted };
+  return { port, unixSocket, revision, omittedColumns: omitted };
 }
 
 function filterContacts(statusParam: string | null): ContactRow[] {
@@ -259,10 +262,7 @@ function renderIndexHtml(revision: number, columns: (keyof ContactRow)[]): strin
 const cfg = parseConfig();
 const activeColumns = ALL_CONTACT_COLUMNS.filter((c) => !cfg.omittedColumns.has(c.toLowerCase()));
 
-const server = Bun.serve({
-  hostname: '127.0.0.1',
-  port: cfg.port,
-  fetch(req) {
+function handleRequest(req: Request): Response {
     const url = new URL(req.url);
     if (url.pathname === '/health') {
       return Response.json({ ok: true, revision: cfg.revision, columns: activeColumns });
@@ -289,7 +289,12 @@ const server = Bun.serve({
       });
     }
     return new Response('Not Found', { status: 404 });
-  },
-});
+}
 
-console.log(JSON.stringify({ event: 'ready', url: `http://127.0.0.1:${server.port}`, port: server.port, revision: cfg.revision, columns: activeColumns }));
+if (cfg.unixSocket) {
+  Bun.serve({ unix: cfg.unixSocket, fetch: handleRequest });
+  console.log(JSON.stringify({ event: 'ready', unix: cfg.unixSocket, revision: cfg.revision, columns: activeColumns }));
+} else {
+  const server = Bun.serve({ hostname: '127.0.0.1', port: cfg.port, fetch: handleRequest });
+  console.log(JSON.stringify({ event: 'ready', url: `http://127.0.0.1:${server.port}`, port: server.port, revision: cfg.revision, columns: activeColumns }));
+}
