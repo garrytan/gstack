@@ -133,7 +133,7 @@ const sample = (paths: readonly string[]) => paths.slice(0, 5).map(p => JSON.str
  * The slice readers for one planned reader: each slice's command tail (a directory whose every main-command path is in the
  * slice is named once), its keep and excerpt lists, and the coverage git confirms before anything is written.
  */
-export function sliceSelection(root: string, at: string, r: Reader, plan: Array<{ paths: string[] }>, max = REVIEW_DIFF_MAX_BYTES): { ok: true; slices: Slice[] } | { ok: false; note: SliceNote } {
+export function sliceSelection(root: string, at: string, r: Reader, plan: Array<{ paths: string[] }>, max = REVIEW_DIFF_MAX_BYTES, head?: string): { ok: true; slices: Slice[] } | { ok: false; note: SliceNote } {
   const tail = parseTail(r.exclude);
   const strip = (list: readonly string[] | undefined) => (list ?? []).map(s => (s.startsWith(LITERAL) ? s.slice(LITERAL.length) : null));
   const keepPaths = strip(r.keep), excerptPaths = strip(r.excerpt);
@@ -145,7 +145,7 @@ export function sliceSelection(root: string, at: string, r: Reader, plan: Array<
   const main = plan.map(s => s.paths.filter(p => !K.has(p) && !X.has(p)));
   const owner = new Map<string, Set<number>>();
   main.forEach((ps, i) => { for (const p of ps) { const segs = p.split('/'); for (let n = 1; n <= segs.length; n++) { const q = segs.slice(0, n).join('/'); (owner.get(q) ?? owner.set(q, new Set()).get(q)!).add(i); } } });
-  const full = selectionNames(root, at, undefined, r);
+  const full = selectionNames(root, at, head, r);
   if (!full.ok) return fail('unreadable', `git could not list this reader's files (${JSON.stringify(full.err)})`);
   const slices: Slice[] = [];
   const seen = new Map<string, number>();
@@ -160,12 +160,12 @@ export function sliceSelection(root: string, at: string, r: Reader, plan: Array<
     const args = Math.max(...[positives, tests].map(l => l.reduce((n, p) => n + Buffer.byteLength(shellQuote(p)) + 1, 0)));
     if (args > KEEP_ARG_MAX_BYTES) return fail(`args=${i + 1}:${args}`, `slice ${i + 1}'s paths take ${args} argument bytes, more than the ${KEEP_ARG_MAX_BYTES} one reader command may carry`);
     const exclude = `-- ${[...positives, ...excl].map(shellQuote).join(' ')}`;
-    const names = selectionNames(root, at, undefined, { exclude, keep, excerpt });
+    const names = selectionNames(root, at, head, { exclude, keep, excerpt });
     if (!names.ok) return fail('unreadable', `git could not list slice ${i + 1}'s files (${JSON.stringify(names.err)})`);
     const twice = names.names.filter(n => seen.has(n));
     if (twice.length) return fail(`overlap=${i + 1}`, `slice ${i + 1} would read files slice ${seen.get(twice[0]!)! + 1} reads (${sample(twice)})`);
     for (const n of names.names) seen.set(n, i);
-    const d = readSelection(root, at, parseTail(exclude), keep, excerpt);
+    const d = readSelection(root, at, parseTail(exclude), keep, excerpt, undefined, head);
     if (!d.ok) return fail('unreadable', `git could not read slice ${i + 1}'s diff`);
     if (d.bytes > max) return fail(`over=${i + 1}:${d.bytes}`, `slice ${i + 1} reads ${d.bytes} bytes, over the ceiling`);
     slices.push({ index: i + 1, total: plan.length, of: r.reader, diff_base: at, exclude, keep, excerpt, items: positives.map(shellQuote).join(' '), tests: tests.map(shellQuote).join(' '),

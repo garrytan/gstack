@@ -217,7 +217,7 @@ export function hasUnlocatedVoiceBlocker(
   if (typeof row.unresolved === 'number' && row.unresolved > openTotal + verifiedOutsideOpen) return true;
   if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
   if (rawSt === 'issues_open' && openTotal + verifiedOutsideOpen === 0) return true;
-  if (failedGate && allBlocking === 0) return true;
+  if (failedGate && openBlocking === 0) return true;
   return false;
 }
 
@@ -942,8 +942,6 @@ export function hasAuthoritativeTargetReviewActivity(
   return false;
 }
 
-const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
-
 function readSafeFileUnderRoot(filePath: string, stateRoot: string, maxBytes: number): string | null {
   try {
     const st = fs.lstatSync(filePath);
@@ -965,7 +963,7 @@ export function predecessorReviewCoversMergeBase(
   logAbs: string,
   branchIdHex: string,
   snap: { head: string; tree: string; merge_base: string },
-  lastFix: { source: string; head: string; tree: string; base?: string; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
+  lastFix: { source: string; head: string; tree: string; base?: string; diff_base?: string; reader_diff_bases?: readonly string[]; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
   resolveBaseMb: (base: string, head: string) => string | null,
 ): boolean {
   if (!lastFix || lastFix.round_kind === 'scoped' || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
@@ -981,25 +979,12 @@ export function predecessorReviewCoversMergeBase(
   };
   if (lastFix.source === 'dispatch') {
     if (!baseRefCovers(lastFix.base)) return false;
-    if (typeof lastFix.out !== 'string' || !lastFix.out.trim()) return false;
-    const raw = readSafeFileUnderRoot(path.join(lastFix.out, 'pass-manifest.json'), stateRoot, MAX_MANIFEST_BYTES);
-    if (raw === null) return false;
-    let m: Record<string, any>;
-    try { m = JSON.parse(raw); } catch { return false; }
-    if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
-    if (!coversSnapMb(m.diff_base)) return false;
-    if (m.base !== undefined && !baseRefCovers(m.base)) return false;
-    if (m.bound_head !== undefined && (typeof m.bound_head !== 'string' || m.bound_head.toLowerCase() !== snap.head)) return false;
-    if (m.bound_tree !== undefined && (typeof m.bound_tree !== 'string' || m.bound_tree.toLowerCase() !== snap.tree)) return false;
-    if (Array.isArray(m.readers)) {
-      for (const r of m.readers) {
-        if (r && typeof r === 'object' && r.diff_base !== undefined && !coversSnapMb(r.diff_base)) return false;
-      }
-    }
-    return true;
+    if (!coversSnapMb(lastFix.diff_base)) return false;
+    if (!Array.isArray(lastFix.reader_diff_bases) || lastFix.reader_diff_bases.length === 0) return false;
+    return lastFix.reader_diff_bases.every(coversSnapMb);
   }
   if (lastFix.source === 'receipt') {
-    return baseRefCovers(lastFix.base);
+    return false;
   }
   if (lastFix.source === 'review-log') {
     const raw = readSafeFileUnderRoot(logAbs, stateRoot, MAX_TARGET_LOG_BYTES);
@@ -1032,6 +1017,8 @@ export function predecessorReviewCoversMergeBase(
       matched = row;
     }
     if (!matched) return false;
+    if (matched.range_base !== undefined && matched.range_base !== null && !coversSnapMb(matched.range_base)) return false;
+    if (matched.fix_base !== undefined && matched.fix_base !== null && !coversSnapMb(matched.fix_base)) return false;
     const hasDiffBase = matched.diff_base !== undefined && matched.diff_base !== null;
     const hasBase = matched.base !== undefined && matched.base !== null;
     if (!hasDiffBase && !hasBase) return false;

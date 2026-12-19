@@ -25,8 +25,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
-import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { classifyReviewLogRowStatus, hasUnlocatedVoiceBlocker, rowOpenBlockers } from '../lib/branch-review-starts';
+import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, recordDispatchedRound, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { classifyReviewLogRowStatus, hasUnlocatedVoiceBlocker, predecessorReviewCoversMergeBase, rowOpenBlockers } from '../lib/branch-review-starts';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
@@ -3087,6 +3087,282 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(evTamper.status).toBe('ambiguous_fail_closed');
       expect(evTamper.reason).toBe('snapshot_git_integrity_mismatch');
       expect(evTamper.active_holds.blocking_dispatch).toBe(true);
+    }
+  }, 180_000);
+
+  test('Case 10i: external-out ledger diff_base, gate=fail closed blockers, resumeStage TOCTOU pin, atomic recordDispatchedRound, and receipt/range_base fail-closed', () => {
+    // 1. External --out paths (outside GSTACK_STATE_ROOT: both gitignored <repo>/.gstack/tmp/... and external work dir outside repo + stateRoot) persist diff_base + reader_diff_bases in snapshot-hashed ledger
+    for (const outKind of ['repo-dot-gstack', 'external-work-dir'] as const) {
+      const fx = makeFixture(`feat/ext-${outKind}-v1`);
+      if (outKind === 'repo-dot-gstack') {
+        fx.commitFile('.gitignore', '.gstack/\n', 'chore: ignore .gstack');
+      }
+      fx.commitFile('src/ext.ts', 'export const ext = 1;\n', 'feat: ext1');
+      const predOut = outKind === 'repo-dot-gstack'
+        ? path.join(fx.dir, '.gstack', 'tmp', 'pred-ext-p1')
+        : path.join(path.dirname(fx.state), 'external-work', 'pred-ext-p1');
+      const dpPred = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']);
+      expect(dpPred.status, String(dpPred.stderr)).toBe(0);
+      // Verify ledger persisted diff_base and reader_diff_bases before cleanup
+      const predLoc = branchRoundsPath(fx.dir, fx.env);
+      const predLedger = JSON.parse(fs.readFileSync(predLoc.file, 'utf8'));
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+      expect(predLedger.rounds).toHaveLength(1);
+      expect(predLedger.rounds[0].diff_base).toBe(mb);
+      expect(predLedger.rounds[0].reader_diff_bases).toEqual([mb]);
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      // Remove external --out entirely before snapshot + transition; narrowing must still succeed via snapshot-hashed ledger
+      fs.rmSync(predOut, { recursive: true, force: true });
+      const snapHead = fx.head();
+      const taskId = `TASK-EXT-${outKind.toUpperCase()}`;
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId, base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/ext-${outKind}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId, fromBranch: `feat/ext-${outKind}-v1`, toBranch: `feat/ext-${outKind}-v2`, base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/ext.ts', 'export const ext = 2;\n', 'fix: ext2');
+      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(ev.carried_history?.latest_review_covers_merge_base).toBe(true);
+      expect(ev.decision.review_action).toBe('targeted_diff_review');
+      expect(ev.decision.verified_diff_base).toBe(snapHead);
+
+      // Post-snapshot tampering of round diff_base in ledger MUST fail snapshot integrity (ledger_sha256)
+      predLedger.rounds[0].diff_base = snapHead;
+      fs.writeFileSync(predLoc.file, JSON.stringify(predLedger, null, 2) + '\n');
+      const evTampered = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evTampered.status).toBe('ambiguous_fail_closed');
+      expect(evTampered.reason).toBe('predecessor_artifact_modified_after_snapshot');
+    }
+
+    // 2. gate: "fail" with only closed/fixed blocking entries MUST fail closed in hasUnlocatedVoiceBlocker, readBranchRoundSummary, and evaluateTaskContinuity
+    {
+      const closedFailRow: Record<string, any> = {
+        skill: 'codex-review', via: 'ship', status: 'completed', gate: 'fail', completed: true, converged: true,
+        findings: [{ fingerprint: 'src/g.ts:1:bug', severity: 'CRITICAL', blocking: true, status: 'fixed', action: 'fixed' }],
+      };
+      expect(hasUnlocatedVoiceBlocker(closedFailRow)).toBe(true);
+      expect(hasUnlocatedVoiceBlocker({ ...closedFailRow, gate: 'pass' })).toBe(false);
+
+      const fx = makeFixture('feat/gate-fail-closed-v1');
+      fx.commitFile('src/gf.ts', 'export const gf = 1;\n', 'feat: gf1');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      fx.logReview({
+        pass: 1, status: 'completed', gate: 'fail', completed: true, converged: true,
+        findings: [{ fingerprint: 'src/gf.ts:1:bug', severity: 'CRITICAL', blocking: true, status: 'fixed', action: 'fixed' }],
+        outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+      }, 'codex-review');
+      const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      expect(sum.evidence.valid).toBe(false);
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-GF-CLOSED', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/gate-fail-closed-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-GF-CLOSED', fromBranch: 'feat/gate-fail-closed-v1', toBranch: 'feat/gate-fail-closed-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/gf.ts', 'export const gf = 2;\n', 'fix: gf2');
+      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(ev.carried_history?.latest_certified).toBe(false);
+      expect(ev.decision.review_action).toBe('full_review_required');
+      expect(ev.decision.verified_diff_base).toBeUndefined();
+    }
+
+    // 3. Explicit manifest.continuity_bounded_diff = true + resumeStage() TOCTOU pinning (independent of plan_lines)
+    {
+      const fx = makeFixture('feat/resume-pin-v1');
+      fx.commitFile('src/rp.ts', 'export const rp = 1;\n', 'feat: rp1');
+      const predOut = path.join(fx.state, 'runs', 'rp-pred-p1');
+      expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-RESUME-PIN', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/resume-pin-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-RESUME-PIN', fromBranch: 'feat/resume-pin-v1', toBranch: 'feat/resume-pin-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/rp.ts', 'export const rp = 2;\n', 'fix: rp2');
+
+      const succOut = path.join(fx.state, 'runs', 'rp-succ-p2');
+      const dpSucc = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(dpSucc.status, String(dpSucc.stderr)).toBe(0);
+      const manifestPath = path.join(succOut, 'pass-manifest.json');
+      const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      expect(mf.continuity_bounded_diff).toBe(true);
+      // Clear plan_lines completely to prove pinning uses explicit continuity_bounded_diff, not string matching on plan_lines
+      mf.plan_lines = [];
+      const targetReader = mf.readers.find((r: any) => r.stage === 'specialists' || r.stage === 'first');
+      expect(targetReader).toBeDefined();
+      const origBoundHead = mf.bound_head;
+      const origBoundTree = mf.bound_tree;
+      const ledgerBefore = fs.readFileSync(mf.ledger, 'utf8');
+
+      // 3a. Missing bound_head/bound_tree on continuity-bounded manifest MUST fail closed on resume
+      delete mf.bound_head;
+      fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2) + '\n');
+      const resMissing = fx.run('gstack-review-dispatch', ['resume', '--manifest', manifestPath, '--reader', targetReader.reader]);
+      expect(resMissing.status).not.toBe(0);
+      expect(String(resMissing.stderr)).toContain('missing bound_head/bound_tree');
+      expect(fs.readFileSync(mf.ledger, 'utf8')).toBe(ledgerBefore);
+
+      // Restore bound_head/bound_tree (with plan_lines still empty)
+      mf.bound_head = origBoundHead;
+      mf.bound_tree = origBoundTree;
+      fs.writeFileSync(manifestPath, JSON.stringify(mf, null, 2) + '\n');
+
+      // 3b. Untracked file (dirty worktree) MUST fail closed on resume without mutating ledger
+      fs.writeFileSync(path.join(fx.dir, 'untracked-resume.ts'), 'export const u = 1;\n');
+      const resDirty = fx.run('gstack-review-dispatch', ['resume', '--manifest', manifestPath, '--reader', targetReader.reader]);
+      expect(resDirty.status).not.toBe(0);
+      expect(String(resDirty.stderr)).toContain('continuity-bounded revision moved during resume pre-render');
+      expect(fs.readFileSync(mf.ledger, 'utf8')).toBe(ledgerBefore);
+      fs.unlinkSync(path.join(fx.dir, 'untracked-resume.ts'));
+
+      // 3c. HEAD commit drift MUST fail closed on resume (even with plan_lines empty)
+      fx.commitFile('src/rp.ts', 'export const rp = 3;\n', 'fix: drifted head before resume');
+      const resMoved = fx.run('gstack-review-dispatch', ['resume', '--manifest', manifestPath, '--reader', targetReader.reader]);
+      expect(resMoved.status).not.toBe(0);
+      expect(fs.readFileSync(mf.ledger, 'utf8')).toBe(ledgerBefore);
+    }
+
+    // 4. recordDispatchedRound atomic expectedHead/expectedTree guard leaves zero orphaned rounds or stops on drift, and clears stale retry diff_base
+    {
+      const fx = makeFixture('feat/atomic-admit-v1');
+      fx.commitFile('src/at.ts', 'export const at = 1;\n', 'feat: at1');
+      const head1 = fx.head();
+      const tree1 = fx.tree();
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+      fx.commitFile('src/at.ts', 'export const at = 2;\n', 'feat: at2');
+      const outA = path.join(fx.state, 'runs', 'atomic-drift');
+      // 4a. Stale expectedHead -> refused transiently with 0 rounds and 0 stops written
+      const driftRes = recordDispatchedRound(fx.dir, fx.env, {
+        out: outA, passId: 'p1', ledger: path.join(outA, 'review-ledger.jsonl'), merged: path.join(outA, 'merged.jsonl'),
+        base: 'main', diffBase: mb, readerDiffBases: [mb], expectedHead: head1, expectedTree: tree1, nextStep: 'full',
+      });
+      expect(driftRes.ok).toBe(false);
+      expect(driftRes.gate.transientRefusal).toBe(true);
+      expect(driftRes.gate.reason).toContain('continuity-bounded revision moved during dispatch admission');
+      const sumAfterDrift = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      expect(sumAfterDrift.rounds).toBe(0);
+      expect(sumAfterDrift.records).toHaveLength(0);
+      expect(sumAfterDrift.stops).toHaveLength(0);
+
+      // 4b. Dirty worktree with matching HEAD -> also refused with 0 rounds written
+      const head2 = fx.head();
+      const tree2 = fx.tree();
+      fs.writeFileSync(path.join(fx.dir, 'src/at.ts'), 'export const at = 999;\n');
+      const dirtyRes = recordDispatchedRound(fx.dir, fx.env, {
+        out: outA, passId: 'p1', ledger: path.join(outA, 'review-ledger.jsonl'), merged: path.join(outA, 'merged.jsonl'),
+        base: 'main', diffBase: mb, readerDiffBases: [mb], expectedHead: head2, expectedTree: tree2, nextStep: 'full',
+      });
+      expect(dirtyRes.ok).toBe(false);
+      expect(dirtyRes.gate.transientRefusal).toBe(true);
+      expect(readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.records).toHaveLength(0);
+      fx.git('checkout', '--', 'src/at.ts');
+
+      // 4c. Matching clean HEAD/tree succeeds and persists diff_base + reader_diff_bases; retry-incomplete clears stale diff_base if omitted
+      const okRes = recordDispatchedRound(fx.dir, fx.env, {
+        out: outA, passId: 'p1', ledger: path.join(outA, 'review-ledger.jsonl'), merged: path.join(outA, 'merged.jsonl'),
+        base: 'main', diffBase: mb, readerDiffBases: [mb], expectedHead: head2, expectedTree: tree2, nextStep: 'full',
+      });
+      expect(okRes.ok).toBe(true);
+      if (okRes.ok) {
+        expect(okRes.round?.diff_base).toBe(mb);
+        expect(okRes.round?.reader_diff_bases).toEqual([mb]);
+      }
+      fs.mkdirSync(outA, { recursive: true });
+      fs.writeFileSync(path.join(outA, 'pass-manifest.json'), JSON.stringify({ readers: [{ stage: 'specialists', state: 'failed' }] }) + '\n');
+      const outB = path.join(fx.state, 'runs', 'atomic-retry');
+      const retryRes = recordDispatchedRound(fx.dir, fx.env, {
+        out: outB, passId: 'p1-retry', ledger: path.join(outB, 'review-ledger.jsonl'), merged: path.join(outB, 'merged.jsonl'),
+        base: 'main', expectedHead: head2, expectedTree: tree2, nextStep: 'full',
+      });
+      expect(retryRes.ok).toBe(true);
+      if (retryRes.ok) {
+        expect(retryRes.gate.mode).toBe('retry-incomplete');
+        expect(retryRes.round?.diff_base).toBeUndefined();
+        expect(retryRes.round?.reader_diff_bases).toBeUndefined();
+      }
+    }
+
+    // 5. Direct predecessorReviewCoversMergeBase unit matrix + end-to-end receipt & narrowed range_base/fix_base fail-closed
+    {
+      const fx = makeFixture('feat/cov-matrix-v1');
+      fx.commitFile('src/cm.ts', 'export const cm = 1;\n', 'feat: cm1');
+      const c1 = fx.head();
+      fx.commitFile('src/cm.ts', 'export const cm = 2;\n', 'feat: cm2');
+      const head = fx.head();
+      const tree = fx.tree();
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+      const resolveMb = (b: string, h: string) => fx.git('merge-base', b, h);
+      const snap = { head, tree, merge_base: mb };
+      const bid = createHash('sha256').update('feat/cov-matrix-v1').digest('hex');
+      const logAbs = path.join(fx.state, 'projects', branchRoundsPath(fx.dir, fx.env).slug, 'feat-cov-matrix-v1-reviews.jsonl');
+
+      // 5a. dispatch source: valid diff_base + reader_diff_bases passes even with nonexistent external out
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], out: '/nonexistent/outside-state', round_kind: 'full',
+      }, resolveMb)).toBe(true);
+      // Missing diff_base, narrowed diff_base, missing/empty/narrowed reader_diff_bases all fail closed
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', reader_diff_bases: [mb], round_kind: 'full',
+      }, resolveMb)).toBe(false);
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', diff_base: c1, reader_diff_bases: [mb], round_kind: 'full',
+      }, resolveMb)).toBe(false);
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, round_kind: 'full',
+      }, resolveMb)).toBe(false);
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [], round_kind: 'full',
+      }, resolveMb)).toBe(false);
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb, c1], round_kind: 'full',
+      }, resolveMb)).toBe(false);
+
+      // 5b. receipt source ALWAYS fails closed (no diff_base proof)
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'receipt', head, tree, base: 'main', round_kind: 'full',
+      }, resolveMb)).toBe(false);
+
+      // 5c. review-log source with narrowed range_base or fix_base fails closed even when base === 'main'
+      fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', range_base: c1, findings: [] });
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'review-log', head, tree, base: 'main', round_kind: 'full',
+      }, resolveMb)).toBe(false);
+      // End-to-end: narrowed range_base on review-log predecessor refuses narrowing
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-RANGE-BASE', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/cov-matrix-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-RANGE-BASE', fromBranch: 'feat/cov-matrix-v1', toBranch: 'feat/cov-matrix-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/cm.ts', 'export const cm = 3;\n', 'fix: cm3');
+      const evRange = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evRange.carried_history?.latest_review_covers_merge_base).toBe(false);
+      expect(evRange.decision.review_action).toBe('full_review_required');
+
+      // 5d. review-log source with narrowed fix_base or malformed JSON line fails closed
+      const fxFix = makeFixture('feat/fix-base-v1');
+      fxFix.commitFile('src/fb.ts', 'export const fb = 1;\n', 'feat: fb1');
+      const fbc1 = fxFix.head();
+      fxFix.commitFile('src/fb.ts', 'export const fb = 2;\n', 'feat: fb2');
+      const fbHead = fxFix.head();
+      const fbTree = fxFix.tree();
+      const fbMb = fxFix.git('merge-base', 'main', 'HEAD');
+      const fbBid = createHash('sha256').update('feat/fix-base-v1').digest('hex');
+      const fbLogAbs = path.join(fxFix.state, 'projects', branchRoundsPath(fxFix.dir, fxFix.env).slug, 'feat-fix-base-v1-reviews.jsonl');
+      fs.mkdirSync(path.dirname(fbLogAbs), { recursive: true });
+      fs.writeFileSync(fbLogAbs, JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), completed: true, dirty: false,
+        status: 'clean', converged: true, base: 'main', fix_base: fbc1, commit: fbHead.slice(0, 7), commit_full: fbHead,
+        tree: fbTree, wtree: fbTree, findings: [],
+        review_binding: { state: 'verified', start_wtree: fbTree, end_wtree: fbTree, branch_id: fbBid },
+      }) + '\n');
+      expect(predecessorReviewCoversMergeBase(fxFix.dir, fxFix.env, fxFix.state, fbLogAbs, fbBid, { head: fbHead, tree: fbTree, merge_base: fbMb }, {
+        source: 'review-log', head: fbHead, tree: fbTree, base: 'main', round_kind: 'full',
+      }, (b, h) => fxFix.git('merge-base', b, h))).toBe(false);
+      // Valid clean row passes, then a malformed JSON line in review-log fails closed
+      fs.unlinkSync(fbLogAbs);
+      fxFix.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', diff_base: fbMb, findings: [] });
+      expect(predecessorReviewCoversMergeBase(fxFix.dir, fxFix.env, fxFix.state, fbLogAbs, fbBid, { head: fbHead, tree: fbTree, merge_base: fbMb }, {
+        source: 'review-log', head: fbHead, tree: fbTree, base: 'main', round_kind: 'full',
+      }, (b, h) => fxFix.git('merge-base', b, h))).toBe(true);
+      fs.appendFileSync(fbLogAbs, '{not-valid-json\n');
+      expect(predecessorReviewCoversMergeBase(fxFix.dir, fxFix.env, fxFix.state, fbLogAbs, fbBid, { head: fbHead, tree: fbTree, merge_base: fbMb }, {
+        source: 'review-log', head: fbHead, tree: fbTree, base: 'main', round_kind: 'full',
+      }, (b, h) => fxFix.git('merge-base', b, h))).toBe(false);
     }
   }, 180_000);
 });

@@ -53,7 +53,7 @@ export interface BranchReviewRound {
   run?: string; pass_id?: string; log_skill?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string;
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
-  head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
+  head: string; tree: string; wtree?: string; base?: string; diff_base?: string; reader_diff_bases?: string[]; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
   tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
@@ -2793,7 +2793,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; diffBase?: string; readerDiffBases?: string[]; expectedHead?: string; expectedTree?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   let caughtError: string | null = null;
   let held:
@@ -2812,6 +2812,10 @@ export function recordDispatchedRound(
     if (!gate) return null;
     const summary = gate.summary;
     const rev = summary.revision;
+    if (opts.expectedHead && (rev.head !== opts.expectedHead.toLowerCase() || (opts.expectedTree && (rev.tree !== opts.expectedTree.toLowerCase() || rev.wtree !== opts.expectedTree.toLowerCase() || rev.dirty)))) {
+      const driftReason = `continuity-bounded revision moved during dispatch admission (expected ${opts.expectedHead.slice(0, 12)}/${(opts.expectedTree ?? '').slice(0, 12)}, live ${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)})`;
+      return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: driftReason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${driftReason}`] } };
+    }
     const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
     const run = opts.run ?? activeRunId(cwd, env);
 
@@ -2868,6 +2872,8 @@ export function recordDispatchedRound(
         existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, ...(existing.ledger ? { ledger: existing.ledger } : {}), started_at: existing.started_at, at: now, reason: 'incomplete_retry' });
         existing.pass_id = opts.passId; existing.out = outCanon; existing.ledger = ledgerCanon;
         existing.merged = mergedCanon; existing.run = run ?? existing.run;
+        if (opts.diffBase) existing.diff_base = opts.diffBase.toLowerCase(); else delete existing.diff_base;
+        if (opts.readerDiffBases?.length) existing.reader_diff_bases = [...new Set(opts.readerDiffBases.map(s => s.toLowerCase()))]; else delete existing.reader_diff_bases;
         existing.started_at = now; existing.status = 'in_progress';
         for (const k of PROVENANCE_SPOOF_KEYS) delete (existing as unknown as Record<string, unknown>)[k];
         Object.assign(existing, stampToolProvenance(env));
@@ -2891,6 +2897,8 @@ export function recordDispatchedRound(
       ...(gate.mode === 'convergence-continue' && gate.convergenceRound ? { convergence_mode: true as const, convergence_round: gate.convergenceRound, ...(gate.convergenceApprovalId ? { convergence_r4_approval: gate.convergenceApprovalId } : {}) } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,
       head: rev.head, tree: rev.tree, wtree: rev.wtree, base: opts.base,
+      ...(opts.diffBase ? { diff_base: opts.diffBase.toLowerCase() } : {}),
+      ...(opts.readerDiffBases?.length ? { reader_diff_bases: [...new Set(opts.readerDiffBases.map(s => s.toLowerCase()))] } : {}),
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,
       ...stampToolProvenance(env),
     };
