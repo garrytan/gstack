@@ -99,7 +99,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_captain_rescope",
@@ -108,7 +109,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_captain_rescope",
@@ -117,7 +119,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": true
+      "may_clear_only_if_descendant_new_tree": true,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_captain_rescope",
@@ -126,7 +129,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_churning",
@@ -135,7 +139,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_churning",
@@ -144,7 +149,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_churning",
@@ -153,7 +159,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": true
+      "may_clear_only_if_descendant_new_tree": true,
+      "expect_unresolved_blocked": false
     },
     {
       "stop_kind": "stop_churning",
@@ -162,7 +169,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": false
     },
     {
       "stop_kind": "pr_round_cap_fixed2",
@@ -171,7 +179,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": true,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "pr_round_cap_fixed2",
@@ -180,7 +189,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": true,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "pr_round_cap_fixed2",
@@ -189,7 +199,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": true,
-      "may_clear_only_if_descendant_new_tree": true
+      "may_clear_only_if_descendant_new_tree": true,
+      "expect_unresolved_blocked": false
     },
     {
       "stop_kind": "pr_round_cap_fixed2",
@@ -198,7 +209,8 @@
       "expect_hard_permanent_invariant": false,
       "expect_permanent_baseline": false,
       "expect_reversible_cap": true,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": false
     },
     {
       "stop_kind": "explicit_human_stop",
@@ -207,7 +219,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "explicit_human_stop",
@@ -216,7 +229,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "explicit_human_stop",
@@ -225,7 +239,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "explicit_human_stop",
@@ -234,7 +249,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_critical_defect_open",
@@ -243,7 +259,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_critical_defect_open",
@@ -252,7 +269,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_critical_defect_open",
@@ -261,7 +279,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_critical_defect_open",
@@ -270,7 +289,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_anti_hindsight_violation",
@@ -279,7 +299,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_anti_hindsight_violation",
@@ -288,7 +309,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_anti_hindsight_violation",
@@ -297,7 +319,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     },
     {
       "stop_kind": "stop_anti_hindsight_violation",
@@ -306,7 +329,8 @@
       "expect_hard_permanent_invariant": true,
       "expect_permanent_baseline": true,
       "expect_reversible_cap": false,
-      "may_clear_only_if_descendant_new_tree": false
+      "may_clear_only_if_descendant_new_tree": false,
+      "expect_unresolved_blocked": true
     }
   ]
 }
