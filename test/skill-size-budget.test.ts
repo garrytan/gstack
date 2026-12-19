@@ -227,6 +227,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'setup-browser-cookies': 6_800,
       'setup-deploy': 17_000,
       'sync-gbrain': 31_600,
+      'unfreeze': 950, // Removed ungated inline analytics/skill-usage.jsonl bash block (measured 1,146 B)
     };
 
     const undershoots: Array<{
