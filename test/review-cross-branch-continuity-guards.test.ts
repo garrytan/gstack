@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   branchRoundsPath,
+  evaluateDispatchGate,
   readBranchRoundSummary,
   recordDispatchedRound,
   unresolvedCapStopAt,
@@ -310,9 +311,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(evUnch.active_holds.blocking_ship, slug).toBe(true);
       expect(evUnch.decision.review_action, slug).toBe('full_review_required');
       expect(evUnch.decision.ship_allowed, slug).toBe(false);
-      if (slug.includes('gate-fail')) {
-        expect(evUnch.carried_history?.outside_voice_covered, slug).toBe(false);
-      }
+      expect(evUnch.carried_history?.outside_voice_covered, slug).toBe(false);
+      expect(evUnch.carried_history?.voice_covered, slug).toBe(false);
       expect(unresolvedCapStopAt(fx.dir, fx.env, { head: fx.head(), tree: fx.tree(), base: 'main' }).blocked, slug).toBe(true);
     }
 
@@ -613,31 +613,39 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       fxLock.commitFile('src/ld.ts', 'export const ld = 2;\n', 'fix: ld2');
       const lockSlug = branchRoundsPath(fxLock.dir, fxLock.env).slug;
       const contLockFile = continuityPaths(fxLock.env, lockSlug).projectLockFile;
-      const readyFile = path.join(mkTmp('cbc-lockready-'), 'ready');
+      const lockSigDir = mkTmp('cbc-lockready-');
+      const readyFile = path.join(lockSigDir, 'ready');
+      const releaseFile = path.join(lockSigDir, 'release');
 
-      // Holding .continuity.lock in a child process blocks recordDispatchedRound until released
+      // Holding .continuity.lock in a child process until releaseFile sentinel blocks recordDispatchedRound deterministically
       const holderScript = [
         `import * as fs from 'node:fs';`,
         `import { withLedgerFileLock } from ${JSON.stringify(path.join(ROOT, 'lib', 'branch-review-starts.ts'))};`,
+        `const sab = new Int32Array(new SharedArrayBuffer(4));`,
         `withLedgerFileLock(${JSON.stringify(contLockFile)}, () => {`,
         `  fs.writeFileSync(${JSON.stringify(readyFile)}, 'locked');`,
-        `  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);`,
+        `  const cap = Date.now() + 10_000;`,
+        `  while (!fs.existsSync(${JSON.stringify(releaseFile)}) && Date.now() < cap) Atomics.wait(sab, 0, 0, 20);`,
         `});`,
       ].join('\n');
       const holder = Bun.spawn(['bun', '--no-env-file', '--config=/dev/null', '-e', holderScript], {
         cwd: fxLock.dir, env: fxLock.env as Record<string, string>, stdout: 'pipe', stderr: 'pipe',
       });
-      const deadline = Date.now() + 5_000;
-      while (!fs.existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(10);
-      expect(fs.existsSync(readyFile)).toBe(true);
-
       const lockTestOut = path.join(mkTmp('cbc-lockout-'), 'p2');
-      const blockedAdm = recordDispatchedRound(fxLock.dir, fxLock.env, {
-        out: lockTestOut, passId: 'p2', ledger: path.join(lockTestOut, 'review-ledger.jsonl'), merged: path.join(lockTestOut, 'merged.jsonl'),
-        base: 'main', lockOpts: { timeoutMs: 80 }, nextStep: 'full',
-      });
-      expect(blockedAdm.ok).toBe(false);
-      if (!blockedAdm.ok) expect(blockedAdm.gate.reason).toContain('timed out waiting for');
+      try {
+        const deadline = Date.now() + 5_000;
+        while (!fs.existsSync(readyFile) && Date.now() < deadline) await Bun.sleep(10);
+        expect(fs.existsSync(readyFile)).toBe(true);
+
+        const blockedAdm = recordDispatchedRound(fxLock.dir, fxLock.env, {
+          out: lockTestOut, passId: 'p2', ledger: path.join(lockTestOut, 'review-ledger.jsonl'), merged: path.join(lockTestOut, 'merged.jsonl'),
+          base: 'main', lockOpts: { timeoutMs: 80 }, nextStep: 'full',
+        });
+        expect(blockedAdm.ok).toBe(false);
+        if (!blockedAdm.ok) expect(blockedAdm.gate.reason).toContain('timed out waiting for');
+      } finally {
+        fs.writeFileSync(releaseFile, 'release');
+      }
       expect(await holder.exited).toBe(0);
 
       // Concurrent recordTaskHold(stop_owner_hold) + recordDispatchedRound across two child processes: zero deadlock, strictly serialized
@@ -692,6 +700,179 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(symAdm.ok).toBe(false);
       if (!symAdm.ok) expect(symAdm.gate.reason).toContain('unsafe continuity lock path');
       expect(fs.readdirSync(escapeDir)).toEqual([]);
+    }
+
+    // 6. Tainted status:clean voice rows (unrecorded:1, inline open blocker, valid findings_file with open CRITICAL) MUST NOT certify voice_covered or block Step 11 voices re-execution
+    {
+      const fxTv = makeFixture('feat/tainted-vc-v1');
+      fxTv.commitFile('src/tv.ts', 'export const tv = 1;\n', 'feat: tv1');
+      fxTv.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      fxTv.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fxTv.logReview({ pass: 1, status: 'clean', converged: true, unrecorded: 1, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      expect(recordTaskSnapshot(fxTv.dir, fxTv.env, { taskId: 'TASK-TAINT-VC', base: 'main' }).ok).toBe(true);
+      fxTv.git('checkout', '-qb', 'feat/tainted-vc-v2');
+      expect(recordTaskBranchTransition(fxTv.dir, fxTv.env, { taskId: 'TASK-TAINT-VC', fromBranch: 'feat/tainted-vc-v1', toBranch: 'feat/tainted-vc-v2', base: 'main' }).ok).toBe(true);
+      const evTv = evaluateTaskContinuity(fxTv.dir, fxTv.env, { base: 'main' })!;
+      expect(evTv.carried_history?.native_voice_covered).toBe(true);
+      expect(evTv.carried_history?.outside_voice_covered).toBe(false);
+      expect(evTv.carried_history?.voice_covered).toBe(false);
+      // After successor branch completes fresh clean Step 9 at 2/2, Step 11 voices dispatch MUST remain allowed
+      fxTv.logReview({ pass: 2, status: 'clean', converged: true, base: 'main', findings: [] });
+      const voicesGate = evaluateDispatchGate(fxTv.dir, fxTv.env, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
+      expect(voicesGate?.allowed).toBe(true);
+
+      // Also verify inline open blocker and valid findings_file with open CRITICAL on status:clean voice row do NOT set outside_voice_covered
+      const fxFf = makeFixture('feat/tainted-ff-v1');
+      fxFf.commitFile('src/ff.ts', 'export const ff = 1;\n', 'feat: ff1');
+      fxFf.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      const ffFile = path.join(fxFf.state, 'clean-open-crit.jsonl');
+      const ffBody = JSON.stringify({ id: 'src/ff.ts:1:open-crit', fingerprint: 'src/ff.ts:1:open-crit', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'open crit' }) + '\n';
+      fs.writeFileSync(ffFile, ffBody);
+      const ffSha = createHash('sha256').update(ffBody).digest('hex');
+      const ffSlug = branchRoundsPath(fxFf.dir, fxFf.env).slug;
+      const ffLog = path.join(fxFf.state, 'projects', ffSlug, 'feat-tainted-ff-v1-reviews.jsonl');
+      fs.appendFileSync(ffLog, JSON.stringify({
+        skill: 'codex-review', timestamp: new Date().toISOString(), via: 'ship', pass: 1,
+        status: 'clean', completed: true, converged: true,
+        findings_file: ffFile, findings_sha256: ffSha,
+        commit_full: fxFf.head(), commit: fxFf.head().slice(0, 7), tree: fxFf.tree(), wtree: fxFf.tree(),
+        review_binding: { state: 'verified', start_wtree: fxFf.tree(), end_wtree: fxFf.tree() },
+        outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+      }) + '\n');
+      expect(recordTaskSnapshot(fxFf.dir, fxFf.env, { taskId: 'TASK-TAINT-FF', base: 'main' }).ok).toBe(true);
+      fxFf.git('checkout', '-qb', 'feat/tainted-ff-v2');
+      expect(recordTaskBranchTransition(fxFf.dir, fxFf.env, { taskId: 'TASK-TAINT-FF', fromBranch: 'feat/tainted-ff-v1', toBranch: 'feat/tainted-ff-v2', base: 'main' }).ok).toBe(true);
+      const evFf = evaluateTaskContinuity(fxFf.dir, fxFf.env, { base: 'main' })!;
+      expect(evFf.carried_history?.outside_voice_covered).toBe(false);
+      expect(evFf.carried_history?.voice_covered).toBe(false);
+    }
+
+    // 7. Unruled full issues_found round followed by clean scoped review or standalone codex-review MUST NOT satisfy lsSubClean or hasFullCleanAtSnap
+    {
+      // 7a. Bound branch: amended-tree voice blocker + unruled full issues_found + trailing clean scoped review or standalone codex-review stays blocked
+      for (const trailing of ['scoped', 'voice'] as const) {
+        const fxB = makeFixture(`feat/unruled-${trailing}-v1`);
+        fxB.commitFile('src/b.ts', 'export const b = 1;\n', 'feat: b1');
+        fxB.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+        expect(recordTaskSnapshot(fxB.dir, fxB.env, { taskId: `TASK-UNR-${trailing.toUpperCase()}`, base: 'main' }).ok).toBe(true);
+        fxB.git('checkout', '-qb', `feat/unruled-${trailing}-v2`);
+        expect(recordTaskBranchTransition(fxB.dir, fxB.env, { taskId: `TASK-UNR-${trailing.toUpperCase()}`, fromBranch: `feat/unruled-${trailing}-v1`, toBranch: `feat/unruled-${trailing}-v2`, base: 'main' }).ok).toBe(true);
+        fxB.commitFile('src/b.ts', 'export const b = 2;\n', 'feat: b2');
+        // Amended-tree voice blocker at H2/T2
+        fxB.logReview({
+          pass: 1, status: 'issues_found', converged: false, unrecorded: 1,
+          findings: [{ id: 'src/c.ts:1:security', fingerprint: 'src/c.ts:1:security', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'sec' }],
+          outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+        }, 'codex-review');
+        // Amend commit message so HEAD changes (H2' !== H2) while tree T2 stays identical
+        fxB.git('commit', '--amend', '--no-edit', '-m', 'feat: b2 amended');
+        // Unruled full Step 9 issues_found at H2'/T2
+        fxB.logReview({
+          pass: 2, status: 'issues_found', converged: false, base: 'main',
+          findings: [{ id: 'src/b.ts:1:security', fingerprint: 'src/b.ts:1:security', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'unruled' }],
+        });
+        // Trailing clean scoped review OR clean standalone codex-review
+        if (trailing === 'scoped') {
+          const bSlug = branchRoundsPath(fxB.dir, fxB.env).slug;
+          const bLog = path.join(fxB.state, 'projects', bSlug, `feat-unruled-${trailing}-v2-reviews.jsonl`);
+          fs.appendFileSync(bLog, JSON.stringify({
+            skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 3, scope: 'scoped', review_scope: 'frozen',
+            status: 'clean', completed: true, converged: true, findings: [],
+            commit_full: fxB.head(), commit: fxB.head().slice(0, 7), tree: fxB.tree(), wtree: fxB.tree(),
+            review_binding: { state: 'verified', start_wtree: fxB.tree(), end_wtree: fxB.tree() },
+          }) + '\n');
+        } else {
+          fxB.logReview({ pass: 3, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+        }
+        const evB = evaluateTaskContinuity(fxB.dir, fxB.env, { base: 'main' })!;
+        expect(evB.active_holds.blocking_ship, trailing).toBe(true);
+        const sumB = readBranchRoundSummary(fxB.dir, fxB.env, { base: 'main' })!;
+        expect(sumB.full_clean_at_head, trailing).toBe(false);
+        expect(sumB.task_continuity?.active_holds.blocking_ship, trailing).toBe(true);
+        expect(unresolvedCapStopAt(fxB.dir, fxB.env, { head: fxB.head(), tree: fxB.tree(), base: 'main' }).blocked, trailing).toBe(true);
+      }
+
+      // 7b. Predecessor: unruled full Step 9 issues_found + trailing clean scoped review or standalone codex-review MUST NOT certify latest_certified or reuse_verified_review
+      for (const trailing of ['scoped', 'voice'] as const) {
+        const fxP = makeFixture(`feat/unruled-pred-${trailing}-v1`);
+        fxP.commitFile('src/p.ts', 'export const p = 1;\n', 'feat: p1');
+        fxP.logReview({
+          pass: 1, status: 'issues_found', converged: false, base: 'main',
+          findings: [{ id: 'src/p.ts:1:security', fingerprint: 'src/p.ts:1:security', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'unruled pred' }],
+        });
+        if (trailing === 'scoped') {
+          const pSlug = branchRoundsPath(fxP.dir, fxP.env).slug;
+          const pLog = path.join(fxP.state, 'projects', pSlug, `feat-unruled-pred-${trailing}-v1-reviews.jsonl`);
+          fs.appendFileSync(pLog, JSON.stringify({
+            skill: 'review', timestamp: new Date().toISOString(), via: 'ship', pass: 2, scope: 'scoped', review_scope: 'frozen',
+            status: 'clean', completed: true, converged: true, findings: [],
+            commit_full: fxP.head(), commit: fxP.head().slice(0, 7), tree: fxP.tree(), wtree: fxP.tree(),
+            review_binding: { state: 'verified', start_wtree: fxP.tree(), end_wtree: fxP.tree() },
+          }) + '\n');
+        } else {
+          fxP.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+        }
+        const pTaskId = `TASK-UNR-PRED-${trailing.toUpperCase()}`;
+        expect(recordTaskSnapshot(fxP.dir, fxP.env, { taskId: pTaskId, base: 'main' }).ok, trailing).toBe(true);
+        expect(recordExactHeadApproval(fxP.dir, fxP.env, { taskId: pTaskId, scope: 'ship', by: 'maintainer-alice' }).ok, trailing).toBe(true);
+        expect(recordTaskTestReceipt(fxP.dir, fxP.env, { taskId: pTaskId, command: 'bun test', status: 'pass', base: 'main' }).ok, trailing).toBe(true);
+        fxP.git('checkout', '-qb', `feat/unruled-pred-${trailing}-v2`);
+        expect(recordTaskBranchTransition(fxP.dir, fxP.env, { taskId: pTaskId, fromBranch: `feat/unruled-pred-${trailing}-v1`, toBranch: `feat/unruled-pred-${trailing}-v2`, base: 'main' }).ok, trailing).toBe(true);
+        const evP = evaluateTaskContinuity(fxP.dir, fxP.env, { base: 'main' })!;
+        expect(evP.carried_history?.latest_certified, trailing).toBe(false);
+        expect(evP.decision.review_action, trailing).toBe('full_review_required');
+        expect(evP.decision.ship_allowed, trailing).toBe(false);
+      }
+
+      // 7c. opts.localFullCleanAtHead === false is honored even when branch has a local full clean round
+      const fxOpt = makeFixture('feat/opt-false-v1');
+      fxOpt.commitFile('src/o.ts', 'export const o = 1;\n', 'feat: o1');
+      fxOpt.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      expect(recordTaskSnapshot(fxOpt.dir, fxOpt.env, { taskId: 'TASK-OPT-FALSE', base: 'main' }).ok).toBe(true);
+      fxOpt.git('checkout', '-qb', 'feat/opt-false-v2');
+      expect(recordTaskBranchTransition(fxOpt.dir, fxOpt.env, { taskId: 'TASK-OPT-FALSE', fromBranch: 'feat/opt-false-v1', toBranch: 'feat/opt-false-v2', base: 'main' }).ok).toBe(true);
+      fxOpt.commitFile('src/o.ts', 'export const o = 2;\n', 'feat: o2');
+      fxOpt.logReview({ pass: 1, status: 'issues_found', converged: false, unrecorded: 1, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      fxOpt.git('commit', '--amend', '--no-edit', '-m', 'feat: o2 amended');
+      fxOpt.logReview({ pass: 2, status: 'clean', converged: true, base: 'main', findings: [] });
+      expect(evaluateTaskContinuity(fxOpt.dir, fxOpt.env, { base: 'main' })!.active_holds.blocking_ship).toBe(false);
+      expect(evaluateTaskContinuity(fxOpt.dir, fxOpt.env, { base: 'main', localFullCleanAtHead: false })!.active_holds.blocking_ship).toBe(true);
+    }
+
+    // 8. Forged v1 snapshot with missing merge_base (0000...0000) and diff_sha256: null MUST fail closed as ambiguous_fail_closed (no null === null bypass)
+    {
+      const fxNullSha = makeFixture('feat/null-sha-v1');
+      fxNullSha.commitFile('src/ns.ts', 'export const ns = 1;\n', 'feat: ns1');
+      fxNullSha.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      expect(recordTaskSnapshot(fxNullSha.dir, fxNullSha.env, { taskId: 'TASK-NULL-SHA', base: 'main' }).ok).toBe(true);
+      fxNullSha.git('checkout', '-qb', 'feat/null-sha-v2');
+      expect(recordTaskBranchTransition(fxNullSha.dir, fxNullSha.env, { taskId: 'TASK-NULL-SHA', fromBranch: 'feat/null-sha-v1', toBranch: 'feat/null-sha-v2', base: 'main' }).ok).toBe(true);
+      const nsLoc = branchRoundsPath(fxNullSha.dir, fxNullSha.env);
+      const nsPaths = continuityPaths(fxNullSha.env, nsLoc.slug);
+      const nsTaskFile = nsPaths.taskFile('TASK-NULL-SHA');
+      const nsBindFile = nsPaths.branchFile('feat/null-sha-v2');
+      const nsTask = JSON.parse(fs.readFileSync(nsTaskFile, 'utf8'));
+      const nsBind = JSON.parse(fs.readFileSync(nsBindFile, 'utf8'));
+      const canonJson = (v: unknown): string => v === null || typeof v !== 'object' ? JSON.stringify(v) : Array.isArray(v) ? `[${v.map(canonJson).join(',')}]` : `{${Object.keys(v as Record<string, unknown>).sort().filter(k => (v as Record<string, unknown>)[k] !== undefined).map(k => `${JSON.stringify(k)}:${canonJson((v as Record<string, unknown>)[k])}`).join(',')}}`;
+      const hashTag = (tag: string, p: unknown) => createHash('sha256').update(`gstack-continuity-${tag}:v1\0${canonJson(p)}`).digest('hex');
+      const { snapshot_digest: _sd, snapshot_id: _sid, diff_digest_version: _dv, ...nsSnapBase } = nsTask.snapshots[0];
+      const badSnapPayload = { ...nsSnapBase, merge_base: '0'.repeat(40), diff_sha256: null };
+      const badSnapDigest = hashTag('snapshot', badSnapPayload);
+      const badSnapId = `snap-${badSnapDigest.slice(0, 16)}`;
+      nsTask.snapshots[0] = { ...badSnapPayload, snapshot_id: badSnapId, snapshot_digest: badSnapDigest };
+      const { lineage_digest: _ld, transition_id: _tid, ...nsTrBase } = nsTask.transitions[0];
+      const badTrPayload = { ...nsTrBase, snapshot_id: badSnapId, snapshot_digest: badSnapDigest, from_merge_base: '0'.repeat(40), from_diff_sha256: null };
+      const badLin = hashTag('transition', { ...badTrPayload, slug: nsLoc.slug });
+      const badTrId = `tr-${badLin.slice(0, 16)}`;
+      nsTask.transitions[0] = { ...badTrPayload, transition_id: badTrId, lineage_digest: badLin };
+      fs.writeFileSync(nsTaskFile, JSON.stringify(nsTask, null, 2) + '\n');
+      const { binding_sha256: _bs, ...nsBindBase } = nsBind;
+      const badBindPayload = { ...nsBindBase, transition_id: badTrId, snapshot_id: badSnapId, lineage_digest: badLin };
+      fs.writeFileSync(nsBindFile, JSON.stringify({ ...badBindPayload, binding_sha256: hashTag('binding', badBindPayload) }, null, 2) + '\n');
+      const evNullSha = evaluateTaskContinuity(fxNullSha.dir, fxNullSha.env, { base: 'main' })!;
+      expect(evNullSha.status).toBe('ambiguous_fail_closed');
+      expect(evNullSha.reason).toBe('snapshot_invalid');
+      expect(evNullSha.active_holds.blocking_dispatch).toBe(true);
     }
   }, 180_000);
 });

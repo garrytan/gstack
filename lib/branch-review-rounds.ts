@@ -103,6 +103,7 @@ export interface BranchRoundSummary {
   unconsumed_starts: UnconsumedReviewStart[];
   rejected_ship_holds: RejectedShipHold[];
   evidence: ExactRevisionEvidence;
+  full_clean_at_head?: boolean;
   task_continuity?: TaskContinuityEvaluation;
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
@@ -1370,7 +1371,7 @@ export function readBranchRoundSummary(
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
-    rejected_ship_holds, evidence: effEvidence,
+    rejected_ship_holds, evidence: effEvidence, full_clean_at_head: localFullCleanAtHead,
     ...(effTaskContinuity && (effTaskContinuity.status !== 'none' || effTaskContinuity.active_holds.blocking_ship || effTaskContinuity.active_holds.blocking_dispatch) ? { task_continuity: effTaskContinuity } : {}),
     ...(carried?.lineage_logs?.length ? { carried_lineage_logs: carried.lineage_logs } : {}),
     ...(carried?.costs ? { carried_costs: carried.costs } : {}),

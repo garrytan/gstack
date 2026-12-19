@@ -223,6 +223,16 @@ export function hasUnlocatedVoiceBlocker(
   return false;
 }
 
+export function hasBlockingOrUnlocatedVoiceRow(
+  rawRow: Record<string, any>,
+  outsideDiff?: (p: string) => boolean,
+  findingsCtx?: { stateRoot: string; cwd: string },
+): boolean {
+  if (hasUnlocatedVoiceBlocker(rawRow, outsideDiff, findingsCtx)) return true;
+  const eff = resolveRowFindingsIfDerived(rawRow, findingsCtx);
+  return eff.failed || rowHasOpenBlockingFinding(eff.row, outsideDiff);
+}
+
 export function classifyReviewLogRowStatus(
   row: Record<string, any>,
   open: readonly string[],
