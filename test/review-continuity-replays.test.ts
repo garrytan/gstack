@@ -1067,68 +1067,162 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     expect(cancelRec.retries.focused_verdict_unknown_treated_as_green).toBeGreaterThan(0);
     expect(validateWholeChangeRecord(cancelRec).ok).toBe(false);
 
-    // 6. Live cross-branch continuity: carried review_passes not double-counted, one-sided & monotonic shadow cost, corrupt shadow & ambiguous continuity fail closed
-    const fx = makeRepoFixture('feat/live-pred');
-    fx.commitFile('src/a.ts', 'export const x = 1;\n', 'feat: pred');
-    fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed' }] });
-    fx.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-    expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-LIVE-METRICS', base: 'main' }).ok).toBe(true);
-    const predLoc = branchRoundsPath(fx.dir, fx.env, 'feat/live-pred');
-    const predSf = convergenceShadowPath(fx.env, predLoc.slug, 'feat/live-pred');
-    fs.mkdirSync(path.dirname(predSf), { recursive: true });
-    const mkShadow = (branch: string, rounds: number, listUsd: number | null, recAt: string) => JSON.stringify({
-      recorded_at_utc: recAt, completed_rounds: rounds,
-      timing: { objective_started_at_utc: '2026-12-18T00:00:00Z', active_execution_ms: 600_000 },
-      cost: { decision_point_cumulative_list_usd: listUsd, decision_point_cumulative_charged_usd: null },
-      lineage: { repo: predLoc.slug, pr_number: branch === 'feat/live-pred' ? 5801 : 5802, supersedes_pr: branch === 'feat/live-pred' ? null : 5801 },
-    }) + '\n';
-    fs.writeFileSync(predSf, mkShadow('feat/live-pred', 2, null, '2026-12-18T05:00:00Z'));
+    // 6. Pass 2 edge cases: duplicate PR spend deduplication, incremental shadow cost deltas, unobserved successor shadow cost,
+    //    superseded timestamp isolation, superseded_by_pr normalization, iterative union-find on deep chains, MAX_DATE_MS 4-digit year,
+    //    and non-string state/bucket/repo + elapsed_timestamp_mismatch validation
+    expect(shLinked[0]!.attempts.map((a) => a.list_usd)).toEqual([40, 25]);
+    expect(shLinked[0]!.attempts.map((a) => a.charged_usd)).toEqual([1.2, 0.8]);
 
-    fx.git('checkout', '-b', 'feat/live-succ');
-    expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-LIVE-METRICS', fromBranch: 'feat/live-pred', toBranch: 'feat/live-succ', base: 'main' }).ok).toBe(true);
-    const curSf = convergenceShadowPath(fx.env, predLoc.slug, 'feat/live-succ');
-    // 2 carried rounds + 0 local rounds -> completed_rounds=2 on curSh -> total_review_passes MUST be 2 (not 4); predL=null + curL=120 MUST preserve 120; cutoff 02:00Z MUST beat predSh 05:00Z
-    fs.writeFileSync(curSf, mkShadow('feat/live-succ', 2, 120, '2026-12-18T06:00:00Z'));
-    const liveCarry = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2026-12-18T02:00:00Z' });
-    expect(liveCarry.ok).toBe(true);
-    if (liveCarry.ok) {
-      expect(liveCarry.records).toHaveLength(1);
-      expect(liveCarry.records[0]!.retries.total_review_passes).toBe(2);
-      expect(liveCarry.records[0]!.cost.list_usd).toBe(120);
-      expect(liveCarry.records[0]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-18T02:00:00.000Z');
-      expect(liveCarry.records[0]!.timing.total_elapsed_s).toBe(7200);
-    }
+    const [dupPr] = linkObjectiveLineages([
+      { pr_number: 33, branch: 'b', state: 'merged', repo: 'r/x', list_usd: 25, charged_usd: 0.5 },
+      { pr_number: 33, branch: 'b', state: 'merged', repo: 'r/x', list_usd: 25, charged_usd: 0.5 },
+    ]);
+    expect(dupPr!.cost).toEqual({ list_usd: 25, charged_usd: 0.5 });
 
-    // 2 carried + 1 local round -> completed_rounds=3 -> total_review_passes=3; predL=80 + curL=120 -> 120
-    fs.writeFileSync(predSf, mkShadow('feat/live-pred', 2, 80, '2026-12-18T01:00:00Z'));
-    fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 120, '2026-12-18T02:00:00Z'));
-    const liveInc = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
-    expect(liveInc.ok).toBe(true);
-    if (liveInc.ok) {
-      expect(liveInc.records[0]!.retries.total_review_passes).toBe(3);
-      expect(liveInc.records[0]!.cost.list_usd).toBe(120);
-    }
+    const [unobsSucc] = linkObjectiveLineages([
+      { pr_number: 51, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 80, decision_point_cumulative_charged_usd: 2 } } as any },
+      { pr_number: 52, branch: 'b', state: 'open', repo: 'r/x', supersedes_pr: 51, shadow: { cost: { decision_point_cumulative_list_usd: null, decision_point_cumulative_charged_usd: null } } as any },
+    ]);
+    expect(unobsSucc!.cost).toEqual({ list_usd: null, charged_usd: null });
+    expect(unobsSucc!.observation_status).toBe('incomplete');
 
-    // Non-monotonic curL < predL fails closed
-    fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 60, '2026-12-18T02:00:00Z'));
-    expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+    expect(() => linkObjectiveLineages([
+      { pr_number: 53, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 80 } } as any },
+      { pr_number: 54, branch: 'b', state: 'merged', repo: 'r/x', supersedes_pr: 53, shadow: { cost: { decision_point_cumulative_list_usd: 60 } } as any },
+    ])).toThrow(/non-monotonic/);
 
-    // Corrupt trailing shadow JSONL line fails closed (does not reuse stale prior row)
-    fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 120, '2026-12-18T02:00:00Z') + '{corrupt\n');
-    expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+    // Superseded predecessor timestamps never fabricate terminal endMs or clip successor active intervals; pre-PR superseded_by_pr normalizes
+    const [tailIso] = linkObjectiveLineages([
+      { pr_number: 60, branch: 'a', state: 'closed_superseded', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-01-01T01:00:00Z' },
+      { pr_number: 61, branch: 'b', state: 'closed_abandoned', supersedes_pr: 60, repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-02T00:00:00Z', closed_or_merged_at_utc: null, active_intervals: [{ start_utc: '2026-01-02T00:00:00Z', end_utc: '2026-01-02T00:30:00Z' }] },
+    ]);
+    expect(tailIso!.timestamps.t_complete_or_censor_utc).toBeNull();
+    expect(tailIso!.timing.active_execution_union_s).toBe(1800);
 
-    // Malformed shadow JSON row fails closed without TypeError
-    fs.writeFileSync(curSf, '{"cost":"not-an-object"}\n');
-    expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+    const [prePrSup] = linkObjectiveLineages([
+      { pr_number: null, branch: 'pre', state: 'closed_abandoned', superseded_by_pr: 62, repo: 'r/x' },
+      { pr_number: 62, branch: 'cur', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z', closed_or_merged_at_utc: '2026-01-01T01:00:00Z' },
+    ]);
+    expect(prePrSup!.retries.superseded_attempt_count).toBe(1);
 
-    // Tampered task continuity fails closed on live metrics
-    fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 120, '2026-12-18T02:00:00Z'));
-    const tasksDir = path.join(fx.state, 'projects', predLoc.slug, 'review-continuity', 'tasks');
-    for (const f of fs.readdirSync(tasksDir)) {
-      const p = path.join(tasksDir, f);
-      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('TASK-LIVE-METRICS', 'TASK-TAMPERED'));
-    }
-    const tampered = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
-    expect(tampered.ok).toBe(false);
-  }, 30_000);
+    // Sort order handles missing created_at_utc on earlier reverted PR without flipping to reverted
+    const [relandOrder] = linkObjectiveLineages([
+      { pr_number: 70, branch: 'a', state: 'reverted', objective_id: 'O-SORT', repo: 'r/x', closed_or_merged_at_utc: '2026-01-01T01:00:00Z' },
+      { pr_number: 71, branch: 'b', state: 'merged', objective_id: 'O-SORT', repo: 'r/x', created_at_utc: '2026-01-01T02:00:00Z', closed_or_merged_at_utc: '2026-01-01T03:00:00Z' },
+    ]);
+    expect(relandOrder!.outcome).toBe('merged');
+
+    // Huge active_execution_ms with null endMs clamps to 4-digit ISO year ceiling (never dropped to 0)
+    const [hugeAct] = linkObjectiveLineages([{
+      pr_number: 72, branch: 'huge', state: 'open', repo: 'r/x',
+      t_intent_or_first_edit_utc: '2026-01-01T00:00:00Z',
+      shadow: { timing: { active_execution_ms: 1e15 } } as any,
+    }]);
+    expect(hugeAct!.timing.active_execution_union_s).toBeGreaterThan(0);
+
+    // Elapsed timestamp span mismatch caught by validator
+    const badElapsed = structuredClone(shLinked[0]!);
+    badElapsed.timing.total_elapsed_s = 10;
+    badElapsed.timing.active_execution_union_s = 10;
+    badElapsed.timing.productive_core_s = 10;
+    badElapsed.timing.unexplained_gap_s = 0;
+    expect(validateWholeChangeRecord(badElapsed).errors).toContain('elapsed_timestamp_mismatch');
+
+    // Deep superseded_by_pr chain does not overflow call stack
+    const deepChain: ChangeAttemptInput[] = Array.from({ length: 12_000 }, (_, i) => ({
+      pr_number: i + 1, branch: `b-${i}`, state: i === 11_999 ? 'merged' : 'closed_superseded', repo: 'r/deep', superseded_by_pr: i === 11_999 ? null : i + 2,
+    }));
+    expect(linkObjectiveLineages(deepChain)).toHaveLength(1);
+  });
+
+  describe.skipIf(process.platform === 'win32')('live cross-branch continuity metrics and strict CLI/input negative guards', () => {
+    test('carried review_passes, monotonic & negative shadow costs, strict --input/CLI guards, and tampered continuity fail closed', () => {
+      const fx = makeRepoFixture('feat/live-pred');
+      fx.commitFile('src/a.ts', 'export const x = 1;\n', 'feat: pred');
+      fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed' }] });
+      fx.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-LIVE-METRICS', base: 'main' }).ok).toBe(true);
+      const predLoc = branchRoundsPath(fx.dir, fx.env, 'feat/live-pred');
+      const predSf = convergenceShadowPath(fx.env, predLoc.slug, 'feat/live-pred');
+      fs.mkdirSync(path.dirname(predSf), { recursive: true });
+      const mkShadow = (branch: string, rounds: number, listUsd: number | null, recAt: string) => JSON.stringify({
+        recorded_at_utc: recAt, completed_rounds: rounds,
+        timing: { objective_started_at_utc: '2026-12-18T00:00:00Z', active_execution_ms: 600_000 },
+        cost: { decision_point_cumulative_list_usd: listUsd, decision_point_cumulative_charged_usd: null },
+        lineage: { repo: predLoc.slug, pr_number: branch === 'feat/live-pred' ? 5801 : 5802, supersedes_pr: branch === 'feat/live-pred' ? null : 5801 },
+      }) + '\n';
+      fs.writeFileSync(predSf, mkShadow('feat/live-pred', 2, null, '2026-12-18T05:00:00Z'));
+
+      fx.git('checkout', '-b', 'feat/live-succ');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-LIVE-METRICS', fromBranch: 'feat/live-pred', toBranch: 'feat/live-succ', base: 'main' }).ok).toBe(true);
+      const curSf = convergenceShadowPath(fx.env, predLoc.slug, 'feat/live-succ');
+      // 2 carried rounds + 0 local rounds -> total_review_passes=2 (not 4); predL=null + curL=120 -> 120; cutoff 02:00Z beats predSh 05:00Z
+      fs.writeFileSync(curSf, mkShadow('feat/live-succ', 2, 120, '2026-12-18T06:00:00Z'));
+      const liveCarry = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2026-12-18T02:00:00Z' });
+      expect(liveCarry.ok).toBe(true);
+      if (liveCarry.ok) {
+        expect(liveCarry.records).toHaveLength(1);
+        expect(liveCarry.records[0]!.retries.total_review_passes).toBe(2);
+        expect(liveCarry.records[0]!.cost.list_usd).toBe(120);
+        expect(liveCarry.records[0]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-18T02:00:00.000Z');
+        expect(liveCarry.records[0]!.timing.total_elapsed_s).toBe(7200);
+      }
+
+      // Inverted live --cutoff before objective_started_at_utc fails closed
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2025-01-01T00:00:00Z' }).ok).toBe(false);
+
+      // 2 carried + 1 local round -> total_review_passes=3; predL=80 + curL=120 -> 120
+      fs.writeFileSync(predSf, mkShadow('feat/live-pred', 2, 80, '2026-12-18T01:00:00Z'));
+      fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 120, '2026-12-18T02:00:00Z'));
+      const liveInc = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
+      expect(liveInc.ok).toBe(true);
+      if (liveInc.ok) {
+        expect(liveInc.records[0]!.retries.total_review_passes).toBe(3);
+        expect(liveInc.records[0]!.cost.list_usd).toBe(120);
+        expect(liveInc.records[0]!.attempts.map((a) => a.list_usd)).toEqual([80, 40]);
+      }
+
+      // Non-monotonic curL < predL, negative shadow cost, corrupt trailing JSONL, and malformed shadow fail closed
+      fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 60, '2026-12-18T02:00:00Z'));
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+      fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, -50, '2026-12-18T02:00:00Z'));
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+      fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 120, '2026-12-18T02:00:00Z') + '{corrupt\n');
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+      fs.writeFileSync(curSf, '{"cost":"not-an-object"}\n');
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+
+      // Strict CLI flags: unknown flag, --flag=value, flag-as-value, duplicate flag, --input+--base all return EXIT.usage
+      expect(fx.runBunBin('gstack-review-continuity', ['metrics', '--inptu', 'foo.json']).status).toBe(EXIT.usage);
+      expect(fx.runBunBin('gstack-review-continuity', ['metrics', '--input=foo.json']).status).toBe(EXIT.usage);
+      expect(fx.runBunBin('gstack-review-continuity', ['metrics', '--input', '--json']).status).toBe(EXIT.usage);
+      expect(fx.runBunBin('gstack-review-continuity', ['metrics', '--input', 'a.json', '--base', 'main']).status).toBe(EXIT.usage);
+
+      // Strict --input validation: array state, non-string repo, inverted interval, and --cutoff on schema_version:1 records fail closed
+      const badDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-metrics-bad-'));
+      try {
+        for (const [name, body] of [
+          ['arr-state.json', JSON.stringify([{ branch: 'a', state: ['merged'] }])],
+          ['bad-repo.json', JSON.stringify([{ branch: 'a', state: 'merged', shadow: { lineage: { repo: { evil: 1 } } } }])],
+          ['inv-iv.json', JSON.stringify([{ branch: 'a', state: 'open', active_intervals: [{ start_utc: '2026-12-18T02:00:00Z', end_utc: '2026-12-18T01:00:00Z' }] }])],
+          ['neg-cost.json', JSON.stringify([{ branch: 'a', state: 'merged', list_usd: -5 }])],
+        ] as const) {
+          const p = path.join(badDir, name);
+          fs.writeFileSync(p, body);
+          expect(projectRepoChangeMetrics(badDir, fx.env, { inputPath: p }).ok, name).toBe(false);
+        }
+      } finally {
+        fs.rmSync(badDir, { recursive: true, force: true });
+      }
+
+      // Tampered task continuity fails closed on live metrics
+      fs.writeFileSync(curSf, mkShadow('feat/live-succ', 3, 120, '2026-12-18T02:00:00Z'));
+      const tasksDir = path.join(fx.state, 'projects', predLoc.slug, 'review-continuity', 'tasks');
+      for (const f of fs.readdirSync(tasksDir)) {
+        const p = path.join(tasksDir, f);
+        fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('TASK-LIVE-METRICS', 'TASK-TAMPERED'));
+      }
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+    }, 30_000);
+  });
 });

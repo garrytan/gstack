@@ -70,10 +70,12 @@ function main(): number {
   const json = has('--json');
   if (cmd === 'metrics') {
     try {
-      const optVal = (f: string): string | undefined => { const i = rest.indexOf(f); if (i < 0) return undefined; const v = rest[i + 1]; if (v === undefined || !v.trim() || v.startsWith('--')) throw new Error(`${f} requires a non-empty value`); return v; };
-      const rawInput = optVal('--input'), cwd = rawInput !== undefined ? process.cwd() : repoRoot();
+      const o: Record<string, string> = {};
+      for (let i = 0; i < rest.length; i++) { const a = rest[i]!; if (a === '--json') continue; if (!['--base', '--branch', '--input', '--cutoff'].includes(a) || a in o) throw new Error(`unexpected or duplicate argument: ${a}`); const v = rest[++i]; if (v === undefined || !v.trim() || v.startsWith('--')) throw new Error(`${a} requires a non-empty value`); o[a] = v; }
+      if (o['--input'] !== undefined && (o['--base'] !== undefined || o['--branch'] !== undefined)) throw new Error('--input cannot be combined with --base or --branch');
+      const cwd = o['--input'] !== undefined ? process.cwd() : repoRoot();
       if (!cwd) { process.stderr.write('gstack-review-continuity: must run inside a git repository\n'); return EXIT.fail; }
-      const res = projectRepoChangeMetrics(cwd, process.env, { base: optVal('--base'), branch: optVal('--branch'), inputPath: rawInput !== undefined ? path.resolve(cwd, rawInput) : undefined, cutoffUtc: optVal('--cutoff') });
+      const res = projectRepoChangeMetrics(cwd, process.env, { base: o['--base'], branch: o['--branch'], inputPath: o['--input'] !== undefined ? path.resolve(cwd, o['--input']) : undefined, cutoffUtc: o['--cutoff'] });
       if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
       process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : formatChangeMetricsScorecard(res.summary) + '\n');
       return EXIT.ok;
