@@ -2579,5 +2579,38 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const b81 = runLineBoundary(81);
     expect(b81.ev.decision.review_action).toBe('full_review_required');
     expect(b81.ev.decision.verified_diff_base).toBeUndefined();
+
+    // 6. Target-branch standalone voice failure (unlocated blocker or stopped run) logged at snap.tree before bounded edit blocks narrowing and sets blocking_ship
+    for (const [slug, voiceRow] of [
+      ['tgt-unlv', { status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }],
+      ['tgt-stop', { status: 'stopped', completed: false, converged: false, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }],
+    ] as const) {
+      const fx = makeFixture(`feat/${slug}-v1`);
+      fx.commitFile('src/t.ts', 'export const t = 1;\n', 'feat: t1');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      const mainBase = fx.git('merge-base', 'origin/main', 'HEAD');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: `TASK-${slug.toUpperCase()}`, base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/${slug}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: `TASK-${slug.toUpperCase()}`, fromBranch: `feat/${slug}-v1`, toBranch: `feat/${slug}-v2`, base: 'main' }).ok).toBe(true);
+      fx.logReview(voiceRow, 'codex-review');
+      fx.commitFile('src/t.ts', 'export const t = 2;\n', 'fix: surgical v2');
+      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(ev.decision.review_action).toBe('full_review_required');
+      expect(ev.decision.verified_diff_base).toBeUndefined();
+      expect(ev.active_holds.blocking_ship).toBe(true);
+      const pl = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
+      expect(pl.status, String(pl.stderr)).toBe(0);
+      expect(JSON.parse(String(pl.stdout)).continuity_bounded_diff).toBe(false);
+      const outDir = mkTmp(`cbc-${slug}-`);
+      const dp = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', outDir, '--', '--base', 'main']);
+      expect(dp.status, String(dp.stderr)).toBe(0);
+      expect(JSON.parse(fs.readFileSync(path.join(outDir, 'pass-manifest.json'), 'utf8')).diff_base).toBe(mainBase);
+      // After a full clean review at v2, blocking_ship clears (no permanent deadlock)
+      fx.logReview({ pass: 2, status: 'clean', converged: true, findings: [] });
+      const evCleared = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evCleared.active_holds.blocking_ship).toBe(false);
+    }
   }, 180_000);
 });
