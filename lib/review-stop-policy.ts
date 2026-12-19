@@ -22,8 +22,12 @@ export const sanitizeStopReason = (reason: string): string =>
     .replace(/\[scope=[^\]]*\]/gi, "[scope=<redacted>]")
     .replace(STOP_REASON_HOME_PATH_RE, "<redacted-path>");
 
-const DIRECT_PERMANENT_CONVERGENCE_STOP_RE =
-  /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_critical_defect|stop_captain_rescope|stop_severe_regression|stop_scope_drift|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_rollback_active|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state(?!\s*\(\s*persisted_state_corrupt_json\s*\))|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
+const UNCONDITIONAL_PERMANENT_STOP_RE =
+  /(?:stop_objective_elapsed_ceiling|objective_elapsed_time_ceiling_reached|stop_critical_defect|stop_severe_regression|stop_scope_drift|stop_anti_hindsight_violation|anti_hindsight_violation|anti_hindsight|counter_reset_detected|cost_reset_detected|elapsed_reset_detected|stop_counter_reset|prior_r171_stop_locked|persisted_rollback_active|persisted_state_unreadable|persisted_state_not_object|persisted_state_symlink_or_oversize|persisted_state_path_unsafe|invalid_project_slug|invalid_persisted_|invalid persisted convergence state|persisted rollback_state\.active=true|persisted pilot_config\.|persisted convergence rollback\/corrupt state(?!\s*\(\s*persisted_state_corrupt_json\s*\))|cumulative objective elapsed time \([^)]*\) reached ceiling)/i;
+
+const RESCOPABLE_MECHANICAL_STOP_RE = /(?:stop_captain_rescope|stop_churning)/i;
+
+const DIRECT_PERMANENT_CONVERGENCE_STOP_RE = new RegExp(`(?:stop_captain_rescope|${UNCONDITIONAL_PERMANENT_STOP_RE.source})`, "i");
 
 const PERMANENT_CONVERGENCE_STOP_RE = DIRECT_PERMANENT_CONVERGENCE_STOP_RE;
 
@@ -199,6 +203,21 @@ export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.soft_stop_refusal === true) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   return raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw);
+}
+
+export function isRescopableMechanicalStop(stop: PermanentStopLike): boolean {
+  if (stop.explicit_human_stop === true) return false;
+  const sanitized = typeof stop.reason === "string" ? sanitizeStopReason(stop.reason.trim()) : "";
+  if (sanitized && UNCONDITIONAL_PERMANENT_STOP_RE.test(sanitized)) return false;
+  if (sanitized && RESCOPABLE_MECHANICAL_STOP_RE.test(sanitized)) return true;
+  return stop.reversible_opt_out === true || isReversibleTwoRoundCapReason(sanitized);
+}
+
+export function isUnconditionalPermanentStop(stop: PermanentStopLike): boolean {
+  if (stop.explicit_human_stop === true) return true;
+  const sanitized = typeof stop.reason === "string" ? sanitizeStopReason(stop.reason.trim()) : "";
+  if (sanitized && UNCONDITIONAL_PERMANENT_STOP_RE.test(sanitized)) return true;
+  return isPermanentStopLock(stop) && !isRescopableMechanicalStop(stop);
 }
 
 const NON_SHIP_HOLD_SCOPE_RE = /^(?:ruled_note|gate_disposition|test_lane_exception|read_only_review)\b/i;

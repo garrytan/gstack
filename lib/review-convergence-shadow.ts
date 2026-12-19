@@ -59,7 +59,8 @@ import {
 } from "./review-convergence-approvals";
 import { resolveGstackVersion, resolveReviewCapMode } from "./review-convergence-bridge";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
-import { resolveAuthoritativeRowFindings } from "./review-convergence-log";
+import { resolveAuthoritativeRowFindings } from "./review-finding-state";
+import { isAncestorCached } from "./review-stop-clearing";
 import { receiptRuns } from "./ship-receipt";
 import { spawnSync } from "./spawn-sync";
 import { withFileLock } from "./spend-ledger";
@@ -168,22 +169,19 @@ export function hasPriorLockedStop(
   ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked"> & { rounds?: readonly ShadowBranchRound[] },
   summaryStops: readonly ShadowBranchStop[],
   prBody?: string,
-  opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean; env?: Env } = {},
+  opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean; isStrictAncestor?: (a: string, d: string) => boolean; env?: Env } = {},
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = (ledger.stops.length > 0 ? ledger.stops : summaryStops).filter((s) => isAuthoritativeForChannel(s, opts.env));
   const authRounds = ledger.rounds?.filter((r) => isAuthoritativeForChannel(r, opts.env));
   for (const s of stops) {
-    if (isStopPermanentWithLedger(s, stops, authRounds) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
+    if (isStopPermanentWithLedger(s, stops, authRounds, opts.isStrictAncestor) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
   }
-  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, opts.env) && isReceiptStopPermanentWithLedger(r, stops, authRounds));
+  return typeof prBody === "string" && prBody.trim().length > 0 && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, opts.env) && isReceiptStopPermanentWithLedger(r, stops, authRounds, opts.isStrictAncestor));
 }
 
-function defaultIsAncestor(cwd: string, ancestor: string, descendant: string): boolean {
-  if (!SHA40_RE.test(ancestor) || !SHA40_RE.test(descendant)) return false;
-  if (ancestor.toLowerCase() === descendant.toLowerCase()) return true;
-  return spawnSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd, encoding: "utf8", timeout: 10_000 }).status === 0;
-}
+const defaultIsAncestor = (cwd: string, ancestor: string, descendant: string): boolean =>
+  SHA40_RE.test(ancestor) && SHA40_RE.test(descendant) && isAncestorCached(cwd, ancestor, descendant);
 
 function verifyHeadAlignment(
   cwd: string,

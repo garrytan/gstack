@@ -28,6 +28,7 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { resultLine } from '../lib/result-codes';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { runDiffScope } from '../lib/diff-scope';
+import { isAncestorCached } from '../lib/review-stop-clearing';
 import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, consumerScanCap, hydrateRemoved, reviewPlanTimeoutMs } from '../lib/review-collect';
@@ -255,7 +256,7 @@ function main(): number {
     const unread = (error: string) => ({ base: rangeBase, runtime_lines: null, error });
     const resolved = git(['rev-parse', '--verify', '--quiet', `${rangeBase}^{commit}`])?.trim();
     if (!resolved) fixRange = unread('not a commit in this repository');
-    else if (git(['merge-base', '--is-ancestor', resolved, 'HEAD']) === null) fixRange = unread('not an ancestor of HEAD');
+    else if (!isAncestorCached(root, resolved, 'HEAD')) fixRange = unread('not an ancestor of HEAD');
     else if (git(['diff', '--quiet', 'HEAD', '--']) === null || collected.untracked.length) fixRange = unread('uncommitted or untracked edits: commit the fixes first');
     else if (!(own = ownChangeSince(root, ref, resolved, 'HEAD'))) fixRange = unread('git could not build the PR\'s own change since the range base');
     else {
@@ -319,7 +320,7 @@ function main(): number {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
-  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  const taskContinuity = branchSummary ? branchSummary.task_continuity : evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
   const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
   const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
   const predNeedsVoices = needsNativeVoice || needsOutsideVoice;

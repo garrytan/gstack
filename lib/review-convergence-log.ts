@@ -7,7 +7,9 @@ import { makeLazyOutsideDiff } from "./branch-review-starts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
-import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
+import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, type ReconcileVoiceLike } from "./review-convergence-approvals";
+import { classifyFindingOpenState, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity } from "./review-finding-state";
+import { isAncestorCached, isStrictAncestorCached } from "./review-stop-clearing";
 export { resolveAuthoritativeRowFindings };
 import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveExplicitCostCap, resolveExplicitElapsedCap, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
 import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
@@ -41,11 +43,8 @@ function gitRevParseHex(cwd: string, ref: string, env: Env): string | null {
 }
 const gitTreeOf = (cwd: string, sha: string, env: Env): string | null => (SHA40_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{tree}`, env) : null);
 const gitResolveCommit = (cwd: string, sha: string, env: Env): string | null => (HEX_SHA_RE.test(sha) ? gitRevParseHex(cwd, `${sha}^{commit}`, env) : null);
-function gitIsAncestor(cwd: string, anc: string, desc: string, env: Env): boolean {
-  if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return false;
-  if (anc.toLowerCase() === desc.toLowerCase()) return true;
-  return spawnSync("git", ["merge-base", "--is-ancestor", anc.toLowerCase(), desc.toLowerCase()], { cwd, encoding: "utf8", timeout: 10_000, env: { ...env, GIT_TERMINAL_PROMPT: "0" } }).status === 0;
-}
+const gitIsAncestor = (cwd: string, anc: string, desc: string, env: Env): boolean =>
+  SHA40_RE.test(anc) && SHA40_RE.test(desc) && isAncestorCached(cwd, anc, desc, env);
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/i;
 function gitChangedFiles(cwd: string, fromRef: string, toSha: string, prevHead: string, env: Env): Set<string> | null {
   const f = fromRef.trim();
@@ -332,7 +331,7 @@ export function scanAuthoritativeReviewLog(
     for (const u of unavailableVoices) opts.voiceSink.unavailable.push({ ...u, idx: off + u.idx });
     return { ok: true, rounds: shipRounds, earliestTsMs };
   }
-  const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
+  const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices, { isStrictAncestor: (a, d) => isStrictAncestorCached(cwd, a, d, opts?.env ?? process.env) });
   if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
   return { ok: true, rounds: shipRounds, earliestTsMs };
 }
@@ -743,7 +742,7 @@ export function deriveAuthoritativeConvergenceInput(
     scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
-  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable);
+  const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, { isStrictAncestor: (a, d) => isStrictAncestorCached(cwd, a, d, env) });
   if (!recon.ok) return { ok: false, reason: recon.reason };
   for (let i = 0; i < fixRecords.length; i += 1) {
     const r = fixRecords[i]!;

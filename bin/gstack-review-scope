@@ -28,6 +28,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
 import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
+import { isAncestorCached } from '../lib/review-stop-clearing';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
@@ -146,11 +147,10 @@ function cmdClassify(rest: string[], json: boolean): number {
   if (rangeBase !== undefined && !/^[0-9a-f]{7,64}$/i.test(rangeBase)) return refuse('classify', 'REVIEW_SCOPE_INPUT', `--range-base must be a commit id, got ${JSON.stringify(rangeBase.slice(0, 40))}`);
   if (pass > 1) {
     if (!rangeBase) return refuse('classify', 'REVIEW_SCOPE_INPUT', '--range-base <sha> (HEAD at the start of the previous pass) is required from pass 2 on');
-    const ancestor = git(['merge-base', '--is-ancestor', rangeBase, 'HEAD'], repoRoot);
-    if (!ancestor.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `--range-base ${rangeBase.slice(0, 12)} is not an ancestor of HEAD (rewritten history? start a full pass)`);
+    if (!isAncestorCached(repoRoot, rangeBase, 'HEAD')) return refuse('classify', 'REVIEW_SCOPE_RANGE', `--range-base ${rangeBase.slice(0, 12)} is not an ancestor of HEAD (rewritten history? start a full pass)`);
     const range = diffHunkLines(rangeBase, repoRoot);
     if (!range.ok) return refuse('classify', 'REVIEW_SCOPE_RANGE', `git diff ${rangeBase.slice(0, 12)} failed: ${range.err}`);
-    const baseMerged = spawnSync('git', ['merge-base', '--is-ancestor', mergeBase.out.trim(), rangeBase], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 }).status === 1;
+    const baseMerged = !isAncestorCached(repoRoot, mergeBase.out.trim(), rangeBase);
     if (baseMerged) process.stderr.write(`RANGE_BASE_MOVED: ${rangeBase.slice(0, 12)} predates a merge of ${baseRef} (merge base now ${mergeBase.out.trim().slice(0, 12)}), so in the files that merge changed the fix range keeps only lines the PR itself changed\n`);
     const before = baseMerged ? git(['merge-base', baseRef, rangeBase], repoRoot) : undefined;
     const brought = before?.ok ? git(['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', before.out.trim(), mergeBase.out.trim()], repoRoot) : undefined;
