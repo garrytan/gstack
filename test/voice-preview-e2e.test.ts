@@ -298,6 +298,71 @@ describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () 
     expect(resumed.buildsLaunched).toBe(1);
     expect(resumed.intent?.rowScope).toBe('filtered_only');
     expect(readPreviewState(stateDir).activeRev).toBeNull();
+
+    // Non-CSV format fails closed without a custom builder
+    const jsonReq = await runVoicePreview({
+      envelope: makeSignedVoiceEnvelope({ update_id: 205, message_id: 4, chat_id: 'chat-json-unsupported' }),
+      hmacKey: HMAC_KEY,
+      fixtureSourceDir: CONTACTS_FIXTURE_DIR,
+      stateDir,
+      audioBytes: FAKE_OGG_BYTES,
+      recordedFixture: { transcript: 'Export all rows as JSON' },
+      verifyWithMobileBrowser: false,
+      allowUnverifiedCutoverForTest: true,
+      localOnly: true,
+      runCanaries: false,
+    });
+    expect(jsonReq.ok).toBe(false);
+    expect(jsonReq.code).toBe('VOICE_UNSUPPORTED_FORMAT');
+    expect(jsonReq.buildsLaunched).toBe(0);
+
+    // Failing publisher during confirmCutover reconciles/tears down pendingCutover cleanly (no wedged state)
+    const cutoverFailState = makeTempDir('vp-cutover-fail-');
+    const failingPublisher = {
+      async publish() { throw new Error('simulated publish outage'); },
+      async unpublish() {},
+    };
+    const failedCut = await runVoicePreview({
+      envelope: makeSignedVoiceEnvelope({ update_id: 206, message_id: 1, chat_id: 'chat-cutover-fail' }),
+      hmacKey: HMAC_KEY,
+      fixtureSourceDir: CONTACTS_FIXTURE_DIR,
+      stateDir: cutoverFailState,
+      audioBytes: FAKE_OGG_BYTES,
+      recordedFixture: { transcript: 'Add CSV export for filtered rows' },
+      publisher: failingPublisher,
+      verifyWithMobileBrowser: false,
+      allowUnverifiedCutoverForTest: true,
+      runCanaries: false,
+    });
+    expect(failedCut.ok).toBe(false);
+    expect(readPreviewState(cutoverFailState).pendingCutover).toBeNull();
+    expect(readPreviewState(cutoverFailState).activeRev).toBeNull();
+
+    // External publisher URL flows into user-facing redeemUrl while preserving localRedeemUrl
+    const extState = makeTempDir('vp-ext-pub-');
+    const extPublisher = {
+      async publish(req: { rev: number; port: number; title: string; accessMode: string }) {
+        return { handle: `ext-${req.rev}`, url: 'https://preview.example.test', accessMode: req.accessMode as 'people' };
+      },
+      async unpublish() {},
+    };
+    const extRes = await runVoicePreview({
+      envelope: makeSignedVoiceEnvelope({ update_id: 207, message_id: 1, chat_id: 'chat-ext-pub' }),
+      hmacKey: HMAC_KEY,
+      fixtureSourceDir: CONTACTS_FIXTURE_DIR,
+      stateDir: extState,
+      audioBytes: FAKE_OGG_BYTES,
+      recordedFixture: { transcript: 'Add CSV export for filtered rows' },
+      publisher: extPublisher,
+      verifyWithMobileBrowser: false,
+      allowUnverifiedCutoverForTest: true,
+      runCanaries: false,
+      keepAlive: false,
+    });
+    expect(extRes.ok).toBe(true);
+    expect(extRes.artifact!.publishUrl).toBe('https://preview.example.test');
+    expect(extRes.artifact!.redeemUrl.startsWith('https://preview.example.test/__preview/redeem?token=')).toBe(true);
+    expect(extRes.artifact!.localRedeemUrl.startsWith(extRes.artifact!.gateBaseUrl)).toBe(true);
   });
 
   test.skipIf(!HAS_MOBILE_BROWSER)(
@@ -357,9 +422,44 @@ describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () 
         expect(auth.status).toBe(302);
         const liveRes = await fetch(new URL('/', redeemUrl), { headers: { cookie: auth.cookie } });
         expect(liveRes.status).toBe(200);
+
+        // Supersede rev 1 with rev 2 via a second --serve process; stopping rev 1 MUST NOT revoke rev 2!
+        const rev1SessionId = JSON.parse(stdout).session.session_id as string;
+        const envPath3 = path.join(tmp, 'env3.json');
+        const transcriptPath2 = path.join(tmp, 'transcript2.txt');
+        const redeemOut2 = path.join(tmp, 'redeem2.url');
+        fs.writeFileSync(transcriptPath2, 'remove email');
+        fs.writeFileSync(envPath3, JSON.stringify(makeSignedVoiceEnvelope({ update_id: 9103, message_id: 2, chat_id: 'cli-serve', session_id: rev1SessionId })));
+        const child2 = spawn(
+          process.execPath,
+          [...bunIsolationArgs(), CLI_BIN, 'followup', '--envelope', envPath3, '--fixture', CONTACTS_FIXTURE_DIR, '--audio', audioPath, '--hmac-key-file', keyPath, '--transcript-file', transcriptPath2, '--local-only', '--serve', '--redeem-out', redeemOut2, '--state-dir', stateServe, '--json'],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        try {
+          const deadline2 = Date.now() + 45_000;
+          while (!fs.existsSync(redeemOut2) && Date.now() < deadline2) await Bun.sleep(100);
+          expect(fs.existsSync(redeemOut2)).toBe(true);
+          expect(readPreviewState(stateServe).activeRev).toBe(2);
+
+          // Stop superseded rev-1 process — rev 2 MUST stay active and reachable (HTTP 200)!
+          child.kill('SIGTERM');
+          await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+          expect(readPreviewState(stateServe).activeRev).toBe(2);
+
+          const redeemUrl2 = fs.readFileSync(redeemOut2, 'utf8').trim();
+          const auth2 = await redeemToCookie(redeemUrl2);
+          expect(auth2.status).toBe(302);
+          const liveRes2 = await fetch(new URL('/', redeemUrl2), { headers: { cookie: auth2.cookie } });
+          expect(liveRes2.status).toBe(200);
+        } finally {
+          child2.kill('SIGTERM');
+          await new Promise<void>((resolve) => child2.once('exit', () => resolve()));
+        }
       } finally {
-        child.kill('SIGTERM');
-        await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        if (child.exitCode === null) {
+          child.kill('SIGTERM');
+          await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        }
       }
       expect(readPreviewState(stateServe).activeRev).toBeNull();
     },

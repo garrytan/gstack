@@ -356,7 +356,7 @@ describe.skipIf(!HAS_MOBILE_BROWSER)('held-out unseen second app generalization 
         },
         accessMode: 'people',
         localOnly: true,
-        keepAlive: false,
+        keepAlive: true,
         runCanaries: false,
         viewports: [{ label: 'iphone-15-touch', width: 393, height: 659, deviceName: 'iPhone 15' }],
         oracle: paidOracle,
@@ -373,6 +373,22 @@ describe.skipIf(!HAS_MOBILE_BROWSER)('held-out unseen second app generalization 
       expect(parsed.rows[0]!.memo).toBe("'@SUM(A1)");
       expect(parsed.rows[1]!.memo).toBe('Wire settled\nRef 8841');
       expect(verifyCsvAgainstOracle(res.artifact!.mobileCaptures[0]!.downloadedBytes, paidOracle).ok).toBe(true);
+
+      // Fresh authenticated viewer downloads ONLY the 2 paid invoices WITHOUT clicking/selecting any filter!
+      try {
+        const freshCap = await captureAuthenticatedMobileCsv({
+          url: res.artifact!.localRedeemUrl,
+          viewport: { label: 'fresh-paid-viewer', width: 393, height: 659, deviceName: 'iPhone 15' },
+          manifest: loadFixtureManifest(INVOICES_FIXTURE_DIR),
+          skipFilterAction: true,
+          outDir: makeTempDir('vp-heldout-fresh-paid-'),
+        });
+        expect(freshCap.ok).toBe(true);
+        expect(verifyCsvAgainstOracle(freshCap.downloadedBytes, paidOracle).ok).toBe(true);
+      } finally {
+        await teardownGate({ stateDir, localOnly: true });
+        await res.artifact!.cleanup();
+      }
     },
     60_000,
   );

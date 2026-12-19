@@ -6,7 +6,7 @@ import { VOICE_PREVIEW_RESULT_CODES, VoicePreviewError, type VoicePreviewResultC
 import { spawnSync } from '../lib/spawn-sync';
 import { runVoicePreviewDoctor } from '../lib/voice-preview/doctor';
 import { clarifyVoicePreview, followupVoicePreview, runVoicePreview, type VoicePreviewResult } from '../lib/voice-preview/orchestrator';
-import { redactPreviewSecrets, redactPreviewText, resolvePreviewStateDir, teardownGate } from '../lib/voice-preview/preview-gate';
+import { readPreviewState, redactPreviewSecrets, redactPreviewText, resolvePreviewStateDir, teardownGate } from '../lib/voice-preview/preview-gate';
 
 const USAGE = [
   'Usage: gstack-voice-preview <run|clarify|followup|doctor> [options]',
@@ -256,17 +256,26 @@ async function main(): Promise<void> {
       }
     } catch (postServeErr) {
       if (serveMode && result.ok && result.artifact) {
-        try { await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') }); } catch { /* ignore */ }
+        try {
+          if (readPreviewState(resolvedState).activeRev === result.artifact.revision) {
+            await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') });
+          }
+        } catch { /* ignore */ }
         try { await result.artifact.cleanup(); } catch { /* ignore */ }
       }
       throw postServeErr;
     }
     if (serveMode && result.ok && result.artifact) {
+      const ownedRev = result.artifact.revision;
       let stopping = false;
       const shutdown = async () => {
         if (stopping) return;
         stopping = true;
-        try { await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') }); } catch { /* ignore */ }
+        try {
+          if (readPreviewState(resolvedState).activeRev === ownedRev) {
+            await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') });
+          }
+        } catch { /* ignore */ }
         await result.artifact!.cleanup();
         process.exit(0);
       };

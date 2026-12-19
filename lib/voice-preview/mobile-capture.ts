@@ -24,6 +24,7 @@ export interface FixtureAppManifest {
   entryFile: string;
   revisionFlag: string;
   omitColumnsFlag: string;
+  defaultFilterFlag?: string;
   filterControl: FixtureFilterControl;
   exportTriggerSelector: string;
   inspectSheetSelector?: string;
@@ -147,6 +148,7 @@ export function loadFixtureManifest(fixtureDir: string): FixtureAppManifest {
     entryFile: assertSafeEntryFile(rootReal, raw.entryFile),
     revisionFlag: assertSafeFlag('revisionFlag', raw.revisionFlag ?? '--revision'),
     omitColumnsFlag: assertSafeFlag('omitColumnsFlag', raw.omitColumnsFlag ?? '--omit-columns'),
+    defaultFilterFlag: raw.defaultFilterFlag !== undefined ? assertSafeFlag('defaultFilterFlag', raw.defaultFilterFlag) : undefined,
     filterControl: {
       kind: fcObj.kind,
       selectorTemplate: fcObj.selectorTemplate,
@@ -230,7 +232,7 @@ function buildSafeBrowseEnv(outDir: string, stateFile: string, shortTmpDir: stri
   return buildScrubbedEnv(outDir, shortTmpDir, extra);
 }
 
-function buildCaptureScript(manifest: FixtureAppManifest, filterValue: string): string {
+function buildCaptureScript(manifest: FixtureAppManifest, filterValue: string, skipFilterAction = false): string {
   const resolvedFilterSel = assertSafeSelector(
     'filterControl.selectorTemplate',
     manifest.filterControl.selectorTemplate.replaceAll('{value}', filterValue),
@@ -255,8 +257,9 @@ function buildCaptureScript(manifest: FixtureAppManifest, filterValue: string): 
     '});',
   ].join('\n');
 
-  const filterActionCode =
-    manifest.filterControl.kind === 'select'
+  const filterActionCode = skipFilterAction
+    ? ''
+    : manifest.filterControl.kind === 'select'
       ? `await page.selectOption(${JSON.stringify(resolvedFilterSel)}, ${JSON.stringify(filterValue)});`
       : `await page.click(${JSON.stringify(resolvedFilterSel)});`;
 
@@ -321,6 +324,7 @@ export async function captureAuthenticatedMobileCsv(opts: {
   viewport: MobileViewportSpec;
   manifest: FixtureAppManifest;
   filterValue?: string;
+  skipFilterAction?: boolean;
   outDir: string;
   browseBinOverride?: string;
   timeoutMs?: number;
@@ -371,7 +375,7 @@ export async function captureAuthenticatedMobileCsv(opts: {
     const gotoRes = await runB(['goto', safeUrl]);
     if (gotoRes.status !== 0) throw new Error(`browse goto failed: ${redactPreviewText(gotoRes.stderr || gotoRes.stdout, secretTokens)}`);
 
-    fs.writeFileSync(scriptFile, buildCaptureScript(opts.manifest, filterValue), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(scriptFile, buildCaptureScript(opts.manifest, filterValue, opts.skipFilterAction === true), { encoding: 'utf8', mode: 0o600 });
     const rcRes = await runB(['run-code', '--timeout', String(Math.min(timeout, 30_000)), '--out', stagedOutDir, '--json', '--file', scriptFile]);
     if (rcRes.status !== 0) throw new Error(`browse run-code failed (status=${rcRes.status}): ${redactPreviewText(rcRes.stderr || rcRes.stdout, secretTokens)}`);
 

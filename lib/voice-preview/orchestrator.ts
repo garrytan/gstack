@@ -105,8 +105,10 @@ export interface VoicePreviewBuildArtifact {
   generation: number;
   accessMode: PreviewAccessMode;
   gateBaseUrl: string;
+  publishUrl: string;
   redeemPath: string;
   redeemUrl: string;
+  localRedeemUrl: string;
   redeemExpiresAt: number;
   isolationMode: FixtureServerHandle['isolationMode'];
   canary: IsolationCanaryResult | null;
@@ -371,16 +373,16 @@ async function publishVerifiedRevision(params: {
       : undefined,
     now: opts.nowMs ? () => opts.nowMs! : undefined,
   });
-  const cutover = await confirmCutover({
-    stateDir,
-    rev: staged.rev,
-    gatePort: gate.port,
-    publisher: opts.publisher,
-    localOnly: opts.localOnly === true,
-    expectedGeneration: staged.generation,
-    now: opts.nowMs ? () => opts.nowMs! : undefined,
-  });
   try {
+    const cutover = await confirmCutover({
+      stateDir,
+      rev: staged.rev,
+      gatePort: gate.port,
+      publisher: opts.publisher,
+      localOnly: opts.localOnly === true,
+      expectedGeneration: staged.generation,
+      now: opts.nowMs ? () => opts.nowMs! : undefined,
+    });
     const minted = mintRedeemToken({
       stateDir,
       rev: cutover.rev,
@@ -388,7 +390,9 @@ async function publishVerifiedRevision(params: {
       now: opts.nowMs ? () => opts.nowMs! : undefined,
     });
     stageTimingsMs.gate_cutover = Date.now() - tGateStart;
-    const redeemUrl = `${gate.baseUrl}${minted.redeemPath}`;
+    const localRedeemUrl = `${gate.baseUrl}${minted.redeemPath}`;
+    const externalBase = cutover.publishUrl ? cutover.publishUrl.replace(/\/+$/, '') : gate.baseUrl;
+    const redeemUrl = `${externalBase}${minted.redeemPath}`;
     const secrets = collectHmacSecrets(opts.hmacKey, stateDir, [minted.token]);
     const debugBundlePath = writeRedactedDebugBundle(
       stateDir,
@@ -440,8 +444,10 @@ async function publishVerifiedRevision(params: {
       generation: cutover.generation,
       accessMode: cutover.accessMode,
       gateBaseUrl: gate.baseUrl,
+      publishUrl: cutover.publishUrl,
       redeemPath: minted.redeemPath,
       redeemUrl,
+      localRedeemUrl,
       redeemExpiresAt: minted.expiresAt,
       isolationMode,
       canary,
@@ -507,7 +513,11 @@ async function buildVerifyAndPublish(
       }
     }
     const candidateRev = readPreviewState(stateDir).latestRev + 1;
+    const resolvedFilter = resolveActiveFilterValue(intent, manifest, opts.filterValue);
     const extraArgs: string[] = [manifest.revisionFlag, String(candidateRev)];
+    if (manifest.defaultFilterFlag && /^[a-z0-9_-]+$/i.test(resolvedFilter)) {
+      extraArgs.push(manifest.defaultFilterFlag, resolvedFilter);
+    }
     if (intent.excludedColumns.length > 0) extraArgs.push(manifest.omitColumnsFlag, intent.excludedColumns.join(','));
     if (opts.builder) {
       const buildOut = await opts.builder({ sandbox, intent, revision: candidateRev, manifest });
@@ -626,6 +636,21 @@ async function executeVoiceTurn(
     return { ...baseMeta, ok: false, status: 'failed', code: 'VOICE_INTENT_ERROR', reason: redactPreviewText(err instanceof Error ? err.message : String(err), secrets), session: aborted.ok ? aborted.session : admitted.session, buildsLaunched: 0, stageTimingsMs };
   }
 
+  if (!intent.needsClarification && intent.action !== 'cancel' && intent.format && intent.format !== 'csv' && !opts.builder) {
+    const aborted = abortPendingIntent(ledgerPath, admitted.session.session_id, { nowMs: opts.nowMs });
+    return {
+      ...baseMeta,
+      ok: false,
+      status: 'rejected',
+      code: 'VOICE_UNSUPPORTED_FORMAT',
+      reason: `Only csv export is supported without a custom builder (requested: ${intent.format})`,
+      session: aborted.ok ? aborted.session : admitted.session,
+      transcript,
+      intent,
+      buildsLaunched: 0,
+      stageTimingsMs,
+    };
+  }
   const recorded = recordSessionIntent(ledgerPath, admitted.session.session_id, intent, { nowMs: opts.nowMs });
   if (!recorded.ok) {
     return { ...baseMeta, ok: false, status: 'rejected', code: recorded.code, reason: redactPreviewText(recorded.reason, secrets), session: recorded.session, transcript, intent, buildsLaunched: 0, stageTimingsMs };

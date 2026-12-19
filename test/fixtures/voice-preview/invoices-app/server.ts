@@ -1,16 +1,20 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import { ALL_INVOICE_COLUMNS, SYNTHETIC_INVOICES, type InvoiceRow } from './data';
 
+const VALID_INVOICE_FILTERS = new Set(['all', 'overdue', 'paid', 'draft']);
+
 function parseConfig(): {
   port: number;
   unixSocket: string | null;
   revision: number;
+  defaultFilter: string;
   omittedColumns: Set<string>;
 } {
   const args = process.argv.slice(2);
   let port = Number(process.env.FIXTURE_PORT ?? '0');
   let unixSocket: string | null = process.env.FIXTURE_UNIX_SOCKET || null;
   let revision = Number(process.env.FIXTURE_REVISION ?? '1');
+  let defaultFilter = (process.env.FIXTURE_DEFAULT_FILTER ?? 'all').trim().toLowerCase();
   const omitted = new Set<string>(
     (process.env.FIXTURE_OMIT_COLUMNS ?? '')
       .split(',')
@@ -21,6 +25,7 @@ function parseConfig(): {
     if (args[i] === '--port' && args[i + 1]) port = Number(args[++i]);
     else if (args[i] === '--unix' && args[i + 1]) unixSocket = args[++i];
     else if (args[i] === '--revision' && args[i + 1]) revision = Number(args[++i]);
+    else if (args[i] === '--default-filter' && args[i + 1]) defaultFilter = args[++i].trim().toLowerCase();
     else if (args[i] === '--omit-columns' && args[i + 1]) {
       for (const c of args[++i].split(',')) {
         const trimmed = c.trim().toLowerCase();
@@ -28,7 +33,8 @@ function parseConfig(): {
       }
     }
   }
-  return { port, unixSocket, revision, omittedColumns: omitted };
+  if (!VALID_INVOICE_FILTERS.has(defaultFilter)) defaultFilter = 'all';
+  return { port, unixSocket, revision, defaultFilter, omittedColumns: omitted };
 }
 
 function escapeHtml(text: string): string {
@@ -60,7 +66,7 @@ function projectInvoices(columns: (keyof InvoiceRow)[]): Array<Record<string, st
   });
 }
 
-function renderIndexHtml(revision: number, columns: (keyof InvoiceRow)[]): string {
+function renderIndexHtml(revision: number, columns: (keyof InvoiceRow)[], defaultFilter: string): string {
   const invoicesJson = safeInlineJson(projectInvoices(columns));
   const colsJson = safeInlineJson(columns);
   return `<!doctype html>
@@ -120,10 +126,10 @@ function renderIndexHtml(revision: number, columns: (keyof InvoiceRow)[]): strin
       <div>
         <label for="status-filter">Invoice status</label>
         <select id="status-filter" aria-label="Invoice status">
-          <option value="all">All statuses (5)</option>
-          <option value="overdue">Overdue (2)</option>
-          <option value="paid">Paid (2)</option>
-          <option value="draft">Draft (1)</option>
+          <option value="all"${defaultFilter === 'all' ? ' selected' : ''}>All statuses (5)</option>
+          <option value="overdue"${defaultFilter === 'overdue' ? ' selected' : ''}>Overdue (2)</option>
+          <option value="paid"${defaultFilter === 'paid' ? ' selected' : ''}>Paid (2)</option>
+          <option value="draft"${defaultFilter === 'draft' ? ' selected' : ''}>Draft (1)</option>
         </select>
       </div>
       <button type="button" id="download-invoices-btn">Download Invoices CSV</button>
@@ -233,7 +239,7 @@ function handleRequest(req: Request): Response {
     return Response.json({ ok: true, revision: cfg.revision, columns: activeColumns });
   }
   if (url.pathname === '/' || url.pathname === '/index.html') {
-    return new Response(renderIndexHtml(cfg.revision, activeColumns), {
+    return new Response(renderIndexHtml(cfg.revision, activeColumns, cfg.defaultFilter), {
       status: 200,
       headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
     });

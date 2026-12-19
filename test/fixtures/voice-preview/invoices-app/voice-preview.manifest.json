@@ -3,6 +3,7 @@
   "entryFile": "server.ts",
   "revisionFlag": "--revision",
   "omitColumnsFlag": "--omit-columns",
+  "defaultFilterFlag": "--default-filter",
   "filterControl": {
     "kind": "select",
     "selectorTemplate": "#status-filter",
