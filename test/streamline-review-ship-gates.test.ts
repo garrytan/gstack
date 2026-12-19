@@ -2693,4 +2693,140 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(badClean.status).not.toBe(0);
     }
   }, 120_000);
+
+  test('Pass 12 regressions: reconciled round dedup, verify --pr unfetched head, cmdStop strict ancestry close, and inline fix-pass status parity', () => {
+    // 1. collectUnclearedAncestorStopBlockers prefers reconciled summary.records over raw ledger.rounds and blocks clearing when same-(head,tree) voice has open blockers
+    {
+      const fDed = makeRepo('feat/reconciled-dedup');
+      const c1 = fDed.commitFiles({ 'src/d.ts': 'export const d = 1;\n' }, 'feat: d1');
+      const c2 = fDed.commitFiles({ 'src/d.ts': 'export const d = 2;\n' }, 'fix: d2');
+      const stopAt = '2026-12-18T10:00:00.000Z';
+      const afterAt = '2026-12-18T10:05:00.000Z';
+      const stop = { at: stopAt, head: c1.head, tree: c1.tree, source: 'stop', reason: 'stop_critical_defect', unresolved_blockers: ['src/d.ts:1:bug'] };
+      const res1 = collectUnclearedAncestorStopBlockers(
+        fDed.repo,
+        fDed.env,
+        {
+          branch: 'feat/reconciled-dedup', revision: { head: c2.head, tree: c2.tree, wtree: c2.tree, dirty: false },
+          stops: [stop],
+          records: [{ id: 'round-2', source: 'dispatch', head: c2.head, tree: c2.tree, started_at: afterAt, completed_at: afterAt, status: 'issues_found', blocking_open: ['src/d.ts:1:bug'] }],
+        } as any,
+        {
+          stops: [stop],
+          rounds: [{ id: 'round-2', source: 'dispatch', head: c2.head, tree: c2.tree, started_at: afterAt, completed_at: afterAt, status: 'clean', blocking_open: [] }],
+        } as any,
+      );
+      expect(res1.ok).toBe(true);
+      if (res1.ok) expect(res1.entries.map(e => e.blocker)).toContain('src/d.ts:1:bug');
+
+      // Same-(head, tree) voice with open blocker also prevents clean review round from clearing ancestor stop
+      const res2 = collectUnclearedAncestorStopBlockers(
+        fDed.repo,
+        fDed.env,
+        {
+          branch: 'feat/reconciled-dedup', revision: { head: c2.head, tree: c2.tree, wtree: c2.tree, dirty: false },
+          stops: [stop],
+          records: [
+            { id: 'round-2', source: 'dispatch', head: c2.head, tree: c2.tree, started_at: afterAt, completed_at: afterAt, status: 'clean', blocking_open: [] },
+            { id: 'voice-2', source: 'review-log', log_skill: 'adversarial-review', head: c2.head, tree: c2.tree, started_at: afterAt, completed_at: afterAt, status: 'issues_found', blocking_open: ['src/d.ts:2:voice'] },
+          ],
+        } as any,
+        { stops: [stop], rounds: [] } as any,
+      );
+      expect(res2.ok).toBe(true);
+      if (res2.ok) expect(res2.entries.map(e => e.blocker)).toContain('src/d.ts:1:bug');
+    }
+
+    // 2. gstack-ship-receipt verify --pr enforces local branch stop locks even when the PR head commit is not fetched locally
+    {
+      const fPr = makeRepo('feat/unfetched-pr-stop');
+      const c1 = fPr.commitFiles({ 'src/p.ts': 'export const p = 1;\n' }, 'feat: p1');
+      const sum0 = readBranchRoundSummary(fPr.repo, fPr.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/unfetched-pr-stop', slug: sum0.slug, rounds: [],
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop', reason: 'stop_critical_defect: open bug', explicit_human_stop: true, unresolved_blockers: ['src/p.ts:1:bug'], evidence_paths: [] }],
+      }, null, 2));
+      const unfetchedHead = 'a'.repeat(40);
+      const unfetchedTree = 'b'.repeat(40);
+      const rcptBody = `Summary\n\n${renderReceiptBlock({ schema_version: 1, pr: 88, head: unfetchedHead, head_tree: unfetchedTree, base: 'main', skill_version: '1.113.0.0', checks: { tests: 'pass' } } as any)}\n`;
+      const fakeBin = path.join(fPr.root, 'fake-gh-unfetched');
+      fs.mkdirSync(fakeBin, { recursive: true });
+      const ghJson = path.join(fPr.root, 'gh-unfetched.json');
+      fs.writeFileSync(ghJson, JSON.stringify({ body: rcptBody, headRefOid: unfetchedHead, headRefName: 'feat/unfetched-pr-stop' }));
+      fs.writeFileSync(path.join(fakeBin, 'gh'), `#!/bin/sh\ncat '${ghJson}'\n`, { mode: 0o755 });
+      const prEnv = { ...fPr.env, PATH: `${fakeBin}:${fPr.env.PATH ?? process.env.PATH ?? ''}` };
+      const vUnfetched = runBin(fPr.repo, 'gstack-ship-receipt', ['verify', '--pr', '88', '--json'], prEnv);
+      expect(vUnfetched.status).not.toBe(0);
+      expect(vUnfetched.stdout + vUnfetched.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+      expect(vUnfetched.stdout + vUnfetched.stderr).toContain('src/p.ts:1:bug');
+    }
+
+    // 3. cmdStop fails closed on commit-less and out-of-order ancestor close rows so durable stop blockers are never erased
+    {
+      const fSt = makeRepo('feat/stop-strict-close');
+      const c1 = fSt.commitFiles({ 'src/k.ts': 'export const k = 1;\n' }, 'feat: k1');
+      const c2 = fSt.commitFiles({ 'src/k.ts': 'export const k = 2;\n' }, 'feat: k2');
+      const c3 = fSt.commitFiles({ 'src/k.ts': 'export const k = 3;\n' }, 'feat: k3');
+      const sum0 = readBranchRoundSummary(fSt.repo, fSt.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.review_log), { recursive: true });
+      const since = '2026-12-18T09:00:00.000Z';
+      fs.writeFileSync(sum0.review_log, [
+        // Opens blocker on c2
+        JSON.stringify({ skill: 'review', via: 'ship', branch: 'feat/stop-strict-close', commit_full: c2.head, tree: c2.tree, wtree: c2.tree, timestamp: '2026-12-18T10:00:00.000Z', pass: 1, completed: true, converged: false, status: 'issues_found', review_binding: { state: 'verified', started_at: '2026-12-18T10:00:00.000Z', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'open' }] }),
+        // Commit-less row trying to close it -> must be ignored
+        JSON.stringify({ skill: 'review', via: 'ship', branch: 'feat/stop-strict-close', tree: c3.tree, wtree: c3.tree, timestamp: '2026-12-18T10:01:00.000Z', pass: 2, completed: true, converged: true, status: 'clean', review_binding: { state: 'verified', started_at: '2026-12-18T10:01:00.000Z', start_wtree: c3.tree, end_wtree: c3.tree }, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }] }),
+        // Earlier ancestor c1 verified row trying to close blocker opened on c2 -> must be ignored
+        JSON.stringify({ skill: 'review', via: 'ship', branch: 'feat/stop-strict-close', commit_full: c1.head, tree: c1.tree, wtree: c1.tree, timestamp: '2026-12-18T10:02:00.000Z', pass: 2, completed: true, converged: true, status: 'clean', review_binding: { state: 'verified', started_at: '2026-12-18T10:02:00.000Z', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [{ fingerprint: 'src/k.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' }] }),
+      ].join('\n') + '\n');
+      changeRunRecord(fSt.repo, 'preflight', 'stop-strict-run', { started_at: since });
+      const stRes = runBin(fSt.repo, 'gstack-ship-receipt', ['stop', '--run', 'stop-strict-run', '--since', since, '--head', c3.head, '--reason', 'stop_critical_defect', '--base', 'main'], fSt.env);
+      expect(stRes.status, stRes.stdout + stRes.stderr).toBe(0);
+      const after = readBranchRoundSummary(fSt.repo, fSt.env, { base: 'main' })!;
+      expect(after.unresolved_blockers).toContain('src/k.ts:1:bug');
+    }
+
+    // 4. Inline-findings auto-captured fix pass preserves status:'issues_found' (never rewritten to clean by GST-430) and classifies as issues_found
+    {
+      const fFix = makeRepo('feat/inline-fix-parity');
+      const c1 = fFix.commitFiles({ 'src/f.ts': 'export const f = 1;\n' }, 'feat: f1');
+      const pDir = path.join(fFix.root, 'p1-fix');
+      fs.mkdirSync(pDir, { recursive: true });
+      const bPath = path.join(pDir, 'b.txt');
+      const oPath = path.join(pDir, 'o.txt');
+      const lPath = path.join(pDir, 'review-ledger.jsonl');
+      const mPath = path.join(pDir, 'merged.jsonl');
+      const jPath = path.join(pDir, 'judged.jsonl');
+      const brief = `Brief ${c1.tree}\n`;
+      const tLine = `${c1.tree} ${fFix.repo}`;
+      const reply = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=1 at=src/f.ts:1\n${JSON.stringify({ severity: 'CRITICAL', confidence: 9, path: 'src/f.ts', line: 1, category: 'bug', summary: 'bad f', fix: 'fix f', fingerprint: 'src/f.ts:1:bug', specialist: 'red-team' })}\n`;
+      fs.writeFileSync(bPath, brief);
+      fs.writeFileSync(oPath, reply);
+      const bSha = promptHash(brief);
+      appendEvent(lPath, { event: 'rendered', reader: 'red-team', role: 'red-team', sha256: bSha, bytes: Buffer.byteLength(brief, 'utf8'), file: bPath, tree: tLine });
+      expect(recordSent(lPath, 'red-team', brief, { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+      const col = collectLedger(lPath, 'red-team', reply, mPath, oPath);
+      const jRows = col.lines.map(l => ({ id: l.id, severity: 'CRITICAL', reason: 'real bug' }));
+      fs.writeFileSync(jPath, jRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(lPath, col.lines, jRows, jPath, mPath).ok).toBe(true);
+      const mfPath = path.join(pDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', out: pDir, ledger: lPath, merged: mPath, base: 'main', via: 'ship', review_scope: 'frozen', bound_head: c1.head, bound_tree: c1.tree,
+        readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', sha256: bSha, tree: c1.tree, path: '1' }],
+      }, null, 2));
+      const tok = runBin(fFix.repo, 'gstack-review-log', ['--start', 'review'], fFix.env).stdout.trim();
+      fFix.commitFiles({ 'src/f.ts': 'export const f = 2;\n' }, 'fix: f2');
+      const logRes = runBin(fFix.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, JSON.stringify({
+        skill: 'review',
+        findings: [{ ledger_id: `p1/${col.lines[0]!.id}`, severity: 'CRITICAL', blocking: true, action: 'fixed', path: 'src/f.ts', line: 1 }],
+      })], fFix.env);
+      expect(logRes.status, logRes.stdout + logRes.stderr).toBe(0);
+      const sumFix = readBranchRoundSummary(fFix.repo, fFix.env, { base: 'main' })!;
+      const rows = fs.readFileSync(sumFix.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      const last = rows.at(-1);
+      expect(last.status).toBe('issues_found');
+      expect(last.converged).toBe(false);
+      expect(classifyReviewLogRowStatus({ status_source: 'claimed', status: 'clean', completed: true, converged: false, review_binding: { state: 'changed' }, findings: [{ action: 'fixed' }] }, [])).toBe('issues_found');
+    }
+  }, 120_000);
 });

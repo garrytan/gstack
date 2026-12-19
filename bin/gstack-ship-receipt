@@ -36,6 +36,7 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
+import { canonicalRemote } from '../lib/remote-identity';
 import { gitPath } from '../lib/git-path';
 import { checkOutsideRepoHoldsAndStops, formatCapEscalation, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
@@ -2351,7 +2352,7 @@ function cmdStop(rest: string[]): number {
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
   const stopSinceMs = Date.parse(since);
-  const stopOpen = new Map<string, string>();
+  const stopOpen = new Map<string, { tree: string; commit: string }>();
   const foundHeadLower = found.head.toLowerCase();
   const foundTreeLower = found.tree.toLowerCase();
   for (const row of stopRows) {
@@ -2360,17 +2361,28 @@ function cmdStop(rest: string[]): number {
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
     const rawRowTree = row.wtree ?? row.review_binding?.start_wtree ?? row.tree;
     const rowTree = typeof rawRowTree === 'string' && rawRowTree.trim() ? rawRowTree.trim().toLowerCase() : '';
+    const startWtree = typeof row.review_binding?.start_wtree === 'string' ? row.review_binding.start_wtree.trim().toLowerCase() : '';
+    const endWtree = typeof row.review_binding?.end_wtree === 'string' ? row.review_binding.end_wtree.trim().toLowerCase() : '';
     const rawRowCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
       ? row.commit_full.trim().toLowerCase()
       : (typeof row.commit === 'string' && row.commit.trim() ? row.commit.trim().toLowerCase() : '');
     const resolvedRowCommit = !rawRowCommit
-      ? ''
+      ? null
       : (rawRowCommit === foundHeadLower
           ? foundHeadLower
           : (/^[0-9a-f]{7,64}$/i.test(rawRowCommit) ? (git(['rev-parse', '--verify', '--quiet', `${rawRowCommit}^{commit}`], repoRoot)?.toLowerCase() ?? null) : null));
-    const rowOnFoundLineage = resolvedRowCommit === ''
-      || (resolvedRowCommit !== null && (resolvedRowCommit === foundHeadLower || git(['merge-base', '--is-ancestor', resolvedRowCommit, found.head], repoRoot) !== undefined));
-    const rowVerified = row.review_binding?.state === 'verified';
+    const rowCommitTree = resolvedRowCommit
+      ? (git(['rev-parse', '--verify', '--quiet', `${resolvedRowCommit}^{tree}`], repoRoot)?.toLowerCase() ?? null)
+      : null;
+    const rowOnFoundLineage = Boolean(resolvedRowCommit)
+      && (resolvedRowCommit === foundHeadLower || git(['merge-base', '--is-ancestor', resolvedRowCommit!, found.head], repoRoot) !== undefined);
+    const rowVerifiedClose = row.completed === true
+      && row.review_binding?.state === 'verified'
+      && Boolean(rowTree)
+      && startWtree === rowTree
+      && endWtree === rowTree
+      && rowCommitTree === rowTree
+      && rowOnFoundLineage;
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
@@ -2378,12 +2390,22 @@ function cmdStop(rest: string[]): number {
       if (!fid) continue;
       const openNow = isFindingOpenLocal(f as Record<string, any>);
       if (!openNow) {
-        const openedTree = stopOpen.get(fid);
-        if (rowVerified && rowOnFoundLineage && openedTree && rowTree && rowTree !== openedTree && foundTreeLower !== openedTree) {
+        const opened = stopOpen.get(fid);
+        if (
+          rowVerifiedClose
+          && resolvedRowCommit
+          && opened
+          && opened.tree
+          && opened.commit
+          && rowTree !== opened.tree
+          && foundTreeLower !== opened.tree
+          && resolvedRowCommit !== opened.commit
+          && git(['merge-base', '--is-ancestor', opened.commit, resolvedRowCommit], repoRoot) !== undefined
+        ) {
           stopOpen.delete(fid);
         }
       } else if (blocks) {
-        stopOpen.set(fid, rowTree);
+        stopOpen.set(fid, { tree: rowTree, commit: resolvedRowCommit ?? '' });
       }
     }
   }
@@ -2525,6 +2547,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const rootDir = flag(rest, '--root');
   const bodyFile = flag(rest, '--body');
   const prArg = flag(rest, '--pr');
+  const verifyRepoArg = flag(rest, '--repo');
   if (bodyFile !== undefined && prArg !== undefined) {
     process.stderr.write('gstack-ship-receipt verify: pass --pr <n> or --body <file>, not both\n');
     return EXIT.usage;
@@ -2541,8 +2564,7 @@ function cmdVerify(rest: string[], json: boolean): number {
     }
   } else if (prArg !== undefined && /^[1-9]\d*$/.test(prArg)) {
     requestedPr = Number(prArg);
-    const repo = flag(rest, '--repo');
-    const r = gh(['pr', 'view', prArg, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid,headRefName']);
+    const r = gh(['pr', 'view', prArg, ...(verifyRepoArg ? ['--repo', verifyRepoArg] : []), '--json', 'body,headRefOid,headRefName']);
     if (!r.ok) {
       process.stderr.write(`gstack-ship-receipt verify: gh pr view ${prArg} failed: ${r.err.split('\n')[0]}\n`);
       return EXIT.fail;
@@ -2607,9 +2629,39 @@ function cmdVerify(rest: string[], json: boolean): number {
   const argRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null;
   const hasRecCommit = (root: string | null): root is string =>
     Boolean(root && rawRecHead && git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], root));
+  const repoMatchesFlag = (root: string | null, rawFlag: string): boolean => {
+    if (!root) return false;
+    const trimmed = rawFlag.trim().replace(/^\/+|\/+$/g, '');
+    if (!trimmed) return false;
+    const isHostlessPair = !trimmed.includes('://') && !trimmed.includes(':') && trimmed.split('/').length === 2;
+    const targetCanonical = canonicalRemote(
+      trimmed.includes('://') || trimmed.includes(':')
+        ? trimmed
+        : (isHostlessPair ? `https://github.com/${trimmed}` : `https://${trimmed}`),
+    ).canonical.toLowerCase();
+    const pairSuffix = isHostlessPair ? `/${trimmed.replace(/\.git$/i, '').toLowerCase()}` : '';
+    const remotesOut = git(['remote'], root);
+    if (!remotesOut) return false;
+    for (const remoteName of remotesOut.split('\n').map(s => s.trim()).filter(Boolean)) {
+      const url = git(['remote', 'get-url', remoteName], root);
+      if (!url) continue;
+      const can = canonicalRemote(url).canonical.toLowerCase();
+      if (!can) continue;
+      if (targetCanonical && can === targetCanonical) return true;
+      if (pairSuffix && can.endsWith(pairSuffix)) return true;
+    }
+    return false;
+  };
+  const repoOwnsPr = (root: string | null): boolean => {
+    if (requestedPr === undefined || !root) return false;
+    if (!verifyRepoArg) return root === cwdRoot;
+    return repoMatchesFlag(root, verifyRepoArg);
+  };
   const argOwnsHead = hasRecCommit(argRoot);
   const cwdOwnsHead = hasRecCommit(cwdRoot);
-  const treeRoot = argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (cwdRoot ?? argRoot));
+  const argOwnsPr = repoOwnsPr(argRoot);
+  const cwdOwnsPr = repoOwnsPr(cwdRoot);
+  const treeRoot = argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (argOwnsPr ? argRoot : (cwdOwnsPr ? cwdRoot : (cwdRoot ?? argRoot))));
   const commonDirKey = (root: string): string => {
     const cd = git(['rev-parse', '--git-common-dir'], root);
     const resolved = cd ? path.resolve(root, cd) : root;
@@ -2631,8 +2683,8 @@ function cmdVerify(rest: string[], json: boolean): number {
     return [...byRepo.values()];
   };
   const owningRoots = dedupRootsByRepo([
-    ...(argOwnsHead && argRoot ? [argRoot] : []),
-    ...(cwdOwnsHead && cwdRoot ? [cwdRoot] : []),
+    ...((argOwnsHead || argOwnsPr) && argRoot ? [argRoot] : []),
+    ...((cwdOwnsHead || cwdOwnsPr) && cwdRoot ? [cwdRoot] : []),
   ]);
   const verifyRoots = owningRoots.length > 0
     ? owningRoots
@@ -2646,7 +2698,7 @@ function cmdVerify(rest: string[], json: boolean): number {
       }
       return { blocked: false, reason: '', blockers: [] as string[], head: recHeadStr, tree: recTreeStr ?? '', evidence_paths: [] as string[] };
     }
-    return checkOutsideRepoHoldsAndStops(treeRoot ?? process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
+    return checkOutsideRepoHoldsAndStops(treeRoot ?? process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body, ...(verifyRepoArg ? { repo: verifyRepoArg } : {}) });
   };
   if (headArg !== undefined) {
     const resolvedArg = (treeRoot && headArg.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${headArg}^{commit}`], treeRoot)?.toLowerCase() : null) ?? headArg.toLowerCase();

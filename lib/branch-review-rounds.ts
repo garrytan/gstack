@@ -1095,7 +1095,7 @@ export function formatRejectedShipHoldsReason(holds: readonly RejectedShipHold[]
 export function checkOutsideRepoHoldsAndStops(
   cwd: string,
   env: Env = process.env,
-  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head?: string; tree?: string; body?: string } = {},
+  opts: { branch?: string; requireBranch?: boolean; requireResolvedBranch?: boolean; head?: string; tree?: string; body?: string; repo?: string } = {},
 ): { blocked: true; reason: string; blockers: string[] } | { blocked: false } {
   const holds = readActiveRejectedShipHolds(cwd, env, opts.branch, {
     requireBranch: opts.requireBranch,
@@ -1116,7 +1116,15 @@ export function checkOutsideRepoHoldsAndStops(
       blockers: [],
     };
   }
-  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
+  const rawRepoFlag = (opts.repo || '').trim().replace(/^\/+|\/+$/g, '');
+  const repoDerivedSlug = rawRepoFlag
+    ? sanitizeSlug(remoteSlug(
+        rawRepoFlag.includes('://') || rawRepoFlag.includes(':')
+          ? rawRepoFlag
+          : (rawRepoFlag.split('/').length === 2 ? `https://github.com/${rawRepoFlag}` : `https://${rawRepoFlag}`),
+      ))
+    : '';
+  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim()) || repoDerivedSlug;
   const effBranch = opts.branch?.trim() || '';
   if (envSlug && envSlug !== '.' && envSlug !== '..' && effBranch) {
     const stateRoot = resolveStateRoot(env);

@@ -383,7 +383,25 @@ export function collectUnclearedAncestorStopBlockers(
     r.voices_only
     || (r.source === "review-log" && ((typeof r.log_skill === "string" && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === "string" && voiceSkillIds.has(r.pass_id)))),
   );
-  const authCompleted = [...summary.records, ...ledger.rounds].filter((r) => {
+  const summaryIds = new Set<string>(
+    summary.records.map((r) => (typeof (r as Record<string, any>).id === "string" ? (r as Record<string, any>).id : "")).filter(Boolean),
+  );
+  const mergedRounds = [
+    ...summary.records,
+    ...ledger.rounds.filter((r) => !(typeof (r as Record<string, any>).id === "string" && summaryIds.has((r as Record<string, any>).id))),
+  ];
+  const hasBlockerAt = (h: string, t: string): boolean => {
+    const hl = h.toLowerCase();
+    const tl = t.toLowerCase();
+    return mergedRounds.some((m) => {
+      if (!isAuthoritativeForChannel(m, env) || m.read_only) return false;
+      const mRec = m as Record<string, any>;
+      if (mRec.source === "stop") return false;
+      if (m.head.toLowerCase() !== hl || (tl && m.tree.toLowerCase() !== tl)) return false;
+      return Boolean(mRec.unlocated_blocking) || (Array.isArray(m.blocking_open) && m.blocking_open.length > 0);
+    });
+  };
+  const authCompleted = mergedRounds.filter((r) => {
     if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;
     const rec = r as Record<string, any>;
     if (rec.source === "stop" || rec.round_kind === "scoped" || isStandaloneVoice(rec)) return false;
@@ -411,7 +429,7 @@ export function collectUnclearedAncestorStopBlockers(
       for (const r of authCompleted) {
         const rMs = Date.parse(r.completed_at ?? r.started_at);
         if (!Number.isFinite(rMs) || rMs < stopMs) continue;
-        const isClean = r.status === "clean" && Array.isArray(r.blocking_open) && r.blocking_open.length === 0 && !r.unlocated_blocking;
+        const isClean = r.status === "clean" && Array.isArray(r.blocking_open) && r.blocking_open.length === 0 && !r.unlocated_blocking && !hasBlockerAt(r.head, r.tree);
         if (sameTarget) {
           if (r.head.toLowerCase() !== head || r.tree.toLowerCase() !== tree) continue;
           if (isClean || (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason))) { cleared = true; break; }

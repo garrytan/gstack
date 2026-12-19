@@ -793,7 +793,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // A /ship pass whose findings were all fixed, or deferred or noted below the floor, left no open defect (review-army
   // item 6), so a claimed issues_found is recorded clean with zero counts and Step 11.5 can bind it (GST-430). Only the
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
-  if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true &&
+  if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true && rec.converged !== false &&
       Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
       rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
@@ -881,7 +881,6 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
 export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && (f.action === 'open' ||
     ((f.action === 'deferred' || f.action === 'noted') && (f.blocking === true || isCriticalFinding(f) || Boolean(f.gate || f.gate_id))) ||
-    (Boolean(f.gate) && f.action === 'kept' && isCriticalFinding(f)) ||
     (!f.gate && isCriticalFinding(f) && isOpenByAction(f)));
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
 /**

@@ -140,7 +140,15 @@ export function classifyReviewLogRowStatus(
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
     || (typeof row.unresolved === 'number' && row.unresolved > 0);
   if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
-  if (row.status_source === 'derived' && typeof row.findings_resolved === 'number' && row.findings_resolved > 0 && row.completed === true && row.converged === false && bindingState === 'changed') {
+  const hasResolvedFix = (row.status_source === 'derived' && typeof row.findings_resolved === 'number' && row.findings_resolved > 0)
+    || (Array.isArray(row.findings) && row.findings.some((f: unknown) => {
+      if (!f || typeof f !== 'object') return false;
+      const rec = f as Record<string, unknown>;
+      const tok = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+      const closed = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed', 'restored']);
+      return closed.has(tok(rec.action)) || closed.has(tok(rec.status)) || closed.has(tok(rec.disposition));
+    }));
+  if (hasResolvedFix && row.completed === true && row.converged === false && bindingState === 'changed') {
     return 'issues_found';
   }
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
