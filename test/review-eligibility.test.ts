@@ -365,6 +365,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const fin = f.call('ship-release', 'finish', '--base', 'main', '--reviewed-tree', f.tree, '--docs-post', docsPost, '--lane', lane);
     expect(fin.status, fin.out + fin.err).toBe(0);
     expect(fs.existsSync(recFile)).toBe(false);
+    // Unattended run must refuse push; the parent shell pushes at the verified head
+    const refused = f.call('ship-release', 'push', '--branch', branch, '--base', 'main');
+    expect(refused.status, refused.out + refused.err).toBe(3);
+    expect(refused.out).toContain('PUSH: failed reason=PUSH_REFUSED');
+    f.repo.env.GSTACK_SESSION_KIND = 'interactive';
+    fs.writeFileSync(path.join(f.repo.home, '.redact-prepush-prompted'), '');
     const pushed = f.call('ship-release', 'push', '--branch', branch, '--base', 'main');
     expect(pushed.status, pushed.out + pushed.err).toBe(0);
     expect(pushed.out).toContain('PUSH: pushed');

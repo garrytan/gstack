@@ -384,7 +384,7 @@ function route(cwd: string, base: string, reviewed: string, reviewedBase: Review
   for (const p of by.sidecar) r.add(`UID_SIDECAR: ${p} (beside ${uid.proven[p]})`);
   for (const x of uid.refused) r.add(`ROUTE_SIDECAR_REFUSED: ${x.path} ${x.reason} (crew/docs/troubleshooting.md#route-sidecar-refused)`);
   for (const p of by.excluded) r.add(`REVIEW_EXCLUDED: ${p} (origin/${base.replace(/^origin\//, '')}'s review_exclude_paths keeps it out of every reviewer's diff; CI still tests it)`);
-  if (by.behavior.length) { r.stop(`behavior, tests or build inputs changed since review (${short(by.behavior.sort())}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review, which at the round cap plans one read-only full review of the final head (stage 2.1)`); return null; }
+  if (by.behavior.length) { r.stop(`behavior, tests or build inputs changed since review (${short(by.behavior.sort())}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review (stage 2.1)`); return null; }
   const kept = by.mechanical.length || by.sidecar.length ? writeMechanicalRecord(cwd, now, mech.proven, uid.proven) : null;
   if (kept) { r.stop(`the mechanical and sidecar paths cannot be recorded for gstack-ship-receipt write (${kept}): make that directory writable, then rerun finish (stage 2.1)`); return null; }
   const scoped = [...by.context, ...by.tests, ...by.bounded].sort();
@@ -593,7 +593,7 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     const verdict = /^PREGATE: (.+?) tree=/m.exec(pg.stdout + pg.stderr)?.[1] ?? `unreadable (exit ${pg.status})`;
     r.add(`PREGATE: preflight ${verdict} on the stamped tree (the tests stage runs in accept, carried from CI)`);
     if (!/^(pass|warn)/.test(verdict)) return r.stop(`pregate preflight ${verdict} on the stamped tree: fix it, then rerun finish`);
-    return r.next(`Step 16 stage 5, then Step 17's guard block and gstack-ship-release push; then gstack-ship-release accept --base ${base} ${laneArgs} carries ${deferred.join(', ')} from CI at the pushed head`);
+    return r.next(`Step 16 stage 5, then Step 17 (or Step 18-H handoff when unattended); once pushed, gstack-ship-release accept --base ${base} ${laneArgs} carries ${deferred.join(', ')} from CI at the pushed head`);
   }
   const v = bin(cwd, 'gstack-pregate', ['verify', '--base', base], 60_000);
   if (v.status === 0) r.add('PREGATE: verify ok on the stamped tree');
@@ -608,7 +608,7 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
     r.add(`PREGATE: ${verdict} (rerun on the stamped tree)`);
     if (!/^(pass|warn|requires-remote cleared)/.test(verdict)) return r.stop(`pregate ${verdict} on the stamped tree: fix it${/uncleared/.test(verdict) ? ', or gstack-pregate clear with the remote run URL' : ''}, then rerun finish`);
   }
-  return r.next(`Step 16 stage 5: paste these results and the two-line honesty inventory, then run Step 17's guard block and gstack-ship-release push`);
+  return r.next(`Step 16 stage 5: paste these results and the two-line honesty inventory, then follow Step 17 (unattended runs skip push and go to Step 18)`);
 }
 
 /**
@@ -726,6 +726,7 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   const { flag, has } = flagReader(argv);
   const refuse = (what: string, code: PushFailure = 'PUSH_REFUSED') => { r.stop(what); return pushFailedLine(code); };
   if (isLabSession(process.env)) return refuse('LAB_PR_MUTATION_REFUSED: refusing git push from an experimental lab session; roll back to stable gstack before pushing to origin');
+  if (process.env.GSTACK_SESSION_KIND === 'unattended') return refuse('UNATTENDED_SHIP: no push, no new PR; hand off via Step 18-H (.gstack/tmp/ship-receipt.md) so the parent pushes at the verified head');
   const branch = git(cwd, ['branch', '--show-current']).stdout.trim();
   if (!branch) return refuse('detached HEAD: push needs the feature branch');
   if (branch !== flag('--branch')) return refuse(`HEAD is on ${branch}, not the branch Step 1 saved (${flag('--branch')}): check out the saved branch, then rerun push`);
@@ -733,9 +734,8 @@ async function pushOnce(argv: readonly string[], cwd: string, r: Report): Promis
   if (issue) return refuse(issue);
   const guard = bin(cwd, 'gstack-config', ['get', 'redact_prepush_hook'], 30_000).stdout.trim() || 'false';
   const prompted = fs.existsSync(path.join(resolveStateRoot(process.env), '.redact-prepush-prompted'));
-  const deferred = guard !== 'true' && !prompted && process.env.GSTACK_SESSION_KIND === 'unattended';
-  r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}${deferred ? ' deferred=unattended' : ''}`);
-  if (guard !== 'true' && !prompted && !deferred) return refuse('Step 17\'s one-time pre-push guard offer is unanswered: run the guard block and ask it, then rerun push');
+  r.add(`REDACT_PREPUSH: ${guard} prompted=${prompted ? 'yes' : 'no'}`);
+  if (guard !== 'true' && !prompted) return refuse('Step 17\'s one-time pre-push guard offer is unanswered: run the guard block and ask it, then rerun push');
   const gateOpen = Number(flag('--gate-open') ?? '0');
   if (gateOpen > 0) {
     const explicitHost = parseGitHost(readHostFlag(argv).value);

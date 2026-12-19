@@ -79,7 +79,7 @@ describe('record-ci reuses its own CI row at the same tree (GST-1795)', () => {
     const f = fx();
     const pre = f.run(PREFLIGHT, ['--tests-only', '--base', 'main', '--lane', `free=${FREE}`]);
     expect([pre.status, perFileRuns(f)], pre.stdout + pre.stderr).toEqual([0, 1]);
-    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], { GSTACK_SESSION_KIND: 'unattended' }).status).toBe(0);
+    expect((f.markPrompted(), f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'])).status).toBe(0);
     const out = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0']);
     expect(out.stdout.split('\n').find(l => l.startsWith('LANE: free ')), out.stdout + out.stderr).toMatch(/^LANE: free carried run=7\/1 tests_ran=1 \(files\) skipped_here=1 file\(s\) tests_ran_here=1 \(reused the CI record at tree [0-9a-f]{12}\)$/);
     expect(lineOf(out.stdout, 'EVIDENCE')).toStartWith('EVIDENCE: FRESH label=free');

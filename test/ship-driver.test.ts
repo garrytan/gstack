@@ -198,7 +198,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` is label only)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` needs HEAD auth)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));
@@ -206,13 +206,14 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
     expect(capy).not.toContain('; a repeat pass, `diffBase');
   });
 
-  // Value: protects=a program's return fits the host's output cap, a fix runs as one gated program, Step 7's test-writing audit settles before the pass reads the tree, and an unattended push never stops on the one-time pre-push offer; fails_when=Phase 2 returns review-army.md + adversarial.md + documentation.md (97,750 B) at once (replays 8G: truncated reads cost extra calls), a fix walks test, fix, tests and dispatch call by call (GSTA-189: 16 calls), Step 7 writes tests while specialists read (GSTA-164: a pregate refused mid-run), or push stops unattended (all three variant G replays);
-  //   why_new=GSTA-167 calls plan C5, C6, C7 and round-2 High 11; seam=none; no_claim=the parent's adherence, which the replays' CALLS: lines measure
-  test('returns stay at or under 32 KB, a fix is one gated program, and unattended push defers the pre-push offer', () => {
+  // Value: protects=a program's return fits the host's output cap, a fix runs as one gated program, Step 7's test-writing audit settles before the pass reads the tree, and the unattended driver skips push without contradicting UNATTENDED_SHIP; fails_when=Phase 2 returns review-army.md + adversarial.md + documentation.md (97,750 B) at once, a fix walks test, fix, tests and dispatch call by call, Step 7 writes tests while specialists read, or the driver tells unattended workers to push or defer the pre-push offer;
+  //   why_new=reconciles driver Phase 7 with UNATTENDED_SHIP no-push/no-new-PR contract; seam=none; no_claim=the parent's adherence
+  test('returns stay at or under 32 KB, a fix is one gated program, and unattended driver skips Step 17 push', () => {
     const f = flat(doc);
     for (const s of ['Returns: ≤32 KB per program; split longer reads at headings, each byte once, before first use',
       'one program runs the failing test, fix, `--tests-only` and Phase 3, each gated', '(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`',
-      'Unattended, push defers the pre-push offer; else its STOP runs Step 17\'s guard block', 'plus a keep-alive per 200 s waited']) expect(f).toContain(s);
+      'Unattended (`UNATTENDED_SHIP:`): skip Step 17 push and guard block', 'plus a keep-alive per 200 s waited']) expect(f).toContain(s);
+    expect(f).not.toContain('push defers the pre-push offer');
     expect(flat(doc.slice(doc.indexOf('**Budget: start and close only.**')))).toContain('No note per program');
   });
 
