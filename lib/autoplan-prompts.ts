@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
 import { crossfirePromptBlock, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
+import { priorArtReviewPrompt, type PriorArtPlan } from './autoplan-prior-art';
 import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFlags, type UiEvidence } from './autoplan-scope';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { COORDINATOR_CONTRACT } from './coordinator-contract';
@@ -198,7 +199,9 @@ export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; 
   /** A lean run's merged brief and DRAFT receipt line (lib/autoplan-lean.ts); sent to every active seat. */
   lean?: { brief: string; receipt: string };
   /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
-  crossfire?: CrossfirePlan }
+  crossfire?: CrossfirePlan;
+  /** Prior-art grounding plan: injects prior-art review check on substantive features (advisory on standard, full on deep, omitted on skip). */
+  priorArt?: PriorArtPlan }
 
 /** The native prompt is the snapshot tool's own file plus the result contract; each additional seat gets the role, the same snapshot bytes, Crossfire goal/ambition directives, and the same contract. */
 export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<SeatId, { prompt: string; result: string }>> } {
@@ -222,15 +225,16 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const cf = inp.crossfire;
   const totalSeats = cf?.planned_seats ?? 2;
   const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
+  const priorArtBlock = priorArtReviewPrompt(inp.priorArt);
   const rawLeanBrief = inp.lean?.brief ?? '';
   const leanBrief = totalSeats >= 2 && rawLeanBrief
     ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
     : rawLeanBrief;
   const leanReceipt = inp.lean?.receipt ?? '';
   const peerPrompt = (seat: SeatId, resFile: string) =>
-    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
+    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
 
-  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
+  fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${priorArtBlock}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
   fs.writeFileSync(outside, peerPrompt('outside', outsideResult));
   const seats: Partial<Record<SeatId, { prompt: string; result: string }>> = {
     native: { prompt: native, result: nativeResult },

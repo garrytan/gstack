@@ -6,6 +6,7 @@ announcement. Dispatching a reviewer never completes its step.
 
 **Override rules:**
 - Mode selection: SELECTIVE EXPANSION
+- Prior-art grounding: consume Phase 0's prior-art grounding (`## Prior art & build-vs-reuse`; do not duplicate web searches); challenge any unverified claim (`snippet_only`, `failed_fetch`, `unmerged_proposal` cited as spec) or missed reuse opportunity.
 - Premises: accept reasonable ones (P6). Queue clearly-wrong/challenged premises
   as User Challenges for Phase 4: assumption, reason and cost of proceeding.
   The user decides there; never stop mid-pipeline.

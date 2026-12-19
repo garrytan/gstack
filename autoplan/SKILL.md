@@ -74,7 +74,7 @@ Be expansive when deciding what to build. Be precise when executing the decision
 
 ## Scope gate (small-feature check)
 
-Interactive only (`SESSION_KIND: interactive`); skip when `SESSION_KIND` is `unattended` (`gstack-autoplan next --kind feature`), `spawned`, `headless`, or `--ceo-only`/`--full`/explicit full run. Estimate touched files from plan/diff — if `<= 3` files (low-risk: no auth/security, storage/migrations/sync/merge gates, billing/money, new LLM calls, or multi-subsystem boundaries), **STOP** and ask once naming the count:
+Interactive only (`SESSION_KIND: interactive`; skip `unattended`, `spawned`, `headless`, `--ceo-only`, `--full`). If `<= 3` files and low-risk (no auth/security, storage/migrations/gates, billing, new LLM calls, or multi-subsystem), **STOP** and ask once with count:
 - A) Fast-path to focused `/plan-eng-review` or direct fix (recommended) — on A, run `true autoplan-small-feature` and end with `GSTACK_RESULT: skill=autoplan status=complete run=-`
 - B) Run the full `/autoplan` pipeline
 
@@ -109,7 +109,8 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if developer-facing scope) → Eng. Eng runs LAST, always. Keep ONE phase active: native `Read` of phase + methodology, preliminary gates + snapshot, native + enabled outside results, reload `phase-close` and send completion before advancing. Pending is not unavailable. Never skip native passes/required sections or read raw agent transcripts. Compaction recovery and `autoplan-accepted:<phase>` live in `sections/intake-and-preflight.md`.
 
-## Phase 0 & 0.5: Intake & Preflight
+## Phase 0, 0.25 (Prior Art) & 0.5: Intake & Preflight
+Substantive features run Phase 0.25 prior-art grounding before CEO/Design/DX/Eng (UI-independent).
 > **STOP.** Before starting Phase 0 (also reload on compaction recovery), Read `~/.claude/skills/gstack/autoplan/sections/intake-and-preflight.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 

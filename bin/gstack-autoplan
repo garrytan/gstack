@@ -48,7 +48,8 @@ import { capyRelayLine } from '../lib/captain-brief';
 import { exportPublic } from '../lib/autoplan-public';
 import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
-import { crossfireFamilyConflict, extractOriginalGoal, formatCrossfirePlanLine, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
+import { classifyPriorArtNeed, formatClassifyPayload } from '../lib/autoplan-prior-art';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
@@ -371,8 +372,7 @@ function doClassify(rest: string[], json: boolean): number {
     plan = { ...plan, planned_seats: 2, seats: ['native', 'outside'] };
     delete plan.disabled_reason;
   }
-  const line = formatCrossfirePlanLine(plan);
-  emit(json, [line], { crossfire: plan, line });
+  const cls = formatClassifyPayload(plan, classifyPriorArtNeed({ kind, scope: scopeDetected, crossfire: plan, planText, filesCount: changedFiles?.length })); emit(json, cls.lines, cls.payload);
   return EXIT.ok;
 }
 
@@ -404,7 +404,7 @@ function doNext(out: string, rest: string[], price?: NextOptions['price']): Repo
   moment = fresh ? 'init' : r.attempts.some(a => a.new) || r.lines.some(l => l.startsWith('PHASE_DEFERRED: ')) ? 'transition' : undefined;
   const status = r.state.status;
   return { head: [...initLines, ...r.lines], tail: [...(status === 'running' ? [`NEXT: gstack-autoplan next --out ${out}`] : []), resultLineFor(status, out)], gate: status === 'gate_pending',
-    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), out } };
+    payload: { run: r.state.run, status, phase: r.phase ?? null, attempts: r.attempts, gate_rev: r.state.gate_rev ?? null, ...(r.state.crossfire ? { crossfire: r.state.crossfire } : {}), ...(r.state.prior_art ? { prior_art: r.state.prior_art } : {}), out } };
 }
 
 /** The gate pointer, its cost so far and the price of `rec` (lib/autoplan-gate-cost.ts), plus the owner-facing render to relay under Capy (lib/captain-brief.ts) unless the gate would reopen review first. */
