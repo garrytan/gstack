@@ -147,7 +147,9 @@ export function hasUnlocatedVoiceBlocker(
   if (typeof row.unrecorded === 'number' && row.unrecorded > 0) return true;
   const isDerived = row.status_source === 'derived';
   const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-  const clean = rawSt === 'clean' || rawSt === 'passed' || (rawSt === 'completed' && (String(row.gate ?? '').toLowerCase() === 'passed' || row.converged === true));
+  const rawGate = typeof row.gate === 'string' ? row.gate.trim().toLowerCase() : '';
+  const failedGate = rawGate === 'fail' || rawGate === 'failed';
+  const clean = !failedGate && (rawSt === 'clean' || rawSt === 'passed' || (rawSt === 'completed' && (rawGate === 'passed' || row.converged === true)));
   if (clean) {
     for (const k of ['blocking_count', 'critical_gaps', 'findings_open', 'unresolved', 'issues_open'] as const) {
       if (typeof row[k] === 'number' && row[k] > 0) return true;
@@ -155,7 +157,7 @@ export function hasUnlocatedVoiceBlocker(
   }
   const hasArray = Array.isArray(row.findings) && row.findings.length > 0;
   if (!hasArray) {
-    if (rawSt === 'issues_found' || rawSt === 'issues_open') return true;
+    if (failedGate || rawSt === 'issues_found' || rawSt === 'issues_open') return true;
     for (const k of [...VOICE_BLOCKER_COUNT_KEYS, 'issues_found', 'findings_total'] as const) {
       if (typeof row[k] === 'number' && row[k] > 0) return true;
     }
@@ -215,6 +217,7 @@ export function hasUnlocatedVoiceBlocker(
   if (typeof row.unresolved === 'number' && row.unresolved > openTotal + verifiedOutsideOpen) return true;
   if (typeof row.issues_open === 'number' && row.issues_open > openTotal) return true;
   if (rawSt === 'issues_open' && openTotal + verifiedOutsideOpen === 0) return true;
+  if (failedGate && allBlocking === 0) return true;
   return false;
 }
 
@@ -224,9 +227,11 @@ export function classifyReviewLogRowStatus(
   outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const rawGate = typeof row.gate === 'string' ? row.gate.trim().toLowerCase() : '';
+  const failedGate = rawGate === 'fail' || rawGate === 'failed';
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
     || (typeof row.unresolved === 'number' && row.unresolved > 0);
-  if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
+  if (open.length > 0 || failedGate || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
   const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
   if (row.completed !== true || row.converged !== true || bindingState !== 'verified' || !cleanStatus) return 'stopped';
@@ -933,6 +938,106 @@ export function hasAuthoritativeTargetReviewActivity(
     if (expBid && rowBid && rowBid !== expBid) continue;
     const skill = typeof row.skill === 'string' ? row.skill.trim() : '';
     if (!skill || START_SKILLS.has(skill) || row.via === 'ship') return true;
+  }
+  return false;
+}
+
+const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+
+function readSafeFileUnderRoot(filePath: string, stateRoot: string, maxBytes: number): string | null {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    const sr = fs.realpathSync(stateRoot);
+    const rp = fs.realpathSync(filePath);
+    const srPrefix = sr.endsWith(path.sep) ? sr : sr + path.sep;
+    if (rp !== sr && !rp.startsWith(srPrefix)) return null;
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function predecessorReviewCoversMergeBase(
+  cwd: string,
+  env: Env,
+  stateRoot: string,
+  logAbs: string,
+  branchIdHex: string,
+  snap: { head: string; tree: string; merge_base: string },
+  lastFix: { source: string; head: string; tree: string; base?: string; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
+  resolveBaseMb: (base: string, head: string) => string | null,
+): boolean {
+  if (!lastFix || lastFix.round_kind === 'scoped' || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
+  const coversSnapMb = (sha: unknown): boolean => {
+    if (typeof sha !== 'string' || !SHA40_RE.test(sha.trim())) return false;
+    const r = spawnSync('git', ['merge-base', '--is-ancestor', sha.trim().toLowerCase(), snap.merge_base], { cwd, encoding: 'utf8', timeout: 15_000 });
+    return r.status === 0;
+  };
+  const baseRefCovers = (base: unknown): boolean => {
+    if (typeof base !== 'string' || !base.trim()) return false;
+    const mb = resolveBaseMb(base.trim(), snap.head);
+    return Boolean(mb && coversSnapMb(mb));
+  };
+  if (lastFix.source === 'dispatch') {
+    if (!baseRefCovers(lastFix.base)) return false;
+    if (typeof lastFix.out !== 'string' || !lastFix.out.trim()) return false;
+    const raw = readSafeFileUnderRoot(path.join(lastFix.out, 'pass-manifest.json'), stateRoot, MAX_MANIFEST_BYTES);
+    if (raw === null) return false;
+    let m: Record<string, any>;
+    try { m = JSON.parse(raw); } catch { return false; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+    if (!coversSnapMb(m.diff_base)) return false;
+    if (m.base !== undefined && !baseRefCovers(m.base)) return false;
+    if (m.bound_head !== undefined && (typeof m.bound_head !== 'string' || m.bound_head.toLowerCase() !== snap.head)) return false;
+    if (m.bound_tree !== undefined && (typeof m.bound_tree !== 'string' || m.bound_tree.toLowerCase() !== snap.tree)) return false;
+    if (Array.isArray(m.readers)) {
+      for (const r of m.readers) {
+        if (r && typeof r === 'object' && r.diff_base !== undefined && !coversSnapMb(r.diff_base)) return false;
+      }
+    }
+    return true;
+  }
+  if (lastFix.source === 'receipt') {
+    return baseRefCovers(lastFix.base);
+  }
+  if (lastFix.source === 'review-log') {
+    const raw = readSafeFileUnderRoot(logAbs, stateRoot, MAX_TARGET_LOG_BYTES);
+    if (raw === null) return false;
+    const expBid = branchIdHex.trim().toLowerCase();
+    let matched: Record<string, any> | null = null;
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { return false; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      const row = parsed as Record<string, any>;
+      if (!isAuthoritativeForChannel(row, env) || row.via !== 'ship' || row.skill !== 'review') continue;
+      const rowBid = rowBranchIdOf(row);
+      if (expBid && rowBid && rowBid !== expBid) continue;
+      if (row.completed !== true || row.dirty === true || row.read_only === true) continue;
+      if (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped') continue;
+      const rb = row.review_binding && typeof row.review_binding === 'object' ? row.review_binding as Record<string, any> : undefined;
+      if (rb?.state !== 'verified') continue;
+      const st = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+      const gt = typeof row.gate === 'string' ? row.gate.trim().toLowerCase() : '';
+      if (gt === 'fail' || gt === 'failed') continue;
+      if (!(st === 'clean' || st === 'passed' || (st === 'issues_found' && lastFix.ruled_certifiable === true))) continue;
+      const ck = rowCommitKey(row);
+      if (!ck || !(ck === snap.head || (ck.length >= 7 && snap.head.startsWith(ck)))) continue;
+      const rt = rowTreeKey(row);
+      const sw = typeof rb.start_wtree === 'string' ? rb.start_wtree.toLowerCase() : '';
+      const ew = typeof rb.end_wtree === 'string' ? rb.end_wtree.toLowerCase() : '';
+      if (rt !== snap.tree || sw !== snap.tree || ew !== snap.tree) continue;
+      matched = row;
+    }
+    if (!matched) return false;
+    const hasDiffBase = matched.diff_base !== undefined && matched.diff_base !== null;
+    const hasBase = matched.base !== undefined && matched.base !== null;
+    if (!hasDiffBase && !hasBase) return false;
+    if (hasDiffBase && !coversSnapMb(matched.diff_base)) return false;
+    if (hasBase && !baseRefCovers(matched.base)) return false;
+    return true;
   }
   return false;
 }

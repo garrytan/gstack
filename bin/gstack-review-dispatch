@@ -492,23 +492,23 @@ const mergeBaseWith = (base: string, cwd = process.cwd()) => {
 const readerLine = (m: Manifest, r: PassReader) => `READER: ${r.reader} stage=${r.stage} state=${r.state} title="${r.title}"${r.sha256 ? ` sha256=${r.sha256} bytes=${r.bytes} chunks=${r.chunks}` : ''}${r.path ? ` path=${r.path}` : ''}`;
 /** Each selection is read once per process: the ceiling check and the outside voice's embedded diff share it. */
 const selections = new Map<string, ReaderDiff>();
-const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = []) => {
-  const key = JSON.stringify([base, exclude ?? '', keep, excerpt]);
-  if (!selections.has(key)) selections.set(key, readSelection(checkoutRoot(), base, parseTail(exclude), keep, excerpt));
+const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = [], head?: string) => {
+  const key = JSON.stringify([base, head ?? '', exclude ?? '', keep, excerpt]);
+  if (!selections.has(key)) selections.set(key, readSelection(checkoutRoot(), base, parseTail(exclude), keep, excerpt, undefined, head));
   return selections.get(key)!;
 };
-const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => {
-  const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt);
-  if (!d.ok) throw new BriefError(`git diff ${base} failed`);
+const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>, head?: string) => {
+  const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt, head);
+  if (!d.ok) throw new BriefError(`git diff ${base}${head ? ` ${head}` : ''} failed`);
   return d.text;
 };
 
 /** The ceiling over every reader about to render: the first one over or unreadable stops the step before it writes anything else. */
-function ceiling(context: string, base: string, outDir: string, readers: ReadonlyArray<Pick<PassReader, 'reader' | 'role' | 'exclude' | 'keep' | 'excerpt' | 'diff_base' | 'prompt_file'> & { diff_base?: string }>, diffBase: string, known: PlanExclude | undefined): { exit: number; line: string } | null {
+function ceiling(context: string, base: string, outDir: string, readers: ReadonlyArray<Pick<PassReader, 'reader' | 'role' | 'exclude' | 'keep' | 'excerpt' | 'diff_base' | 'prompt_file'> & { diff_base?: string }>, diffBase: string, known: PlanExclude | undefined, head?: string): { exit: number; line: string } | null {
   for (const r of readers) {
     if (r.prompt_file) continue;
     const at = r.diff_base ?? diffBase;
-    const d = selectionOf(at, r.exclude, r.keep, r.excerpt);
+    const d = selectionOf(at, r.exclude, r.keep, r.excerpt, head);
     if (!d.ok) return { exit: EXIT.fail, line: unreadableLine(context, r.reader, d, at, base, outDir) };
     if (d.bytes > REVIEW_DIFF_MAX_BYTES && r.role !== 'outside-voice') return { exit: EXIT.refused, line: tooLargeLine(context, r.reader, d, ceilingContext(process.cwd(), base, known), unsliced(context, d)).line };
   }
@@ -529,11 +529,11 @@ function unsliced(context: string, d: Extract<ReaderDiff, { ok: true }>): SliceN
  * check; one that cannot be sliced stops the pass with REVIEW_DIFF_TOO_LARGE and the reason. The outside voice keeps its own
  * cut diff and a fix-check reads named hunks, so neither is sliced; a reader at or under the ceiling is untouched.
  */
-function sliceManifest(context: string, base: string, m: Manifest, known: PlanExclude | undefined): { exit: number; line: string } | null {
+function sliceManifest(context: string, base: string, m: Manifest, known: PlanExclude | undefined, head?: string): { exit: number; line: string } | null {
   const readers: PassReader[] = [];
   for (const r of m.readers) {
     const at = r.diff_base ?? m.diff_base;
-    const d = r.prompt_file || r.role === 'outside-voice' || r.role === 'fix-check' ? null : selectionOf(at, r.exclude, r.keep, r.excerpt);
+    const d = r.prompt_file || r.role === 'outside-voice' || r.role === 'fix-check' ? null : selectionOf(at, r.exclude, r.keep, r.excerpt, head);
     if (!d?.ok || d.bytes <= REVIEW_DIFF_MAX_BYTES) { readers.push(r); continue; }
     const plan = planSlices(d.units ?? []);
     const s = plan.ok ? sliceSelection(checkoutRoot(), at, r, plan.slices) : null;
@@ -563,12 +563,12 @@ function slicesMoved(readers: readonly PassReader[]): string | null {
  * Each reader's excerpt (secret-line and gate-tagged data files), written once beside the briefs under its sha256 (the brief names the file, its bytes and
  * hash); a file the excerpt could not be built for moves to the reader's keep list, so its whole diff reaches the reader.
  */
-function settleExcerpts(m: Manifest): void {
-  for (const r of m.readers) settleExcerpt(r, r.diff_base ?? m.diff_base, path.join(m.out, 'briefs'));
+function settleExcerpts(m: Manifest, head?: string): void {
+  for (const r of m.readers) settleExcerpt(r, r.diff_base ?? m.diff_base, path.join(m.out, 'briefs'), head);
 }
-function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'>, diffBase: string, dir: string): void {
+function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'>, diffBase: string, dir: string, head?: string): void {
   if (!r.excerpt?.length) return;
-  const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt);
+  const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt, head);
   if (!d.ok) throw new BriefError(`git diff ${diffBase} failed for ${r.reader}'s excerpt`);
   const whole = r.excerpt.filter(s => d.whole?.includes(s));
   if (whole.length) r.keep = [...(r.keep ?? []), ...whole];
@@ -804,7 +804,7 @@ function pass(): number {
   const mergeBase = mergeBaseWith(base, root);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
-  const continuityDiffBase = (() => {
+  const continuityPin = (() => {
     if (explicitBase || p.next.readOnly || p.continuity_bounded_diff !== true || p.fix_range?.error || p.fix_range?.touched_gate || p.task_continuity?.status !== 'verified_changed' || p.task_continuity?.decision?.review_action !== 'targeted_diff_review') return undefined;
     const cand = p.task_continuity.decision.verified_diff_base;
     if (typeof cand !== 'string' || p.fix_range?.base !== cand) return undefined;
@@ -822,9 +822,19 @@ function pass(): number {
     const expCurTree = typeof p.task_continuity.current_tree === 'string' ? p.task_continuity.current_tree.toLowerCase() : undefined;
     if (!curHead || !curTree || !expHead || !expCurTree || curHead !== expHead || curTree !== expCurTree) return undefined;
     if (!isCleanWorktreeForContinuity(root)) return undefined;
-    if (spawnSync('git', ['merge-base', '--is-ancestor', resolved, 'HEAD'], { encoding: 'utf8', timeout: 15_000 }).status !== 0) return undefined;
-    return resolved;
+    if (spawnSync('git', ['merge-base', '--is-ancestor', resolved, curHead], { encoding: 'utf8', timeout: 15_000 }).status !== 0) return undefined;
+    return { diffBase: resolved, plannedHead: curHead, plannedTree: curTree, plannedMb: dispMb };
   })();
+  const continuityDiffBase = continuityPin?.diffBase;
+  const assertContinuityPinned = (phase: string) => {
+    if (!continuityPin) return;
+    const liveHead = git(['rev-parse', '--verify', '--quiet', 'HEAD'])?.trim().toLowerCase();
+    const liveTree = git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])?.trim().toLowerCase();
+    const liveMb = mergeBaseWith(base, root)?.toLowerCase();
+    if (liveHead !== continuityPin.plannedHead || liveTree !== continuityPin.plannedTree || liveMb !== continuityPin.plannedMb || !isCleanWorktreeForContinuity(root)) {
+      throw new BriefError(`continuity-bounded revision moved during dispatch (${phase}: expected ${continuityPin.plannedHead.slice(0, 12)}/${continuityPin.plannedTree.slice(0, 12)}, live ${liveHead?.slice(0, 12) ?? 'unknown'}/${liveTree?.slice(0, 12) ?? 'unknown'}); rerun without stale plan`);
+    }
+  };
   const requested = explicitBase ?? continuityDiffBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
   const ancStatus = !!requested && !!mergeBase && requested !== mergeBase
     ? spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status
@@ -847,7 +857,8 @@ function pass(): number {
     voiceBase: mergeBase && diffBase !== mergeBase && !voicesCovered ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
-  const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
+  const pinnedHead = continuityPin?.plannedHead;
+  const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null, pinnedHead) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null, pinnedHead);
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   if (p.citation) {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
@@ -856,6 +867,7 @@ function pass(): number {
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
+    assertContinuityPinned('pre-admit');
     const admitted = recordDispatchedRound(root, process.env, {
       out, passId: id, ledger: passLedger, merged: passMerged, base,
       run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
@@ -866,6 +878,14 @@ function pass(): number {
       process.stdout.write(admitted.gate.lines.join('\n') + '\n');
       process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
+    }
+    if (continuityPin) {
+      const admRev = admitted.round
+        ? { head: admitted.round.head.toLowerCase(), tree: admitted.round.tree.toLowerCase(), wtree: admitted.round.wtree?.toLowerCase() }
+        : { head: admitted.gate.summary.revision.head.toLowerCase(), tree: admitted.gate.summary.revision.tree.toLowerCase(), wtree: admitted.gate.summary.revision.wtree.toLowerCase() };
+      if (admRev.head !== continuityPin.plannedHead || admRev.tree !== continuityPin.plannedTree || (admRev.wtree && admRev.wtree !== continuityPin.plannedTree)) {
+        throw new BriefError(`continuity-bounded ledger admission drifted from planned revision (expected ${continuityPin.plannedHead.slice(0, 12)}/${continuityPin.plannedTree.slice(0, 12)}, admitted ${admRev.head.slice(0, 12)}/${admRev.tree.slice(0, 12)}); aborting before writing manifest`);
+      }
     }
     admittedMode = admitted.gate.mode;
     admittedSummary = admitted.gate.summary;
@@ -883,12 +903,28 @@ function pass(): number {
       if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
     }
   }
+  if (continuityPin) {
+    m.bound_head ??= continuityPin.plannedHead;
+    m.bound_tree ??= continuityPin.plannedTree;
+    if (m.bound_head.toLowerCase() !== continuityPin.plannedHead || m.bound_tree.toLowerCase() !== continuityPin.plannedTree) {
+      throw new BriefError('continuity-bounded manifest binding drifted from planned revision');
+    }
+  }
   if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
   fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
-  settleExcerpts(m);
+  settleExcerpts(m, pinnedHead);
   const t = sectionTextsAll(ROOT);
-  renderStage(m, 'first', t, branchDiff);
-  renderStage(m, 'specialists', t, branchDiff);
+  const diffForPass = pinnedHead ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, pinnedHead) : branchDiff;
+  const renderedFirst = renderStage(m, 'first', t, diffForPass);
+  const renderedSpec = renderStage(m, 'specialists', t, diffForPass);
+  if (continuityPin) {
+    assertContinuityPinned('post-render');
+    for (const r of [...renderedFirst, ...renderedSpec]) {
+      if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== continuityPin.plannedTree) {
+        throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree; aborting before writing manifest`);
+      }
+    }
+  }
   writeManifest(file, m);
   emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
@@ -928,16 +964,37 @@ function passStep(cmd: string): number {
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
+    const isContinuityBoundedStage = m.plan_lines.some(l => l.startsWith('TASK_CONTINUITY:') && l.includes('action=targeted_diff_review'));
+    const stagePinnedHead = isContinuityBoundedStage && m.bound_head ? m.bound_head.toLowerCase() : undefined;
+    const stagePinnedTree = isContinuityBoundedStage && m.bound_tree ? m.bound_tree.toLowerCase() : undefined;
+    const assertStagePinned = (phase: string) => {
+      if (!stagePinnedHead || !stagePinnedTree) return;
+      const lh = git(['rev-parse', '--verify', '--quiet', 'HEAD'])?.trim().toLowerCase();
+      const lt = git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])?.trim().toLowerCase();
+      if (lh !== stagePinnedHead || lt !== stagePinnedTree || !isCleanWorktreeForContinuity(stageRoot)) {
+        throw new BriefError(`continuity-bounded revision moved during stage ${stage} (${phase}: expected ${stagePinnedHead.slice(0, 12)}/${stagePinnedTree.slice(0, 12)}, live ${lh?.slice(0, 12) ?? 'unknown'}/${lt?.slice(0, 12) ?? 'unknown'}); start a fresh pass`);
+      }
+    };
+    assertStagePinned('pre-render');
     const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
     const moved = slicesMoved(pending);
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
-    const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
+    const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null, stagePinnedHead);
     if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
     const stageWorkdir = checkoutRoot();
     for (const r of pending) {
       if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
     }
-    const done = renderStage(m, stage, sectionTextsAll(ROOT), branchDiff);
+    const diffForStage = stagePinnedHead ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, stagePinnedHead) : branchDiff;
+    const done = renderStage(m, stage, sectionTextsAll(ROOT), diffForStage);
+    if (stagePinnedTree) {
+      assertStagePinned('post-render');
+      for (const r of done) {
+        if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== stagePinnedTree) {
+          throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree during stage ${stage}`);
+        }
+      }
+    }
     writeManifest(file, m);
     process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
