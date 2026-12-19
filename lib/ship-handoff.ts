@@ -319,6 +319,12 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     h.reconciled_at = new Date().toISOString();
     if (h.status !== 'complete') l.stopped = { at: h.reconciled_at, reason: `child_${h.status}`, step: h.from, next: h.from };
     else if (l.stopped?.reason.startsWith('child_')) delete l.stopped;
+    for (const cf of h.child_ledgers ?? []) {
+      try {
+        fs.lstatSync(cf);
+        mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = h.reconciled_at; if (!c.superseded_by) c.superseded_by = l.run; });
+      } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+    }
     pointMarker(l.marker, l);
     const after = SHIP_STEPS[SHIP_STEPS.indexOf(h.to as any) + 1] ?? '-';
     const lines = [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${childUsed}`, budgetLine(l, { call, next: h.status === 'complete' ? after : h.from, projected: 0, verdict: h.status === 'complete' ? 'continue' : 'stop' })];

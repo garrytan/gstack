@@ -1598,7 +1598,8 @@ function cmdCarry(rest: string[], json: boolean): number {
           else stampOnly.push(p);
           continue;
         }
-        if (cls !== 'product') continue;
+        const effCls = cls === 'metadata' && spec.demoted.includes(p) && !stampOnly.includes(p) ? 'product' : cls;
+        if (effCls !== 'product') continue;
         const verdict = comparePath(repoRoot, sides, p);
         if (verdict === 'changed') (absorbedByBase(repoRoot, sides, p) ? absorbed : changedProduct).push(p);
         else if (verdict === 'spliced') contextPaths.push(p);

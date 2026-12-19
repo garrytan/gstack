@@ -175,7 +175,7 @@ function isSafeAutoCarryGeneratedDoc(repoRoot: string, from: string, to: string,
 const BENIGN_SECTION_FRONTMATTER_RE = /^---\nsection:[ \t]*[A-Za-z][A-Za-z0-9 _-]{0,40}[ \t]*\n---\n?/;
 const FRAGMENT_CURRENCY_RE = /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i;
 
-export function isSafeChangelogFragmentContent(p: string, text: string, policyAbsent: boolean): boolean {
+export function isSafeChangelogFragmentContent(p: string, text: string, policyAbsent: boolean, strictAutoCarry = true): boolean {
   const norm = text.replace(/\r\n/g, '\n');
   let bodyForParse = norm;
   if (policyAbsent && norm.startsWith('---\n')) {
@@ -187,6 +187,7 @@ export function isSafeChangelogFragmentContent(p: string, text: string, policyAb
   }
   const parsed = parseFragment(p, bodyForParse);
   if ('code' in parsed) return false;
+  if (!strictAutoCarry) return true;
   const lines = parsed.body.split('\n');
   if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)) || AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(l)))) return false;
   if (lines.some(l => usdMoney(l) || FRAGMENT_CURRENCY_RE.test(l))) return false;
@@ -237,7 +238,7 @@ function isSafeAutoCarryChangelogFragment(
   p: string,
   fragmentsDir: string | undefined,
   bookkeeping: readonly string[],
-  opts: { policyAbsent: boolean; baseRefs: readonly string[] },
+  opts: { policyAbsent: boolean; baseRefs: readonly string[]; strictAutoCarry?: boolean },
 ): boolean {
   if (!isSafeChangelogFragmentPath(repoRoot, p, fragmentsDir, bookkeeping, to, opts.baseRefs, false, opts.policyAbsent)) return false;
   const toEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', to, '--', p], repoRoot);
@@ -249,7 +250,7 @@ function isSafeAutoCarryChangelogFragment(
   if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_FRAGMENT_BYTES)) return false;
   const r = spawnSync('git', ['show', `${to}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_FRAGMENT_BYTES + 1024 });
   if (r.status !== 0) return false;
-  return isSafeChangelogFragmentContent(p, r.stdout ?? '', opts.policyAbsent);
+  return isSafeChangelogFragmentContent(p, r.stdout ?? '', opts.policyAbsent, opts.strictAutoCarry !== false);
 }
 
 /**
@@ -299,7 +300,7 @@ export function productRules(repoRoot: string, base: string, outputs: readonly s
  * change, such as a CHANGELOG fragment next to the base's changelog.d/README.md
  * (GST-343, #3606), into the product patch-id at one head only.
  */
-export function productSpec(repoRoot: string, rules: ProductRules, from: string, to: string, branch?: { touched: ReadonlySet<string>; sides: ReadonlyArray<readonly [string, string]>; own: (rel: string) => BranchSide | undefined }, opts?: { allowAutoCarryGeneratedDocs?: boolean }): { changed: Array<{ path: string; class: ReturnType<typeof classifyCarryPath> }>; product: string[]; tests: string[]; demoted: string[]; ownRows: string[] } | undefined {
+export function productSpec(repoRoot: string, rules: ProductRules, from: string, to: string, branch?: { touched: ReadonlySet<string>; sides: ReadonlyArray<readonly [string, string]>; own: (rel: string) => BranchSide | undefined }, opts?: { allowAutoCarryGeneratedDocs?: boolean; reviewedBaseOnly?: boolean }): { changed: Array<{ path: string; class: ReturnType<typeof classifyCarryPath> }>; product: string[]; tests: string[]; demoted: string[]; ownRows: string[] } | undefined {
   const changedRaw = git(['diff', '--name-only', from, to], repoRoot);
   if (changedRaw === undefined) return undefined;
   const blobAt = (ref: string, p: string): string | null => { const r = spawnSync('git', ['show', `${ref}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
@@ -311,6 +312,8 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   const versions = new Map<string, string | null>();
   const version = (ref: string) => { if (!versions.has(ref)) versions.set(ref, versionAt(ref)); return versions.get(ref)!; };
   const stamped = (p: string) => matchesAny(rules.metadata, p) && !matchesAny(rules.extra.outputs, p);
+  const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot);
+  const sameEntry = (a: string, b: string, p: string) => { const x = entryAt(a, p); return x !== undefined && x === entryAt(b, p); };
   const classify = (p: string, a: string, b: string) => {
     const cls = classifyCarryPath(p, rules.extra, stamped(p) ? { before: blobAt(a, p), after: blobAt(b, p), oldVersion: version(a), newVersion: version(b), templates: rules.templates, placeholders: rules.placeholders, side: a === from && b === to ? branch?.own(p) : undefined } : undefined);
     if (cls === 'metadata' && rules.extra.fragments && p.startsWith(`${rules.extra.fragments}/`) && (() => {
@@ -319,7 +322,8 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
         : (a === from && b === to)
           ? (branch.touched.has(p) ? [...new Set(branch.sides.map(([baseSide]) => baseSide))] : [])
           : [a];
-      return !isSafeAutoCarryChangelogFragment(repoRoot, a, b, p, rules.extra.fragments, rules.bookkeeping, { policyAbsent: rules.policyAbsent === true, baseRefs });
+      const strictAutoCarry = opts?.reviewedBaseOnly !== true && ((a === from && b === to) || (Boolean(branch) && b === to && !sameEntry(from, to, p)));
+      return !isSafeAutoCarryChangelogFragment(repoRoot, a, b, p, rules.extra.fragments, rules.bookkeeping, { policyAbsent: rules.policyAbsent === true, baseRefs, strictAutoCarry });
     })()) {
       return 'product' as const;
     }
@@ -328,9 +332,6 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   // A stamp file the branch changed on neither side beyond a stamp against that side's base (back at the base's content
   // after a changelog-fragment conversion, or only its version moved) holds none of the branch's product: whatever else
   // differs between the two heads came from the base (GST-1210).
-  // The same `ls-tree` entry (mode and object id, empty when absent) is an unchanged side; a failed read never is.
-  const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot);
-  const sameEntry = (a: string, b: string, p: string) => { const x = entryAt(a, p); return x !== undefined && x === entryAt(b, p); };
   const ownStampOnly = (p: string) => !!branch?.touched.has(p) && stamped(p) && branch.sides.every(([a, b]) => sameEntry(a, b, p) || classify(p, a, b) === 'metadata');
   const allowAutoGen = opts?.allowAutoCarryGeneratedDocs === true;
   const changed = changedRaw.split('\n').filter(Boolean).map(p => ({ path: p, class: ownStampOnly(p) ? 'metadata' as const : branch && rederivedHarnessPin(repoRoot, from, to, p, rules.extra) ? 'generated' as const : allowAutoGen && isSafeAutoCarryGeneratedDoc(repoRoot, from, to, p, rules.bookkeeping) ? 'generated' as const : classify(p, from, to) }));
@@ -358,7 +359,7 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
 export function productPatchAgainstBase(repoRoot: string, rules: ProductRules, baseRef: string, commit: string, opts?: { allowAutoCarryGeneratedDocs?: boolean }): string | { error: string } {
   const mergeBase = git(['merge-base', baseRef, commit], repoRoot);
   if (!mergeBase) return { error: `cannot resolve the merge base of ${baseRef} and ${commit.slice(0, 12)}` };
-  const spec = productSpec(repoRoot, rules, mergeBase, commit, undefined, opts);
+  const spec = productSpec(repoRoot, rules, mergeBase, commit, undefined, { ...opts, reviewedBaseOnly: true });
   if (!spec) return { error: `git diff ${mergeBase.slice(0, 12)} ${commit.slice(0, 12)} failed` };
   return patchId(repoRoot, mergeBase, commit, spec.product);
 }

@@ -588,49 +588,50 @@ export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: stri
   return { marker: path.join(dir, markerName), reviewLog: path.join(dir, `${branch}-reviews.jsonl`) };
 }
 
+const normPath = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+export function parseBudgetMarker(marker: string): { run?: unknown; ledger: string; custom_ledgers: string[] } | null {
+  let p: { run?: unknown; ledger?: unknown; custom_ledgers?: unknown };
+  try { fs.lstatSync(marker); p = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e?.code === 'ENOENT') return null; throw e; }
+  if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.ledger !== 'string' || !p.ledger.trim() || (p.custom_ledgers !== undefined && (!Array.isArray(p.custom_ledgers) || p.custom_ledgers.some(x => typeof x !== 'string' || !x.trim())))) {
+    throw new BudgetError('BUDGET_LEDGER_INVALID', resultLine('gstack-ship-budget', 'BUDGET_LEDGER_INVALID', `${marker}: malformed budget marker`), 1);
+  }
+  return { run: p.run, ledger: p.ledger, custom_ledgers: (p.custom_ledgers as string[] | undefined) ?? [] };
+}
+export function isRetiredChildLedger(l: Ledger): boolean {
+  if (l.role !== 'child' || !l.parent?.ledger) return false;
+  try { const p = readLedger(l.parent.ledger); return Boolean(p.closed_at || p.superseded_by || p.handoffs.some(h => h.sha === l.parent!.handoff_sha && h.reconciled_at)); } catch { return false; }
+}
 export function pointMarker(marker: string | undefined, l: Ledger): void {
   if (!marker) return;
   const stateRoot = path.dirname(path.dirname(path.dirname(marker)));
-  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-  const isDefault = (f: string) => norm(f) === norm(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(f)), 'budget.json'));
-  const dirExists = fs.existsSync(path.dirname(marker));
-  if (!dirExists && (l.cap === null || l.mode === 'observe') && isDefault(l.file)) return;
+  const isDefault = (f: string) => normPath(f) === normPath(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(f)), 'budget.json'));
+  if (!fs.existsSync(path.dirname(marker)) && (l.cap === null || l.mode === 'observe') && isDefault(l.file)) return;
   fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
   withFileLock(marker, () => {
-    let prev: { ledger?: unknown; custom_ledgers?: unknown } | undefined;
-    try { fs.lstatSync(marker); prev = JSON.parse(fs.readFileSync(marker, 'utf8')); }
-    catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
-    const custom: string[] = [], seen = new Set<string>([norm(l.file)]);
-    const raw = prev ? [prev.ledger, ...(Array.isArray(prev.custom_ledgers) ? prev.custom_ledgers : [])] : [];
-    for (const f of raw) {
-      if (typeof f !== 'string' || !f.trim()) continue;
-      const k = norm(f);
+    const prev = parseBudgetMarker(marker);
+    const custom: string[] = [], seen = new Set<string>([normPath(l.file)]);
+    for (const f of (prev ? [prev.ledger, ...prev.custom_ledgers] : [])) {
+      const k = normPath(f);
       if (seen.has(k)) continue;
       try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && (!isDefault(f) || (ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
+      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex) && (!isDefault(f) || (ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
       catch { seen.add(k); custom.push(f); }
     }
     if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
     writePrivate(marker, JSON.stringify(custom.length ? { run: l.run, ledger: l.file, custom_ledgers: custom } : { run: l.run, ledger: l.file }) + '\n');
   });
 }
-
 function activeLedgers(marker: string): Ledger[] {
-  let pointer: { ledger?: unknown; custom_ledgers?: unknown };
-  try { pointer = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') return []; throw e; }
-  if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer) || typeof pointer.ledger !== 'string' || !pointer.ledger.trim()
-    || (pointer.custom_ledgers !== undefined && (!Array.isArray(pointer.custom_ledgers) || pointer.custom_ledgers.some(x => typeof x !== 'string' || !x.trim())))) {
-    throw new BudgetError('BUDGET_LEDGER_INVALID', resultLine('gstack-ship-budget', 'BUDGET_LEDGER_INVALID', `${marker}: malformed budget marker`), 1);
-  }
-  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const pointer = parseBudgetMarker(marker);
+  if (!pointer) return [];
   const out: Ledger[] = [], seen = new Set<string>();
-  for (const f of [pointer.ledger, ...((pointer.custom_ledgers as string[] | undefined) ?? [])]) {
+  for (const f of [pointer.ledger, ...pointer.custom_ledgers]) {
     try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw e; }
-    const k = norm(f);
+    const k = normPath(f);
     if (seen.has(k)) continue;
     seen.add(k);
     const l = readLedger(f);
-    if (l.cap !== null && l.mode !== 'observe' && !l.closed_at && !l.superseded_by) out.push(l);
+    if (l.cap !== null && l.mode !== 'observe' && !l.closed_at && !l.superseded_by && !isRetiredChildLedger(l)) out.push(l);
   }
   return out;
 }

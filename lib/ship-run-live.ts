@@ -355,7 +355,7 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
     for (const suffix of suffixes) {
       for (const mf of files(pDir, suffix)) {
         const marker = json(mf);
-        const primary = typeof marker?.ledger === 'string' && marker.ledger.trim() ? marker.ledger.trim() : '';
+        const primary = marker && !Array.isArray(marker) && typeof marker.ledger === 'string' && marker.ledger.trim() ? marker.ledger.trim() : '';
         if (!marker || !primary) {
           unreadableMarker = true;
           continue;
@@ -366,6 +366,8 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
             if (typeof c === 'string' && c.trim()) candidates.push(c.trim());
             else unreadableMarker = true;
           }
+        } else if (marker.custom_ledgers !== undefined) {
+          unreadableMarker = true;
         }
         for (const customFile of candidates) {
           let key: string;

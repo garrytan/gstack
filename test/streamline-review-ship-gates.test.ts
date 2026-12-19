@@ -54,7 +54,7 @@ import {
   stampPathsSince,
 } from '../lib/ship-receipt-depth';
 import { ciBindingProblem } from '../lib/headless-artifacts';
-import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, productRulesFromPolicy, productSpec } from '../lib/ship-receipt-patch';
+import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, productPatchAgainstBase, productRulesFromPolicy, productSpec } from '../lib/ship-receipt-patch';
 import { classifyReviewLogRowStatus, isUnstartedZeroReaderManifest } from '../lib/branch-review-starts';
 import { scan as redactScan } from '../lib/redact-engine';
 import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
@@ -4219,6 +4219,106 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       }, null, 2));
       const ver2 = runBin(f5.repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--repo', 'acme/app', '--head', c1.head, '--branch', 'feat/pass25-subgroup-remote'], env5);
       expect(ver2.status, ver2.stdout + ver2.stderr).toBe(0);
+    }
+  }, 60_000);
+
+  test('Pass 26 regressions: reviewed changelog fragment mentioning currency/directives carries cleanly across restamp deletion, reconciled handoff child ledgers retire from marker, and malformed budget markers fail closed everywhere', () => {
+    // 1. Reviewed fragment with $100 and "always run" stays metadata across productPatchAgainstBase and restamp deletion, while unreviewed post-review fragment with $100 still demotes
+    {
+      const f1 = makeRepo('feat/pass26-reviewed-frag');
+      f1.commitFiles({
+        'src/app.ts': 'export const app = 1;\n',
+        'changelog.d/reviewed-cost.md': '### Fixed\n\n- Raised advisory threshold past $100 and ensured checks always run on release.\n',
+      }, 'feat: app + reviewed fragment');
+      const fromHead = git(f1.repo, ['rev-parse', 'HEAD']);
+      const baseRef = 'main';
+      const mergeBase = git(f1.repo, ['merge-base', baseRef, fromHead]);
+      const rules = productRulesFromPolicy({ changelog: 'CHANGELOG.md', changelog_fragments: { dir: 'changelog.d' } } as any, [], false);
+      const patchFrom = productPatchAgainstBase(f1.repo, rules, baseRef, fromHead);
+      expect(typeof patchFrom).toBe('string');
+      // Fold & delete the reviewed fragment into CHANGELOG.md (restamp simulation)
+      fs.unlinkSync(path.join(f1.repo, 'changelog.d/reviewed-cost.md'));
+      fs.writeFileSync(path.join(f1.repo, 'CHANGELOG.md'), '# Changelog\n\n## [1.0.1] - 2026-12-19\n\n### Fixed\n\n- Raised advisory threshold past $100 and ensured checks always run on release.\n');
+      git(f1.repo, ['add', '-A']);
+      git(f1.repo, ['commit', '-m', 'chore: fold reviewed fragment']);
+      const foldHead = git(f1.repo, ['rev-parse', 'HEAD']);
+      const patchFold = productPatchAgainstBase(f1.repo, rules, baseRef, foldHead);
+      expect(patchFold).toBe(patchFrom);
+      const specFold = productSpec(f1.repo, rules, fromHead, foldHead, {
+        touched: new Set(['src/app.ts', 'changelog.d/reviewed-cost.md', 'CHANGELOG.md']),
+        sides: [[mergeBase, fromHead], [mergeBase, foldHead]],
+        own: () => undefined,
+      });
+      expect(specFold).toBeDefined();
+      expect(specFold!.demoted).not.toContain('changelog.d/reviewed-cost.md');
+      // Now add an UNREVIEWED post-review fragment mentioning $100 -> must demote to product on [from, to]
+      f1.commitFiles({
+        'changelog.d/unreviewed-cost.md': '### Fixed\n\n- Unreviewed $100 budget change.\n',
+      }, 'docs: unreviewed fragment with money');
+      const badHead = git(f1.repo, ['rev-parse', 'HEAD']);
+      const specBad = productSpec(f1.repo, rules, fromHead, badHead, {
+        touched: new Set(['src/app.ts', 'changelog.d/unreviewed-cost.md']),
+        sides: [[mergeBase, fromHead], [mergeBase, badHead]],
+        own: () => undefined,
+      });
+      expect(specBad!.demoted).toContain('changelog.d/unreviewed-cost.md');
+    }
+
+    // 2. Reconciled interrupted handoff child ledger is closed/superseded and evicted from marker
+    {
+      const f2 = makeRepo('feat/pass26-handoff-reconcile');
+      f2.commitFiles({ 'src/h.ts': 'export const h = 1;\n' }, 'feat: h1');
+      const rec = path.join(f2.root, 'rec.md');
+      fs.writeFileSync(rec, '# Run\n\n## Release\n\n## Decisions\n\n## Reviews\n\n## Checks\n\n## Documentation\n\n## Next steps\n');
+      const st = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', rec, '--token-cap', '50M', '--reading', '1000'], f2.env);
+      expect(st.status, st.stdout + st.stderr).toBe(0);
+      const runId = /BUDGET_RUN: id=(\S+)/.exec(st.stdout)![1]!;
+      const ho = runBin(f2.repo, 'gstack-ship-budget', ['handoff', '--run', runId, '--from', '9', '--to', '11', '--base', 'main', '--reading', '2000'], f2.env);
+      expect(ho.status, ho.stdout + ho.stderr).toBe(0);
+      const handoffFile = /HANDOFF:\s+(\S+)/.exec(ho.stdout)![1]!;
+      const vh = runBin(f2.repo, 'gstack-ship-budget', ['verify-handoff', '--in', handoffFile, '--reading', '100'], f2.env);
+      expect(vh.status, vh.stdout + vh.stderr).toBe(0);
+      const childLedger = /BUDGET_RUN: id=\S+ ledger=(\S+)/.exec(vh.stdout)![1]!;
+      // Child crashes (no return); parent reconciles interrupted handoff
+      const rc = runBin(f2.repo, 'gstack-ship-budget', ['reconcile', '--run', runId, '--handoff', /HANDOFF:.*sha256=([0-9a-f]{64})/.exec(ho.stdout)![1]!, '--reading', '3000'], f2.env);
+      expect(rc.status).toBe(3); // child_interrupted
+      const childJson = JSON.parse(fs.readFileSync(childLedger, 'utf8'));
+      expect(childJson.closed_at).toBeTruthy();
+      expect(childJson.superseded_by).toBe(runId);
+      // Owner removes cap via resume --token-cap none -> marker unlinked (no ghost child ledger) and uncapped review-log --start succeeds
+      const res = runBin(f2.repo, 'gstack-ship-budget', ['resume', '--record', rec, '--token-cap', 'none', '--approved-by', 'owner', '--words', 'remove cap', '--reading', '3500'], f2.env);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      const marker2 = path.join(path.dirname(sum2.review_log), 'feat-pass26-handoff-reconcile-ship-budget.json');
+      expect(fs.existsSync(marker2)).toBe(false);
+    }
+
+    // 3. Malformed budget markers (non-array custom_ledgers or {}) fail closed in pointMarker, cmdClose, and collectMarkerLedgers/endClosedRun
+    {
+      const f3 = makeRepo('feat/pass26-malformed-marker');
+      f3.commitFiles({ 'src/m.ts': 'export const m = 1;\n' }, 'feat: m1');
+      const rec = path.join(f3.root, 'rec.md');
+      fs.writeFileSync(rec, '# Run\n');
+      const st = runBin(f3.repo, 'gstack-ship-budget', ['start', '--record', rec, '--token-cap', '50M', '--reading', '1000'], f3.env);
+      expect(st.status).toBe(0);
+      const sum3 = readBranchRoundSummary(f3.repo, f3.env, { base: 'main' })!;
+      const marker3 = path.join(path.dirname(sum3.review_log), 'feat-pass26-malformed-marker-ship-budget.json');
+      const orig = JSON.parse(fs.readFileSync(marker3, 'utf8'));
+      // Corrupt custom_ledgers to a non-array string
+      fs.writeFileSync(marker3, JSON.stringify({ ...orig, custom_ledgers: 'not-an-array' }) + '\n');
+      // start --token-cap none must fail closed instead of unlinking the malformed marker
+      const st2 = runBin(f3.repo, 'gstack-ship-budget', ['start', '--record', path.join(f3.root, 'rec2.md'), '--token-cap', 'none', '--reading', '2000'], f3.env);
+      expect(st2.status).not.toBe(0);
+      expect(st2.stdout + st2.stderr).toContain('BUDGET_LEDGER_INVALID');
+      expect(fs.existsSync(marker3)).toBe(true);
+      // cmdClose must preserve the malformed marker instead of unlinking it
+      const cl = runBin(f3.repo, 'gstack-ship-budget', ['close', '--record', rec, '--reading', '2100'], f3.env);
+      expect(cl.status).toBe(0);
+      expect(fs.existsSync(marker3)).toBe(true);
+      // liveRun / endClosedRun must see unreadableMarker=true and refuse to auto-close
+      const runMarker = path.join(f3.repo, '.git', 'gstack-ship-run');
+      fs.writeFileSync(runMarker, 'run=ship-p26\nbranch=feat/pass26-malformed-marker\nstate=open\nstarted_at=2026-12-18T10:00:00.000Z\n');
+      expect(endClosedRun(fs.realpathSync(f3.repo), f3.stateRoot, f3.env)).toBeNull();
     }
   }, 60_000);
 });

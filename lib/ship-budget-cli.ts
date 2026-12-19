@@ -20,7 +20,7 @@ import { withFileLock } from './spend-ledger';
 import {
   BudgetError, DEFAULT_TAIL, DELEGATE_SEGMENT_CALL, DELEGATE_START_CALL, MAX_CHAIN_DEPTH, METER_CONTRACTS, SEGMENTS, SHIP_STEPS,
   aboveFloor, admits, applyCredits, applyReading, budgetError, canonicalStep, creditsUsed, nextShipStep, parseCredits, budgetLine, keepsSmallRun, labelScope, ledgerFileFor, loadCalibration, measureSettled, mintRunId, mutateLedger, newEpoch,
-  parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
+  isRetiredChildLedger, parseBudgetMarker, parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
   runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger, writePrivate, writeRecordBlock,
   type Ledger, type MeterKind, type Next, type Note,
 } from './ship-budget';
@@ -545,26 +545,24 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
   if (markerToUnlink && closedRun && closedFile && fs.existsSync(markerToUnlink)) {
     try {
       withFileLock(markerToUnlink, () => {
-        if (!fs.existsSync(markerToUnlink!)) return;
-        const m = JSON.parse(fs.readFileSync(markerToUnlink!, 'utf8'));
+        const m = parseBudgetMarker(markerToUnlink!);
+        if (!m) return;
         const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
         const closedKey = norm(closedFile!);
-        const rawCustom: unknown[] = Array.isArray(m?.custom_ledgers) ? m.custom_ledgers : [];
-        const isPrimary = typeof m?.ledger === 'string' && m.ledger.trim() ? norm(m.ledger) === closedKey : m?.run === closedRun;
-        const inCustom = rawCustom.some(c => typeof c === 'string' && c.trim() && norm(c) === closedKey);
+        const isPrimary = norm(m.ledger) === closedKey;
+        const inCustom = m.custom_ledgers.some(c => norm(c) === closedKey);
         if (!isPrimary && !inCustom) return;
         const openCustom: Ledger[] = [], corruptCustom: string[] = [];
         const seen = new Set<string>([closedKey]);
-        for (const c of rawCustom) {
-          if (typeof c !== 'string' || !c.trim()) continue;
+        for (const c of m.custom_ledgers) {
           const k = norm(c);
           if (seen.has(k)) continue;
           try { fs.lstatSync(c); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); openCustom.push(ex); } }
+          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex)) { seen.add(k); openCustom.push(ex); } }
           catch { seen.add(k); corruptCustom.push(c); }
         }
-        const primaryOpen = !isPrimary && typeof m?.ledger === 'string' && m.ledger.trim() !== ''
-          && (() => { try { fs.lstatSync(m.ledger); } catch (e: any) { return e?.code !== 'ENOENT'; } try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by; } catch { return true; } })();
+        const primaryOpen = !isPrimary
+          && (() => { try { fs.lstatSync(m.ledger); } catch (e: any) { return e?.code !== 'ENOENT'; } try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex); } catch { return true; } })();
         if (!primaryOpen) {
           if (openCustom.length === 0 && corruptCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
           const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe' && !x.stopped)
