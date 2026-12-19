@@ -98,6 +98,7 @@ export interface TeardownResult {
 export const HMAC_KEY_FILE = 'preview-hmac.key';
 export const STATE_FILE = 'preview-state.json';
 const LOCK_FILE = 'preview-state.lock';
+const EVICT_LOCK_SUFFIX = '.evict';
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 2_000;
 
@@ -314,54 +315,117 @@ export function readPreviewState(stateDir: string, now: () => number = Date.now)
   }
 }
 
+function makeLockRelease(lockPath: string, lockToken: string): () => void {
+  return () => {
+    try {
+      const st = fs.lstatSync(lockPath);
+      if (st.isFile() && !st.isSymbolicLink() && fs.readFileSync(lockPath, 'utf8') === lockToken) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch { /* best-effort owner-checked unlock */ }
+  };
+}
+
+function tryCreateLockFile(lockPath: string, lockToken: string): boolean {
+  try {
+    const fd = fs.openSync(lockPath, 'wx', 0o600);
+    try { fs.writeSync(fd, lockToken); } finally { fs.closeSync(fd); }
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return false;
+    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `cannot acquire state lock (${code ?? 'error'})`);
+  }
+}
+
+function tryEvictAndAcquireStaleLock(lockPath: string, lockToken: string, observed: fs.Stats): boolean {
+  const evictPath = `${lockPath}${EVICT_LOCK_SUFFIX}`;
+  const evictToken = `${process.pid}:${crypto.randomBytes(8).toString('hex')}\n`;
+  let observedToken: string | null = null;
+  try { observedToken = fs.readFileSync(lockPath, 'utf8'); } catch { return false; }
+
+  let evictFd: number;
+  try {
+    evictFd = fs.openSync(evictPath, 'wx', 0o600);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'EEXIST') {
+      throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `cannot acquire eviction lock (${code ?? 'error'})`);
+    }
+    try {
+      const est = fs.lstatSync(evictPath);
+      if (est.isSymbolicLink() || !est.isFile()) {
+        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'refusing symlinked or non-file preview-state.lock.evict');
+      }
+      if (Date.now() - est.mtimeMs > LOCK_STALE_MS * 2) {
+        const etomb = `${evictPath}.stale.${crypto.randomBytes(4).toString('hex')}`;
+        try { fs.renameSync(evictPath, etomb); try { fs.unlinkSync(etomb); } catch { /* ignore */ } } catch { /* raced */ }
+      }
+    } catch (e) {
+      if (e instanceof VoicePreviewError) throw e;
+    }
+    return false;
+  }
+
+  try {
+    try { fs.writeSync(evictFd, evictToken); } finally { fs.closeSync(evictFd); }
+    let fresh: fs.Stats;
+    let freshToken: string;
+    try {
+      fresh = fs.lstatSync(lockPath);
+      if (fresh.isSymbolicLink() || !fresh.isFile()) {
+        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'refusing symlinked or non-file preview-state.lock');
+      }
+      freshToken = fs.readFileSync(lockPath, 'utf8');
+    } catch (e) {
+      if (e instanceof VoicePreviewError) throw e;
+      return false;
+    }
+    const sameIdentity =
+      freshToken === observedToken &&
+      fresh.mtimeMs === observed.mtimeMs &&
+      (observed.ino === 0 || (fresh.ino === observed.ino && fresh.dev === observed.dev));
+    if (!sameIdentity || Date.now() - fresh.mtimeMs <= LOCK_STALE_MS) return false;
+
+    const tomb = `${lockPath}.stale.${crypto.randomBytes(4).toString('hex')}`;
+    try {
+      fs.renameSync(lockPath, tomb);
+      try { fs.unlinkSync(tomb); } catch { /* ignore */ }
+    } catch { return false; }
+    // Create the replacement lock before releasing evictPath so no concurrent waiter can observe a stale eviction race.
+    return tryCreateLockFile(lockPath, lockToken);
+  } finally {
+    makeLockRelease(evictPath, evictToken)();
+  }
+}
+
 function acquireStateLock(stateDir: string): () => void {
   ensurePrivateStateDir(stateDir);
   const lockPath = path.join(stateDir, LOCK_FILE);
   const lockToken = `${process.pid}:${crypto.randomBytes(8).toString('hex')}\n`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (true) {
+    if (tryCreateLockFile(lockPath, lockToken)) return makeLockRelease(lockPath, lockToken);
+    let retryWait = true;
     try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600);
-      fs.writeSync(fd, lockToken);
-      fs.closeSync(fd);
-      return () => {
-        try {
-          const st = fs.lstatSync(lockPath);
-          if (st.isFile() && !st.isSymbolicLink() && fs.readFileSync(lockPath, 'utf8') === lockToken) {
-            fs.unlinkSync(lockPath);
-          }
-        } catch { /* best-effort owner-checked unlock */ }
-      };
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST') {
-        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `cannot acquire state lock (${code ?? 'error'})`);
+      const st = fs.lstatSync(lockPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'refusing symlinked or non-file preview-state.lock');
       }
-      let retryWait = true;
-      try {
-        const st = fs.lstatSync(lockPath);
-        if (st.isSymbolicLink() || !st.isFile()) {
-          throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'refusing symlinked or non-file preview-state.lock');
-        }
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          const tomb = `${lockPath}.stale.${crypto.randomBytes(4).toString('hex')}`;
-          try {
-            fs.renameSync(lockPath, tomb);
-            try { fs.unlinkSync(tomb); } catch { /* ignore */ }
-            retryWait = false;
-          } catch { /* another waiter raced eviction */ }
-        }
-      } catch (statErr) {
-        if (statErr instanceof VoicePreviewError) throw statErr;
-        if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'cannot inspect preview-state.lock');
-        }
+      if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+        if (tryEvictAndAcquireStaleLock(lockPath, lockToken, st)) return makeLockRelease(lockPath, lockToken);
       }
-      if (Date.now() >= deadline) {
-        throw new VoicePreviewError('VOICE_PREVIEW_CAS_CONFLICT', 'timed out waiting for preview-state.json lock');
+    } catch (statErr) {
+      if (statErr instanceof VoicePreviewError) throw statErr;
+      if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'cannot inspect preview-state.lock');
       }
-      if (retryWait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      retryWait = false;
     }
+    if (Date.now() >= deadline) {
+      throw new VoicePreviewError('VOICE_PREVIEW_CAS_CONFLICT', 'timed out waiting for preview-state.json lock');
+    }
+    if (retryWait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
   }
 }
 

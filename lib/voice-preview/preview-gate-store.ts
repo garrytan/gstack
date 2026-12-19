@@ -75,13 +75,27 @@ function assertCleanForCutover(draft: PreviewGateState): void {
   }
 }
 
-async function unpublishAllBestEffort(
+function assertControlGeneration(stateDir: string, expectedControlGen: number, now: () => number): void {
+  const current = readPreviewState(stateDir, now);
+  if (current.controlGeneration !== expectedControlGen) {
+    throw new VoicePreviewError(
+      'VOICE_PREVIEW_CAS_CONFLICT',
+      `controlGeneration moved from ${expectedControlGen} to ${current.controlGeneration} before publisher mutation`,
+    );
+  }
+}
+
+async function unpublishAllGuarded(
+  stateDir: string,
+  expectedControlGen: number,
   publisher: PortPublisher,
   handles: Map<string, number>,
+  now: () => number,
 ): Promise<{ succeeded: string[]; firstError: unknown }> {
   const succeeded: string[] = [];
   let firstError: unknown = null;
   for (const [handle, rev] of handles) {
+    assertControlGeneration(stateDir, expectedControlGen, now);
     try {
       await publisher.unpublish(handle, rev);
       succeeded.push(handle);
@@ -90,6 +104,27 @@ async function unpublishAllBestEffort(
     }
   }
   return { succeeded, firstError };
+}
+
+function collectKnownDropHandles(
+  state: PreviewGateState,
+  activeRev: number | undefined,
+  existingKeep: string | undefined,
+): Map<string, number> {
+  const drop = new Map<string, number>();
+  for (const rec of Object.values(state.revisions)) {
+    const isKeep = activeRev !== undefined && rec.rev === activeRev;
+    if (!isKeep && rec.publishHandle && !rec.unpublishedAt && rec.publishHandle !== existingKeep) {
+      drop.set(rec.publishHandle, rec.rev);
+    }
+  }
+  if (state.pendingCutover?.oldPublishHandle && state.pendingCutover.oldPublishHandle !== existingKeep) {
+    drop.set(state.pendingCutover.oldPublishHandle, state.pendingCutover.fromRev ?? 0);
+  }
+  if (state.pendingCutover?.newPublishHandle && state.pendingCutover.newPublishHandle !== existingKeep) {
+    drop.set(state.pendingCutover.newPublishHandle, state.pendingCutover.toRev);
+  }
+  return drop;
 }
 
 async function rollbackPublishedHandle(
@@ -239,6 +274,7 @@ export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<Confi
   let unpublishedPrevious = false;
   const transferredHandle = Boolean(oldPublishHandle && oldPublishHandle === published.handle);
   if (oldPublishHandle && !transferredHandle && prevRev !== null) {
+    assertControlGeneration(stateDir, recorded.controlGeneration, now);
     await publisher.unpublish(oldPublishHandle, prevRev);
     unpublishedPrevious = true;
   }
@@ -276,39 +312,48 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
   const stateDir = resolvePreviewStateDir(opts.stateDir);
   const now = opts.now ?? Date.now;
   const publisher = resolvePublisher(opts);
-  const initial = readPreviewState(stateDir, now);
   const actions: string[] = [];
-  const nowMs = now();
+  let hadInitialPending = false;
+  let initialPhase: 'manifest_promoted' | 'port_published' | null = null;
 
-  let activeRec = initial.activeRev !== null ? initial.revisions[String(initial.activeRev)] : undefined;
+  // Claim a write-ahead fence and bump controlGeneration before any publisher I/O so concurrent cutovers cannot race listPublished/unpublish.
+  const fenced = mutatePreviewStateCas(
+    stateDir,
+    (draft) => {
+      const ts = now();
+      hadInitialPending = draft.pendingCutover !== null;
+      initialPhase = draft.pendingCutover?.phase ?? null;
+      if (!draft.pendingCutover) {
+        const curActive = draft.activeRev !== null ? draft.revisions[String(draft.activeRev)] : undefined;
+        const liveActive = curActive && !isExpiredAt(curActive.expiresAt, ts) ? curActive : undefined;
+        draft.pendingCutover = {
+          fromRev: liveActive ? liveActive.rev : null,
+          toRev: liveActive ? liveActive.rev : 0,
+          phase: 'port_published',
+          startedAt: ts,
+          ...(liveActive?.publishHandle ? { newPublishHandle: liveActive.publishHandle } : {}),
+        };
+      }
+    },
+    { now },
+  );
+
+  let expectedControlGen = fenced.controlGeneration;
+  let activeRec = fenced.activeRev !== null ? fenced.revisions[String(fenced.activeRev)] : undefined;
   let newHandle: string | undefined;
-  let expectedControlGen = initial.controlGeneration;
-  if (activeRec && isExpiredAt(activeRec.expiresAt, nowMs)) {
+  if (activeRec && isExpiredAt(activeRec.expiresAt, now())) {
     actions.push(`expired-active-rev-${activeRec.rev}`);
     activeRec = undefined;
   }
 
-  // Unpublish superseded/orphaned handles before retrying publish so repeated publish failures never keep old ports live.
-  const preDrop = new Map<string, number>();
   const existingKeep = activeRec?.publishHandle;
-  for (const rec of Object.values(initial.revisions)) {
-    const isKeep = activeRec !== undefined && rec.rev === activeRec.rev;
-    if (!isKeep && rec.publishHandle && !rec.unpublishedAt && rec.publishHandle !== existingKeep) {
-      preDrop.set(rec.publishHandle, rec.rev);
-    }
-  }
-  if (initial.pendingCutover?.oldPublishHandle && initial.pendingCutover.oldPublishHandle !== existingKeep) {
-    preDrop.set(initial.pendingCutover.oldPublishHandle, initial.pendingCutover.fromRev ?? 0);
-  }
-  if (initial.pendingCutover?.newPublishHandle && initial.pendingCutover.newPublishHandle !== existingKeep) {
-    preDrop.set(initial.pendingCutover.newPublishHandle, initial.pendingCutover.toRev);
-  }
+  const preDrop = collectKnownDropHandles(fenced, activeRec?.rev, existingKeep);
   if (publisher.listPublished) {
     for (const item of await publisher.listPublished()) {
       if (!existingKeep || item.handle !== existingKeep) preDrop.set(item.handle, item.rev);
     }
   }
-  const preUnpub = await unpublishAllBestEffort(publisher, preDrop);
+  const preUnpub = await unpublishAllGuarded(stateDir, expectedControlGen, publisher, preDrop, now);
   for (const h of preUnpub.succeeded) actions.push(`unpublished-${h}`);
 
   if (preUnpub.succeeded.length > 0) {
@@ -329,8 +374,9 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
   }
   if (preUnpub.firstError) throw preUnpub.firstError;
 
-  if (initial.pendingCutover?.phase === 'manifest_promoted' && activeRec) {
+  if (initialPhase === 'manifest_promoted' && activeRec) {
     assertPrivateAccessMode(activeRec.accessMode);
+    assertControlGeneration(stateDir, expectedControlGen, now);
     const published = await publisher.publish({
       rev: activeRec.rev,
       port: activeRec.gatePort ?? 0,
@@ -344,10 +390,7 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
         stateDir,
         (draft) => {
           const rec = draft.revisions[String(activeRec!.rev)];
-          if (rec) {
-            rec.publishHandle = published.handle;
-            rec.publishedAt = now();
-          }
+          if (rec) { rec.publishHandle = published.handle; rec.publishedAt = now(); }
           if (draft.pendingCutover) {
             draft.pendingCutover.phase = 'port_published';
             draft.pendingCutover.newPublishHandle = published.handle;
@@ -363,7 +406,6 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
     }
   }
 
-  // Final sweep of any remaining live handles != keepHandle (catches orphaned duplicate handles for activeRec.rev).
   const keepHandle = newHandle ?? activeRec?.publishHandle;
   const postDrop = new Map<string, number>();
   if (publisher.listPublished) {
@@ -371,7 +413,7 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
       if (keepHandle ? item.handle !== keepHandle : true) postDrop.set(item.handle, item.rev);
     }
   }
-  const postUnpub = await unpublishAllBestEffort(publisher, postDrop);
+  const postUnpub = await unpublishAllGuarded(stateDir, expectedControlGen, publisher, postDrop, now);
   for (const h of postUnpub.succeeded) actions.push(`unpublished-${h}`);
   const allUnpublished = [...preUnpub.succeeded, ...postUnpub.succeeded];
   const allDroppedSet = new Set(allUnpublished);
@@ -381,10 +423,7 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
     (draft) => {
       const ts = now();
       for (const rec of Object.values(draft.revisions)) {
-        if (activeRec && rec.rev === activeRec.rev) {
-          rec.status = 'active';
-          continue;
-        }
+        if (activeRec && rec.rev === activeRec.rev) { rec.status = 'active'; continue; }
         if (rec.status === 'active') {
           rec.status = isExpiredAt(rec.expiresAt, ts) ? 'expired' : 'revoked';
           rec.revokedAt = ts;
@@ -404,7 +443,7 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
   );
   if (postUnpub.firstError) throw postUnpub.firstError;
   return {
-    reconciled: actions.length > 0 || initial.pendingCutover !== null,
+    reconciled: actions.length > 0 || hadInitialPending,
     actions,
     activeRev: reconciled.activeRev,
     generation: reconciled.generation,
@@ -460,7 +499,7 @@ export async function teardownGate(opts: TeardownOptions = {}): Promise<Teardown
   if (publisher.listPublished) {
     for (const item of await publisher.listPublished()) handlesToDrop.set(item.handle, item.rev);
   }
-  const { succeeded, firstError } = await unpublishAllBestEffort(publisher, handlesToDrop);
+  const { succeeded, firstError } = await unpublishAllGuarded(stateDir, revokedState.controlGeneration, publisher, handlesToDrop, now);
   const droppedSet = new Set(succeeded);
   if (firstError) {
     if (succeeded.length > 0) {

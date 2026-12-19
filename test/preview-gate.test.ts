@@ -922,3 +922,219 @@ describe('Pass 2 state-matrix cells, shared-handle cutover, concurrency, schema 
     expect(live.size).toBe(0);
   });
 });
+
+describe('Capy Auto-Review Round 1 regressions: streaming revocation, reconcile fencing, and stale-lock race', () => {
+  test('open SSE stream terminates on cutover/teardown without delivering post-revocation bytes, and mid-flight HTML returns 410', async () => {
+    const stateDir = makeTempStateDir();
+    let releaseAfterCutover: () => void = () => {};
+    let releaseSlowHtml: () => void = () => {};
+    const streamServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req: Request): Response {
+        const u = new URL(req.url);
+        if (u.pathname === '/events') {
+          const enc = new TextEncoder();
+          const body = new ReadableStream<Uint8Array>({
+            async start(ctrl) {
+              ctrl.enqueue(enc.encode('data: before-cutover\n\n'));
+              await new Promise<void>((resolve) => { releaseAfterCutover = resolve; });
+              try { ctrl.enqueue(enc.encode('data: after-cutover-secret\n\n')); } catch { /* aborted */ }
+              try { ctrl.close(); } catch { /* closed */ }
+            },
+          });
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        if (u.pathname === '/slow-html') {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async start(ctrl) {
+                await new Promise<void>((resolve) => { releaseSlowHtml = resolve; });
+                ctrl.enqueue(new TextEncoder().encode('<!doctype html><html><body>LATE_HTML_SECRET</body></html>'));
+                ctrl.close();
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+          );
+        }
+        return new Response('ok');
+      },
+    });
+    cleanups.push(() => streamServer.stop(true));
+    const upUrl = `http://127.0.0.1:${streamServer.port}`;
+    const up2 = startMockUpstream('STREAM_REV_2');
+    const gate = startTrackedGate({ stateDir });
+
+    stageRevision({ stateDir, upstreamUrl: upUrl, gatePort: gate.port });
+    await confirmCutover({ stateDir, rev: 1, localOnly: true });
+    const viewer1 = await redeemViewer(gate.baseUrl, mintRedeemToken({ stateDir, rev: 1 }).token);
+
+    // 1) Open SSE stream on rev 1, read initial chunk, cut over to rev 2, emit second chunk -> must NOT be delivered
+    const sseRes = await fetch(`${gate.baseUrl}/events`, { headers: { cookie: viewer1.cookieHeader } });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    expect(decoder.decode(first.value)).toContain('before-cutover');
+
+    stageRevision({ stateDir, upstreamUrl: up2.url, gatePort: gate.port });
+    await confirmCutover({ stateDir, rev: 2, localOnly: true });
+    releaseAfterCutover();
+
+    let remaining = '';
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      remaining += decoder.decode(next.value, { stream: true });
+    }
+    expect(remaining).not.toContain('after-cutover-secret');
+
+    // 2) Buffered slow HTML revoked mid-flight returns 410 instead of upstream HTML
+    stageRevision({ stateDir, upstreamUrl: upUrl, gatePort: gate.port });
+    await confirmCutover({ stateDir, rev: 3, localOnly: true });
+    const viewer3 = await redeemViewer(gate.baseUrl, mintRedeemToken({ stateDir, rev: 3 }).token);
+    const slowPromise = fetch(`${gate.baseUrl}/slow-html`, { headers: { cookie: viewer3.cookieHeader } });
+    await new Promise((r) => setTimeout(r, 30));
+    await teardownGate({ stateDir, localOnly: true });
+    releaseSlowHtml();
+    const slowRes = await slowPromise;
+    expect(slowRes.status).toBe(410);
+    expect(await slowRes.text()).not.toContain('LATE_HTML_SECRET');
+  });
+
+  test('reconcileGate fences concurrent confirmCutover during listPublished and aborts before unpublish if controlGeneration advances', async () => {
+    const stateDir = makeTempStateDir();
+    const up1 = startMockUpstream('FENCE_R1');
+    const up2 = startMockUpstream('FENCE_R2');
+    const live = new Map<string, number>();
+    let seq = 0;
+    const basePub: PortPublisher = {
+      async publish(req) {
+        const handle = `fence-${++seq}-rev-${req.rev}`;
+        live.set(handle, req.rev);
+        return { handle, url: `http://127.0.0.1:${req.port}`, accessMode: assertPrivateAccessMode(req.accessMode) };
+      },
+      async unpublish(handle) { live.delete(handle); },
+      async listPublished() { return [...live.entries()].map(([handle, rev]) => ({ handle, rev })); },
+    };
+
+    stageRevision({ stateDir, upstreamUrl: up1.url, gatePort: 42500 });
+    await confirmCutover({ stateDir, rev: 1, publisher: basePub });
+    stageRevision({ stateDir, upstreamUrl: up2.url, gatePort: 42500 });
+
+    // During reconcileGate's listPublished(), confirmCutover(rev 2) MUST be fenced out with VOICE_PREVIEW_RECONCILE_NEEDED
+    let confirmErr: unknown = null;
+    const raceConfirmPub: PortPublisher = {
+      publish: (r) => basePub.publish(r),
+      unpublish: (h, r) => basePub.unpublish(h, r),
+      async listPublished() {
+        try {
+          await confirmCutover({ stateDir, rev: 2, publisher: basePub });
+        } catch (err) {
+          confirmErr = err;
+        }
+        return basePub.listPublished!();
+      },
+    };
+    const rec = await reconcileGate({ stateDir, publisher: raceConfirmPub });
+    expect((confirmErr as VoicePreviewError)?.code).toBe('VOICE_PREVIEW_RECONCILE_NEEDED');
+    expect(rec.activeRev).toBe(1);
+    expect(rec.state.pendingCutover).toBeNull();
+    expect(live.size).toBe(1);
+
+    // If controlGeneration advances during reconcileGate's listPublished() (e.g. concurrent teardown), stale reconcile aborts BEFORE calling unpublish
+    let staleUnpublishCalls = 0;
+    let triggered = false;
+    const raceStalePub: PortPublisher = {
+      publish: (r) => basePub.publish(r),
+      async unpublish(h, r) {
+        staleUnpublishCalls += 1;
+        return basePub.unpublish(h, r);
+      },
+      async listPublished() {
+        if (!triggered) {
+          triggered = true;
+          await teardownGate({ stateDir, publisher: basePub });
+        }
+        return [{ handle: 'protected-newer-handle', rev: 99 }];
+      },
+    };
+    await expect(reconcileGate({ stateDir, publisher: raceStalePub })).rejects.toMatchObject({
+      code: 'VOICE_PREVIEW_CAS_CONFLICT',
+    });
+    expect(staleUnpublishCalls).toBe(0);
+  });
+
+  test('concurrent processes recovering a stale preview-state.lock never evict a replacement owner or lose updates', async () => {
+    const stateDir = makeTempStateDir();
+    const up = startMockUpstream('STALE_LOCK_APP');
+    const lockPath = path.join(stateDir, 'preview-state.lock');
+    const evictPath = `${lockPath}.evict`;
+    fs.writeFileSync(lockPath, '999999:deadbeef\n', { mode: 0o600 });
+    const oldTime = new Date(Date.now() - 30_000);
+    fs.utimesSync(lockPath, oldTime, oldTime);
+
+    // Deterministic guard check: while .evict is held by Process A, Process B MUST NOT evict the stale lock or clobber A's replacement lock
+    fs.writeFileSync(evictPath, '111111:evictor-a\n', { mode: 0o600 });
+    const waiter = Bun.spawn(
+      [process.execPath, ...bunIsolationArgs(), CLI_PATH, 'stage', '--state-dir', stateDir, '--upstream', up.url, '--title', 'Waiter', '--json'],
+      { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+    );
+    await new Promise((r) => setTimeout(r, 150));
+    expect(fs.existsSync(lockPath)).toBe(true);
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe('999999:deadbeef\n');
+    // Process A replaces the stale lock with its own fresh lock, releases .evict, holds fresh lock briefly, then releases it
+    fs.unlinkSync(lockPath);
+    fs.writeFileSync(lockPath, '111111:fresh-owner-a\n', { mode: 0o600 });
+    fs.unlinkSync(evictPath);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe('111111:fresh-owner-a\n');
+    fs.unlinkSync(lockPath);
+    const waiterCode = await waiter.exited;
+    expect(waiterCode).toBe(0);
+    expect(JSON.parse(await new Response(waiter.stdout).text()).result.rev).toBe(1);
+
+    // Plant another stale lock and verify 4 concurrent processes still serialize cleanly without losing updates
+    fs.writeFileSync(lockPath, '999999:deadbeef2\n', { mode: 0o600 });
+    fs.utimesSync(lockPath, oldTime, oldTime);
+
+    const procs = Array.from({ length: 4 }, (_, i) =>
+      Bun.spawn(
+        [
+          process.execPath,
+          ...bunIsolationArgs(),
+          CLI_PATH,
+          'stage',
+          '--state-dir', stateDir,
+          '--upstream', up.url,
+          '--title', `Worker ${i}`,
+          '--json',
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      ),
+    );
+    const results = await Promise.all(
+      procs.map(async (p) => {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          p.exited,
+          new Response(p.stdout).text(),
+          new Response(p.stderr).text(),
+        ]);
+        return { exitCode, stdout, stderr };
+      }),
+    );
+
+    const revs: number[] = [];
+    for (const r of results) {
+      expect(r.exitCode).toBe(0);
+      const parsed = JSON.parse(r.stdout) as { ok: boolean; result: { rev: number } };
+      expect(parsed.ok).toBe(true);
+      revs.push(parsed.result.rev);
+    }
+    expect(revs.sort((a, b) => a - b)).toEqual([2, 3, 4, 5]);
+    const finalState = readPreviewState(stateDir);
+    expect(finalState.latestRev).toBe(5);
+    expect(Object.keys(finalState.revisions).length).toBe(5);
+  });
+});

@@ -431,7 +431,112 @@ function handleRedeemRequest(req: Request, url: URL, stateDir: string, now: () =
   });
 }
 
-async function proxyUpstreamRequest(req: Request, url: URL, rec: RevisionRecord): Promise<Response> {
+const STREAM_REVOCATION_POLL_MS = 100;
+
+function checkRevisionStillActive(
+  stateDir: string,
+  sessionId: string,
+  rev: number,
+  expiresAt: number,
+  now: () => number,
+): VoicePreviewResultCode | null {
+  const nowMs = now();
+  if (isExpiredAt(expiresAt, nowMs)) return 'VOICE_PREVIEW_EXPIRED';
+  try {
+    const state = readPreviewState(stateDir, now);
+    if (state.sessionId !== sessionId) return 'VOICE_PREVIEW_REVOKED';
+    const rec = state.revisions[String(rev)];
+    if (!rec || rec.status === 'revoked' || state.activeRev !== rev) return 'VOICE_PREVIEW_REVOKED';
+    if (rec.status === 'expired' || isExpiredAt(rec.expiresAt, nowMs)) return 'VOICE_PREVIEW_EXPIRED';
+    return null;
+  } catch {
+    return 'VOICE_PREVIEW_UNAVAILABLE';
+  }
+}
+
+function createRevocableStream(
+  source: ReadableStream<Uint8Array>,
+  controller: AbortController,
+  stateDir: string,
+  sessionId: string,
+  rev: number,
+  expiresAt: number,
+  now: () => number,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let closed = false;
+
+  const stopStream = (abortUpstream: boolean): void => {
+    if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
+    if (abortUpstream) {
+      try { controller.abort(); } catch { /* ignore */ }
+      reader.cancel().catch(() => {});
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    start(streamCtrl) {
+      pollTimer = setInterval(() => {
+        if (closed) return;
+        if (checkRevisionStillActive(stateDir, sessionId, rev, expiresAt, now) !== null) {
+          closed = true;
+          stopStream(true);
+          try { streamCtrl.close(); } catch { /* already closed */ }
+        }
+      }, STREAM_REVOCATION_POLL_MS);
+      if (typeof (pollTimer as { unref?: () => void }).unref === 'function') {
+        (pollTimer as { unref: () => void }).unref();
+      }
+    },
+    async pull(streamCtrl) {
+      if (closed) return;
+      if (checkRevisionStillActive(stateDir, sessionId, rev, expiresAt, now) !== null) {
+        closed = true;
+        stopStream(true);
+        try { streamCtrl.close(); } catch { /* ignore */ }
+        return;
+      }
+      try {
+        const { done, value } = await reader.read();
+        if (closed) return;
+        if (done) {
+          closed = true;
+          stopStream(false);
+          try { streamCtrl.close(); } catch { /* ignore */ }
+          return;
+        }
+        if (checkRevisionStillActive(stateDir, sessionId, rev, expiresAt, now) !== null) {
+          closed = true;
+          stopStream(true);
+          try { streamCtrl.close(); } catch { /* ignore */ }
+          return;
+        }
+        if (value && value.byteLength > 0) streamCtrl.enqueue(value);
+      } catch {
+        if (!closed) {
+          closed = true;
+          stopStream(true);
+          try { streamCtrl.close(); } catch { /* ignore */ }
+        }
+      }
+    },
+    cancel() {
+      closed = true;
+      stopStream(true);
+    },
+  });
+}
+
+async function proxyUpstreamRequest(
+  req: Request,
+  url: URL,
+  stateDir: string,
+  sessionId: string,
+  rec: RevisionRecord,
+  now: () => number,
+  wantsJson: boolean,
+): Promise<Response> {
   const upstreamOrigin = assertLoopbackUpstreamUrl(rec.upstreamUrl);
   const targetUrl = `${upstreamOrigin}${url.pathname}${url.search}`;
   const fwdHeaders = new Headers();
@@ -454,12 +559,19 @@ async function proxyUpstreamRequest(req: Request, url: URL, rec: RevisionRecord)
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const buf = await req.arrayBuffer();
       if (buf.byteLength > MAX_PROXY_BODY_BYTES) {
+        clearTimeout(timer);
         return new Response('Payload Too Large', { status: 413, headers: { 'cache-control': 'no-store, private' } });
       }
       init.body = buf;
     }
     const upstreamRes = await fetch(targetUrl, init);
     clearTimeout(timer);
+    const headerErr = checkRevisionStillActive(stateDir, sessionId, rec.rev, rec.expiresAt, now);
+    if (headerErr) {
+      try { controller.abort(); } catch { /* ignore */ }
+      upstreamRes.body?.cancel().catch(() => {});
+      return renderErrorStatusResponse(headerErr, headerErr === 'VOICE_PREVIEW_UNAVAILABLE' ? 503 : 410, rec.rev, wantsJson);
+    }
     const resHeaders = new Headers(upstreamRes.headers);
     for (const h of HOP_BY_HOP_RES_HEADERS) resHeaders.delete(h);
     if (resHeaders.has('content-encoding')) {
@@ -478,6 +590,10 @@ async function proxyUpstreamRequest(req: Request, url: URL, rec: RevisionRecord)
       url.searchParams.get('__preview_embed') !== '1';
     if (shouldInject) {
       const rawHtml = await upstreamRes.text();
+      const postReadErr = checkRevisionStillActive(stateDir, sessionId, rec.rev, rec.expiresAt, now);
+      if (postReadErr) {
+        return renderErrorStatusResponse(postReadErr, postReadErr === 'VOICE_PREVIEW_UNAVAILABLE' ? 503 : 410, rec.rev, wantsJson);
+      }
       if (rawHtml.length <= MAX_HTML_INJECT_BYTES) {
         const html = injectShellChrome(rawHtml, rec.rev, rec.expiresAt);
         resHeaders.delete('content-length');
@@ -485,7 +601,9 @@ async function proxyUpstreamRequest(req: Request, url: URL, rec: RevisionRecord)
       }
       return new Response(rawHtml, { status: upstreamRes.status, headers: resHeaders });
     }
-    return new Response(upstreamRes.body, { status: upstreamRes.status, headers: resHeaders });
+    if (!upstreamRes.body) return new Response(null, { status: upstreamRes.status, headers: resHeaders });
+    const revocableBody = createRevocableStream(upstreamRes.body, controller, stateDir, sessionId, rec.rev, rec.expiresAt, now);
+    return new Response(revocableBody, { status: upstreamRes.status, headers: resHeaders });
   } catch {
     clearTimeout(timer);
     return renderErrorStatusResponse('VOICE_PREVIEW_UNAVAILABLE', 503, rec.rev, true);
@@ -590,7 +708,7 @@ export function startPreviewGateServer(opts: PreviewGateServerOptions = {}): Pre
         const isReserved = url.pathname === '/__preview' || url.pathname.startsWith('/__preview/');
         const res = isReserved
           ? handlePreviewNamespace(req, url, verdict.record, verdict.state, now, wantsJson)
-          : await proxyUpstreamRequest(req, url, verdict.record);
+          : await proxyUpstreamRequest(req, url, stateDir, verdict.state.sessionId, verdict.record, now, wantsJson);
         logEvent('info', `served:rev-${verdict.record.rev}`, url.pathname, res.status, reqSecrets);
         return res;
       } catch (err) {
