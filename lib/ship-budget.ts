@@ -576,12 +576,14 @@ export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: stri
 }
 
 const normPath = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+const invalidMarker = (file: string, why: string) => new BudgetError('BUDGET_LEDGER_INVALID', resultLine('gstack-ship-budget', 'BUDGET_LEDGER_INVALID', `${file}: ${why}`), 1);
 export function parseBudgetMarker(marker: string): { run?: unknown; ledger: string; custom_ledgers: string[] } | null {
+  let st: fs.Stats;
+  try { st = fs.lstatSync(marker); } catch (e: any) { if (e?.code === 'ENOENT') return null; throw invalidMarker(marker, e?.message ?? 'unreadable budget marker'); }
+  if (st.isSymbolicLink() || !st.isFile()) throw invalidMarker(marker, 'budget marker must be a regular file');
   let p: { run?: unknown; ledger?: unknown; custom_ledgers?: unknown };
-  try { fs.lstatSync(marker); p = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e?.code === 'ENOENT') return null; throw e; }
-  if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.ledger !== 'string' || !p.ledger.trim() || (p.custom_ledgers !== undefined && (!Array.isArray(p.custom_ledgers) || p.custom_ledgers.some(x => typeof x !== 'string' || !x.trim())))) {
-    throw new BudgetError('BUDGET_LEDGER_INVALID', resultLine('gstack-ship-budget', 'BUDGET_LEDGER_INVALID', `${marker}: malformed budget marker`), 1);
-  }
+  try { p = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { throw invalidMarker(marker, e?.message ?? 'corrupt budget marker'); }
+  if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.ledger !== 'string' || !p.ledger.trim() || (p.custom_ledgers !== undefined && (!Array.isArray(p.custom_ledgers) || p.custom_ledgers.some(x => typeof x !== 'string' || !x.trim())))) throw invalidMarker(marker, 'malformed budget marker');
   return { run: p.run, ledger: p.ledger, custom_ledgers: (p.custom_ledgers as string[] | undefined) ?? [] };
 }
 export function isRetiredChildLedger(l: Partial<Pick<Ledger, 'role' | 'parent'>> & { file?: string }): boolean {
@@ -619,7 +621,7 @@ function activeLedgers(marker: string): Ledger[] {
   if (!pointer) return [];
   const out: Ledger[] = [], seen = new Set<string>();
   for (const f of [pointer.ledger, ...pointer.custom_ledgers]) {
-    try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw e; }
+    try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw invalidMarker(f, e?.message ?? 'unreadable budget ledger'); }
     const k = normPath(f);
     if (seen.has(k)) continue;
     seen.add(k);

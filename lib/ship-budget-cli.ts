@@ -387,9 +387,10 @@ const sameFile = (a: string, b: string) => {
  * applies before that check; raising or removing a cap is resume's, with the owner's words.
  */
 function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined, tree: boolean): Outcome {
+  const stricter = asked !== undefined && asked !== null && (l.cap === null || asked < l.cap);
+  if (stricter && l.marker) parseBudgetMarker(l.marker);
   if (tree) l.meter_scope = 'tree';
   const head = [`BUDGET_RUN: id=${l.run} ledger=${l.file}`];
-  const stricter = asked !== undefined && asked !== null && (l.cap === null || asked < l.cap);
   const kept = stricter ? [`CAP: lowered admission_cap=${asked} (from ${l.cap ?? 'none'}: this start re-attached run ${l.run}, and a lower cap needs no owner's words)`]
     : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or removing a cap is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
   if (stricter) l.cap = asked;

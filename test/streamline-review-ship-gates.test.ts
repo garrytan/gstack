@@ -4745,4 +4745,78 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(bad2.stdout + bad2.stderr).toContain('zero matched required readers');
     }
   }, 60_000);
+
+  test('Pass 31 regressions: native-only voices manifest rejects completed outside claims, dangling-symlink/truncated budget markers raise BUDGET_LEDGER_INVALID, and reattach/start/resume/reconcile fail closed before mutating ledgers', () => {
+    // 1. Native-only voices manifest (adversarial-native MATCH, no outside-voice reader) rejects codex-review & outside_status:completed while admitting native adversarial-review
+    {
+      const f1 = makeRepo('feat/pass31-native-only');
+      const c1 = f1.commitFiles({ 'src/no.ts': 'export const no = 1;\n' }, 'feat: no');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p31-native');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const anB = path.join(outDir, 'an.brief.md');
+      fs.writeFileSync(anB, 'AN brief\n');
+      const anSha = promptHash('AN brief\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'adversarial-native', file: anB, sha256: anSha, tree: tLine });
+      expect(recordSent(ledger, 'adversarial-native', 'AN brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const anOut = path.join(outDir, 'an.out.txt');
+      const anBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(anOut, anBody);
+      fs.writeFileSync(merged, '');
+      collectLedger(ledger, 'adversarial-native', anBody, merged, anOut);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile, '');
+      expect(recordJudgment(ledger, [], [], jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: anSha, tree: tLine }],
+      }, null, 2));
+      const tokCodex = runBin(f1.repo, 'gstack-review-log', ['--start', 'codex-review'], f1.env).stdout.trim();
+      const badCodex = runBin(f1.repo, 'gstack-review-log', ['--finish', tokCodex, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'codex-review' })], f1.env);
+      expect(badCodex.status).not.toBe(0);
+      expect(badCodex.stdout + badCodex.stderr).toContain('no matched outside-voice reader');
+      const tokAdv = runBin(f1.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f1.env).stdout.trim();
+      const badAdv = runBin(f1.repo, 'gstack-review-log', ['--finish', tokAdv, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', outside_status: 'completed' })], f1.env);
+      expect(badAdv.status).not.toBe(0);
+      expect(badAdv.stdout + badAdv.stderr).toContain('no matched outside-voice reader');
+      const okAdv = runBin(f1.repo, 'gstack-review-log', ['--finish', tokAdv, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', source: 'in-host' })], f1.env);
+      expect(okAdv.status, okAdv.stdout + okAdv.stderr).toBe(0);
+    }
+
+    // 2. Dangling symlink & truncated JSON markers fail closed with BUDGET_LEDGER_INVALID (exit 1) and reattach leaves ledger unchanged
+    {
+      const f2 = makeRepo('feat/pass31-marker-failclosed');
+      f2.commitFiles({ 'src/mk.ts': 'export const mk = 1;\n' }, 'feat: mk');
+      const rec = path.join(f2.root, 'rec.md');
+      fs.writeFileSync(rec, '# Run\n\n## Release\n\n## Decisions\n\n## Reviews\n\n## Checks\n\n## Documentation\n\n## Next steps\n');
+      const st = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', rec, '--token-cap', '50M', '--reading', '1000'], f2.env);
+      expect(st.status, st.stdout + st.stderr).toBe(0);
+      const ledgerPath = /BUDGET_RUN: id=\S+ ledger=(\S+)/.exec(st.stdout)![1]!;
+      const beforeLedger = fs.readFileSync(ledgerPath, 'utf8');
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      const marker2 = path.join(path.dirname(sum2.review_log), 'feat-pass31-marker-failclosed-ship-budget.json');
+      // 2a: Dangling symlink at marker -> admitReviewStart throws BudgetError(BUDGET_LEDGER_INVALID), reattach exits 1 without mutating ledger cap
+      fs.unlinkSync(marker2);
+      fs.symlinkSync(path.join(f2.root, 'nonexistent-target.json'), marker2);
+      expect(() => admitReviewStart(marker2, undefined, () => 'tok', f2.env)).toThrow(/BUDGET_LEDGER_INVALID/);
+      const reatt1 = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', rec, '--token-cap', '25M', '--reading', '1200'], f2.env);
+      expect(reatt1.status).toBe(1);
+      expect(reatt1.stdout + reatt1.stderr).toContain('BUDGET_LEDGER_INVALID');
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(beforeLedger);
+      // 2b: Truncated JSON at marker -> reattach & resume exit 1 with BUDGET_LEDGER_INVALID without stack trace or ledger mutation
+      fs.unlinkSync(marker2);
+      fs.writeFileSync(marker2, '{bad');
+      const reatt2 = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', rec, '--token-cap', '25M', '--reading', '1200'], f2.env);
+      expect(reatt2.status).toBe(1);
+      expect(reatt2.stdout + reatt2.stderr).toContain('BUDGET_LEDGER_INVALID');
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(beforeLedger);
+      const res2 = runBin(f2.repo, 'gstack-ship-budget', ['resume', '--record', rec, '--reading', '1200'], f2.env);
+      expect(res2.status).toBe(1);
+      expect(res2.stdout + res2.stderr).toContain('BUDGET_LEDGER_INVALID');
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toBe(beforeLedger);
+    }
+  }, 60_000);
 });
