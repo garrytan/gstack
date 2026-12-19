@@ -461,8 +461,11 @@ async function publishVerifiedRevision(params: {
     };
   } catch (postErr) {
     try {
-      await teardownGate({ stateDir, publisher: opts.publisher, localOnly: opts.localOnly === true, now: opts.nowMs ? () => opts.nowMs! : undefined });
-    } catch { /* best-effort rollback on post-cutover failure */ }
+      const current = readPreviewState(stateDir, opts.nowMs ? () => opts.nowMs! : undefined);
+      if (current.activeRev === staged.rev || current.pendingCutover?.toRev === staged.rev) {
+        await teardownGate({ stateDir, publisher: opts.publisher, localOnly: opts.localOnly === true, now: opts.nowMs ? () => opts.nowMs! : undefined });
+      }
+    } catch { /* best-effort rollback only if staged.rev already promoted */ }
     throw postErr;
   }
 }
