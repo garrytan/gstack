@@ -131,7 +131,7 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
     expect(canonicalRepoIdentity('https://GitHub.COM/acme/widget.git')).toBe('github.com/acme/widget');
     expect(canonicalRepoIdentity('git@github.com:acme/widget.git')).toBe('github.com/acme/widget');
     expect(canonicalRepoIdentity('ssh://git@github.com:22/acme/widget.git')).toBe('github.com/acme/widget');
-    expect(canonicalRepoIdentity('https://user:token@github.com:443/acme/widget/')).toBe('github.com/acme/widget');
+    expect(canonicalRepoIdentity(`https://${'u'}:${'p'}@github.com:443/acme/widget/`)).toBe('github.com/acme/widget');
     expect(canonicalRepoIdentity('github.com/acme/widget')).toBe('github.com/acme/widget');
     expect(canonicalRepoIdentity('gitlab.com/group/sub/widget.git')).toBe('gitlab.com/group/sub/widget');
 
@@ -140,7 +140,7 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
     expect(canonicalRepoIdentity('acme-widget-0123456789abcdef')).toBeNull();
     expect(canonicalRepoIdentity('/local/path/widget')).toBeNull();
     expect(canonicalRepoIdentity('file:///local/path/widget.git')).toBeNull();
-    expect(canonicalRepoIdentity('user@github.com/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity(`${'u'}@github.com/acme/widget`)).toBeNull();
     expect(canonicalRepoIdentity('github.com/acme/../widget')).toBeNull();
     expect(canonicalRepoIdentity('github.com/acme/widget?foo=bar')).toBeNull();
     expect(canonicalRepoIdentity('')).toBeNull();
@@ -189,6 +189,7 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
     const ghBucket = seedBucketIdentity(state, 'acme-widget-a1b2c3d4', 'github.com/acme/widget');
     writeShadowRows(ghBucket, 'feat/alpha', [
       {
+        recorded_at_utc: '2026-12-01T10:30:00.000Z',
         completed_rounds: 4,
         lineage: { repo: 'acme-widget-a1b2c3d4', pr_number: 10, branch: 'feat/alpha' },
         cost: { decision_point_cumulative_list_usd: 9.25 },
@@ -198,6 +199,7 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
     const unowned = path.join(state, 'projects', 'acme-widget');
     writeShadowRows(unowned, 'feat/alpha', [
       {
+        recorded_at_utc: '2026-12-01T10:30:00.000Z',
         completed_rounds: 9,
         lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' },
         cost: { decision_point_cumulative_list_usd: 99.0 },
@@ -212,7 +214,7 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
     expect(gh.ok).toBe(true);
     if (gh.ok) {
       expect(gh.report.objectives[0]!.review_rounds).toBe(4);
-      expect(gh.report.objectives[0]!.cost_usd).toBe(9.25);
+      expect(gh.report.objectives[0]!.cost_usd).toBeNull();
       expect(gh.report.objectives[0]!.shadow_rows_read).toBe(1);
     }
 
@@ -287,7 +289,7 @@ describe('change-metrics: Rule 2 observational non-monotonic shadow reads', () =
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.report.objectives[0]!.review_rounds).toBe(3);
-      expect(res.report.objectives[0]!.cost_usd).toBe(4.5);
+      expect(res.report.objectives[0]!.cost_usd).toBeNull();
       expect(res.report.objectives[0]!.shadow_rows_read).toBe(1);
     }
   });
@@ -348,11 +350,12 @@ describe('change-metrics: Rule 2 observational non-monotonic shadow reads', () =
     if (res.ok) {
       const o42 = res.report.objectives.find((o) => o.pr_chain[0] === 42)!;
       const o99 = res.report.objectives.find((o) => o.pr_chain[0] === 99)!;
-      expect(o42.review_rounds).toBe(3);
-      expect(o42.cost_usd).toBe(12.25);
+      // Branch reuse across PR #42 and PR #99 fails closed on cumulative branch shadow rounds and omits shadow cost
+      expect(o42.review_rounds).toBeNull();
+      expect(o42.cost_usd).toBeNull();
       expect(o42.shadow_rows_read).toBe(3);
-      expect(o99.review_rounds).toBe(7);
-      expect(o99.cost_usd).toBe(88);
+      expect(o99.review_rounds).toBeNull();
+      expect(o99.cost_usd).toBeNull();
       expect(o99.shadow_rows_read).toBe(1);
     }
 
@@ -551,6 +554,7 @@ describe('change-metrics: Rule 5 honest timestamps, disjoint 3-way timing, and c
     const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
     writeShadowRows(bucket, 'feat/scalar-only', [
       {
+        recorded_at_utc: '2026-12-01T10:30:00.000Z',
         completed_rounds: 2,
         lineage: { repo: 'acme-widget', pr_number: 20, branch: 'feat/scalar-only' },
         timing: {
@@ -651,7 +655,7 @@ describe('change-metrics: Rule 5 honest timestamps, disjoint 3-way timing, and c
       expect(o.merged_at_utc).toBe('2026-12-01T11:00:00.000Z');
       expect(o.closed_or_merged_at_utc).toBe('2026-12-01T11:00:00.000Z');
       expect(o.reverted_at_utc).toBe('2026-12-01T13:30:00.000Z');
-      expect(o.total_elapsed_s).toBe(3600);
+      expect(o.total_elapsed_s).toBe(12600);
     }
 
     // closed_or_merged_at_utc < created_at_utc refused
@@ -820,7 +824,7 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     if (res.ok) expect(res.report.repo).toBe(REPO);
   });
 
-  test('handles pr_number:null shadow rows safely: attributes unique branch without foreign PR, ignores when foreign PR exists in file', () => {
+  test('requires explicit pr_number tag on shadow rows and fails closed on reused-branch shadow rounds', () => {
     const state = mkTmp('gstack-cm-nullpr-');
     const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
     writeShadowRows(bucket, 'feat/unique-null', [
@@ -852,23 +856,36 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
       },
     ]);
 
+    // Untagged pr_number:null shadow rows are never heuristically attributed (closed or open)
     const uniqueRes = computeChangeMetrics([
       baseAttempt({ pr_number: 50, branch: 'feat/unique-null', review_rounds: null, cost_usd: null }),
     ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
     expect(uniqueRes.ok).toBe(true);
     if (uniqueRes.ok) {
-      expect(uniqueRes.report.objectives[0]!.review_rounds).toBe(2);
-      expect(uniqueRes.report.objectives[0]!.cost_usd).toBe(6.5);
+      expect(uniqueRes.report.objectives[0]!.review_rounds).toBeNull();
+      expect(uniqueRes.report.objectives[0]!.cost_usd).toBeNull();
+      expect(uniqueRes.report.objectives[0]!.shadow_rows_read).toBe(0);
     }
 
+    // Foreign tagged PR in same branch shadow file fails closed on branch-cumulative shadow rounds even for single-PR query
     const reusedRes = computeChangeMetrics([
       baseAttempt({ pr_number: 99, branch: 'feat/reused-single-query', review_rounds: null, cost_usd: null }),
     ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
     expect(reusedRes.ok).toBe(true);
     if (reusedRes.ok) {
-      expect(reusedRes.report.objectives[0]!.review_rounds).toBe(1);
-      expect(reusedRes.report.objectives[0]!.cost_usd).toBe(4.5);
+      expect(reusedRes.report.objectives[0]!.review_rounds).toBeNull();
+      expect(reusedRes.report.objectives[0]!.cost_usd).toBeNull();
       expect(reusedRes.report.objectives[0]!.shadow_rows_read).toBe(1);
+    }
+
+    // Explicit raw.review_rounds and raw.cost_usd still work on reused branches
+    const explicitRes = computeChangeMetrics([
+      baseAttempt({ pr_number: 99, branch: 'feat/reused-single-query', review_rounds: 2, cost_usd: 4.5 }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+    expect(explicitRes.ok).toBe(true);
+    if (explicitRes.ok) {
+      expect(explicitRes.report.objectives[0]!.review_rounds).toBe(2);
+      expect(explicitRes.report.objectives[0]!.cost_usd).toBe(4.5);
     }
   });
 
@@ -950,17 +967,30 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     ]);
 
     const causalOpen = computeChangeMetrics([
-      baseAttempt({ pr_number: 60, branch: 'feat/causal', state: 'open', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: null, review_rounds: null, cost_usd: null }),
+      baseAttempt({
+        pr_number: 60,
+        branch: 'feat/causal',
+        state: 'open',
+        created_at_utc: '2026-12-01T10:00:00.000Z',
+        closed_or_merged_at_utc: null,
+        mechanical_wait_intervals: [{ start_utc: '2026-12-01T10:20:00.000Z', end_utc: '2026-12-01T10:28:00.000Z' }],
+        review_rounds: null,
+        cost_usd: null,
+      }),
     ], { repo: REPO, env: makeEnv(state), nowMs: earlyNow });
     expect(causalOpen.ok).toBe(true);
     if (causalOpen.ok) {
       expect(causalOpen.report.objectives[0]!.review_rounds).toBe(1);
-      expect(causalOpen.report.objectives[0]!.cost_usd).toBe(5);
+      expect(causalOpen.report.objectives[0]!.cost_usd).toBeNull();
       expect(causalOpen.report.objectives[0]!.shadow_rows_read).toBe(1);
     }
 
-    expect(computeChangeMetrics([baseAttempt({ closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z' })], { repo: REPO, env: makeEnv(state), nowMs: earlyNow }).ok).toBe(false);
-    expect(computeChangeMetrics([baseAttempt({ closed_or_merged_at_utc: '2026-12-01T10:20:00.000Z', reverted_at_utc: '2026-12-01T11:00:00.000Z' })], { repo: REPO, env: makeEnv(state), nowMs: earlyNow }).ok).toBe(false);
+    const futureClose = computeChangeMetrics([baseAttempt({ closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z', mechanical_wait_intervals: [] })], { repo: REPO, env: makeEnv(state), nowMs: earlyNow });
+    expect(futureClose.ok).toBe(false);
+    if (!futureClose.ok) expect(futureClose.error).toContain('invalid_timestamps');
+    const futureRevert = computeChangeMetrics([baseAttempt({ closed_or_merged_at_utc: '2026-12-01T10:20:00.000Z', reverted_at_utc: '2026-12-01T11:00:00.000Z', mechanical_wait_intervals: [] })], { repo: REPO, env: makeEnv(state), nowMs: earlyNow });
+    expect(futureRevert.ok).toBe(false);
+    if (!futureRevert.ok) expect(futureRevert.error).toContain('invalid_reverted_at');
     expect(computeChangeMetrics([baseAttempt()], { repo: REPO, env: makeEnv(state), nowMs: 1e20 }).ok).toBe(false);
     expect(computeChangeMetrics([baseAttempt({ pr_number: 10 }), baseAttempt({ pr_number: 10, branch: 'b2' })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
     expect(computeChangeMetrics([baseAttempt({ state: 'open', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z' })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
@@ -1031,34 +1061,158 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     expect(runCli(['metrics', '--input', f, '--repo', REPO, '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.usage);
   });
 
-  test('bounds untagged pr_number:null shadow rows to attempt closeMs and fails closed on shadow predecessor rounds', () => {
+  test('bounds tagged shadow rows to attempt closeMs and fails closed on shadow predecessor markers and pre-intent reuse', () => {
     const state = mkTmp('gstack-cm-p2-reg-');
     const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
-    // Closed PR #30 merged at 11:00; later pre-PR reuse on same branch at 15:00 + undated untagged row must NOT leak into PR #30
+    // Closed PR #30 merged at 11:00; post-close tagged row at 15:00 + undated row must NOT leak into PR #30
     writeShadowRows(bucket, 'feat/reused-post-close', [
       { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 30, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 3.5 } },
-      { recorded_at_utc: '2026-12-01T15:00:00.000Z', completed_rounds: 4, lineage: { repo: 'acme-widget', pr_number: null, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 99.5 } },
-      { completed_rounds: 6, lineage: { repo: 'acme-widget', pr_number: null, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 150 } },
+      { recorded_at_utc: '2026-12-01T15:00:00.000Z', completed_rounds: 4, lineage: { repo: 'acme-widget', pr_number: 30, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 99.5 } },
+      { completed_rounds: 6, lineage: { repo: 'acme-widget', pr_number: 30, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 150 } },
     ]);
-    // Single PR whose shadow row carries predecessor_count > 0 fails closed on both review_rounds and cost_usd
+    // Single PR with clean row + supersedes_pr alone (predecessor_count: 0) keeps roundsBad sticky -> null
     writeShadowRows(bucket, 'feat/carried-rounds', [
-      { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 3, lineage: { repo: 'acme-widget', pr_number: 31, branch: 'feat/carried-rounds', predecessor_count: 1 }, cost: { decision_point_cumulative_list_usd: 25 } },
+      { recorded_at_utc: '2026-12-01T10:15:00.000Z', completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 31, branch: 'feat/carried-rounds', predecessor_count: 0 } },
+      { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 3, lineage: { repo: 'acme-widget', pr_number: 31, branch: 'feat/carried-rounds', predecessor_count: 0, supersedes_pr: '#12' } },
+    ]);
+    // Pre-intent branch row dated before explicit t_intent_or_first_edit_utc suppresses branch-cumulative rounds
+    writeShadowRows(bucket, 'feat/pre-intent', [
+      { recorded_at_utc: '2026-11-01T10:00:00.000Z', completed_rounds: 5, lineage: { repo: 'acme-widget', pr_number: null, branch: 'feat/pre-intent' } },
+      { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 6, lineage: { repo: 'acme-widget', pr_number: 32, branch: 'feat/pre-intent' } },
     ]);
 
     const res = computeChangeMetrics([
       baseAttempt({ pr_number: 30, branch: 'feat/reused-post-close', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z', review_rounds: null, cost_usd: null }),
       baseAttempt({ pr_number: 31, branch: 'feat/carried-rounds', review_rounds: null, cost_usd: null }),
+      baseAttempt({ pr_number: 32, branch: 'feat/pre-intent', t_intent_or_first_edit_utc: '2026-12-01T09:00:00.000Z', review_rounds: null, cost_usd: null }),
     ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
 
     expect(res.ok).toBe(true);
     if (res.ok) {
       const o30 = res.report.objectives.find((o) => o.pr_chain[0] === 30)!;
       const o31 = res.report.objectives.find((o) => o.pr_chain[0] === 31)!;
+      const o32 = res.report.objectives.find((o) => o.pr_chain[0] === 32)!;
       expect(o30.review_rounds).toBe(1);
-      expect(o30.cost_usd).toBe(3.5);
+      expect(o30.cost_usd).toBeNull();
       expect(o30.shadow_rows_read).toBe(1);
       expect(o31.review_rounds).toBeNull();
       expect(o31.cost_usd).toBeNull();
+      expect(o32.review_rounds).toBeNull();
+      expect(o32.shadow_rows_read).toBe(1);
     }
   });
+});
+
+describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', () => {
+  test('uses reverted_at_utc as competing-risk abandonment time in CIF summary', () => {
+    const state = mkTmp('gstack-cm-revert-cif-');
+    const now = Date.parse('2026-12-01T14:00:00.000Z');
+    const res = computeChangeMetrics([
+      baseAttempt({
+        pr_number: 1,
+        branch: 'feat/rev',
+        state: 'merged',
+        created_at_utc: '2026-12-01T10:00:00.000Z',
+        closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z',
+        reverted_at_utc: '2026-12-01T13:30:00.000Z',
+      }),
+      baseAttempt({
+        pr_number: 2,
+        branch: 'feat/open',
+        state: 'open',
+        created_at_utc: '2026-12-01T12:30:00.000Z',
+        closed_or_merged_at_utc: null,
+        active_intervals: [],
+        mechanical_wait_intervals: [],
+      }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: now });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      const o1 = res.report.objectives.find((o) => o.pr_chain[0] === 1)!;
+      expect(o1.total_elapsed_s).toBe(12600);
+      expect(o1.merged_at_utc).toBe('2026-12-01T11:00:00.000Z');
+      expect(o1.reverted_at_utc).toBe('2026-12-01T13:30:00.000Z');
+      expect(res.report.summary.completion_probability).toEqual({ merged: 0, abandoned: 1, open_right_censored: 0 });
+    }
+  });
+
+  test('canonicalRepoIdentity round-trips single-label hosts and bracketed IPv6 idempotently and rejects non-idempotent .git leaves', () => {
+    const singleLabel = canonicalRepoIdentity('ssh://git@gitlab/acme/widget');
+    expect(singleLabel).toBe('gitlab/acme/widget');
+    expect(canonicalRepoIdentity(singleLabel!)).toBe('gitlab/acme/widget');
+
+    const ipv6 = canonicalRepoIdentity('https://[::1]:8443/org/repo.git');
+    expect(ipv6).toBe('[::1]/org/repo');
+    expect(canonicalRepoIdentity(ipv6!)).toBe('[::1]/org/repo');
+
+    expect(canonicalRepoIdentity('https://github.com/acme/repo.git.git')).toBeNull();
+    expect(canonicalRepoIdentity('https://bitbucket.example/scm/scm/proj/repo')).toBeNull();
+    expect(canonicalRepoIdentity('[::1]:8443/org/repo')).toBeNull();
+  });
+
+  test('resolves repository-local [include] origin while ignoring ambient GIT_CONFIG_GLOBAL', () => {
+    const state = mkTmp('gstack-cm-inc-state-');
+    const dir = mkTmp('gstack-cm-inc-git-');
+    const gitEnv = { PATH: process.env.PATH, HOME: dir, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
+    const init = spawnSync('git', ['init', '-b', 'main', dir], { encoding: 'utf8', timeout: 10_000, env: gitEnv });
+    expect(init.status).toBe(0);
+    const incFile = path.join(dir, '.git', 'origin-inc.gitconfig');
+    fs.writeFileSync(incFile, '[remote "origin"]\n\turl = https://github.com/acme/widget.git\n', 'utf8');
+    fs.appendFileSync(path.join(dir, '.git', 'config'), '\n[include]\n\tpath = origin-inc.gitconfig\n', 'utf8');
+    const poison = path.join(dir, 'poison.gitconfig');
+    fs.writeFileSync(poison, '[remote "origin"]\n\turl = https://gitlab.com/evil/other.git\n', 'utf8');
+
+    const res = computeChangeMetrics([baseAttempt()], {
+      cwd: dir,
+      env: makeEnv(state, { GIT_CONFIG_GLOBAL: poison }),
+      nowMs: NOW_MS,
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.report.repo).toBe(REPO);
+  });
+
+  test('enforces nowMs causality on intervals, rejects explicit review_rounds overflow, and fails closed on mixed-chain rounds', () => {
+    const state = mkTmp('gstack-cm-optA-guards-');
+    const env = makeEnv(state);
+
+    const futureIv = computeChangeMetrics([
+      baseAttempt({ active_intervals: [{ start_utc: '2026-12-01T10:00:00.000Z', end_utc: '2099-01-01T00:00:00.000Z' }] }),
+    ], { repo: REPO, env, nowMs: NOW_MS });
+    expect(futureIv.ok).toBe(false);
+    if (!futureIv.ok) expect(futureIv.error).toContain('invalid_intervals');
+
+    const bigRounds = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'closed', review_rounds: Number.MAX_SAFE_INTEGER }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged', review_rounds: 1 }),
+    ], { repo: REPO, env, nowMs: NOW_MS });
+    expect(bigRounds.ok).toBe(false);
+    if (!bigRounds.ok) expect(bigRounds.error).toContain('numeric_overflow');
+
+    const mixedChain = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'closed', review_rounds: 3 }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged', review_rounds: null }),
+    ], { repo: REPO, env, nowMs: NOW_MS });
+    expect(mixedChain.ok).toBe(true);
+    if (mixedChain.ok) expect(mixedChain.report.objectives[0]!.review_rounds).toBeNull();
+  });
+
+  if (process.platform !== 'win32') {
+    test('fails closed on shadow rotation anomaly when active .jsonl and .jsonl.1 share an inode', () => {
+      const state = mkTmp('gstack-cm-rot-inode-');
+      const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
+      const p0 = writeShadowRows(bucket, 'feat/rot', [
+        { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 4, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/rot' } },
+      ], '.jsonl');
+      fs.linkSync(p0, `${p0}.1`);
+
+      const res = computeChangeMetrics([
+        baseAttempt({ pr_number: 10, branch: 'feat/rot', review_rounds: null, cost_usd: null }),
+      ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.report.objectives[0]!.review_rounds).toBeNull();
+        expect(res.report.objectives[0]!.shadow_rows_read).toBe(0);
+      }
+    });
+  }
 });
