@@ -1,1 +1,1 @@
-- Narrow review diffs to the verified prior review boundary for bounded existing-code edits on renamed branches while failing closed on unlocated Step 11 voice blockers and risk or base changes.
+- Harden cross-branch review continuity and Step 11 voice blocker guards to fail closed on dropped/unlocated blockers, `gate: fail` rows, submodule diff config drift, and concurrent task-hold/dispatch admission.

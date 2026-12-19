@@ -20,13 +20,11 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey } from '../lib/approval-record';
-import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, recordDispatchedRound, unresolvedCapStopAt } from '../lib/branch-review-rounds';
-import { classifyReviewLogRowStatus, hasUnlocatedVoiceBlocker, predecessorReviewCoversMergeBase, rowOpenBlockers } from '../lib/branch-review-starts';
+import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
@@ -34,7 +32,6 @@ import {
   continuityPaths,
   evaluateTaskContinuity,
   inspectBoundContinuityOutsideRepo,
-  isCleanWorktreeForContinuity,
   recordExactHeadApproval,
   recordTaskBranchTransition,
   recordTaskHold,
@@ -42,17 +39,168 @@ import {
   recordTaskTestReceipt,
 } from '../lib/review-task-continuity';
 
-import {
-  BIN,
-  ROOT,
-  countManifests,
-  createContinuityHarness,
-  seedThreeCleanRounds,
-  type ContinuityFixture,
-} from './helpers/cross-branch-continuity-fixture';
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = (name: string) => path.join(ROOT, 'bin', name);
 
-const { mkTmp, makeFixture, cleanup } = createContinuityHarness();
-afterEach(cleanup);
+const tmpDirs: string[] = [];
+afterEach(() => {
+  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+});
+
+function mkTmp(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+interface ContinuityFixture {
+  bare: string;
+  dir: string;
+  state: string;
+  env: NodeJS.ProcessEnv;
+  git: (...args: string[]) => string;
+  run: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
+  runViaPath: (cmd: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
+  commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
+  logReview: (row: Record<string, unknown>, skill?: string, startArgs?: string[]) => void;
+  head: () => string;
+  tree: () => string;
+}
+
+function makeFixture(branch = 'feat/auth-hardening'): ContinuityFixture {
+  const bare = mkTmp('cbc-bare-');
+  const dir = mkTmp('cbc-repo-');
+  const state = mkTmp('cbc-state-');
+
+  const runGit = (cwd: string, args: string[]) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+    return (r.stdout ?? '').trim();
+  };
+
+  runGit(bare, ['init', '-q', '--bare', '-b', 'main']);
+  runGit(dir, ['init', '-q', '-b', 'main']);
+  runGit(dir, ['config', 'user.email', 'test@example.com']);
+  runGit(dir, ['config', 'user.name', 'Test Author']);
+  runGit(dir, ['config', 'commit.gpgsign', 'false']);
+  runGit(dir, ['remote', 'add', 'origin', bare]);
+
+  fs.writeFileSync(path.join(dir, 'README.md'), '# continuity test repo\n');
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', 'base.ts'), 'export const VERSION = 1;\n');
+  runGit(dir, ['add', '.']);
+  runGit(dir, ['commit', '-qm', 'chore: initial base']);
+  runGit(dir, ['push', '-q', '-u', 'origin', 'main']);
+
+  runGit(dir, ['checkout', '-qb', branch]);
+
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_')),
+  );
+  const env: NodeJS.ProcessEnv = {
+    ...cleanEnv,
+    PATH: path.join(ROOT, 'bin') + path.delimiter + (process.env.PATH ?? ''),
+    GSTACK_STATE_ROOT: state,
+    GSTACK_APPROVALS_MIRROR: '0',
+    GSTACK_CAPY: '',
+  };
+
+  const run = (binName: string, args: string[], extraEnv: Record<string, string> = {}) =>
+    spawnSync(BIN(binName), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+
+  const runViaPath = (cmd: string, args: string[], extraEnv: Record<string, string> = {}) =>
+    spawnSync(cmd, args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+
+  const git = (...args: string[]) => runGit(dir, args);
+  const head = () => git('rev-parse', 'HEAD').toLowerCase();
+  const tree = () => git('rev-parse', 'HEAD^{tree}').toLowerCase();
+
+  const commitFile = (rel: string, content: string, msg: string) => {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    git('add', rel);
+    git('commit', '-qm', msg);
+    return { head: head(), tree: tree() };
+  };
+
+  const logReview = (row: Record<string, unknown>, skill = 'review', startArgs: string[] = []) => {
+    const start = run('gstack-review-log', ['--start', skill, ...startArgs]);
+    expect(start.status, String(start.stderr)).toBe(0);
+    const payload = {
+      skill,
+      timestamp: new Date().toISOString(),
+      via: 'ship',
+      ...(skill === 'review' ? { pass: 1, review_scope: 'frozen' } : {}),
+      completed: true,
+      converged: true,
+      status: 'clean',
+      issues_found: 0,
+      critical: 0,
+      informational: 0,
+      findings: [],
+      ...row,
+    };
+    const fin = run('gstack-review-log', [JSON.stringify(payload), '--finish', String(start.stdout).trim()]);
+    expect(fin.status, String(fin.stderr)).toBe(0);
+  };
+
+  return { bare, dir, state, env, git, run, runViaPath, commitFile, logReview, head, tree };
+}
+
+function countManifests(dir: string): number {
+  if (!fs.existsSync(dir)) return 0;
+  let total = 0;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) total += countManifests(full);
+    else if (ent.name === 'pass-manifest.json') total++;
+  }
+  return total;
+}
+
+function seedThreeCleanRounds(fx: ContinuityFixture, includeOutsideVoice = true) {
+  fx.commitFile('src/auth.ts', 'export function verifyToken(tok: string): boolean {\n  return tok.length > 0;\n}\n', 'feat: initial token check');
+  fx.logReview({
+    pass: 1,
+    status: 'issues_found',
+    converged: true,
+    issues_found: 1,
+    critical: 1,
+    findings: [
+      { id: 'f1', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-expiry-check', severity: 'CRITICAL', summary: 'missing-expiry-check', blocking: true, action: 'open' },
+    ],
+  });
+
+  fx.commitFile('src/auth.ts', 'export function verifyToken(tok: string, exp: number): boolean {\n  return tok.length > 0 && exp > Date.now();\n}\n', 'fix: check token expiry');
+  fx.logReview({
+    pass: 2,
+    status: 'issues_found',
+    converged: true,
+    issues_found: 1,
+    critical: 0,
+    findings: [
+      { id: 'f1', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-expiry-check', severity: 'CRITICAL', summary: 'missing-expiry-check', blocking: false, action: 'fixed' },
+      { id: 'f2', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-nonce-check', severity: 'HIGH', summary: 'missing-nonce-check', blocking: true, action: 'open' },
+    ],
+  });
+
+  const finalRev = fx.commitFile(
+    'src/auth.ts',
+    'export function verifyToken(tok: string, exp: number, nonce: string): boolean {\n  return tok.length > 0 && exp > Date.now() && nonce.length >= 16;\n}\n',
+    'fix: require nonce length',
+  );
+  fx.logReview({
+    pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0,
+    findings: [{ id: 'f2', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-nonce-check', severity: 'HIGH', summary: 'missing-nonce-check', blocking: false, action: 'fixed' }],
+  });
+  fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] }, 'adversarial-review');
+  if (includeOutsideVoice) {
+    fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [], outside_voice: true, outside_status: 'completed' }, 'codex-review');
+  }
+  return finalRev;
+}
 
 describe.skipIf(process.platform === 'win32')('cross-branch review continuity', () => {
   test('Case 1: unchanged proven task renamed retains rounds, findings, costs, receipts and avoids gratuitous full review while keeping approval exact-head bound', () => {

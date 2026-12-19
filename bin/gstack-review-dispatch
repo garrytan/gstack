@@ -22,7 +22,7 @@
  * lib/review-pass.ts (the staged manifest) and lib/capy-review-pass.js (the Capy program that runs it).
  */
 import { spawnSync } from '../lib/spawn-sync';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -30,7 +30,6 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
-import { resolveStateRoot } from '../lib/state-root';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
@@ -51,9 +50,8 @@ import { defaultRoots, foundLines, ignoredLines, inventory, quarantineStage, rer
 import { REVIEW_DIFF_MAX_BYTES, ceilingContext, disclosureDigest, disclosureLine, parseTail, readSelection, tooLargeLine, unreadableLine, type PlanExclude, type ReaderDiff, type SliceNote } from '../lib/review-exclude';
 import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
-import { normalizePassId, parsePlanHistoryArgs, verifyContinuityRevisionPin, withPriorPlanArgs } from '../lib/branch-review-starts';
+import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
-import { resolveBase } from '../lib/gate-diff/git';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 
 function snapshotShadowSafe(
@@ -95,7 +93,7 @@ const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined)
   gate
   && (
     gate.liveShipHoldRefusal === true
-    || (gate.transientRefusal === true && /^(?:TASK_CONTINUITY_HOLD\b|continuity-bounded\b)/i.test(gate.reason ?? ''))
+    || (gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? ''))
     || (
       gate.summary.evidence.valid
       && gate.summary.evidence.head === gate.summary.revision.head
@@ -263,40 +261,13 @@ function render(): number {
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
-  const ledgerFlag = flag('--ledger');
-  const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
-  const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
-  const outMfPath = fs.existsSync(outManifest) ? outManifest : undefined;
-  const ledgerMfPath = ledgerManifest && fs.existsSync(ledgerManifest) && (!outMfPath || canonicalPath(ledgerManifest) !== canonicalPath(outMfPath)) ? ledgerManifest : undefined;
-  const outMf = outMfPath ? readManifest(outMfPath) : null;
-  const ledgerMf = ledgerMfPath ? readManifest(ledgerMfPath) : null;
-  const renderManifestPath = ledgerMf?.continuity_bounded_diff === true ? ledgerMfPath : (outMfPath ?? ledgerMfPath);
-  const renderManifest = ledgerMf?.continuity_bounded_diff === true ? ledgerMf : (outMf ?? ledgerMf);
-  const continuityRenderManifests = [ledgerMf, outMf].filter((m): m is Manifest => m?.continuity_bounded_diff === true);
-  const assertAllContinuityPins = (phase: string) => {
-    let pin: { head: string; tree: string; mergeBase: string } | null = null;
-    for (const cm of continuityRenderManifests) {
-      const p = assertContinuityManifestPinned(cm, renderRoot, phase);
-      if (p) pin ??= p;
-    }
-    return pin;
-  };
-  const renderPin = assertAllContinuityPins('render pre-render');
-  const explicitBase = flag('--base')?.trim() || undefined;
-  const manifestBase = renderManifest?.continuity_bounded_diff === true && typeof renderManifest.base === 'string' && renderManifest.base.trim() ? renderManifest.base.trim() : undefined;
-  for (const cm of continuityRenderManifests) {
-    const cmBase = cm.base.trim();
-    const targetBase = explicitBase ?? manifestBase;
-    if (targetBase && targetBase.replace(/^origin\//, '') !== cmBase.replace(/^origin\//, '')) {
-      throw new BriefError(`continuity-bounded manifest base mismatch on render (expected ${cmBase}, got ${targetBase}); start a fresh pass`);
-    }
-  }
-  const renderBaseFlag = explicitBase ?? manifestBase;
+  const renderBaseFlag = flag('--base');
+  const explicitBase = renderBaseFlag?.trim() || undefined;
   let resolvedBaseCache: { branch: string; summaryBase: string | null; untrustedFallback?: boolean } | undefined;
   const getRenderBase = () => {
     if (resolvedBaseCache) return resolvedBaseCache;
-    if (renderBaseFlag) {
-      resolvedBaseCache = { branch: renderBaseFlag.replace(/^origin\//, ''), summaryBase: renderBaseFlag };
+    if (explicitBase) {
+      resolvedBaseCache = { branch: explicitBase.replace(/^origin\//, ''), summaryBase: explicitBase };
       return resolvedBaseCache;
     }
     const found = defaultBaseBranch(renderRoot);
@@ -311,7 +282,7 @@ function render(): number {
   };
   const renderDiffBaseResolvable = !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null;
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
-  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!renderBaseFlag) || renderDiffBaseResolvable)) {
+  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
     const resolved = getRenderBase();
     const hydrateBase = resolved.summaryBase ?? (resolved.untrustedFallback ? '' : resolved.branch);
     const hydrated = hydrateOrRefuse('render', renderRoot, hydrateBase, { summaryBase: resolved.summaryBase });
@@ -322,12 +293,16 @@ function render(): number {
       ...(hydrated.hosted ? { hosted: hydrated.hosted, prBody: hydrated.hosted.prBody } : {}),
     };
   }
-  if (!resolvedBaseCache && !renderBaseFlag && (role === 'targeted' || (role === 'adversarial-native' && !!flag('--classes')) || (role === 'outside-voice' && !!renderDiffBase))) {
+  const ledgerFlag = flag('--ledger');
+  const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
+  const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
+  const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
+  if (!resolvedBaseCache && !explicitBase && (role === 'targeted' || (role === 'adversarial-native' && !!flag('--classes')) || (role === 'outside-voice' && !!renderDiffBase))) {
     getRenderBase();
   }
-  let gateBase = resolvedBaseCache ? (resolvedBaseCache.summaryBase ?? undefined) : renderBaseFlag;
+  let gateBase = resolvedBaseCache ? (resolvedBaseCache.summaryBase ?? undefined) : explicitBase;
   let renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(gateBase ? { base: gateBase } : {}), ...renderPrior });
-  if (!resolvedBaseCache && !renderBaseFlag && renderGate && (!renderGate.allowed || renderGate.summary.rounds > 0 || renderGate.summary.records.length > 0)) {
+  if (!resolvedBaseCache && !explicitBase && renderGate && (!renderGate.allowed || renderGate.summary.rounds > 0 || renderGate.summary.records.length > 0)) {
     const resolved = getRenderBase();
     if (resolved.summaryBase) {
       gateBase = resolved.summaryBase;
@@ -342,23 +317,8 @@ function render(): number {
     process.stderr.write(`gstack-review-dispatch render: ${renderGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
-  if (renderPin) assertAllContinuityPins('render post-gate');
   const name = flag('--name');
   const diffBase = flag('--diff-base');
-  if (continuityRenderManifests.length > 0 && diffBase) {
-    const rKey = readerKey(role, name);
-    const reqDb = git(['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`])?.trim().toLowerCase();
-    for (const cm of continuityRenderManifests) {
-      const mfReader = cm.readers.find(x => x.reader === rKey);
-      const expectedDb = (role === 'adversarial-native' || role === 'outside-voice')
-        ? (cm.bound_merge_base ?? cm.diff_base)
-        : (mfReader ? (mfReader.diff_base ?? cm.diff_base) : cm.diff_base);
-      const mfDb = git(['rev-parse', '--verify', '--quiet', `${expectedDb}^{commit}`])?.trim().toLowerCase();
-      if (!reqDb || !mfDb || reqDb !== mfDb) {
-        throw new BriefError(`continuity-bounded manifest diff_base mismatch on render (expected ${expectedDb}, got ${diffBase}); start a fresh pass`);
-      }
-    }
-  }
   const rawChecklist = flag('--checklist');
   const checklist = rawChecklist ? resolveLegacyChecklistPath(rawChecklist) : (role === 'red-team' ? checklistFile(ROOT, 'cross-cutting') : role === 'targeted' ? path.join(ROOT, 'review/specialists/targeted.md') : role === 'specialist' && name ? checklistFile(ROOT, name) : undefined);
   if (checklist && (role === 'specialist' || role === 'red-team' || role === 'targeted') && !fs.existsSync(checklist)) throw new BriefError(`checklist not found: ${checklist}`);
@@ -382,74 +342,46 @@ function render(): number {
   const base = reads ? getRenderBase().branch : undefined;
   const sel = base && diffBase ? standaloneSelection(readerKey(role, name), base, diffBase, readers) : { reader: readerKey(role, name), exclude: flag('--exclude'), keep: parseTail(flag('--keep')).filter(s => s !== '--'), disclosure: flag('--disclosure') };
   const policyItems = parseTail(sel.exclude).filter(s => s.startsWith(':(top,exclude,glob)'));
-  const outAbs = path.resolve(out);
-  const outExistedBeforeRender = fs.existsSync(outAbs);
-  const priorOutExcerpts = outExistedBeforeRender ? new Set(fs.readdirSync(outAbs)) : null;
-  let text: string;
-  let tree: string;
-  let workdir: string;
-  let outsideDocsOnly = false;
-  let diffFile: Slots = {};
-  let pendingDiffWrite: { file: string; text: string } | null = null;
-  try {
-    if (base && diffBase) {
-      const over = ceiling('gstack-review-dispatch render', base, out, [{ ...sel, role }], diffBase, undefined, renderPin?.head);
-      if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
-      settleExcerpt(sel, diffBase, outAbs, renderPin?.head);
-      if (role === 'outside-voice') diff = branchDiff(diffBase, sel, renderPin?.head);
-    }
-    if (diff !== undefined) {
-      if (renderPin) assertAllContinuityPins('render pre-diff-write');
-      const f = path.join(outAbs, 'outside-voice.diff');
-      const s = sliceDiff(diff, REVIEW_DIFF_MAX_BYTES);
-      pendingDiffWrite = { file: f, text: s.text };
-      diffFile = { diff_file: f, diff_bytes: String(s.bytes), diff_sha256: createHash('sha256').update(s.text).digest('hex'), ...(s.sliced ? { diff_slice: sliceNote(s, REVIEW_DIFF_MAX_BYTES) } : {}) };
-    }
-    workdir = checkoutRoot();
-    const planMatchesDiffBase = 'plan' in sel && !!sel.plan && !!diffBase && !!base && mergeBaseWith(base)?.toLowerCase() === diffBase.toLowerCase();
-    outsideDocsOnly = role === 'outside-voice' && !!diffBase
-      ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
-      : false;
-    const slots: Slots = {
-      name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
-      learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),
-      findings: readFile(flag('--findings-file'), 'findings'), specialists: flag('--specialists'), ...diffFile,
-      ...(outsideDocsOnly ? { docs_only: '1' } : {}),
-      classes: flag('--classes'), brief, ...(merged ? { checklist: path.join(ROOT, 'review/specialists/targeted.md') } : {}),
-      policy_exclude: policyItems.map(quote).join(' ') || undefined, ...(sel.disclosure ? { disclosure: sel.disclosure, keep: sel.keep?.map(quote).join(' ') || undefined } : {}),
-      ...(sel.disclosure && 'excerpt_file' in sel && sel.excerpt_file ? { excerpt_file: sel.excerpt_file.file, excerpt_bytes: String(sel.excerpt_file.bytes), excerpt_sha256: sel.excerpt_file.sha256, excerpt_files: String(sel.excerpt_file.files) } : {}),
-      fix_list: readFile(flag('--fix-list'), 'fix list'), hunks: readFile(flag('--hunks'), 'hunks'), tests: readFile(flag('--tests'), 'tests'), callers: readFile(flag('--callers'), 'callers'),
-      ...(own.includes('--light-reliability') ? { light_reliability: '1' } : {}),
-    };
-    const t0 = checkoutTree(workdir);
-    if (!t0) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
-    tree = t0;
-    if (renderPin) {
-      assertAllContinuityPins('render post-render');
-      if (tree.split(/\s+/)[0]?.toLowerCase() !== renderPin.tree) {
-        throw new BriefError(`continuity-bounded render ${readerKey(role, name)} saw drifted tree; start a fresh pass`);
-      }
-    }
-    text = withWorkspace(renderBrief(role, slots, sectionTextsAll(ROOT)), workdir, readers, { verdict: true });
-  } catch (e) {
-    try {
-      if (!outExistedBeforeRender) fs.rmSync(outAbs, { recursive: true, force: true });
-      else if (priorOutExcerpts && fs.existsSync(outAbs)) {
-        for (const ent of fs.readdirSync(outAbs)) {
-          if (!priorOutExcerpts.has(ent) && ent.startsWith('excerpt-')) fs.rmSync(path.join(outAbs, ent), { force: true });
-        }
-      }
-    } catch { /* best-effort cleanup of newly written excerpts on failed render */ }
-    throw e;
+  if (base && diffBase) {
+    const over = ceiling('gstack-review-dispatch render', base, out, [{ ...sel, role }], diffBase, undefined);
+    if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+    settleExcerpt(sel, diffBase, path.resolve(out));
+    if (role === 'outside-voice') diff = branchDiff(diffBase, sel);
   }
+  let diffFile: Slots = {};
+  if (diff !== undefined) {
+    fs.mkdirSync(out, { recursive: true, mode: 0o700 });
+    const f = path.join(path.resolve(out), 'outside-voice.diff');
+    const s = sliceDiff(diff, REVIEW_DIFF_MAX_BYTES);
+    fs.writeFileSync(f, s.text, { mode: 0o600 });
+    diffFile = { diff_file: f, diff_bytes: String(s.bytes), diff_sha256: createHash('sha256').update(s.text).digest('hex'), ...(s.sliced ? { diff_slice: sliceNote(s, REVIEW_DIFF_MAX_BYTES) } : {}) };
+  }
+  const workdir = checkoutRoot();
+  const planMatchesDiffBase = 'plan' in sel && !!sel.plan && !!diffBase && !!base && mergeBaseWith(base)?.toLowerCase() === diffBase.toLowerCase();
+  const outsideDocsOnly = role === 'outside-voice' && !!diffBase
+    ? (planMatchesDiffBase ? outsideDocsScopeFromPlan(sel.plan!) : (resolvable ? outsideDocsScopeAt(workdir, diffBase) : false))
+    : false;
+  const slots: Slots = {
+    name, diff_base: diffBase, exclude: sel.exclude, stack: flag('--stack'), test_fw: flag('--test-fw'),
+    learnings: readFile(flag('--learnings-file'), 'learnings'), checklist, checklists: checklists?.join(','),
+    findings: readFile(flag('--findings-file'), 'findings'), specialists: flag('--specialists'), ...diffFile,
+    ...(outsideDocsOnly ? { docs_only: '1' } : {}),
+    classes: flag('--classes'), brief, ...(merged ? { checklist: path.join(ROOT, 'review/specialists/targeted.md') } : {}),
+    policy_exclude: policyItems.map(quote).join(' ') || undefined, ...(sel.disclosure ? { disclosure: sel.disclosure, keep: sel.keep?.map(quote).join(' ') || undefined } : {}),
+    ...(sel.disclosure && 'excerpt_file' in sel && sel.excerpt_file ? { excerpt_file: sel.excerpt_file.file, excerpt_bytes: String(sel.excerpt_file.bytes), excerpt_sha256: sel.excerpt_file.sha256, excerpt_files: String(sel.excerpt_file.files) } : {}),
+    fix_list: readFile(flag('--fix-list'), 'fix list'), hunks: readFile(flag('--hunks'), 'hunks'), tests: readFile(flag('--tests'), 'tests'), callers: readFile(flag('--callers'), 'callers'),
+    ...(own.includes('--light-reliability') ? { light_reliability: '1' } : {}),
+  };
+  const tree = checkoutTree(workdir);
+  if (!tree) throw new BriefError(`cannot read HEAD^{tree} and the toplevel of ${workdir}; a brief names the checkout its reply must prove`);
+  const text = withWorkspace(renderBrief(role, slots, sectionTextsAll(ROOT)), workdir, readers, { verdict: true });
   fs.mkdirSync(out, { recursive: true, mode: 0o700 });
-  if (pendingDiffWrite) fs.writeFileSync(pendingDiffWrite.file, pendingDiffWrite.text, { mode: 0o600 });
-  const file = path.join(outAbs, briefFile(role, name));
+  const file = path.join(path.resolve(out), briefFile(role, name));
   fs.writeFileSync(file, text, { mode: 0o600 });
   const ledger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const sha = promptHash(text);
   const targeted = brief === undefined ? {} : { classes: parseClassList(flag('--classes')!), rules: TARGETED_RULES, brief_sha: targetedBriefSha(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist), diff_base: diffBase ?? null, ...(diffBase ? targetedRead(process.cwd(), diffBase) : { patch_id: 'none', head: null }) };
-  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(diffBase ? { diff_base: diffBase } : {}), ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
+  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
   process.stdout.write(`BRIEF: reader=${readerKey(role, name)} sha256=${sha} bytes=${Buffer.byteLength(text)} file=${file}\n`);
   return EXIT.ok;
 }
@@ -551,30 +483,27 @@ const wrongTree = (reader: string, t: TreeCheck) => `${t.moved ? 'COLLECT_TREE_M
 const PROGRAM_FILE = path.join(ROOT, 'lib', 'capy-review-pass.js');
 const PROGRAM_VERSION = 1;
 const git = (a: string[]) => { const r = spawnSync('git', a, { encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
-const mergeBaseWith = (base: string, cwd = process.cwd()) => {
-  const ref = resolveBase(base, cwd, 'HEAD')?.sha ?? base;
-  return git(['merge-base', '--end-of-options', ref, 'HEAD'])?.trim();
-};
+const mergeBaseWith = (base: string) => [`origin/${base}`, base].map(ref => git(['merge-base', ref, 'HEAD'])?.trim()).find(Boolean);
 const readerLine = (m: Manifest, r: PassReader) => `READER: ${r.reader} stage=${r.stage} state=${r.state} title="${r.title}"${r.sha256 ? ` sha256=${r.sha256} bytes=${r.bytes} chunks=${r.chunks}` : ''}${r.path ? ` path=${r.path}` : ''}`;
 /** Each selection is read once per process: the ceiling check and the outside voice's embedded diff share it. */
 const selections = new Map<string, ReaderDiff>();
-const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = [], head?: string) => {
-  const key = JSON.stringify([base, head ?? '', exclude ?? '', keep, excerpt]);
-  if (!selections.has(key)) selections.set(key, readSelection(checkoutRoot(), base, parseTail(exclude), keep, excerpt, undefined, head));
+const selectionOf = (base: string, exclude: string | undefined, keep: readonly string[] = [], excerpt: readonly string[] = []) => {
+  const key = JSON.stringify([base, exclude ?? '', keep, excerpt]);
+  if (!selections.has(key)) selections.set(key, readSelection(checkoutRoot(), base, parseTail(exclude), keep, excerpt));
   return selections.get(key)!;
 };
-const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>, head?: string) => {
-  const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt, head);
-  if (!d.ok) throw new BriefError(`git diff ${base}${head ? ` ${head}` : ''} failed`);
+const branchDiff = (base: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => {
+  const d = selectionOf(base, r?.exclude, r?.keep, r?.excerpt);
+  if (!d.ok) throw new BriefError(`git diff ${base} failed`);
   return d.text;
 };
 
 /** The ceiling over every reader about to render: the first one over or unreadable stops the step before it writes anything else. */
-function ceiling(context: string, base: string, outDir: string, readers: ReadonlyArray<Pick<PassReader, 'reader' | 'role' | 'exclude' | 'keep' | 'excerpt' | 'diff_base' | 'prompt_file'> & { diff_base?: string }>, diffBase: string, known: PlanExclude | undefined, head?: string): { exit: number; line: string } | null {
+function ceiling(context: string, base: string, outDir: string, readers: ReadonlyArray<Pick<PassReader, 'reader' | 'role' | 'exclude' | 'keep' | 'excerpt' | 'diff_base' | 'prompt_file'> & { diff_base?: string }>, diffBase: string, known: PlanExclude | undefined): { exit: number; line: string } | null {
   for (const r of readers) {
     if (r.prompt_file) continue;
     const at = r.diff_base ?? diffBase;
-    const d = selectionOf(at, r.exclude, r.keep, r.excerpt, head);
+    const d = selectionOf(at, r.exclude, r.keep, r.excerpt);
     if (!d.ok) return { exit: EXIT.fail, line: unreadableLine(context, r.reader, d, at, base, outDir) };
     if (d.bytes > REVIEW_DIFF_MAX_BYTES && r.role !== 'outside-voice') return { exit: EXIT.refused, line: tooLargeLine(context, r.reader, d, ceilingContext(process.cwd(), base, known), unsliced(context, d)).line };
   }
@@ -595,14 +524,14 @@ function unsliced(context: string, d: Extract<ReaderDiff, { ok: true }>): SliceN
  * check; one that cannot be sliced stops the pass with REVIEW_DIFF_TOO_LARGE and the reason. The outside voice keeps its own
  * cut diff and a fix-check reads named hunks, so neither is sliced; a reader at or under the ceiling is untouched.
  */
-function sliceManifest(context: string, base: string, m: Manifest, known: PlanExclude | undefined, head?: string): { exit: number; line: string } | null {
+function sliceManifest(context: string, base: string, m: Manifest, known: PlanExclude | undefined): { exit: number; line: string } | null {
   const readers: PassReader[] = [];
   for (const r of m.readers) {
     const at = r.diff_base ?? m.diff_base;
-    const d = r.prompt_file || r.role === 'outside-voice' || r.role === 'fix-check' ? null : selectionOf(at, r.exclude, r.keep, r.excerpt, head);
+    const d = r.prompt_file || r.role === 'outside-voice' || r.role === 'fix-check' ? null : selectionOf(at, r.exclude, r.keep, r.excerpt);
     if (!d?.ok || d.bytes <= REVIEW_DIFF_MAX_BYTES) { readers.push(r); continue; }
     const plan = planSlices(d.units ?? []);
-    const s = plan.ok ? sliceSelection(checkoutRoot(), at, r, plan.slices, REVIEW_DIFF_MAX_BYTES, head) : null;
+    const s = plan.ok ? sliceSelection(checkoutRoot(), at, r, plan.slices) : null;
     if (!s?.ok) return { exit: EXIT.refused, line: tooLargeLine(context, r.reader, d, ceilingContext(process.cwd(), base, known), plan.ok ? (s as Extract<typeof s, { ok: false }>).note : planNote(plan as Extract<typeof plan, { ok: false }>)).line };
     for (const x of s.slices) {
       const { keep: _k, excerpt: _x, ...rest } = r;
@@ -614,113 +543,27 @@ function sliceManifest(context: string, base: string, m: Manifest, known: PlanEx
 }
 
 /** A pending slice reader whose files moved since pass planned it: its slice no longer partitions the reader's selection. */
-function slicesMoved(readers: readonly PassReader[], head?: string): string | null {
+function slicesMoved(readers: readonly PassReader[]): string | null {
   const kept = new Map<string, boolean>();
   for (const r of readers.filter(x => x.slice)) {
     const s = r.slice!;
-    const same = (sel: Parameters<typeof selectionNames>[3], sha: string) => { const n = selectionNames(checkoutRoot(), s.diff_base, head, sel); return n.ok && listSha(n.names) === sha; };
+    const same = (sel: Parameters<typeof selectionNames>[3], sha: string) => { const n = selectionNames(checkoutRoot(), s.diff_base, undefined, sel); return n.ok && listSha(n.names) === sha; };
     if (!kept.has(s.of)) kept.set(s.of, same(s.base, s.kept_sha256));
     if (!kept.get(s.of) || !same(s, s.files_sha256)) return r.reader;
   }
   return null;
 }
 
-function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: string): { head: string; tree: string; mergeBase: string } | null {
-  if (m.continuity_bounded_diff !== true) return null;
-  const res = verifyContinuityRevisionPin(
-    workdir,
-    { base: m.base, head: m.bound_head, tree: m.bound_tree, mergeBase: m.bound_merge_base, diffBase: m.diff_base, requireDiffBase: true },
-    phase,
-  );
-  if (!res.ok) throw new BriefError(res.reason);
-  return { head: res.head, tree: res.tree, mergeBase: res.mergeBase };
-}
-
-function withOutDirLock<T>(outDir: string, fn: () => T): T {
-  const abs = canonicalPath(outDir);
-  const lockKey = createHash('sha256').update(abs).digest('hex').slice(0, 32);
-  return withFileLock(path.join(resolveStateRoot(process.env), 'locks', `dispatch-out-${lockKey}`), fn);
-}
-
-function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { removeNewOutDir?: boolean } = {}) {
-  const outExistedBefore = fs.existsSync(outDir);
-  const manifestPathForOut = path.join(outDir, 'pass-manifest.json');
-  const manifestExistedBefore = fs.existsSync(manifestPathForOut);
-  const briefsDir = path.join(outDir, 'briefs');
-  const briefsExistedBefore = fs.existsSync(briefsDir);
-  const priorBriefFiles = new Map<string, Buffer | null>();
-  if (briefsExistedBefore) {
-    for (const ent of fs.readdirSync(briefsDir, { withFileTypes: true })) {
-      const full = path.join(briefsDir, ent.name);
-      priorBriefFiles.set(ent.name, ent.isFile() ? fs.readFileSync(full) : null);
-    }
-  }
-  const scratchLedger = path.join(path.resolve(outDir), `.stage-ledger-${process.pid}-${randomUUID()}.jsonl`);
-  const cleanScratch = () => { try { fs.rmSync(scratchLedger, { force: true }); } catch {} };
-  return {
-    outExistedBefore,
-    scratchLedger,
-    commitLedger(beforeCommit?: () => void) {
-      const staged = fs.existsSync(scratchLedger) ? fs.readFileSync(scratchLedger, 'utf8') : '';
-      cleanScratch();
-      fs.mkdirSync(path.dirname(ledgerPath), { recursive: true, mode: 0o700 });
-      withFileLock(canonicalPath(ledgerPath), () => {
-        if (beforeCommit) beforeCommit();
-        if (!staged) return;
-        const existing = readLedger(ledgerPath);
-        const maxExistingMs = existing.reduce((max, e) => {
-          const ms = typeof e.at === 'string' ? Date.parse(e.at) : NaN;
-          return Number.isFinite(ms) ? Math.max(max, ms) : max;
-        }, 0);
-        const baseMs = Math.max(Date.now(), maxExistingMs + 1);
-        const rewritten = staged.split('\n').filter(l => l.trim()).map((line, i) => {
-          try {
-            const parsed = JSON.parse(line) as Record<string, unknown>;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              parsed.at = new Date(baseMs + i).toISOString();
-              return JSON.stringify(parsed);
-            }
-          } catch { /* preserve non-JSON line verbatim */ }
-          return line;
-        });
-        if (rewritten.length) fs.appendFileSync(ledgerPath, rewritten.join('\n') + '\n', { mode: 0o600 });
-      });
-    },
-    rollback() {
-      cleanScratch();
-      try {
-        const manifestNowExists = fs.existsSync(manifestPathForOut);
-        if (opts.removeNewOutDir && !outExistedBefore) {
-          if (manifestNowExists) return;
-          fs.rmSync(outDir, { recursive: true, force: true });
-          return;
-        }
-        if (!manifestExistedBefore && manifestNowExists) return;
-        if (!briefsExistedBefore) {
-          fs.rmSync(briefsDir, { recursive: true, force: true });
-        } else if (fs.existsSync(briefsDir)) {
-          for (const ent of fs.readdirSync(briefsDir)) {
-            if (!priorBriefFiles.has(ent)) fs.rmSync(path.join(briefsDir, ent), { recursive: true, force: true });
-          }
-          for (const [name, bytes] of priorBriefFiles) {
-            if (bytes !== null) fs.writeFileSync(path.join(briefsDir, name), bytes, { mode: 0o600 });
-          }
-        }
-      } catch { /* best-effort rollback when an unadmitted or drifted render aborts */ }
-    },
-  };
-}
-
 /**
  * Each reader's excerpt (secret-line and gate-tagged data files), written once beside the briefs under its sha256 (the brief names the file, its bytes and
  * hash); a file the excerpt could not be built for moves to the reader's keep list, so its whole diff reaches the reader.
  */
-function settleExcerpts(m: Manifest, head?: string): void {
-  for (const r of m.readers) settleExcerpt(r, r.diff_base ?? m.diff_base, path.join(m.out, 'briefs'), head);
+function settleExcerpts(m: Manifest): void {
+  for (const r of m.readers) settleExcerpt(r, r.diff_base ?? m.diff_base, path.join(m.out, 'briefs'));
 }
-function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'>, diffBase: string, dir: string, head?: string): void {
+function settleExcerpt(r: Pick<PassReader, 'reader' | 'exclude' | 'keep' | 'excerpt' | 'excerpt_file'>, diffBase: string, dir: string): void {
   if (!r.excerpt?.length) return;
-  const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt, head);
+  const d = selectionOf(diffBase, r.exclude, r.keep, r.excerpt);
   if (!d.ok) throw new BriefError(`git diff ${diffBase} failed for ${r.reader}'s excerpt`);
   const whole = r.excerpt.filter(s => d.whole?.includes(s));
   if (whole.length) r.keep = [...(r.keep ?? []), ...whole];
@@ -822,7 +665,7 @@ function pass(): number {
   if (explicitLedger) assertPassLedgerDir(out, explicitLedger);
   const file = manifestPath(out);
   const planArgs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
-  const resumeExistingManifest = (): number => {
+  if (fs.existsSync(file)) {
     const m = readManifest(file);
     if (m.citation || planArgs.includes('--citation-ledger')) {
       if (!m.citation || base !== m.base || path.resolve(out) !== citationOut(m.citation) ||
@@ -837,10 +680,6 @@ function pass(): number {
     if (m.next === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
     if (own.includes('--audit-only') && m.next !== 'audit') throw new BriefError(`${file} is a ${m.next} pass, not an audit-only pass; drop --audit-only`);
     const resumeRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
-    assertContinuityManifestPinned(m, resumeRoot, 'pass resume');
-    if (m.continuity_bounded_diff === true && base.trim().replace(/^origin\//, '') !== m.base.trim().replace(/^origin\//, '')) {
-      throw new BriefError(`continuity-bounded manifest base mismatch on pass resume (expected ${m.base}, got ${base}); start a fresh pass`);
-    }
     const isAudit = m.next === 'audit';
     const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
     if (!isAudit && !hydratedResume) return EXIT.refused;
@@ -859,14 +698,12 @@ function pass(): number {
       process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
-    assertContinuityManifestPinned(m, resumeRoot, 'pass resume post-gate');
     if (resumeGate) {
       emitShadowTelemetrySafe(resumeRoot, 'pass', { nextStep: m.next, standingAllowed: true, standingMode: resumeGate.mode, snap: snapshotShadowSafe(resumeGate.summary), hosted: hydratedResume?.hosted });
     }
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
-  };
-  if (fs.existsSync(file)) return resumeExistingManifest();
+  }
   if (own.includes('--voices') && flag('--extras')) {
     const parsedExtras = JSON.parse(readFile(flag('--extras'), 'extras')!) as Extra[];
     if (parsedExtras.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${parsedExtras.map(e => e.name).join(', ')}`);
@@ -892,16 +729,13 @@ function pass(): number {
   const effectivePlanArgs = hydratedPass.priorRounds > preHistory.priorRounds || hydratedPass.priorFull > preHistory.priorFull
     ? withPriorPlanArgs(planArgs, hydratedPass.priorRounds, hydratedPass.priorFull)
     : planArgs;
-  const planArgsForCall = flag('--diff-base') && !effectivePlanArgs.includes('--no-continuity-bounded')
-    ? [...effectivePlanArgs, '--no-continuity-bounded']
-    : effectivePlanArgs;
-  const text = runPlan('gstack-review-dispatch pass', base, planArgsForCall, false);
+  const text = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, false);
   if (text.stopLine) { process.stderr.write(text.stopLine + '\n'); return EXIT.fail; }
   if (text.status !== 0) { process.stdout.write(text.stdout ?? ''); process.stderr.write(text.stderr ?? ''); return EXIT.fail; }
-  const j = runPlan('gstack-review-dispatch pass', base, planArgsForCall, true);
+  const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string; error?: string; touched_gate?: true } | null; continuity_bounded_diff?: boolean; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; predecessor_tree?: string | null; predecessor_merge_base?: string | null; current_head?: string | null; current_tree?: string | null; current_merge_base?: string | null; carried_history?: { voice_covered?: boolean; native_voice_covered?: boolean } | null; decision?: { review_action?: string; verified_diff_base?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -959,152 +793,66 @@ function pass(): number {
   }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
-  const mergeBase = mergeBaseWith(base, root);
+  const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
-  const continuityPin = (() => {
-    if (explicitBase || p.next.readOnly || p.continuity_bounded_diff !== true || p.fix_range?.error || p.fix_range?.touched_gate || p.task_continuity?.status !== 'verified_changed' || p.task_continuity?.decision?.review_action !== 'targeted_diff_review') return undefined;
-    const cand = p.task_continuity.decision.verified_diff_base;
-    if (typeof cand !== 'string' || p.fix_range?.base !== cand) return undefined;
-    const expPredMb = typeof p.task_continuity.predecessor_merge_base === 'string' ? p.task_continuity.predecessor_merge_base.toLowerCase() : undefined;
-    const expCurMb = typeof p.task_continuity.current_merge_base === 'string' ? p.task_continuity.current_merge_base.toLowerCase() : undefined;
-    if (!expPredMb || !expCurMb || expPredMb !== expCurMb) return undefined;
-    const resolved = git(['rev-parse', '--verify', '--quiet', `${cand}^{commit}`])?.trim().toLowerCase();
-    const resolvedTree = resolved ? git(['rev-parse', '--verify', '--quiet', `${resolved}^{tree}`])?.trim().toLowerCase() : undefined;
-    const expTree = typeof p.task_continuity.predecessor_tree === 'string' ? p.task_continuity.predecessor_tree.toLowerCase() : undefined;
-    if (!resolved || !resolvedTree || !expTree || resolvedTree !== expTree) return undefined;
-    const verified = verifyContinuityRevisionPin(
-      root,
-      { base, head: p.task_continuity.current_head, tree: p.task_continuity.current_tree, mergeBase: expCurMb, diffBase: resolved, requireDiffBase: true },
-      'dispatch plan verification',
-    );
-    if (!verified.ok) return undefined;
-    return { diffBase: resolved, plannedHead: verified.head, plannedTree: verified.tree, plannedMb: verified.mergeBase };
-  })();
-  const continuityDiffBase = continuityPin?.diffBase;
-  const assertContinuityPinned = (phase: string) => {
-    if (!continuityPin) return;
-    const verified = verifyContinuityRevisionPin(
-      root,
-      { base, head: continuityPin.plannedHead, tree: continuityPin.plannedTree, mergeBase: continuityPin.plannedMb, diffBase: continuityPin.diffBase, requireDiffBase: true },
-      `dispatch ${phase}`,
-    );
-    if (!verified.ok) throw new BriefError(verified.reason);
-  };
-  const requested = explicitBase ?? continuityDiffBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
-  const ancStatus = !!requested && !!mergeBase && requested !== mergeBase
-    ? spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status
-    : 0;
-  const baseMerged = ancStatus === 1;
-  if (p.continuity_bounded_diff === true && (!continuityDiffBase || ancStatus !== 0)) {
-    throw new BriefError('continuity-bounded diff base failed dispatch verification or base moved since snapshot; rerun without continuity-bounded narrowing');
-  }
+  const requested = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
+  const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
   const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
   if (!diffBase) throw new BriefError(`no merge base between ${base} and HEAD`);
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
-  const voicesCovered = !continuityPin && planArgs.includes('--adversarial-ran');
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
-    voiceBase: mergeBase && diffBase !== mergeBase && !voicesCovered ? mergeBase : undefined,
+    voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
-  const pinnedHead = continuityPin?.plannedHead;
-  const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null, pinnedHead) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null, pinnedHead);
+  const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   if (p.citation) {
     if (m.diff_base !== p.citation.base || m.readers.length !== 1 || !m.readers[0]?.docs_only) throw new BriefError('citation correction lost mandatory full coverage');
     m.citation = p.citation;
   }
-  if (continuityPin) {
-    m.continuity_bounded_diff = true;
-    m.bound_head = continuityPin.plannedHead;
-    m.bound_tree = continuityPin.plannedTree;
-    m.bound_merge_base = continuityPin.plannedMb;
-  }
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
-  let resumedUnderLock = false;
-  const passExit = withOutDirLock(m.out, () => {
-    if (fs.existsSync(file)) {
-      resumedUnderLock = true;
-      return resumeExistingManifest();
+  if (needsRoundRecord) {
+    const admitted = recordDispatchedRound(root, process.env, {
+      out, passId: id, ledger: passLedger, merged: passMerged, base,
+      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
+    });
+    if (!admitted.ok) {
+      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
+      process.stdout.write(admitted.gate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
     }
-    const renderSnap = snapshotRenderArtifacts(m.out, passLedger, { removeNewOutDir: true });
-    const cleanupUnadmittedOut = () => renderSnap.rollback();
-    try {
-      if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
-      fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
-      assertContinuityPinned('pre-render');
-      settleExcerpts(m, pinnedHead);
-      const t = sectionTextsAll(ROOT);
-      const diffForPass = pinnedHead ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, pinnedHead) : branchDiff;
-      const stagedM: Manifest = { ...m, ledger: renderSnap.scratchLedger };
-      const renderedFirst = renderStage(stagedM, 'first', t, diffForPass);
-      const renderedSpec = renderStage(stagedM, 'specialists', t, diffForPass);
-      if (continuityPin) {
-        assertContinuityPinned('post-render');
-        for (const r of [...renderedFirst, ...renderedSpec]) {
-          if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== continuityPin.plannedTree) {
-            throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree; aborting before writing manifest`);
-          }
-        }
-      }
-      if (needsRoundRecord) {
-        const resolveDiffSha = (ref: string) => git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim().toLowerCase() || ref.toLowerCase();
-        const resolvedDiffBase = resolveDiffSha(m.diff_base);
-        const readerDiffBases = [...new Set(m.readers.map(r => resolveDiffSha(r.diff_base ?? m.diff_base)))];
-        const admitted = recordDispatchedRound(root, process.env, {
-          out, passId: id, ledger: passLedger, merged: passMerged, base, diffBase: resolvedDiffBase, readerDiffBases,
-          ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb, continuityBounded: true } : {}),
-          run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
-          hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
-        });
-        if (!admitted.ok) {
-          cleanupUnadmittedOut();
-          emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
-          process.stdout.write(admitted.gate.lines.join('\n') + '\n');
-          process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
-          return EXIT.refused;
-        }
-        if (admitted.gate.mode === 'resume') {
-          cleanupUnadmittedOut();
-          if (fs.existsSync(file)) {
-            resumedUnderLock = true;
-            return resumeExistingManifest();
-          }
-          throw new BriefError(`round admission returned resume without an existing manifest at ${file}; start a fresh pass`);
-        }
-        admittedMode = admitted.gate.mode;
-        admittedSummary = admitted.gate.summary;
-        for (const l of admitted.gate.lines) {
-          if (!planLines.includes(l)) planLines.push(l);
-          if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
-        }
-        if (admitted.round) {
-          m.round_id = admitted.round.id;
-          m.bound_head = admitted.round.head;
-          m.bound_tree = admitted.round.tree;
-          if (admitted.round.read_only) m.read_only = true;
-          if (admitted.round.convergence_mode) m.convergence_mode = true;
-          if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
-          if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
-        }
-      } else if (continuityPin) {
-        assertContinuityPinned('pre-manifest-write');
-      }
-      renderSnap.commitLedger();
-      writeManifest(file, m);
-      return EXIT.ok;
-    } catch (e) {
-      cleanupUnadmittedOut();
-      throw e;
+    admittedMode = admitted.gate.mode;
+    admittedSummary = admitted.gate.summary;
+    for (const l of admitted.gate.lines) {
+      if (!planLines.includes(l)) planLines.push(l);
+      if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
     }
-  });
-  if (passExit !== EXIT.ok || resumedUnderLock) return passExit;
+    if (admitted.round) {
+      m.round_id = admitted.round.id;
+      m.bound_head = admitted.round.head;
+      m.bound_tree = admitted.round.tree;
+      if (admitted.round.read_only) m.read_only = true;
+      if (admitted.round.convergence_mode) m.convergence_mode = true;
+      if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
+      if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
+    }
+  }
+  if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
+  fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
+  settleExcerpts(m);
+  const t = sectionTextsAll(ROOT);
+  renderStage(m, 'first', t, branchDiff);
+  renderStage(m, 'specialists', t, branchDiff);
+  writeManifest(file, m);
   emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
   process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
@@ -1126,59 +874,36 @@ function passStep(cmd: string): number {
   if (cmd === 'stage') {
     const stage = flag('--stage') as Stage | undefined;
     if (!stage || !STAGES.includes(stage)) { process.stderr.write(`gstack-review-dispatch stage: --stage ${STAGES.join('|')}\n`); return EXIT.usage; }
-    return withOutDirLock(m.out, () => {
-      const lockedM = readManifest(file);
-      assertPassLedgerDir(lockedM.out, lockedM.ledger);
-      const stageRoot = checkoutRoot();
-      const stagePin = assertContinuityManifestPinned(lockedM, stageRoot, `stage ${stage} pre-render`);
-      const isAudit = lockedM.next === 'audit';
-      const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, lockedM.base);
-      if (!isAudit && !hydratedStage) return EXIT.refused;
-      const stageGate = evaluateDispatchGate(stageRoot, process.env, {
-        kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: lockedM.base,
-        ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined, hosted: hydratedStage.hosted, prBody: hydratedStage.hosted?.prBody } : {}),
-      });
-      if (stageGate && !stageGate.allowed) {
-        if (!shouldSkipCapRefusalRecord(stageGate)) {
-          recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: lockedM.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
-        }
-        process.stdout.write(stageGate.lines.join('\n') + '\n');
-        process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
-        return EXIT.refused;
-      }
-      if (stagePin) assertContinuityManifestPinned(lockedM, stageRoot, `stage ${stage} post-gate`);
-      const pending = lockedM.readers.filter(r => r.stage === stage && r.state === 'planned');
-      const moved = slicesMoved(pending, stagePin?.head);
-      if (moved) throw new BriefError(`${moved}'s files changed since pass ${lockedM.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
-      const over = ceiling('gstack-review-dispatch stage', lockedM.base, lockedM.out, pending, lockedM.diff_base, (lockedM.review_exclude as PlanExclude) ?? null, stagePin?.head);
-      if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
-      const stageWorkdir = checkoutRoot();
-      for (const r of pending) {
-        if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? lockedM.diff_base)) delete r.docs_only;
-      }
-      const diffForStage = stagePin ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, stagePin.head) : branchDiff;
-      const stageSnap = snapshotRenderArtifacts(lockedM.out, lockedM.ledger);
-      let done: PassReader[];
-      try {
-        const stageM: Manifest = { ...lockedM, ledger: stageSnap.scratchLedger };
-        done = renderStage(stageM, stage, sectionTextsAll(ROOT), diffForStage);
-        if (stagePin) {
-          assertContinuityManifestPinned(lockedM, stageRoot, `stage ${stage} post-render`);
-          for (const r of done) {
-            if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== stagePin.tree) {
-              throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree during stage ${stage}`);
-            }
-          }
-        }
-        stageSnap.commitLedger();
-      } catch (e) {
-        stageSnap.rollback();
-        throw e;
-      }
-      writeManifest(file, lockedM);
-      process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(lockedM, r))].join('\n') + '\n');
-      return EXIT.ok;
+    assertPassLedgerDir(m.out, m.ledger);
+    const stageRoot = checkoutRoot();
+    const isAudit = m.next === 'audit';
+    const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
+    if (!isAudit && !hydratedStage) return EXIT.refused;
+    const stageGate = evaluateDispatchGate(stageRoot, process.env, {
+      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: m.base,
+      ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined, hosted: hydratedStage.hosted, prBody: hydratedStage.hosted?.prBody } : {}),
     });
+    if (stageGate && !stageGate.allowed) {
+      if (!shouldSkipCapRefusalRecord(stageGate)) {
+        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: m.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+      }
+      process.stdout.write(stageGate.lines.join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
+    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
+    const moved = slicesMoved(pending);
+    if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
+    const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
+    if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+    const stageWorkdir = checkoutRoot();
+    for (const r of pending) {
+      if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
+    }
+    const done = renderStage(m, stage, sectionTextsAll(ROOT), branchDiff);
+    writeManifest(file, m);
+    process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
+    return EXIT.ok;
   }
   if (cmd === 'retry') {
     if (m.citation) throw new BriefError('citation correction is the final review; no retry');
@@ -1267,8 +992,6 @@ function resumeStage(): number {
   const file = flag('--manifest');
   const readerName = flag('--reader');
   if (!file || !readerName) { process.stderr.write('gstack-review-dispatch resume: --manifest <file> --reader <reader> is required\n'); return EXIT.usage; }
-  const peekOut = readManifest(file).out;
-  return withOutDirLock(peekOut, () => {
   const m = readManifest(file);
   const check = validateStageResume({ manifest: m, reader: readerName, workdir: checkoutRoot() });
   if (!check.ok) {
@@ -1282,12 +1005,11 @@ function resumeStage(): number {
     }
     throw new BriefError(check.message);
   }
-  const resumeRoot = checkoutRoot();
-  const resumePin = assertContinuityManifestPinned(m, resumeRoot, 'resume pre-render');
   if (check.alreadyBound) {
     process.stdout.write(`STAGE_RESUME: already_bound reader=${check.reader.reader} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}\n`);
     return EXIT.ok;
   }
+  const resumeRoot = checkoutRoot();
   const hydrated = hydrateOrRefuse('resume', resumeRoot, m.base);
   if (!hydrated) return EXIT.refused;
   const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
@@ -1310,11 +1032,10 @@ function resumeStage(): number {
     process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
-  if (resumePin) assertContinuityManifestPinned(m, resumeRoot, 'resume post-gate');
   const r = check.reader;
-  const moved = slicesMoved([r], resumePin?.head);
+  const moved = slicesMoved([r]);
   if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices; start a fresh pass`);
-  const over = ceiling('gstack-review-dispatch resume', m.base, m.out, [r], m.diff_base, (m.review_exclude as PlanExclude) ?? null, resumePin?.head);
+  const over = ceiling('gstack-review-dispatch resume', m.base, m.out, [r], m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
   // Retire any open prior rendered episode (NOT_SENT / NOT_COLLECTED) so ledger verify() marks it SUPERSEDED once re-rendered, while preserving any collected outputs or mismatches.
   const ledgerEvents = readLedger(m.ledger);
@@ -1331,45 +1052,26 @@ function resumeStage(): number {
     process.stdout.write(`STAGE_RESUME: already_rendered reader=${r.reader} tree=${check.tree}\n${readerLine(m, r)}\n`);
     return EXIT.ok;
   }
-  const resumeSnap = snapshotRenderArtifacts(m.out, m.ledger);
-  try {
-    // Stage brief generation + post-render continuity pin against a scratch ledger before writing any
-    // episode-retiring events (cancelled / stage-resumed / rendered) to the real append-only pass ledger.
-    const rStaged: PassReader = structuredClone(r);
-    delete rStaged.file; delete rStaged.sha256; delete rStaged.bytes; delete rStaged.chunks; delete rStaged.findings_sha256; delete rStaged.tree; delete rStaged.path; delete rStaged.output; delete rStaged.error; delete rStaged.state_at;
-    if (rStaged.docs_only && !outsideDocsScopeAt(checkoutRoot(), rStaged.diff_base ?? m.diff_base)) delete rStaged.docs_only;
-    rStaged.state = 'planned';
-    rStaged.resume_attempts = check.attempt;
-    const diffForResume = resumePin ? (b: string, reader?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, reader, resumePin.head) : branchDiff;
-    renderReader({ ...m, ledger: resumeSnap.scratchLedger }, rStaged, sectionTextsAll(ROOT), diffForResume);
-    if (resumePin) {
-      assertContinuityManifestPinned(m, resumeRoot, 'resume post-render');
-      if (!rStaged.tree || rStaged.tree.split(/\s+/)[0]?.toLowerCase() !== resumePin.tree) {
-        throw new BriefError(`continuity-bounded reader ${rStaged.reader} rendered against drifted tree during resume`);
+  if (lastRenderIdx >= 0) {
+    const inside = ledgerEvents.slice(lastRenderIdx + 1).filter(e => e.reader === r.reader);
+    const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
+      || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
+    if (!hasTerminal) {
+      const retired = withFileLock(canonicalPath(m.ledger), () =>
+        recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`)
+      );
+      if (!retired.ok) {
+        throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
       }
     }
-    resumeSnap.commitLedger(() => {
-      const freshEvents = readLedger(m.ledger);
-      const freshLastRenderIdx = freshEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === r.reader ? i : last), -1);
-      if (freshLastRenderIdx >= 0) {
-        const inside = freshEvents.slice(freshLastRenderIdx + 1).filter(e => e.reader === r.reader);
-        const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
-          || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
-        if (!hasTerminal) {
-          const retired = recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`);
-          if (!retired.ok) {
-            throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
-          }
-        }
-      }
-      appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
-    });
-    for (const k of Object.keys(r) as (keyof PassReader)[]) delete r[k];
-    Object.assign(r, rStaged);
-  } catch (e) {
-    resumeSnap.rollback();
-    throw e;
   }
+  // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
+  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at;
+  if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
+  r.state = 'planned';
+  r.resume_attempts = check.attempt;
+  appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
+  renderReader(m, r, sectionTextsAll(ROOT), branchDiff);
   writeManifest(file, m);
   process.stdout.write([
     `STAGE_RESUME: reader=${r.reader} stage=${r.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
@@ -1377,7 +1079,6 @@ function resumeStage(): number {
     `BRIEF: reader=${r.reader} sha256=${r.sha256} bytes=${r.bytes} file=${r.file}`,
   ].join('\n') + '\n');
   return EXIT.ok;
-  });
 }
 
 function program(): number {
