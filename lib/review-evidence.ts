@@ -4,7 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { branchKey } from './approval-record';
-import { ledgerBlockers, readerKey, readLedger, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, mayBeUnavailable, readerKey, readLedger, verify as verifyReviewLedger } from './review-ledger';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
@@ -536,8 +536,9 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`));
   }
   const verified = verifyReviewLedger(ledgerFile);
-  const hasActiveBriefFailure = verified.rows.some(r => r.kind === 'BRIEF' && (r.status === 'CANCELLED' || r.status === 'UNAVAILABLE'));
-  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.unavailable > 0 || hasActiveBriefFailure) {
+  const unavailableReaders = verified.rows.filter(r => r.kind === 'BRIEF' && r.status === 'UNAVAILABLE').map(r => r.reader);
+  const hasActiveBriefFailure = verified.rows.some(r => r.kind === 'BRIEF' && (r.status === 'CANCELLED' || (r.status === 'UNAVAILABLE' && !mayBeUnavailable(r.reader))));
+  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || hasActiveBriefFailure) {
     const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} is incomplete or tampered (${badRows.join(', ') || `briefs=${verified.briefs}`})`));
   }
@@ -554,6 +555,23 @@ function deriveFromVerifiedManifest(
   const requiredReaders = activeReaders.filter(r => isVoicesSkill ? r.stage === 'voices' : (r.stage !== 'voices' || r.state !== 'planned'));
   if (requiredReaders.length === 0) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: no active readers for ${skillName}`));
+  }
+  const hasActiveOutsideMatch = verified.rows.some(r =>
+    r.kind === 'BRIEF' && r.status === 'MATCH' && mayBeUnavailable(r.reader)
+    && requiredReaders.some(req => req.reader === r.reader || String(req.role) === 'outside-voice'),
+  );
+  const hasUnavailableOutsideInRequired = !hasActiveOutsideMatch && unavailableReaders.some(u =>
+    mayBeUnavailable(u) && requiredReaders.some(r => r.reader === u || String(r.role) === 'outside-voice'),
+  );
+  if (hasUnavailableOutsideInRequired) {
+    const claimsCompletedOutside = skillName === 'codex-review'
+      || skillName === 'outside-voice'
+      || rec.outside_status === 'completed'
+      || (rec.outside_status !== 'unavailable' && rec.status !== 'unavailable' && rec.completed !== false)
+      || rec.source === 'codex';
+    if (claimsCompletedOutside) {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has outside-voice:UNAVAILABLE; cannot certify completed outside coverage for ${skillName}`));
+    }
   }
   let renderedTree: string | null = null;
   const requiredLedgerKeys = new Set<string>();

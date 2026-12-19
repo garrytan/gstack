@@ -20,7 +20,7 @@ import { isUnstartedZeroReaderManifest, updateLedgerFileJson, type BranchLedgerF
 import { isOpenFinding } from './headless-artifacts';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { withCollectedFindings } from './review-evidence';
-import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, mayBeUnavailable, verify as verifyReviewLedger } from './review-ledger';
 import { spawnSync } from './spawn-sync';
 import { isRetiredChildLedger, mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
@@ -135,8 +135,8 @@ function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>):
   if (!fs.existsSync(ledger)) return false;
   try {
     const verified = verifyReviewLedger(ledger);
-    if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.unavailable > 0) return false;
-    if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || row.status === 'UNAVAILABLE'))) return false;
+    if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
+    if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))))) return false;
     const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
     let lastJudgeIdx = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }

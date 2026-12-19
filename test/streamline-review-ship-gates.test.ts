@@ -4430,4 +4430,154 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(live.live).toBeUndefined();
     }
   }, 60_000);
+
+  test('Pass 28 regressions: cross-stage duplicate_of into excluded Step 9 finding never drops Step 11 CRITICAL, outside-voice UNAVAILABLE admits native adversarial-review while refusing completed outside claims, read_only blockers block stop clearing, and cmdResume/cmdReconcile persist before pointMarker', () => {
+    // 1. Cross-stage duplicate_of from Step 11 CRITICAL into excluded Step 9 INFORMATIONAL promoted to CRITICAL still refuses clean Step 11 row
+    {
+      const f1 = makeRepo('feat/pass28-cross-dup');
+      const c1 = f1.commitFiles({ 'src/dup.ts': 'export const dup = 1;\n' }, 'feat: dup');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p28-dup');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const spB = path.join(outDir, 'sp.brief.md');
+      const ovB = path.join(outDir, 'ov.brief.md');
+      fs.writeFileSync(spB, 'SP brief\n');
+      fs.writeFileSync(ovB, 'OV brief\n');
+      const spSha = promptHash('SP brief\n');
+      const ovSha = promptHash('OV brief\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'specialist', file: spB, sha256: spSha, tree: tLine });
+      expect(recordSent(ledger, 'specialist', 'SP brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const spOut = path.join(outDir, 'sp.out.txt');
+      const spBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\n${JSON.stringify({ severity: 'INFORMATIONAL', path: 'src/dup.ts', line: 1, category: 'bug', summary: 'minor note', fix: 'check' })}\n`;
+      fs.writeFileSync(spOut, spBody);
+      const spCol = collectLedger(ledger, 'specialist', spBody, merged, spOut);
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovB, sha256: ovSha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice', 'OV brief\n', { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOut = path.join(outDir, 'ov.out.txt');
+      const ovBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=1 at=src/dup.ts:1\n${JSON.stringify({ severity: 'CRITICAL', path: 'src/dup.ts', line: 1, category: 'bug', summary: 'actually critical', fix: 'fix' })}\n`;
+      fs.writeFileSync(ovOut, ovBody);
+      const ovCol = collectLedger(ledger, 'outside-voice', ovBody, merged, ovOut);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      const jRows = [
+        { id: spCol.lines[0]!.id, action: 'keep' as const, severity: 'CRITICAL' as const, reason: 'promoted by outside voice' },
+        { id: ovCol.lines[0]!.id, action: 'fold' as const, severity: 'CRITICAL' as const, duplicate_of: spCol.lines[0]!.id, reason: 'same locus as specialist' },
+      ];
+      fs.writeFileSync(jFile, jRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(ledger, [...spCol.lines, ...ovCol.lines], jRows, jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [
+          { reader: 'specialist', role: 'specialist', stage: 'specialists', state: 'collected', sha256: spSha, tree: tLine },
+          { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha, tree: tLine },
+        ],
+      }, null, 2));
+      const tok = runBin(f1.repo, 'gstack-review-log', ['--start', 'codex-review'], f1.env).stdout.trim();
+      const fin = runBin(f1.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'codex-review', status: 'clean', findings: [] })], f1.env);
+      expect(fin.status).not.toBe(0);
+      expect(fin.stdout + fin.stderr).toContain('REVIEW_STATUS_MISMATCH');
+    }
+
+    // 2. outside-voice UNAVAILABLE allows native adversarial-review with outside_status:'unavailable' while rejecting completed outside claims
+    {
+      const f2 = makeRepo('feat/pass28-unavail-native');
+      const c1 = f2.commitFiles({ 'src/un.ts': 'export const un = 1;\n' }, 'feat: un');
+      const outDir = path.join(f2.stateRoot, 'ship-runs', 'p28-unavail');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f2.repo}`;
+      const anB = path.join(outDir, 'an.brief.md');
+      const ovB = path.join(outDir, 'ov.brief.md');
+      fs.writeFileSync(anB, 'AN brief\n');
+      fs.writeFileSync(ovB, 'OV brief\n');
+      const anSha = promptHash('AN brief\n');
+      const ovSha = promptHash('OV brief\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'adversarial-native', file: anB, sha256: anSha, tree: tLine });
+      expect(recordSent(ledger, 'adversarial-native', 'AN brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const anOut = path.join(outDir, 'an.out.txt');
+      const anBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(anOut, anBody);
+      fs.writeFileSync(merged, '');
+      collectLedger(ledger, 'adversarial-native', anBody, merged, anOut);
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovB, sha256: ovSha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice', 'OV brief\n', { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOut = path.join(outDir, 'ov.out.txt');
+      fs.writeFileSync(ovOut, 'provider outage\n');
+      expect(runBin(f2.repo, 'gstack-review-dispatch', ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', ovOut, '--merged', merged, '--unavailable', 'provider outage'], f2.env).status).toBe(0);
+      const jFile2 = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile2, '');
+      expect(recordJudgment(ledger, [], [], jFile2, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [
+          { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: anSha, tree: tLine },
+          { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha, tree: tLine },
+        ],
+      }, null, 2));
+      const tokBad = runBin(f2.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f2.env).stdout.trim();
+      const bad = runBin(f2.repo, 'gstack-review-log', ['--finish', tokBad, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', outside_status: 'completed' })], f2.env);
+      expect(bad.status).not.toBe(0);
+      expect(bad.stdout + bad.stderr).toContain('UNAVAILABLE');
+      const ok = runBin(f2.repo, 'gstack-review-log', ['--finish', tokBad, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', outside_status: 'unavailable', outside_provider: 'host-subagent' })], f2.env);
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+    }
+
+    // 3. read_only verification blockers at C2 prevent a clean full pass at C2 from clearing a C1 ancestor stop and persist in readBranchRoundSummary
+    {
+      const f3 = makeRepo('feat/pass28-ro-stop');
+      const c1 = f3.commitFiles({ 'src/ro.ts': 'export const ro = 1;\n' }, 'feat: ro1');
+      const c2 = f3.commitFiles({ 'src/ro.ts': 'export const ro = 2;\n' }, 'feat: ro2');
+      const sum0 = readBranchRoundSummary(f3.repo, f3.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/pass28-ro-stop', slug: sum0.slug,
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'cap-refusal', reason: 'cap reached', rounds: 2, cap: 2, unresolved_blockers: ['src/ro.ts:1:old'], evidence_paths: [] }],
+        rounds: [
+          { id: 'ro1', pass_id: 'p1-ro', round_kind: 'full', read_only: true, source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: '2026-12-18T10:01:00.000Z', completed_at: '2026-12-18T10:02:00.000Z', status: 'issues_found', blocking_open: ['src/ro.ts:2:still-open'], evidence_paths: [] },
+          { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: '2026-12-18T10:03:00.000Z', completed_at: '2026-12-18T10:04:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+      }, null, 2));
+      const sum3 = readBranchRoundSummary(f3.repo, f3.env, { base: 'main' })!;
+      expect(sum3.unresolved_blockers).toContain('src/ro.ts:1:old');
+      expect(sum3.unresolved_blockers).toContain('src/ro.ts:2:still-open');
+      const cap3 = unresolvedCapStopAt(f3.repo, f3.env, { head: c2.head, tree: c2.tree, base: 'main' });
+      expect(cap3.blocked).toBe(true);
+    }
+
+    // 4. cmdResume persists cleared superseded_by BEFORE pointMarker so active unreturned capped child ledger is preserved in marker
+    {
+      const f4 = makeRepo('feat/pass28-resume-child');
+      f4.commitFiles({ 'src/rc.ts': 'export const rc = 1;\n' }, 'feat: rc1');
+      const rec1 = path.join(f4.root, 'rec1.md');
+      const rec2 = path.join(f4.root, 'rec2.md');
+      const recBody = '# Run\n\n## Release\n\n## Decisions\n\n## Reviews\n\n## Checks\n\n## Documentation\n\n## Next steps\n';
+      fs.writeFileSync(rec1, recBody);
+      fs.writeFileSync(rec2, recBody);
+      const st1 = runBin(f4.repo, 'gstack-ship-budget', ['start', '--record', rec1, '--token-cap', '50M', '--reading', '1000'], f4.env);
+      expect(st1.status, st1.stdout + st1.stderr).toBe(0);
+      const run1 = /BUDGET_RUN: id=(\S+)/.exec(st1.stdout)![1]!;
+      const ho = runBin(f4.repo, 'gstack-ship-budget', ['handoff', '--run', run1, '--from', '9', '--to', '11', '--base', 'main', '--reading', '2000'], f4.env);
+      expect(ho.status, ho.stdout + ho.stderr).toBe(0);
+      const handoffFile = /HANDOFF:\s+(\S+)/.exec(ho.stdout)![1]!;
+      const vh = runBin(f4.repo, 'gstack-ship-budget', ['verify-handoff', '--in', handoffFile, '--reading', '100'], f4.env);
+      expect(vh.status, vh.stdout + vh.stderr).toBe(0);
+      const childLedger = /BUDGET_RUN: id=\S+ ledger=(\S+)/.exec(vh.stdout)![1]!;
+      // Start a superseding run on rec1 (sets superseded_by on run1 while child is still unreturned)
+      const st2 = runBin(f4.repo, 'gstack-ship-budget', ['start', '--record', rec1, '--token-cap', '50M', '--reading', '3000'], f4.env);
+      expect(st2.status, st2.stdout + st2.stderr).toBe(0);
+      // Now restore run1's marker entry for childLedger and resume --run run1 -> pointMarker MUST see cleared superseded_by on disk and keep childLedger!
+      const sum4 = readBranchRoundSummary(f4.repo, f4.env, { base: 'main' })!;
+      const marker4 = path.join(path.dirname(sum4.review_log), 'feat-pass28-resume-child-ship-budget.json');
+      const m4Before = JSON.parse(fs.readFileSync(marker4, 'utf8'));
+      fs.writeFileSync(marker4, JSON.stringify({ ...m4Before, custom_ledgers: [childLedger] }) + '\n');
+      const res1 = runBin(f4.repo, 'gstack-ship-budget', ['resume', '--run', run1, '--reading', '4000'], f4.env);
+      expect(res1.status, res1.stdout + res1.stderr).toBe(0);
+      const m4After = JSON.parse(fs.readFileSync(marker4, 'utf8'));
+      expect(m4After.custom_ledgers).toContain(childLedger);
+    }
+  }, 60_000);
 });

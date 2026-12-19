@@ -516,7 +516,7 @@ export function collectUnclearedAncestorStopBlockers(
     const cached = blockerAtCache.get(key);
     if (cached !== undefined) return cached;
     const hit = mergedRounds.some((m) => {
-      if (!isAuthoritativeForChannel(m, env) || m.read_only) return false;
+      if (!isAuthoritativeForChannel(m, env)) return false;
       const mRec = m as Record<string, any>;
       if (mRec.source === "stop") return false;
       if (m.head.toLowerCase() !== hl || (tl && m.tree.toLowerCase() !== tl)) return false;

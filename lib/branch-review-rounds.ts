@@ -28,7 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isSameHeadStopCleared, isStopPermanentWithLedger, isStrictAncestorStopClearedBy } from './review-convergence-voices';
-import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, mayBeUnavailable, verify as verifyReviewLedger } from './review-ledger';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -546,8 +546,8 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if (!hasLedger || !r.ledger) return false;
     try {
       const verified = verifyReviewLedger(r.ledger);
-      if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || verified.unavailable > 0) return false;
-      return !verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || row.status === 'UNAVAILABLE'));
+      if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
+      return !verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))));
     } catch {
       return false;
     }
@@ -1312,6 +1312,11 @@ export function readBranchRoundSummary(
     for (const b of r.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
     if (r.unlocated_blocking && r.head === targetHead && (!targetTree || r.tree === targetTree)) postSubstantiveUnlocated = true;
   }
+  for (const r of authCompleted) {
+    if (!r.read_only || r.source === 'stop' || r.head !== targetHead || (targetTree && r.tree !== targetTree)) continue;
+    for (const b of r.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
+    if (r.unlocated_blocking) postSubstantiveUnlocated = true;
+  }
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
   const resolveCommitForSummary = (c: string) => resolveCommit(cwd, c, '');
@@ -1323,8 +1328,7 @@ export function readBranchRoundSummary(
     const cached = sameHeadBlockerCache.get(key);
     if (cached !== undefined) return cached;
     const hit = authCompleted.some(m =>
-      !m.read_only
-      && m.source !== 'stop'
+      m.source !== 'stop'
       && m.head === hl
       && (!tl || m.tree === tl)
       && (Boolean(m.unlocated_blocking) || m.blocking_open.length > 0),
@@ -3290,8 +3294,7 @@ export function unresolvedCapStopAt(
       const hl = h.toLowerCase();
       const tl = t.toLowerCase();
       return authCompletedAtCap.some(m =>
-        !m.read_only
-        && m.source !== 'stop'
+        m.source !== 'stop'
         && m.head === hl
         && (!tl || m.tree === tl)
         && (Boolean(m.unlocated_blocking) || m.blocking_open.length > 0),

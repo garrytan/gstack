@@ -696,14 +696,15 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
       l.cap = to;
     }
     const was = l.stopped;
+    if (l.marker) parseBudgetMarker(l.marker);
     delete l.stopped;
     const taken = l.superseded_by ? supersedeSuccessor(l, ctx.env) : [];
     delete l.superseded_by;
     if (was?.reason === 'past_100_minutes') l.clock_from = new Date().toISOString();
-    pointMarker(l.marker, l);
-    return [...taken, `BUDGET_RUN: id=${l.run} ledger=${l.file}`, `RESUMED: from=${was ? `Step ${was.step} (${was.reason})` : 'running'}`, ...(was?.reason === 'past_100_minutes' ? [`CLOCK: restarted at ${l.clock_from} (observational elapsed clock restarted)`] : []), budgetLine(l, { call: null, next: was?.next ?? '-', projected: 0, verdict: 'continue' })];
+    return { ledger: { ...l }, out: [...taken, `BUDGET_RUN: id=${l.run} ledger=${l.file}`, `RESUMED: from=${was ? `Step ${was.step} (${was.reason})` : 'running'}`, ...(was?.reason === 'past_100_minutes' ? [`CLOCK: restarted at ${l.clock_from} (observational elapsed clock restarted)`] : []), budgetLine(l, { call: null, next: was?.next ?? '-', projected: 0, verdict: 'continue' })] };
   });
-  return { stdout: [...lines, ...out], exit: 0 };
+  pointMarker(out.ledger.marker, out.ledger);
+  return { stdout: [...lines, ...out.out], exit: 0 };
 }
 
 /**

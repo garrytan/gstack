@@ -992,10 +992,28 @@ export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<stri
   if (verdict?.ok === true) {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
-    for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
+    const judgedLines = jsonLines(text, String(verdict.judged)) as JudgedLine[];
+    const judgedById = new Map(judgedLines.map(j => [j.id, j]));
+    const isExcludedTarget = (id: string): boolean =>
+      excludedIds.has(id) || (Boolean(allowedReaders && excludePriorLeadAdditions) && !ranks.has(id) && priorLeadBlockingIds.has(id));
+    for (const j of judgedLines) {
       if (excludedIds.has(j.id)) continue;
       if (allowedReaders && excludePriorLeadAdditions && !ranks.has(j.id) && priorLeadBlockingIds.has(j.id)) continue;
-      if (j.duplicate_of) { ranks.delete(j.id); continue; }
+      if (j.duplicate_of) {
+        let targetId = j.duplicate_of;
+        const seenDup = new Set<string>([j.id]);
+        while (targetId && !seenDup.has(targetId)) {
+          seenDup.add(targetId);
+          const next = judgedById.get(targetId)?.duplicate_of;
+          if (!next) break;
+          targetId = next;
+        }
+        if (!isExcludedTarget(targetId)) { ranks.delete(j.id); continue; }
+        const target = judgedById.get(targetId);
+        ranks.set(j.id, Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0, rank(target?.severity) ?? 0));
+        if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? '') ?? lineLocus(target?.reason ?? ''));
+        continue;
+      }
       const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', rank(j.severity) ?? 0));
       ranks.set(j.id, dismissed ? rank(j.severity) ?? 0 : Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0));
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));

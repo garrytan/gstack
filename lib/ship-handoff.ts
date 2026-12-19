@@ -295,7 +295,7 @@ export function parseReturn(text: string): { handoff: string; status: string; to
 
 export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['run', 'record', 'return', 'handoff', 'reading', 'credits', 'prior-reading']);
-  return mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
+  const res = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     const retFile = str(o, 'return');
     const text = retFile && fs.existsSync(retFile) ? fs.readFileSync(retFile, 'utf8') : undefined;
     const parsed = text ? parseReturn(text) : undefined;
@@ -304,7 +304,7 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     if (!h) throw usageError(`no handoff ${sha ?? '(none named)'} in run ${l.run}; pass --return <file> or --handoff <sha256>`);
     const exitFor = (s: string | undefined) => (s === 'complete' ? 0 : 3);
     if (h.reconciled_at) {
-      return { stdout: [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${h.child_used} (already reconciled at ${h.reconciled_at}; nothing charged twice)`, budgetLine(l, { call: null, next: '-', projected: 0, verdict: 'continue' })], exit: exitFor(h.status) };
+      return { outcome: { stdout: [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${h.child_used} (already reconciled at ${h.reconciled_at}; nothing charged twice)`, budgetLine(l, { call: null, next: '-', projected: 0, verdict: 'continue' })], exit: exitFor(h.status) }, post: null as null | { childLedgers: string[]; reconciledAt: string; run: string; marker?: string; ledger: Ledger } };
     }
     const own = !parsed && fs.existsSync(h.return_file) ? parseReturn(fs.readFileSync(h.return_file, 'utf8')) : undefined;
     const ret = parsed ?? (own?.handoff === h.sha ? own : undefined);
@@ -319,18 +319,21 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     h.reconciled_at = new Date().toISOString();
     if (h.status !== 'complete') l.stopped = { at: h.reconciled_at, reason: `child_${h.status}`, step: h.from, next: h.from };
     else if (l.stopped?.reason.startsWith('child_')) delete l.stopped;
-    for (const cf of h.child_ledgers ?? []) {
-      try {
-        fs.lstatSync(cf);
-        mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = h.reconciled_at; if (!c.superseded_by) c.superseded_by = l.run; });
-      } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
-    }
-    pointMarker(l.marker, l);
     const after = SHIP_STEPS[SHIP_STEPS.indexOf(h.to as any) + 1] ?? '-';
     const lines = [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${childUsed}`, budgetLine(l, { call, next: h.status === 'complete' ? after : h.from, projected: 0, verdict: h.status === 'complete' ? 'continue' : 'stop' })];
     if (h.status !== 'complete') lines.push(`NEXT: the child returned ${h.status}; regenerate the handoff (gstack-ship-budget handoff --run ${l.run} --from ${h.from} --to ${h.to} --base origin/<base>) or stop. Every check refuses until a regenerated child reconciles complete or the owner resumes (gstack-ship-budget resume --record ${l.record})`);
-    return { stdout: lines, exit: exitFor(h.status) };
+    return { outcome: { stdout: lines, exit: exitFor(h.status) }, post: { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } } };
   });
+  if (res.post) {
+    for (const cf of res.post.childLedgers) {
+      try {
+        fs.lstatSync(cf);
+        mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = res.post!.reconciledAt; if (!c.superseded_by) c.superseded_by = res.post!.run; });
+      } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+    }
+    pointMarker(res.post.marker, res.post.ledger);
+  }
+  return res.outcome;
 }
 
 /** Explicit permissions for a headless child (build-spec r2 item 7, M1): edits and the shell, nothing broader. */
