@@ -11,6 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { recordDispatchedRound } from '../../lib/branch-review-rounds';
+import { checkReviewedTree, promptHash } from '../../lib/review-brief-check';
+import { appendEvent, collect, recordJudgment, recordSent, verify } from '../../lib/review-ledger';
 
 export const ROOT = path.resolve(import.meta.dir, '../..');
 export const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -26,6 +28,7 @@ export interface ContinuityFixture {
   commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
   logReview: (row: Record<string, unknown>, skill?: string, startArgs?: string[]) => void;
   seedDispatchedRound: (base?: string, passId?: string) => { out: string; mb: string };
+  completeDispatchedPass: (outDir: string) => void;
   head: () => string;
   tree: () => string;
 }
@@ -125,15 +128,95 @@ export function createContinuityHarness() {
     const seedDispatchedRound = (base = 'main', passId = 'p1') => {
       const out = mkTmp('cbc-seed-dispatch-');
       const mb = git('merge-base', base, 'HEAD').toLowerCase();
+      const curHead = head();
+      const curTree = tree();
+      const realWorkdir = fs.realpathSync(dir);
+      const treeLine = `${curTree} ${realWorkdir}`;
+      const ledgerPath = path.join(out, 'review-ledger.jsonl');
+      const mergedPath = path.join(out, 'merged.jsonl');
+      const judgedPath = path.join(out, 'judged.jsonl');
       const res = recordDispatchedRound(dir, env, {
-        out, passId, ledger: path.join(out, 'review-ledger.jsonl'), merged: path.join(out, 'merged.jsonl'),
+        out, passId, ledger: ledgerPath, merged: mergedPath,
         base, diffBase: mb, readerDiffBases: [mb], nextStep: 'full',
       });
       expect(res.ok, res.ok ? '' : String(res.gate.reason)).toBe(true);
+      const briefsDir = path.join(out, 'briefs');
+      const outFilesDir = path.join(out, 'out');
+      fs.mkdirSync(briefsDir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(outFilesDir, { recursive: true, mode: 0o700 });
+      const briefPath = path.join(briefsDir, 'specialist-batched.prompt.md');
+      const briefText = `# Seeded specialist-batched brief\ndiff_base=${mb}\ntree=${treeLine}\n`;
+      fs.writeFileSync(briefPath, briefText, { mode: 0o600 });
+      const briefSha = promptHash(briefText);
+      fs.writeFileSync(mergedPath, '', { mode: 0o600 });
+      fs.writeFileSync(judgedPath, '', { mode: 0o600 });
+      appendEvent(ledgerPath, {
+        event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', name: null,
+        file: briefPath, sha256: briefSha, bytes: Buffer.byteLength(briefText),
+        pass: passId, stage: 'specialists', workdir: realWorkdir, tree: treeLine, diff_base: mb, verdict: 1,
+      });
+      const sentRes = recordSent(ledgerPath, 'specialist-batched', briefText);
+      expect(sentRes.ok).toBe(true);
+      const outputPath = path.join(outFilesDir, 'specialist-batched.txt');
+      const outputText = `REVIEWED_TREE: ${treeLine}\nNO FINDINGS\nVERDICT: 0\n`;
+      fs.writeFileSync(outputPath, outputText, { mode: 0o600 });
+      const col = collect(ledgerPath, 'specialist-batched', outputText, mergedPath, outputPath, undefined, checkReviewedTree(outputText, treeLine));
+      expect(col.review).toBe(true);
+      const j = recordJudgment(ledgerPath, [], [], judgedPath, mergedPath);
+      expect(j.ok).toBe(true);
+      expect(verify(ledgerPath).clean).toBe(true);
+      fs.writeFileSync(path.join(out, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: passId, out, ledger: ledgerPath, merged: mergedPath, base, diff_base: mb,
+        bound_head: curHead, bound_tree: curTree, next: 'full',
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', file: briefPath, sha256: briefSha, tree: treeLine, output: outputPath }],
+      }, null, 2) + '\n', { mode: 0o600 });
       return { out, mb };
     };
 
-    return { bare, dir, state, env, git, run, runViaPath, commitFile, logReview, seedDispatchedRound, head, tree };
+    const completeDispatchedPass = (outDir: string) => {
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      let mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      const allActive = (mf.readers as Array<Record<string, any>>).filter(r => !r.quarantined);
+      const hasNonVoice = allActive.some(r => r.stage !== 'voices' && r.role !== 'outside-voice' && r.role !== 'adversarial-native');
+      const targetFilter = (r: Record<string, any>) =>
+        !r.quarantined && (!hasNonVoice || (r.stage !== 'voices' && r.role !== 'outside-voice' && r.role !== 'adversarial-native'));
+      const plannedStages = [...new Set(
+        (mf.readers as Array<Record<string, any>>)
+          .filter(r => targetFilter(r) && r.state === 'planned')
+          .map(r => String(r.stage)),
+      )];
+      for (const stg of plannedStages) {
+        const sr = run('gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', stg]);
+        expect(sr.status, String(sr.stderr)).toBe(0);
+      }
+      mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      const outFilesDir = path.join(outDir, 'out');
+      fs.mkdirSync(outFilesDir, { recursive: true, mode: 0o700 });
+      const mergedPath = String(mf.merged || path.join(outDir, 'merged.jsonl'));
+      const judgedPath = path.join(outDir, 'judged.jsonl');
+      if (!fs.existsSync(mergedPath)) fs.writeFileSync(mergedPath, '', { mode: 0o600 });
+      fs.writeFileSync(judgedPath, '', { mode: 0o600 });
+      for (const r of mf.readers as Array<Record<string, any>>) {
+        if (!targetFilter(r)) continue;
+        const briefText = fs.readFileSync(String(r.file), 'utf8');
+        const sentRes = recordSent(String(mf.ledger), String(r.reader), briefText);
+        expect(sentRes.ok).toBe(true);
+        const safeName = String(r.reader).replace(/[^a-zA-Z0-9._-]/g, '_');
+        const outTxt = path.join(outFilesDir, `${safeName}.txt`);
+        const outBody = `REVIEWED_TREE: ${String(r.tree)}\nNO FINDINGS\nVERDICT: 0\n`;
+        fs.writeFileSync(outTxt, outBody, { mode: 0o600 });
+        const col = collect(String(mf.ledger), String(r.reader), outBody, mergedPath, outTxt, undefined, checkReviewedTree(outBody, String(r.tree)));
+        expect(col.review).toBe(true);
+        r.state = 'collected';
+        r.output = outTxt;
+      }
+      const j = recordJudgment(String(mf.ledger), [], [], judgedPath, mergedPath);
+      expect(j.ok).toBe(true);
+      fs.writeFileSync(mfPath, JSON.stringify(mf, null, 2) + '\n', { mode: 0o600 });
+      expect(verify(String(mf.ledger)).clean).toBe(true);
+    };
+
+    return { bare, dir, state, env, git, run, runViaPath, commitFile, logReview, seedDispatchedRound, completeDispatchedPass, head, tree };
   };
 
   return { mkTmp, makeFixture, cleanup };

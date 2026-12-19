@@ -36,7 +36,7 @@ import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, type TaskContinuityEvaluation } from './review-task-continuity';
+import { continuityPaths, evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -2814,6 +2814,8 @@ export function recordDispatchedRound(
     | null = null;
   try {
     held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
+      const slugForLock = claimSlugForWrite(cwd, env);
+      return withLedgerFileLock(continuityPaths(env, slugForLock).projectLockFile, () => {
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, postReview: opts.postReview, nextStep: opts.nextStep, readOnly: opts.readOnly, blockingOpen: opts.blockingOpen, branch: opts.branch, base: opts.base,
@@ -2823,24 +2825,6 @@ export function recordDispatchedRound(
     if (!gate) return null;
     const summary = gate.summary;
     const rev = summary.revision;
-    if (opts.expectedHead) {
-      const pin = verifyContinuityRevisionPin(cwd, { base: opts.base, head: opts.expectedHead, tree: opts.expectedTree, mergeBase: opts.expectedMergeBase, diffBase: opts.diffBase, requireDiffBase: true }, 'dispatch admission');
-      if (!pin.ok) {
-        return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] } };
-      }
-      if (rev.dirty || rev.head !== pin.head || rev.tree !== pin.tree || rev.wtree !== pin.tree) {
-        const why = `continuity-bounded revision moved during dispatch admission: snapshot revision (${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} dirty=${rev.dirty}) diverged from verified pin (${pin.head.slice(0, 12)}/${pin.tree.slice(0, 12)})`;
-        return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
-      }
-      const wantDb = typeof opts.diffBase === 'string' ? opts.diffBase.trim().toLowerCase() : '';
-      if (opts.continuityBounded === true || (wantDb && wantDb !== pin.mergeBase)) {
-        const tc = summary.task_continuity;
-        if (!tc || tc.status !== 'verified_changed' || tc.decision.review_action !== 'targeted_diff_review' || !tc.decision.verified_diff_base || tc.decision.verified_diff_base.toLowerCase() !== wantDb) {
-          const why = `continuity-bounded task continuity changed during dispatch admission (status=${tc?.status ?? 'none'}, action=${tc?.decision.review_action ?? 'none'}, expected_diff_base=${wantDb.slice(0, 12)}, live_diff_base=${tc?.decision.verified_diff_base?.slice(0, 12) ?? 'none'}); start a fresh pass`;
-          return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
-        }
-      }
-    }
     const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
     const run = opts.run ?? activeRunId(cwd, env);
 
@@ -2862,6 +2846,24 @@ export function recordDispatchedRound(
         writeBranchRoundLedger(summary.file, ledger, env);
       }
       return { ok: false as const, gate };
+    }
+    if (opts.expectedHead) {
+      const pin = verifyContinuityRevisionPin(cwd, { base: opts.base, head: opts.expectedHead, tree: opts.expectedTree, mergeBase: opts.expectedMergeBase, diffBase: opts.diffBase, requireDiffBase: true }, 'dispatch admission');
+      if (!pin.ok) {
+        return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] } };
+      }
+      if (rev.dirty || rev.head !== pin.head || rev.tree !== pin.tree || rev.wtree !== pin.tree) {
+        const why = `continuity-bounded revision moved during dispatch admission: snapshot revision (${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} dirty=${rev.dirty}) diverged from verified pin (${pin.head.slice(0, 12)}/${pin.tree.slice(0, 12)})`;
+        return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
+      }
+      const wantDb = typeof opts.diffBase === 'string' ? opts.diffBase.trim().toLowerCase() : '';
+      if (opts.continuityBounded === true || (wantDb && wantDb !== pin.mergeBase)) {
+        const tc = summary.task_continuity;
+        if (!tc || tc.active_holds.blocking_dispatch || tc.status !== 'verified_changed' || tc.decision.review_action !== 'targeted_diff_review' || !tc.decision.verified_diff_base || tc.decision.verified_diff_base.toLowerCase() !== wantDb) {
+          const why = `continuity-bounded task continuity changed during dispatch admission (status=${tc?.status ?? 'none'}, action=${tc?.decision.review_action ?? 'none'}, expected_diff_base=${wantDb.slice(0, 12)}, live_diff_base=${tc?.decision.verified_diff_base?.slice(0, 12) ?? 'none'}); start a fresh pass`;
+          return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
+        }
+      }
     }
     if (gate.mode === 'non-round') {
       if (opts.voicesOnly) {
@@ -2930,7 +2932,8 @@ export function recordDispatchedRound(
     ledger.rounds.push(round);
     writeBranchRoundLedger(summary.file, ledger, env);
     return { ok: true as const, gate, round };
-  }, opts.lockOpts));
+      }, opts.lockOpts);
+    }, opts.lockOpts));
   } catch (e: unknown) {
     caughtError = (e as Error)?.message ?? String(e);
   }

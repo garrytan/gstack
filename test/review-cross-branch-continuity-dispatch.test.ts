@@ -74,6 +74,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       const predOut = path.join(fx.state, 'runs', 'pred-p1');
       const dpPred = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']);
       expect(dpPred.status, String(dpPred.stderr)).toBe(0);
+      fx.completeDispatchedPass(predOut);
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -274,7 +275,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
         : path.join(mkTmp('cbc-ext-work-'), 'pred-ext-p1');
       const dpPred = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']);
       expect(dpPred.status, String(dpPred.stderr)).toBe(0);
-      // Verify ledger persisted diff_base and reader_diff_bases before cleanup
+      fx.completeDispatchedPass(predOut);
+      // Verify ledger persisted diff_base and reader_diff_bases
       const predLoc = branchRoundsPath(fx.dir, fx.env);
       const predLedger = JSON.parse(fs.readFileSync(predLoc.file, 'utf8'));
       const mb = fx.git('merge-base', 'main', 'HEAD');
@@ -284,18 +286,23 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
-      // Remove external --out entirely before snapshot + transition; narrowing must still succeed via snapshot-hashed ledger
-      fs.rmSync(predOut, { recursive: true, force: true });
       const snapHead = fx.head();
       const taskId = `TASK-EXT-${outKind.toUpperCase()}`;
       expect(recordTaskSnapshot(fx.dir, fx.env, { taskId, base: 'main' }).ok).toBe(true);
       fx.git('checkout', '-qb', `feat/ext-${outKind}-v2`);
       expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId, fromBranch: `feat/ext-${outKind}-v1`, toBranch: `feat/ext-${outKind}-v2`, base: 'main' }).ok).toBe(true);
       fx.commitFile('src/ext.ts', 'export const ext = 2;\n', 'fix: ext2');
+      // External --out with verified completed reader ledger allows bounded narrowing
       const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
       expect(ev.carried_history?.latest_review_covers_merge_base).toBe(true);
       expect(ev.decision.review_action).toBe('targeted_diff_review');
       expect(ev.decision.verified_diff_base).toBe(snapHead);
+
+      // Removing external --out removes the verified reader ledger -> MUST fail closed to full review
+      fs.rmSync(predOut, { recursive: true, force: true });
+      const evRemoved = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evRemoved.carried_history?.latest_review_covers_merge_base).toBe(false);
+      expect(evRemoved.decision.review_action).toBe('full_review_required');
 
       // Post-snapshot tampering of round diff_base in ledger MUST fail snapshot integrity (ledger_sha256)
       predLedger.rounds[0].diff_base = snapHead;
@@ -340,6 +347,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       fx.commitFile('src/rp.ts', 'export const rp = 1;\n', 'feat: rp1');
       const predOut = path.join(fx.state, 'runs', 'rp-pred-p1');
       expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      fx.completeDispatchedPass(predOut);
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -464,17 +472,25 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       const bid = createHash('sha256').update('feat/cov-matrix-v1').digest('hex');
       const logAbs = path.join(fx.state, 'projects', branchRoundsPath(fx.dir, fx.env).slug, 'feat-cov-matrix-v1-reviews.jsonl');
 
-      // 5a. dispatch source without completed_at or review-log row fails closed; with both completed_at + verified review-log row passes even with nonexistent external out
+      // 5a. dispatch source without completed_at, review-log row, or verified completed reader ledger fails closed; with all three passes
+      const seededCov = fx.seedDispatchedRound('main', 'p1');
+      const seededLedger = path.join(seededCov.out, 'review-ledger.jsonl');
+      const seededMerged = path.join(seededCov.out, 'merged.jsonl');
       const completedAt = new Date().toISOString();
       expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
-        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], out: '/nonexistent/outside-state', round_kind: 'full',
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], out: seededCov.out, ledger: seededLedger, merged: seededMerged, round_kind: 'full',
       }, resolveMb)).toBe(false);
       expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
-        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], completed_at: completedAt, out: '/nonexistent/outside-state', round_kind: 'full',
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], completed_at: completedAt, out: seededCov.out, ledger: seededLedger, merged: seededMerged, round_kind: 'full',
       }, resolveMb)).toBe(false);
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', diff_base: mb, findings: [] });
+      // Missing/nonexistent external out + ledger MUST fail closed (cannot certify narrowing without verified completed reader ledger)
       expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
         source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], completed_at: completedAt, out: '/nonexistent/outside-state', round_kind: 'full',
+      }, resolveMb)).toBe(false);
+      // With verified completed reader ledger + completed_at + verified review-log row -> passes!
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, {
+        source: 'dispatch', head, tree, base: 'main', diff_base: mb, reader_diff_bases: [mb], completed_at: completedAt, out: seededCov.out, ledger: seededLedger, merged: seededMerged, round_kind: 'full',
       }, resolveMb)).toBe(true);
       fs.unlinkSync(logAbs);
       // Missing diff_base, narrowed diff_base, missing/empty/narrowed reader_diff_bases all fail closed
@@ -623,6 +639,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       fx.commitFile('src/app.ts', 'export const app = 1;\n', 'feat: app1');
       const predOut = path.join(mkTmp('cbc-prp-pred-'), 'p1');
       expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      fx.completeDispatchedPass(predOut);
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');

@@ -361,7 +361,7 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
     fs.writeFileSync(file, text, { mode: 0o600 });
     const sha = promptHash(text);
     const bytes = Buffer.byteLength(text);
-    appendEvent(m.ledger, { event: 'rendered', reader: readerKey(role, r.name, r.slice), role, name: r.name ?? null, file, sha256: sha, bytes, pass: m.pass, stage, workdir, tree, verdict: 1, ...(r.docs_only ? { brief_scope: 'docs' } : {}), ...(r.retry_of ? { retry_of: r.retry_of } : {}), ...(r.brief_profile ? { brief_profile: r.brief_profile } : {}), ...(findingsSha ? { findings_sha256: findingsSha } : {}), ...targeted, ...slice, ...(disclosureDigest(m.disclosure) ? { exclude: disclosureDigest(m.disclosure) } : {}), ...(m.fetch_policy ? { readers: m.fetch_policy.digest } : {}), ...(r.slice ? { slice: r.slice } : {}) });
+    appendEvent(m.ledger, { event: 'rendered', reader: readerKey(role, r.name, r.slice), role, name: r.name ?? null, file, sha256: sha, bytes, pass: m.pass, stage, workdir, tree, verdict: 1, ...(r.diff_base ?? m.diff_base ? { diff_base: r.diff_base ?? m.diff_base } : {}), ...(r.docs_only ? { brief_scope: 'docs' } : {}), ...(r.retry_of ? { retry_of: r.retry_of } : {}), ...(r.brief_profile ? { brief_profile: r.brief_profile } : {}), ...(findingsSha ? { findings_sha256: findingsSha } : {}), ...targeted, ...slice, ...(disclosureDigest(m.disclosure) ? { exclude: disclosureDigest(m.disclosure) } : {}), ...(m.fetch_policy ? { readers: m.fetch_policy.digest } : {}), ...(r.slice ? { slice: r.slice } : {}) });
     Object.assign(r, { file, sha256: sha, bytes, chunks: chunkCount(text), state: 'rendered', tree, ...(findingsSha ? { findings_sha256: findingsSha } : {}) });
 }
 

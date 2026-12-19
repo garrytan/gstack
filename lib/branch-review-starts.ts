@@ -20,6 +20,7 @@ import { resolveAuthoritativeRowFindings } from './review-convergence-approvals'
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isAttemptScopedStopReason, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isTransientOrReversibleStop } from './review-convergence-types';
 import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
+import { classifyLedgerEvents, ledgerBlockers, readLedger as readReviewLedger, renderTreeSha, roleOf, verify as verifyReviewLedger } from './review-ledger';
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
@@ -1001,6 +1002,134 @@ export function verifyContinuityRevisionPin(
   return { ok: true, head: expectedHead, tree: expectedTree, mergeBase: expectedMb };
 }
 
+const PREDECESSOR_VOICE_ROLES = new Set(['outside-voice', 'adversarial-native']);
+
+function resolveCommitShaInRepo(cwd: string, ref: unknown): string | null {
+  if (typeof ref !== 'string') return null;
+  const raw = ref.trim();
+  if (!raw) return null;
+  const r = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', `${raw}^{commit}`], {
+    cwd, encoding: 'utf8', timeout: 15_000, env: CONTINUITY_PIN_GIT_ENV,
+  });
+  if (r.status !== 0) return null;
+  const sha = (r.stdout ?? '').trim().toLowerCase();
+  return SHA40_RE.test(sha) ? sha : null;
+}
+
+function readRegularNonSymlinkPath(filePath: string, maxBytes = MAX_TARGET_LOG_BYTES): string | null {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
+    return fs.realpathSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+function predecessorLedgerVerifiedAtTree(
+  cwd: string,
+  snap: { head: string; tree: string; merge_base: string },
+  snapMb: string,
+  lastFix: { ledger?: string; merged?: string; out?: string },
+): boolean {
+  if (typeof lastFix.ledger !== 'string' || !lastFix.ledger.trim()) return false;
+  const ledgerReal = readRegularNonSymlinkPath(lastFix.ledger);
+  if (!ledgerReal) return false;
+  let outReal: string | null = null;
+  if (typeof lastFix.out === 'string' && lastFix.out.trim()) {
+    try {
+      const ost = fs.lstatSync(lastFix.out);
+      if (ost.isSymbolicLink() || !ost.isDirectory()) return false;
+      outReal = fs.realpathSync(lastFix.out);
+    } catch {
+      return false;
+    }
+    const prefix = outReal.endsWith(path.sep) ? outReal : outReal + path.sep;
+    if (!ledgerReal.startsWith(prefix)) return false;
+  }
+
+  let verified: ReturnType<typeof verifyReviewLedger>;
+  let events: ReturnType<typeof readReviewLedger>;
+  try {
+    verified = verifyReviewLedger(ledgerReal);
+    if (!verified.clean || verified.briefs <= 0 || verified.blocked.length > 0) return false;
+    if (!verified.rows.some(r => r.kind === 'JUDGE' && r.status === 'OK')) return false;
+    if (!verified.rows.some(r => r.kind === 'OUTPUT' && r.status === 'MATCH')) return false;
+    if (ledgerBlockers(ledgerReal).length > 0) return false;
+    events = readReviewLedger(ledgerReal);
+  } catch {
+    return false;
+  }
+
+  const lastJudge = [...events].reverse().find(e => e.event === 'judge');
+  if (!lastJudge || lastJudge.ok !== true) return false;
+  if (typeof lastFix.merged === 'string' && lastFix.merged.trim()) {
+    if (typeof lastJudge.merged !== 'string' || canonicalPath(lastJudge.merged) !== canonicalPath(lastFix.merged)) {
+      return false;
+    }
+  }
+
+  const briefRows = verified.rows.filter(r => r.kind === 'BRIEF');
+  const classified = classifyLedgerEvents(events);
+  if (briefRows.length !== classified.episodes.length) return false;
+  const matchedAllReaders = new Set<string>();
+  const matchedStep9Readers = new Set<string>();
+  const wantTree = snap.tree.trim().toLowerCase();
+  for (let i = 0; i < classified.episodes.length; i++) {
+    const ep = classified.episodes[i]!;
+    const row = briefRows[i]!;
+    if (row.status === 'SUPERSEDED') continue;
+    const renderEv = events[ep.at];
+    const role = typeof renderEv?.role === 'string' && renderEv.role.trim() ? renderEv.role.trim() : roleOf(ep.reader);
+    const isVoice = PREDECESSOR_VOICE_ROLES.has(role);
+    if (row.status !== 'MATCH') {
+      if (!isVoice) return false;
+      continue;
+    }
+    if (renderEv?.brief_scope === 'docs') return false;
+    if (renderTreeSha(renderEv) !== wantTree) return false;
+    if (renderEv?.diff_base !== undefined && renderEv.diff_base !== null) {
+      if (resolveCommitShaInRepo(cwd, renderEv.diff_base) !== snapMb) return false;
+    }
+    matchedAllReaders.add(ep.reader);
+    if (!isVoice) matchedStep9Readers.add(ep.reader);
+  }
+  if (matchedAllReaders.size === 0) return false;
+
+  if (outReal) {
+    const mfReal = readRegularNonSymlinkPath(path.join(outReal, 'pass-manifest.json'));
+    if (!mfReal) return false;
+    let mf: Record<string, any>;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(mfReal, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      mf = parsed as Record<string, any>;
+    } catch {
+      return false;
+    }
+    if (mf.continuity_bounded_diff === true) return false;
+    if (typeof mf.bound_tree === 'string' && mf.bound_tree.trim().toLowerCase() !== wantTree) return false;
+    if (typeof mf.ledger === 'string' && canonicalPath(mf.ledger) !== canonicalPath(ledgerReal)) return false;
+    if (resolveCommitShaInRepo(cwd, mf.diff_base) !== snapMb) return false;
+    if (!Array.isArray(mf.readers) || mf.readers.length === 0) return false;
+    const activeReaders = mf.readers.filter((r: any) => r && typeof r === 'object' && !r.quarantined);
+    const nonVoiceReaders = activeReaders.filter((r: any) =>
+      r.stage !== 'voices' && !PREDECESSOR_VOICE_ROLES.has(String(r.role ?? '')),
+    );
+    const requiredReaders = nonVoiceReaders.length > 0 ? nonVoiceReaders : activeReaders;
+    const matchedPool = nonVoiceReaders.length > 0 ? matchedStep9Readers : matchedAllReaders;
+    if (requiredReaders.length === 0) return false;
+    for (const r of requiredReaders) {
+      if (r.state !== 'collected') return false;
+      if (typeof r.reader !== 'string' || !matchedPool.has(r.reader)) return false;
+      if (resolveCommitShaInRepo(cwd, r.diff_base ?? mf.diff_base) !== snapMb) return false;
+    }
+  } else if (matchedStep9Readers.size === 0) {
+    return false;
+  }
+  return true;
+}
+
 export function predecessorReviewCoversMergeBase(
   cwd: string,
   env: Env,
@@ -1008,7 +1137,7 @@ export function predecessorReviewCoversMergeBase(
   logAbs: string,
   branchIdHex: string,
   snap: { head: string; tree: string; merge_base: string },
-  lastFix: { source: string; status?: string; head: string; tree: string; base?: string; diff_base?: string; reader_diff_bases?: readonly string[]; completed_at?: string; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
+  lastFix: { source: string; status?: string; head: string; tree: string; base?: string; diff_base?: string; reader_diff_bases?: readonly string[]; completed_at?: string; out?: string; ledger?: string; merged?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
   resolveBaseMb: (base: string, head: string) => string | null,
 ): boolean {
   if (!lastFix || lastFix.source !== 'dispatch' || lastFix.round_kind === 'scoped' || (lastFix.status !== undefined && lastFix.status !== 'clean') || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
@@ -1021,6 +1150,7 @@ export function predecessorReviewCoversMergeBase(
   if (!matchesSnapMb(lastFix.diff_base)) return false;
   if (!Array.isArray(lastFix.reader_diff_bases) || lastFix.reader_diff_bases.length === 0) return false;
   if (!lastFix.reader_diff_bases.every(matchesSnapMb)) return false;
+  if (!predecessorLedgerVerifiedAtTree(cwd, snap, snapMb, lastFix)) return false;
 
   // Dual proof: also require a verified, converged ship review-log row inside stateRoot (hashed by review_log_sha256)
   // so unlogged/unjudged/verify-failing dispatch rounds promoted by inspectDispatchRound can never unlock narrowing.

@@ -157,14 +157,14 @@ function mutateTask<T>(cwd: string, env: Env, taskId: string, fn: (task: TaskCon
   const slug = claimSlug(cwd, env), paths = continuityPaths(env, slug), tf = paths.taskFile(taskId);
   if (!isSafeUnderRoot(paths.stateRoot, tf)) return { ok: false, error: `unsafe continuity path: ${tf}` };
   try {
-    const value = withLedgerFileLock(tf, () => {
+    const value = withLedgerFileLock(paths.projectLockFile, () => withLedgerFileLock(tf, () => {
       const now = new Date().toISOString(), loaded = loadTaskRecord(paths, taskId, slug, env);
       let task: TaskContinuityRecord;
       if (loaded.ok) task = { ...loaded.data, snapshots: [...loaded.data.snapshots], transitions: [...loaded.data.transitions], test_receipts: [...loaded.data.test_receipts], holds: [...loaded.data.holds], exact_head_approvals: [...loaded.data.exact_head_approvals], ...stampToolProvenance(env) };
       else if (loaded.reason === 'missing') task = { v: 1, task_id: taskId, slug, created_at: now, updated_at: now, snapshots: [], transitions: [], test_receipts: [], holds: [], exact_head_approvals: [], ...stampToolProvenance(env) };
       else throw new Error(`cannot read task continuity record: ${loaded.reason}`);
       const out = fn(task, paths, slug); task.updated_at = now; writeSafeJsonAtomic(paths.stateRoot, tf, task); return out;
-    });
+    }));
     return { ok: true, value, taskFile: tf };
   } catch (e) { return { ok: false, error: (e as Error).message }; }
 }

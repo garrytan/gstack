@@ -635,8 +635,17 @@ function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: str
   return { head: res.head, tree: res.tree, mergeBase: res.mergeBase };
 }
 
+function withOutDirLock<T>(outDir: string, fn: () => T): T {
+  const abs = canonicalPath(outDir);
+  const parent = path.dirname(abs);
+  const base = path.basename(abs) || 'out';
+  return withFileLock(path.join(parent, `.${base}.dispatch`), fn);
+}
+
 function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { removeNewOutDir?: boolean } = {}) {
   const outExistedBefore = fs.existsSync(outDir);
+  const manifestPathForOut = path.join(outDir, 'pass-manifest.json');
+  const manifestExistedBefore = fs.existsSync(manifestPathForOut);
   const briefsDir = path.join(outDir, 'briefs');
   const briefsExistedBefore = fs.existsSync(briefsDir);
   const priorBriefFiles = new Map<string, Buffer | null>();
@@ -657,16 +666,36 @@ function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { rem
       fs.mkdirSync(path.dirname(ledgerPath), { recursive: true, mode: 0o700 });
       withFileLock(canonicalPath(ledgerPath), () => {
         if (beforeCommit) beforeCommit();
-        if (staged) fs.appendFileSync(ledgerPath, staged, { mode: 0o600 });
+        if (!staged) return;
+        const existing = readLedger(ledgerPath);
+        const maxExistingMs = existing.reduce((max, e) => {
+          const ms = typeof e.at === 'string' ? Date.parse(e.at) : NaN;
+          return Number.isFinite(ms) ? Math.max(max, ms) : max;
+        }, 0);
+        const baseMs = Math.max(Date.now(), maxExistingMs + 1);
+        const rewritten = staged.split('\n').filter(l => l.trim()).map((line, i) => {
+          try {
+            const parsed = JSON.parse(line) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              parsed.at = new Date(baseMs + i).toISOString();
+              return JSON.stringify(parsed);
+            }
+          } catch { /* preserve non-JSON line verbatim */ }
+          return line;
+        });
+        if (rewritten.length) fs.appendFileSync(ledgerPath, rewritten.join('\n') + '\n', { mode: 0o600 });
       });
     },
     rollback() {
       cleanScratch();
       try {
+        const manifestNowExists = fs.existsSync(manifestPathForOut);
         if (opts.removeNewOutDir && !outExistedBefore) {
+          if (manifestNowExists) return;
           fs.rmSync(outDir, { recursive: true, force: true });
           return;
         }
+        if (!manifestExistedBefore && manifestNowExists) return;
         if (!briefsExistedBefore) {
           fs.rmSync(briefsDir, { recursive: true, force: true });
         } else if (fs.existsSync(briefsDir)) {
@@ -995,70 +1024,73 @@ function pass(): number {
     m.bound_tree = continuityPin.plannedTree;
     m.bound_merge_base = continuityPin.plannedMb;
   }
-  const renderSnap = snapshotRenderArtifacts(m.out, passLedger, { removeNewOutDir: true });
-  const cleanupUnadmittedOut = () => renderSnap.rollback();
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
-  try {
-    if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
-    fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
-    assertContinuityPinned('pre-render');
-    settleExcerpts(m, pinnedHead);
-    const t = sectionTextsAll(ROOT);
-    const diffForPass = pinnedHead ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, pinnedHead) : branchDiff;
-    const stagedM: Manifest = { ...m, ledger: renderSnap.scratchLedger };
-    const renderedFirst = renderStage(stagedM, 'first', t, diffForPass);
-    const renderedSpec = renderStage(stagedM, 'specialists', t, diffForPass);
-    if (continuityPin) {
-      assertContinuityPinned('post-render');
-      for (const r of [...renderedFirst, ...renderedSpec]) {
-        if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== continuityPin.plannedTree) {
-          throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree; aborting before writing manifest`);
+  const passExit = withOutDirLock(m.out, () => {
+    const renderSnap = snapshotRenderArtifacts(m.out, passLedger, { removeNewOutDir: true });
+    const cleanupUnadmittedOut = () => renderSnap.rollback();
+    try {
+      if (p.citation) fs.mkdirSync(m.out, { mode: 0o700 });
+      fs.mkdirSync(m.out, { recursive: true, mode: 0o700 });
+      assertContinuityPinned('pre-render');
+      settleExcerpts(m, pinnedHead);
+      const t = sectionTextsAll(ROOT);
+      const diffForPass = pinnedHead ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, pinnedHead) : branchDiff;
+      const stagedM: Manifest = { ...m, ledger: renderSnap.scratchLedger };
+      const renderedFirst = renderStage(stagedM, 'first', t, diffForPass);
+      const renderedSpec = renderStage(stagedM, 'specialists', t, diffForPass);
+      if (continuityPin) {
+        assertContinuityPinned('post-render');
+        for (const r of [...renderedFirst, ...renderedSpec]) {
+          if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== continuityPin.plannedTree) {
+            throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree; aborting before writing manifest`);
+          }
         }
       }
+      if (needsRoundRecord) {
+        const resolveDiffSha = (ref: string) => git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim().toLowerCase() || ref.toLowerCase();
+        const resolvedDiffBase = resolveDiffSha(m.diff_base);
+        const readerDiffBases = [...new Set(m.readers.map(r => resolveDiffSha(r.diff_base ?? m.diff_base)))];
+        const admitted = recordDispatchedRound(root, process.env, {
+          out, passId: id, ledger: passLedger, merged: passMerged, base, diffBase: resolvedDiffBase, readerDiffBases,
+          ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb, continuityBounded: true } : {}),
+          run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+          hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
+        });
+        if (!admitted.ok) {
+          cleanupUnadmittedOut();
+          emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
+          process.stdout.write(admitted.gate.lines.join('\n') + '\n');
+          process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
+          return EXIT.refused;
+        }
+        admittedMode = admitted.gate.mode;
+        admittedSummary = admitted.gate.summary;
+        for (const l of admitted.gate.lines) {
+          if (!planLines.includes(l)) planLines.push(l);
+          if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
+        }
+        if (admitted.round) {
+          m.round_id = admitted.round.id;
+          m.bound_head = admitted.round.head;
+          m.bound_tree = admitted.round.tree;
+          if (admitted.round.read_only) m.read_only = true;
+          if (admitted.round.convergence_mode) m.convergence_mode = true;
+          if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
+          if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
+        }
+      } else if (continuityPin) {
+        assertContinuityPinned('pre-manifest-write');
+      }
+      renderSnap.commitLedger();
+      writeManifest(file, m);
+      return EXIT.ok;
+    } catch (e) {
+      cleanupUnadmittedOut();
+      throw e;
     }
-    if (!renderSnap.outExistedBefore) renderSnap.commitLedger();
-    if (needsRoundRecord) {
-      const resolveDiffSha = (ref: string) => git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim().toLowerCase() || ref.toLowerCase();
-      const resolvedDiffBase = resolveDiffSha(m.diff_base);
-      const readerDiffBases = [...new Set(m.readers.map(r => resolveDiffSha(r.diff_base ?? m.diff_base)))];
-      const admitted = recordDispatchedRound(root, process.env, {
-        out, passId: id, ledger: passLedger, merged: passMerged, base, diffBase: resolvedDiffBase, readerDiffBases,
-        ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb, continuityBounded: true } : {}),
-        run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
-        hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
-      });
-      if (!admitted.ok) {
-        cleanupUnadmittedOut();
-        emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
-        process.stdout.write(admitted.gate.lines.join('\n') + '\n');
-        process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
-        return EXIT.refused;
-      }
-      admittedMode = admitted.gate.mode;
-      admittedSummary = admitted.gate.summary;
-      for (const l of admitted.gate.lines) {
-        if (!planLines.includes(l)) planLines.push(l);
-        if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
-      }
-      if (admitted.round) {
-        m.round_id = admitted.round.id;
-        m.bound_head = admitted.round.head;
-        m.bound_tree = admitted.round.tree;
-        if (admitted.round.read_only) m.read_only = true;
-        if (admitted.round.convergence_mode) m.convergence_mode = true;
-        if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
-        if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
-      }
-    } else if (continuityPin) {
-      assertContinuityPinned('pre-manifest-write');
-    }
-    if (renderSnap.outExistedBefore) renderSnap.commitLedger();
-    writeManifest(file, m);
-  } catch (e) {
-    cleanupUnadmittedOut();
-    throw e;
-  }
+  });
+  if (passExit !== EXIT.ok) return passExit;
   emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
   process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
@@ -1080,56 +1112,59 @@ function passStep(cmd: string): number {
   if (cmd === 'stage') {
     const stage = flag('--stage') as Stage | undefined;
     if (!stage || !STAGES.includes(stage)) { process.stderr.write(`gstack-review-dispatch stage: --stage ${STAGES.join('|')}\n`); return EXIT.usage; }
-    assertPassLedgerDir(m.out, m.ledger);
-    const stageRoot = checkoutRoot();
-    const stagePin = assertContinuityManifestPinned(m, stageRoot, `stage ${stage} pre-render`);
-    const isAudit = m.next === 'audit';
-    const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
-    if (!isAudit && !hydratedStage) return EXIT.refused;
-    const stageGate = evaluateDispatchGate(stageRoot, process.env, {
-      kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: m.base,
-      ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined, hosted: hydratedStage.hosted, prBody: hydratedStage.hosted?.prBody } : {}),
-    });
-    if (stageGate && !stageGate.allowed) {
-      if (!shouldSkipCapRefusalRecord(stageGate)) {
-        recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: m.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+    return withOutDirLock(m.out, () => {
+      const lockedM = readManifest(file);
+      assertPassLedgerDir(lockedM.out, lockedM.ledger);
+      const stageRoot = checkoutRoot();
+      const stagePin = assertContinuityManifestPinned(lockedM, stageRoot, `stage ${stage} pre-render`);
+      const isAudit = lockedM.next === 'audit';
+      const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, lockedM.base);
+      if (!isAudit && !hydratedStage) return EXIT.refused;
+      const stageGate = evaluateDispatchGate(stageRoot, process.env, {
+        kind: 'stage', manifestPath: file, stage, auditOnly: isAudit, base: lockedM.base,
+        ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull, summary: hydratedStage.summary ?? undefined, hosted: hydratedStage.hosted, prBody: hydratedStage.hosted?.prBody } : {}),
+      });
+      if (stageGate && !stageGate.allowed) {
+        if (!shouldSkipCapRefusalRecord(stageGate)) {
+          recordCapRefusal(stageRoot, process.env, { run: activeRunId(stageRoot), reason: stageGate.reason, reversibleOptOut: stageGate.reversibleOptOut === true, transientRefusal: stageGate.transientRefusal === true, softStopOnly: stageGate.softStopOnly === true, base: lockedM.base, ...(hydratedStage ? { priorRounds: hydratedStage.priorRounds, priorFull: hydratedStage.priorFull } : {}) });
+        }
+        process.stdout.write(stageGate.lines.join('\n') + '\n');
+        process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
+        return EXIT.refused;
       }
-      process.stdout.write(stageGate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
-      return EXIT.refused;
-    }
-    if (stagePin) assertContinuityManifestPinned(m, stageRoot, `stage ${stage} post-gate`);
-    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
-    const moved = slicesMoved(pending, stagePin?.head);
-    if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
-    const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null, stagePin?.head);
-    if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
-    const stageWorkdir = checkoutRoot();
-    for (const r of pending) {
-      if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? m.diff_base)) delete r.docs_only;
-    }
-    const diffForStage = stagePin ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, stagePin.head) : branchDiff;
-    const stageSnap = snapshotRenderArtifacts(m.out, m.ledger);
-    let done: PassReader[];
-    try {
-      const stageM: Manifest = { ...m, ledger: stageSnap.scratchLedger };
-      done = renderStage(stageM, stage, sectionTextsAll(ROOT), diffForStage);
-      if (stagePin) {
-        assertContinuityManifestPinned(m, stageRoot, `stage ${stage} post-render`);
-        for (const r of done) {
-          if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== stagePin.tree) {
-            throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree during stage ${stage}`);
+      if (stagePin) assertContinuityManifestPinned(lockedM, stageRoot, `stage ${stage} post-gate`);
+      const pending = lockedM.readers.filter(r => r.stage === stage && r.state === 'planned');
+      const moved = slicesMoved(pending, stagePin?.head);
+      if (moved) throw new BriefError(`${moved}'s files changed since pass ${lockedM.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
+      const over = ceiling('gstack-review-dispatch stage', lockedM.base, lockedM.out, pending, lockedM.diff_base, (lockedM.review_exclude as PlanExclude) ?? null, stagePin?.head);
+      if (over) { process.stderr.write(over.line + '\n'); return over.exit; }
+      const stageWorkdir = checkoutRoot();
+      for (const r of pending) {
+        if (r.docs_only && !outsideDocsScopeAt(stageWorkdir, r.diff_base ?? lockedM.diff_base)) delete r.docs_only;
+      }
+      const diffForStage = stagePin ? (b: string, r?: Pick<PassReader, 'exclude' | 'keep' | 'excerpt'>) => branchDiff(b, r, stagePin.head) : branchDiff;
+      const stageSnap = snapshotRenderArtifacts(lockedM.out, lockedM.ledger);
+      let done: PassReader[];
+      try {
+        const stageM: Manifest = { ...lockedM, ledger: stageSnap.scratchLedger };
+        done = renderStage(stageM, stage, sectionTextsAll(ROOT), diffForStage);
+        if (stagePin) {
+          assertContinuityManifestPinned(lockedM, stageRoot, `stage ${stage} post-render`);
+          for (const r of done) {
+            if (!r.tree || r.tree.split(/\s+/)[0]?.toLowerCase() !== stagePin.tree) {
+              throw new BriefError(`continuity-bounded reader ${r.reader} rendered against drifted tree during stage ${stage}`);
+            }
           }
         }
+        stageSnap.commitLedger();
+      } catch (e) {
+        stageSnap.rollback();
+        throw e;
       }
-      stageSnap.commitLedger();
-    } catch (e) {
-      stageSnap.rollback();
-      throw e;
-    }
-    writeManifest(file, m);
-    process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(m, r))].join('\n') + '\n');
-    return EXIT.ok;
+      writeManifest(file, lockedM);
+      process.stdout.write([`STAGE: ${stage} rendered=${done.length}`, ...done.map(r => readerLine(lockedM, r))].join('\n') + '\n');
+      return EXIT.ok;
+    });
   }
   if (cmd === 'retry') {
     if (m.citation) throw new BriefError('citation correction is the final review; no retry');
@@ -1218,6 +1253,8 @@ function resumeStage(): number {
   const file = flag('--manifest');
   const readerName = flag('--reader');
   if (!file || !readerName) { process.stderr.write('gstack-review-dispatch resume: --manifest <file> --reader <reader> is required\n'); return EXIT.usage; }
+  const peekOut = readManifest(file).out;
+  return withOutDirLock(peekOut, () => {
   const m = readManifest(file);
   const check = validateStageResume({ manifest: m, reader: readerName, workdir: checkoutRoot() });
   if (!check.ok) {
@@ -1326,6 +1363,7 @@ function resumeStage(): number {
     `BRIEF: reader=${r.reader} sha256=${r.sha256} bytes=${r.bytes} file=${r.file}`,
   ].join('\n') + '\n');
   return EXIT.ok;
+  });
 }
 
 function program(): number {
