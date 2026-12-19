@@ -1589,6 +1589,57 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     fs.chmodSync(path.join(fm.repo, 'CHANGELOG.md'), 0o644);
     git(fm.repo, ['checkout', '--', 'CHANGELOG.md']);
+    // Multiline TOKEN_SECRET_LINE HTML input and staged 100755/120000 index modes under core.filemode=false / core.symlinks=false fail closed
+    const multiSecret = '- <input name="api_key"\n  value="superSecretValue1234567890">\n';
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n' + multiSecret);
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
+    git(fm.repo, ['checkout', '--', 'CHANGELOG.md']);
+    git(fm.repo, ['config', 'core.filemode', 'false']);
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n- Staged exec entry\n');
+    git(fm.repo, ['add', 'CHANGELOG.md']);
+    git(fm.repo, ['update-index', '--chmod=+x', 'CHANGELOG.md']);
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
+    git(fm.repo, ['reset', '--hard', 'HEAD']);
+    git(fm.repo, ['config', 'core.filemode', 'true']);
+    // Branch-owned untracked & staged changelog.d/<slug>.md (when configured by ship-policy) rejects multiline secret & staged 120000 symlink
+    const fFrag = makeRepo('feat/frag-guard');
+    const fc1 = fFrag.commitFiles({
+      'src/f.ts': 'export const f = 1;\n',
+      '.gstack/ship-policy.json': JSON.stringify({ version: 1, changelog_fragments: { dir: 'changelog.d' } }, null, 2) + '\n',
+    }, 'feat: f1');
+    const fSince = new Date(Date.now() - 10_000).toISOString();
+    const fOut = path.join(fFrag.stateRoot, 'frag-p1');
+    fs.mkdirSync(fOut, { recursive: true });
+    const fLed = path.join(fOut, 'review-ledger.jsonl');
+    const fMrg = path.join(fOut, 'merged.jsonl');
+    const fBrief = path.join(fOut, 'sp.md');
+    fs.writeFileSync(fBrief, 'frag brief\n');
+    const fTLine = `${fc1.tree} ${fs.realpathSync(fFrag.repo)}`;
+    appendEvent(fLed, { event: 'rendered', pass: 'p1', stage: 'specialists', reader: 'specialist-batched', role: 'specialist-batched', file: fBrief, sha256: promptHash('frag brief\n'), tree: fTLine });
+    expect(recordSent(fLed, 'specialist-batched', 'frag brief\n', { subagent: '1', tree: fc1.tree, atomic: true }).ok).toBe(true);
+    const fOutTxt = path.join(fOut, 'sp.out.txt');
+    fs.writeFileSync(fOutTxt, `REVIEWED_TREE: ${fTLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`);
+    fs.writeFileSync(fMrg, '');
+    collectLedger(fLed, 'specialist-batched', fs.readFileSync(fOutTxt, 'utf8'), fMrg, fOutTxt);
+    const fJud = path.join(fOut, 'judged.jsonl');
+    fs.writeFileSync(fJud, '');
+    expect(recordJudgment(fLed, [], [], fJud, fMrg).ok).toBe(true);
+    const fMfPath = path.join(fOut, 'pass-manifest.json');
+    fs.writeFileSync(fMfPath, JSON.stringify({ version: 1, pass: 'p1', out: fOut, ledger: fLed, merged: fMrg, base: 'main', via: 'ship', review_scope: 'frozen', bound_head: fc1.head, bound_tree: fc1.tree, readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', sha256: promptHash('frag brief\n'), tree: fTLine, path: '1' }] }));
+    const fTok = runBin(fFrag.repo, 'gstack-review-log', ['--start', 'review'], fFrag.env).stdout.trim();
+    expect(runBin(fFrag.repo, 'gstack-review-log', ['--finish', fTok, '--manifest', fMfPath, JSON.stringify({ skill: 'review', status: 'clean', findings: [] })], fFrag.env).status).toBe(0);
+    const fragFile = path.join(fFrag.repo, 'changelog.d', 'feat-frag-guard.md');
+    fs.mkdirSync(path.dirname(fragFile), { recursive: true });
+    fs.writeFileSync(fragFile, '- Clean branch fragment entry.\n');
+    expect(runBin(fFrag.repo, 'gstack-review-scope', ['summary', '--since', fSince, '--ledger', fLed, '--base', 'main', '--reviewed-tree', fc1.tree, '--json'], fFrag.env).status).toBe(0);
+    fs.writeFileSync(fragFile, multiSecret);
+    expect(runBin(fFrag.repo, 'gstack-review-scope', ['summary', '--since', fSince, '--ledger', fLed, '--base', 'main', '--reviewed-tree', fc1.tree, '--json'], fFrag.env).status).not.toBe(0);
+    git(fFrag.repo, ['config', 'core.symlinks', 'false']);
+    fs.writeFileSync(fragFile, '- Clean text\n');
+    const symBlob = git(fFrag.repo, ['hash-object', '-w', 'changelog.d/feat-frag-guard.md']).trim();
+    git(fFrag.repo, ['update-index', '--add', '--cacheinfo', `120000,${symBlob},changelog.d/feat-frag-guard.md`]);
+    expect(runBin(fFrag.repo, 'gstack-review-scope', ['summary', '--since', fSince, '--ledger', fLed, '--base', 'main', '--reviewed-tree', fc1.tree, '--json'], fFrag.env).status).not.toBe(0);
+
     fs.writeFileSync(path.join(fm.repo, 'TODOS.md'), '# Todos\n- staged todo\n');
     git(fm.repo, ['add', 'TODOS.md']);
     expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);

@@ -255,12 +255,18 @@ function cmdSummary(rest: string[], json: boolean): number {
     const text = buf.toString('utf8');
     if (/^#!/.test(text)) return false;
     if (xy[0] !== ' ' && xy[0] !== '?') {
-      const idx = spawnSync('git', ['show', `:${rel}`], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 });
-      if (idx.status !== 0 || idx.stdout !== text) return false;
+      const stg = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '--stage', '-z', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000 });
+      const stgEntries = stg.status === 0 ? (stg.stdout ?? '').split('\0').filter(Boolean) : [];
+      if (stgEntries.length !== 1) return false;
+      const m = /^100644 ([0-9a-f]{40,64}) 0\t(.+)$/.exec(stgEntries[0]!);
+      if (!m || m[2] !== rel) return false;
+      const idx = spawnSync('git', ['cat-file', 'blob', m[1]!], { cwd: scopeWorkdir, timeout: 30_000, maxBuffer: 1024 * 1024 });
+      if (idx.status !== 0 || !Buffer.isBuffer(idx.stdout) || Buffer.compare(idx.stdout, buf) !== 0) return false;
     }
     const scanRes = redactScan(text, { processEnv: {}, sourcePath: rel });
     if (scanRes.oversize || scanRes.findings.length > 0) return false;
-    if (text.split(/\r?\n/).some(line => DOC_SECRET_LINE.some(re => re.test(line)) || SECRET_LINE.some(re => re.test(line)) || TOKEN_SECRET_LINE.some(re => re.test(line)))) return false;
+    if (TOKEN_SECRET_LINE.some(re => re.test(text))) return false;
+    if (text.split(/\r?\n/).some(line => DOC_SECRET_LINE.some(re => re.test(line)) || SECRET_LINE.some(re => re.test(line)))) return false;
     return isFrag ? isSafeChangelogFragmentContent(rel, text, false) : !hasUnsafeAutoCarryGeneratedDocContent('gstack/llms.txt', text);
   };
   const dirtyReleaseMetadataOnly = (): boolean => {
