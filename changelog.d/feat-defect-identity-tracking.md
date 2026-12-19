@@ -1,0 +1,1 @@
+Add default-OFF defect identity tracking (`lib/review-defect-identity.ts`) so code reviews keep distinct same-location defects separate, preserve continuity across line shifts, renames, rebases, and branch transitions, link fix-induced regression cascades, separate reopened from never-resolved defects, and retain unresolved critical defects across progress counter resets.
