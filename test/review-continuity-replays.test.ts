@@ -1725,7 +1725,7 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     for (const ord of [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]) {
       const r = linkObjectiveLineages(ord.map((i) => permBase[i]))[0]!;
       expect(r.outcome).toBe('reverted');
-      expect(r.attempts.map((a) => a.pr_number)).toEqual([1, 2, 3]);
+      expect(r.attempts.map((a) => a.pr_number)).toEqual([3, 1, 2]);
     }
 
     // 2. Deterministic predecessor_branch resolution (reversed chain resolves to active head; ambiguous unlinked pool fails closed)
@@ -1914,7 +1914,12 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
       const dropLoc = branchRoundsPath(fxNoTask.dir, fxNoTask.env, 'feat/p2-prdrop');
       const dropSf = convergenceShadowPath(fxNoTask.env, dropLoc.slug, 'feat/p2-prdrop');
       fs.mkdirSync(path.dirname(dropSf), { recursive: true });
-      fs.writeFileSync(dropSf, mk(500, '#499', 1, 40, 1.0, '2026-12-18T10:00:00Z') + mk(null, null, 2, 60, 1.5, '2026-12-18T11:00:00Z'));
+      const mkDrop = (pr: number | null, sup: string | null, rounds: number, list: number, chg: number, rec: string) => JSON.stringify({
+        recorded_at_utc: rec, completed_rounds: rounds, timing: { objective_started_at_utc: '2026-12-18T09:00:00Z', active_execution_ms: 600_000 },
+        cost: { decision_point_cumulative_list_usd: list, decision_point_cumulative_charged_usd: chg },
+        lineage: { repo: dropLoc.slug, branch: 'feat/p2-prdrop', pr_number: pr, supersedes_pr: sup },
+      }) + '\n';
+      fs.writeFileSync(dropSf, mkDrop(500, '#499', 1, 40, 1.0, '2026-12-18T10:00:00Z') + mkDrop(null, null, 2, 60, 1.5, '2026-12-18T11:00:00Z'));
       const keepPrId = projectRepoChangeMetrics(fxNoTask.dir, fxNoTask.env, { base: 'main' });
       expect(keepPrId.ok).toBe(true);
       if (keepPrId.ok) {
@@ -1938,19 +1943,23 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
         expect(samePrOk.records[0]!.cost.list_usd).toBe(180);
       }
 
-      // 5. Live curSh.recorded_at_utc earlier than predSh.recorded_at_utc fails closed; multi-hop A -> B -> C (with A deleted) projects full chain
+      // 5. Implicit observation fallback advances censor past skewed predecessor shadow without crashing; explicit retrospective --cutoff still fails closed
       fs.writeFileSync(predSf, mk(500, null, 1, 100, 2.0, '2026-12-18T12:00:00Z'));
       fs.writeFileSync(succSf, mk(501, '#500', 2, 140, 3.0, '2026-12-18T11:00:00Z'));
-      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' }).ok).toBe(false);
+      const implicitAdv = projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main' });
+      expect(implicitAdv.ok, implicitAdv.ok ? '' : implicitAdv.error).toBe(true);
+      if (implicitAdv.ok) expect(implicitAdv.records[0]!.timestamps.t_complete_or_censor_utc).toBe('2026-12-18T12:00:00.000Z');
+      expect(projectRepoChangeMetrics(fx.dir, fx.env, { base: 'main', cutoffUtc: '2026-12-18T11:30:00Z' }).ok).toBe(false);
 
-      const fx3 = makeRepoFixture('feat/hop-a');
-      fx3.commitFile('src/h.ts', 'export const h = 1;\n', 'feat: hop a');
-      fx3.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-      expect(recordTaskSnapshot(fx3.dir, fx3.env, { taskId: 'TASK-3HOP', base: 'main' }).ok).toBe(true);
-      const loc3 = branchRoundsPath(fx3.dir, fx3.env, 'feat/hop-a');
-      const sfA = convergenceShadowPath(fx3.env, loc3.slug, 'feat/hop-a');
-      const sfB = convergenceShadowPath(fx3.env, loc3.slug, 'feat/hop-b');
-      const sfC = convergenceShadowPath(fx3.env, loc3.slug, 'feat/hop-c');
+      // 6. Verified deleted-predecessor continuity projects chain cleanly; unverified raw task.transitions splice to foreign task branch is never honored
+      const fxDel = makeRepoFixture('feat/hop-a');
+      fxDel.commitFile('src/h.ts', 'export const h = 1;\n', 'feat: hop a');
+      fxDel.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+      expect(recordTaskSnapshot(fxDel.dir, fxDel.env, { taskId: 'TASK-DEL', base: 'main' }).ok).toBe(true);
+      const loc3 = branchRoundsPath(fxDel.dir, fxDel.env, 'feat/hop-a');
+      const sfA = convergenceShadowPath(fxDel.env, loc3.slug, 'feat/hop-a');
+      const sfB = convergenceShadowPath(fxDel.env, loc3.slug, 'feat/hop-b');
+      const sfForeign = convergenceShadowPath(fxDel.env, loc3.slug, 'feat/foreign-task');
       fs.mkdirSync(path.dirname(sfA), { recursive: true });
       const mk3 = (br: string, pr: number, sup: number | null, r: number, l: number, c: number, rec: string, start?: string) => JSON.stringify({
         recorded_at_utc: rec, completed_rounds: r,
@@ -1959,29 +1968,186 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
         lineage: { repo: loc3.slug, branch: br, pr_number: pr, supersedes_pr: sup },
       }) + '\n';
       fs.writeFileSync(sfA, mk3('feat/hop-a', 6001, null, 1, 30, 1.0, '2026-12-18T10:00:00Z', '2026-12-18T09:00:00Z'));
-      fx3.git('checkout', '-b', 'feat/hop-b');
-      expect(recordTaskBranchTransition(fx3.dir, fx3.env, { taskId: 'TASK-3HOP', fromBranch: 'feat/hop-a', toBranch: 'feat/hop-b', base: 'main' }).ok).toBe(true);
-      fx3.commitFile('src/h.ts', 'export const h = 2;\n', 'feat: hop b');
-      fx3.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+      fxDel.git('checkout', '-b', 'feat/hop-b');
+      expect(recordTaskBranchTransition(fxDel.dir, fxDel.env, { taskId: 'TASK-DEL', fromBranch: 'feat/hop-a', toBranch: 'feat/hop-b', base: 'main' }).ok).toBe(true);
+      fxDel.commitFile('src/h.ts', 'export const h = 2;\n', 'feat: hop b');
+      fxDel.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
       fs.writeFileSync(sfB, mk3('feat/hop-b', 6002, 6001, 2, 70, 2.0, '2026-12-18T11:00:00Z'));
-      fx3.git('checkout', '-b', 'feat/hop-c');
-      expect(recordTaskBranchTransition(fx3.dir, fx3.env, { taskId: 'TASK-3HOP', fromBranch: 'feat/hop-a', toBranch: 'feat/hop-c', base: 'main' }).ok).toBe(true);
-      fx3.git('branch', '-D', 'feat/hop-a');
-      fx3.git('branch', '-D', 'feat/hop-b');
-      fx3.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-      fs.writeFileSync(sfC, mk3('feat/hop-c', 6003, 6002, 3, 100, 3.0, '2026-12-18T12:00:00Z'));
-      const hop3 = projectRepoChangeMetrics(fx3.dir, fx3.env, { base: 'main' });
-      expect(hop3.ok, hop3.ok ? '' : hop3.error).toBe(true);
-      if (hop3.ok) {
-        expect(hop3.records).toHaveLength(1);
-        expect(hop3.records[0]!.attempts.map((a) => a.pr_number)).toEqual([6001, 6002, 6003]);
-        expect(hop3.records[0]!.attempts.map((a) => a.list_usd)).toEqual([30, 40, 30]);
-        expect(hop3.records[0]!.cost).toEqual({ list_usd: 100, charged_usd: 3.0 });
-        expect(hop3.records[0]!.retries.superseded_attempt_count).toBe(2);
-        expect(hop3.records[0]!.retries.total_review_passes).toBe(3);
-        expect(hop3.records[0]!.timestamps.t_intent_or_first_edit_utc).toBe('2026-12-18T09:00:00.000Z');
+      fxDel.git('branch', '-D', 'feat/hop-a');
+      // Forged unverified transition in task file pointing to another task's shadow must NOT splice
+      fs.writeFileSync(sfForeign, mk3('feat/foreign-task', 9999, null, 9, 999, 99.0, '2026-12-18T10:30:00Z'));
+      const taskDir = path.join(fxDel.state, 'projects', loc3.slug, 'review-continuity', 'tasks');
+      if (fs.existsSync(taskDir)) {
+        for (const f of fs.readdirSync(taskDir).filter((x) => x.endsWith('.json'))) {
+          const fp = path.join(taskDir, f);
+          const doc = JSON.parse(fs.readFileSync(fp, 'utf8'));
+          if (Array.isArray(doc.transitions)) {
+            doc.transitions.unshift({ from_branch: 'feat/other', to_branch: 'feat/foreign-task' });
+            fs.writeFileSync(fp, JSON.stringify(doc));
+          }
+        }
+      }
+      const delOk = projectRepoChangeMetrics(fxDel.dir, fxDel.env, { base: 'main' });
+      expect(delOk.ok, delOk.ok ? '' : delOk.error).toBe(true);
+      if (delOk.ok) {
+        expect(delOk.records).toHaveLength(1);
+        expect(delOk.records[0]!.attempts.map((a) => a.pr_number)).toEqual([6001, 6002]);
+        expect(delOk.records[0]!.cost).toEqual({ list_usd: 70, charged_usd: 2.0 });
+        expect(delOk.records[0]!.timestamps.t_intent_or_first_edit_utc).toBe('2026-12-18T09:00:00.000Z');
+      }
+
+      // 7. Same-PR branch collapse sums local rounds (2 + 1 = 3, never drops to 2) & non-adjacent A(PR 700)->B(null)->C(PR 700) succeeds without duplicate PR crash
+      const fxSame = makeRepoFixture('feat/same-pr-1');
+      fxSame.commitFile('src/s.ts', 'export const s = 1;\n', 'feat: same 1');
+      fxSame.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+      fxSame.commitFile('src/s.ts', 'export const s = 11;\n', 'feat: same 1b');
+      fxSame.logReview({ pass: 2, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+      expect(recordTaskSnapshot(fxSame.dir, fxSame.env, { taskId: 'TASK-SAME-PR', base: 'main' }).ok).toBe(true);
+      const locS = branchRoundsPath(fxSame.dir, fxSame.env, 'feat/same-pr-1');
+      const mkS = (br: string, pr: number | null, r: number, l: number, c: number, rec: string) => JSON.stringify({
+        recorded_at_utc: rec, completed_rounds: r, timing: { objective_started_at_utc: '2026-12-18T09:00:00Z', active_execution_ms: r * 300_000 },
+        cost: { decision_point_cumulative_list_usd: l, decision_point_cumulative_charged_usd: c },
+        lineage: { repo: locS.slug, branch: br, pr_number: pr, supersedes_pr: null },
+      }) + '\n';
+      const sfS1 = convergenceShadowPath(fxSame.env, locS.slug, 'feat/same-pr-1');
+      fs.mkdirSync(path.dirname(sfS1), { recursive: true });
+      fs.writeFileSync(sfS1, mkS('feat/same-pr-1', 700, 2, 50, 1.0, '2026-12-18T10:00:00Z'));
+      fxSame.git('checkout', '-b', 'feat/same-pr-2');
+      expect(recordTaskBranchTransition(fxSame.dir, fxSame.env, { taskId: 'TASK-SAME-PR', fromBranch: 'feat/same-pr-1', toBranch: 'feat/same-pr-2', base: 'main' }).ok).toBe(true);
+      fxSame.commitFile('src/s.ts', 'export const s = 2;\n', 'feat: same 2');
+      fxSame.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+      expect(recordTaskSnapshot(fxSame.dir, fxSame.env, { taskId: 'TASK-SAME-PR', base: 'main' }).ok).toBe(true);
+      const sfS2 = convergenceShadowPath(fxSame.env, locS.slug, 'feat/same-pr-2');
+      fs.writeFileSync(sfS2, mkS('feat/same-pr-2', 700, 3, 90, 2.0, '2026-12-18T11:00:00Z'));
+      const sameRes = projectRepoChangeMetrics(fxSame.dir, fxSame.env, { base: 'main' });
+      expect(sameRes.ok, sameRes.ok ? '' : sameRes.error).toBe(true);
+      if (sameRes.ok) {
+        expect(sameRes.records[0]!.attempts).toHaveLength(1);
+        expect(sameRes.records[0]!.retries.total_review_passes).toBe(3);
+      }
+      // Even when shadow omits completed_rounds on successor, summed branch-local rounds (2 + 1 = 3) are preserved without loss
+      fs.writeFileSync(sfS2, JSON.stringify({ recorded_at_utc: '2026-12-18T11:00:00Z', cost: { decision_point_cumulative_list_usd: 90, decision_point_cumulative_charged_usd: 2.0 }, lineage: { repo: locS.slug, branch: 'feat/same-pr-2', pr_number: 700, supersedes_pr: null } }) + '\n');
+      const sameNoShR = projectRepoChangeMetrics(fxSame.dir, fxSame.env, { base: 'main' });
+      expect(sameNoShR.ok, sameNoShR.ok ? '' : sameNoShR.error).toBe(true);
+      if (sameNoShR.ok) {
+        expect(sameNoShR.records[0]!.attempts).toHaveLength(1);
+        expect(sameNoShR.records[0]!.retries.total_review_passes).toBe(3);
+      }
+
+      // 8. Guarded branch review-rounds ledger: symlink or corrupt JSON fails closed; omitted trailing shadow cost marks cost unknown
+      const fxGuard = makeRepoFixture('feat/ledger-guard');
+      fxGuard.commitFile('src/g.ts', 'export const g = 1;\n', 'feat: guard');
+      const locG = branchRoundsPath(fxGuard.dir, fxGuard.env, 'feat/ledger-guard');
+      fs.mkdirSync(path.dirname(locG.file), { recursive: true });
+      fs.writeFileSync(locG.file, '{corrupt json');
+      expect(projectRepoChangeMetrics(fxGuard.dir, fxGuard.env, { base: 'main' }).ok).toBe(false);
+      const symTarget = path.join(fxGuard.state, 'outside-ledger.json');
+      fs.writeFileSync(symTarget, '{"schema_version":1,"rounds":[],"stops":[]}');
+      fs.unlinkSync(locG.file);
+      fs.symlinkSync(symTarget, locG.file);
+      expect(projectRepoChangeMetrics(fxGuard.dir, fxGuard.env, { base: 'main' }).ok).toBe(false);
+      fs.unlinkSync(locG.file);
+      const sfG = convergenceShadowPath(fxGuard.env, locG.slug, 'feat/ledger-guard');
+      fs.mkdirSync(path.dirname(sfG), { recursive: true });
+      fs.writeFileSync(sfG,
+        JSON.stringify({ recorded_at_utc: '2026-12-18T10:00:00Z', completed_rounds: 1, timing: { objective_started_at_utc: '2026-12-18T09:00:00Z' }, cost: { decision_point_cumulative_list_usd: 150, decision_point_cumulative_charged_usd: 2.0 }, lineage: { repo: locG.slug, pr_number: 801 } }) + '\n' +
+        JSON.stringify({ recorded_at_utc: '2026-12-18T11:00:00Z', completed_rounds: 2, lineage: { repo: locG.slug, pr_number: 801 } }) + '\n',
+      );
+      const omittedCost = projectRepoChangeMetrics(fxGuard.dir, fxGuard.env, { base: 'main' });
+      expect(omittedCost.ok, omittedCost.ok ? '' : omittedCost.error).toBe(true);
+      if (omittedCost.ok) {
+        expect(omittedCost.records[0]!.cost).toEqual({ list_usd: null, charged_usd: null });
+        expect(omittedCost.records[0]!.observation_status).toBe('incomplete');
       }
     }, 30_000);
+  });
+
+  test('Pass 5 regressions: implicit cutoff fallback, superseded ordering/effState/aggCost, terminal tail timestamps, reland chronology, shadow identity mismatch, prebuilt validation, offline rounds, and cost quantization', () => {
+    // 1. Implicit shadow.recorded_at_utc earlier than created_at_utc or active_intervals never crashes without explicit cutoff; explicit cutoff still refuses
+    const [preCreateOpen] = linkObjectiveLineages([{
+      pr_number: 1, branch: 'feat/open', state: 'open', repo: 'r/x',
+      t_intent_or_first_edit_utc: '2026-12-18T09:00:00Z', created_at_utc: '2026-12-18T10:30:00Z',
+      active_intervals: [{ start_utc: '2026-12-18T09:00:00Z', end_utc: '2026-12-18T11:00:00Z' }],
+      shadow: { recorded_at_utc: '2026-12-18T10:00:00Z', cost: { decision_point_cumulative_list_usd: 20, decision_point_cumulative_charged_usd: 0.5 } } as any,
+    }]);
+    expect(preCreateOpen!.timestamps.t_complete_or_censor_utc).toBe('2026-12-18T11:00:00.000Z');
+    expect(validateWholeChangeRecord(preCreateOpen!).ok).toBe(true);
+    expect(() => linkObjectiveLineages([{
+      pr_number: 1, branch: 'feat/open', state: 'open', repo: 'r/x',
+      created_at_utc: '2026-12-18T10:30:00Z', cutoff_utc: '2026-12-18T10:00:00Z',
+    }])).toThrow(/retrospective cutoff/);
+
+    // 2. Untimestamped & concurrent closed_superseded sort before winning merged; effState excludes closed_abandoned+superseded_by_pr from tail
+    const [untSup] = linkObjectiveLineages([
+      { pr_number: 2, branch: 'b', state: 'merged', objective_id: 'O-US', repo: 'r/x', created_at_utc: '2026-12-18T02:00:00Z', closed_or_merged_at_utc: '2026-12-18T03:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 100, decision_point_cumulative_charged_usd: 2.0 } } as any },
+      { pr_number: 1, branch: 'a', state: 'closed_superseded', objective_id: 'O-US', repo: 'r/x', shadow: { cost: { decision_point_cumulative_list_usd: 40, decision_point_cumulative_charged_usd: 0.8 } } as any },
+    ]);
+    expect(untSup!.attempts.map((a) => a.pr_number)).toEqual([1, 2]);
+    expect(untSup!.cost).toEqual({ list_usd: 100, charged_usd: 2.0 });
+    const [concSide] = linkObjectiveLineages([
+      { pr_number: 10, branch: 'win', state: 'merged', objective_id: 'O-CS', repo: 'r/x', created_at_utc: '2026-12-18T10:00:00Z', closed_or_merged_at_utc: '2026-12-18T12:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 25, decision_point_cumulative_charged_usd: 0.5 } } as any },
+      { pr_number: 11, branch: 'side', state: 'closed_superseded', objective_id: 'O-CS', repo: 'r/x', created_at_utc: '2026-12-18T10:30:00Z', closed_or_merged_at_utc: '2026-12-18T11:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 12, decision_point_cumulative_charged_usd: 0.2 } } as any },
+    ]);
+    expect(concSide!.attempts.map((a) => a.pr_number)).toEqual([11, 10]);
+    expect(concSide!.cost).toEqual({ list_usd: 25, charged_usd: 0.5 });
+    const [extSupEff] = linkObjectiveLineages([
+      { pr_number: 20, branch: 'old', state: 'closed_abandoned', superseded_by_pr: 999, objective_id: 'O-ES', repo: 'r/x' },
+      { pr_number: 21, branch: 'win', state: 'merged', objective_id: 'O-ES', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T01:00:00Z', closed_or_merged_at_utc: '2026-12-18T02:00:00Z', shadow: { cost: { decision_point_cumulative_list_usd: 50, decision_point_cumulative_charged_usd: 1.0 } } as any },
+    ]);
+    expect(extSupEff!.outcome).toBe('merged');
+    expect(extSupEff!.cost).toEqual({ list_usd: 50, charged_usd: 1.0 });
+
+    // 3. Superseded merged predecessor timestamps/releases never leak into terminal tail; reland-after-revert selects later terminal closed_or_merged_at_utc
+    const [missTermMerge] = linkObjectiveLineages([
+      { pr_number: 30, branch: 'm1', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T10:00:00Z', t_usable_release_utc: '2026-12-18T10:30:00Z' },
+      { pr_number: 31, branch: 'm2', state: 'merged', repo: 'r/x', supersedes_pr: 30, closed_or_merged_at_utc: null, active_intervals: [{ start_utc: '2026-12-18T10:30:00Z', end_utc: '2026-12-18T11:00:00Z' }] },
+    ]);
+    expect(missTermMerge!.timestamps.t_merged_utc).toBeNull();
+    expect(missTermMerge!.timestamps.t_usable_release_utc).toBeNull();
+    expect(missTermMerge!.timing.active_execution_union_s).toBe(1800);
+    expect(validateWholeChangeRecord(missTermMerge!).ok).toBe(true);
+    const [staleRel] = linkObjectiveLineages([
+      { pr_number: 32, branch: 'm1', state: 'merged', repo: 'r/x', t_intent_or_first_edit_utc: '2026-12-18T09:00:00Z', closed_or_merged_at_utc: '2026-12-18T10:00:00Z', t_usable_release_utc: '2026-12-18T10:30:00Z' },
+      { pr_number: 33, branch: 'm2', state: 'merged', repo: 'r/x', supersedes_pr: 32, closed_or_merged_at_utc: '2026-12-18T12:00:00Z' },
+    ]);
+    expect(staleRel!.timestamps.t_merged_utc).toBe('2026-12-18T12:00:00.000Z');
+    expect(staleRel!.timestamps.t_usable_release_utc).toBeNull();
+    expect(validateWholeChangeRecord(staleRel!).ok).toBe(true);
+    const [relandWin] = linkObjectiveLineages([
+      { pr_number: 40, branch: 'rev', state: 'reverted', objective_id: 'O-REL', repo: 'r/x', created_at_utc: '2026-12-18T03:00:00Z', closed_or_merged_at_utc: '2026-12-18T04:00:00Z' },
+      { pr_number: 41, branch: 'land', state: 'merged', objective_id: 'O-REL', repo: 'r/x', created_at_utc: '2026-12-18T02:00:00Z', closed_or_merged_at_utc: '2026-12-18T06:00:00Z' },
+    ]);
+    expect(relandWin!.outcome).toBe('merged');
+    expect(relandWin!.timestamps.t_merged_utc).toBe('2026-12-18T06:00:00.000Z');
+
+    // 4. Mismatched shadow lineage identity (repo or PR) fails closed; offline predecessor_count:0 without continuity does not double-count; 25-attempt quantized costs reconcile
+    expect(() => linkObjectiveLineages([
+      { pr_number: 20, branch: 'a', state: 'merged', repo: 'other/y' },
+      { pr_number: 21, branch: 'b', state: 'open', repo: 'r/x', shadow: { lineage: { repo: 'other/y', pr_number: 20, supersedes_pr: 20 } } as any },
+    ])).toThrow(/mismatched shadow lineage identity/);
+    const [noDupOffline] = linkObjectiveLineages([
+      { pr_number: 50, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { lineage: { repo: 'r/x', pr_number: 50, objective_rounds_total: 3, predecessor_count: 0 } } as any },
+      { pr_number: 51, branch: 'b', state: 'merged', repo: 'r/x', supersedes_pr: 50, shadow: { lineage: { repo: 'r/x', pr_number: 51, objective_rounds_total: 3, predecessor_count: 0 } } as any },
+    ]);
+    expect(noDupOffline!.attempts.map((a) => a.review_passes)).toEqual([3, 0]);
+    expect(noDupOffline!.retries.total_review_passes).toBe(3);
+    const quantChain = Array.from({ length: 25 }, (_, i) => ({
+      pr_number: 900 + i, branch: `q${i}`, state: (i === 24 ? 'merged' : 'closed_superseded') as any, repo: 'r/x',
+      ...(i > 0 ? { supersedes_pr: 899 + i } : {}),
+      shadow: { cost: { decision_point_cumulative_list_usd: (i + 1) * 0.00000049, decision_point_cumulative_charged_usd: (i + 1) * 0.00000049 } } as any,
+    }));
+    const [quantRec] = linkObjectiveLineages(quantChain);
+    expect(validateWholeChangeRecord(quantRec!).ok).toBe(true);
+
+    // 5. Tightened prebuilt record validation catches null/divergent t_merged_utc, release without merge, and tampered retries
+    const [baseRec] = linkObjectiveLineages([{
+      pr_number: 60, branch: 'v', state: 'merged', repo: 'r/x',
+      t_intent_or_first_edit_utc: '2026-12-18T00:00:00Z', closed_or_merged_at_utc: '2026-12-18T04:00:00Z',
+      review_passes: 2, list_usd: 10, charged_usd: 1,
+    }]);
+    expect(validateWholeChangeRecord({ ...structuredClone(baseRec!), timestamps: { ...baseRec!.timestamps, t_merged_utc: null, t_usable_release_utc: '2026-12-18T02:00:00Z' } }).errors).toEqual(expect.arrayContaining(['complete_merge_timestamp_mismatch', 'release_before_merge']));
+    expect(validateWholeChangeRecord({ ...structuredClone(baseRec!), timestamps: { ...baseRec!.timestamps, t_complete_or_censor_utc: '2026-12-18T01:00:00Z', t_merged_utc: '2026-12-18T01:00:00Z' }, timing: { ...baseRec!.timing, total_elapsed_s: 3600, unexplained_gap_s: 3600 } }).errors).toContain('merge_attempt_timestamp_mismatch');
+    expect(validateWholeChangeRecord({ ...structuredClone(baseRec!), retries: { ...baseRec!.retries, total_review_passes: 99 } }).errors).toContain('invalid_retries');
   });
 });
 
