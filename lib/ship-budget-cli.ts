@@ -557,11 +557,11 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
         const openCustom: Ledger[] = [], corruptCustom: string[] = [];
         const seen = new Set<string>([closedKey]);
         for (const c of m.custom_ledgers) {
-          const k = norm(c);
-          if (seen.has(k)) continue;
           let st: fs.Stats | undefined;
           try { st = fs.lstatSync(c); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-          if (!st || st.isSymbolicLink() || !st.isFile()) { seen.add(k); corruptCustom.push(c); continue; }
+          if (!st || st.isSymbolicLink() || !st.isFile()) { if (!corruptCustom.includes(c)) corruptCustom.push(c); continue; }
+          const k = norm(c);
+          if (seen.has(k)) continue;
           try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex)) { seen.add(k); openCustom.push(ex); } }
           catch { seen.add(k); corruptCustom.push(c); }
         }

@@ -6,6 +6,7 @@
  * input is a record gstack's tools wrote (the review log and the branch's commits); the agent's --review-loop file only lists
  * which blockers are open.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchKey } from './approval-record';
@@ -268,7 +269,7 @@ function isOpenFindingItem(
       : undefined;
     const verified = key ? verifiedGates?.verified.get(key) : undefined;
     const allowedDisps = verified ? (verifiedGates?.display.get(key!) ?? [verified]) : [];
-    if (verified && (act === 'open' || (act === 'kept' && f.actor !== 'interactive'))
+    if (verified && (act === 'open' || act === 'kept')
       && (!disp || disp === 'open' || CLOSED_DERIVED.has(disp) || allowedDisps.some(d => f.disposition === d.approval))
       && (!st || st === 'open' || CLOSED_DERIVED.has(st))) return false;
     return true;
@@ -354,12 +355,25 @@ function derivedFindingsOpenOrUnreadable(
   hydratedInline?: readonly Row[],
 ): boolean {
   if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return true;
-  let read: ReturnType<typeof readJsonl>;
-  try { read = readJsonl(r.findings_file); }
-  catch { return true; }
-  if (read.errors.length > 0) return true;
-  const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object' && !Array.isArray(f));
-  if (rows.length !== read.rows.length) return true;
+  let rawBuf: Buffer;
+  try {
+    const st = fs.lstatSync(r.findings_file);
+    if (st.isSymbolicLink() || !st.isFile()) return true;
+    rawBuf = fs.readFileSync(r.findings_file);
+  } catch { return true; }
+  if (r.findings_sha256 !== undefined && r.findings_sha256 !== null) {
+    if (typeof r.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(r.findings_sha256.trim())) return true;
+    if (createHash('sha256').update(rawBuf).digest('hex') !== r.findings_sha256.trim().toLowerCase()) return true;
+  }
+  const rows: Row[] = [];
+  for (const rawLine of rawBuf.toString('utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { return true; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+    rows.push(parsed as Row);
+  }
   const interactive = r.findings_session_kind === 'interactive';
   const stamped = rows.map(f => {
     if (!isGateFinding(f)) return f;
@@ -640,7 +654,13 @@ function cleanReviewOf(
     const reviewOutsideDiff = (r.review_scope === undefined || r.review_scope === 'frozen') && outsideCheckerFor
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
-    if (rowHasOpenBlocker(r, reviewOutsideDiff)) return false;
+    const reviewGateDisps: GateResolver | undefined = liveGateDispositions.length
+      ? items => buildVerifiedGates(
+          dispositionedOn(repoRoot, { ...r, commit_full: reviewCommit, range_base: undefined, findings: items }, liveGateDispositions),
+          r.range_base == null ? [] : dispositionedOn(repoRoot, { ...r, commit_full: reviewCommit, findings: items }, liveGateDispositions),
+        )
+      : undefined;
+    if (rowHasOpenBlocker(r, reviewOutsideDiff, undefined, reviewGateDisps)) return false;
     if (hasOpenRowAtOrAfterReview(repoRoot, rows, r, idx, head, outsideCheckerFor, liveRulings, liveGateDispositions, resolveRef)) return false;
     return !extraCheck || extraCheck(r);
   });

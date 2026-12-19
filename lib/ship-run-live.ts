@@ -20,7 +20,7 @@ import { isUnstartedZeroReaderManifest, updateLedgerFileJson, type BranchLedgerF
 import { isOpenFinding } from './headless-artifacts';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { withCollectedFindings } from './review-evidence';
-import { ledgerBlockers, mayBeUnavailable, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, mayBeUnavailable, readerKey, verify as verifyReviewLedger } from './review-ledger';
 import { spawnSync } from './spawn-sync';
 import { isRetiredChildLedger, mutateLedger, parseBudgetMarker } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
@@ -44,8 +44,26 @@ const dirs = (dir: string) => { try { return fs.readdirSync(dir, { withFileTypes
 const files = (dir: string, ext: string) => { try { return fs.readdirSync(dir).filter(n => n.endsWith(ext)).map(n => path.join(dir, n)).sort(); } catch { return []; } };
 
 type Ledgers = Array<{ file: string; l: Record<string, any> }>;
-const shipLedgers = (stateRoot: string): Ledgers => dirs(path.join(stateRoot, 'ship-runs')).map(d => ({ file: path.join(d, 'budget.json'), l: json(path.join(d, 'budget.json')) }))
-  .filter((x): x is Ledgers[number] => x.l?.kind === 'gstack-ship-budget');
+const shipLedgers = (stateRoot: string): { ledgers: Ledgers; unreadableLedger: boolean } => {
+  const ledgers: Ledgers = [];
+  let unreadableLedger = false;
+  for (const d of dirs(path.join(stateRoot, 'ship-runs'))) {
+    const file = path.join(d, 'budget.json');
+    let st: fs.Stats;
+    try { st = fs.lstatSync(file); } catch (e: any) {
+      if (e?.code !== 'ENOENT') unreadableLedger = true;
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) { unreadableLedger = true; continue; }
+    const l = json(file);
+    if (!l || l.kind !== 'gstack-ship-budget' || (l.schema_version !== undefined && l.schema_version !== 1)) {
+      unreadableLedger = true;
+      continue;
+    }
+    ledgers.push({ file, l });
+  }
+  return { ledgers, unreadableLedger };
+};
 const samePath = (a: unknown, b: string): boolean => {
   if (typeof a !== 'string' || !a.trim() || !b.trim()) return false;
   const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
@@ -129,18 +147,43 @@ function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>):
   if (!Array.isArray(mf.readers)) return false;
   const active = mf.readers.filter((x: any) => x && !x.quarantined && !x.superseded_by && !x.prompt_file);
   if (active.length === 0 || !active.every((x: any) => x.state === 'collected')) return false;
+  const isRegularInOut = (filePath: string): boolean => {
+    try {
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+      const outReal = fs.realpathSync(outDir);
+      const fileReal = fs.realpathSync(filePath);
+      return fileReal === outReal || fileReal.startsWith(outReal + path.sep);
+    } catch { return false; }
+  };
   const merged = typeof mf.merged === 'string' && mf.merged ? mf.merged : path.join(outDir, 'merged.jsonl');
+  if (fs.existsSync(merged) && !isRegularInOut(merged)) return false;
   const mergedEmpty = !fs.existsSync(merged) || !fs.readFileSync(merged, 'utf8').trim();
   const ledger = typeof mf.ledger === 'string' && mf.ledger ? mf.ledger : path.join(outDir, 'review-ledger.jsonl');
-  if (!fs.existsSync(ledger)) return false;
+  if (!isRegularInOut(ledger)) return false;
   try {
     const verified = verifyReviewLedger(ledger);
     if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
     if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))))) return false;
     const latestBrief = new Map<string, string>();
     for (const row of verified.rows) if (row.kind === 'BRIEF') latestBrief.set(row.reader.replace(/@\d+$/, ''), row.status);
-    if (![...latestBrief.values()].some(st => st === 'MATCH')) return false;
     const events = fs.readFileSync(ledger, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
+    const latestRend = new Map<string, Record<string, any>>();
+    for (const ev of events) if (ev?.event === 'rendered' && typeof ev.reader === 'string') latestRend.set(ev.reader, ev);
+    let matchedCount = 0;
+    for (const x of active) {
+      const xReader = typeof x.reader === 'string' ? x.reader : '';
+      const xKey = typeof x.role === 'string' && x.role
+        ? readerKey(x.role, typeof x.name === 'string' ? x.name : undefined, x.slice && typeof x.slice.index === 'number' && typeof x.slice.total === 'number' ? { index: x.slice.index, total: x.slice.total } : undefined)
+        : xReader.replace(/#[1-9]\d*$/, '');
+      const bSt = (xReader ? latestBrief.get(xReader) : undefined) ?? (xKey ? latestBrief.get(xKey) : undefined);
+      const allowUnavail = (xReader && mayBeUnavailable(xReader)) || (xKey && mayBeUnavailable(xKey)) || String(x.role ?? '') === 'outside-voice';
+      if (bSt === 'MATCH') matchedCount += 1;
+      else if (!(bSt === 'UNAVAILABLE' && allowUnavail)) return false;
+      const rend = (xReader ? latestRend.get(xReader) : undefined) ?? (xKey ? latestRend.get(xKey) : undefined);
+      if (!rend || typeof x.sha256 !== 'string' || !x.sha256 || rend.sha256 !== x.sha256) return false;
+    }
+    if (matchedCount === 0) return false;
     let lastJudgeIdx = -1;
     for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
     const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
@@ -356,10 +399,10 @@ function pruneEndedRunZeroReaderRounds(stateRoot: string, checkout: string, run:
   }
 }
 
-function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly string[], baseLedgers: Ledgers): { ledgers: Ledgers; unreadableMarker: boolean } {
-  const seenLedgerFiles = new Set(baseLedgers.map(x => { try { return fs.realpathSync(x.file); } catch { return path.resolve(x.file); } }));
-  const ledgers: Ledgers = [...baseLedgers];
-  let unreadableMarker = false;
+function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly string[], base: { ledgers: Ledgers; unreadableLedger: boolean }): { ledgers: Ledgers; unreadableMarker: boolean } {
+  const seenLedgerFiles = new Set(base.ledgers.map(x => { try { return fs.realpathSync(x.file); } catch { return path.resolve(x.file); } }));
+  const ledgers: Ledgers = [...base.ledgers];
+  let unreadableMarker = base.unreadableLedger;
   for (const pDir of projectDirs) {
     for (const suffix of suffixes) {
       for (const mf of files(pDir, suffix)) {
@@ -367,9 +410,6 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
         try { parsed = parseBudgetMarker(mf); } catch { unreadableMarker = true; continue; }
         if (!parsed) continue;
         for (const customFile of [parsed.ledger, ...parsed.custom_ledgers]) {
-          let key: string;
-          try { key = fs.realpathSync(customFile); } catch { key = path.resolve(customFile); }
-          if (seenLedgerFiles.has(key)) continue;
           let st: fs.Stats | null = null;
           try { st = fs.lstatSync(customFile); } catch (e: any) {
             if (e?.code !== 'ENOENT') unreadableMarker = true;
@@ -379,6 +419,9 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
             unreadableMarker = true;
             continue;
           }
+          let key: string;
+          try { key = fs.realpathSync(customFile); } catch { key = path.resolve(customFile); }
+          if (seenLedgerFiles.has(key)) continue;
           const l = json(customFile);
           if (l?.kind !== 'gstack-ship-budget' || l?.schema_version !== 1) {
             unreadableMarker = true;
@@ -394,13 +437,13 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
 }
 
 function collectShipLedgers(stateRoot: string, checkout: string, inLab: boolean, env: NodeJS.ProcessEnv): { ledgers: Ledgers; unreadableMarker: boolean } {
-  const baseLedgers = shipLedgers(stateRoot);
+  const base = shipLedgers(stateRoot);
   const markerSuffix = inLab ? '-ship-budget.lab.json' : '-ship-budget.json';
   const resolvedSlug = resolveCheckoutSlug(stateRoot, checkout, env);
   const projectDirs = resolvedSlug
     ? [path.join(stateRoot, 'projects', resolvedSlug)]
     : dirs(path.join(stateRoot, 'projects'));
-  return collectMarkerLedgers(projectDirs, [markerSuffix], baseLedgers);
+  return collectMarkerLedgers(projectDirs, [markerSuffix], base);
 }
 
 export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {

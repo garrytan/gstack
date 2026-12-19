@@ -208,7 +208,7 @@ export const gateDispositionText = (disposition: GateDisposition) => disposition
  */
 export function dispositionedOn(cwd: string, row: Record<string, any>, dispositions: readonly GateDisposition[]): GateDisposition[] {
   const open = new Set((Array.isArray(row?.findings) ? row.findings : [])
-    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
+    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || f.action === 'kept'))
     .map((f: any) => gateKey(f.fingerprint, f.gate_id)));
   const mine = dispositions.filter(d => open.has(gateKey(d.finding, d.gate_id)));
   const holds = mine.length ? rowRange(cwd, row) : null;

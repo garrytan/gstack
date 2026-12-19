@@ -698,7 +698,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const fingerprint = priorFp ?? curFp;
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
       const entryBlocks = classified ? Boolean(f.blocking) : (f.severity !== undefined ? rowBlocks(f) : Boolean(prior?.blocks || (!prior?.classified && prior?.action === 'fixed')));
-      const { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen, isBlockingEntry } = classifyFindingOpenState(f, prior, Boolean(hydratedFile), hasConcreteId, entryBlocks);
+      const { reopenedNow, disposedNow, reopenedOrOpen, unrecordedOpen, isBlockingEntry } = classifyFindingOpenState(row.findings_unread ? { ...f, action: undefined, status: 'open', disposition: undefined } : f, prior, Boolean(hydratedFile), hasConcreteId, entryBlocks);
       seen.set(id, {
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
@@ -720,7 +720,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(legacy ? { legacy } : {}),
       });
       if (reopenedOrOpen || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
-      if (f.action === 'deferred') deferred.add(id); if (f.action === 'noted') noted.add(id); if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
+      if (!row.findings_unread) { if (f.action === 'deferred') deferred.add(id); if (f.action === 'noted') noted.add(id); if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id); }
     }
   }
   for (const p of ledgerPasses) {

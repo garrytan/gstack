@@ -58,7 +58,8 @@ import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, pro
 import { classifyReviewLogRowStatus, isUnstartedZeroReaderManifest } from '../lib/branch-review-starts';
 import { scan as redactScan } from '../lib/redact-engine';
 import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
-import { withCollectedFindings } from '../lib/review-evidence';
+import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
+import { clearByReview } from '../lib/review-trailer-clearing';
 import { renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { endClosedRun, liveRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
@@ -5049,6 +5050,235 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const marker3 = path.join(markerDir, 'feat-pass33-sym-ledger-ship-budget.json');
       fs.writeFileSync(marker3, JSON.stringify({ run: 'sym-p33', ledger: symParent }) + '\n');
       expect(() => admitReviewStart(marker3, 'review', () => 'tok', f3.env)).toThrow('budget ledger must be a regular file');
+    }
+  }, 60_000);
+
+  test('Pass 34 regressions: same-count sha256 tamper fails closed in reviewFreshness/sibling/clearByReview, interactive kept gate clears on verified owner disposition, auto-discovered manifest integrity contradictions fail closed, interrupted stop preserves unaccounted blockers, symlink-to-seen-ledger & corrupt default budget hold liveRun, and 2-reader manifest missing a ledger reader never promotes clean', () => {
+    // 1. Same-count findings_sha256 swap on issues_open row + sibling adversarial-review fails closed in withCollectedFindings/rulingGap/reviewFreshness
+    {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'p34-sha-'));
+      tmps.push(tmp);
+      const fPath = path.join(tmp, 'findings.jsonl');
+      const orig = JSON.stringify({
+        schema_version: 1, run: 'r', phase: 'review', voice: 'native', title: 'orig',
+        fingerprint: 'src/a.ts:1:unruled', severity: 'CRITICAL', action: 'open',
+      }) + '\n';
+      fs.writeFileSync(fPath, orig);
+      const origSha = createHash('sha256').update(orig).digest('hex');
+      const swapped = JSON.stringify({
+        schema_version: 1, run: 'r', phase: 'review', voice: 'native', title: 'swapped',
+        fingerprint: 'src/a.ts:1:ruled', severity: 'CRITICAL', action: 'open',
+      }) + '\n';
+      fs.writeFileSync(fPath, swapped);
+      const wtree = 'a'.repeat(40);
+      const revRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, commit_full: 'b'.repeat(40), wtree,
+        status: 'issues_open', status_source: 'derived', completed: true, converged: false,
+        unresolved: 1, issues_found: 1, critical: 1, critical_gaps: 1, findings_total: 1, findings_open: 1,
+        findings_file: fPath, findings_sha256: origSha,
+        review_binding: { state: 'incomplete', start_wtree: wtree, end_wtree: wtree },
+      };
+      const advRow: Record<string, any> = {
+        skill: 'adversarial-review', via: 'ship', pass: 1, commit_full: 'b'.repeat(40), wtree,
+        status: 'issues_open', completed: true, converged: false, issues_found: 1, critical: 1,
+        review_binding: { state: 'incomplete', start_wtree: wtree, end_wtree: wtree },
+      };
+      withCollectedFindings([revRow, advRow]);
+      const ruled = new Set(['src/a.ts:1:ruled']);
+      expect(revRow.findings_unread).toContain('sha256');
+      expect(advRow.findings_unread).toContain('sha256');
+      expect(reviewFreshness(revRow, wtree, ruled)?.status).toBe('UNVERIFIED');
+      expect(reviewFreshness(advRow, wtree, ruled)?.status).toBe('UNVERIFIED');
+      expect(rulingGap(revRow, ruled, new Set())).toContain('sha256');
+      expect(rulingGap(advRow, ruled, new Set())).toContain('sha256');
+    }
+
+    // 2. Auto-discovered native-only voices manifest refuses forged codex-review without --manifest
+    {
+      const f1 = makeRepo('feat/p34-auto-forged-voice');
+      const c1 = f1.commitFiles({ 'src/v.ts': 'export const v = 1;\n' }, 'feat: v');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p34-native-voices');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const b1 = path.join(outDir, 'an.brief.md');
+      fs.writeFileSync(b1, 'AN brief\n');
+      const sha1 = promptHash('AN brief\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'adversarial-native', file: b1, sha256: sha1, tree: tLine });
+      expect(recordSent(ledger, 'adversarial-native', 'AN brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const o1 = path.join(outDir, 'an.out.txt');
+      const body1 = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(o1, body1);
+      fs.writeFileSync(merged, '');
+      collectLedger(ledger, 'adversarial-native', body1, merged, o1);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile, '');
+      expect(recordJudgment(ledger, [], [], jFile, merged).ok).toBe(true);
+      fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: outDir, ledger, merged, review_scope: 'frozen', bound_tree: c1.tree,
+        readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: sha1, tree: tLine }],
+      }, null, 2));
+      const sum1 = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum1.file), { recursive: true });
+      fs.writeFileSync(sum1.file, JSON.stringify({
+        v: 1, branch: 'feat/p34-auto-forged-voice', slug: sum1.slug,
+        rounds: [], stops: [],
+        voice_slots: [{ id: 'vs-p34', out: outDir, tree: c1.tree, head: c1.head, voices_only: true, started_at: new Date().toISOString() }],
+      }, null, 2) + '\n');
+      const tok = runBin(f1.repo, 'gstack-review-log', ['--start', 'codex-review'], f1.env).stdout.trim();
+      const res = runBin(f1.repo, 'gstack-review-log', ['--finish', tok, '--payload', JSON.stringify({ skill: 'codex-review', via: 'ship', status: 'clean', findings: [] })], f1.env);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain('no matched outside-voice reader');
+    }
+
+    // 3. Earlier same-revision stop S1 carrying blocker A is not masked by later same-revision stop S2 carrying only blocker C in unresolvedCapStopAt
+    {
+      const f2 = makeRepo('feat/p34-multi-stop');
+      const c1 = f2.commitFiles({ 'src/a.ts': 'export const a = 1;\n' }, 'feat: a');
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum2.file), { recursive: true });
+      const t0 = '2026-12-18T10:00:00.000Z';
+      const t2 = '2026-12-18T10:06:00.000Z';
+      fs.writeFileSync(sum2.file, JSON.stringify({
+        v: 1, branch: 'feat/p34-multi-stop', slug: sum2.slug,
+        rounds: [],
+        stops: [
+          { at: t0, run: 'r1', head: c1.head, tree: c1.tree, rounds: 1, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/a.ts:1:security'], evidence_paths: [], source: 'stop' },
+          { at: t2, run: 'r2', head: c1.head, tree: c1.tree, rounds: 2, cap: 2, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/c.ts:1:logic'], evidence_paths: [], source: 'stop' },
+        ],
+      }, null, 2) + '\n');
+      const after = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      expect(after.unresolved_blockers).toContain('src/a.ts:1:security');
+      const stopCheck = unresolvedCapStopAt(f2.repo, f2.env, { head: c1.head, tree: c1.tree, base: 'main' });
+      expect(stopCheck.blocked).toBe(true);
+      if (stopCheck.blocked) {
+        expect(stopCheck.blockers).toContain('src/a.ts:1:security');
+        expect(stopCheck.blockers).toContain('src/c.ts:1:logic');
+      }
+    }
+
+    // 4. clearByReview rejects tampered findings_sha256 on derived row AND clears interactive kept gate on verified owner gate disposition
+    {
+      const f3 = makeRepo('feat/p34-trailer-clear');
+      const c1 = f3.commitFiles({ 'src/t.ts': 'export const t = 1;\n' }, 'feat: t1');
+      const c2 = f3.commitFiles({ 'src/t.ts': 'export const t = 2;\n' }, 'fix: t2');
+      const dFile = path.join(f3.root, 'derived.jsonl');
+      const gateRow = {
+        schema_version: 1, run: 'r', phase: 'review', voice: 'native', title: 'gate keep',
+        fingerprint: 'src/t.ts:1:gate', severity: 'CRITICAL', gate: 'RH1', gate_id: 'g-p34',
+        action: 'kept', actor: 'interactive', reason: 'owner approved',
+      };
+      const origLine = JSON.stringify(gateRow) + '\n';
+      fs.writeFileSync(dFile, origLine);
+      const goodSha = createHash('sha256').update(origLine).digest('hex');
+      const gDisp = runBin(f3.repo, 'gstack-approvals', [
+        'gate', '--branch', 'feat/p34-trailer-clear', '--finding', 'src/t.ts:1:gate', '--gate-id', 'g-p34',
+        '--head', c2.head, '--by', 'Owner', '--words', 'approved keep', '--reason', 'owner approved',
+      ], f3.env);
+      expect(gDisp.status, gDisp.stdout + gDisp.stderr).toBe(0);
+      const tP1 = new Date(Date.now() - 10_000).toISOString();
+      const tP2 = new Date(Date.now() + 5_000).toISOString();
+      const tP2v = new Date(Date.now() + 6_000).toISOString();
+      const makeRows = (sha: string) => [
+        { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', commit: c1.head.slice(0, 7), commit_full: c1.head, tree: c1.tree, wtree: c1.tree, status: 'issues_found', completed: true, converged: false, timestamp: tP1, review_binding: { state: 'incomplete', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [{ fingerprint: 'src/t.ts:1:bug', path: 'src/t.ts', line: 1, severity: 'CRITICAL', action: 'open' }] },
+        { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', commit: c2.head.slice(0, 7), commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'clean', completed: true, converged: true, timestamp: tP2, review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] },
+        { skill: 'adversarial-review', via: 'ship', pass: 2, review_scope: 'frozen', commit: c2.head.slice(0, 7), commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'issues_open', status_source: 'derived', completed: true, converged: false, unresolved: 1, issues_found: 1, critical_gaps: 1, findings_total: 1, findings_open: 1, findings_resolved: 0, findings_file: dFile, findings_sha256: sha, findings_session_kind: 'interactive', timestamp: tP2v, review_binding: { state: 'incomplete', start_wtree: c2.tree, end_wtree: c2.tree } },
+      ];
+      const prevState = process.env.GSTACK_STATE_ROOT;
+      const prevHome = process.env.GSTACK_HOME;
+      const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+      process.env.GSTACK_STATE_ROOT = f3.stateRoot;
+      process.env.GSTACK_HOME = f3.stateRoot;
+      process.env.GSTACK_PROJECT_SLUG = 'example-streamline-gates';
+      try {
+        // Valid sha256 + verified owner gate disposition clears interactive kept gate finding
+        const okClear = clearByReview(f3.repo, {
+          head: c2.head, baseRef: 'main',
+          rows: makeRows(goodSha), open: ['src/t.ts:1:bug'],
+        });
+        expect(okClear.map(c => c.id)).toEqual(['src/t.ts:1:bug']);
+        // Tampered sha256 fails closed even when derived counts stay identical
+        const badClear = clearByReview(f3.repo, {
+          head: c2.head, baseRef: 'main',
+          rows: makeRows('f'.repeat(64)), open: ['src/t.ts:1:bug'],
+        });
+        expect(badClear).toEqual([]);
+      } finally {
+        if (prevState === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevState;
+        if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
+        if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG; else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+      }
+    }
+
+    // 5. Symlinked marker entry pointing to an already-seen default ledger AND corrupt default budget.json both hold liveRun & block endClosedRun; 2-reader manifest missing a ledger reader never promotes clean
+    {
+      const f4 = makeRepo('feat/p34-live-guards');
+      const c1 = f4.commitFiles({ 'src/g.ts': 'export const g = 1;\n' }, 'feat: g');
+      const sum4 = readBranchRoundSummary(f4.repo, f4.env, { base: 'main' })!;
+      const runMarker = path.join(f4.repo, '.git', 'gstack-ship-run');
+      fs.writeFileSync(runMarker, 'run=ship-p34\nbranch=feat/p34-live-guards\nstate=open\nstarted_at=2026-12-18T10:00:00.000Z\n');
+
+      // (a) Marker entry symlinking to an already-seen closed default ledger still triggers unreadableMarker
+      const closedDir = path.join(f4.stateRoot, 'ship-runs', 'closed-p34');
+      fs.mkdirSync(closedDir, { recursive: true });
+      const closedFile = path.join(closedDir, 'budget.json');
+      fs.writeFileSync(closedFile, JSON.stringify({
+        schema_version: 1, kind: 'gstack-ship-budget', run: 'closed-p34', checkout: fs.realpathSync(f4.repo),
+        created_at: '2026-12-18T09:00:00.000Z', closed_at: '2026-12-18T09:05:00.000Z',
+      }) + '\n');
+      const symTarget = path.join(f4.root, 'sym-to-closed.json');
+      fs.symlinkSync(closedFile, symTarget);
+      const markerDir = path.dirname(sum4.review_log);
+      fs.mkdirSync(markerDir, { recursive: true });
+      const marker4 = path.join(markerDir, 'feat-p34-live-guards-ship-budget.json');
+      fs.writeFileSync(marker4, JSON.stringify({ run: 'sym-p34', ledger: symTarget }) + '\n');
+      expect(liveRun(f4.stateRoot, Date.now(), f4.env).live).toContain('unreadable budget marker');
+      expect(endClosedRun(fs.realpathSync(f4.repo), f4.stateRoot, f4.env)).toBeNull();
+      fs.unlinkSync(marker4);
+
+      // (b) Corrupt default ship-runs/<id>/budget.json holds liveRun and blocks endClosedRun
+      const badDefDir = path.join(f4.stateRoot, 'ship-runs', 'corrupt-p34');
+      fs.mkdirSync(badDefDir, { recursive: true });
+      fs.writeFileSync(path.join(badDefDir, 'budget.json'), '{"kind":"gstack-ship-budget", broken');
+      expect(liveRun(f4.stateRoot, Date.now(), f4.env).live).toContain('unreadable budget marker');
+      expect(endClosedRun(fs.realpathSync(f4.repo), f4.stateRoot, f4.env)).toBeNull();
+      fs.rmSync(badDefDir, { recursive: true, force: true });
+
+      // (c) 2-reader manifest where red-team is missing from review-ledger.jsonl is NOT promoted to clean
+      const missDir = path.join(f4.stateRoot, 'ship-runs', 'p34-missing-rt');
+      fs.mkdirSync(missDir, { recursive: true });
+      const missLed = path.join(missDir, 'review-ledger.jsonl');
+      const missMrg = path.join(missDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f4.repo}`;
+      const spB = path.join(missDir, 'sp.brief.md');
+      fs.writeFileSync(spB, 'SP brief\n');
+      const spSha = promptHash('SP brief\n');
+      appendEvent(missLed, { event: 'rendered', reader: 'specialist-batched', file: spB, sha256: spSha, tree: tLine });
+      expect(recordSent(missLed, 'specialist-batched', 'SP brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const spOut = path.join(missDir, 'sp.out.txt');
+      const spBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(spOut, spBody);
+      fs.writeFileSync(missMrg, '');
+      collectLedger(missLed, 'specialist-batched', spBody, missMrg, spOut);
+      const missJ = path.join(missDir, 'judged.jsonl');
+      fs.writeFileSync(missJ, '');
+      expect(recordJudgment(missLed, [], [], missJ, missMrg).ok).toBe(true);
+      fs.writeFileSync(path.join(missDir, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: missDir, ledger: missLed, merged: missMrg, review_scope: 'frozen',
+        readers: [
+          { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', sha256: spSha, tree: tLine },
+          { reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', sha256: 'e'.repeat(64), tree: tLine },
+        ],
+      }, null, 2));
+      fs.mkdirSync(path.dirname(sum4.file), { recursive: true });
+      fs.writeFileSync(sum4.file, JSON.stringify({
+        v: 1, branch: 'feat/p34-live-guards', slug: sum4.slug,
+        rounds: [{ id: 'r-miss', source: 'dispatch', round_kind: 'full', head: c1.head, tree: c1.tree, out: missDir, ledger: missLed, merged: missMrg, started_at: '2026-12-18T10:05:00.000Z', status: 'in_progress', blocking_open: [], evidence_paths: [missLed] }],
+        stops: [],
+      }, null, 2) + '\n');
+      const sumAfter = readBranchRoundSummary(f4.repo, f4.env, { base: 'main' })!;
+      expect(sumAfter.records.find(r => r.id === 'r-miss')?.status).not.toBe('clean');
     }
   }, 60_000);
 });

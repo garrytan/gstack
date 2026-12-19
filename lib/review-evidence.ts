@@ -444,6 +444,15 @@ function discoverManifestFromBranchRounds(
   const targetTree = startWtree ?? envTree;
   if (!targetTree) return null;
   const wantsVoices = skillName !== undefined && skillName !== 'review' && skillName !== 'review-fix-check';
+  const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
+  const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
+  const claimsOutside = skillName === 'codex-review' || skillName === 'outside-voice' || rec.outside_status === 'completed'
+    || (Boolean(rawSource) && !isExplicitNative && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
+    || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
+  const wantsOutsideOnly = wantsVoices && (skillName === 'codex-review' || skillName === 'outside-voice' || (Boolean(rawSource) && !isExplicitNative));
+  const wantsNativeOnly = wantsVoices && isExplicitNative && !claimsOutside;
+  const isOutR = (x: any) => String(x.role) === 'outside-voice' || mayBeUnavailable(String(x.reader));
+  let fallback: { mfPath: string; boundByToken: false } | null = null;
   for (const { r, mfPath, mf } of loaded) {
     if (normTreeSha(r.tree) !== targetTree && normTreeSha(mf.bound_tree) !== targetTree) continue;
     const mfVoicesOnly = mf.voices_only === true;
@@ -455,9 +464,12 @@ function discoverManifestFromBranchRounds(
       continue;
     }
     if (reqReaders.length === 0 || !reqReaders.every((x: any) => x.state === 'collected')) continue;
-    return { mfPath, boundByToken: false };
+    const classMatches = !wantsVoices
+      || (wantsOutsideOnly ? reqReaders.some(isOutR) : (wantsNativeOnly ? reqReaders.some((x: any) => !isOutR(x)) : true));
+    if (classMatches) return { mfPath, boundByToken: false };
+    if (!fallback) fallback = { mfPath, boundByToken: false };
   }
-  return null;
+  return fallback;
 }
 
 function deriveFromDispatchArtifacts(
@@ -533,13 +545,13 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `review-ledger ${ledgerFile}: ${e?.message ?? 'missing'}`));
   }
   if (!ledgerStat.isFile() || ledgerStat.isSymbolicLink() || !pathInsideDir(ledgerFile, outDir)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `review-ledger ${ledgerFile}: must be a regular non-symlink file inside ${outDir}`), true);
   }
   const verified = verifyReviewLedger(ledgerFile);
   const hasActiveBriefFailure = verified.rows.some(r => r.kind === 'BRIEF' && (r.status === 'CANCELLED' || (r.status === 'UNAVAILABLE' && !mayBeUnavailable(r.reader))));
   if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0 || hasActiveBriefFailure) {
     const badRows = verified.rows.filter(r => !['MATCH', 'SUPERSEDED', 'OK'].includes(r.status)).map(r => `${r.reader}:${r.status}`);
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} is incomplete or tampered (${badRows.join(', ') || `briefs=${verified.briefs}`})`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} is incomplete or tampered (${badRows.join(', ') || `briefs=${verified.briefs}`})`), true);
   }
   const events = readLedger(ledgerFile);
   const latestRendered = new Map<string, Record<string, any>>();
@@ -569,7 +581,7 @@ function deriveFromVerifiedManifest(
     : activeReaders.filter(r => r.stage !== 'voices' || r.state !== 'planned');
   if (requiredReaders.length === 0) {
     const why = isOutsideOnlyRow ? 'no matched outside-voice reader' : (isNativeOnlyRow ? `no matched native reader for ${skillName}` : `no active readers for ${skillName}`);
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: ${why}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: ${why}`), true);
   }
   const normBriefReader = (name: string) => name.replace(/@\d+$/, '');
   const latestBriefStatus = new Map<string, string>();
@@ -585,7 +597,7 @@ function deriveFromVerifiedManifest(
   const matchedRequired = requiredReaders.filter(r => briefStatusOf(r) === 'MATCH');
   const missingOutsideReaders = requiredReaders.filter(r => isOutsideReader(r) && briefStatusOf(r) === 'UNAVAILABLE');
   if (matchedRequired.length === 0) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has zero matched required readers (${missingOutsideReaders.map(r => `${String(r.reader)}:UNAVAILABLE`).join(', ') || 'none matched'}); cannot certify ${skillName}`), missingOutsideReaders.length > 0);
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has zero matched required readers (${missingOutsideReaders.map(r => `${String(r.reader)}:UNAVAILABLE`).join(', ') || 'none matched'}); cannot certify ${skillName}`), true);
   }
   if (!isOutsideOnlyRow && (skillName === 'adversarial-review' || skillName === 'edge-case-audit')
     && !(claimsCompletedOutside && !isExplicitNative && allVoiceReaders.every(isOutsideReader))
@@ -600,7 +612,7 @@ function deriveFromVerifiedManifest(
   const requiredLedgerKeys = new Set<string>();
   for (const r of requiredReaders) {
     if (r.state !== 'collected') {
-      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} is ${String(r.state)} (incomplete)`));
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} is ${String(r.state)} (incomplete)`), true);
     }
     const rKey = typeof r.role === 'string' && r.role
       ? readerKey(r.role, typeof r.name === 'string' ? r.name : undefined, record(r.slice) && typeof r.slice.index === 'number' && typeof r.slice.total === 'number' ? { index: r.slice.index, total: r.slice.total } : undefined)
@@ -609,7 +621,7 @@ function deriveFromVerifiedManifest(
     requiredLedgerKeys.add(String(r.reader));
     const rend = latestRendered.get(String(r.reader)) ?? latestRendered.get(rKey);
     if (!rend || typeof r.sha256 !== 'string' || rend.sha256 !== r.sha256) {
-      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`));
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} sha256 disagrees with verified ledger`), true);
     }
     const rTree = normTreeSha(rend.tree) ?? normTreeSha(r.tree);
     if (!renderedTree && rTree) renderedTree = rTree;
@@ -622,7 +634,7 @@ function deriveFromVerifiedManifest(
   if (existsSync(mergedFile)) {
     const mStat = lstatSync(mergedFile);
     if (!mStat.isFile() || mStat.isSymbolicLink() || !pathInsideDir(mergedFile, outDir)) {
-      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `merged findings ${mergedFile}: must be a regular non-symlink file inside ${outDir}`));
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `merged findings ${mergedFile}: must be a regular non-symlink file inside ${outDir}`), true);
     }
     const mergedRaw = readFileSync(mergedFile, 'utf8').trim();
     if (mergedRaw.length > 0) {
@@ -638,7 +650,7 @@ function deriveFromVerifiedManifest(
   try {
     ledgerOpenBlockers = ledgerBlockers(ledgerFile, requiredLedgerKeys, isVoicesSkill && mf.voices_only !== true);
   } catch (e: any) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: ${e?.message ?? 'cannot verify blockers'}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: ${e?.message ?? 'cannot verify blockers'}`), true);
   }
   let lastJudgeIdx = -1;
   for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -987,7 +999,7 @@ function withoutRuledNotes(
   gated: ReadonlySet<string>,
   hasEmptyPrDiff?: (path: string) => boolean,
 ): { rec: Record<string, any>; clearedByRuling: boolean } {
-  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
+  if (rec.findings_unread || (!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
     return { rec, clearedByRuling: false };
   }
   const isRuled = isRuledBy(ruled, gated);
@@ -1020,27 +1032,47 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     delete rec.findings_unread;
     const emptyDerivedClean = rec.status === 'clean' && rec.converged !== false && Number(rec.findings_total ?? 0) === 0 && Number(rec.issues_found ?? 0) === 0;
     if (rec.status_source !== 'derived' || emptyDerivedClean || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    let rawBuf: Buffer;
+    try {
+      const st = lstatSync(rec.findings_file);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        rec.findings_unread = `its findings file ${rec.findings_file} must be a regular non-symlink file`;
+        continue;
+      }
+      rawBuf = readFileSync(rec.findings_file);
+    } catch (e: any) {
+      rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`;
+      continue;
+    }
     let shaMismatch: string | undefined;
     if (typeof rec.findings_sha256 === 'string' && rec.findings_sha256) {
-      let actualSha: string;
-      try { actualSha = createHash('sha256').update(readFileSync(rec.findings_file)).digest('hex'); }
-      catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
-      if (actualSha !== rec.findings_sha256) {
+      const expectedSha = rec.findings_sha256.trim().toLowerCase();
+      const actualSha = createHash('sha256').update(rawBuf).digest('hex');
+      if (!/^[0-9a-f]{64}$/.test(expectedSha) || actualSha !== expectedSha) {
         shaMismatch = `its findings file ${rec.findings_file} sha256 no longer matches what the row recorded`;
         if (rec.status === 'clean') { rec.findings_unread = shaMismatch; continue; }
       }
     }
-    let read;
-    try { read = readJsonl(rec.findings_file); }
-    catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
+    const parsedRows: Record<string, any>[] = [];
+    const parsedErrors: number[] = [];
+    const lines = rawBuf.toString('utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!.trim();
+      if (!line) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsedRows.push(obj);
+        else parsedErrors.push(i + 1);
+      } catch { parsedErrors.push(i + 1); }
+    }
     if (shaMismatch) rec.findings_unread = shaMismatch;
-    stampGateFindings(read.rows, rec.findings_session_kind === 'interactive' ? 'interactive' : 'unattended');
-    const derived: Record<string, any> = deriveReviewStatus(read.rows);
-    if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
-      rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
+    stampGateFindings(parsedRows, rec.findings_session_kind === 'interactive' ? 'interactive' : 'unattended');
+    const derived: Record<string, any> = deriveReviewStatus(parsedRows);
+    if (parsedErrors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
+      rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${parsedErrors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
       continue;
     }
-    rec.findings = read.rows;
+    rec.findings = parsedRows;
     rec.findings_from = rec.findings_file;
   }
   for (const rec of rows) {
@@ -1050,7 +1082,10 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     if (pass && !listsNone(pass)) {
       rec.findings = structuredClone(pass.findings);
       rec.findings_from = `the pass ${pass.pass} review row${pass.findings_from ? ` (${pass.findings_from})` : ''}`;
-    } else if (pass?.findings_unread) rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
+    }
+    if (pass?.findings_unread) {
+      rec.findings_unread = `the pass ${pass.pass} review row's findings are unavailable: ${pass.findings_unread}`;
+    }
   }
 }
 
@@ -1069,6 +1104,9 @@ export function rulingGap(
 ): string | undefined {
   const binding = rec.review_binding;
   if (!DIFF_REVIEWS.has(rec.skill) || rec.skill === 'ship' || rec.skill === 'codex-review') return;
+  if (rec.findings_unread) {
+    return `its findings cannot be verified: ${rec.findings_unread}`;
+  }
   const issues = Number(rec.issues_found ?? 0), critical = Number(rec.critical ?? 0);
   if (listsNone(rec) && (issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
     return `it lists no findings (fcount 0) but claims ${rec.issues_found ?? 'unspecified'} issue(s) and ${rec.critical ?? 'unspecified'} CRITICAL, so no ruling can match it: ${rec.findings_unread
@@ -1101,6 +1139,9 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   if (rec.skill === 'ship') return { status: 'UNVERIFIED', reason: 'ship telemetry is not a review pass' };
   if (!isAuthoritativeForChannel(rec, env)) {
     return { status: 'UNVERIFIED', reason: 'lab-originated review pass cannot certify a stable checkout; run a stable review pass' };
+  }
+  if (rec.findings_unread) {
+    return { status: 'UNVERIFIED', reason: `review findings unreadable or tampered: ${rec.findings_unread}` };
   }
   const binding = rec.review_binding;
   if (binding?.state === 'changed') {

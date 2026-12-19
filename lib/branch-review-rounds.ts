@@ -28,7 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isSameHeadStopCleared, isStopPermanentWithLedger, isStrictAncestorStopClearedBy } from './review-convergence-voices';
-import { ledgerBlockers, mayBeUnavailable, verify as verifyReviewLedger } from './review-ledger';
+import { ledgerBlockers, mayBeUnavailable, readerKey, verify as verifyReviewLedger } from './review-ledger';
 import { isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -542,15 +542,42 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     if (checked.blockers.length === 0) return { judgedClean: true };
     return { judgedClean: false, mergedOpen: checked.blockers };
   };
+  const isRegularInOut = (filePath: string): boolean => {
+    if (!r.out) return false;
+    try {
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) return false;
+      const outReal = fs.realpathSync(r.out);
+      const fileReal = fs.realpathSync(filePath);
+      return fileReal === outReal || fileReal.startsWith(outReal + path.sep);
+    } catch { return false; }
+  };
   const isLedgerVerifiedClean = (): boolean => {
-    if (!hasLedger || !r.ledger) return false;
+    if (!hasLedger || !r.ledger || !isRegularInOut(r.ledger)) return false;
+    if (r.merged && fs.existsSync(r.merged) && !isRegularInOut(r.merged)) return false;
     try {
       const verified = verifyReviewLedger(r.ledger);
       if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
       if (verified.rows.some(row => row.kind === 'BRIEF' && (row.status === 'CANCELLED' || (row.status === 'UNAVAILABLE' && !mayBeUnavailable(row.reader))))) return false;
       const latestBrief = new Map<string, string>();
       for (const row of verified.rows) if (row.kind === 'BRIEF') latestBrief.set(row.reader.replace(/@\d+$/, ''), row.status);
-      return [...latestBrief.values()].some(st => st === 'MATCH');
+      const ledEvents = readLedgerEvents(r.ledger);
+      const latestRend = new Map<string, Record<string, any>>();
+      for (const ev of ledEvents) if (ev?.event === 'rendered' && typeof ev.reader === 'string') latestRend.set(ev.reader, ev);
+      let matchedCount = 0;
+      for (const x of active as Array<Record<string, any>>) {
+        const xReader = typeof x.reader === 'string' ? x.reader : '';
+        const xKey = typeof x.role === 'string' && x.role
+          ? readerKey(x.role, typeof x.name === 'string' ? x.name : undefined, x.slice && typeof x.slice.index === 'number' && typeof x.slice.total === 'number' ? { index: x.slice.index, total: x.slice.total } : undefined)
+          : xReader.replace(/#[1-9]\d*$/, '');
+        const bSt = (xReader ? latestBrief.get(xReader) : undefined) ?? (xKey ? latestBrief.get(xKey) : undefined);
+        const allowUnavail = (xReader && mayBeUnavailable(xReader)) || (xKey && mayBeUnavailable(xKey)) || String(x.role ?? '') === 'outside-voice';
+        if (bSt === 'MATCH') matchedCount += 1;
+        else if (!(bSt === 'UNAVAILABLE' && allowUnavail)) return false;
+        const rend = (xReader ? latestRend.get(xReader) : undefined) ?? (xKey ? latestRend.get(xKey) : undefined);
+        if (!rend || typeof x.sha256 !== 'string' || !x.sha256 || rend.sha256 !== x.sha256) return false;
+      }
+      return matchedCount > 0;
     } catch {
       return false;
     }
@@ -3309,19 +3336,27 @@ export function unresolvedCapStopAt(
       && Boolean(latestStop)
       && latestStop!.head === head
       && isSameHeadStopCleared(latestStop!, authCompletedAtCap as unknown as Record<string, any>[], { head, tree: capTargetTree }, env, hasSameHeadBlockerAtCap, { allowTransientIssuesFound: false });
+    const unclearedSameRevStops = sameRevStops.filter(s =>
+      !(s.head === head && isSameHeadStopCleared(s, authCompletedAtCap as unknown as Record<string, any>[], { head, tree: capTargetTree }, env, hasSameHeadBlockerAtCap, { allowTransientIssuesFound: false })),
+    );
+    const allSameRevStopBlockers = [...new Set(
+      [...(permanentStop ? [permanentStop] : []), ...unclearedSameRevStops].flatMap(s => s.unresolved_blockers.filter(b => b && b !== '?::')),
+    )];
+    const openFromAnySameRevStop = allSameRevStopBlockers.filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()));
+    if (openFromAnySameRevStop.length > 0) {
+      const refStop = latestStop ?? unclearedSameRevStops.at(-1)!;
+      return {
+        blocked: true,
+        reason: `unresolved cap-stop blockers at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${refStop.rounds}/${refStop.cap} rounds): ${openFromAnySameRevStop.join(', ')}; disposition each blocker with gstack-approvals rule/gate or park for human review`,
+        blockers: openFromAnySameRevStop, head, tree, evidence_paths: summary.preserved_evidence,
+      };
+    }
     if (latestStop && !cleanAfterStop) {
       const stopRealBlockers = latestStop.unresolved_blockers.filter(b => b && b !== '?::');
       const stopHadLegacyPlaceholder = latestStop.unresolved_blockers.includes('?::');
       const openFromStop = stopRealBlockers.length
         ? stopRealBlockers.filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()))
         : [];
-      if (openFromStop.length > 0) {
-        return {
-          blocked: true,
-          reason: `unresolved cap-stop blockers at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${latestStop.rounds}/${latestStop.cap} rounds): ${openFromStop.join(', ')}; disposition each blocker with gstack-approvals rule/gate or park for human review`,
-          blockers: openFromStop, head, tree, evidence_paths: summary.preserved_evidence,
-        };
-      }
       const allStopBlockersDispositioned = stopRealBlockers.length > 0 && openFromStop.length === 0
         && summary.unresolved_blockers.length === 0 && !summary.revision.dirty
         && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === head && (!tree || r.tree === tree) && (r.status === 'clean' || r.status === 'issues_found'));

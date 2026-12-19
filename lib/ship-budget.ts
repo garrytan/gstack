@@ -606,11 +606,11 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
     const prev = parseBudgetMarker(marker);
     const custom: string[] = [], seen = new Set<string>([normPath(l.file)]);
     for (const f of (prev ? [prev.ledger, ...prev.custom_ledgers] : [])) {
-      const k = normPath(f);
-      if (seen.has(k)) continue;
       let st: fs.Stats | undefined;
       try { st = fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-      if (!st || st.isSymbolicLink() || !st.isFile()) { seen.add(k); custom.push(f); continue; }
+      if (!st || st.isSymbolicLink() || !st.isFile()) { if (!custom.includes(f)) custom.push(f); continue; }
+      const k = normPath(f);
+      if (seen.has(k)) continue;
       try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex) && (!isDefault(f) || (ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
       catch { seen.add(k); custom.push(f); }
     }
