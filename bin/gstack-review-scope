@@ -244,7 +244,16 @@ function cmdSummary(rest: string[], json: boolean): number {
       const fragDir = typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^\/+|\/+$/g, '') : undefined;
       const bookkeeping = Array.isArray(policy?.bookkeeping) ? policy!.bookkeeping.filter((s: unknown): s is string => typeof s === 'string') : [];
       const baseShort = resolvedBase.replace(/^origin\//, '');
-      if (!isSafeChangelogFragmentPath(scopeWorkdir, rel, fragDir, bookkeeping, 'HEAD', [resolvedBase, `origin/${baseShort}`, baseShort], true)) return false;
+      const baseRefs = new Set<string>();
+      for (const cand of [resolvedBase, `origin/${baseShort}`, baseShort]) {
+        const rev = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${cand}^{commit}`], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 10_000 });
+        if (rev.status === 0 && rev.stdout.trim()) {
+          baseRefs.add(cand);
+          const mb = spawnSync('git', ['merge-base', cand, 'HEAD'], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 10_000 });
+          if (mb.status === 0 && mb.stdout.trim()) baseRefs.add(mb.stdout.trim());
+        }
+      }
+      if (!baseRefs.size || !isSafeChangelogFragmentPath(scopeWorkdir, rel, fragDir, bookkeeping, 'HEAD', [...baseRefs], true)) return false;
     }
     const abs = path.join(scopeWorkdir, rel);
     let lst: fs.Stats;
@@ -283,11 +292,12 @@ function cmdSummary(rest: string[], json: boolean): number {
     const addedLines: string[] = [];
     let inHunk = false;
     for (const line of d.stdout.replace(/\r\n/g, '\n').split('\n')) {
+      if (line.startsWith('diff --git ')) { inHunk = false; continue; }
       if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch') || line.startsWith('old mode ') || line.startsWith('new mode ')) return false;
       if (line.startsWith('@@ ')) { inHunk = true; continue; }
       if (!inHunk) continue;
-      if (line.startsWith('-') && !line.startsWith('--- ')) return false;
-      if (line.startsWith('+') && !line.startsWith('+++ ')) addedLines.push(line.slice(1));
+      if (line.startsWith('-')) return false;
+      if (line.startsWith('+')) addedLines.push(line.slice(1));
     }
     if (!addedLines.length) return false;
     const addedText = addedLines.join('\n');

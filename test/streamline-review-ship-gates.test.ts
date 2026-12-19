@@ -58,7 +58,7 @@ import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, pro
 import { classifyReviewLogRowStatus, isUnstartedZeroReaderManifest, rowOpenBlockers } from '../lib/branch-review-starts';
 import { validateShipRow } from '../lib/review-eligibility';
 import { scan as redactScan } from '../lib/redact-engine';
-import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
+import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy, voiceClassFromLogRow } from '../lib/review-convergence-voices';
 import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 import { clearByReview } from '../lib/review-trailer-clearing';
 import { summarizeReviewLoop } from '../lib/review-scope';
@@ -1582,8 +1582,10 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
       expect(runBin(subDir, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     }
-    // Deleting historical lines from CHANGELOG.md fails closed (must be strictly additive)
+    // Deleting historical lines or adding "++ <secret>" alongside a benign line in CHANGELOG.md fails closed
     fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Replaced header\n- New entry\n');
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n- Benign note\n++ ' + ['sk-ant', '-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890'].join('') + '\n');
     expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '#!/bin/sh\necho pwn\n');
     expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
@@ -1633,8 +1635,10 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(runBin(fFrag.repo, 'gstack-review-log', ['--finish', fTok, '--manifest', fMfPath, JSON.stringify({ skill: 'review', status: 'clean', findings: [] })], fFrag.env).status).toBe(0);
     const fragFile = path.join(fFrag.repo, 'changelog.d', 'feat-frag-guard.md');
     fs.mkdirSync(path.dirname(fragFile), { recursive: true });
+    // Works even in origin-only checkouts where local main branch does not exist
+    git(fFrag.repo, ['branch', '-D', 'main']);
     fs.writeFileSync(fragFile, '- Clean branch fragment entry.\n');
-    expect(runBin(fFrag.repo, 'gstack-review-scope', ['summary', '--since', fSince, '--ledger', fLed, '--base', 'main', '--reviewed-tree', fc1.tree, '--json'], fFrag.env).status).toBe(0);
+    expect(runBin(fFrag.repo, 'gstack-review-scope', ['summary', '--since', fSince, '--ledger', fLed, '--base', 'origin/main', '--reviewed-tree', fc1.tree, '--json'], fFrag.env).status).toBe(0);
     fs.writeFileSync(fragFile, multiSecret);
     expect(runBin(fFrag.repo, 'gstack-review-scope', ['summary', '--since', fSince, '--ledger', fLed, '--base', 'main', '--reviewed-tree', fc1.tree, '--json'], fFrag.env).status).not.toBe(0);
     git(fFrag.repo, ['config', 'core.symlinks', 'false']);
@@ -5604,6 +5608,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         const tokOk = runBin(f5.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f5.env).stdout.trim();
         const resOk = runBin(f5.repo, 'gstack-review-log', ['--finish', tokOk, '--manifest', nvMf, JSON.stringify({ skill: 'adversarial-review', source: 'in-host', outside_provider: 'codex', outside_status: okOutStatus, status: 'clean', findings: [] })], f5.env);
         expect(resOk.status, resOk.stdout + resOk.stderr).toBe(0);
+        expect(voiceClassFromLogRow({ skill: 'adversarial-review', outsideProvider: 'codex', outsideStatus: okOutStatus })).toBe('adversarial-native');
       }
     }
 

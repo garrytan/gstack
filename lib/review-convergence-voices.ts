@@ -45,9 +45,10 @@ export function voiceClassFromLogRow(v: {
   if (skill === "review" || skill === "review-fix-check") return "step9";
   const src = typeof v.source === "string" ? v.source.trim().toLowerCase() : "";
   const outSt = typeof v.outsideStatus === "string" ? v.outsideStatus.trim().toLowerCase() : "";
+  const outProv = typeof v.outsideProvider === "string" ? v.outsideProvider.trim() : "";
   const isNative = src === "in-host" || src === "claude";
-  const activeOutSt = Boolean(outSt) && outSt !== "disabled" && outSt !== "skipped";
-  const isOutside = !isNative && (skill === "codex-review" || Boolean(src) || Boolean(v.outsideProvider) || activeOutSt);
+  const outDisabled = outSt === "disabled" || outSt === "skipped";
+  const isOutside = !isNative && (skill === "codex-review" || Boolean(src) || (!outDisabled && (Boolean(outProv) || Boolean(outSt))));
   if (isOutside) return "outside-voice";
   if (skill === "adversarial-review" || skill === "edge-case-audit") return "adversarial-native";
   return "step9";
