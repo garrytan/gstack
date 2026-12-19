@@ -160,6 +160,56 @@ describe('unattended /gstack-ship fail-closed no-push and no-new-PR boundary', (
     }
   });
 
+  test('Capy launch-file handoff: sourced unattended shell refuses push/pr-create while parent shell clears GSTACK_SESSION_KIND and keeps GSTACK_CAPY=1', () => {
+    const { f, ghLog, titleFile, bodyFile } = setupFixture({ hookConfig: 'disabled-prompted' });
+    const launchFile = path.join(f.root, 'launch.env');
+    fs.writeFileSync(launchFile, [
+      'export GSTACK_SESSION_KIND=unattended',
+      `export GSTACK_STATE_ROOT=${JSON.stringify(f.state)}`,
+      'export GSTACK_EPHEMERAL=1',
+      'export GSTACK_CAPY=1',
+      '',
+    ].join('\n'), { mode: 0o600 });
+    const runShell = (script: string) => f.run('bash', ['-c', script], { GIT_CONFIG_NOSYSTEM: '1' });
+    const before = remoteHeads(f);
+
+    // 1. Unattended /gstack-ship shell sourcing GSTACK_LAUNCH_FILE stays strictly fail-closed.
+    const uaPush = runShell(`. "${launchFile}" && "${RELEASE}" push --branch feat`);
+    expect(uaPush.status, uaPush.stdout + uaPush.stderr).toBe(3);
+    expect(lineOf(uaPush.stdout, 'PUSH')).toBe('PUSH: failed reason=PUSH_REFUSED');
+    expect(remoteHeads(f)).toBe(before);
+
+    f.git('config', '--unset-all', `url.${f.origin}.insteadOf`);
+    const uaCreate = runShell(`. "${launchFile}" && "${path.join(BIN, 'gstack-post')}" pr-create --base main --head feat --title-file "${titleFile}" --body-file "${bodyFile}"`);
+    expect(uaCreate.status, uaCreate.stdout + uaCreate.stderr).toBe(1);
+    expect(uaCreate.stderr).toContain('UNATTENDED_SHIP: no push, no new PR');
+    expect(uaCreate.stdout).not.toContain('HOST_PUBLISH:');
+    expect(ghCalls(ghLog)).toEqual([]);
+
+    // 2. Capy parent shell pushes and hands off pr-create via HOST_PUBLISH with GSTACK_SESSION_KIND unset and GSTACK_CAPY=1 preserved.
+    const originUrl = process.platform === 'win32' ? f.origin.replace(/\\/g, '/') : f.origin;
+    f.git('config', `url.${originUrl}.insteadOf`, 'https://github.com/fx/fx.git');
+    const parentPush = runShell(`. "${launchFile}" && env -u GSTACK_SESSION_KIND "${RELEASE}" push --branch feat`);
+    expect(parentPush.status, parentPush.stdout + parentPush.stderr).toBe(0);
+    expect(lineOf(parentPush.stdout, 'PUSH')).toMatch(/^PUSH: pushed remote=origin ref=feat head=[0-9a-f]{40}$/);
+    expect(remoteHeads(f)).not.toBe(before);
+
+    f.git('config', '--unset-all', `url.${f.origin}.insteadOf`);
+    const parentCreate = runShell(`. "${launchFile}" && env -u GSTACK_SESSION_KIND "${path.join(BIN, 'gstack-post')}" pr-create --base main --head feat --title-file "${titleFile}" --body-file "${bodyFile}"`);
+    expect(parentCreate.status, parentCreate.stdout + parentCreate.stderr).toBe(0);
+    expect(parentCreate.stdout).toContain('HOST_PUBLISH: pr-create new repo=fx/fx base=main head=feat ');
+    expect(ghCalls(ghLog).some(c => c.startsWith('pr create '))).toBe(false);
+
+    // 3. Back inside the sourced unattended shell, existing-PR pr-body and pr-title still hand off cleanly via HOST_PUBLISH.
+    const uaBody = runShell(`. "${launchFile}" && "${path.join(BIN, 'gstack-post')}" pr-body 42 --body-file "${bodyFile}"`);
+    const uaTitle = runShell(`. "${launchFile}" && "${path.join(BIN, 'gstack-post')}" pr-title 42 --title-file "${titleFile}"`);
+    expect(uaBody.status, uaBody.stdout + uaBody.stderr).toBe(0);
+    expect(uaTitle.status, uaTitle.stdout + uaTitle.stderr).toBe(0);
+    expect(uaBody.stdout).toContain('HOST_PUBLISH: pr-body 42 repo=fx/fx ');
+    expect(uaTitle.stdout).toContain('HOST_PUBLISH: pr-title 42 repo=fx/fx ');
+    expect(ghCalls(ghLog).some(c => c.startsWith('pr edit '))).toBe(false);
+  });
+
   test('cross-surface consistency: driver, ship sections, and docs agree with UNATTENDED_SHIP', () => {
     const driver = fs.readFileSync(path.join(ROOT, 'ship/DRIVER.md'), 'utf8');
     const verify = fs.readFileSync(path.join(ROOT, 'ship/sections/verify-and-push.md'), 'utf8');

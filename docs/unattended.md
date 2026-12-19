@@ -197,7 +197,14 @@ existing-PR path and posts the body (receipt in its Agent notes section) and tit
 the handoff section. When the run committed anything (a CHANGELOG entry,
 generated tests), the parent pushes those commits itself, then reruns the
 receipt write, the body post and `result` at the pushed head: a receipt for an
-unpushed head is `QUEUE_RECEIPT_STALE` to the queue.
+unpushed head is `QUEUE_RECEIPT_STALE` to the queue. On Capy, sourcing
+`GSTACK_LAUNCH_FILE` exports `GSTACK_SESSION_KIND=unattended` only inside that
+shell, so unattended `/gstack-ship` commands stay fail-closed on `push`,
+`pr-create` and `greptile-early` while existing-PR `pr-body`/`pr-title` and
+`carry` still emit `HOST_PUBLISH:`; the parent performs its Step 2 or post-18-H
+push and PR-create handoff in a fresh shell (where `GSTACK_SESSION_KIND` is
+unset) or with `env -u GSTACK_SESSION_KIND` while keeping `PATH`,
+`GSTACK_STATE_ROOT` and `GSTACK_CAPY=1`.
 
 <a id="push-line"></a>
 ### The push line: `PUSH:`
