@@ -85,4 +85,80 @@ describe('actual setup launch probe diagnostics', () => {
       else expect(result.stderr).toBe('');
     });
   }
+
+  test('probe honors GSTACK_CHROMIUM_NO_SANDBOX=1 strictly as opt-in and verifies launch -> navigate -> close stages (Node and Bun-only)', () => {
+    const dir = temp();
+    const record = join(dir, 'launch-opts.json');
+    mkdirSync(join(dir, 'node_modules/playwright'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules/playwright/index.js'), [
+      'const fs = require("fs");',
+      'module.exports = { chromium: { launch: async (opts) => {',
+      '  fs.writeFileSync(' + JSON.stringify(record) + ', JSON.stringify(opts ?? {}));',
+      '  if (process.env.MOCK_FAIL_STAGE === "launch") throw new Error("mock launch boom");',
+      '  return {',
+      '    newPage: async () => ({',
+      '      setContent: async () => { if (process.env.MOCK_FAIL_STAGE === "navigate") throw new Error("mock nav boom"); },',
+      '      textContent: async () => "ok",',
+      '    }),',
+      '    close: async () => { if (process.env.MOCK_FAIL_STAGE === "close") throw new Error("mock close boom"); },',
+      '  };',
+      '} } };',
+    ].join('\n'));
+
+    const runProbe = (extraEnv: Record<string, string | undefined>) => {
+      const env: Record<string, string | undefined> = { ...process.env, HOME: dir, TMPDIR: dir, ...extraEnv };
+      for (const k of ['CI', 'CONTAINER', 'GSTACK_CHROMIUM_NO_SANDBOX', 'MOCK_FAIL_STAGE']) {
+        if (!(k in extraEnv)) delete env[k];
+      }
+      return runBashScript([
+        'set +e', 'SOURCE_GSTACK_DIR=' + JSON.stringify(dir), 'IS_WINDOWS=0',
+        fn('_kill_tree'), fn('_wait_with_deadline'), fn('ensure_playwright_browser'),
+        'ensure_playwright_browser; rc=$?',
+        'printf "RC=%s\\nSTAGE=%s\\n" "$rc" "${_PW_PROBE_STAGE:-}"',
+      ].join('\n'), { env: env as Record<string, string>, timeout: 10_000 });
+    };
+
+    const optIn = runProbe({ GSTACK_CHROMIUM_NO_SANDBOX: '1' });
+    expect(optIn.status).toBe(0);
+    expect(optIn.stdout).toBe('RC=0\nSTAGE=ok\n');
+    expect(JSON.parse(readFileSync(record, 'utf8')).chromiumSandbox).toBe(false);
+
+    const fsMod = require('node:fs');
+    const nonRootHost = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0 && !fsMod.existsSync('/.dockerenv');
+    if (nonRootHost) {
+      for (const v of [undefined, '0']) {
+        const res = runProbe(v === undefined ? {} : { GSTACK_CHROMIUM_NO_SANDBOX: v });
+        expect(res.stdout).toBe('RC=0\nSTAGE=ok\n');
+        expect(JSON.parse(readFileSync(record, 'utf8')).chromiumSandbox).toBe(true);
+      }
+    }
+
+    for (const stage of ['launch', 'navigate', 'close']) {
+      const r = runProbe({ GSTACK_CHROMIUM_NO_SANDBOX: '1', MOCK_FAIL_STAGE: stage });
+      expect(r.stdout).toBe('RC=1\nSTAGE=' + stage + '\n');
+      expect(r.stderr).toContain('mock ' + (stage === 'navigate' ? 'nav' : stage) + ' boom');
+    }
+
+    if (process.platform !== 'win32') {
+      const bunOnlyBin = join(dir, 'bun-only-bin');
+      mkdirSync(bunOnlyBin, { recursive: true });
+      fsMod.symlinkSync(process.execPath, join(bunOnlyBin, 'bun'));
+      for (const name of ['bash', 'mktemp', 'cat', 'head', 'rm', 'sleep', 'kill', 'ps', 'pgrep']) {
+        const found = (spawnSync('which', [name], { encoding: 'utf8', timeout: 5_000 }).stdout ?? '').trim();
+        if (found) fsMod.symlinkSync(found, join(bunOnlyBin, name));
+      }
+      const bunOnly = runProbe({ PATH: bunOnlyBin, GSTACK_CHROMIUM_NO_SANDBOX: '1' });
+      expect(bunOnly.stdout).toBe('RC=0\nSTAGE=ok\n');
+      const bunOpts = JSON.parse(readFileSync(record, 'utf8'));
+      expect(bunOpts.chromiumSandbox).toBe(false);
+      expect(bunOpts.handleSIGTERM).toBe(false);
+      expect(bunOpts.executablePath).toBeUndefined();
+    }
+
+    const customBin = runProbe({ GSTACK_CHROMIUM_PATH: '/usr/bin/chromium-browser' });
+    expect(customBin.stdout).toBe('RC=0\nSTAGE=ok\n');
+    const customOpts = JSON.parse(readFileSync(record, 'utf8'));
+    expect(customOpts.executablePath).toBe('/usr/bin/chromium-browser');
+    expect(customOpts.handleSIGTERM).toBe(false);
+  }, 15_000);
 });

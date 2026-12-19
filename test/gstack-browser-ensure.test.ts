@@ -291,3 +291,214 @@ describe('browse preflight wiring (scripts/resolvers/browse.ts)', () => {
     expect(r.stdout.trim().split('\n')).toEqual(['/home/u/.claude/skills/gstack', '/r/.agents/skills/gstack', '/home/browse/.claude/skills/gstack']);
   });
 });
+
+describe('gstack-browser-ensure failure classification and OS-specific recovery', () => {
+  function failingFixture(opts: {
+    launchErr?: string;
+    navErr?: string;
+    closeErr?: string;
+    osRelease?: string;
+    recordOpts?: boolean;
+  }) {
+    const f = fixture();
+    const optsFile = path.join(f.base, 'launch-opts.json');
+    const osRoot = path.join(f.base, 'osroot');
+    if (opts.osRelease) {
+      fs.mkdirSync(path.join(osRoot, 'etc'), { recursive: true });
+      fs.writeFileSync(path.join(osRoot, 'etc/os-release'), opts.osRelease);
+    }
+    write(path.join(f.root, 'node_modules/playwright/index.js'), [
+      'const fs = require("fs");',
+      'module.exports.chromium = { launch: async (o) => {',
+      opts.recordOpts ? '  fs.writeFileSync(' + JSON.stringify(optsFile) + ', JSON.stringify(o ?? {}));' : '',
+      opts.launchErr ? '  throw new Error(' + JSON.stringify(opts.launchErr) + ');' : '',
+      '  return {',
+      '    version: () => "159.0.8154.6",',
+      '    newPage: async () => ({',
+      '      setContent: async () => {' + (opts.navErr ? ' throw new Error(' + JSON.stringify(opts.navErr) + '); ' : '') + '},',
+      '      title: async () => "gstack smoke test",',
+      '    }),',
+      '    close: async () => {' + (opts.closeErr ? ' throw new Error(' + JSON.stringify(opts.closeErr) + '); ' : '') + '},',
+      '  };',
+      '} };',
+    ].join('\n'));
+    const osEnv: Record<string, string> = opts.osRelease ? { GSTACK_OS_RELEASE_ROOT: osRoot } : {};
+    return { ...f, optsFile, osEnv };
+  }
+
+  test('missing Linux shared libs on Debian gives install-deps/--with-deps recovery, masks HOME, NO Ubuntu AppArmor hint, and skips redundant download', () => {
+    const f = failingFixture({
+      osRelease: 'ID=debian\nVERSION_ID="13"\n',
+    });
+    const fakeCachePath = path.join(f.base, '.cache/ms-playwright/chrome-headless-shell');
+    write(path.join(f.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('browserType.launch: Target page, context or browser has been closed\nBrowser logs:\n[pid=99][err] ' + fakeCachePath + ': error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file: No such file or directory') + '); } };\n');
+    const r = f.run([], f.osEnv);
+    expect(r.status).toBe(1);
+    expect(lastLine(r.stdout)).toContain('BROWSER_UNAVAILABLE');
+    expect(lastLine(r.stdout)).toContain('missing Linux shared libraries');
+    expect(lastLine(r.stdout)).toContain('libglib-2.0.so.0');
+    expect(lastLine(r.stdout)).toContain('~/.cache/ms-playwright/chrome-headless-shell');
+    expect(lastLine(r.stdout)).not.toContain(f.base);
+    expect(r.stderr).toContain('--with-deps');
+    expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(r.stderr).not.toContain('AppArmor');
+    expect(r.stderr).not.toContain('Ubuntu');
+    expect(f.calls()).toBe('');
+  });
+
+  test('missing Linux shared libs on Fedora gives dnf recovery, NOT --with-deps or AppArmor hint', () => {
+    const f = failingFixture({
+      launchErr: 'browserType.launch: Target page, context or browser has been closed\n[pid=99][err] chrome: error while loading shared libraries: libnss3.so: cannot open shared object file: No such file or directory',
+      osRelease: 'ID=fedora\nVERSION_ID="41"\n',
+    });
+    const r = f.run([], f.osEnv);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('dnf install');
+    expect(r.stderr).not.toContain('--with-deps');
+    expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+  });
+
+  test('sandbox denial classifies accurately with opt-in GSTACK_CHROMIUM_NO_SANDBOX=1', () => {
+    const f = failingFixture({
+      launchErr: 'browserType.launch: Target page, context or browser has been closed\n[pid=42][err] FATAL:zygote_host_impl_linux.cc:144 No usable sandbox! Ubuntu 23.10+ AppArmor disabled unprivileged user namespaces',
+      osRelease: 'ID=ubuntu\nVERSION_ID="24.04"\n',
+    });
+    const r = f.run([], f.osEnv);
+    expect(r.status).toBe(1);
+    expect(lastLine(r.stdout)).toContain('sandbox');
+    expect(r.stderr).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+  });
+
+  test('navigation and close failures are reported separately without sandbox advice', () => {
+    const nav = failingFixture({ navErr: 'page.setContent: navigation aborted' });
+    const navR = nav.run();
+    expect(navR.status).toBe(1);
+    expect(lastLine(navR.stdout)).toContain('navigation');
+    expect(lastLine(navR.stdout)).toContain('navigation aborted');
+    expect(navR.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+
+    const cl = failingFixture({ closeErr: 'browser.close: hang detected' });
+    const clR = cl.run();
+    expect(clR.status).toBe(1);
+    expect(lastLine(clR.stdout)).toContain('close');
+    expect(lastLine(clR.stdout)).toContain('hang detected');
+    expect(clR.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+  });
+
+  test('probe honors GSTACK_CHROMIUM_NO_SANDBOX=1 strictly as opt-in', () => {
+    const f = failingFixture({ recordOpts: true });
+    const optIn = f.run(['--check'], { GSTACK_CHROMIUM_NO_SANDBOX: '1', CI: '', CONTAINER: '' });
+    expect(optIn.status).toBe(0);
+    expect(JSON.parse(fs.readFileSync(f.optsFile, 'utf8')).chromiumSandbox).toBe(false);
+
+    const nonRootHost = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0 && !fs.existsSync('/.dockerenv');
+    if (nonRootHost) {
+      const def = f.run(['--check'], { GSTACK_CHROMIUM_NO_SANDBOX: '0', CI: '', CONTAINER: '' });
+      expect(def.status).toBe(0);
+      expect(JSON.parse(fs.readFileSync(f.optsFile, 'utf8')).chromiumSandbox).toBe(true);
+    }
+  });
+
+  test('probe honors GSTACK_CHROMIUM_PATH, sets handleSIGTERM=false, and skips playwright install when custom path fails', () => {
+    const ok = failingFixture({ recordOpts: true });
+    const okR = ok.run(['--check'], { GSTACK_CHROMIUM_PATH: '/usr/bin/chromium-browser' });
+    expect(okR.status).toBe(0);
+    const opts = JSON.parse(fs.readFileSync(ok.optsFile, 'utf8'));
+    expect(opts.executablePath).toBe('/usr/bin/chromium-browser');
+    expect(opts.handleSIGTERM).toBe(false);
+
+    const bad = failingFixture({ launchErr: 'Error: spawn /bad/chromium ENOENT' });
+    const badR = bad.run([], { GSTACK_CHROMIUM_PATH: '/bad/chromium' });
+    expect(badR.status).toBe(1);
+    expect(lastLine(badR.stdout)).toContain('BROWSER_UNAVAILABLE');
+    expect(bad.calls()).toBe('');
+  });
+
+  test('Alpine/musl spawn ENOENT against existing binary and musl Error loading shared library classify as missing libs', () => {
+    const f = failingFixture({ osRelease: "ID='alpine'\nVERSION_ID='3.21'\n" });
+    const fakeBin = path.join(f.base, 'chrome-headless-shell');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    write(path.join(f.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('browserType.launch: Failed to launch: Error: spawn ' + fakeBin + ' ENOENT') + '); } };\n');
+    const r = f.run([], f.osEnv);
+    expect(r.status).toBe(1);
+    expect(lastLine(r.stdout)).toContain('missing Linux shared libraries');
+    expect(r.stderr).toContain('apk add --no-cache chromium');
+    expect(r.stderr).toContain('GSTACK_CHROMIUM_PATH=/usr/bin/chromium-browser');
+    expect(f.calls()).toBe('');
+
+    const muslErr = failingFixture({
+      launchErr: 'Error loading shared library libglib-2.0.so.0: No such file or directory',
+      osRelease: 'ID=alpine\n',
+    });
+    const mR = muslErr.run(['--check'], muslErr.osEnv);
+    expect(mR.status).toBe(1);
+    expect(lastLine(mR.stdout)).toContain('missing Linux shared libraries');
+    expect(mR.stderr).toContain('apk add --no-cache chromium');
+  });
+
+  test('--with-deps bypasses short-circuit ONLY on missing libs (not sandbox) and reports OS-dep failure cleanly', () => {
+    const missing = failingFixture({
+      launchErr: 'chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file',
+      osRelease: 'ID=debian\n',
+    });
+    const withDepsR = missing.run(['--with-deps'], missing.osEnv);
+    expect(withDepsR.status).toBe(1);
+    expect(missing.calls()).toContain('playwright install --with-deps chromium');
+
+    const failDeps = fixture();
+    write(path.join(failDeps.base, 'stub/bun'), '#!/usr/bin/env bash\n[ "$1" = --version ] && { echo 1.4.2; exit 0; }\nexit 1\n', 0o755);
+    write(path.join(failDeps.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error("chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file"); } };\n');
+    const failR = failDeps.run(['--with-deps']);
+    expect(failR.status).toBe(1);
+    expect(lastLine(failR.stdout)).toContain('--with-deps');
+    expect(lastLine(failR.stdout)).not.toContain('Playwright CDN');
+    expect(failR.stderr).toContain('permissions');
+
+    const sandbox = failingFixture({
+      launchErr: 'FATAL: No usable sandbox! unprivileged user namespaces disabled',
+      osRelease: 'ID=debian\n',
+    });
+    const sbR = sandbox.run(['--with-deps'], sandbox.osEnv);
+    expect(sbR.status).toBe(1);
+    expect(lastLine(sbR.stdout)).toContain('sandbox');
+    expect(sandbox.calls()).toBe('');
+  });
+
+  test('close hang hitting timeout classifies as close timeout promptly without reinstalling or emitting RENDER_OK', () => {
+    const f = fixture();
+    const binDir = path.join(f.base, 'timeout-bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    write(path.join(binDir, 'timeout'),
+      '#!/usr/bin/env bash\nif [ "$1" = "-k" ]; then shift 2; fi\nif [ "$1" = "0" ]; then shift; exec "$@"; fi\nshift\nexec /usr/bin/timeout -k 1 1 "$@"\n',
+      0o755);
+    write(path.join(f.root, 'node_modules/playwright/index.js'), [
+      'module.exports.chromium = { launch: async () => ({',
+      '  version: () => "159.0.8154.6",',
+      '  newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }),',
+      '  close: async () => new Promise(() => { setInterval(() => {}, 10000); }),',
+      '}) };',
+    ].join('\n'));
+    const r = f.run([], { PATH: binDir + ':' + path.join(f.base, 'stub') + ':' + (process.env.PATH ?? '') });
+    expect(r.status).toBe(1);
+    expect(lastLine(r.stdout)).toContain('BROWSER_UNAVAILABLE');
+    expect(lastLine(r.stdout)).toContain('closing Chromium timed out');
+    expect(r.stdout).not.toContain('RENDER_OK');
+    expect(f.calls()).toBe('');
+  }, 15_000);
+
+  test('--check classified failures, boxed Playwright errors, stderr logging, and HOME="/" work cleanly', () => {
+    const f = failingFixture({
+      launchErr: '╔══════════════════════════════════════════════╗\n║ Host system is missing dependencies to run browsers. ║\n╚══════════════════════════════════════════════╝',
+      osRelease: "ID='fedora'\n",
+    });
+    const r = f.run(['--check'], { ...f.osEnv, HOME: '/' });
+    expect(r.status).toBe(1);
+    expect(lastLine(r.stdout)).toContain('Host system is missing dependencies');
+    expect(r.stderr).toContain('Host system is missing dependencies');
+    expect(r.stderr).toContain('dnf install');
+    expect(lastLine(r.stdout)).not.toContain('()');
+  });
+});
