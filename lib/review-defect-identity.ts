@@ -1,6 +1,6 @@
 /** Pure deterministic defect identity tracking separated from progress counters. */
 import { createHash } from "node:crypto";
-import { constants as fsConstants, closeSync, openSync, writeSync } from "node:fs";
+import { constants as fsConstants, closeSync, lstatSync, openSync, writeSync } from "node:fs";
 
 export const DEFECT_IDENTITY_GATE_ENV = "GSTACK_DEFECT_IDENTITY_GATE" as const;
 export const DEFECT_IDENTITY_GATE_EXPIRES_ENV = "GSTACK_DEFECT_IDENTITY_GATE_EXPIRES_AT" as const;
@@ -170,6 +170,6 @@ export function evaluateDefectIdentityGate(rounds: ReadonlyArray<{ pass: number;
   const summary = summarizeDefectTracking(state), blocked = policy.liveGating && summary.omitted_unresolved_critical_ids.length > 0;
   const evaluation: DefectIdentityEvaluation = { policy, state, summary, blocked, reason: blocked ? "defect_identity_unresolved_critical_dropped" : null };
   try { opts?.onShadow?.(evaluation); } catch {}
-  if (opts?.shadowLogPath) { try { const fd = openSync(opts.shadowLogPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | (fsConstants.O_NOFOLLOW ?? 0), 0o600); try { writeSync(fd, JSON.stringify({ schema_version: 1, mode: policy.mode, source: policy.source, blocked, reason: evaluation.reason, summary, progress: state.progress }) + "\n", undefined, "utf8"); } finally { closeSync(fd); } } catch {} }
+  if (opts?.shadowLogPath) { try { let st; try { st = lstatSync(opts.shadowLogPath); } catch (e) { if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e; } if (!st || st.isFile()) { const fd = openSync(opts.shadowLogPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | (fsConstants.O_NOFOLLOW ?? 0), 0o600); try { writeSync(fd, JSON.stringify({ schema_version: 1, mode: policy.mode, source: policy.source, blocked, reason: evaluation.reason, summary, progress: state.progress }) + "\n", undefined, "utf8"); } finally { closeSync(fd); } } } catch {} }
   return evaluation;
 }
