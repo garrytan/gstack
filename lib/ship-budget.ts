@@ -592,7 +592,7 @@ export function isRetiredChildLedger(l: Partial<Pick<Ledger, 'role' | 'parent'>>
     const k = normPath(cur.parent.ledger);
     if (seen.has(k)) return false;
     seen.add(k);
-    try { const p = readLedger(cur.parent.ledger); if (p.closed_at || p.superseded_by || p.handoffs.some(h => h.sha === cur.parent!.handoff_sha && h.reconciled_at)) return true; cur = p; } catch { return false; }
+    try { const st = fs.lstatSync(cur.parent.ledger); if (st.isSymbolicLink() || !st.isFile()) return false; const p = readLedger(cur.parent.ledger); if (p.closed_at || p.superseded_by || p.handoffs.some(h => h.sha === cur.parent!.handoff_sha && h.reconciled_at)) return true; cur = p; } catch { return false; }
   }
   return false;
 }
@@ -608,7 +608,9 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
     for (const f of (prev ? [prev.ledger, ...prev.custom_ledgers] : [])) {
       const k = normPath(f);
       if (seen.has(k)) continue;
-      try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+      let st: fs.Stats | undefined;
+      try { st = fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+      if (!st || st.isSymbolicLink() || !st.isFile()) { seen.add(k); custom.push(f); continue; }
       try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex) && (!isDefault(f) || (ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
       catch { seen.add(k); custom.push(f); }
     }
@@ -621,7 +623,9 @@ function activeLedgers(marker: string): Ledger[] {
   if (!pointer) return [];
   const out: Ledger[] = [], seen = new Set<string>();
   for (const f of [pointer.ledger, ...pointer.custom_ledgers]) {
-    try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw invalidMarker(f, e?.message ?? 'unreadable budget ledger'); }
+    let st: fs.Stats;
+    try { st = fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw invalidMarker(f, e?.message ?? 'unreadable budget ledger'); }
+    if (st.isSymbolicLink() || !st.isFile()) throw invalidMarker(f, 'budget ledger must be a regular file');
     const k = normPath(f);
     if (seen.has(k)) continue;
     seen.add(k);

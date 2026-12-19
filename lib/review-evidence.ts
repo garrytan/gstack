@@ -255,7 +255,7 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
 
 /** A rejected row: `code` is the result code the wrapper prints; nothing was written. */
 export class ReviewLogError extends Error {
-  constructor(public code: ResultCodeName, message: string) { super(message); }
+  constructor(public code: ResultCodeName, message: string, public contradiction = false) { super(message); }
 }
 
 const DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps'] as const;
@@ -487,7 +487,7 @@ function deriveFromDispatchArtifacts(
     mfPath = discovered.mfPath;
     if (hasManualPayload && !discovered.boundByToken) {
       try { return deriveFromVerifiedManifest(rec, token, env, derivedRows, mfPath, undefined); } catch (err) {
-        if (err instanceof ReviewLogError && err.code === 'REVIEW_STATUS_MISMATCH') throw err;
+        if (err instanceof ReviewLogError && (err.code === 'REVIEW_STATUS_MISMATCH' || err.contradiction)) throw err;
         return rec;
       }
     }
@@ -585,16 +585,16 @@ function deriveFromVerifiedManifest(
   const matchedRequired = requiredReaders.filter(r => briefStatusOf(r) === 'MATCH');
   const missingOutsideReaders = requiredReaders.filter(r => isOutsideReader(r) && briefStatusOf(r) === 'UNAVAILABLE');
   if (matchedRequired.length === 0) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has zero matched required readers (${missingOutsideReaders.map(r => `${String(r.reader)}:UNAVAILABLE`).join(', ') || 'none matched'}); cannot certify ${skillName}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has zero matched required readers (${missingOutsideReaders.map(r => `${String(r.reader)}:UNAVAILABLE`).join(', ') || 'none matched'}); cannot certify ${skillName}`), missingOutsideReaders.length > 0);
   }
   if (!isOutsideOnlyRow && (skillName === 'adversarial-review' || skillName === 'edge-case-audit')
-    && !(claimsCompletedOutside && allVoiceReaders.every(isOutsideReader))
+    && !(claimsCompletedOutside && !isExplicitNative && allVoiceReaders.every(isOutsideReader))
     && !matchedRequired.some(r => !isOutsideReader(r))) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has no matched native reader for ${skillName}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has no matched native reader for ${skillName}`), true);
   }
   if (claimsCompletedOutside && (missingOutsideReaders.length > 0 || !matchedRequired.some(isOutsideReader))) {
     const why = missingOutsideReaders.length > 0 ? `outside-voice:UNAVAILABLE (${missingOutsideReaders.map(r => String(r.reader)).join(', ')})` : 'no matched outside-voice reader';
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has ${why}; cannot certify completed outside coverage for ${skillName}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has ${why}; cannot certify completed outside coverage for ${skillName}`), true);
   }
   let renderedTree: string | null = null;
   const requiredLedgerKeys = new Set<string>();
@@ -651,7 +651,7 @@ function deriveFromVerifiedManifest(
     && Array.isArray(e.ids) && e.ids.length > 0,
   );
   if ((mergedHasLines || ledgerOpenBlockers.length > 0) && (!lastJudge || lastJudge.ok !== true || outputAfterJudge)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing latest judge verification`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile}: merged findings exist without passing latest judge verification`), true);
   }
   const derivedVia = typeof mf.via === 'string' && mf.via.trim() ? mf.via.trim() : 'ship';
   const rawScope = typeof mf.review_scope === 'string' && mf.review_scope.trim()
@@ -664,7 +664,7 @@ function deriveFromVerifiedManifest(
   if (out.skill === undefined) out.skill = skillName;
   if (out.findings === undefined && !derivedRows && !mergedHasLines && ledgerOpenBlockers.length === 0) out.findings = [];
   if ((mergedHasLines || ledgerOpenBlockers.length > 0) && !derivedRows && !Array.isArray(out.findings)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: merged.jsonl has findings; pass --findings <file> or findings array`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: merged.jsonl has findings; pass --findings <file> or findings array`), true);
   }
   const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
   const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
@@ -1020,18 +1020,20 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     delete rec.findings_unread;
     const emptyDerivedClean = rec.status === 'clean' && rec.converged !== false && Number(rec.findings_total ?? 0) === 0 && Number(rec.issues_found ?? 0) === 0;
     if (rec.status_source !== 'derived' || emptyDerivedClean || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    let shaMismatch: string | undefined;
     if (typeof rec.findings_sha256 === 'string' && rec.findings_sha256) {
       let actualSha: string;
       try { actualSha = createHash('sha256').update(readFileSync(rec.findings_file)).digest('hex'); }
       catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
       if (actualSha !== rec.findings_sha256) {
-        rec.findings_unread = `its findings file ${rec.findings_file} sha256 no longer matches what the row recorded`;
-        continue;
+        shaMismatch = `its findings file ${rec.findings_file} sha256 no longer matches what the row recorded`;
+        if (rec.status === 'clean') { rec.findings_unread = shaMismatch; continue; }
       }
     }
     let read;
     try { read = readJsonl(rec.findings_file); }
     catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
+    if (shaMismatch) rec.findings_unread = shaMismatch;
     stampGateFindings(read.rows, rec.findings_session_kind === 'interactive' ? 'interactive' : 'unattended');
     const derived: Record<string, any> = deriveReviewStatus(read.rows);
     if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {

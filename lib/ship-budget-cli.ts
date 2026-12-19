@@ -559,12 +559,14 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
         for (const c of m.custom_ledgers) {
           const k = norm(c);
           if (seen.has(k)) continue;
-          try { fs.lstatSync(c); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+          let st: fs.Stats | undefined;
+          try { st = fs.lstatSync(c); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+          if (!st || st.isSymbolicLink() || !st.isFile()) { seen.add(k); corruptCustom.push(c); continue; }
           try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex)) { seen.add(k); openCustom.push(ex); } }
           catch { seen.add(k); corruptCustom.push(c); }
         }
         const primaryOpen = !isPrimary
-          && (() => { try { fs.lstatSync(m.ledger); } catch (e: any) { return e?.code !== 'ENOENT'; } try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex); } catch { return true; } })();
+          && (() => { try { const st = fs.lstatSync(m.ledger); if (st.isSymbolicLink() || !st.isFile()) return true; } catch (e: any) { return e?.code !== 'ENOENT'; } try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex); } catch { return true; } })();
         if (!primaryOpen) {
           if (openCustom.length === 0 && corruptCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
           const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe' && !x.stopped)
