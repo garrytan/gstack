@@ -32,14 +32,14 @@ import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, consumerScanCap, hydrateRemoved, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { excludeLines, fallbackLine, reviewExclude, type Exclusion } from '../lib/review-exclude';
-import { isUnavailable } from '../lib/ship-policy';
+import { isUnavailable, matchesAny } from '../lib/ship-policy';
 import { reviewPolicy } from '../lib/ship-policy-review';
 import { platformReviewAt } from '../lib/review-platform';
 import { loadPolicyAt } from '../lib/ship-policy-at';
 import { loadReaders, readersLine } from '../lib/review-fetch';
 import { policySelection, selectFor } from '../lib/review-selection';
 import { effectiveReaders, READERS_POLICY_DEFAULT } from '../lib/ship-policy-readers';
-import { classifyDiff, diffCommand, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
+import { BINARY_DATA_PATH, classifyDiff, classifyPath, DATA_PATH, dataCandidate, diffCommand, FULL_PASS_CAP, isGatePath, keepCommand, planReview, PREREG_PATH, reviewDepthLine, reviewPlanLine, scanNumbers, svgCandidate, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
 import { classList, targetedBriefSha, targetedClasses, targetedPatchId } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
@@ -52,7 +52,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
-import { evaluateTaskContinuity, formatTaskContinuityLine } from '../lib/review-task-continuity';
+import { evaluateTaskContinuity, formatTaskContinuityLine, isCleanWorktreeForContinuity } from '../lib/review-task-continuity';
 import { isPersistedRollbackActive } from '../lib/review-convergence-log';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
@@ -246,45 +246,132 @@ function main(): number {
   const tiersSetting = runScriptSync(path.join(binDir, 'gstack-config'), ['get', 'review_effort_tiers'], { encoding: 'utf8', timeout: 15_000 });
   const auditEffort = has('--no-tiers') || (tiersSetting.stdout ?? '').trim() === 'off' ? 'host' : 'light';
   const { added, diffLines, paths, deleted, stampOnly, perPath, registry } = collected;
+  const postReview = has('--post-review');
+  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
+  const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
+  const curNumbers = scanNumbers(kept(added));
+  const branchCleanForBounded = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.unconsumed_starts.length === 0 && branchSummary.rejected_ship_holds.length === 0 && branchSummary.full < FULL_PASS_CAP && branchSummary.rounds < FULL_PASS_CAP)) && !has('--blocking-open') && effectivePriorFull < FULL_PASS_CAP && effectivePriorRounds < FULL_PASS_CAP;
+  const continuityRangeBase = !rangeBase && !postReview && !has('--force') && !has('--no-continuity-bounded') && !has('--adversarial-ran') && !floor && declared.length === 0 && !has('--critical-found') && !has('--fixed-blocking') && !has('--touched-gate') && pass === 0 && last === 'none' && branchCleanForBounded
+    && taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && taskContinuity.decision.verified_diff_base
+    ? taskContinuity.decision.verified_diff_base
+    : undefined;
+  const effectiveRangeBase = rangeBase ?? continuityRangeBase;
   let fixRange: { base: string; runtime_lines: number | null; error?: string; touched_gate?: true; ruled?: string[] } | undefined;
+  let continuityBoundedReady = false;
+  let continuityBoundedCommit: ReturnType<typeof collectCommit> | undefined;
+  let continuityBoundedScope: Record<string, string> | undefined;
   let routed: ReturnType<typeof ruledEdits> | null = null;
   let ruledAll = false;
   let stamps = new Set<string>();
   let own: string | null = null;
-  if (rangeBase) {
-    const unread = (error: string) => ({ base: rangeBase, runtime_lines: null, error });
-    const resolved = git(['rev-parse', '--verify', '--quiet', `${rangeBase}^{commit}`])?.trim();
+  if (effectiveRangeBase) {
+    const unread = (error: string) => ({ base: effectiveRangeBase, runtime_lines: null, error });
+    const resolved = git(['rev-parse', '--verify', '--quiet', `${effectiveRangeBase}^{commit}`])?.trim();
     if (!resolved) fixRange = unread('not a commit in this repository');
     else if (git(['merge-base', '--is-ancestor', resolved, 'HEAD']) === null) fixRange = unread('not an ancestor of HEAD');
     else if (git(['diff', '--quiet', 'HEAD', '--']) === null || collected.untracked.length) fixRange = unread('uncommitted or untracked edits: commit the fixes first');
     else if (!(own = ownChangeSince(root, ref, resolved, 'HEAD'))) fixRange = unread('git could not build the PR\'s own change since the range base');
     else {
       const commit = collectCommit(root, resolved, own);
-      const range = classifyDiff({ ...commit, registry, scope: scopeOf([resolved, '--head', own]), gateTagged: gateTagsOf(['--commit', own]), ...riskPaths, ...(active ? { excluded: active.excluded } : {}) });
-      const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
-      stamps = edits.length ? new Set(stampPathsSince(root, ref, resolved, own, head)) : stamps;
-      const toRule = commit.paths.filter(p => !stamps.has(p) && !active?.excluded.has(p));
-      routed = edits.length && toRule.length && !range.errors.length ? ruledEdits(root, toRule, head, edits) : null;
-      const tagsBeyond = (ruled: ReadonlyMap<string, unknown>) => { const g = runGateDiff(['--commit', own!, '--format', 'jsonl']);
-        return g.status !== 0 || (g.stdout ?? '').split('\n').slice(1).some(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return !!h.tags?.length && !ruled.has(h.path ?? '') && !stamps.has(h.path ?? ''); } catch { return false; } }); };
-      ruledAll = !!routed && routed.ruled.size === toRule.length && !tagsBeyond(routed.ruled);
+      const rangeScope = scopeOf([resolved, '--head', own]);
+      const rangeGateTags = gateTagsOf(['--commit', own]);
+      const range = classifyDiff({ ...commit, registry, scope: rangeScope, gateTagged: rangeGateTags, declared: declared as RiskClass[], ...riskPaths, ...(active ? { excluded: active.excluded } : {}) });
+      if (rangeBase) {
+        const edits = readRuledNotes(root).filter(n => n.finding.startsWith('edit:'));
+        stamps = edits.length ? new Set(stampPathsSince(root, ref, resolved, own, head)) : stamps;
+        const toRule = commit.paths.filter(p => !stamps.has(p) && !active?.excluded.has(p));
+        routed = edits.length && toRule.length && !range.errors.length ? ruledEdits(root, toRule, head, edits) : null;
+        const tagsBeyond = (ruled: ReadonlyMap<string, unknown>) => { const g = runGateDiff(['--commit', own!, '--format', 'jsonl']);
+          return g.status !== 0 || (g.stdout ?? '').split('\n').slice(1).some(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return !!h.tags?.length && !ruled.has(h.path ?? '') && !stamps.has(h.path ?? ''); } catch { return false; } }); };
+        ruledAll = !!routed && routed.ruled.size === toRule.length && !tagsBeyond(routed.ruled);
+      }
       fixRange = range.errors.length ? unread([...range.errors.slice(0, 5).map(e => `${e.code} ${e.input}`), ...(range.errors.length > 5 ? [`+${range.errors.length - 5} more`] : [])].join('; '))
         : !commit.paths.length ? unread('the fix range is empty: commit the fix after the range base (a base merge alone is not the PR\'s own change)')
-        : ruledAll ? { base: rangeBase, runtime_lines: 0, ruled: [...routed!.ruled.keys()].sort() }
-        : { base: rangeBase, runtime_lines: range.runtimeLines, ...(range.class === 'gate' ? { touched_gate: true as const } : {}) };
+        : ruledAll ? { base: effectiveRangeBase, runtime_lines: 0, ruled: [...routed!.ruled.keys()].sort() }
+        : { base: effectiveRangeBase, runtime_lines: range.runtimeLines, ...(range.class === 'gate' ? { touched_gate: true as const } : {}) };
+      if (continuityRangeBase && !rangeBase) {
+        const DOC_EXT_RE = /\.(md|mdx|markdown|rst|txt|adoc)$/i;
+        const noExcludeMatches = exclusion.state === 'none' || (
+          exclusion.state === 'active' && active !== null
+          && active.excluded.size === 0 && active.keep.length === 0 && active.excerpt.length === 0
+          && active.kept.length === 0 && active.record.excluded === 0 && active.record.kept === 0
+        );
+        const colMb = collected.mergeBase?.toLowerCase();
+        const predMb = typeof taskContinuity?.predecessor_merge_base === 'string' ? taskContinuity.predecessor_merge_base.toLowerCase() : null;
+        const curMb = typeof taskContinuity?.current_merge_base === 'string' ? taskContinuity.current_merge_base.toLowerCase() : null;
+        const baseUnchanged = Boolean(colMb && baseSha && predMb && curMb && baseSha.toLowerCase() === colMb && predMb === colMb && curMb === colMb);
+        const deltaRawModes = git(['-c', 'diff.ignoreSubmodules=none', '-c', 'diff.submodule=short', 'diff', '--ignore-submodules=none', '--raw', '-z', '--no-renames', '--no-abbrev', resolved, own]);
+        const plainModifiedPaths = (() => {
+          if (deltaRawModes === null) return null;
+          const parts = deltaRawModes.split('\0');
+          const set = new Set<string>();
+          for (let i = 0; i + 1 < parts.length; i += 2) {
+            const meta = parts[i]!;
+            const filePath = parts[i + 1]!;
+            if (!meta) break;
+            if (!meta.startsWith(':') || !filePath) return null;
+            const fields = meta.slice(1).split(' ');
+            if (fields.length !== 5 || fields[0] !== '100644' || fields[1] !== '100644' || fields[4] !== 'M') return null;
+            set.add(filePath);
+          }
+          return set.size > 0 ? set : null;
+        })();
+        const predNonZeroCode = (() => {
+          if (!collected.mergeBase) return null;
+          const raw = git(['-c', 'diff.ignoreSubmodules=none', 'diff', '--ignore-submodules=none', '--numstat', '-z', '--no-renames', collected.mergeBase, resolved]);
+          if (raw === null) return null;
+          const set = new Set<string>();
+          for (const rec of raw.split('\0')) {
+            if (!rec) continue;
+            const m = /^(\d+)\t(\d+)\t(.+)$/.exec(rec);
+            if (!m) continue;
+            if (Number(m[1]) + Number(m[2]) > 0) set.add(m[3]!);
+          }
+          return set;
+        })();
+        const isUnsafePrPath = (p: string) =>
+          isGatePath(p) || dataCandidate(p, root) || svgCandidate(p, root)
+          || PREREG_PATH.test(p) || BINARY_DATA_PATH.test(p) || /(^|\/)SKILL\.md(\.tmpl)?$/i.test(p);
+        const isRegistryOutput = (p: string) => Boolean(registry.outputs.length && matchesAny(registry.outputs, p));
+        const curClass = classifyDiff({ ...collected, registry, scope, gateTagged, ...riskPaths });
+        const frontendConsistent = scope.SCOPE_FRONTEND !== 'true'
+          || (Boolean(collected.mergeBase) && scopeOf([collected.mergeBase!, '--head', resolved]).SCOPE_FRONTEND === 'true');
+        continuityBoundedReady = Boolean(
+          baseUnchanged && isCleanWorktreeForContinuity(root) && noExcludeMatches && plainModifiedPaths && predNonZeroCode
+          && plainModifiedPaths.size === commit.paths.length
+          && !fixRange.error && !fixRange.touched_gate && fixRange.runtime_lines !== null && fixRange.runtime_lines > 0
+          && range.errors.length === 0 && range.class === 'code' && range.risk.length === 0 && (rangeGateTags ?? 0) === 0
+          && commit.executables.length === 0 && collected.executables.length === 0
+          && collected.deleted.length === 0 && collected.stampOnly.length === 0
+          && curClass.errors.length === 0 && curClass.class === 'code' && curClass.risk.length === 0
+          && targeted.classes.length === 0 && (gateTagged ?? 0) === 0 && !curNumbers.publishes
+          && collected.paths.every(p => !isUnsafePrPath(p))
+          && commit.paths.every(p => plainModifiedPaths.has(p) && predNonZeroCode.has(p) && classifyPath(p, root) === 'code' && !DOC_EXT_RE.test(p) && !DATA_PATH.test(p) && !isUnsafePrPath(p) && !isRegistryOutput(p))
+          && frontendConsistent,
+        );
+        if (continuityBoundedReady) {
+          continuityBoundedCommit = commit;
+          const mergedScope: Record<string, string> = { ...scope };
+          for (const [k, v] of Object.entries(rangeScope)) if (k.startsWith('SCOPE_') && v === 'true') mergedScope[k] = 'true';
+          continuityBoundedScope = mergedScope;
+        }
+      }
     }
+    if (continuityRangeBase && !rangeBase && !continuityBoundedReady) fixRange = undefined;
   }
-  const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const patch = collected.mergeBase ? targetedPatchId(process.cwd(), collected.mergeBase) : 'none';
   const brief = targetedBriefSha();
   const ran = !['uncommitted', 'none'].includes(patch) && flag('--targeted-ran') === patch;
-  const postReview = has('--post-review');
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
-    ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
+    ...collected,
+    ...(continuityBoundedReady && continuityBoundedCommit ? { ...continuityBoundedCommit, registry } : {}),
+    ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope: continuityBoundedReady && continuityBoundedScope ? continuityBoundedScope : scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: curNumbers, force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
     criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
   };
-  const planHistoryInput = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
+  const planHistoryInput = continuityBoundedReady
+    ? { priorRounds: Math.max(0, effectivePriorRounds - 1), priorFull: Math.max(0, effectivePriorFull - 1), fullPasses: 1, last: 'full' as const, fixedBlocking: false, fixedBelow: true, blockingOpen: false, touchedGate: false, pass1Depth: 'light' as const, rangeRuntimeLines: fixRange?.runtime_lines, postReview: false }
+    : { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview };
   let plan = planReview({
     ...planBaseInput,
     history: planHistoryInput,
@@ -319,7 +406,6 @@ function main(): number {
     process.stderr.write(`${gateOutcomeLine('gstack-review-plan', 'review_required_no_readers', `--pass ${pass} --last ${last} names no fix, but the PR's own change since --range-base ${fixRange.base.slice(0, 12)} has ${fixRange.runtime_lines} runtime line${fixRange.runtime_lines === 1 ? '' : 's'}`)} (review_required_no_readers)\n`);
     return EXIT.refused;
   }
-  const taskContinuity = branchSummary?.task_continuity ?? evaluateTaskContinuity(root, process.env, { base, claimedTaskId });
   const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
   const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
   const predNeedsVoices = needsNativeVoice || needsOutsideVoice;
@@ -427,7 +513,25 @@ function main(): number {
       return EXIT.refused;
     }
   }
+  if (continuityBoundedReady && (plan.next.step !== 'full' || plan.next.readOnly || (branchGate && !branchGate.allowed))) {
+    continuityBoundedReady = false;
+    fixRange = undefined;
+  }
   const gateScan = { tagged: gateTagged, head };
+  const emittedContinuity = taskContinuity?.status === 'verified_changed' && taskContinuity.decision.review_action === 'targeted_diff_review' && !continuityBoundedReady
+    ? {
+        ...taskContinuity,
+        reason: `${taskContinuity.reason}; expanded to full review by planner`,
+        mandatory_fresh_checks: {
+          ...taskContinuity.mandatory_fresh_checks,
+          required_checks: taskContinuity.mandatory_fresh_checks.required_checks.map(c => (c === 'targeted_diff_review' ? 'full_review' : c)),
+        },
+        decision: { ...taskContinuity.decision, review_action: 'full_review_required' as const, verified_diff_base: undefined, gratuitous_full_review_avoided: false },
+      }
+    : taskContinuity;
+  const effectiveGateLines = emittedContinuity && emittedContinuity !== taskContinuity && branchGate
+    ? branchGate.lines.map(l => l.startsWith('TASK_CONTINUITY: ') ? formatTaskContinuityLine(emittedContinuity) : l)
+    : (branchGate?.lines ?? []);
   const branchCapJson = branchGate && hasBranchState ? {
     branch_round_cap: {
       branch: branchSummary.branch,
@@ -449,14 +553,14 @@ function main(): number {
       preserved_evidence: branchSummary.preserved_evidence,
       unresolved_blockers: branchSummary.unresolved_blockers,
       unconsumed_starts: branchSummary.unconsumed_starts,
-      lines: branchGate.lines,
+      lines: effectiveGateLines,
     },
     review_evidence: branchSummary.evidence,
   } : {};
   if (has('--json') || jsonOutPath) {
     const { runtimeLines, stepDepth, depthReasons, ...rest } = plan;
     const compacted = compactPlanPaths({ perPath, paths, deleted, stampOnly, drawings: collected.drawings, executables: collected.executables, consumed: collected.consumed, excluded: active?.excluded });
-    const payload = JSON.stringify({ ...rest, ...branchCapJson, ...(taskContinuity ? { task_continuity: taskContinuity } : {}), review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
+    const payload = JSON.stringify({ ...rest, ...branchCapJson, ...(emittedContinuity ? { task_continuity: emittedContinuity } : {}), continuity_bounded_diff: continuityBoundedReady, review_policy: review, platform_review: platform ? (platform.ok ? platform.review : { none: platform.reason }) : null, readers, targeted: { ...targeted, brief, targeted_patch_id: patch }, step_depth: stepDepth, runtime_lines: runtimeLines, depth_reasons: depthReasons, depth_floor: floor ?? null, gate_scan: gateScan, fix_range: fixRange ?? null, targeted_delta: targetedDeltaOut, registry: { sha: registry.sha, outputs: registry.outputs }, ...compacted, diff_lines: diffLines, base: collected.base, pass, audit_effort: auditEffort, scope, gate_tagged: gateTagged,
       ...(exclusion.state === 'head-only' || exclusion.state === 'fallback' ? { review_exclude: exclusion } : active ? { review_exclude: { state: 'active', ...active.record, specs: active.specs, keep: active.keep, excerpt: active.excerpt, kept_files: active.kept, content: active.content, references: active.references, ...(active.vendored ? { vendored_selection: active.vendored } : {}), ...(active.built ? { built_selection: active.built } : {}) } } : {}) }) + '\n';
     if (jsonOutPath) {
       try {
@@ -484,11 +588,11 @@ function main(): number {
   if (targetedDeltaOut) out.push(`TARGETED_DELTA: range_base=${targetedDeltaOut.range_base} paths=${targetedDeltaOut.paths.join(',')} classes=${classList(targetedDeltaOut.classes)}`);
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
-  if (taskContinuity && taskContinuity.status !== 'none') {
-    const tcLine = formatTaskContinuityLine(taskContinuity);
-    if (!branchGate?.lines.includes(tcLine)) out.push(tcLine);
+  if (emittedContinuity && emittedContinuity.status !== 'none') {
+    const tcLine = formatTaskContinuityLine(emittedContinuity);
+    if (!effectiveGateLines.includes(tcLine)) out.push(tcLine);
   }
-  if (branchGate?.lines.length) out.push(...branchGate.lines);
+  if (effectiveGateLines.length) out.push(...effectiveGateLines);
   if (citation) out.push(`CITATION_REVIEW: spent=1 final=2 head=${citation.head} from=${citation.from} finding=${citation.id}`);
   out.push(`PASS_COUNT: finished=${pass}${another && !citation ? ` next_pass=${pass + 1} (after pass ${pass + 1} finishes, plan again with --pass ${pass + 1} --last full)` : ''}`);
   for (const e of plan.errors) out.push(`DEPTH_ERROR: ${e.code} input=${e.input} detail=${e.detail}; fix: ${e.repair}${e.result ? ` (${e.result})` : ''}`);
