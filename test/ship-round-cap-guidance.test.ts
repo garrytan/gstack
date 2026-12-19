@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { nextStep, type History } from '../lib/review-depth';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO_ROOT, 'bin', name);
@@ -454,5 +455,83 @@ describe('RULED_EDIT_REFUSED omits contradictory /gstack-ship restart advice', (
     expect(refusedLine).toContain('docs/ship-policy.md#ruled-edits');
     expect(refusedLine).not.toContain('keep the edit and run /gstack-ship again');
     expect(refusedLine).not.toContain('run /gstack-ship again');
+  }, 60_000);
+});
+
+describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
+  test('soft PR_ROUND_CAP stop on an earlier head still surfaces read_only_review <HEAD> on a clean descendant and unlocks read-only-verify', () => {
+    const f = buildCappedBaseline('soft-stop-descendant');
+    const env = cleanEnv(f.state);
+    const bodyPath = path.join(f.work, 'pr-body-stop.md');
+    fs.writeFileSync(bodyPath, '## Summary\n\nCapped test PR.\n');
+    const stopRes = runBin('gstack-ship-receipt', [
+      'stop', '--body', bodyPath, '--run', 'ship-soft-stop-1',
+      '--since', new Date(Date.now() - 300_000).toISOString(),
+    ], f.repo, env);
+    expect(stopRes.status, stopRes.stderr || stopRes.stdout).toBe(0);
+
+    // Commit a clean descendant fix after the soft PR_ROUND_CAP stop
+    fs.writeFileSync(path.join(f.repo, 'src', 'auth.ts'), "export function checkToken(t: string): boolean { return typeof t === 'string' && t.startsWith('tok_') && t.length >= 28; }\n");
+    expect(sh('git', ['add', '-A'], f.repo, env).status).toBe(0);
+    expect(sh('git', ['commit', '-m', 'fix: clean descendant after soft cap stop'], f.repo, env).status).toBe(0);
+    const h5 = sh('git', ['rev-parse', 'HEAD'], f.repo, env).stdout.trim();
+
+    // Without approval yet: softStopOnly early-return must STILL show read_only_review <h5_head>
+    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
+    expect(planBefore.status, planBefore.stderr).toBe(0);
+    expect(planBefore.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    const hdr = planBefore.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(hdr).toContain(`--scope "read_only_review ${h5}"`);
+
+    // Adding that exact-HEAD approval unlocks read-only-verify cleanly
+    const addAuth = runBin('gstack-approvals', [
+      'add', '--ask', `Authorize one read-only final verification review at ${h5}`,
+      '--scope', `read_only_review ${h5}`, '--words', 'Approved descendant read-only review',
+      '--by', 'Owner', '--outcome', 'approved',
+    ], f.repo, env);
+    expect(addAuth.status, addAuth.stderr).toBe(0);
+
+    const planAfter = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran', '--json'], f.repo, env);
+    expect(planAfter.status, planAfter.stderr).toBe(0);
+    const parsed = JSON.parse(planAfter.stdout);
+    expect(parsed.next.step).toBe('full');
+    expect(parsed.next.readOnly).toBe(true);
+    expect(parsed.branch_round_cap?.mode).toBe('read-only-verify');
+    expect(parsed.branch_round_cap?.blocked).toBe(false);
+  }, 60_000);
+
+  test('persisted rollback lock suppresses read_only_review hint and cannot be unlocked by exact-HEAD approval', () => {
+    const f = buildCappedBaseline('persisted-lock-suppression');
+    const env = cleanEnv(f.state);
+    const slugDir = fs.readdirSync(path.join(f.state, 'projects'))[0]!;
+    const convFile = convergenceStatePath(env, slugDir, 'feat/round-cap-guidance');
+    fs.mkdirSync(path.dirname(convFile), { recursive: true });
+    fs.writeFileSync(convFile, JSON.stringify({
+      v: 1,
+      branch: 'feat/round-cap-guidance',
+      pilot_config: {
+        pilot_enabled: false,
+        review_cap_mode: 'fixed2',
+        rollback_state: { active: true, reason: 'explicit_rollback', activated_at: new Date().toISOString() },
+      },
+    }) + '\n');
+
+    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
+    expect(planBefore.status, planBefore.stderr).toBe(0);
+    const hdr = planBefore.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(hdr).not.toContain('read_only_review');
+
+    // Even if someone records read_only_review <H4>, persisted rollback lock stays blocked
+    const addAuth = runBin('gstack-approvals', [
+      'add', '--ask', `Authorize one read-only final verification review at ${f.h4.head}`,
+      '--scope', `read_only_review ${f.h4.head}`, '--words', 'Try unlock under rollback',
+      '--by', 'Owner', '--outcome', 'approved',
+    ], f.repo, env);
+    expect(addAuth.status, addAuth.stderr).toBe(0);
+    const planAfter = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran', '--json'], f.repo, env);
+    expect(planAfter.status, planAfter.stderr).toBe(0);
+    const parsed = JSON.parse(planAfter.stdout);
+    expect(parsed.next.step).toBe('stop');
+    expect(parsed.branch_round_cap?.blocked).toBe(true);
   }, 60_000);
 });
