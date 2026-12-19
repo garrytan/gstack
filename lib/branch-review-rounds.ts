@@ -554,7 +554,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   };
   const isLedgerVerifiedClean = (): boolean => {
     if (!hasLedger || !r.ledger || !isRegularInOut(r.ledger)) return false;
-    if (r.merged && fs.existsSync(r.merged) && !isRegularInOut(r.merged)) return false;
+    if (r.merged) { let mp = false; try { fs.lstatSync(r.merged); mp = true; } catch (e: any) { if (e?.code !== 'ENOENT') return false; } if (mp && !isRegularInOut(r.merged)) return false; }
     try {
       const verified = verifyReviewLedger(r.ledger);
       if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) return false;
@@ -624,7 +624,9 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (allActiveCollected) {
     const latestAt = hasPendingVoices ? undefined : active.map(x => x.state_at).filter((t): t is string => typeof t === 'string' && Number.isFinite(Date.parse(t))).sort().at(-1);
     if (!hasLedger) return { state: 'in_progress' };
-    const mergedEmpty = !r.merged || !fs.existsSync(r.merged) || !fs.readFileSync(r.merged, 'utf8').trim();
+    let mergedPresent = false;
+    if (r.merged) { try { fs.lstatSync(r.merged); mergedPresent = true; } catch (e: any) { if (e?.code !== 'ENOENT') mergedPresent = true; } }
+    const mergedEmpty = !r.merged || !mergedPresent || (isRegularInOut(r.merged) && !fs.readFileSync(r.merged, 'utf8').trim());
     const resolved = resolveBlockers();
     if (resolved.mergedOpen?.length) {
       return { state: 'completed', judgedClean: false, ...(latestAt ? { completedAt: latestAt } : {}), mergedOpen: resolved.mergedOpen };

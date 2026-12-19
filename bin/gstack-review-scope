@@ -40,7 +40,7 @@ import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { fragmentPath, shipPolicy } from '../lib/ship-bin-common';
 import { isSecurityLockedCarryPath } from '../lib/ship-receipt-depth';
-import { hasUnsafeAutoCarryGeneratedDocContent, isSafeChangelogFragmentContent } from '../lib/ship-receipt-patch';
+import { hasUnsafeAutoCarryGeneratedDocContent, isSafeChangelogFragmentContent, isSafeChangelogFragmentPath } from '../lib/ship-receipt-patch';
 import { DOC_SECRET_LINE, SECRET_LINE, TOKEN_SECRET_LINE } from '../lib/review-risk';
 import { scan as redactScan } from '../lib/redact-engine';
 
@@ -238,8 +238,14 @@ function cmdSummary(rest: string[], json: boolean): number {
   const resolvedBase = resolveBaseBranch(scopeWorkdir, flag(rest, '--base'));
   const rawReviewedTree = flag(rest, '--reviewed-tree');
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
-  const validateDirtyReleaseFile = (rel: string, xy: string, isFrag: boolean): boolean => {
+  const validateDirtyReleaseFile = (rel: string, xy: string, isFrag: boolean, policy: Record<string, any> | null): boolean => {
     if (isSecurityLockedCarryPath(rel) || path.basename(rel).toLowerCase() === 'readme.md') return false;
+    if (isFrag) {
+      const fragDir = typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^\/+|\/+$/g, '') : undefined;
+      const bookkeeping = Array.isArray(policy?.bookkeeping) ? policy!.bookkeeping.filter((s: unknown): s is string => typeof s === 'string') : [];
+      const baseShort = resolvedBase.replace(/^origin\//, '');
+      if (!isSafeChangelogFragmentPath(scopeWorkdir, rel, fragDir, bookkeeping, 'HEAD', [resolvedBase, `origin/${baseShort}`, baseShort], true)) return false;
+    }
     const abs = path.join(scopeWorkdir, rel);
     let lst: fs.Stats;
     let realAbs: string;
@@ -248,26 +254,45 @@ function cmdSummary(rest: string[], json: boolean): number {
       realAbs = fs.realpathSync(abs);
     } catch { return false; }
     const relReal = path.relative(realRoot, realAbs);
-    if (lst.isSymbolicLink() || !lst.isFile() || (lst.mode & 0o111) !== 0 || lst.size > 512 * 1024 || relReal.startsWith('..') || path.isAbsolute(relReal)) return false;
+    const maxBytes = isFrag ? 512 * 1024 : 16 * 1024 * 1024;
+    if (lst.isSymbolicLink() || !lst.isFile() || (lst.mode & 0o111) !== 0 || lst.size > maxBytes || relReal.startsWith('..') || path.isAbsolute(relReal)) return false;
     let buf: Buffer;
     try { buf = fs.readFileSync(abs); } catch { return false; }
-    if (buf.includes(0)) return false;
-    const text = buf.toString('utf8');
-    if (/^#!/.test(text)) return false;
+    if (buf.includes(0) || (buf.length >= 2 && buf[0] === 0x23 && buf[1] === 0x21)) return false;
     if (xy[0] !== ' ' && xy[0] !== '?') {
       const stg = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '--stage', '-z', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000 });
       const stgEntries = stg.status === 0 ? (stg.stdout ?? '').split('\0').filter(Boolean) : [];
       if (stgEntries.length !== 1) return false;
       const m = /^100644 ([0-9a-f]{40,64}) 0\t(.+)$/.exec(stgEntries[0]!);
       if (!m || m[2] !== rel) return false;
-      const idx = spawnSync('git', ['cat-file', 'blob', m[1]!], { cwd: scopeWorkdir, timeout: 30_000, maxBuffer: 1024 * 1024 });
+      const idx = spawnSync('git', ['cat-file', 'blob', m[1]!], { cwd: scopeWorkdir, timeout: 30_000, maxBuffer: maxBytes + 1024 });
       if (idx.status !== 0 || !Buffer.isBuffer(idx.stdout) || Buffer.compare(idx.stdout, buf) !== 0) return false;
     }
-    const scanRes = redactScan(text, { processEnv: {}, sourcePath: rel });
-    if (scanRes.oversize || scanRes.findings.length > 0) return false;
-    if (TOKEN_SECRET_LINE.some(re => re.test(text))) return false;
-    if (text.split(/\r?\n/).some(line => DOC_SECRET_LINE.some(re => re.test(line)) || SECRET_LINE.some(re => re.test(line)))) return false;
-    return isFrag ? isSafeChangelogFragmentContent(rel, text, false) : !hasUnsafeAutoCarryGeneratedDocContent('gstack/llms.txt', text);
+    const checkSafeText = (sample: string): boolean => {
+      const scanRes = redactScan(sample, { processEnv: {}, sourcePath: rel });
+      if (scanRes.oversize || scanRes.findings.length > 0) return false;
+      if (TOKEN_SECRET_LINE.some(re => re.test(sample))) return false;
+      return !sample.split(/\r?\n/).some(line => DOC_SECRET_LINE.some(re => re.test(line)) || SECRET_LINE.some(re => re.test(line)));
+    };
+    if (isFrag) {
+      const text = buf.toString('utf8');
+      return checkSafeText(text) && isSafeChangelogFragmentContent(rel, text, false);
+    }
+    const d = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', 'HEAD', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 512 * 1024 });
+    if (d.status !== 0 || !d.stdout) return false;
+    const addedLines: string[] = [];
+    let inHunk = false;
+    for (const line of d.stdout.replace(/\r\n/g, '\n').split('\n')) {
+      if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch') || line.startsWith('old mode ') || line.startsWith('new mode ')) return false;
+      if (line.startsWith('@@ ')) { inHunk = true; continue; }
+      if (!inHunk) continue;
+      if (line.startsWith('-') && !line.startsWith('--- ')) return false;
+      if (line.startsWith('+') && !line.startsWith('+++ ')) addedLines.push(line.slice(1));
+    }
+    if (!addedLines.length) return false;
+    const addedText = addedLines.join('\n');
+    if (Buffer.byteLength(addedText, 'utf8') > 64 * 1024) return false;
+    return checkSafeText(addedText) && !hasUnsafeAutoCarryGeneratedDocContent('gstack/llms.txt', addedText);
   };
   const dirtyReleaseMetadataOnly = (): boolean => {
     const st = spawnSync('git', ['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall'], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
@@ -285,7 +310,7 @@ function cmdSummary(rest: string[], json: boolean): number {
       const isFrag = Boolean(fragRel && rel === fragRel);
       const isChangelog = changelogPaths.has(rel) && xy !== '??' && xy[0] !== 'A';
       if (!isFrag && !isChangelog) return false;
-      if (!validateDirtyReleaseFile(rel, xy, isFrag)) return false;
+      if (!validateDirtyReleaseFile(rel, xy, isFrag, policy)) return false;
     }
     return true;
   };
@@ -297,7 +322,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     try { fs.lstatSync(abs); } catch { return true; }
     const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', fragRel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 10_000 });
     if (tracked.status === 0) return true;
-    return validateDirtyReleaseFile(fragRel, '??', true);
+    return validateDirtyReleaseFile(fragRel, '??', true, policy);
   };
   const liveWorkdirClean = isWorkdirClean(scopeWorkdir);
   const effectiveWorkdirClean = liveWorkdirClean

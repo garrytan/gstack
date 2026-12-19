@@ -1582,6 +1582,9 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
       expect(runBin(subDir, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     }
+    // Deleting historical lines from CHANGELOG.md fails closed (must be strictly additive)
+    fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Replaced header\n- New entry\n');
+    expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '#!/bin/sh\necho pwn\n');
     expect(runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env).status).not.toBe(0);
     fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n- Clean text\n');
@@ -5570,7 +5573,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(classifyReviewLogRowStatus(dpbRow, rowOpenBlockers(dpbRow, outFn), outFn)).toBe('issues_found');
       expect(classifyReviewLogRowStatus(allRow, rowOpenBlockers(allRow, outFn), outFn)).toBe('issues_found');
 
-      // (e) Case/whitespace/skipped/disabled outside_status claims fail closed on native-only manifest
+      // (e) Case/whitespace completed outside_status claims fail closed on native-only manifest while disabled/skipped with source='in-host' succeed cleanly
       const nvOut = path.join(f5.stateRoot, 'nv-p1');
       fs.mkdirSync(nvOut, { recursive: true });
       const nvLed = path.join(nvOut, 'review-ledger.jsonl');
@@ -5592,10 +5595,15 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         version: 1, pass: 'p1-voices', voices_only: true, out: nvOut, ledger: nvLed, merged: nvMrg, base: 'main', via: 'ship', bound_head: c2.head, bound_tree: c2.tree,
         readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: promptHash('native brief\n'), tree: nvTLine, path: '1' }],
       }));
-      for (const badOutStatus of ['COMPLETED', ' completed ', 'skipped', 'disabled']) {
+      for (const badOutStatus of ['COMPLETED', ' completed ']) {
         const tokBad = runBin(f5.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f5.env).stdout.trim();
         const resBad = runBin(f5.repo, 'gstack-review-log', ['--finish', tokBad, '--manifest', nvMf, JSON.stringify({ skill: 'adversarial-review', outside_status: badOutStatus, status: 'clean', findings: [] })], f5.env);
         expect(resBad.status).not.toBe(0);
+      }
+      for (const okOutStatus of ['disabled', 'skipped']) {
+        const tokOk = runBin(f5.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f5.env).stdout.trim();
+        const resOk = runBin(f5.repo, 'gstack-review-log', ['--finish', tokOk, '--manifest', nvMf, JSON.stringify({ skill: 'adversarial-review', source: 'in-host', outside_provider: 'codex', outside_status: okOutStatus, status: 'clean', findings: [] })], f5.env);
+        expect(resOk.status, resOk.stdout + resOk.stderr).toBe(0);
       }
     }
 

@@ -183,8 +183,10 @@ function voiceManifestCompletedCleanly(outDir: string, mf: Record<string, any>):
     } catch { return false; }
   };
   const merged = typeof mf.merged === 'string' && mf.merged ? mf.merged : path.join(outDir, 'merged.jsonl');
-  if (fs.existsSync(merged) && !isRegularInOut(merged)) return false;
-  const mergedEmpty = !fs.existsSync(merged) || !fs.readFileSync(merged, 'utf8').trim();
+  let mergedPresent = false;
+  try { fs.lstatSync(merged); mergedPresent = true; } catch (e: any) { if (e?.code !== 'ENOENT') return false; }
+  if (mergedPresent && !isRegularInOut(merged)) return false;
+  const mergedEmpty = !mergedPresent || !fs.readFileSync(merged, 'utf8').trim();
   const ledger = typeof mf.ledger === 'string' && mf.ledger ? mf.ledger : path.join(outDir, 'review-ledger.jsonl');
   if (!isRegularInOut(ledger)) return false;
   try {
@@ -249,7 +251,11 @@ function startHasActiveReadersAt(projectDir: string, token: string, stHead: stri
   }
   for (const logFile of files(projectDir, '-reviews.jsonl')) {
     let raw: string;
-    try { raw = fs.readFileSync(logFile, 'utf8'); } catch { return true; }
+    try {
+      const lst = fs.lstatSync(logFile);
+      if (lst.isSymbolicLink() || !lst.isFile()) return true;
+      raw = fs.readFileSync(logFile, 'utf8');
+    } catch { return true; }
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed) continue;
@@ -345,7 +351,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
       if (!trimmed) continue;
       let row: any;
       try { row = JSON.parse(trimmed); } catch { return true; }
-      if (!row || typeof row !== 'object' || isLabOriginatedRecord(row) !== inLab || row.read_only === true) continue;
+      if (!row || typeof row !== 'object' || isLabOriginatedRecord(row) !== inLab) continue;
       const rowMs = Date.parse(String(row.timestamp ?? row.review_binding?.started_at ?? ''));
       const hasExplicitRun = typeof row.run === 'string' && row.run.trim().length > 0;
       const rowRepo = typeof row.review_binding?.repo === 'string' && row.review_binding.repo.trim()

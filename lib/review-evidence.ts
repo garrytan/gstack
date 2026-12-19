@@ -475,14 +475,15 @@ function discoverManifestFromBranchRounds(
   const targetTree = startWtree ?? envTree;
   if (!targetTree) return null;
   const wantsVoices = skillName !== undefined && skillName !== 'review' && skillName !== 'review-fix-check';
+  const nonExecOut = new Set(['unavailable', 'disabled', 'skipped']);
   const rawSource = typeof rec.source === 'string' ? rec.source.trim().toLowerCase() : '';
   const rawStatus = typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
   const rawOutStatus = typeof rec.outside_status === 'string' ? rec.outside_status.trim().toLowerCase() : '';
   const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
   const claimsOutside = skillName === 'codex-review'
-    || (Boolean(rawOutStatus) && rawOutStatus !== 'unavailable')
-    || (Boolean(rawSource) && !isExplicitNative && rawOutStatus !== 'unavailable' && rawStatus !== 'unavailable')
-    || (Boolean(rec.outside_provider || rec.outside_model) && rawOutStatus !== 'unavailable');
+    || (Boolean(rawOutStatus) && !nonExecOut.has(rawOutStatus))
+    || (Boolean(rawSource) && !isExplicitNative && !nonExecOut.has(rawOutStatus) && !nonExecOut.has(rawStatus))
+    || (Boolean(rec.outside_provider || rec.outside_model) && !nonExecOut.has(rawOutStatus));
   const wantsOutsideOnly = wantsVoices && (skillName === 'codex-review' || (Boolean(rawSource) && !isExplicitNative));
   const wantsNativeOnly = wantsVoices && isExplicitNative && !claimsOutside;
   const isOutR = (x: any) => String(x.role) === 'outside-voice' || mayBeUnavailable(String(x.reader));
@@ -601,14 +602,15 @@ function deriveFromVerifiedManifest(
   const expectedTree = normTreeSha(start?.wtree) ?? normTreeSha(env.GSTACK_STAMP_TREE);
   const activeReaders = (mf.readers as any[]).filter(r => record(r) && !r.quarantined && !r.superseded_by && !r.prompt_file);
   const isOutsideReader = (r: any): boolean => String(r.role) === 'outside-voice' || mayBeUnavailable(String(r.reader));
+  const nonExecOut = new Set(['unavailable', 'disabled', 'skipped']);
   const rawSource = typeof rec.source === 'string' ? rec.source.trim().toLowerCase() : '';
   const rawStatus = typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
   const rawOutStatus = typeof rec.outside_status === 'string' ? rec.outside_status.trim().toLowerCase() : '';
   const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
   const claimsCompletedOutside = skillName === 'codex-review'
-    || (Boolean(rawOutStatus) && rawOutStatus !== 'unavailable')
-    || (Boolean(rawSource) && !isExplicitNative && rawOutStatus !== 'unavailable' && rawStatus !== 'unavailable')
-    || (Boolean(rec.outside_provider || rec.outside_model) && rawOutStatus !== 'unavailable');
+    || (Boolean(rawOutStatus) && !nonExecOut.has(rawOutStatus))
+    || (Boolean(rawSource) && !isExplicitNative && !nonExecOut.has(rawOutStatus) && !nonExecOut.has(rawStatus))
+    || (Boolean(rec.outside_provider || rec.outside_model) && !nonExecOut.has(rawOutStatus));
   const isOutsideOnlyRow = isVoicesSkill && (skillName === 'codex-review' || (Boolean(rawSource) && !isExplicitNative));
   const isNativeOnlyRow = isVoicesSkill && isExplicitNative && !claimsCompletedOutside;
   const allVoiceReaders = activeReaders.filter(r => r.stage === 'voices');
@@ -669,8 +671,11 @@ function deriveFromVerifiedManifest(
   }
   const mergedFile = typeof mf.merged === 'string' && mf.merged.trim() ? resolve(mf.merged) : join(outDir, 'merged.jsonl');
   let mergedHasLines = false;
-  if (existsSync(mergedFile)) {
-    const mStat = lstatSync(mergedFile);
+  let mStat: ReturnType<typeof lstatSync> | null = null;
+  try { mStat = lstatSync(mergedFile); } catch (e: any) {
+    if (e?.code !== 'ENOENT') throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `merged findings ${mergedFile}: unreadable (${e?.code ?? e?.message})`), true);
+  }
+  if (mStat) {
     if (!mStat.isFile() || mStat.isSymbolicLink() || !pathInsideDir(mergedFile, outDir)) {
       throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `merged findings ${mergedFile}: must be a regular non-symlink file inside ${outDir}`), true);
     }
@@ -837,11 +842,14 @@ function deriveFromVerifiedManifest(
   const derivedMeta: Record<string, unknown> = {
     via: derivedVia,
     pass: passNum,
-    ...(!isVoicesSkill ? { review_scope: rawScope } : {}),
+    ...(!isVoicesSkill || (rawScope && rawScope !== 'frozen') ? { review_scope: rawScope } : {}),
     completed: true,
     converged: !openBlocking && !hasAnyFixed,
   };
   const conflicts: string[] = [];
+  if (isVoicesSkill && rawScope && out.review_scope !== undefined && out.review_scope !== rawScope) {
+    conflicts.push(`review_scope claimed=${JSON.stringify(out.review_scope)} verified=${JSON.stringify(rawScope)}`);
+  }
   for (const [k, val] of Object.entries(derivedMeta)) {
     if (out[k] !== undefined && out[k] !== val) conflicts.push(`${k} claimed=${JSON.stringify(out[k])} verified=${JSON.stringify(val)}`);
     else out[k] = val;
