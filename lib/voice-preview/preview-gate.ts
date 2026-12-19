@@ -279,7 +279,7 @@ function buildChromeStrip(rev: number, expiresAt: number): string {
     'justify-content:space-between;gap:8px;padding:8px 12px;background:#0f172a;color:#f8fafc;' +
     'font:12px/1.3 -apple-system,system-ui,sans-serif;border-top:1px solid #334155">' +
     `<span><strong>Rev ${rev}</strong> · <span id="gstack-preview-countdown">active</span></span>` +
-    '<a href="/__preview/inspect" style="color:#38bdf8;text-decoration:none;font-weight:600">Inspect</a></div>' +
+    '<a href="/__preview/inspect" style="display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0 12px;color:#38bdf8;text-decoration:none;font-weight:600">Inspect</a></div>' +
     '<script src="/__preview/chrome.js" defer></script>'
   );
 }
