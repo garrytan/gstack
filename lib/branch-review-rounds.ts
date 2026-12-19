@@ -1386,7 +1386,12 @@ export function formatEvidenceLine(ev: ExactRevisionEvidence): string {
   return formatEvidenceLineCore(ev, BRANCH_ROUND_CAP);
 }
 
-export function formatCapEscalation(summary: BranchRoundSummary, extraReason?: string, env: Env = process.env): string[] {
+export function formatCapEscalation(
+  summary: BranchRoundSummary,
+  extraReason?: string,
+  env: Env = process.env,
+  opts?: { readOnlyAuthEligible?: boolean },
+): string[] {
   const rev = summary.revision;
   const authRecords = summary.records.filter(r => isAuthoritativeForChannel(r, env));
   return formatCapEscalationLines({
@@ -1396,6 +1401,7 @@ export function formatCapEscalation(summary: BranchRoundSummary, extraReason?: s
     evidenceLine: formatEvidenceLine(summary.evidence),
     preserved: summary.preserved_evidence.length ? summary.preserved_evidence.join(', ') : 'none',
     unresolvedBlockers: summary.unresolved_blockers, extraReason,
+    readOnlyAuthEligible: opts?.readOnlyAuthEligible,
   });
 }
 
@@ -2253,7 +2259,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx, env).length === 0
     && !hasSameHeadStopBlocker,
   );
-  if (
+  const readOnlyAuthEligible = Boolean(
     (opts.kind === 'plan' || opts.kind === 'pass')
     && opts.readOnly === true
     && opts.nextStep === 'full'
@@ -2263,8 +2269,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !hasUnlocatedAtHead
     && (!blockerCapRefusalAtHead || descendantOfPriorBlockerCommit)
     && !summary.evidence.valid
-    && !readOnlyAlreadyUsedHere
-  ) {
+    && !readOnlyAlreadyUsedHere,
+  );
+  if (readOnlyAuthEligible) {
     const auth = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
     if (auth) {
       return {
@@ -2409,7 +2416,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !isExternalStopLocked(summary, ledger, opts, true, env)
     && !authHeadStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env)),
   );
-  const lines = formatCapEscalation(summary, convReason, env);
+  const lines = formatCapEscalation(summary, convReason, env, { readOnlyAuthEligible });
   return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}), ...(transientRefusal ? { transientRefusal: true } : {}), ...(softStopOnly ? { softStopOnly: true } : {}) };
 }
 

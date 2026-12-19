@@ -187,7 +187,7 @@ export function ruledEdits(cwd: string, paths: readonly string[], now: string, e
   for (const p of paths) {
     const why = edits.filter(n => n.finding === `edit:${p}`).map(n => [n, refusal(n, p)] as const);
     const ok = why.filter(([, w]) => !w).at(-1);
-    if (ok) ruled.set(p, ok[0]); else if (why.length) refused.push(`${p} (${why.at(-1)![1]}; keep the edit and run /gstack-ship again, docs/ship-policy.md#ruled-edits)`);
+    if (ok) ruled.set(p, ok[0]); else if (why.length) refused.push(`${p} (${why.at(-1)![1]}; docs/ship-policy.md#ruled-edits)`);
   }
   return { ruled, refused };
 }

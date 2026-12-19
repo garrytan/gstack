@@ -1113,6 +1113,7 @@ export function formatCapEscalationLines(params: {
   head: string; tree: string; wtree: string; dirty: boolean;
   evidenceValid: boolean; roundBrief: string; evidenceLine: string;
   preserved: string; unresolvedBlockers: readonly string[]; extraReason?: string;
+  readOnlyAuthEligible?: boolean;
 }): string[] {
   const blockers = params.unresolvedBlockers.length ? params.unresolvedBlockers.join(', ') : 'none';
   const reason = params.extraReason ?? (params.evidenceValid
@@ -1121,6 +1122,9 @@ export function formatCapEscalationLines(params: {
   const ruleHint = params.unresolvedBlockers.length
     ? `gstack-approvals rule --finding ${params.unresolvedBlockers[0]} --head ${params.head} --reason '<why it ships as a note>' --words '<owner exact words>' --by '<owner>' (or gstack-approvals gate for a gate finding) | `
     : '';
+  const readOnlyHint = params.readOnlyAuthEligible && !params.dirty && /^[0-9a-f]{40}$/i.test(params.head)
+    ? `gstack-approvals add --ask "Authorize one read-only final verification review at ${params.head}" --scope "read_only_review ${params.head}" --words '<owner exact words>' --by '<owner>' --outcome approved (one non-mutating read-only full review of this exact HEAD; no fix round) | `
+    : '';
   return [
     `PR_ROUND_CAP: branch=${params.branch} rounds=${params.rounds}/${params.cap} head=${params.head} tree=${params.tree} wtree=${params.wtree} dirty=${params.dirty} (${reason})`,
     `STOP_RECORD: branch=${params.branch} head=${params.head} tree=${params.tree} rounds=${params.rounds} cap=${params.cap} reason=PR_ROUND_CAP`,
@@ -1128,7 +1132,7 @@ export function formatCapEscalationLines(params: {
     params.evidenceLine,
     `PRESERVED_EVIDENCE: ${params.preserved}`,
     `UNRESOLVED_BLOCKERS: ${blockers}`,
-    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
+    `HUMAN_DISPOSITION_REQUIRED: ${ruleHint}${readOnlyHint}park branch for human review (crew/docs/troubleshooting.md#pr-round-cap)`,
   ];
 }
 
