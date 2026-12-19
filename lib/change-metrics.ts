@@ -53,7 +53,7 @@ function findShadowDir(root: string, repo: string): { slug: string; dir: string 
   const hit = dirs.filter((n) => { if (n === '.' || n === '..' || !SLUG_RE.test(n)) return false; const r = readSafe(root, path.join(pDir, n, '.repo-identity'), 4096); return r.s === 'ok' && r.text.split('\n')[0]?.trim() === exp; });
   return hit.length === 1 ? { slug: hit[0]!, dir: path.join(pDir, hit[0]!, 'convergence-shadow') } : null;
 }
-function readShadow(root: string, loc: { slug: string; dir: string } | null, repo: string, pr: number, branch: string, uniqueBr: boolean, nowMs: number, cache: ShadowCache) {
+function readShadow(root: string, loc: { slug: string; dir: string } | null, repo: string, pr: number, branch: string, uniqueBr: boolean, closeMs: number | null, nowMs: number, cache: ShadowCache) {
   const threadIds = new Set<string>(); if (!loc) return { rounds: null as number | null, listCostUsd: null as number | null, rowsRead: 0, threadIds };
   const key = branchKey(branch); let loaded = cache.get(key);
   if (!loaded) {
@@ -64,17 +64,19 @@ function readShadow(root: string, loc: { slug: string; dir: string } | null, rep
   if (loaded.unsafe) return { rounds: null as number | null, listCostUsd: null as number | null, rowsRead: 0, threadIds };
   const scoped = loaded.rows.filter((row) => { const lin = isObj(row.lineage) ? row.lineage : null; if (typeof lin?.repo !== 'string' || (lin.repo.includes('/') ? canonicalRepoIdentity(lin.repo) !== repo : lin.repo !== loc.slug)) return false; if (row.recorded_at_utc != null) { const recMs = parseIso(row.recorded_at_utc); if (recMs === null || recMs > nowMs) return false; } return true; });
   const foreignPr = scoped.some((row) => { const p = (row.lineage as Record<string, unknown>).pr_number; return p != null && p !== pr; });
-  let rounds: number | null = null, listCostUsd: number | null = null, rowsRead = 0, costBad = false;
+  let rounds: number | null = null, listCostUsd: number | null = null, rowsRead = 0, costBad = false, roundsBad = false;
   for (const row of scoped) {
-    const lin = row.lineage as Record<string, unknown>; if (lin.pr_number != null ? lin.pr_number !== pr : (!uniqueBr || foreignPr || lin.branch !== branch)) continue;
+    const lin = row.lineage as Record<string, unknown>, recMs = row.recorded_at_utc != null ? parseIso(row.recorded_at_utc) : null;
+    if (lin.pr_number != null ? lin.pr_number !== pr : (!uniqueBr || foreignPr || lin.branch !== branch || (closeMs !== null && (recMs === null || recMs > closeMs)))) continue;
     rowsRead += 1;
     const r = isInt(row.completed_rounds, 0) ? row.completed_rounds : isInt(row.round_index, 0) ? row.round_index : null, cObj = isObj(row.cost) ? row.cost : null;
-    if (r !== null) rounds = rounds === null ? r : Math.max(rounds, r);
+    const predMarked = (typeof lin.predecessor_count === 'number' && lin.predecessor_count > 0) || lin.supersedes_pr != null;
+    if (predMarked) roundsBad = true; else if (r !== null) rounds = rounds === null ? r : Math.max(rounds, r);
     if (typeof lin.thread_id === 'string' && lin.thread_id.trim()) threadIds.add(lin.thread_id.trim());
-    if (lin.multi_pr_shared_thread === true || (cObj && Array.isArray(cObj.parse_errors) && cObj.parse_errors.length > 0) || (typeof lin.predecessor_count === 'number' && lin.predecessor_count > 0) || lin.supersedes_pr != null) costBad = true;
+    if (predMarked || lin.multi_pr_shared_thread === true || (cObj && Array.isArray(cObj.parse_errors) && cObj.parse_errors.length > 0)) costBad = true;
     else if (cObj && isUsd(cObj.decision_point_cumulative_list_usd)) listCostUsd = listCostUsd === null ? cObj.decision_point_cumulative_list_usd : Math.max(listCostUsd, cObj.decision_point_cumulative_list_usd);
   }
-  return { rounds, listCostUsd: costBad ? null : listCostUsd, rowsRead, threadIds };
+  return { rounds: roundsBad ? null : rounds, listCostUsd: costBad ? null : listCostUsd, rowsRead, threadIds };
 }
 function parseIntervals(raw: unknown): Array<[number, number]> | null | 'invalid' {
   if (raw == null) return null; if (!Array.isArray(raw)) return 'invalid';
@@ -123,14 +125,14 @@ export function computeChangeMetrics(rawInput: unknown, opts: { cwd?: string; en
     seenObj.add(objId);
     const term = chain[chain.length - 1]!, endMs = term.raw.state === 'open' ? nowMs : term.closeMs!, intents = chain.map((a) => a.intentMs).filter((x): x is number => x !== null), intentMs = intents.length ? Math.min(...intents) : null, createdMs = Math.min(...chain.map((a) => a.createdMs)), startMs = intentMs !== null ? Math.min(intentMs, createdMs) : createdMs;
     if (startMs > endMs || chain.some((a) => a.createdMs > endMs || (a.intentMs !== null && a.intentMs > endMs)) || chain.slice(0, -1).some((a) => !(a.raw.state === 'closed' || (a.raw.state === 'merged' && a.revertMs !== null)) || a.closeMs! > endMs || (a.revertMs !== null && a.revertMs > endMs))) return fail(`invalid_timestamp_or_predecessor_state: ${objId}`);
-    const shadows = chain.map((a) => readShadow(root, shadowLoc, repo, a.raw.pr_number, a.raw.branch, (byBranch.get(a.raw.branch)?.length ?? 0) === 1, nowMs, shadowCache)), hasActive = chain.every((a) => a.active !== null), hasWait = chain.every((a) => a.wait !== null), totalMs = endMs - startMs;
+    const shadows = chain.map((a) => readShadow(root, shadowLoc, repo, a.raw.pr_number, a.raw.branch, (byBranch.get(a.raw.branch)?.length ?? 0) === 1, a.closeMs, nowMs, shadowCache)), hasActive = chain.every((a) => a.active !== null), hasWait = chain.every((a) => a.wait !== null), totalMs = endMs - startMs;
     const allAct = hasActive ? clip(chain.flatMap((a) => a.active!), startMs, endMs) : [], allWait = hasWait ? clip(chain.flatMap((a) => a.wait!), startMs, endMs) : [], actMs = hasActive ? mergeActiveIntervalsMs(allAct) : null, bothMs = hasActive && hasWait ? mergeActiveIntervalsMs([...allAct, ...allWait]) : null;
-    const rVals = chain.map((a, i) => a.raw.review_rounds ?? shadows[i]!.rounds), cVals = chain.map((a) => a.raw.cost_usd ?? null), hasExplicitCost = cVals.every((c): c is number => c !== null), explicitSum = hasExplicitCost ? cVals.reduce((x, y) => x + y, 0) : null;
+    const hasExplicitRounds = chain.every((a) => a.raw.review_rounds != null), cVals = chain.map((a) => a.raw.cost_usd ?? null), hasExplicitCost = cVals.every((c): c is number => c !== null), explicitSum = hasExplicitCost ? cVals.reduce((x, y) => x + y, 0) : null;
     if (explicitSum !== null && !Number.isFinite(explicitSum * 1e6)) return fail(`cost_overflow: ${objId}`);
     const shadowCost = !hasExplicitCost && chain.length === 1 && shadows[0]!.listCostUsd !== null, tids = new Set<string>(shadows.flatMap((s) => [...s.threadIds])), closeIso = term.closeMs !== null ? new Date(term.closeMs).toISOString() : null;
     for (const t of tids) tidCount.set(t, (tidCount.get(t) ?? 0) + 1);
     objMeta.push({ shadowCost, tids });
-    objectives.push({ objective_id: objId, repo, pr_chain: chain.map((a) => a.raw.pr_number), branches: chain.map((a) => a.raw.branch), outcome: term.raw.state === 'open' ? 'open_right_censored' : (term.raw.state === 'merged' && term.revertMs === null ? 'merged' : 'abandoned'), t_intent_or_first_edit_utc: intentMs !== null ? new Date(intentMs).toISOString() : null, created_at_utc: new Date(createdMs).toISOString(), closed_or_merged_at_utc: closeIso, merged_at_utc: term.raw.state === 'merged' ? closeIso : null, reverted_at_utc: term.revertMs !== null ? new Date(term.revertMs).toISOString() : null, total_elapsed_s: toSec(totalMs), active_execution_union_s: actMs !== null ? toSec(actMs) : null, measured_mechanical_wait_s: bothMs !== null && actMs !== null ? toSec(bothMs - actMs) : null, unexplained_gap_s: bothMs !== null ? toSec(totalMs - bothMs) : null, observation_status: hasActive && hasWait ? 'complete' : 'incomplete', review_rounds: rVals.every((r): r is number => r !== null) ? rVals.reduce((x, y) => x + y, 0) : null, cost_usd: explicitSum !== null ? (round6(explicitSum) || 0) : (shadowCost ? (round6(shadows[0]!.listCostUsd!) || 0) : null), shadow_rows_read: shadows.reduce((x, s) => x + s.rowsRead, 0) });
+    objectives.push({ objective_id: objId, repo, pr_chain: chain.map((a) => a.raw.pr_number), branches: chain.map((a) => a.raw.branch), outcome: term.raw.state === 'open' ? 'open_right_censored' : (term.raw.state === 'merged' && term.revertMs === null ? 'merged' : 'abandoned'), t_intent_or_first_edit_utc: intentMs !== null ? new Date(intentMs).toISOString() : null, created_at_utc: new Date(createdMs).toISOString(), closed_or_merged_at_utc: closeIso, merged_at_utc: term.raw.state === 'merged' ? closeIso : null, reverted_at_utc: term.revertMs !== null ? new Date(term.revertMs).toISOString() : null, total_elapsed_s: toSec(totalMs), active_execution_union_s: actMs !== null ? toSec(actMs) : null, measured_mechanical_wait_s: bothMs !== null && actMs !== null ? toSec(bothMs - actMs) : null, unexplained_gap_s: bothMs !== null ? toSec(totalMs - bothMs) : null, observation_status: hasActive && hasWait ? 'complete' : 'incomplete', review_rounds: hasExplicitRounds ? chain.reduce((x, a) => x + a.raw.review_rounds!, 0) : (chain.length === 1 ? shadows[0]!.rounds : null), cost_usd: explicitSum !== null ? (round6(explicitSum) || 0) : (shadowCost ? (round6(shadows[0]!.listCostUsd!) || 0) : null), shadow_rows_read: shadows.reduce((x, s) => x + s.rowsRead, 0) });
   }
   if (visited.size !== attempts.length) return fail('cycle_detected');
   let totalCost = 0; for (let i = 0; i < objectives.length; i++) { if (objMeta[i]!.shadowCost && [...objMeta[i]!.tids].some((t) => (tidCount.get(t) ?? 0) > 1)) objectives[i]!.cost_usd = null; if (objectives[i]!.cost_usd !== null) totalCost += objectives[i]!.cost_usd!; }

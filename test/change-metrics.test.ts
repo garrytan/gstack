@@ -356,14 +356,14 @@ describe('change-metrics: Rule 2 observational non-monotonic shadow reads', () =
       expect(o99.shadow_rows_read).toBe(1);
     }
 
-    // Multi-PR chain does not double-count cumulative shadow list costs when explicit per-attempt cost_usd is absent
+    // Multi-PR chain does not double-count cumulative shadow rounds or shadow list costs when explicit per-attempt values are absent
     const chainShadow = computeChangeMetrics([
       baseAttempt({ pr_number: 42, branch: 'feat/reused', state: 'closed', review_rounds: null, cost_usd: null }),
       baseAttempt({ pr_number: 99, branch: 'feat/reused', predecessor_pr: 42, state: 'merged', review_rounds: null, cost_usd: null }),
     ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
     expect(chainShadow.ok).toBe(true);
     if (chainShadow.ok) {
-      expect(chainShadow.report.objectives[0]!.review_rounds).toBe(10);
+      expect(chainShadow.report.objectives[0]!.review_rounds).toBeNull();
       expect(chainShadow.report.objectives[0]!.cost_usd).toBeNull();
       expect(chainShadow.report.objectives[0]!.shadow_rows_read).toBe(4);
     }
@@ -1029,5 +1029,36 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     expect(runCli(['metrics', '--input', '--json', '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.refused);
     expect(runCli(['metrics', '--input', f, '--input', f, '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.usage);
     expect(runCli(['metrics', '--input', f, '--repo', REPO, '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.usage);
+  });
+
+  test('bounds untagged pr_number:null shadow rows to attempt closeMs and fails closed on shadow predecessor rounds', () => {
+    const state = mkTmp('gstack-cm-p2-reg-');
+    const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
+    // Closed PR #30 merged at 11:00; later pre-PR reuse on same branch at 15:00 + undated untagged row must NOT leak into PR #30
+    writeShadowRows(bucket, 'feat/reused-post-close', [
+      { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 30, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 3.5 } },
+      { recorded_at_utc: '2026-12-01T15:00:00.000Z', completed_rounds: 4, lineage: { repo: 'acme-widget', pr_number: null, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 99.5 } },
+      { completed_rounds: 6, lineage: { repo: 'acme-widget', pr_number: null, branch: 'feat/reused-post-close' }, cost: { decision_point_cumulative_list_usd: 150 } },
+    ]);
+    // Single PR whose shadow row carries predecessor_count > 0 fails closed on both review_rounds and cost_usd
+    writeShadowRows(bucket, 'feat/carried-rounds', [
+      { recorded_at_utc: '2026-12-01T10:30:00.000Z', completed_rounds: 3, lineage: { repo: 'acme-widget', pr_number: 31, branch: 'feat/carried-rounds', predecessor_count: 1 }, cost: { decision_point_cumulative_list_usd: 25 } },
+    ]);
+
+    const res = computeChangeMetrics([
+      baseAttempt({ pr_number: 30, branch: 'feat/reused-post-close', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z', review_rounds: null, cost_usd: null }),
+      baseAttempt({ pr_number: 31, branch: 'feat/carried-rounds', review_rounds: null, cost_usd: null }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      const o30 = res.report.objectives.find((o) => o.pr_chain[0] === 30)!;
+      const o31 = res.report.objectives.find((o) => o.pr_chain[0] === 31)!;
+      expect(o30.review_rounds).toBe(1);
+      expect(o30.cost_usd).toBe(3.5);
+      expect(o30.shadow_rows_read).toBe(1);
+      expect(o31.review_rounds).toBeNull();
+      expect(o31.cost_usd).toBeNull();
+    }
   });
 });
