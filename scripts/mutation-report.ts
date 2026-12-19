@@ -23,7 +23,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { bunIsolationArgs } from '../lib/bun-isolation';
 import { spawnSync } from '../lib/spawn-sync';
 import { buildGraph, isTestFile, testsFor } from '../lib/pregate/import-graph';
 
@@ -114,9 +113,10 @@ export function classifyStrykerFailure(
   const clean = log.replace(ANSI_RE, '');
   if (/Initial test run timed out!|Dry run timed out:/i.test(clean)) {
     const bunTimeout = clean.match(/Dry run timed out:([^\n]+)/i)?.[1]?.trim();
-    const limit = bunTimeout?.match(/bun\.timeout is (\d+ms)[^—\n]*(?:at its (\d+ms) limit)?/i);
-    const detail = limit
-      ? `initial test run timed out (bun.timeout ${limit[1]}${limit[2] ? `, killed at ${limit[2]}` : ''})`
+    const configured = bunTimeout?.match(/bun\.timeout is (\d+ms)/i)?.[1];
+    const killedAt = bunTimeout?.match(/at its (\d+ms) limit/i)?.[1];
+    const detail = configured
+      ? `initial test run timed out (bun.timeout ${configured}${killedAt ? `, killed at ${killedAt}` : ''})`
       : 'initial test run timed out';
     return { outcome: 'failed', failureKind: 'initial_timeout', detail };
   }
@@ -131,7 +131,7 @@ export function classifyStrykerFailure(
       detail: failingTest ? `initial test run failed${where}: ${failingTest}` : `initial test run failed${where}`,
     };
   }
-  if (/ParseError:|Parse error in\s|\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b|MutantInstrumenterExecutor/i.test(clean)
+  if (/ParseError:|Parse error in\s|\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b/i.test(clean)
     || (!/DryRunExecutor/.test(clean) && /\bSyntaxError:/i.test(clean))) {
     const instrLine = clean.split('\n').map(l => l.trim()).find(l =>
       /ParseError:|Parse error in\s|\bSyntaxError:|\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b/i.test(l),
@@ -152,7 +152,9 @@ export function classifyStrykerFailure(
     break;
   }
   const prefix = opts.error ? `stryker ${opts.error.message}` : `stryker exit ${opts.status ?? 'unknown'}`;
-  const suffix = summaryLine || (opts.status === 0 && !opts.error ? 'missing report file' : '');
+  const suffix = opts.status === 0 && !opts.error
+    ? (summaryLine ? `missing report file (${summaryLine})` : 'missing report file')
+    : summaryLine;
   return {
     outcome: 'failed',
     failureKind: 'stryker_error',
@@ -332,7 +334,7 @@ export function buildStrykerCommand(
 function runTests(tests: string[], deadline: number): Promise<RunResult> {
   return runCommand(
     process.execPath,
-    [...bunIsolationArgs(), 'test', ...tests.map(t => './' + t), `--timeout=${FREE_TEST_TIMEOUT_MS}`],
+    ['test', ...tests.map(t => './' + t), `--timeout=${FREE_TEST_TIMEOUT_MS}`],
     Math.max(1_000, Math.min(CONTROL_MS, deadline - Date.now())),
   );
 }
@@ -412,7 +414,9 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
     return { ...base, failureKind: 'unreadable_report', detail: `unreadable Stryker report: ${String(error).slice(0, 120)}`, minutes };
   }
   if (!mutants.length) return { ...base, outcome: 'no mutants', detail: 'Stryker found nothing to mutate (a data-only file)', minutes };
-  return { ...base, outcome: 'scored', ...summarize(mutants), minutes };
+  const summary = summarize(mutants);
+  if (summary.score === undefined) return { ...base, outcome: 'no mutants', detail: 'Stryker found no scoreable mutants', minutes };
+  return { ...base, outcome: 'scored', ...summary, minutes };
 }
 
 function arg(argv: string[], name: string): string | undefined {

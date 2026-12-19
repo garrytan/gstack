@@ -125,7 +125,7 @@ describe('mutation-report', () => {
     expect(timeoutRes.outcome).toBe('failed');
     expect(timeoutRes.failureKind).toBe('initial_timeout');
     expect(timeoutRes.detail).toContain('initial test run timed out');
-    expect(timeoutRes.detail).toContain('bun.timeout 60000ms');
+    expect(timeoutRes.detail).toContain('bun.timeout 60000ms, killed at 90000ms');
     expect(timeoutRes.detail).not.toContain('Node.js v22.23.5');
 
     const initialAssertionLog = [
@@ -177,6 +177,14 @@ describe('mutation-report', () => {
     expect(genericRes.outcome).toBe('failed');
     expect(genericRes.failureKind).toBe('stryker_error');
     expect(genericRes.detail).toBe('stryker exit 1: Error: Failed to load bun test runner plugin');
+
+    const nonErrorInstr = classifyStrykerFailure('06:10:02 (1) INFO MutantInstrumenterExecutor ok\nError: runner crashed\nNode.js v22.23.5', { status: 1, budgetMin: 55 });
+    expect(nonErrorInstr.failureKind).toBe('stryker_error');
+    expect(nonErrorInstr.detail).toBe('stryker exit 1: Error: runner crashed');
+
+    const missingReport = classifyStrykerFailure('06:10:05 (1) INFO Stryker Done in 2s', { status: 0, budgetMin: 55 });
+    expect(missingReport.failureKind).toBe('stryker_error');
+    expect(missingReport.detail).toContain('missing report file');
   });
 
   test('replays reduced six-row scheduled fixtures as no usable measurement and recovers all 7 initial timeouts plus the skill-contract assertion failure', () => {
@@ -346,9 +354,9 @@ describe('mutation-report', () => {
     });
   });
 
-  test.skipIf(process.platform === 'win32')('restores the original source tree after scored, failed, timeout, and interrupted runs', async () => {
+  test.skipIf(process.platform === 'win32')('restores the original source tree after scored, failed, timeout, ignored-only, and interrupted runs and keeps bunfig preload active', async () => {
     const ORIGINAL_SOURCE = 'export function add(a: number, b: number): number {\n  return a + b;\n}\n';
-    const setupFixture = (mode: 'scored' | 'initial_assertion_failure' | 'runtime_timeout' | 'interrupt') => {
+    const setupFixture = (mode: 'scored' | 'ignored_only' | 'initial_assertion_failure' | 'runtime_timeout' | 'interrupt') => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), `mutation-restore-${mode}-`));
       const repo = path.join(root, 'repo');
       const strykerDir = path.join(root, 'stryker');
@@ -357,10 +365,12 @@ describe('mutation-report', () => {
       fs.mkdirSync(path.join(repo, 'lib'), { recursive: true });
       fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
       fs.mkdirSync(path.join(strykerDir, 'node_modules/@stryker-mutator/core/bin'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'bunfig.toml'), '[test]\npreload = ["./preload.ts"]\n');
+      fs.writeFileSync(path.join(repo, 'preload.ts'), "process.env.MUTATION_REPORT_TEST_PRELOAD = 'active';\n");
       fs.writeFileSync(path.join(repo, 'lib/sample.ts'), ORIGINAL_SOURCE);
       fs.writeFileSync(
         path.join(repo, 'test/sample.test.ts'),
-        "import { expect, test } from 'bun:test';\nimport { add } from '../lib/sample';\ntest('adds', () => { expect(add(1, 2)).toBe(3); });\n",
+        "import { expect, test } from 'bun:test';\nimport { add } from '../lib/sample';\ntest('adds with bunfig preload active', () => { expect(process.env.MUTATION_REPORT_TEST_PRELOAD).toBe('active'); expect(add(1, 2)).toBe(3); });\n",
       );
       const git = (...args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf-8', timeout: 30_000 });
       expect(git('init', '-q').status).toBe(0);
@@ -383,6 +393,11 @@ describe('mutation-report', () => {
         "    { mutatorName: 'BlockStatement', replacement: '{}', status: 'Survived', location: { start: { line: 1, column: 50 } } }",
         "  ] } } }));",
         "  process.exit(0);",
+        "} else if (mode === 'ignored_only') {",
+        "  fs.writeFileSync(cfg.jsonReporter.fileName, JSON.stringify({ files: { [target]: { mutants: [",
+        "    { mutatorName: 'BlockStatement', replacement: '{}', status: 'Ignored', location: { start: { line: 1, column: 50 } } }",
+        "  ] } } }));",
+        "  process.exit(0);",
         "} else if (mode === 'initial_assertion_failure') {",
         "  console.error('ERROR DryRunExecutor One or more tests failed in the initial test run:\\n\\ttest/sample.test.ts > adds\\n      at fn (/tmp/repo/test/sample.test.ts:3:1)\\nERROR Stryker There were failed tests in the initial test run.\\nNode.js v22.23.5');",
         "  process.exit(1);",
@@ -403,7 +418,7 @@ describe('mutation-report', () => {
       expect(String(git('status', '--porcelain', '--untracked-files=no').stdout).trim()).toBe('');
     };
 
-    for (const mode of ['scored', 'initial_assertion_failure', 'runtime_timeout'] as const) {
+    for (const mode of ['scored', 'ignored_only', 'initial_assertion_failure', 'runtime_timeout'] as const) {
       const f = setupFixture(mode);
       try {
         const r = spawnSync(
@@ -418,6 +433,11 @@ describe('mutation-report', () => {
           expect(report.measurement.status).toBe('measured');
           expect(report.results[0].outcome).toBe('scored');
           expect(report.results[0].score).toBe(0.5);
+        } else if (mode === 'ignored_only') {
+          expect(report.measurement.status).toBe('no usable measurement');
+          expect(report.results[0].outcome).toBe('no mutants');
+          const md = fs.readFileSync(path.join(f.outDir, 'mutation-report.md'), 'utf-8');
+          expect(md).not.toContain('1 scored');
         } else if (mode === 'initial_assertion_failure') {
           expect(report.measurement.status).toBe('no usable measurement');
           expect(report.results[0].outcome).toBe('failed');
@@ -434,28 +454,45 @@ describe('mutation-report', () => {
     }
 
     const intr = setupFixture('interrupt');
+    let child: ReturnType<typeof spawn> | undefined;
+    let exited = false;
+    let exitResult: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     try {
-      const child = spawn(
+      child = spawn(
         process.execPath,
         [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', intr.strykerDir, '--out-dir', intr.outDir, '--since-days', '1', '--only', 'lib/sample.ts', '--file-budget-min', '2'],
         { cwd: intr.repo, stdio: ['ignore', 'pipe', 'pipe'] },
       );
+      const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+        child!.on('close', (code, signal) => {
+          exited = true;
+          exitResult = { code, signal };
+          resolve(exitResult);
+        });
+      });
       const waitReady = Date.now() + 15_000;
       while (!fs.existsSync(intr.readyFile)) {
+        if (exited) throw new Error(`mutation-report exited early before fake stryker mutated fixture: ${JSON.stringify(exitResult)}`);
         if (Date.now() > waitReady) throw new Error('timed out waiting for fake stryker to mutate fixture');
         await new Promise(r => setTimeout(r, 50));
       }
       expect(fs.readFileSync(path.join(intr.repo, 'lib/sample.ts'), 'utf-8')).toContain('// MUTATED_IN_PLACE');
       expect(fs.existsSync(path.join(intr.repo, '.stryker-tmp'))).toBe(true);
       child.kill('SIGTERM');
-      const exitCode = await new Promise<number | null>((resolve, reject) => {
-        const guard = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('mutation-report did not exit after SIGTERM')); }, 10_000);
-        child.on('close', code => { clearTimeout(guard); resolve(code); });
-      });
-      expect(exitCode).toBe(143);
+      const done = await Promise.race([
+        exitPromise,
+        new Promise<never>((_, reject) => {
+          const guard = setTimeout(() => { child?.kill('SIGKILL'); reject(new Error('mutation-report did not exit after SIGTERM')); }, 10_000);
+          exitPromise.finally(() => clearTimeout(guard));
+        }),
+      ]);
+      expect(done.code).toBe(143);
       assertRestored(intr.repo, intr.git);
     } finally {
+      if (child && !exited) {
+        try { child.kill('SIGKILL'); } catch {}
+      }
       fs.rmSync(intr.root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
