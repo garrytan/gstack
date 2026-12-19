@@ -185,10 +185,12 @@ export function isSafeChangelogFragmentContent(p: string, text: string, policyAb
       if (bodyForParse.startsWith('---\n')) return false;
     }
   }
-  if ('code' in parseFragment(p, bodyForParse)) return false;
-  const lines = bodyForParse.split('\n');
-  if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) return false;
-  if (policyAbsent && lines.some(l => usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)) || FRAGMENT_CURRENCY_RE.test(l))) return false;
+  const parsed = parseFragment(p, bodyForParse);
+  if ('code' in parsed) return false;
+  const lines = parsed.body.split('\n');
+  if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)) || AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(l)))) return false;
+  if (lines.some(l => usdMoney(l) || FRAGMENT_CURRENCY_RE.test(l))) return false;
+  if (policyAbsent && lines.some(l => PAID_MONEY_LINE.some(re => re.test(l)))) return false;
   return true;
 }
 

@@ -1055,39 +1055,43 @@ function resumeStage(): number {
     process.stdout.write(`STAGE_RESUME: already_rendered reader=${r.reader} tree=${check.tree}\n${readerLine(m, r)}\n`);
     return EXIT.ok;
   }
-  if (lastRenderIdx >= 0) {
-    const inside = ledgerEvents.slice(lastRenderIdx + 1).filter(e => e.reader === r.reader);
-    const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
-      || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
-    if (!hasTerminal) {
-      const retired = withFileLock(canonicalPath(m.ledger), () =>
-        recordCancelled(m.ledger, r.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`)
-      );
-      if (!retired.ok) {
-        throw new BriefError(`cannot resume ${r.reader} without discarding prior episode state: ${retired.error}`);
+  return withFileLock(canonicalPath(m.ledger), () => {
+    const freshM = readManifest(file);
+    const freshR = freshM.readers.find(x => x.reader === r.reader);
+    if (!freshR) throw new BriefError(`reader ${r.reader} missing from manifest ${file}`);
+    const freshEvents = readLedger(freshM.ledger);
+    const freshLastRenderIdx = freshEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === freshR.reader ? i : last), -1);
+    if (freshLastRenderIdx >= 0) {
+      const inside = freshEvents.slice(freshLastRenderIdx + 1).filter(e => e.reader === freshR.reader);
+      const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
+        || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
+      if (!hasTerminal) {
+        const retired = recordCancelled(freshM.ledger, freshR.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`);
+        if (!retired.ok) {
+          throw new BriefError(`cannot resume ${freshR.reader} without discarding prior episode state: ${retired.error}`);
+        }
       }
     }
-  }
-  // Reset only the single incomplete target reader while preserving all already-bound stages untouched.
-  if (r.path) {
-    const retired = new Set((m.retired_paths ?? []).map(String));
-    retired.add(String(r.path));
-    m.retired_paths = [...retired];
-  }
-  delete r.file; delete r.sha256; delete r.bytes; delete r.chunks; delete r.findings_sha256; delete r.tree; delete r.path; delete r.output; delete r.error; delete r.state_at; delete r.sent_tree; delete r.sent_brief_sha256;
-  if (r.docs_only && !outsideDocsScopeAt(checkoutRoot(), r.diff_base ?? m.diff_base)) delete r.docs_only;
-  r.state = 'planned';
-  r.resume_attempts = check.attempt;
-  r.title = `${r.title.replace(/ r\d+$/, '')} r${check.attempt}`;
-  appendEvent(m.ledger, { event: 'stage-resumed', pass: m.pass, reader: r.reader, stage: r.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
-  renderReader(m, r, sectionTextsAll(ROOT), branchDiff);
-  writeManifest(file, m);
-  process.stdout.write([
-    `STAGE_RESUME: reader=${r.reader} stage=${r.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
-    readerLine(m, r),
-    `BRIEF: reader=${r.reader} sha256=${r.sha256} bytes=${r.bytes} file=${r.file}`,
-  ].join('\n') + '\n');
-  return EXIT.ok;
+    if (freshR.path) {
+      const retired = new Set((freshM.retired_paths ?? []).map(String));
+      retired.add(String(freshR.path));
+      freshM.retired_paths = [...retired];
+    }
+    delete freshR.file; delete freshR.sha256; delete freshR.bytes; delete freshR.chunks; delete freshR.findings_sha256; delete freshR.tree; delete freshR.path; delete freshR.output; delete freshR.error; delete freshR.state_at; delete freshR.sent_tree; delete freshR.sent_brief_sha256;
+    if (freshR.docs_only && !outsideDocsScopeAt(checkoutRoot(), freshR.diff_base ?? freshM.diff_base)) delete freshR.docs_only;
+    freshR.state = 'planned';
+    freshR.resume_attempts = check.attempt;
+    freshR.title = `${freshR.title.replace(/ r\d+$/, '')} r${check.attempt}`;
+    appendEvent(freshM.ledger, { event: 'stage-resumed', pass: freshM.pass, reader: freshR.reader, stage: freshR.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
+    renderReader(freshM, freshR, sectionTextsAll(ROOT), branchDiff);
+    writeManifest(file, freshM);
+    process.stdout.write([
+      `STAGE_RESUME: reader=${freshR.reader} stage=${freshR.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
+      readerLine(freshM, freshR),
+      `BRIEF: reader=${freshR.reader} sha256=${freshR.sha256} bytes=${freshR.bytes} file=${freshR.file}`,
+    ].join('\n') + '\n');
+    return EXIT.ok;
+  });
 }
 
 function program(): number {
@@ -1259,13 +1263,13 @@ function main(): number {
     const reason = flag('--reason');
     if (!reader || !reason?.trim()) { process.stderr.write('gstack-review-dispatch incompatible: needs --role and a non-empty --reason <why>\n'); return EXIT.usage; }
     const mf = flag('--manifest');
-    const plan = mf ? readManifest(mf) : undefined;
-    const planReader = plan?.readers.find(x => x.reader === reader);
-    if (planReader && !['rendered', 'intent', 'queued'].includes(planReader.state)) {
-      process.stderr.write(`gstack-review-dispatch incompatible: reader ${reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
-      return EXIT.fail;
-    }
     return withFileLock(canonicalPath(ledger), () => {
+      const plan = mf ? readManifest(mf) : undefined;
+      const planReader = plan?.readers.find(x => x.reader === reader);
+      if (planReader && !['rendered', 'intent', 'queued'].includes(planReader.state)) {
+        process.stderr.write(`gstack-review-dispatch incompatible: reader ${reader} is already in state ${planReader.state} in ${mf}; cannot record pre-dispatch incompatibility\n`);
+        return EXIT.fail;
+      }
       const rawPass = flag('--pass');
       const r = recordPreDispatchIncompatible(ledger, reader, { pass: rawPass ? normalizePassId(rawPass) : plan?.pass, reason, nextAction: flag('--next-action') });
       if (!r.ok) { process.stderr.write(`gstack-review-dispatch incompatible: ${r.error}\n`); return EXIT.fail; }

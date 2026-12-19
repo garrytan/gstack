@@ -592,9 +592,20 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
   if (!marker) return;
   const stateRoot = path.dirname(path.dirname(path.dirname(marker)));
   const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-  const inDefaultShipRuns = norm(l.file) === norm(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(l.file)), 'budget.json'));
-  if ((l.cap === null || l.mode === 'observe') && inDefaultShipRuns) { try { fs.unlinkSync(marker); } catch {} return; }
-  writePrivate(marker, JSON.stringify({ run: l.run, ledger: l.file }) + '\n');
+  const isDefault = (f: string) => norm(f) === norm(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(f)), 'budget.json'));
+  const custom: string[] = [], seen = new Set<string>([norm(l.file)]);
+  try {
+    const prev = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    const raw = [prev?.ledger, ...(Array.isArray(prev?.custom_ledgers) ? prev.custom_ledgers : [])];
+    for (const f of raw) {
+      if (typeof f !== 'string' || !f.trim() || isDefault(f)) continue;
+      const k = norm(f);
+      if (seen.has(k)) continue;
+      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); custom.push(f); } } catch {}
+    }
+  } catch {}
+  if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
+  writePrivate(marker, JSON.stringify(custom.length ? { run: l.run, ledger: l.file, custom_ledgers: custom } : { run: l.run, ledger: l.file }) + '\n');
 }
 
 function activeLedger(marker: string): Ledger | undefined {

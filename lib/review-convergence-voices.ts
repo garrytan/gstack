@@ -342,13 +342,16 @@ export function isStrictAncestorStopClearedBy(
   targetHead: string,
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
+  targetTree = "",
 ): { ok: true; cleared: boolean } | { ok: false; reason: string } {
   if (!Number.isFinite(stop.atMs) || !Number.isFinite(cand.atMs) || cand.atMs <= stop.atMs) {
     return { ok: true, cleared: false };
   }
   const sTree = stop.tree.trim().toLowerCase();
   const cTree = typeof cand.tree === "string" ? cand.tree.trim().toLowerCase() : "";
+  const tTree = typeof targetTree === "string" ? targetTree.trim().toLowerCase() : "";
   if (!sTree || !cTree || cTree === sTree) return { ok: true, cleared: false };
+  if (tTree && tTree === sTree) return { ok: true, cleared: false };
   const sHead = stop.head.trim().toLowerCase();
   const cHead = cand.head.trim().toLowerCase();
   const tHead = targetHead.trim().toLowerCase();
@@ -416,7 +419,7 @@ function makeFallbackReviewLogVoiceBlockerAt(
 }
 
 export function isSameHeadStopCleared(
-  stop: { at: string; head: string; tree: string; reason: string; source?: string; explicit_human_stop?: true; reversible_opt_out?: true; transient_refusal?: true; review_loop?: unknown },
+  stop: { at: string; head: string; tree: string; reason: string; source?: string; explicit_human_stop?: true; reversible_opt_out?: true; transient_refusal?: true; review_loop?: unknown; unresolved_blockers?: readonly string[] },
   rounds: readonly Record<string, any>[],
   target: { head: string; tree: string },
   env: NodeJS.ProcessEnv,
@@ -448,15 +451,23 @@ export function isSameHeadStopCleared(
   if (!latest || !Number.isFinite(latest.ms) || latest.ms < stopMs) return false;
   const hasLaterStopped = atTargetChrono.some(({ r, ms, idx }) =>
     r.status === "stopped"
-    && ((Number.isFinite(ms) && ms > latest.ms) || (Number.isFinite(ms) && ms === latest.ms && idx > latest.idx)),
+    && (!Number.isFinite(ms) || ms > latest.ms || (ms === latest.ms && idx > latest.idx)),
   );
   if (hasLaterStopped) return false;
   const latestR = latest.r;
   const latestBlocking = Array.isArray(latestR.blocking_open) ? latestR.blocking_open.filter((b: unknown) => typeof b === "string" && b && b !== "?::") : [];
   const latestClean = latestR.status === "clean" && latestBlocking.length === 0 && !latestR.unlocated_blocking && !hasBlockerAt(head, tree);
   if (latestClean) return true;
-  if (opts.allowTransientIssuesFound !== false && (isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestR.status === "issues_found") {
-    return true;
+  if (opts.allowTransientIssuesFound !== false && latestR.status === "issues_found") {
+    const isInterruptedActiveRound = stop.source === "cap-refusal" && /working tree changed during active convergence round/i.test(stop.reason);
+    if (isInterruptedActiveRound && latestBlocking.length > 0) return true;
+    if (isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) {
+      const stopBlockers = Array.isArray(stop.unresolved_blockers)
+        ? stop.unresolved_blockers.map((b) => (typeof b === "string" ? b.trim().toLowerCase() : "")).filter((b) => b && b !== "?::")
+        : [];
+      const latestSet = new Set(latestBlocking.map((b: string) => b.trim().toLowerCase()));
+      if (stopBlockers.length > 0 && stopBlockers.every((b) => latestSet.has(b))) return true;
+    }
   }
   return false;
 }
@@ -542,7 +553,7 @@ export function collectUnclearedAncestorStopBlockers(
           if (!Number.isFinite(rMs) || rMs < stopMs) continue;
           const isClean = r.status === "clean" && Array.isArray(r.blocking_open) && r.blocking_open.length === 0 && !r.unlocated_blocking && !hasBlockerAt(r.head, r.tree);
           if (!isClean) continue;
-          const chk = isStrictAncestorStopClearedBy({ head: sHead, tree: sTree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, head, cwd, env);
+          const chk = isStrictAncestorStopClearedBy({ head: sHead, tree: sTree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, head, cwd, env, tree);
           if (!chk.ok) return chk;
           if (chk.cleared) { cleared = true; break; }
         }
@@ -638,7 +649,7 @@ export function findUnaccountedAncestorBlockers(
       if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
       const rTree = typeof r.evaluated_tree_sha === "string" ? r.evaluated_tree_sha.trim().toLowerCase() : "";
       if (isStrictAncestor ? (!sTree || !rTree || rTree === sTree) : (sTree && (!rTree || rTree === sTree))) continue;
-      if (!isStrictAncestor && sTree && targetTree && targetTree === sTree) continue;
+      if (sTree && targetTree && targetTree === sTree) continue;
       if (sHead) {
         const rHead = typeof r.evaluated_head_sha === "string" ? r.evaluated_head_sha.trim().toLowerCase() : "";
         if (!rHead) continue;

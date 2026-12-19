@@ -508,6 +508,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
   let checkout: string | undefined;
   let markerToUnlink: string | undefined;
   let closedRun: string | undefined;
+  let closedFile: string | undefined;
   const out = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     checkout = l.checkout;
     readMeter(l, o, false);
@@ -537,14 +538,32 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
       return { stdout: lines, exit: 3 };
     }
     l.closed_at = new Date().toISOString();
-    if (l.marker && !l.superseded_by) { markerToUnlink = l.marker; closedRun = l.run; }
+    if (l.marker && !l.superseded_by) { markerToUnlink = l.marker; closedRun = l.run; closedFile = l.file; }
     return { stdout: lines, exit: 0 };
   });
   const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env), ctx.env) : null;
-  if (markerToUnlink && closedRun) {
+  if (markerToUnlink && closedRun && closedFile) {
     try {
       const m = JSON.parse(fs.readFileSync(markerToUnlink, 'utf8'));
-      if (m?.run === closedRun) fs.unlinkSync(markerToUnlink);
+      const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+      const closedKey = norm(closedFile);
+      const remainingCustom = Array.isArray(m?.custom_ledgers)
+        ? m.custom_ledgers.filter((c: unknown): c is string => {
+            if (typeof c !== 'string' || !c.trim() || norm(c) === closedKey) return false;
+            try { const ex = readLedger(c); return !ex.closed_at && !ex.superseded_by; } catch { return false; }
+          })
+        : [];
+      if (m?.run === closedRun) {
+        if (remainingCustom.length === 0) {
+          fs.unlinkSync(markerToUnlink);
+        } else {
+          fs.writeFileSync(markerToUnlink, JSON.stringify({ run: m.run, ledger: m.ledger, custom_ledgers: remainingCustom }) + '\n', { mode: 0o600 });
+        }
+      } else if (Array.isArray(m?.custom_ledgers) && remainingCustom.length !== m.custom_ledgers.length) {
+        const nextPayload: Record<string, unknown> = { run: m.run, ledger: m.ledger };
+        if (remainingCustom.length > 0) nextPayload.custom_ledgers = remainingCustom;
+        fs.writeFileSync(markerToUnlink, JSON.stringify(nextPayload) + '\n', { mode: 0o600 });
+      }
     } catch {}
   }
   return ended ? { ...out, stdout: [...out.stdout, ended] } : out;

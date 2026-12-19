@@ -1358,7 +1358,7 @@ export function readBranchRoundSummary(
       clearedLater = authCompleted.some(r => {
         if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
-        const chk = isStrictAncestorStopClearedBy({ head: stop.head, tree: stop.tree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, targetHead, cwd, env);
+        const chk = isStrictAncestorStopClearedBy({ head: stop.head, tree: stop.tree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, targetHead, cwd, env, targetTree);
         return chk.ok && chk.cleared;
       });
     }
