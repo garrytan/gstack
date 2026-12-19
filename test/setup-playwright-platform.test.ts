@@ -149,7 +149,16 @@ describe('actual setup launch probe diagnostics', () => {
       }
       const bunOnly = runProbe({ PATH: bunOnlyBin, GSTACK_CHROMIUM_NO_SANDBOX: '1' });
       expect(bunOnly.stdout).toBe('RC=0\nSTAGE=ok\n');
-      expect(JSON.parse(readFileSync(record, 'utf8')).chromiumSandbox).toBe(false);
+      const bunOpts = JSON.parse(readFileSync(record, 'utf8'));
+      expect(bunOpts.chromiumSandbox).toBe(false);
+      expect(bunOpts.handleSIGTERM).toBe(false);
+      expect(bunOpts.executablePath).toBeUndefined();
     }
+
+    const customBin = runProbe({ GSTACK_CHROMIUM_PATH: '/usr/bin/chromium-browser' });
+    expect(customBin.stdout).toBe('RC=0\nSTAGE=ok\n');
+    const customOpts = JSON.parse(readFileSync(record, 'utf8'));
+    expect(customOpts.executablePath).toBe('/usr/bin/chromium-browser');
+    expect(customOpts.handleSIGTERM).toBe(false);
   }, 15_000);
 });

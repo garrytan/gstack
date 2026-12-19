@@ -243,7 +243,10 @@ describe('setup: Chromium bootstrap summary is Aside-aware', () => {
       const summary = runSummary({ aside: false, reason });
       expect(summary).toContain(`Browser unavailable: Chromium bootstrap did not complete (${reason}).`);
       expect(summary).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
-      expect(summary).not.toContain('Ubuntu 24.04');
+      expect(summary).not.toContain('AppArmor');
+      if (reason !== 'post-install-missing-libs') {
+        expect(summary).not.toContain('Ubuntu');
+      }
     }
     const sandboxSummary = runSummary({ aside: false, reason: 'post-install-sandbox' });
     expect(sandboxSummary).toContain('Browser unavailable: Chromium bootstrap did not complete (post-install-sandbox).');

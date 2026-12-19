@@ -240,18 +240,24 @@ _dc_check_browse_bundle() {
 # node when present (Bun cannot launch Chromium on Windows) else bun. Only when
 # required: a planning machine never pays for the launch.
 _dc_check_browser() {
-  local out rc engine fix="$ROOT/bin/gstack-browser-ensure" script
+  local out rc engine fix="$ROOT/bin/gstack-browser-ensure" script tcmd=""
   if ! _dc_has "$_dc_required" browser; then
     _dc_row SKIP browser "$GSTACK_BROWSER_LAZY_REASON"
     return
   fi
-  script='(async () => { const { chromium } = require(process.cwd() + "/node_modules/playwright"); const b = await chromium.launch({ timeout: 30000 }); try { const p = await b.newPage(); await p.setContent("<title>gstack smoke test</title><h1>Ready</h1>", { timeout: 10000 }); if (await p.title() !== "gstack smoke test") throw new Error("smoke render returned the wrong title"); console.log("RENDER_OK " + b.version()); } finally { await b.close(); } })().then(() => process.exit(0), e => { console.error(String(e && e.message || e).split("\\n")[0]); process.exit(1); });'
+  if command -v timeout >/dev/null 2>&1; then
+    if timeout -k 5 0 true 2>/dev/null; then tcmd="timeout -k 5 90"
+    else tcmd="timeout 90"; fi
+  fi
+  script='const fs = require("fs"); let b; let timedOut = false; process.on("SIGTERM", () => { timedOut = true; try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); (async () => { const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { timeout: 30000, chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; const { chromium } = require(process.cwd() + "/node_modules/playwright"); b = await chromium.launch(launchOpts); let ver = ""; try { const p = await b.newPage(); await p.setContent("<title>gstack smoke test</title><h1>Ready</h1>", { timeout: 10000 }); if (await p.title() !== "gstack smoke test") throw new Error("smoke render returned the wrong title"); ver = b.version(); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } await b.close(); if (!timedOut) console.log("RENDER_OK " + ver); })().then(() => process.exit(0), e => { const raw = String(e && e.message || e); const lines = raw.split("\n").map(l => l.trim()).filter(Boolean); const diag = lines.find(l => /error while loading shared libraries|Error loading shared library|cannot open shared object|Host system is missing dependencies|No usable sandbox|Chromium sandboxing failed|Missing shared library|ENOEXEC|ENOENT|Timeout|Error:/i.test(l)) || lines.find(l => /[A-Za-z0-9]/.test(l)) || raw.slice(0, 200); console.error(diag); process.exit(1); });'
   if command -v node >/dev/null 2>&1; then
     engine=node
-    out=$(cd "$ROOT" && { command -v timeout >/dev/null 2>&1 && timeout 90 node -e "$script" </dev/null 2>&1 || node -e "$script" </dev/null 2>&1; }); rc=$?
+    if [ -n "$tcmd" ]; then out=$(cd "$ROOT" && $tcmd node -e "$script" </dev/null 2>&1); rc=$?
+    else out=$(cd "$ROOT" && node -e "$script" </dev/null 2>&1); rc=$?; fi
   elif command -v bun >/dev/null 2>&1; then
     engine=bun
-    out=$(cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$script" </dev/null 2>&1); rc=$?
+    if [ -n "$tcmd" ]; then out=$(cd "$ROOT" && $tcmd bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$script" </dev/null 2>&1); rc=$?
+    else out=$(cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$script" </dev/null 2>&1); rc=$?; fi
   else
     _dc_row FAIL browser "neither node nor bun is on PATH to launch Chromium" "install Node.js (https://nodejs.org) or Bun, then $fix" BROWSER_UNAVAILABLE
     return

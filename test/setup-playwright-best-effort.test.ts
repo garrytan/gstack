@@ -359,7 +359,7 @@ describe('setup: Chromium bootstrap block executes best-effort', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('REASON=post-install-launch\n');
     expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
-    expect(r.stderr).not.toContain('Ubuntu 24.04');
+    expect(r.stderr).not.toContain('AppArmor'); expect(r.stderr).not.toContain('Ubuntu');
   });
 
   test('GSTACK_SKIP_PLAYWRIGHT=1: reason skipped, installer never invoked (#913)', () => {
@@ -578,7 +578,7 @@ describe('setup: Chromium bootstrap summary block executes', () => {
 
     const launch = runSummary('post-install-launch', 'ok');
     expect(launch.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
-    expect(launch.stdout).not.toContain('Ubuntu 24.04');
+    expect(launch.stdout).not.toContain('AppArmor'); expect(launch.stdout).not.toContain('Ubuntu');
     expect(launch.stdout).not.toContain('GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT=1800');
     expect(launch.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-launch --no-sweep');
 
@@ -590,7 +590,7 @@ describe('setup: Chromium bootstrap summary block executes', () => {
     const missingLibs = runSummary('post-install-missing-libs', 'ok');
     expect(missingLibs.stdout).toContain('Browser unavailable: Chromium bootstrap did not complete (post-install-missing-libs)');
     expect(missingLibs.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
-    expect(missingLibs.stdout).not.toContain('Ubuntu 24.04');
+    expect(missingLibs.stdout).not.toContain('AppArmor');
     expect(missingLibs.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-missing-libs --no-sweep');
 
     const nav = runSummary('post-install-navigate', 'ok');
@@ -620,11 +620,11 @@ describe('setup: Chromium bootstrap summary block executes', () => {
       };
       const debian = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('deb', 'ID=debian\nVERSION_ID="13"\n') });
       expect(debian.stdout).toContain('playwright install-deps chromium');
-      expect(debian.stdout).not.toContain('Ubuntu 24.04');
+      expect(debian.stdout).not.toContain('AppArmor');
       expect(debian.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
       expect(debian.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-missing-libs --no-sweep');
 
-      const fedora = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('fed', 'ID=fedora\nVERSION_ID="41"\n') });
+      const fedora = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('fed', "ID='fedora'\nVERSION_ID='41'\n") });
       expect(fedora.stdout).toContain('dnf install');
       expect(fedora.stdout).not.toContain('playwright install-deps');
       expect(fedora.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
@@ -647,7 +647,7 @@ describe('setup: Chromium bootstrap summary block executes', () => {
       const debianSandbox = runSummary('post-install-sandbox', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('deb2', 'ID=debian\nVERSION_ID="13"\n') });
       expect(debianSandbox.stdout).toContain('user namespaces');
       expect(debianSandbox.stdout).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
-      expect(debianSandbox.stdout).not.toContain('Ubuntu 24.04');
+      expect(debianSandbox.stdout).not.toContain('AppArmor'); expect(debianSandbox.stdout).not.toContain('Ubuntu');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -881,7 +881,7 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
     expect(r.stderr).toContain('libglib-2.0.so.0');
     expect(r.stderr).toContain('playwright install-deps chromium');
     expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
-    expect(r.stderr).not.toContain('Ubuntu 24.04');
+    expect(r.stderr).not.toContain('AppArmor');
     expect(r.mark).toContain('bun-x-called');
   });
 
@@ -979,6 +979,95 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
     expect(r.stderr).toContain('~/custom/chrome');
     expect(r.stderr).not.toContain(r.tmp + '/custom/chrome');
     expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
-    expect(r.stderr).not.toContain('Ubuntu 24.04');
+    expect(r.stderr).not.toContain('AppArmor');
+    expect(r.stderr).not.toContain('Ubuntu');
   });
+
+  test('Alpine/musl: musl ldd stderr and spawn ENOENT against existing binary classify as post-install-missing-libs with apk + GSTACK_CHROMIUM_PATH hint', () => {
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-alpine-bin-'));
+    const fakeBin = path.join(binDir, 'chrome-headless-shell');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    try {
+      const muslLdd = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeErr: '<launching> ' + fakeBin + ' --headless\n[pid=9] <process did exit: exitCode=127>',
+        osRelease: "ID='alpine'\nVERSION_ID='3.21'\n",
+        extraPrelude: [
+          'uname() { echo Linux; }',
+          'ldd() { printf "Error loading shared library libglib-2.0.so.0: No such file or directory (needed by %s)\nError loading shared library libnss3.so: No such file or directory\n" "$1" >&2; return 1; }',
+        ].join('\n'),
+      });
+      expect(muslLdd.status).toBe(0);
+      expect(muslLdd.stdout).toContain('REASON=post-install-missing-libs\n');
+      expect(muslLdd.stderr).toContain('libglib-2.0.so.0 (+1 more)');
+      expect(muslLdd.stderr).toContain('apk add --no-cache chromium');
+      expect(muslLdd.stderr).toContain('GSTACK_CHROMIUM_PATH=/usr/bin/chromium-browser');
+
+      const ptInterpEnoent = runClassified({
+        firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn ' + fakeBin + ' ENOENT',
+        osRelease: 'ID=alpine\nVERSION_ID="3.21"\n',
+        extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
+      });
+      expect(ptInterpEnoent.status).toBe(0);
+      expect(ptInterpEnoent.stdout).toContain('REASON=post-install-missing-libs\n');
+      expect(ptInterpEnoent.stderr).toContain('musl incompatible');
+      expect(ptInterpEnoent.stderr).toContain('apk add --no-cache chromium');
+      expect(ptInterpEnoent.mark).toBe('');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  test('GSTACK_CHROMIUM_PATH failure skips Playwright download and reports the failure directly', () => {
+    const r = runClassified({
+      firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn /custom/missing-chrome ENOENT',
+      extraPrelude: 'export GSTACK_CHROMIUM_PATH=/custom/missing-chrome',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-launch\n');
+    expect(r.stderr).toContain('ENOENT');
+    expect(r.mark).toBe('');
+  });
+
+  test('HOME="/" does not corrupt slashes, boxed Playwright errors keep diagnostic text, and Windows navigate/close timeouts classify cleanly', () => {
+    const rootHome = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeErr: '╔══════════════════════════════════════════════╗\n║ Host system is missing dependencies to run browsers. ║\n╚══════════════════════════════════════════════╝',
+      extraPrelude: 'HOME="/"',
+    });
+    expect(rootHome.status).toBe(0);
+    expect(rootHome.stdout).toContain('REASON=post-install-missing-libs\n');
+
+    const rootHomeLaunch = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeErr: '╔══════════════════════╗\nError: /opt/bin/chrome failed with status 1',
+      extraPrelude: 'HOME="/"',
+    });
+    expect(rootHomeLaunch.status).toBe(0);
+    expect(rootHomeLaunch.stdout).toContain('REASON=post-install-launch\n');
+    expect(rootHomeLaunch.stderr).toContain('/opt/bin/chrome');
+    expect(rootHomeLaunch.stderr).not.toContain('~opt~bin~chrome');
+
+    const winNavTimeout = runClassified({
+      isWindows: '1',
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'navigate',
+      secondProbeErr: '',
+      secondProbeRc: 124,
+    });
+    expect(winNavTimeout.status).toBe(0);
+    expect(winNavTimeout.stdout).toContain('REASON=post-install-navigate\n');
+    expect(winNavTimeout.stderr).toContain('page navigation timed out after 90s');
+    expect(winNavTimeout.stderr).not.toMatch(/—\s*$/m);
+
+    const winCloseErr = runClassified({
+      isWindows: '1',
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'close',
+      secondProbeErr: 'Error: browser process died',
+    });
+    expect(winCloseErr.status).toBe(0);
+    expect(winCloseErr.stdout).toContain('REASON=post-install-close\n');
+    expect(winCloseErr.stderr).toContain('Error: browser process died');
+  }, 15_000);
 });

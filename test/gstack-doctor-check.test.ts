@@ -332,6 +332,32 @@ describe('gstack-doctor --check', () => {
     expect(row(f, ['--for', 'autoplan']).rows.browser.status).toBe('SKIP');
   });
 
+  test('browser probe honors chromiumSandbox policy, GSTACK_CHROMIUM_PATH, and surfaces diagnostic error line past line 0', () => {
+    const f = makeFixture();
+    installCodex(f);
+    const optsFile = path.join(f.root, 'doctor-launch-opts.json');
+    write(path.join(f.root, 'node_modules/playwright/index.js'), [
+      'const fs = require("fs");',
+      'module.exports.chromium = { launch: async (o) => {',
+      '  fs.writeFileSync(' + JSON.stringify(optsFile) + ', JSON.stringify(o ?? {}));',
+      '  return { version: () => "159.0.8154.6", close: async () => {}, newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }) };',
+      '} };',
+    ].join('\n'));
+    const ok = row(f, ['--for', 'qa'], { GSTACK_CHROMIUM_NO_SANDBOX: '1', GSTACK_CHROMIUM_PATH: '/usr/bin/chromium-browser' });
+    expect(ok.status, ok.out).toBe(0);
+    const opts = JSON.parse(fs.readFileSync(optsFile, 'utf8'));
+    expect(opts.chromiumSandbox).toBe(false);
+    expect(opts.handleSIGTERM).toBe(false);
+    expect(opts.executablePath).toBe('/usr/bin/chromium-browser');
+
+    write(path.join(f.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('browserType.launch: Target page closed\n[pid=9][err] chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file') + '); } };');
+    const broken = row(f, ['--for', 'qa']);
+    expect(broken.status).toBe(1);
+    expect(broken.rows.browser.status).toBe('FAIL');
+    expect(broken.rows.browser.rest).toContain('libglib-2.0.so.0');
+  });
+
   test('state root: GSTACK_EPHEMERAL=1 reports durable=no in --check (PASS) and warns in the dashboard', () => {
     const f = makeFixture();
     const r = row(f, [], { GSTACK_EPHEMERAL: '1' });

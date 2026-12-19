@@ -258,7 +258,7 @@ lock, or Chromium is installed but does not launch.
 libraries (such as `libglib-2.0.so.0` or `libnss3.so`), install OS browser
 dependencies (`cd <checkout> && bun x playwright install-deps chromium` or
 `<checkout>/bin/gstack-browser-ensure --with-deps` on Debian/Ubuntu, or your
-distro's package manager on Fedora/openSUSE/Arch/Alpine); offline or proxied
+distro's package manager on Fedora/openSUSE/Arch/Alpine, setting `GSTACK_CHROMIUM_PATH` when using system Chromium on Alpine/musl); offline or proxied
 machines need network access to the Playwright CDN; on Linux hosts that block
 unprivileged user namespaces (AppArmor / seccomp), allow user namespaces or opt
 in for trusted pages with `GSTACK_CHROMIUM_NO_SANDBOX=1`; then re-run
