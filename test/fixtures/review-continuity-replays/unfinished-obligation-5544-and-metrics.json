@@ -1,0 +1,251 @@
+{
+  "fixture_id": "unfinished-obligation-5544-and-metrics",
+  "description": "Unfinished-obligation counterexample (#5544), linked-objective cohort, competing-risk datasets, and disjoint interval validation",
+  "unfinished_obligation_5544": {
+    "branch": "feat/main-sync-obligation-guard",
+    "feature_file": "src/auditor.ts",
+    "sync_conflict_file": "test/fixtures/module-size-ratchet.json",
+    "open_finding": {
+      "id": "p1/specialist-batched#1",
+      "file": "src/auditor.ts",
+      "line": 5,
+      "fingerprint": "src/auditor.ts:5:unchecked-exit-code",
+      "severity": "CRITICAL",
+      "summary": "unchecked subprocess exit code",
+      "blocking": true,
+      "action": "open"
+    }
+  },
+  "linker_cohort": [
+    {
+      "pr_number": 5626,
+      "branch": "feat/continuity-initial",
+      "state": "closed_superseded",
+      "repo": "garrytan/gstack",
+      "created_at_utc": "2026-12-18T10:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T11:30:00Z",
+      "t_intent_or_first_edit_utc": "2026-12-18T09:50:00Z",
+      "review_passes": 2,
+      "stop_reasons": [
+        "stop_captain_rescope"
+      ],
+      "list_usd": 38.5,
+      "charged_usd": 0.85,
+      "active_intervals": [
+        {
+          "start_utc": "2026-12-18T09:50:00Z",
+          "end_utc": "2026-12-18T10:30:00Z",
+          "bucket": "productive_core"
+        },
+        {
+          "start_utc": "2026-12-18T10:30:00Z",
+          "end_utc": "2026-12-18T11:00:00Z",
+          "bucket": "avoidable_active"
+        }
+      ],
+      "mechanical_wait_intervals": [
+        {
+          "start_utc": "2026-12-18T11:00:00Z",
+          "end_utc": "2026-12-18T11:30:00Z"
+        }
+      ]
+    },
+    {
+      "pr_number": 5632,
+      "branch": "feat/continuity-retry",
+      "state": "closed_superseded",
+      "repo": "garrytan/gstack",
+      "supersedes_pr": 5626,
+      "created_at_utc": "2026-12-18T12:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T13:30:00Z",
+      "review_passes": 2,
+      "stop_reasons": [
+        "stop_captain_rescope"
+      ],
+      "list_usd": 46.2,
+      "charged_usd": 1.02,
+      "active_intervals": [
+        {
+          "start_utc": "2026-12-18T12:00:00Z",
+          "end_utc": "2026-12-18T13:00:00Z",
+          "bucket": "scope_rework"
+        }
+      ],
+      "mechanical_wait_intervals": [
+        {
+          "start_utc": "2026-12-18T13:00:00Z",
+          "end_utc": "2026-12-18T13:30:00Z"
+        }
+      ]
+    },
+    {
+      "pr_number": 5635,
+      "branch": "feat/continuity-bounded-diff",
+      "state": "closed_superseded",
+      "repo": "garrytan/gstack",
+      "supersedes_pr": "#5632",
+      "created_at_utc": "2026-12-18T14:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T15:30:00Z",
+      "review_passes": 3,
+      "stop_reasons": [
+        "stop_captain_rescope"
+      ],
+      "list_usd": 55.97,
+      "charged_usd": 1.18,
+      "active_intervals": [
+        {
+          "start_utc": "2026-12-18T14:00:00Z",
+          "end_utc": "2026-12-18T15:00:00Z",
+          "bucket": "scope_rework"
+        }
+      ]
+    },
+    {
+      "pr_number": 5637,
+      "branch": "feat/continuity-scoped-diff",
+      "state": "merged",
+      "repo": "garrytan/gstack",
+      "supersedes_pr": 5635,
+      "created_at_utc": "2026-12-18T16:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T17:13:00Z",
+      "review_passes": 1,
+      "stop_reasons": [],
+      "list_usd": 24.33,
+      "charged_usd": 0.55,
+      "active_intervals": [
+        {
+          "start_utc": "2026-12-18T16:00:00Z",
+          "end_utc": "2026-12-18T17:00:00Z",
+          "bucket": "productive_core"
+        }
+      ],
+      "mechanical_wait_intervals": [
+        {
+          "start_utc": "2026-12-18T17:00:00Z",
+          "end_utc": "2026-12-18T17:13:00Z"
+        }
+      ]
+    },
+    {
+      "pr_number": 5630,
+      "branch": "feat/design-probe-v1",
+      "state": "closed_superseded",
+      "repo": "garrytan/gstack",
+      "created_at_utc": "2026-12-18T14:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T15:00:00Z",
+      "t_intent_or_first_edit_utc": "2026-12-18T13:50:00Z",
+      "review_passes": 2,
+      "stop_reasons": [
+        "hybrid_derived_findings_row"
+      ],
+      "list_usd": 29,
+      "charged_usd": 0.6
+    },
+    {
+      "pr_number": 5633,
+      "branch": "feat/design-probe-v2",
+      "state": "merged",
+      "repo": "garrytan/gstack",
+      "supersedes_pr": 5630,
+      "created_at_utc": "2026-12-18T15:10:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T16:56:24Z",
+      "review_passes": 2,
+      "stop_reasons": [],
+      "list_usd": 30.5,
+      "charged_usd": 0.69
+    },
+    {
+      "pr_number": 5640,
+      "branch": "feat/abandoned-experiment",
+      "state": "closed_abandoned",
+      "repo": "garrytan/gstack",
+      "created_at_utc": "2026-12-18T11:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T13:00:00Z",
+      "t_intent_or_first_edit_utc": "2026-12-18T10:30:00Z",
+      "review_passes": 1,
+      "stop_reasons": [
+        "objective_invalidated"
+      ],
+      "list_usd": 15,
+      "charged_usd": 0.35
+    },
+    {
+      "pr_number": 5641,
+      "branch": "feat/in-flight-draft-1",
+      "state": "closed_superseded",
+      "repo": "garrytan/gstack",
+      "superseded_by_pr": 5642,
+      "created_at_utc": "2026-12-18T16:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T16:40:00Z",
+      "t_intent_or_first_edit_utc": "2026-12-18T15:45:00Z",
+      "review_passes": 1,
+      "list_usd": 12,
+      "charged_usd": 0.25
+    },
+    {
+      "pr_number": 5642,
+      "branch": "feat/in-flight-draft-2",
+      "state": "open",
+      "repo": "garrytan/gstack",
+      "created_at_utc": "2026-12-18T16:45:00Z",
+      "cutoff_utc": "2026-12-18T18:00:00Z",
+      "review_passes": 1,
+      "list_usd": 10,
+      "charged_usd": 0.2
+    },
+    {
+      "pr_number": 5645,
+      "branch": "feat/missing-intent-timestamp",
+      "state": "merged",
+      "repo": "garrytan/gstack",
+      "created_at_utc": "2026-12-18T12:00:00Z",
+      "closed_or_merged_at_utc": "2026-12-18T12:45:00Z",
+      "t_intent_or_first_edit_utc": null,
+      "review_passes": 1,
+      "list_usd": null,
+      "charged_usd": null
+    }
+  ],
+  "disjoint_timing_case": {
+    "start_utc": "2026-12-18T00:00:00Z",
+    "end_utc": "2026-12-18T01:00:00Z",
+    "active_intervals": [
+      {
+        "start_utc": "2026-12-18T00:00:00Z",
+        "end_utc": "2026-12-18T00:15:00Z",
+        "bucket": "productive_core"
+      },
+      {
+        "start_utc": "2026-12-18T00:10:00Z",
+        "end_utc": "2026-12-18T00:20:00Z",
+        "bucket": "productive_core"
+      },
+      {
+        "start_utc": "2026-12-18T00:18:00Z",
+        "end_utc": "2026-12-18T00:30:00Z",
+        "bucket": "scope_rework"
+      },
+      {
+        "start_utc": "2026-12-18T00:30:00Z",
+        "end_utc": "2026-12-18T00:40:00Z",
+        "bucket": "avoidable_active"
+      }
+    ],
+    "mechanical_wait_intervals": [
+      {
+        "start_utc": "2026-12-18T00:35:00Z",
+        "end_utc": "2026-12-18T00:50:00Z"
+      }
+    ],
+    "expected": {
+      "total_elapsed_s": 3600,
+      "productive_core_s": 1200,
+      "scope_rework_s": 600,
+      "avoidable_active_s": 600,
+      "active_execution_union_s": 2400,
+      "measured_mechanical_wait_s": 600,
+      "unexplained_gap_s": 600,
+      "avoidable_total_s": 1200
+    }
+  }
+}

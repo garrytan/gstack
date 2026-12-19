@@ -10,7 +10,10 @@
  *   hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
  *   approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
  *   verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
+ *   metrics      [--base <ref>] [--branch <name>] [--input <path>] [--cutoff <iso>] [--json]
  */
+import * as path from 'node:path';
+import { formatChangeMetricsScorecard, projectRepoChangeMetrics } from '../lib/change-metrics';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   evaluateTaskContinuity,
@@ -33,6 +36,7 @@ Usage:
   gstack-review-continuity hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
   gstack-review-continuity approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
   gstack-review-continuity verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
+  gstack-review-continuity metrics      [--base <ref>] [--branch <name>] [--input <path>] [--cutoff <iso>] [--json]
   gstack-review-continuity --help | -h
 `;
 
@@ -64,6 +68,19 @@ function main(): number {
     return n;
   };
   const json = has('--json');
+  if (cmd === 'metrics') {
+    try {
+      const o: Record<string, string> = {};
+      for (let i = 0; i < rest.length; i++) { const a = rest[i]!; if (a === '--json') continue; if (!['--base', '--branch', '--input', '--cutoff'].includes(a) || a in o) throw new Error(`unexpected or duplicate argument: ${a}`); const v = rest[++i]; if (v === undefined || !v.trim() || v.startsWith('--')) throw new Error(`${a} requires a non-empty value`); o[a] = v; }
+      if (o['--input'] !== undefined && (o['--base'] !== undefined || o['--branch'] !== undefined)) throw new Error('--input cannot be combined with --base or --branch');
+      const cwd = o['--input'] !== undefined ? process.cwd() : repoRoot();
+      if (!cwd) { process.stderr.write('gstack-review-continuity: must run inside a git repository\n'); return EXIT.fail; }
+      const res = projectRepoChangeMetrics(cwd, process.env, { base: o['--base'], branch: o['--branch'], inputPath: o['--input'] !== undefined ? path.resolve(cwd, o['--input']) : undefined, cutoffUtc: o['--cutoff'] });
+      if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
+      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : formatChangeMetricsScorecard(res.summary) + '\n');
+      return EXIT.ok;
+    } catch (e: unknown) { process.stderr.write(`gstack-review-continuity: ${(e as Error)?.message ?? String(e)}\n`); return EXIT.usage; }
+  }
   const root = repoRoot();
   if (!root) {
     process.stderr.write('gstack-review-continuity: must run inside a git repository\n');
@@ -149,6 +166,7 @@ function main(): number {
       process.stdout.write(json ? JSON.stringify(ev, null, 2) + '\n' : formatTaskContinuityLine(ev) + '\n');
       return EXIT.ok;
     }
+
     process.stderr.write(`gstack-review-continuity: unknown subcommand '${cmd}'\n`);
     return EXIT.usage;
   } catch (e: unknown) {

@@ -1,0 +1,1 @@
+- Add read-only linked-objective change metrics (`lib/change-metrics.ts`) and a `gstack-review-continuity metrics` subcommand with successor-PR lineage linking, disjoint 3-way interval-union timing, competing-outcome (Aalen-Johansen) statistics, and offline review-continuity replay suites.

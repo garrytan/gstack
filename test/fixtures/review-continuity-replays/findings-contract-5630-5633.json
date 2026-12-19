@@ -1,0 +1,40 @@
+{
+  "fixture_id": "findings-contract-5630-5633",
+  "description": "Derived --findings writer/reader contract (#5630 -> #5633) and unavailable independent-review row reconciliation",
+  "findings_rows": [
+    {
+      "id": "p1/specialist-batched#1",
+      "ledger_id": "p1/specialist-batched#1",
+      "path": "lib/aside-render.ts",
+      "line": 42,
+      "severity": "critical",
+      "blocking": true,
+      "action": "fixed",
+      "disposition": "fixed",
+      "raised_by": "specialist-batched",
+      "locus": "diff"
+    },
+    {
+      "id": "p1/red-team#1",
+      "ledger_id": "p1/red-team#1",
+      "path": "lib/design-lint/render-probe.ts",
+      "line": 88,
+      "severity": "informational",
+      "blocking": false,
+      "action": "fixed",
+      "disposition": "fixed",
+      "raised_by": "red-team",
+      "locus": "diff"
+    }
+  ],
+  "commit_trailers": [
+    "Review-Finding: p1/specialist-batched#1 reader=specialist-batched",
+    "Review-Finding: p1/red-team#1 reader=red-team"
+  ],
+  "voice_reconciliation": {
+    "head1": "1111111111111111111111111111111111111111",
+    "tree1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head2": "2222222222222222222222222222222222222222",
+    "tree2": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}
