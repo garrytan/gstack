@@ -66,9 +66,9 @@ TIMEOUT="${GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT:-600}"
 case "$TIMEOUT" in ''|*[!0-9]*) TIMEOUT=600 ;; esac
 [ "$TIMEOUT" -gt 0 ] 2>/dev/null || TIMEOUT=600
 
-PROBE='(async () => { const { chromium } = require(process.cwd() + "/node_modules/playwright"); const args = process.env.GSTACK_CHROMIUM_NO_SANDBOX === "1" ? ["--no-sandbox"] : []; const b = await chromium.launch({ timeout: 30000, args }); try { const p = await b.newPage(); await p.setContent("<title>gstack smoke test</title><h1>Ready</h1>", { timeout: 10000 }); if (await p.title() !== "gstack smoke test") throw new Error("smoke render returned the wrong title"); console.log("RENDER_OK " + b.version()); } finally { await b.close(); } })().then(() => process.exit(0), e => { console.error(String(e && e.message || e).split("\n")[0]); process.exit(1); });'
+PROBE='const fs = require("fs"); let stage = "launch"; (async () => { const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const { chromium } = require(process.cwd() + "/node_modules/playwright"); const b = await chromium.launch({ timeout: 30000, chromiumSandbox }); stage = "navigate"; let ver = ""; try { const p = await b.newPage(); await p.setContent("<title>gstack smoke test</title><h1>Ready</h1>", { timeout: 10000 }); if (await p.title() !== "gstack smoke test") throw new Error("smoke render returned the wrong title"); ver = b.version(); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } stage = "close"; await b.close(); stage = "ok"; console.log("RENDER_OK " + ver); })().then(() => process.exit(0), e => { console.error(String(e && e.message || e)); console.error("GSTACK_PROBE_STAGE=" + stage); process.exit(1); });'
 
-# probe — sets PROBE_OUT and PROBE_RC; ENGINE names the runtime used.
+# probe — sets PROBE_OUT, PROBE_STAGE and PROBE_RC; ENGINE names the runtime used.
 probe() {
   if command -v node >/dev/null 2>&1; then
     ENGINE=node
@@ -76,12 +76,76 @@ probe() {
     else PROBE_OUT=$(cd "$ROOT" && node -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?; fi
   elif command -v bun >/dev/null 2>&1; then
     ENGINE=bun
-    PROBE_OUT=$(cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?
+    if command -v timeout >/dev/null 2>&1; then PROBE_OUT=$(cd "$ROOT" && timeout 90 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?
+    else PROBE_OUT=$(cd "$ROOT" && bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$PROBE" </dev/null 2>&1); PROBE_RC=$?; fi
   else
     fail "neither node nor bun is on PATH to launch Chromium" "install Node.js (https://nodejs.org) or Bun, then re-run $0"
   fi
+  PROBE_STAGE=$(printf '%s\n' "$PROBE_OUT" | sed -n 's/^GSTACK_PROBE_STAGE=//p' | tail -1)
 }
-first_line() { printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | head -1 | tr -cd ' -~' | cut -c1-200; }
+first_line() {
+  local raw="$1" line=""
+  line=$(printf '%s\n' "$raw" | grep -v '^GSTACK_PROBE_STAGE=' | grep -Ei 'error while loading shared libraries|cannot open shared object|No usable sandbox|Chromium sandboxing failed|Missing shared library' | head -1 || true)
+  [ -n "$line" ] || line=$(printf '%s\n' "$raw" | grep -v '^GSTACK_PROBE_STAGE=' | grep -v '^[[:space:]]*$' | head -1 || true)
+  local tilde="~"; if [ -n "${HOME:-}" ]; then line="${line//"$HOME"/$tilde}"; fi
+  printf '%s' "$line" | tr -cd ' -~' | cut -c1-200
+}
+linux_distro_family() {
+  local os_root="${GSTACK_OS_RELEASE_ROOT:-}" os_file="" id="" id_like=""
+  if [ -f "${os_root}/etc/os-release" ] && [ -r "${os_root}/etc/os-release" ]; then os_file="${os_root}/etc/os-release"
+  elif [ -f "${os_root}/usr/lib/os-release" ] && [ -r "${os_root}/usr/lib/os-release" ]; then os_file="${os_root}/usr/lib/os-release"; fi
+  if [ -z "$os_file" ]; then [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && echo "linux" || echo "other"; return 0; fi
+  id=$(grep -m1 '^ID=' "$os_file" 2>/dev/null | cut -d= -f2- | tr -d '"' | tr 'A-Z' 'a-z' || true)
+  id_like=$(grep -m1 '^ID_LIKE=' "$os_file" 2>/dev/null | cut -d= -f2- | tr -d '"' | tr 'A-Z' 'a-z' || true)
+  case " $id $id_like " in
+    *" ubuntu "*) echo "ubuntu" ;;
+    *" debian "*|*" raspbian "*|*" kali "*|*" pop "*|*" linuxmint "*) echo "debian" ;;
+    *" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) echo "fedora" ;;
+    *" suse "*|*" opensuse "*|*" sles "*|*" sled "*) echo "suse" ;;
+    *" arch "*|*" manjaro "*) echo "arch" ;;
+    *" alpine "*) echo "alpine" ;;
+    *) echo "linux" ;;
+  esac
+}
+missing_libs_fix() {
+  local fam sudo_p=""
+  fam=$(linux_distro_family)
+  [ "$(id -u 2>/dev/null || echo 1)" -ne 0 ] && sudo_p="sudo "
+  case "$fam" in
+    debian|ubuntu) printf '%s --with-deps (or cd %s && bun x playwright install-deps chromium, then re-run %s)' "$0" "$ROOT" "$0" ;;
+    fedora) printf '%sdnf install -y nss atk at-spi2-atk cups-libs libdrm libxkbcommon libXcomposite libXdamage libXrandr mesa-libgbm pango alsa-lib, then re-run %s' "$sudo_p" "$0" ;;
+    suse) printf '%szypper install -y mozilla-nss libatk-1_0-0 libatk-bridge-2_0-0 cups-libs libdrm2 libxkbcommon0 libXcomposite1 libXdamage1 libXrandr2 libgbm1 libpango-1_0-0 libasound2, then re-run %s' "$sudo_p" "$0" ;;
+    arch) printf '%spacman -S --needed nss atk at-spi2-core libcups libdrm libxkbcommon libxcomposite libxdamage libxrandr mesa pango alsa-lib, then re-run %s' "$sudo_p" "$0" ;;
+    alpine) printf '%sapk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont and set GSTACK_CHROMIUM_PATH=/usr/bin/chromium-browser, then re-run %s' "$sudo_p" "$0" ;;
+    *) printf "install the missing Linux shared libraries shown above (ldd <chromium-binary> | grep 'not found'), then re-run %s" "$0" ;;
+  esac
+}
+is_missing_libs_err() {
+  printf '%s' "$1" | grep -qiE 'error while loading shared libraries:|cannot open shared object file|Missing shared library:|Host system is missing dependencies to run browsers|shared object.*not found'
+}
+is_sandbox_err() {
+  printf '%s' "$1" | grep -qiE 'No usable sandbox|Chromium sandboxing failed|apparmor_restrict_unprivileged_userns|unprivileged user namespaces|crbug\.com/357670|crbug\.com/638180|SUID sandbox helper binary|Running as root without --no-sandbox'
+}
+fail_probe() {
+  local detail fam
+  detail=$(first_line "$PROBE_OUT")
+  if is_missing_libs_err "$PROBE_OUT"; then
+    fail "Chromium installed but is missing Linux shared libraries via $ENGINE ($detail)" "$(missing_libs_fix)"
+  elif is_sandbox_err "$PROBE_OUT"; then
+    fam=$(linux_distro_family)
+    if [ "$fam" = "ubuntu" ] || printf '%s' "$PROBE_OUT" | grep -qi 'apparmor'; then
+      fail "Chromium sandbox blocked via $ENGINE ($detail)" "allow Chromium user namespaces (Ubuntu AppArmor profile or sysctl kernel.apparmor_restrict_unprivileged_userns=0), or opt in for trusted pages only: GSTACK_CHROMIUM_NO_SANDBOX=1 $0 (#2157)"
+    else
+      fail "Chromium sandbox blocked via $ENGINE ($detail)" "enable unprivileged user namespaces on this host/container, or opt in for trusted pages only: GSTACK_CHROMIUM_NO_SANDBOX=1 $0"
+    fi
+  elif [ "$PROBE_STAGE" = "navigate" ]; then
+    fail "Chromium launched but page navigation failed via $ENGINE ($detail)" "inspect the browser error above, then re-run $0"
+  elif [ "$PROBE_STAGE" = "close" ]; then
+    fail "Chromium launched but did not close cleanly via $ENGINE ($detail)" "inspect the browser error above, then re-run $0"
+  else
+    fail "Chromium installed but did not launch via $ENGINE ($detail)" "inspect the launch error above, then re-run $0"
+  fi
+}
 ok() {
   echo "BROWSER_OK $ENGINE $(printf '%s\n' "$PROBE_OUT" | sed -n 's/^RENDER_OK //p' | head -1 | tr -cd '0-9.' | cut -c1-20)"
   exit 0
@@ -96,7 +160,15 @@ fi
 
 probe
 [ "$PROBE_RC" -eq 0 ] && ok
-[ "$CHECK" -eq 1 ] && fail "Chromium did not launch via $ENGINE ($(first_line "$PROBE_OUT"))" "$ROOT/bin/gstack-browser-ensure (installs Chromium; ~115 MiB)"
+if [ "$CHECK" -eq 1 ]; then
+  if is_missing_libs_err "$PROBE_OUT" || is_sandbox_err "$PROBE_OUT" || [ "$PROBE_STAGE" = "navigate" ] || [ "$PROBE_STAGE" = "close" ]; then
+    fail_probe
+  fi
+  fail "Chromium did not launch via $ENGINE ($(first_line "$PROBE_OUT"))" "$ROOT/bin/gstack-browser-ensure (installs Chromium; ~115 MiB)"
+fi
+if [ -z "$WITH_DEPS" ] && { is_missing_libs_err "$PROBE_OUT" || is_sandbox_err "$PROBE_OUT" || [ "$PROBE_STAGE" = "navigate" ] || [ "$PROBE_STAGE" = "close" ]; }; then
+  fail_probe
+fi
 BUN=$(command -v bun 2>/dev/null) || fail "Chromium is not installed and bun is not on PATH to install it" "install Bun, then re-run $0"
 
 # Same lock ./setup takes (#2136), so two installs never race on the cache.
@@ -136,4 +208,4 @@ wait "$pid"; rc=$?
 log "gstack-browser-ensure: Chromium installed in $(( $(date +%s) - started ))s"
 probe
 [ "$PROBE_RC" -eq 0 ] && ok
-fail "Chromium installed but did not launch via $ENGINE ($(first_line "$PROBE_OUT"))" "on Ubuntu 24.04+ try GSTACK_CHROMIUM_NO_SANDBOX=1 $0 (#2157)"
+fail_probe

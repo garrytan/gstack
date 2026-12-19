@@ -254,9 +254,14 @@ Chromium (`SKIP browser (lazy; gstack-browser-ensure installs on first use)`)
 tried to install it through `bun x playwright install chromium` under setup's
 lock, or Chromium is installed but does not launch.
 
-**Fix.** Read the installer output above: offline or proxied machines need
-network access to the Playwright CDN; on Ubuntu 24.04+ an AppArmor
-user-namespace error needs `GSTACK_CHROMIUM_NO_SANDBOX=1`; then re-run
+**Fix.** Read the diagnostic line above: on minimal Linux hosts missing shared
+libraries (such as `libglib-2.0.so.0` or `libnss3.so`), install OS browser
+dependencies (`cd <checkout> && bun x playwright install-deps chromium` or
+`<checkout>/bin/gstack-browser-ensure --with-deps` on Debian/Ubuntu, or your
+distro's package manager on Fedora/openSUSE/Arch/Alpine); offline or proxied
+machines need network access to the Playwright CDN; on Linux hosts that block
+unprivileged user namespaces (AppArmor / seccomp), allow user namespaces or opt
+in for trusted pages with `GSTACK_CHROMIUM_NO_SANDBOX=1`; then re-run
 `<checkout>/bin/gstack-browser-ensure`. `--with-browser` on the installer
 front-loads the install on machines that want it now.
 
