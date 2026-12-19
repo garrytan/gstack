@@ -10,7 +10,9 @@
  *   hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
  *   approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
  *   verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
+ *   metrics      [--base <ref>] [--branch <name>] [--input <path>] [--cutoff <iso>] [--json]
  */
+import { formatChangeMetricsScorecard, projectRepoChangeMetrics } from '../lib/change-metrics';
 import { EXIT } from '../lib/headless-artifacts';
 import {
   evaluateTaskContinuity,
@@ -33,6 +35,7 @@ Usage:
   gstack-review-continuity hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
   gstack-review-continuity approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
   gstack-review-continuity verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
+  gstack-review-continuity metrics      [--base <ref>] [--branch <name>] [--input <path>] [--cutoff <iso>] [--json]
   gstack-review-continuity --help | -h
 `;
 
@@ -147,6 +150,12 @@ function main(): number {
       const ev = evaluateTaskContinuity(root, process.env, { base: flag('--base'), branch: flag('--branch'), claimedTaskId: flag('--task') });
       if (!ev) { process.stderr.write('gstack-review-continuity verify: unable to read git revision\n'); return EXIT.fail; }
       process.stdout.write(json ? JSON.stringify(ev, null, 2) + '\n' : formatTaskContinuityLine(ev) + '\n');
+      return EXIT.ok;
+    }
+    if (cmd === 'metrics') {
+      const res = projectRepoChangeMetrics(root, process.env, { base: flag('--base'), branch: flag('--branch'), inputPath: flag('--input'), cutoffUtc: flag('--cutoff') });
+      if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
+      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : formatChangeMetricsScorecard(res.summary) + '\n');
       return EXIT.ok;
     }
     process.stderr.write(`gstack-review-continuity: unknown subcommand '${cmd}'\n`);
