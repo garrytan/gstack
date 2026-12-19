@@ -1,0 +1,19 @@
+{
+  "fixture_id": "unfinished-obligation-5544",
+  "description": "Unfinished-obligation counterexample (#5544): small 1-file main-sync resolution after incomplete prior review pass never shortcuts review obligations",
+  "unfinished_obligation_5544": {
+    "branch": "feat/main-sync-obligation-guard",
+    "feature_file": "src/auditor.ts",
+    "sync_conflict_file": "test/fixtures/module-size-ratchet.json",
+    "open_finding": {
+      "id": "p1/specialist-batched#1",
+      "file": "src/auditor.ts",
+      "line": 5,
+      "fingerprint": "src/auditor.ts:5:unchecked-exit-code",
+      "severity": "CRITICAL",
+      "summary": "unchecked subprocess exit code",
+      "blocking": true,
+      "action": "open"
+    }
+  }
+}

@@ -1,1 +1,1 @@
-- Add read-only linked-objective change metrics (`lib/change-metrics.ts`) and a `gstack-review-continuity metrics` subcommand with successor-PR lineage linking, disjoint 3-way interval-union timing, competing-outcome (Aalen-Johansen) statistics, and offline review-continuity replay suites.
+- Add offline review-continuity replay suites covering multi-PR supersession chains (#5626-#5637), derived `--findings` contracts (#5630-#5633), multi-pass stop-loop oscillation parity, and the unfinished-obligation main-sync counterexample (#5544).
