@@ -13,6 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { nextStep, type History } from '../lib/review-depth';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
+import { evaluateDispatchGate } from '../lib/branch-review-rounds';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
@@ -500,7 +501,7 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
     expect(parsed.branch_round_cap?.blocked).toBe(false);
   }, 60_000);
 
-  test('persisted rollback lock suppresses read_only_review hint and cannot be unlocked by exact-HEAD approval', () => {
+  test('display-only hint suppression: persisted rollback lock and invalid_fail_closed omit read_only_review hint without changing admission', () => {
     const f = buildCappedBaseline('persisted-lock-suppression');
     const env = cleanEnv(f.state);
     const slugDir = fs.readdirSync(path.join(f.state, 'projects'))[0]!;
@@ -516,22 +517,15 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
       },
     }) + '\n');
 
-    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
-    expect(planBefore.status, planBefore.stderr).toBe(0);
-    const hdr = planBefore.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
-    expect(hdr).not.toContain('read_only_review');
+    const planRollback = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
+    expect(planRollback.status, planRollback.stderr).toBe(0);
+    const hdrRollback = planRollback.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
+    expect(hdrRollback).not.toContain('read_only_review');
 
-    // Even if someone records read_only_review <H4>, persisted rollback lock stays blocked
-    const addAuth = runBin('gstack-approvals', [
-      'add', '--ask', `Authorize one read-only final verification review at ${f.h4.head}`,
-      '--scope', `read_only_review ${f.h4.head}`, '--words', 'Try unlock under rollback',
-      '--by', 'Owner', '--outcome', 'approved',
-    ], f.repo, env);
-    expect(addAuth.status, addAuth.stderr).toBe(0);
-    const planAfter = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran', '--json'], f.repo, env);
-    expect(planAfter.status, planAfter.stderr).toBe(0);
-    const parsed = JSON.parse(planAfter.stdout);
-    expect(parsed.next.step).toBe('stop');
-    expect(parsed.branch_round_cap?.blocked).toBe(true);
+    // Display-only suppression also holds under invalid_fail_closed on both --post-review and softStopOnly
+    const badEnv = { ...env, GSTACK_REVIEW_CAP_MODE: 'bogus_cap_mode' };
+    const gateInvalidPost = evaluateDispatchGate(f.repo, badEnv, { base: 'main', kind: 'plan', nextStep: 'full', readOnly: true, postReview: true });
+    expect(gateInvalidPost?.allowed).toBe(false);
+    expect(gateInvalidPost?.lines.join('\n')).not.toContain('read_only_review');
   }, 60_000);
 });

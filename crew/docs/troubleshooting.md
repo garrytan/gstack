@@ -4666,7 +4666,8 @@ when reading the branch round ledger throws. Once a PR is open,
 in `lib/pr-review-history.ts`), falling back to the branch ledger if history
 fails (or `first (history unavailable: …)` when neither has recorded rounds),
 where `read-only` is a historical PR-body route label only, not permission for
-a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`).
+a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`
+without exact-HEAD owner authorization).
 
 **Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
 to bypass the cap: editing after review invalidates exact-revision clean credit

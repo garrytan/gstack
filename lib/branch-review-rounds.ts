@@ -2169,26 +2169,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
+  const authorizedReadOnlyHead = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+  const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyHead, env);
   const authHeadStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authHeadRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
-  const hasPersistedConvergenceLock = (): boolean => {
-    if (summary.task_continuity?.carried_history?.persisted_convergence_rollback === true) return true;
-    const checkBranches = summary.task_continuity?.predecessor_branch && summary.task_continuity.predecessor_branch !== summary.branch
-      ? [summary.branch, summary.task_continuity.predecessor_branch]
-      : [summary.branch];
-    for (const checkBranch of checkBranches) {
-      const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
-      if (persisted.active) return true;
-      if (persisted.state) {
-        const val = validatePersistedConvergenceState(persisted.state, Date.now());
-        if (!val.ok || val.data.priorStopLocked) return true;
-      }
-    }
-    return false;
-  };
-  let cachedReadOnlyEligible: boolean | undefined;
-  const isReadOnlyAuthEligible = (): boolean => {
-    if (cachedReadOnlyEligible !== undefined) return cachedReadOnlyEligible;
+  const shouldShowReadOnlyAuthHint = (reason?: string): boolean => {
     if (
       (opts.kind !== 'plan' && opts.kind !== 'pass')
       || opts.readOnly !== true
@@ -2198,50 +2183,69 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       || opts.blockingOpen
       || Boolean(opts.hosted?.hostedError)
       || summary.evidence.valid
-      || hasPersistedConvergenceLock()
+      || resolveReviewCapMode(env).resolved === 'invalid_fail_closed'
     ) {
-      return (cachedReadOnlyEligible = false);
+      return false;
     }
-    const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
-    const hasUnlocatedAtHead = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
-      || hasUnlocatedVoiceBlockerAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx, env);
-    const readOnlyAlreadyUsedHere = ledger.rounds.some(
+    if (
+      reason
+      && (
+        isHardPermanentStopLock({ source: 'cap-refusal', reason })
+        || isPreservedMachineLocalStopReason(reason)
+        || /invalid_fail_closed/i.test(reason)
+      )
+    ) {
+      return false;
+    }
+    if (summary.task_continuity?.carried_history?.persisted_convergence_rollback === true) return false;
+    const checkBranches = summary.task_continuity?.predecessor_branch && summary.task_continuity.predecessor_branch !== summary.branch
+      ? [summary.branch, summary.task_continuity.predecessor_branch]
+      : [summary.branch];
+    for (const checkBranch of checkBranches) {
+      const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
+      if (persisted.active) return false;
+      if (persisted.state) {
+        const val = validatePersistedConvergenceState(persisted.state, Date.now());
+        if (!val.ok || val.data.priorStopLocked) return false;
+      }
+    }
+    const hintFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
+    const hintUnlocated = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
+      || hasUnlocatedVoiceBlockerAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), hintFCtx, env);
+    const hintUsedHere = ledger.rounds.some(
       r => isAuthoritativeForChannel(r, env) && r.read_only === true && r.head === rev.head && r.tree === rev.tree && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
     );
-    const latestSubForReadOnly = authHeadRecs.filter(r => r.status === 'clean' || r.status === 'issues_found').at(-1);
-    const priorBlockerRecs = authHeadRecs.filter(r => r.blocking_open.some(b => b && b !== '?::'));
-    const priorRecordBlockers = new Set(
-      priorBlockerRecs
+    const hintLatestSub = authHeadRecs.filter(r => r.status === 'clean' || r.status === 'issues_found').at(-1);
+    const hintPriorRecs = authHeadRecs.filter(r => r.blocking_open.some(b => b && b !== '?::'));
+    const hintPriorBlockers = new Set(
+      hintPriorRecs
         .filter(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
         .flatMap(r => r.blocking_open)
         .filter(b => b && b !== '?::'),
     );
-    const hasSameHeadStopBlocker = authHeadStops.some(s => {
+    const hintSameHeadStopBlocker = authHeadStops.some(s => {
       if (s.head !== rev.head && s.tree !== rev.tree) return false;
       const real = s.unresolved_blockers.filter(b => b && b !== '?::');
       if (real.length === 0) return false;
       if (s.source !== 'cap-refusal') return true;
-      return real.some(b => !priorRecordBlockers.has(b));
+      return real.some(b => !hintPriorBlockers.has(b));
     });
-    const descendantOfPriorBlockerCommit = Boolean(
-      latestSubForReadOnly
-      && latestSubForReadOnly.head !== rev.head
-      && latestSubForReadOnly.tree !== rev.tree
-      && isAncestor(cwd, latestSubForReadOnly.head, rev.head)
-      && priorBlockerRecs.every(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
-      && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx, env).length === 0
-      && !hasSameHeadStopBlocker,
+    const hintDescendant = Boolean(
+      hintLatestSub
+      && hintLatestSub.head !== rev.head
+      && hintLatestSub.tree !== rev.tree
+      && isAncestor(cwd, hintLatestSub.head, rev.head)
+      && hintPriorRecs.every(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
+      && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), hintFCtx, env).length === 0
+      && !hintSameHeadStopBlocker,
     );
-    cachedReadOnlyEligible = Boolean(
-      (summary.unresolved_blockers.length === 0 || descendantOfPriorBlockerCommit)
-      && !hasUnlocatedAtHead
-      && (!blockerCapRefusalAtHead || descendantOfPriorBlockerCommit)
-      && !readOnlyAlreadyUsedHere,
+    return Boolean(
+      (summary.unresolved_blockers.length === 0 || hintDescendant)
+      && !hintUnlocated
+      && (!blockerCapRefusalAtHead || hintDescendant)
+      && !hintUsedHere,
     );
-    return cachedReadOnlyEligible;
   };
-  const authorizedReadOnlyHead = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
-  const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyHead, env);
   const localPermanentStopLocked = authHeadStops.some(s => (authorizedReadOnlyHead ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, authHeadStops, authHeadRecs)) && !isSupersededCapRefusal(s, rev, summary, env));
   if (externalStopLocked || localPermanentStopLocked) {
     const hardExt = authorizedReadOnlyHead ? externalStopLocked : isExternalStopLocked(summary, ledger, opts, true, env);
@@ -2250,7 +2254,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
       : 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
-    const lines = formatCapEscalation(summary, why, env, { readOnlyAuthEligible: softStopOnly && isReadOnlyAuthEligible() });
+    const lines = formatCapEscalation(summary, why, env, { readOnlyAuthEligible: softStopOnly && shouldShowReadOnlyAuthHint(why) });
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(softStopOnly ? { softStopOnly: true } : {}) };
   }
   if (opts.hosted?.hostedError) {
@@ -2301,8 +2305,45 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const gateFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
   const hasUnlocatedAtHead = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && r.unlocated_blocking)
     || hasUnlocatedVoiceBlockerAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx, env);
-  const readOnlyAuthEligible = isReadOnlyAuthEligible();
-  if (readOnlyAuthEligible) {
+  const readOnlyAlreadyUsedHere = ledger.rounds.some(
+    r => isAuthoritativeForChannel(r, env) && r.read_only === true && r.head === rev.head && r.tree === rev.tree && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
+  );
+  const latestSubForReadOnly = authHeadRecs.filter(r => r.status === 'clean' || r.status === 'issues_found').at(-1);
+  const priorBlockerRecs = authHeadRecs.filter(r => r.blocking_open.some(b => b && b !== '?::'));
+  const priorRecordBlockers = new Set(
+    priorBlockerRecs
+      .filter(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
+      .flatMap(r => r.blocking_open)
+      .filter(b => b && b !== '?::'),
+  );
+  const hasSameHeadStopBlocker = authHeadStops.some(s => {
+    if (s.head !== rev.head && s.tree !== rev.tree) return false;
+    const real = s.unresolved_blockers.filter(b => b && b !== '?::');
+    if (real.length === 0) return false;
+    if (s.source !== 'cap-refusal') return true;
+    return real.some(b => !priorRecordBlockers.has(b));
+  });
+  const descendantOfPriorBlockerCommit = Boolean(
+    latestSubForReadOnly
+    && latestSubForReadOnly.head !== rev.head
+    && latestSubForReadOnly.tree !== rev.tree
+    && isAncestor(cwd, latestSubForReadOnly.head, rev.head)
+    && priorBlockerRecs.every(r => r.head !== rev.head && r.tree !== rev.tree && SHA40.test(r.head) && isAncestor(cwd, r.head, rev.head))
+    && readVoiceOpenBlockersAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), gateFCtx, env).length === 0
+    && !hasSameHeadStopBlocker,
+  );
+  if (
+    (opts.kind === 'plan' || opts.kind === 'pass')
+    && opts.readOnly === true
+    && opts.nextStep === 'full'
+    && cleanTree
+    && !opts.blockingOpen
+    && (summary.unresolved_blockers.length === 0 || descendantOfPriorBlockerCommit)
+    && !hasUnlocatedAtHead
+    && (!blockerCapRefusalAtHead || descendantOfPriorBlockerCommit)
+    && !summary.evidence.valid
+    && !readOnlyAlreadyUsedHere
+  ) {
     const auth = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
     if (auth) {
       return {
@@ -2447,15 +2488,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !isExternalStopLocked(summary, ledger, opts, true, env)
     && !authHeadStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env)),
   );
-  const readOnlyHintAllowed = readOnlyAuthEligible && !(
-    convReason
-    && (
-      isHardPermanentStopLock({ source: 'cap-refusal', reason: convReason })
-      || isPreservedMachineLocalStopReason(convReason)
-      || /invalid_fail_closed/i.test(convReason)
-    )
-  );
-  const lines = formatCapEscalation(summary, convReason, env, { readOnlyAuthEligible: readOnlyHintAllowed });
+  const lines = formatCapEscalation(summary, convReason, env, { readOnlyAuthEligible: shouldShowReadOnlyAuthHint(convReason) });
   return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}), ...(transientRefusal ? { transientRefusal: true } : {}), ...(softStopOnly ? { softStopOnly: true } : {}) };
 }
 
