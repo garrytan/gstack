@@ -12,6 +12,8 @@ import { isAuthoritativeForChannel, isLabOriginatedRecord, validateApprovalSchem
 import { isGstackActor } from "./ruled-notes";
 import { promoteCorroboratedStep9VoiceFindings, voiceClassFromLogRow } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
+import { evaluateDefectIdentityGate, type DefectIdentityGateOptions } from "./review-defect-identity";
+export { evaluateDefectIdentityGate, isDefectIdentityGateEnabled, resolveDefectIdentityGatePolicy } from "./review-defect-identity";
 type Env = NodeJS.ProcessEnv;
 import type { CaptainRoundAuthorization, Evidence, FindingSeverity as Severity, ReproducerType } from "./review-convergence-types";
 
@@ -494,7 +496,7 @@ export interface ReconcileVoiceLike {
   scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings?: Array<Record<string, unknown>>;
 }
 
-export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[]): { ok: true } | { ok: false; reason: string } {
+export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[], opts?: DefectIdentityGateOptions): { ok: true } | { ok: false; reason: string } {
   const evalTreeOf = (x: { bindingState: string | null; startWtree: string | null; tree: string }, isVoice: boolean): string =>
     x.bindingState === "changed" && x.startWtree ? x.startWtree : (isVoice ? (x.startWtree || x.tree) : x.tree);
   const laterRoundOwnsTree = (idx: number, treeSha: string) => shipRounds.some((o, j) => j > idx && !o.readOnly && evalTreeOf(o, false) === treeSha);
@@ -540,7 +542,8 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
       if (v.riskEscalationDetected) target.riskEscalationDetected = true;
     }
   }
-  return { ok: true };
+  const defectGate = evaluateDefectIdentityGate(shipRounds, opts);
+  return defectGate.blocked ? { ok: false, reason: defectGate.reason! } : { ok: true };
 }
 
 export function classifyFindingOpenState(item: Record<string, unknown>, outsideDiff?: (p: string) => boolean): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {
