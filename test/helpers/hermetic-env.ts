@@ -121,7 +121,11 @@ export function buildHermeticEnv(
   if (!isHermeticEnabled(base)) {
     // Escape hatch: the legacy spread plus the updater pin.
     const legacy: Record<string, string> = {};
-    for (const [k, v] of Object.entries(base)) if (v !== undefined) legacy[k] = v;
+    for (const [k, v] of Object.entries(base)) {
+      if (v === undefined) continue;
+      legacy[k] = v;
+      if (k.toUpperCase() === 'PATH' && legacy.PATH === undefined) legacy.PATH = v;
+    }
     legacy.DISABLE_AUTOUPDATER = '1';
     for (const [k, v] of Object.entries(overrides ?? {})) if (v !== undefined) legacy[k] = v;
     return legacy;
@@ -138,12 +142,15 @@ export function buildHermeticEnv(
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(promoted)) {
     if (v === undefined) continue;
+    const normalizedKey = k.toUpperCase() === 'PATH' ? 'PATH' : k;
     const allowed =
-      ALLOW_EXACT.has(k) ||
+      ALLOW_EXACT.has(normalizedKey) ||
       extraExact.has(k) ||
       (ALLOW_PREFIXES.some((p) => k.startsWith(p)) && !isCredentialShapedName(k)) ||
       extraPrefixes.some((p) => k.startsWith(p));
-    if (allowed) out[k] = v;
+    if (allowed && (normalizedKey !== 'PATH' || out.PATH === undefined || k === 'PATH')) {
+      out[normalizedKey] = v;
+    }
   }
   if (!out.TERM) out.TERM = 'xterm-256color';
   out.DISABLE_AUTOUPDATER = '1';

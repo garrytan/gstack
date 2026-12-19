@@ -187,6 +187,15 @@ describe('buildHermeticEnv allowlist', () => {
     delete base.TERM;
     expect(buildHermeticEnv(base, HERMETIC_VARS).TERM).toBe('xterm-256color');
   });
+
+  test('normalizes Windows mixed-case Path to PATH in both hermetic and legacy modes', () => {
+    const winBase = { Path: 'C:\\Windows\\System32;C:\\Bun\\bin' } as NodeJS.ProcessEnv;
+    const hermetic = buildHermeticEnv(winBase, HERMETIC_VARS);
+    expect(hermetic.PATH).toBe('C:\\Windows\\System32;C:\\Bun\\bin');
+
+    const legacy = buildHermeticEnv({ ...winBase, EVALS_HERMETIC: '0' }, HERMETIC_VARS);
+    expect(legacy.PATH).toBe('C:\\Windows\\System32;C:\\Bun\\bin');
+  });
 });
 
 describe('EVALS_HERMETIC=0 escape hatch', () => {
