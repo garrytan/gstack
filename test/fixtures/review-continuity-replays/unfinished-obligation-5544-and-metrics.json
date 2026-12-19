@@ -188,7 +188,7 @@
       "state": "open",
       "repo": "garrytan/gstack",
       "created_at_utc": "2026-12-18T16:45:00Z",
-      "cutoff_utc": "2026-12-18T18:00:00Z",
+      "observed_at_utc": "2026-12-18T18:00:00Z",
       "review_passes": 1,
       "list_usd": 10,
       "charged_usd": 0.2
