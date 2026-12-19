@@ -27,7 +27,7 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
 import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
-import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
+import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch, type ShipPolicy } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
@@ -38,9 +38,12 @@ import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines, isWorkdirClean } from '../lib/review-stages';
 import { DOC_SECRET_LINE, SECRET_LINE, TOKEN_SECRET_LINE } from '../lib/review-risk';
 import { scan } from '../lib/redact-engine';
-import { AUTO_CARRY_DOC_UNSAFE_LINE, isSafeChangelogFragmentContent, isSafeChangelogFragmentPath } from '../lib/ship-receipt-patch';
+import { AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE, AUTO_CARRY_DOC_UNSAFE_LINE, isSafeChangelogFragmentContent, isSafeChangelogFragmentPath } from '../lib/ship-receipt-patch';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { parseUnifiedDiff, versionAtRef } from '../lib/restamp';
+import { branchSides } from '../lib/stamp-only';
+import { classifyFiles } from '../lib/tree-receipt';
 import { stampedFiles, VERSIONED_MANIFESTS } from '../lib/ship-bin-common';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
@@ -258,6 +261,11 @@ function isVersionOnlyManifestBuffer(rel: string, headText: string, candBuf: Buf
     && (!before.hasRootPkgVersion || after.hasRootPkgVersion);
 }
 
+function hasUnsafeReleaseDocLine(line: string): boolean {
+  return AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(line))
+    || AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(line));
+}
+
 function isSafeReleaseDocBuffer(rel: string, buf: Buffer, cap: number, policyAbsent: boolean, fragmentsDir: string | undefined): boolean {
   if (buf.length > cap || buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return false;
   const text = buf.toString('utf8');
@@ -267,7 +275,7 @@ function isSafeReleaseDocBuffer(rel: string, buf: Buffer, cap: number, policyAbs
     if (!trimmed || trimmed.includes('\n') || !VERSION_LINE_RE.test(trimmed)) return false;
   } else if (fragmentsDir && rel.startsWith(`${fragmentsDir}/`)) {
     if (!isSafeChangelogFragmentContent(rel, text, policyAbsent)) return false;
-  } else if (text.replace(/\r\n/g, '\n').split('\n').some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) {
+  } else if (text.replace(/\r\n/g, '\n').split('\n').some(hasUnsafeReleaseDocLine)) {
     return false;
   }
   return true;
@@ -314,7 +322,7 @@ function scanDiffAddedReleaseSafe(scopeRoot: string, args: string[], rel: string
       addedBytes += Buffer.byteLength(added, 'utf8') + 1;
       if (addedBytes > MAX_RELEASE_DIFF_BYTES) return false;
       if (newLine === 1 && added.startsWith('#!')) return false;
-      if (checkUnsafeDocLine && AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(added))) return false;
+      if (checkUnsafeDocLine && hasUnsafeReleaseDocLine(added)) return false;
       hunkAdded.push(added);
       allAdded.push(added);
       newLine += 1;
@@ -334,20 +342,136 @@ function readGitBlobStrict(scopeRoot: string, spec: string, cap: number): Buffer
   return raw.status === 0 && raw.stdout ? raw.stdout : null;
 }
 
-function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string | undefined, liveHeadTree: string, resolvedBase: string): boolean {
+function releaseMetadataSets(policyLoad: ReturnType<typeof loadPolicyFromBase>) {
+  const policyAbsent = !policyLoad.present;
+  const policy = policyLoad.policy as Record<string, any>;
+  const fragmentsDir = policyLoad.policy.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
+  const bookkeeping = policyLoad.policy.bookkeeping ?? [];
+  const baseRefs = policyLoad.source.sha ? [policyLoad.source.sha] : [];
+  const normStrings = (v: unknown): string[] =>
+    (Array.isArray(v) ? v : []).filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim().replace(/^(\.\/)+/, ''));
+  const normSafeList = (v: unknown): string[] =>
+    (Array.isArray(v) ? v : []).filter(isSafeRelRepoPath).map(p => p.trim().replace(/^(\.\/)+/, ''));
+  const policyChangelog = isSafeRelRepoPath(policy.changelog) ? policy.changelog.trim().replace(/^(\.\/)+/, '') : undefined;
+  const manifestSet = new Set<string>(VERSIONED_MANIFESTS);
+  const stampPathsList = normSafeList(policy.stamp_paths);
+  const stampPathSet = new Set<string>(stampPathsList);
+  const stampFilesList = normStrings(policy.stamp_files);
+  const releaseOutputsList = normStrings(policy.release_outputs);
+  const releaseDocSet = new Set<string>(['CHANGELOG.md', 'TODOS.md', ...(policyChangelog ? [policyChangelog] : [])]);
+  for (const sp of stampPathSet) releaseDocSet.delete(sp);
+  return { policyAbsent, policy, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet };
+}
+
+function isReleaseMetadataCommitDeltaSafe(scopeRoot: string, fromTree: string, toTree: string, resolvedBase: string): boolean {
+  if (!scopeRoot || !fromTree || !toTree) return false;
+  const fromNorm = fromTree.toLowerCase();
+  const toNorm = toTree.toLowerCase();
+  if (fromNorm === toNorm) return true;
+  if (git(['cat-file', '-t', fromNorm], scopeRoot).out.trim() !== 'tree') return false;
+  if (git(['cat-file', '-t', toNorm], scopeRoot).out.trim() !== 'tree') return false;
+  const rawDiff = spawnSync('git', ['-c', 'core.quotePath=false', 'diff-tree', '-r', '--raw', '-z', '--no-renames', fromNorm, toNorm], {
+    cwd: scopeRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
+  });
+  if (rawDiff.status !== 0 || !rawDiff.stdout) return false;
+  const parts = rawDiff.stdout.split('\0');
+  const entries: Array<{ oldMode: string; newMode: string; oldOid: string; newOid: string; status: string; rel: string }> = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const meta = parts[i];
+    if (!meta) break;
+    const rel = parts[i + 1];
+    if (rel === undefined || !isSafeRelRepoPath(rel)) return false;
+    const m = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) ([A-Z])/.exec(meta);
+    if (!m) return false;
+    const [, oldMode, newMode, oldOid, newOid, status] = m;
+    if (status !== 'M' && status !== 'A' && status !== 'D') return false;
+    if ((status === 'M' || status === 'A') && newMode !== '100644') return false;
+    if (status === 'D' && oldMode !== '100644') return false;
+    entries.push({ oldMode: oldMode!, newMode: newMode!, oldOid: oldOid!, newOid: newOid!, status: status!, rel });
+  }
+  if (!entries.length) return false;
+  const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
+  if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
+  const { policyAbsent, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet } = releaseMetadataSets(policyLoad);
+  let classifiedStamps: Map<string, string> | null = null;
+  const getClassifiedStamps = (): Map<string, string> => {
+    if (classifiedStamps) return classifiedStamps;
+    classifiedStamps = new Map();
+    const was = versionAtRef(scopeRoot, fromNorm);
+    const now = versionAtRef(scopeRoot, toNorm);
+    if (!('version' in was) || !('version' in now)) return classifiedStamps;
+    const d = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', fromNorm, toNorm], {
+      cwd: scopeRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
+    });
+    if (d.status !== 0) return classifiedStamps;
+    const stampPolicy: ShipPolicy = {
+      ...policyLoad.policy,
+      release_outputs: [...new Set([...releaseOutputsList, 'agents-digest/gstack-AGENTS.md'])],
+      stamp_files: stampFilesList.length ? [...new Set([...stampFilesList, ...stampPathsList])] : [],
+    };
+    const baseRef = `origin/${resolvedBase.replace(/^origin\//, '')}`;
+    const verdicts = classifyFiles(scopeRoot, parseUnifiedDiff(d.stdout.replace(/\n$/, '')), fromNorm, toNorm, stampPolicy, now.rel, was.version, now.version, branchSides(scopeRoot, baseRef, 'HEAD', was.version, fromNorm));
+    for (const v of verdicts) if (v.verdict === 'stamp') classifiedStamps.set(v.path, v.rule);
+    return classifiedStamps;
+  };
+  for (const { status, rel, oldOid, newOid } of entries) {
+    const isFragment = Boolean(fragmentsDir && rel.startsWith(`${fragmentsDir}/`));
+    if (rel === 'VERSION') {
+      if (status !== 'M' && status !== 'A') return false;
+      const buf = readGitBlobStrict(scopeRoot, newOid, MAX_RELEASE_FRAGMENT_BYTES);
+      if (!buf || !isSafeReleaseDocBuffer(rel, buf, MAX_RELEASE_FRAGMENT_BYTES, policyAbsent, fragmentsDir)) return false;
+      continue;
+    }
+    if (isFragment) {
+      if (status === 'D') {
+        if (getClassifiedStamps().get(rel) !== 'changelog_fragments') return false;
+        continue;
+      }
+      if (status !== 'M' && status !== 'A') return false;
+      if (!isSafeChangelogFragmentPath(scopeRoot, rel, fragmentsDir, bookkeeping, toNorm, baseRefs, false)) return false;
+      const buf = readGitBlobStrict(scopeRoot, newOid, MAX_RELEASE_FRAGMENT_BYTES);
+      if (!buf || !isSafeReleaseDocBuffer(rel, buf, MAX_RELEASE_FRAGMENT_BYTES, policyAbsent, fragmentsDir)) return false;
+      continue;
+    }
+    if (manifestSet.has(rel)) {
+      if (status !== 'M') return false;
+      const oldBuf = readGitBlobStrict(scopeRoot, oldOid, MAX_RELEASE_META_BYTES);
+      const newBuf = readGitBlobStrict(scopeRoot, newOid, MAX_RELEASE_META_BYTES);
+      if (!oldBuf || !newBuf || oldBuf.includes(0)) return false;
+      if (!isVersionOnlyManifestBuffer(rel, oldBuf.toString('utf8'), newBuf)) return false;
+      continue;
+    }
+    if (releaseDocSet.has(rel)) {
+      if (status === 'M') {
+        if (!scanDiffAddedReleaseSafe(scopeRoot, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', fromNorm, toNorm], rel, true)) return false;
+      } else if (status === 'A') {
+        const newBuf = readGitBlobStrict(scopeRoot, newOid, MAX_RELEASE_META_BYTES);
+        if (!newBuf || !isSafeReleaseDocBuffer(rel, newBuf, MAX_RELEASE_META_BYTES, policyAbsent, fragmentsDir)) return false;
+      } else {
+        return false;
+      }
+      continue;
+    }
+    if (status === 'M' && getClassifiedStamps().has(rel)) {
+      if (!scanDiffAddedReleaseSafe(scopeRoot, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', fromNorm, toNorm], rel, false)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isReleaseMetadataOnlyDirty(
+  scopeRoot: string,
+  rawReviewedTree: string | undefined,
+  liveHeadTree: string,
+  resolvedBase: string,
+  isCommittedDeltaSafe: (fromTree: string, toTree: string) => boolean,
+): boolean {
   if (!scopeRoot || !rawReviewedTree || !liveHeadTree) return false;
   let realRoot: string;
   try { realRoot = fs.realpathSync(scopeRoot); } catch { return false; }
-  if (liveHeadTree !== rawReviewedTree.toLowerCase()) {
-    const carried = checkStageTreeCarry({
-      workdir: scopeRoot,
-      base: resolvedBase,
-      recordedTree: `${rawReviewedTree} ${realRoot}`,
-      expectedTree: `${liveHeadTree} ${realRoot}`,
-      workdirClean: true,
-    });
-    if (!carried.ok) return false;
-  }
+  if (liveHeadTree !== rawReviewedTree.toLowerCase() && !isCommittedDeltaSafe(rawReviewedTree, liveHeadTree)) return false;
   const stRes = git(['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall'], scopeRoot);
   if (!stRes.ok || !stRes.out) return false;
   const tokens = stRes.out.split('\0');
@@ -369,25 +493,14 @@ function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string |
   if (!dirtyPaths.length) return false;
   const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
   if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
-  const policyAbsent = !policyLoad.present;
-  const policy = policyLoad.policy as Record<string, any>;
-  const fragmentsDir = policyLoad.policy.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
-  const bookkeeping = policyLoad.policy.bookkeeping ?? [];
-  const baseRefs = policyLoad.source.sha ? [policyLoad.source.sha] : [];
-  const normSafeList = (v: unknown): string[] =>
-    (Array.isArray(v) ? v : []).filter(isSafeRelRepoPath).map(p => p.trim().replace(/^(\.\/)+/, ''));
-  const policyChangelog = isSafeRelRepoPath(policy.changelog) ? policy.changelog.trim().replace(/^(\.\/)+/, '') : undefined;
-  const changelogSet = new Set<string>(['CHANGELOG.md', ...(policyChangelog ? [policyChangelog] : [])]);
-  const manifestSet = new Set<string>(VERSIONED_MANIFESTS);
-  const stampPathsList = normSafeList(policy.stamp_paths);
-  const stampPathSet = new Set<string>(stampPathsList);
-  const stampFilesList = Array.isArray(policy.stamp_files) ? policy.stamp_files.filter((s: unknown): s is string => typeof s === 'string') : [];
-  const releaseOutputSet = new Set<string>(['TODOS.md', 'agents-digest/gstack-AGENTS.md', ...normSafeList(policy.release_outputs)]);
-  for (const sp of stampPathSet) releaseOutputSet.delete(sp);
+  const { policyAbsent, policy, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet } = releaseMetadataSets(policyLoad);
   let verifiedStamped: Set<string> | null = null;
   const getVerifiedStamped = (): Set<string> => {
     if (verifiedStamped) return verifiedStamped;
-    const mergedPolicy = { ...policy, stamp_files: [...stampFilesList, ...stampPathsList] };
+    const mergedPolicy = {
+      ...policy,
+      stamp_files: [...new Set([...stampFilesList, ...stampPathsList, ...releaseOutputsList, 'agents-digest/gstack-AGENTS.md'])],
+    };
     verifiedStamped = new Set(stampedFiles(mergedPolicy, scopeRoot, 'HEAD', resolvedBase));
     return verifiedStamped;
   };
@@ -444,7 +557,7 @@ function isReleaseMetadataOnlyDirty(scopeRoot: string, rawReviewedTree: string |
       }
       continue;
     }
-    if (changelogSet.has(rel) || releaseOutputSet.has(rel)) {
+    if (releaseDocSet.has(rel)) {
       if (trackedInHead) {
         if (!scanDiffAddedReleaseSafe(scopeRoot, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', 'HEAD'], rel, true)) return false;
         if (isStaged && !scanDiffAddedReleaseSafe(scopeRoot, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', 'HEAD'], rel, true)) return false;
@@ -516,38 +629,61 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
   const liveWorkdirClean = isWorkdirClean(scopeWorkdir);
   const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], scopeWorkdir).out.trim().toLowerCase();
-  const effectiveWorkdirClean = liveWorkdirClean || isReleaseMetadataOnlyDirty(scopeRoot, rawReviewedTree, liveHeadTree, resolvedBase);
+  let releaseDeltaCache: boolean | null = null;
+  const isReleaseDeltaFromReviewed = (): boolean => {
+    if (releaseDeltaCache !== null) return releaseDeltaCache;
+    releaseDeltaCache = Boolean(
+      rawReviewedTree
+      && liveHeadTree
+      && (liveHeadTree === rawReviewedTree.toLowerCase()
+        || isReleaseMetadataCommitDeltaSafe(scopeWorkdir, rawReviewedTree, liveHeadTree, resolvedBase)),
+    );
+    return releaseDeltaCache;
+  };
+  const isCommittedDeltaSafe = (fromTree: string, toTree: string): boolean => {
+    if (!fromTree || !toTree) return false;
+    if (fromTree.toLowerCase() === toTree.toLowerCase()) return true;
+    if (checkStageTreeCarry({
+      workdir: scopeWorkdir,
+      base: resolvedBase,
+      recordedTree: `${fromTree} ${realRoot}`,
+      expectedTree: `${toTree} ${realRoot}`,
+      workdirClean: true,
+    }).ok) return true;
+    return isReleaseMetadataCommitDeltaSafe(scopeWorkdir, fromTree, toTree, resolvedBase);
+  };
+  const effectiveWorkdirClean = liveWorkdirClean || isReleaseMetadataOnlyDirty(scopeRoot, rawReviewedTree, liveHeadTree, resolvedBase, isCommittedDeltaSafe);
+  const releaseMetadataCarry = Boolean(rawReviewedTree && effectiveWorkdirClean && isReleaseDeltaFromReviewed());
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: scopeWorkdir,
     base: resolvedBase,
+    ...(releaseMetadataCarry && rawReviewedTree ? { currentTree: `${rawReviewedTree} ${realRoot}` } : {}),
     workdirClean: effectiveWorkdirClean,
     carryCheck: checkStageTreeCarry,
   }) : null;
   let reviewedTree: string | undefined;
-  if (rawReviewedTree) {
-    if (effectiveWorkdirClean && liveHeadTree) {
-      if (liveHeadTree === rawReviewedTree.toLowerCase()) {
-        reviewedTree = rawReviewedTree;
-      } else if (!runStages || runStages.review_complete) {
-        const hasTargeted = Boolean(runStages?.stages.some(s => s.role === 'targeted'));
-        const baseCarry = checkStageTreeCarry({
-          workdir: scopeWorkdir,
-          base: resolvedBase,
-          recordedTree: `${rawReviewedTree} ${realRoot}`,
-          expectedTree: `${liveHeadTree} ${realRoot}`,
-          workdirClean: effectiveWorkdirClean,
-        });
-        const targetedCarry = !hasTargeted || checkStageTreeCarry({
-          workdir: scopeWorkdir,
-          base: resolvedBase,
-          recordedTree: `${rawReviewedTree} ${realRoot}`,
-          expectedTree: `${liveHeadTree} ${realRoot}`,
-          workdirClean: effectiveWorkdirClean,
-          readerRole: 'targeted',
-        }).ok;
-        if (baseCarry.ok && targetedCarry) reviewedTree = rawReviewedTree;
-      }
+  if (rawReviewedTree && effectiveWorkdirClean && liveHeadTree) {
+    if (releaseMetadataCarry && (!runStages || runStages.review_complete)) {
+      reviewedTree = rawReviewedTree;
+    } else if (!runStages || runStages.review_complete) {
+      const hasTargeted = Boolean(runStages?.stages.some(s => s.role === 'targeted'));
+      const baseCarry = checkStageTreeCarry({
+        workdir: scopeWorkdir,
+        base: resolvedBase,
+        recordedTree: `${rawReviewedTree} ${realRoot}`,
+        expectedTree: `${liveHeadTree} ${realRoot}`,
+        workdirClean: effectiveWorkdirClean,
+      });
+      const targetedCarry = !hasTargeted || checkStageTreeCarry({
+        workdir: scopeWorkdir,
+        base: resolvedBase,
+        recordedTree: `${rawReviewedTree} ${realRoot}`,
+        expectedTree: `${liveHeadTree} ${realRoot}`,
+        workdirClean: effectiveWorkdirClean,
+        readerRole: 'targeted',
+      }).ok;
+      if (baseCarry.ok && targetedCarry) reviewedTree = rawReviewedTree;
     }
   }
   let exactHeadClearing = { clearedFileIndices: new Set<number>(), clearedFindingFiles: new Set<string>(), clearedPassNumbers: new Set<number>(), runDirReal: resolveEffectiveRunDir(run, files) };

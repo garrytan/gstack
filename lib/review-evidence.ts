@@ -590,7 +590,7 @@ function deriveFromVerifiedManifest(
   const derivedVia = typeof mf.via === 'string' && mf.via.trim() ? mf.via.trim() : 'ship';
   const rawScope = typeof mf.review_scope === 'string' && mf.review_scope.trim()
     ? mf.review_scope.trim()
-    : (start?.scope === 'fix-range' || start?.fix_base !== undefined ? 'diff-plus-blocking' : 'frozen');
+    : 'frozen';
   if (!VALID_SHIP_SCOPES.has(rawScope)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: invalid review_scope ${JSON.stringify(rawScope)}`));
   }
@@ -603,7 +603,7 @@ function deriveFromVerifiedManifest(
   const providedRows = derivedRows ?? (Array.isArray(out.findings) ? out.findings : []);
   const stampedRows = providedRows.map(f => (record(f) ? { ...f } : f));
   stampGateFindings(stampedRows, env.GSTACK_STAMP_SESSION_KIND);
-  const hasEmptyPrDiff = (env.GSTACK_REVIEW_REPO && typeof mf.base === 'string' && mf.base.trim())
+  const hasEmptyPrDiff = (rawScope === 'frozen' && env.GSTACK_REVIEW_REPO && typeof mf.base === 'string' && mf.base.trim())
     ? prOutsideDiffChecker(env.GSTACK_REVIEW_REPO, mf.base.trim())
     : undefined;
   const CLOSED_CLAIM_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed', 'restored']);
@@ -611,10 +611,16 @@ function deriveFromVerifiedManifest(
   const normTok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
   const isInfoNotedOrDeferred = (f: unknown): boolean => {
     if (!record(f) || f.blocking === true || isCriticalFinding(f) || f.gate || f.gate_id) return false;
+    if (f.reopened === true || f.is_regression === true) return false;
+    const act = normTok(f.action);
+    const st = normTok(f.status);
+    const disp = normTok(f.disposition);
+    if (st && st !== act && !CLOSED_NON_GATE_TOKENS.has(st)) return false;
+    if (disp && disp !== act && !CLOSED_NON_GATE_TOKENS.has(disp)) return false;
     if (derivedRows) {
-      return f.blocking === false && (f.action === 'noted' || f.action === 'deferred');
+      return f.blocking === false && (act === 'noted' || act === 'deferred');
     }
-    return f.action === 'noted' || f.action === 'deferred' || (f.action === 'skipped' && f.advisory === true);
+    return act === 'noted' || act === 'deferred' || (act === 'skipped' && f.advisory === true);
   };
   const isRowOpenStrict = (f: Record<string, any>): boolean => {
     const act = normTok(f.action);
@@ -629,9 +635,13 @@ function deriveFromVerifiedManifest(
     if (present.length > 0) return !present.every(t => CLOSED_NON_GATE_TOKENS.has(t));
     return isOpenFinding(f);
   };
-  const isRowOpen = (f: unknown): boolean =>
-    holdsOpen(f, hasEmptyPrDiff)
-    || (record(f) && !isInfoNotedOrDeferred(f) && ((!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && isOpenFinding(f)) || isRowOpenStrict(f)));
+  const isRowOpen = (f: unknown): boolean => {
+    if (!record(f)) return true;
+    if (isInfoNotedOrDeferred(f)) return false;
+    if (isRowOpenStrict(f)) return true;
+    if (!isVerifiedOutsideDeferred(f, hasEmptyPrDiff) && isOpenFinding(f)) return true;
+    return !derivedRows && holdsOpen(f, hasEmptyPrDiff);
+  };
   const isRowFixed = (f: unknown): boolean =>
     record(f) && (CLOSED_CLAIM_TOKENS.has(normTok(f.action)) || CLOSED_CLAIM_TOKENS.has(normTok(f.status)) || CLOSED_CLAIM_TOKENS.has(normTok(f.disposition)));
   const isSubstantiveAccountRow = (f: unknown): boolean => {

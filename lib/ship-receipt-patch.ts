@@ -100,7 +100,7 @@ export const AUTO_CARRY_DOC_UNSAFE_LINE = [
   /^\s*(?:(?:curl|wget)\b.*\|\s*(?:sh|bash|zsh)\b|(?:bash|sh|zsh|python3?|node|bun)\s+-c\b|eval\s+|rm\s+-rf\b)/i,
   /<(?:script|iframe|object|embed|style|link|meta|svg|img)\b|javascript\s*:/i,
 ];
-const AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE = [
+export const AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE = [
   /^\s*```/,
   /^---\s*$/,
   /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i,
