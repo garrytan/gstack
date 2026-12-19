@@ -20,6 +20,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1961,6 +1962,9 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(fxBaseAdv.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', outAdv, '--', '--base', 'main']).status).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(outAdv, 'pass-manifest.json'), 'utf8')).diff_base).toBe(mbBaseAdv);
 
+  }, 180_000);
+
+  test('Case 10c-2: Step-11 voice count parity, derived rulings, frontendConsistent, and light native_voice_covered narrowing', () => {
     // 9. Voice count parity: hidden non-info overflow behind informational entry, null counts (clean), and unrecorded/blocking_found
     const fxInfoMask = makeFixture('feat/v-infomask-v1');
     fxInfoMask.commitFile('src/parser.ts', 'export const p = 1;\n', 'feat: p');
@@ -2269,4 +2273,77 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(chgJson.dispatches.map((d: any) => d.role)).toEqual(['specialist']);
     expect(chgJson.dispatches[0].exclude).toEqual([]);
   }, 180_000);
+
+  test('Case 10e: Submodule ignore=all 160000 gitlink guard, integer voice counts, derived status mismatch, and findings_file hydration', () => {
+    // 1. 160000 submodule gitlink bump with .gitmodules ignore=all (and diff.ignoreSubmodules=all) MUST fail closed to full review
+    const subDir = mkTmp('cbc-submod-src-');
+    const gitSub = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: subDir, encoding: 'utf8', timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    gitSub('init', '-q', '-b', 'main');
+    gitSub('config', 'user.email', 'test@example.com');
+    gitSub('config', 'user.name', 'Test User');
+    gitSub('config', 'commit.gpgsign', 'false');
+    fs.writeFileSync(path.join(subDir, 'lib.ts'), 'export const s = 1;\n');
+    gitSub('add', 'lib.ts');
+    gitSub('commit', '-qm', 'sub: v1');
+    const subC1 = gitSub('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(subDir, 'lib.ts'), 'export const s = 2;\n');
+    gitSub('add', 'lib.ts');
+    gitSub('commit', '-qm', 'sub: v2');
+    const subC2 = gitSub('rev-parse', 'HEAD');
+
+    const fxSub = makeFixture('feat/submod-v1');
+    fxSub.git('checkout', 'main');
+    fxSub.commitFile('.gitmodules', `[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = ${subDir}\n\tignore = all\n`, 'chore: add gitmodules ignore=all');
+    fxSub.git('update-index', '--add', '--cacheinfo', `160000,${subC1},vendor/sub`);
+    fxSub.git('commit', '-qm', 'chore: add 160000 gitlink');
+    fxSub.git('push', '-q', 'origin', 'main');
+    fxSub.git('checkout', 'feat/submod-v1');
+    fxSub.git('merge', '-q', '--no-edit', 'main');
+    fxSub.commitFile('src/code.ts', 'export const code = 1;\n', 'feat: code');
+    fxSub.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxSub.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxSub.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxSub.dir, fxSub.env, { taskId: 'TASK-SUBMOD', base: 'main' }).ok).toBe(true);
+    fxSub.git('checkout', '-qb', 'feat/submod-v2');
+    expect(recordTaskBranchTransition(fxSub.dir, fxSub.env, { taskId: 'TASK-SUBMOD', fromBranch: 'feat/submod-v1', toBranch: 'feat/submod-v2', base: 'main' }).ok).toBe(true);
+    fxSub.git('config', 'diff.ignoreSubmodules', 'all');
+    fxSub.git('update-index', '--cacheinfo', `160000,${subC2},vendor/sub`);
+    fs.writeFileSync(path.join(fxSub.dir, 'src/code.ts'), 'export const code = 2;\n');
+    fxSub.git('add', 'src/code.ts');
+    fxSub.git('commit', '-qm', 'fix: bump submodule gitlink with 1-line code edit');
+    const subEv = evaluateTaskContinuity(fxSub.dir, fxSub.env, { base: 'main' })!;
+    expect(subEv.status).toBe('verified_changed');
+    expect(subEv.decision.review_action).toBe('full_review_required');
+    expect(subEv.decision.verified_diff_base).toBeUndefined();
+    const subPlan = fxSub.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(subPlan.status, String(subPlan.stderr)).toBe(0);
+    expect(JSON.parse(String(subPlan.stdout)).continuity_bounded_diff).toBe(false);
+
+    // 2. Fractional counts fail closed, derived status:'completed' never masks mismatch, and findings_file hydrates consistently
+    expect(hasUnlocatedVoiceBlocker({ skill: 'adversarial-review', via: 'ship', status: 'clean', findings: 5, findings_fixed: 2.5 })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({ skill: 'adversarial-review', via: 'ship', status: 'clean', informational: 1.5, findings: [] })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({ skill: 'adversarial-review', via: 'ship', status: 'completed', converged: true, status_source: 'derived', findings: [] })).toBe(true);
+
+    const hydDir = mkTmp('cbc-hyd-');
+    const validFile = path.join(hydDir, 'valid.jsonl');
+    const validBody = JSON.stringify({ id: 'src/a.ts:1:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }) + '\n';
+    fs.writeFileSync(validFile, validBody);
+    const validSha = createHash('sha256').update(validBody).digest('hex');
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'clean', status_source: 'derived',
+      unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+      informational: null, findings_fixed: null,
+      findings_file: validFile, findings_sha256: validSha,
+    }, undefined, { stateRoot: hydDir, cwd: hydDir })).toBe(false);
+    // Hybrid row (findings_file + inline findings) fails closed
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'clean', status_source: 'derived',
+      findings: [{ id: 'src/a.ts:1:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+      findings_file: validFile, findings_sha256: validSha,
+    }, undefined, { stateRoot: hydDir, cwd: hydDir })).toBe(true);
+  }, 120_000);
 });

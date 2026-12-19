@@ -119,20 +119,33 @@ const VOICE_BLOCKER_COUNT_KEYS = [
 ] as const;
 const VOICE_ALL_COUNT_KEYS = [...VOICE_BLOCKER_COUNT_KEYS, 'issues_found', 'findings_total', 'findings_fixed', 'informational'] as const;
 
+function stripNullVoiceCounts(row: Record<string, any>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...row };
+  for (const k of VOICE_ALL_COUNT_KEYS) if (out[k] === null) delete out[k];
+  if (out.findings === null) delete out.findings;
+  return out;
+}
+
 export function hasUnlocatedVoiceBlocker(
-  row: Record<string, any>,
+  rawRow: Record<string, any>,
   outsideDiff?: (p: string) => boolean,
   findingsCtx?: { stateRoot: string; cwd: string },
 ): boolean {
+  let row = rawRow;
+  if (row.findings_file != null || row.findings_sha256 != null) {
+    if (!findingsCtx) return true;
+    const hydrated = resolveRowFindingsIfDerived(row, findingsCtx);
+    if (hydrated.failed) return true;
+    row = hydrated.row;
+  }
   if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
   if (row.findings !== undefined && row.findings !== null && !Array.isArray(row.findings) && typeof row.findings !== 'number') return true;
   for (const k of VOICE_ALL_COUNT_KEYS) {
     const v = row[k];
-    if (v !== undefined && v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) return true;
+    if (v !== undefined && v !== null && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) return true;
   }
   if (typeof row.unrecorded === 'number' && row.unrecorded > 0) return true;
   const isDerived = row.status_source === 'derived';
-  if ((row.findings_file != null || row.findings_sha256 != null) && !findingsCtx) return true;
   const rawSt = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   const clean = rawSt === 'clean' || rawSt === 'passed' || (rawSt === 'completed' && (String(row.gate ?? '').toLowerCase() === 'passed' || row.converged === true));
   if (clean) {
@@ -149,24 +162,20 @@ export function hasUnlocatedVoiceBlocker(
     if (typeof row.findings === 'number') {
       if (!Number.isInteger(row.findings) || row.findings < 0) return true;
       if (row.findings > 0) {
-        const fixed = typeof row.findings_fixed === 'number' && Number.isInteger(row.findings_fixed) && row.findings_fixed >= 0 ? row.findings_fixed : undefined;
+        const fixed = typeof row.findings_fixed === 'number' ? row.findings_fixed : undefined;
         const allowedCleanScalar = clean && fixed === undefined && row.skill !== 'codex-review';
         if (!(fixed !== undefined && fixed >= row.findings) && !allowedCleanScalar) return true;
       }
     }
     if (clean || isDerived) {
-      const cleanRow: Record<string, unknown> = { ...row };
-      for (const k of VOICE_ALL_COUNT_KEYS) if (cleanRow[k] === null) delete cleanRow[k];
-      if (cleanRow.findings === null) delete cleanRow.findings;
-      if (clean && rawSt === 'completed' && typeof cleanRow.findings !== 'number') cleanRow.status = 'clean';
+      const cleanRow = stripNullVoiceCounts(row);
+      if (clean && !isDerived && rawSt === 'completed' && typeof cleanRow.findings !== 'number') cleanRow.status = 'clean';
       if (!resolveAuthoritativeRowFindings(cleanRow, findingsCtx?.stateRoot ?? '', findingsCtx?.cwd ?? '').ok) return true;
     }
     return false;
   }
   if (isDerived && row.findings_file == null && row.findings_sha256 == null) {
-    const derivedRow: Record<string, unknown> = { ...row };
-    for (const k of VOICE_ALL_COUNT_KEYS) if (derivedRow[k] === null) delete derivedRow[k];
-    if (!resolveAuthoritativeRowFindings(derivedRow, '', '').ok) return true;
+    if (!resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), '', '').ok) return true;
   }
   let openTotal = 0;
   let openBlocking = 0;
@@ -480,9 +489,10 @@ function resolveRowFindingsIfDerived(
     || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)
     || typeof row.findings === 'number';
   if (!needs || !findingsCtx) return { row, failed: false };
-  const res = resolveAuthoritativeRowFindings(row, findingsCtx.stateRoot, findingsCtx.cwd);
+  const res = resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), findingsCtx.stateRoot, findingsCtx.cwd);
   if (!res.ok) return { row, failed: true };
-  return { row: res.findings.length > 0 ? { ...row, findings: res.findings } : row, failed: false };
+  const { findings_file: _ff, findings_sha256: _fs, ...rest } = row;
+  return { row: res.findings.length > 0 ? { ...rest, findings: res.findings } : (row.findings_file != null ? { ...rest, findings: [] } : row), failed: false };
 }
 
 const rowCommitKey = (r: Record<string, any>): string =>

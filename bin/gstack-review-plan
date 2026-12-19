@@ -296,7 +296,7 @@ function main(): number {
           && active.kept.length === 0 && active.record.excluded === 0 && active.record.kept === 0
         );
         const baseUnchanged = Boolean(collected.mergeBase && baseSha && baseSha.toLowerCase() === collected.mergeBase.toLowerCase());
-        const deltaRawModes = git(['-c', 'diff.submodule=short', 'diff', '--raw', '-z', '--no-renames', '--no-abbrev', resolved, own]);
+        const deltaRawModes = git(['-c', 'diff.ignoreSubmodules=none', '-c', 'diff.submodule=short', 'diff', '--ignore-submodules=none', '--raw', '-z', '--no-renames', '--no-abbrev', resolved, own]);
         const plainModifiedPaths = (() => {
           if (deltaRawModes === null) return null;
           const parts = deltaRawModes.split('\0');
@@ -314,7 +314,7 @@ function main(): number {
         })();
         const predNonZeroCode = (() => {
           if (!collected.mergeBase) return null;
-          const raw = git(['diff', '--numstat', '-z', '--no-renames', collected.mergeBase, resolved]);
+          const raw = git(['-c', 'diff.ignoreSubmodules=none', 'diff', '--ignore-submodules=none', '--numstat', '-z', '--no-renames', collected.mergeBase, resolved]);
           if (raw === null) return null;
           const set = new Set<string>();
           for (const rec of raw.split('\0')) {
