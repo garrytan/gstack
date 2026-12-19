@@ -44,6 +44,7 @@ import {
   isPermanentStopLock,
   isPreservedMachineLocalStopReason,
   isReversibleTwoRoundCapReason,
+  isUnconditionalPermanentStop,
 } from '../lib/review-stop-policy';
 import type { TaskContinuityEvaluation } from '../lib/review-task-continuity';
 import type { TrailerClearing } from '../lib/review-trailer-clearing';
@@ -704,7 +705,11 @@ describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voi
       }
       const cleanCopy = structuredClone(persistedClean);
       withCollectedFindings([cleanCopy]);
-      expect(cleanCopy.findings).toBeUndefined();
+      expect(cleanCopy.findings_unread).toBeUndefined();
+      expect((cleanCopy.findings as Array<{ ledger_id?: string }> | undefined)?.map((f) => f.ledger_id)).toEqual([
+        'p1/specialist-batched#1',
+        'p1/red-team#1',
+      ]);
 
       // Real production trailer parser clears the hydrated open blocker once the clean Pass 2 row lands
       const cleared = fx.callIsolated<TrailerClearing[]>('lib/review-trailer-clearing.ts', 'clearByTrailer', [
@@ -842,6 +847,7 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
       };
       expect(isHardPermanentStopLock(stop), kind.id).toBe(kind.expect_hard_permanent);
       expect(isPermanentStopLock(stop), kind.id).toBe(kind.expect_permanent);
+      expect(isUnconditionalPermanentStop(stop), kind.id).toBe(kind.expect_unconditional_permanent);
       expect(isStopPermanentWithLedger(stop), kind.id).toBe(kind.expect_permanent);
       expect(isReversibleTwoRoundCapReason(kind.reason), kind.id).toBe(kind.expect_reversible_cap);
       expect(isPreservedMachineLocalStopReason(kind.reason), kind.id).toBe(kind.expect_preserved_machine_local);
@@ -891,12 +897,14 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
     test('zero-blocker permanent stops enforce permanent stop lock (stop_retroactive_unlock_forbidden) across all 4 candidate relations', () => {
       const permanentKinds = fx3.stop_kinds.filter((k) => k.expect_permanent);
       expect(permanentKinds).toHaveLength(4);
+      expect(permanentKinds.filter((k) => k.expect_unconditional_permanent)).toHaveLength(3);
       let checked = 0;
       for (const kind of permanentKinds) {
         for (const relation of fx3.candidate_relations) {
           const result = setupAndCheckIsolatedParityCell(kind, relation, []);
-          expect(result.blocked, `zero-blocker ${kind.id}::${relation}`).toBe(true);
-          if (result.blocked) {
+          const wantBlocked = kind.expect_blocked_by_relation[relation];
+          expect(result.blocked, `zero-blocker ${kind.id}::${relation}`).toBe(wantBlocked);
+          if (wantBlocked && result.blocked) {
             expect(result.reason, `zero-blocker reason ${kind.id}::${relation}`).toContain('stop_retroactive_unlock_forbidden');
           }
           checked += 1;

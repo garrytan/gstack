@@ -146,6 +146,7 @@ export interface StopKindSpec {
   readonly reversible_opt_out: boolean;
   readonly expect_hard_permanent: boolean;
   readonly expect_permanent: boolean;
+  readonly expect_unconditional_permanent: boolean;
   readonly expect_reversible_cap: boolean;
   readonly expect_preserved_machine_local: boolean;
   readonly expect_blocked_by_relation: Record<CandidateRelation, boolean>;
@@ -171,12 +172,13 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
       reversible_opt_out: false,
       expect_hard_permanent: true,
       expect_permanent: true,
+      expect_unconditional_permanent: false,
       expect_reversible_cap: false,
       expect_preserved_machine_local: false,
       expect_blocked_by_relation: {
         same_head_same_tree: true,
         new_head_same_tree_amend: true,
-        strict_descendant_new_tree_clean: true,
+        strict_descendant_new_tree_clean: false,
         unrelated_non_ancestor_clean: true,
       },
     },
@@ -188,6 +190,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
       reversible_opt_out: false,
       expect_hard_permanent: false,
       expect_permanent: false,
+      expect_unconditional_permanent: false,
       expect_reversible_cap: false,
       expect_preserved_machine_local: true,
       expect_blocked_by_relation: {
@@ -205,6 +208,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
       reversible_opt_out: true,
       expect_hard_permanent: false,
       expect_permanent: false,
+      expect_unconditional_permanent: false,
       expect_reversible_cap: true,
       expect_preserved_machine_local: false,
       expect_blocked_by_relation: {
@@ -222,6 +226,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
       reversible_opt_out: false,
       expect_hard_permanent: true,
       expect_permanent: true,
+      expect_unconditional_permanent: true,
       expect_reversible_cap: false,
       expect_preserved_machine_local: false,
       expect_blocked_by_relation: {
@@ -239,6 +244,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
       reversible_opt_out: false,
       expect_hard_permanent: true,
       expect_permanent: true,
+      expect_unconditional_permanent: true,
       expect_reversible_cap: false,
       expect_preserved_machine_local: false,
       expect_blocked_by_relation: {
@@ -256,6 +262,7 @@ export const STOP_LOOP_PARITY_MATRIX_DATA = {
       reversible_opt_out: false,
       expect_hard_permanent: true,
       expect_permanent: true,
+      expect_unconditional_permanent: true,
       expect_reversible_cap: false,
       expect_preserved_machine_local: false,
       expect_blocked_by_relation: {
