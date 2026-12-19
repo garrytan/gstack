@@ -3,6 +3,7 @@ import { execSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { canRevokeReads } from './helpers/fs-caps';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -735,14 +736,22 @@ function findUngatedSkillUsageWrites(relPath: string, content: string): string[]
     return false;
   };
 
+  const isCommentLine = (line: string): boolean => {
+    const trimmed = line.trim();
+    return trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('* ') || trimmed === '*';
+  };
+
   const hasTelemetryGate = (lineIdx: number): boolean => {
-    const start = Math.max(0, lineIdx - 45);
-    const window = lines.slice(start, lineIdx + 1).join('\n');
+    const nonCommentBefore = lines.slice(0, lineIdx + 1).filter((l) => !isCommentLine(l));
+    const recentCode = nonCommentBefore.slice(Math.max(0, nonCommentBefore.length - 50)).join('\n');
+    const allBeforeCode = nonCommentBefore.join('\n');
     return (
-      /\$_TEL\b[^\n]*off|_TEL:-off/.test(window) ||
-      (/gstack_config_select\s+telemetry/.test(window) && /anonymous\|community/.test(window)) ||
-      (/gstack-telemetry-tier/.test(window) && /\boff\b/.test(window)) ||
-      /TIER.*off|telemetry.*off/.test(window)
+      /if\s+\[\s*"?\$_TEL"?\s*!=\s*"?off"?\s*\]/.test(recentCode) ||
+      /\[\s*"?\$\{_TEL:-off\}"?\s*=\s*"?off"?\s*\]\s*&&\s*(?:return|exit)\b/.test(recentCode) ||
+      (/gstack_config_select\s+telemetry/.test(recentCode) &&
+        /anonymous\|community/.test(recentCode) &&
+        /\*\)[^\n]*return\s+0/.test(recentCode)) ||
+      /if\s+\[\s*"?\$TIER"?\s*=\s*"?off"?\s*\];\s*then[\s\S]{0,600}?\bexit\s+0\b/.test(allBeforeCode)
     );
   };
 
@@ -776,6 +785,7 @@ describe('repo-wide skill-usage.jsonl telemetry gating', () => {
         rel.startsWith('test/') ||
         rel.startsWith('browse/test/') ||
         rel.startsWith('docs/') ||
+        rel === 'README.md' ||
         rel === 'CHANGELOG.md' ||
         rel.startsWith('changelog.d/') ||
         /\.(png|jpg|jpeg|gif|webp|pdf|ico|woff2?|ttf|lock|onnx|bin|zip)$/i.test(rel)
@@ -828,6 +838,19 @@ describe('repo-wide skill-usage.jsonl telemetry gating', () => {
         'LOG="$STATE/analytics/skill-usage.jsonl"\necho "{}" >> "$LOG"\n',
       ),
     ).toHaveLength(1);
+    // Comment-only prose mentioning telemetry=off must NOT satisfy the static gate.
+    expect(
+      findUngatedSkillUsageWrites(
+        'careful/bin/hook-extract.sh',
+        '# When telemetry is off (default), return immediately\ngstack_hook_log_fire() {\n  printf "{}\n" >> "$_dir/skill-usage.jsonl"\n}\n',
+      ),
+    ).toHaveLength(1);
+    expect(
+      findUngatedSkillUsageWrites(
+        'bin/gstack-telemetry-log',
+        '# TIER=off skips writes; value off its fixed list\nprintf "{}\n" >> "$ANALYTICS_DIR/skill-usage.jsonl"\n',
+      ),
+    ).toHaveLength(1);
   });
 
   test('safety skill docs and office-hours handoff contain no inline skill-usage.jsonl writers', () => {
@@ -873,6 +896,7 @@ describe('telemetry=off safety hooks and operational receipts', () => {
         GSTACK_SESSION_KIND: '',
         GSTACK_CAPY: '',
         GSTACK_LAB_ACTIVE: '',
+        GSTACK_TEST_LEGACY_ROOT: '',
         ...opts.env,
       },
       encoding: 'utf-8',
@@ -1064,7 +1088,7 @@ describe('telemetry=off safety hooks and operational receipts', () => {
     expect(rows[1]).toMatchObject({ event: 'hook_fire', skill: 'freeze', pattern: 'boundary_deny' });
   });
 
-  test.skipIf(process.platform === 'win32')('unreadable config.yaml fails closed without triggering hook error backstop', () => {
+  test.skipIf(!canRevokeReads())('unreadable config.yaml or unsearchable legacy state dir fails closed without triggering hook error backstop', () => {
     const s = path.join(tmpDir, 'unreadable-state');
     const h = path.join(tmpDir, 'unreadable-home');
     fs.mkdirSync(s, { recursive: true });
@@ -1086,5 +1110,102 @@ describe('telemetry=off safety hooks and operational receipts', () => {
     } finally {
       fs.chmodSync(cfg, 0o600);
     }
+
+    // Legacy ~/.gstack directory chmod 0o000 (missing +x) must also fail closed
+    // when resolved GSTACK_HOME says telemetry: anonymous.
+    const legDir = path.join(h, '.gstack');
+    fs.mkdirSync(legDir, { recursive: true });
+    fs.writeFileSync(path.join(legDir, 'config.yaml'), 'telemetry: off\n');
+    fs.chmodSync(legDir, 0o000);
+    try {
+      const r = runBash(FREEZE_HOOK, [], {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/Users/dev/other/x.ts' } }),
+        env: { HOME: h, GSTACK_STATE_ROOT: s, GSTACK_HOME: s, GSTACK_STATE_DIR: s },
+      });
+      expect(r.status).toBe(0);
+      const out = JSON.parse(r.stdout.trim()).hookSpecificOutput;
+      expect(out?.permissionDecision).toBe('deny');
+      expect(fs.existsSync(path.join(s, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+    } finally {
+      fs.chmodSync(legDir, 0o700);
+    }
+  });
+
+  test('hook_fire allows community tier, rejects invalid telemetry values and broken legacy config symlinks, and stays silent on Capy installs', () => {
+    // 1. Invalid telemetry value (e.g. true) fails closed.
+    const invState = path.join(tmpDir, 'invalid-tier-state');
+    const invHome = path.join(tmpDir, 'invalid-tier-home');
+    fs.mkdirSync(invState, { recursive: true });
+    fs.mkdirSync(invHome, { recursive: true });
+    fs.writeFileSync(path.join(invState, 'config.yaml'), 'telemetry: true\n');
+    fs.writeFileSync(path.join(invState, 'freeze-dir.txt'), '/Users/dev/project/src/\n');
+    const invRes = runBash(FREEZE_HOOK, [], {
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/Users/dev/other/x.ts' } }),
+      env: { HOME: invHome, GSTACK_STATE_ROOT: invState, GSTACK_HOME: invState, GSTACK_STATE_DIR: invState },
+    });
+    expect(invRes.status).toBe(0);
+    expect(JSON.parse(invRes.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(fs.existsSync(path.join(invState, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+
+    // 2. Broken symlink at legacy ~/.gstack/config.yaml fails closed even if resolved root opts in.
+    const symState = path.join(tmpDir, 'broken-sym-state');
+    const symHome = path.join(tmpDir, 'broken-sym-home');
+    fs.mkdirSync(symState, { recursive: true });
+    fs.mkdirSync(path.join(symHome, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(symState, 'config.yaml'), 'telemetry: community\n');
+    fs.writeFileSync(path.join(symState, 'freeze-dir.txt'), '/Users/dev/project/src/\n');
+    fs.symlinkSync(path.join(tmpDir, 'does-not-exist.yaml'), path.join(symHome, '.gstack', 'config.yaml'));
+    const symRes = runBash(FREEZE_HOOK, [], {
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/Users/dev/other/x.ts' } }),
+      env: { HOME: symHome, GSTACK_STATE_ROOT: symState, GSTACK_HOME: symState, GSTACK_STATE_DIR: symState },
+    });
+    expect(symRes.status).toBe(0);
+    expect(JSON.parse(symRes.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(fs.existsSync(path.join(symState, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+
+    // 3. Valid community tier logs hook_fire cleanly.
+    const comState = path.join(tmpDir, 'community-tier-state');
+    const comHome = path.join(tmpDir, 'community-tier-home');
+    fs.mkdirSync(comState, { recursive: true });
+    fs.mkdirSync(comHome, { recursive: true });
+    fs.writeFileSync(path.join(comState, 'config.yaml'), 'telemetry: community\n');
+    fs.writeFileSync(path.join(comState, 'freeze-dir.txt'), '/Users/dev/project/src/\n');
+    const comRes = runBash(FREEZE_HOOK, [], {
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/Users/dev/other/x.ts' } }),
+      env: { HOME: comHome, GSTACK_STATE_ROOT: comState, GSTACK_HOME: comState, GSTACK_STATE_DIR: comState },
+    });
+    expect(comRes.status).toBe(0);
+    expect(JSON.parse(comRes.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+    const comRows = fs
+      .readFileSync(path.join(comState, 'analytics', 'skill-usage.jsonl'), 'utf-8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    expect(comRows).toHaveLength(1);
+    expect(comRows[0]).toMatchObject({ event: 'hook_fire', skill: 'freeze', pattern: 'boundary_deny' });
+
+    // 4. Capy-install checkout (.git/gstack-capy-install.state) suppresses hook_fire even when GSTACK_CAPY=''.
+    const capyInstall = path.join(tmpDir, 'capy-install-root');
+    fs.mkdirSync(path.join(capyInstall, 'careful', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(capyInstall, 'freeze', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(capyInstall, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(capyInstall, '.git'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'hook-extract.sh'), path.join(capyInstall, 'careful', 'bin', 'hook-extract.sh'));
+    fs.copyFileSync(path.join(ROOT, 'freeze', 'bin', 'check-freeze.sh'), path.join(capyInstall, 'freeze', 'bin', 'check-freeze.sh'));
+    fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(capyInstall, 'bin', 'gstack-state-root.sh'));
+    fs.writeFileSync(path.join(capyInstall, '.git', 'gstack-capy-install.state'), 'installed\n');
+    const capyState = path.join(tmpDir, 'capy-install-state');
+    const capyHome = path.join(tmpDir, 'capy-install-home');
+    fs.mkdirSync(capyState, { recursive: true });
+    fs.mkdirSync(capyHome, { recursive: true });
+    fs.writeFileSync(path.join(capyState, 'config.yaml'), 'telemetry: anonymous\n');
+    fs.writeFileSync(path.join(capyState, 'freeze-dir.txt'), '/Users/dev/project/src/\n');
+    const capyRes = runBash(path.join(capyInstall, 'freeze', 'bin', 'check-freeze.sh'), [], {
+      input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: '/Users/dev/other/x.ts' } }),
+      env: { HOME: capyHome, GSTACK_STATE_ROOT: capyState, GSTACK_HOME: capyState, GSTACK_STATE_DIR: capyState, GSTACK_CAPY: '' },
+    });
+    expect(capyRes.status).toBe(0);
+    expect(JSON.parse(capyRes.stdout.trim()).hookSpecificOutput?.permissionDecision).toBe('deny');
+    expect(fs.existsSync(path.join(capyState, 'analytics', 'skill-usage.jsonl'))).toBe(false);
   });
 });

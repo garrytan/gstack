@@ -238,8 +238,7 @@ gstack_hook_decision() {
 gstack_hook_state_root() {
   gstack_state_root
 }
-_ghsr_bin_dir="${BASH_SOURCE[0]%[/\\]*}/../../bin"
-_ghsr_twin="$_ghsr_bin_dir/gstack-state-root.sh"
+_ghsr_twin="${BASH_SOURCE[0]%[/\\]*}/../../bin/gstack-state-root.sh"
 if ! { [ -f "$_ghsr_twin" ] && . "$_ghsr_twin" 2>/dev/null; } || ! command -v gstack_state_root >/dev/null 2>&1; then
   unset -f gstack_hook_state_root
 fi
@@ -250,19 +249,29 @@ fi
 #   opted in (anonymous or community) in interactive non-lab sessions.
 #   When telemetry is off (default), unset, unreadable, unattended, Capy, or
 #   lab-isolated, return immediately without creating analytics/ or writing
-#   skill-usage.jsonl. Best-effort: failures never affect the hook decision.
+#   skill-usage.jsonl. Pure-bash gate (never spawns bash on the hook path);
+#   best-effort so failures never affect the hook decision.
 gstack_hook_log_fire() {
   command -v gstack_state_root_select >/dev/null 2>&1 || return 0
   command -v gstack_legacy_root_select >/dev/null 2>&1 || return 0
   command -v gstack_config_select >/dev/null 2>&1 || return 0
   [ "${GSTACK_SESSION_KIND:-}" = "unattended" ] && return 0
   [ "${GSTACK_CAPY:-}" = "1" ] && return 0
-  case "${GSTACK_LAB_ACTIVE:-}" in
+  _ghlf_lab="${GSTACK_LAB_ACTIVE:-}"
+  _ghlf_lab="${_ghlf_lab#"${_ghlf_lab%%[![:space:]]*}"}"
+  _ghlf_lab="${_ghlf_lab%"${_ghlf_lab##*[![:space:]]}"}"
+  case "$_ghlf_lab" in
     ""|0|[fF][aA][lL][sS][eE]|[oO][fF][fF]|[nN][oO]) ;;
     *) return 0 ;;
   esac
   gstack_state_root_select
   gstack_legacy_root_select
+  if { [ -e "$_gstack_sr_root" ] || [ -L "$_gstack_sr_root" ]; } && { [ ! -d "$_gstack_sr_root" ] || [ ! -x "$_gstack_sr_root" ]; }; then
+    return 0
+  fi
+  if [ -n "$_gstack_legacy_root" ] && { [ -e "$_gstack_legacy_root" ] || [ -L "$_gstack_legacy_root" ]; } && { [ ! -d "$_gstack_legacy_root" ] || [ ! -x "$_gstack_legacy_root" ]; }; then
+    return 0
+  fi
   if { [ -e "$_gstack_sr_root/config.yaml" ] || [ -L "$_gstack_sr_root/config.yaml" ]; } && { [ ! -f "$_gstack_sr_root/config.yaml" ] || [ ! -r "$_gstack_sr_root/config.yaml" ]; }; then
     return 0
   fi
@@ -274,12 +283,17 @@ gstack_hook_log_fire() {
     anonymous|community) ;;
     *) return 0 ;;
   esac
-  if [ -f "$_ghsr_bin_dir/gstack-telemetry-tier" ]; then
-    case "$(bash "$_ghsr_bin_dir/gstack-telemetry-tier" 2>/dev/null || echo off)" in
-      anonymous|community) ;;
-      *) return 0 ;;
-    esac
-  fi
+  # Capy-install parity with bin/gstack-telemetry-tier without spawning bash:
+  # a checkout whose git dir carries gstack-capy-install.state stays silent.
+  _ghlf_root_src="${_ghsr_twin%/bin/gstack-state-root.sh}"
+  for _ghlf_root in "$(cd "$_ghlf_root_src" 2>/dev/null && pwd)" "$(cd -P "$_ghlf_root_src" 2>/dev/null && pwd)"; do
+    [ -n "$_ghlf_root" ] || continue
+    [ -f "$_ghlf_root/.git/gstack-capy-install.state" ] && return 0
+    if [ -f "$_ghlf_root/.git" ]; then
+      _ghlf_gd=$(git -C "$_ghlf_root" rev-parse --absolute-git-dir 2>/dev/null || true)
+      [ -n "$_ghlf_gd" ] && [ -f "$_ghlf_gd/gstack-capy-install.state" ] && return 0
+    fi
+  done
   _ghlf_dir="$_gstack_sr_root/analytics"
   mkdir -p "$_ghlf_dir" 2>/dev/null || true
   # Fields are JSON-encoded (a repo basename can carry quotes/backslashes) —
