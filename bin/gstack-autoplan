@@ -659,7 +659,7 @@ async function main(argv: string[]): Promise<number> {
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
-  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); return p.mutates && p.outDir ? await publish(p.outDir, json, mutating(p.outDir, json, () => runPriorArtCommand(rawRest, json), 15_000)) : runPriorArtCommand(rawRest, json); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
+  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); const pj = Boolean(p.json); return p.mutates && p.outDir ? await publish(p.outDir, pj, mutating(p.outDir, pj, () => runPriorArtCommand(rawRest, pj), 15_000)) : runPriorArtCommand(rawRest, pj); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
     if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }

@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
-import { crossfirePromptBlock, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
+import { crossfirePromptBlock, stripPriorArtSection, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
 import { priorArtReviewPrompt, type PriorArtBudgetSummary, type PriorArtCheckSummary, type PriorArtPlan } from './autoplan-prior-art';
 import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFlags, type UiEvidence } from './autoplan-scope';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
@@ -74,7 +74,7 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   const enables = flags.ui === true || m.ui === true || developerTool || agentPrimary;
   const planText = fs.readFileSync(activePlan, 'utf8');
   const docsOnlySource: ScopeSource = flags.docsOnly ? 'flag' : m.docsOnly ? 'marker' : 'detected';
-  const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(extractHeading(planText, 'Implementation plan') ?? planText, cwd).docsOnly);
+  const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(stripPriorArtSection(extractHeading(planText, 'Implementation plan') ?? planText), cwd).docsOnly);
   return {
     ui: flags.ui ?? m.ui ?? detected.uiRequired, dx: flags.dx ?? m.dx ?? detected.dxRequired,
     ui_matches: detected.uiMatches, dx_matches: detected.matchCount, developer_tool: developerTool, agent_primary: agentPrimary,

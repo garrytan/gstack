@@ -48,7 +48,7 @@ const MULTI_SUBSYSTEM_RE = /\b(?:new\s+(?:service|subsystem|architecture|protoco
 
 const NOVELTY_PATTERNS: ReadonlyArray<[string, RegExp]> = [
   ['new_capability', /\b(?:add|build|introduce|implement|design|create)\s+(?:a\s+|an\s+|new\s+)?(?:[\w-]+\s+){0,3}(?:feature|capability|workflow|engine|worker|pipeline|daemon|command|subcommand|flag|format|exporter|importer|scheduler|webhook|plugin|connector|adapter|provider|integration|endpoint|route|protocol|schema|index|cache|queue|policy|evaluator|detector|classifier)\b/i],
-  ['external_dependency', /\b(?:integrat(?:e|ion)|third[- ]party|open[- ]source|oss|library|package|sdk|rfc|standard|spec(?:ification)?|oauth|oidc|sarif|opentelemetry|otel|webhook)\b/i],
+  ['external_dependency', /\b(?:integrat(?:e|ion)|third[- ]party|open[- ]source|oss|(?:external|new|third[- ]party|upstream|npm|pypi|rust|go)\s+(?:library|package|dependency|spec(?:ification)?)|sdk|rfc\s*\d+|ietf|w3c|standard\s+(?:protocol|format|spec)|oauth|oidc|sarif|opentelemetry|otel|webhook)\b/i],
   ['architecture_choice', /\b(?:architect(?:ure|ural)|build\s+vs\.?\s+(?:buy|reuse)|reuse\s+vs\.?\s+build|trade[- ]?off|design\s+(?:doc|proposal|choice)|new\s+data\s+model|state\s+machine)\b/i],
 ];
 
@@ -231,7 +231,9 @@ export class PriorArtBudgetTracker {
   }
 
   private trackFork(openFork?: string): void {
-    if (openFork?.trim()) this.openForks.add(openFork.trim());
+    if (typeof openFork !== 'string') return;
+    const clean = openFork.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200);
+    if (clean) this.openForks.add(clean);
   }
 
   toSnapshot(nowMs: number = this.lastAtMs): PriorArtBudgetSnapshot {
@@ -281,12 +283,16 @@ export class PriorArtBudgetTracker {
       this.halt('wall_clock_ceiling', openFork);
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
-    if (kind === 'search' && this.calls.search >= this.ceilings.max_searches) {
-      return { allowed: false, terminated: false, stop_reason: 'search_ceiling', escalate_open_forks_to_gate: this.openForks.size > 0 };
-    }
     if (this.calls.total >= this.ceilings.max_tool_calls) {
       this.halt('call_ceiling', openFork);
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
+    }
+    if (this.citedSources.size >= this.ceilings.max_cited_sources) {
+      this.halt('source_ceiling', openFork);
+      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
+    }
+    if (kind === 'search' && this.calls.search >= this.ceilings.max_searches) {
+      return { allowed: false, terminated: false, stop_reason: 'search_ceiling', escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     return { allowed: true, terminated: false, escalate_open_forks_to_gate: false };
   }
@@ -320,12 +326,17 @@ export class PriorArtBudgetTracker {
     };
   }
 
-  /** Per-pass early invariance check: stops immediately at first wouldFlip === false. */
+  /** Per-pass early invariance check: stops immediately at first wouldFlip === false (after checking wall-clock ceiling). */
   recordPassInvariance(inp: { wouldFlip: boolean; rationale: string; openFork?: string; nowMs?: number }): ResearchCallDecision {
     const effNow = this.effectiveNow(inp.nowMs ?? this.clock());
     this.lastAtMs = effNow;
-    this.trackFork(inp.openFork);
     if (this.terminated) {
+      if (this.stopReason !== 'decision_invariant') this.trackFork(inp.openFork);
+      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.stopReason !== 'decision_invariant' && this.openForks.size > 0 };
+    }
+    const elapsedMs = Math.max(0, effNow - this.startedAtMs);
+    if (elapsedMs >= this.ceilings.max_wall_clock_min * 60_000) {
+      this.halt('wall_clock_ceiling', inp.openFork);
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     this.passes += 1;
@@ -333,9 +344,11 @@ export class PriorArtBudgetTracker {
       `Invariance check: would another pass flip a disposition, license constraint or architectural fork? ${inp.wouldFlip ? 'yes' : 'no'}, because ${inp.rationale.trim()}`,
     );
     if (!inp.wouldFlip) {
+      this.openForks.clear();
       this.halt('decision_invariant');
-      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
+      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: false };
     }
+    this.trackFork(inp.openFork);
     if (this.passes >= this.ceilings.max_passes) {
       this.halt('pass_ceiling', inp.openFork);
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
@@ -345,7 +358,7 @@ export class PriorArtBudgetTracker {
       allowed: !hit,
       terminated: Boolean(hit),
       ...(hit ? { stop_reason: hit } : {}),
-      escalate_open_forks_to_gate: this.openForks.size > 0,
+      escalate_open_forks_to_gate: Boolean(hit) && this.openForks.size > 0,
     };
   }
 
@@ -367,7 +380,7 @@ export class PriorArtBudgetTracker {
       terminated: this.terminated,
       ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
       invariance_log: [...this.invarianceLog],
-      gate_forks_d: [...this.openForks],
+      gate_forks_d: this.terminated && this.stopReason !== 'decision_invariant' ? [...this.openForks] : [],
     };
   }
 }
@@ -450,8 +463,8 @@ export function validateVerificationRecords(records: readonly VerificationRecord
       if (r.citedAsSpec && (isIssue || unmergedClosed || isDraft || f?.merged !== true)) {
         issues.push({ code: 'UNMERGED_PROPOSAL_CITED_AS_SPEC', subject: r.candidate, detail: 'closed, draft, or unmerged PR/issue cannot be cited as a spec; cite as unmerged_proposal and anchor on a stable spec' });
       }
-      if (r.claimStatus === 'verified_live' && (!f || typeof f.state !== 'string' || (!isIssue && typeof f.merged !== 'boolean'))) {
-        issues.push({ code: 'MISSING_LIVE_PR_FIELDS', subject: r.candidate, detail: isIssue ? 'verified_live issue requires explicit API fields (state, and closed_at if closed)' : 'verified_live PR requires explicit API fields (state, merged, draft, closed_at)' });
+      if (r.claimStatus === 'verified_live' && (!f || typeof f.state !== 'string' || (!isIssue && (typeof f.merged !== 'boolean' || typeof f.draft !== 'boolean')) || (f.state === 'open' && f.merged === true))) {
+        issues.push({ code: 'MISSING_LIVE_PR_FIELDS', subject: r.candidate, detail: isIssue ? 'verified_live issue requires explicit API fields (state, and closed_at if closed)' : 'verified_live PR requires explicit non-contradictory API fields (state, merged, draft, closed_at)' });
       }
       if (unmergedClosed && r.claimStatus === 'verified_live' && !f?.closed_at) {
         issues.push({ code: 'MISSING_CLOSED_AT', subject: r.candidate, detail: 'closed PR/issue must record exact closed_at date (never confuse created_at with closed_at)' });
@@ -535,9 +548,12 @@ export function priorArtReviewPrompt(
     runtimeLines.push(
       `Recorded Phase 0.25 runtime budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${rc.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${rc.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
     );
-    if (runtime.gate_forks_d.length) {
+    const safeForks = runtime.terminated && runtime.stop_reason !== 'decision_invariant'
+      ? runtime.gate_forks_d.map(f => String(f).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200)).filter(Boolean)
+      : [];
+    if (safeForks.length) {
       runtimeLines.push(
-        `CEILING-INTERRUPTED OPEN FORKS (must be surfaced at Phase 4 as d<n> decisions, never silently dropped): ${runtime.gate_forks_d.join('; ')}.`,
+        `CEILING-INTERRUPTED OPEN FORKS (must be surfaced at Phase 4 as d<n> decisions, never silently dropped): ${safeForks.join('; ')}.`,
       );
     }
   }

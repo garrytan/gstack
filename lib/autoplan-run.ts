@@ -96,7 +96,7 @@ export const defaultSessionKind = (): string => process.env.GSTACK_SESSION_KIND 
 function probeDraftDiff(cwd: string, outDir: string, base?: string): { diffText?: string; changedFiles?: string[] } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-draft-'));
   try {
-    const d = captureDraft(cwd, tmp, outDir, base);
+    const d = captureDraft(cwd, tmp, fs.existsSync(outDir) ? outDir : tmp, base);
     return d.sha256 ? { diffText: fs.readFileSync(path.join(tmp, 'draft.diff'), 'utf8'), changedFiles: d.files } : {};
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

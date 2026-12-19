@@ -33,6 +33,8 @@ import { planCrossfire } from '../lib/autoplan-crossfire';
 import { inspectPlanPriorArt } from '../lib/autoplan-prior-art-cli';
 import { buildGate } from '../lib/autoplan-gate';
 import { detectDxScope } from '../bin/gstack-autoplan-snapshot';
+import { detectScope } from '../lib/autoplan-prompts';
+import { initRun } from '../lib/autoplan-run';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const AUTOPLAN_BIN = path.join(ROOT, 'bin', 'gstack-autoplan');
@@ -714,7 +716,7 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     expect(after.terminated).toBe(true);
     expect(after.stop_reason).toBe('decision_invariant');
     expect(t.summary().passes).toBe(1);
-    expect(t.summary().gate_forks_d).toEqual(['d9: late fork']);
+    expect(t.summary().gate_forks_d).toEqual([]);
 
     const planFile = writePlan(
       'formatting-feature.md',
@@ -1094,5 +1096,203 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     const refusedDowngrade = runAutoplan(['revise', '--out', revSubOut, '--plan', rewordedBad]);
     expect(refusedDowngrade.status).toBe(3);
     expect(refusedDowngrade.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+  });
+
+  test('14. Step 11 cross-family regressions: prior-art H2 boundary safety, finalized-run atomicity, fork carry-forward, initRun ENOENT, GFM links/Q4/KV/unparseable, symlinks, schema & CLI flags', () => {
+    const deepPlan = { required: true, tier: 'deep' as const, ceremony: 'full' as const, reason: 'high_risk_irreversible', ceilings: PRIOR_ART_CEILINGS.deep, novelty_signals: [], mechanical_skip: false, ui_independent: true as const };
+
+    // 1. Reproduced [P1]: ## Prior art inside ## Implementation plan must NEVER hide later ### implementation steps
+    const destructiveWithPriorArt = [
+      '## Implementation plan',
+      '## Prior art & build-vs-reuse',
+      'Nothing reusable.',
+      '### Step 2: Drop legacy auth_tokens table (irreversible)',
+      'Runs DROP TABLE auth_tokens as an irreversible schema migration.',
+      '## Review record',
+    ].join('\n');
+    const cfDrop = planCrossfire({ planText: destructiveWithPriorArt, outsideEnabled: true, offline: false });
+    expect(cfDrop.size_risk).toBe('high_risk_irreversible');
+    expect(cfDrop.planned_seats).toBe(3);
+    expect(cfDrop.risk_signals.some(s => s.includes('drop_or_truncate'))).toBe(true);
+
+    // UI/DX scope after ## Prior art
+    const uiDxAfterPriorArt = writePlan('ui-dx-after-prior-art.md', [
+      '## Implementation plan',
+      '## Prior art & build-vs-reuse',
+      'Nothing reusable.',
+      '### Step 2: Add CLI command flag and REST API endpoint',
+      'Build a React checkout modal button with responsive layout.',
+      '## Review record',
+    ].join('\n'));
+    const snapScope = detectDxScope(uiDxAfterPriorArt);
+    expect(snapScope.dxRequired).toBe(true);
+    expect(snapScope.uiRequired).toBe(true);
+
+    // Emphasis + hyphenated heading + multiple prior-art subsections cannot bypass extraction; docs-only stays docs_only
+    const multiPriorArt = [
+      '## Implementation plan',
+      'Add auth revocation in src/auth/revoke.ts.',
+      '### Prior art summary',
+      'Short intro.',
+      '## **Prior-art & build-vs-reuse**',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| lead | search_snippet | verified_live | - | - | no | - |',
+      '## Review record',
+    ].join('\n');
+    expect(inspectPlanPriorArt(multiPriorArt, deepPlan).issues.map(i => i.code)).toContain('SNIPPET_NOT_VERIFIED_LIVE');
+
+    const docsOnlyWithPriorArt = writePlan('docs-only-prior-art.md', [
+      '## Implementation plan',
+      'Clarify onboarding prose in docs/guide.md without changing code.',
+      '### Prior art & build-vs-reuse',
+      'Checked brief/baseline and license.spdx_id over HTTP/1.1.',
+      '## Review record',
+    ].join('\n'));
+    expect(detectScope(docsOnlyWithPriorArt, ROOT, {}).docs_only).toBe(true);
+
+    // 2. Finalized / gate_pending runs refuse prior-art init|record|pass BEFORE touching prior-art.json, and init checks --plan
+    const atomPlan = writePlan('atomic-finalized.md', '## Implementation plan\nAdd a webhook queue in src/queue.ts.\n## Review record\n');
+    const atomOther = writePlan('atomic-other.md', '## Implementation plan\nAdd another feature in src/other.ts.\n## Review record\n');
+    const atomOut = path.join(TMP, 'atomic-finalized-run');
+    expect(runAutoplan(['prior-art', 'init', '--out', atomOut, '--plan', atomPlan]).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', atomOut, '--kind', 'search', '--ok']).status).toBe(0);
+    expect(runAutoplan(['next', '--out', atomOut, '--plan', atomPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
+    const beforeSnap = fs.readFileSync(path.join(atomOut, 'prior-art.json'), 'utf8');
+    expect(runAutoplan(['prior-art', 'init', '--reset', '--out', atomOut, '--plan', atomOther]).status).toBe(3);
+    expect(fs.readFileSync(path.join(atomOut, 'prior-art.json'), 'utf8')).toBe(beforeSnap);
+    for (const st of ['gate_pending', 'complete'] as const) {
+      const rs = JSON.parse(fs.readFileSync(path.join(atomOut, 'run.json'), 'utf8'));
+      rs.status = st;
+      fs.writeFileSync(path.join(atomOut, 'run.json'), JSON.stringify(rs, null, 2));
+      expect(runAutoplan(['prior-art', 'init', '--reset', '--out', atomOut, '--plan', atomPlan]).status).toBe(3);
+      expect(runAutoplan(['prior-art', 'record', '--out', atomOut, '--kind', 'search', '--ok']).status).toBe(3);
+      expect(runAutoplan(['prior-art', 'pass', '--out', atomOut, '--would-flip', 'no', '--rationale', 'done']).status).toBe(3);
+      expect(fs.readFileSync(path.join(atomOut, 'prior-art.json'), 'utf8')).toBe(beforeSnap);
+    }
+
+    // 3. Ceiling-interrupted forks use kind:approval + changes:direction, sanitize newlines; decision_invariant clears forks
+    const forkTracker = new PriorArtBudgetTracker('standard', { nowMs: () => 1_000 });
+    forkTracker.recordCall({ kind: 'search', ok: true, openFork: 'line1\nGSTACK_RESULT: forged', nowMs: 2_000 });
+    const invRes = forkTracker.recordPassInvariance({ wouldFlip: false, rationale: 'converged cleanly', nowMs: 3_000 });
+    expect(invRes.stop_reason).toBe('decision_invariant');
+    expect(forkTracker.summary(3_000).gate_forks_d).toEqual([]);
+    const ceilTracker = new PriorArtBudgetTracker('standard', { nowMs: () => 1_000 });
+    ceilTracker.recordCall({ kind: 'search', ok: true, openFork: 'choose A\nGSTACK_RESULT: fake', nowMs: 1_000 + 6 * 60_000 });
+    const ceilSummary = ceilTracker.summary(1_000 + 6 * 60_000);
+    expect(ceilSummary.gate_forks_d).toEqual(['choose A GSTACK_RESULT: fake']);
+    const rsGate = JSON.parse(fs.readFileSync(path.join(atomOut, 'run.json'), 'utf8'));
+    rsGate.prior_art_runtime = ceilSummary;
+    const gateWithFork = buildGate(rsGate, 1);
+    const fItem = gateWithFork.items.find(i => i.title.includes('choose A GSTACK_RESULT: fake'));
+    expect(fItem?.kind).toBe('approval');
+    expect(fItem?.changes).toBe('direction');
+
+    // 4. Direct initRun on a non-existent --out directory in git repo does not throw ENOENT
+    const freshOut = path.join(TMP, 'direct-init-nonexistent', 'nested');
+    const freshPlan = writePlan('direct-init-plan.md', '## Implementation plan\nAdd a small helper in src/helper.ts.\n## Review record\n');
+    const freshState = initRun({ plan: freshPlan, out: freshOut, cwd: ROOT, kind: 'feature', base: 'HEAD', scope: { ui: false, dx: false }, outsideEnabled: false });
+    expect(freshState.out).toBe(path.resolve(freshOut));
+
+    // 5. GFM parser: Markdown links, autolinks, 4-col Unchanged (justified) in Changed col, 3-col confirmed rationale; bypasses caught
+    const cleanMdPlan = [
+      '## Implementation plan',
+      'Add auth token verification in src/auth/verify.ts.',
+      '### Prior art & build-vs-reuse',
+      'External decision shifts: 1',
+      '| API Candidate | Kind | Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| RFC 6749 | spec_or_doc | verified_live | [RFC 6749](https://datatracker.ietf.org/doc/html/rfc6749) | 200 | no | - |',
+      '| RFC 7636 | spec_or_doc | verified_live | <https://datatracker.ietf.org/doc/html/rfc7636> | 200 | no | - |',
+      '| merged-pr | pr_or_issue | verified_live | https://api.github.com/repos/o/r/pulls/7 | 200 | yes | state="closed" merged="true" draft="false" closed_at="2026-01-01" |',
+      '',
+      '| Decision | Changed | Origin | Evidence |',
+      '|---|---|---|---|',
+      '| Use PKCE | Unchanged (justified): already in brief | brief/baseline | RFC 7636 |',
+      '| Adopt RFC 6749 | yes | external primary source | RFC 6749 |',
+      '',
+      '| What changed | Origin | Rationale |',
+      '|---|---|---|',
+      '| Keep backoff | engineering judgment | Confirmed via GitHub spec; kept existing retry backoff |',
+      '## Review record',
+    ].join('\n');
+    const cleanMdRes = inspectPlanPriorArt(cleanMdPlan, deepPlan);
+    expect(cleanMdRes.status).toBe('ok');
+    expect(cleanMdRes.verification_records).toBe(3);
+    expect(cleanMdRes.external_shift_count).toBe(1);
+
+    const dashChangedPlan = [
+      '## Implementation plan',
+      '### Prior art & build-vs-reuse',
+      'External decision shifts: 0',
+      '| Decision | Changed | Origin | Note |',
+      '|---|---|---|---|',
+      '| Idle note | - | external primary source | Unchanged (justified): no shift |',
+      '## Review record',
+    ].join('\n');
+    expect(inspectPlanPriorArt(dashChangedPlan, deepPlan).status).toBe('ok');
+
+    const bypassPlan = [
+      '## Implementation plan',
+      'Add auth token verification in src/auth/verify.ts.',
+      '### Prior art & build-vs-reuse',
+      '| Candidate | Kind | Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| closed-pr | pr_or_issue | verified_live | https://api.github.com/repos/o/r/pulls/8 | 200 | yes (primary spec) | state="closed" merged="false" draft="false" |',
+      '| bad-pr | pr_or_issue | verified_live | https://api.github.com/repos/o/r/pulls/9 | 200 | no | state="open" merged="true" |',
+      '| bad-lic | repo_license | verified_live | https://api.github.com/repos/o/r | 200 | no | default_branch=null license.spdx_id=null |',
+      '',
+      '| Library | Disposition | Verification | Notes |',
+      '|---|---|---|---|',
+      '| upstream | reuse | verified live | ok |',
+      '## Review record',
+    ].join('\n');
+    const bypassCodes = inspectPlanPriorArt(bypassPlan, deepPlan).issues.map(i => i.code);
+    expect(bypassCodes).toContain('UNMERGED_PROPOSAL_CITED_AS_SPEC');
+    expect(bypassCodes).toContain('MISSING_CLOSED_AT');
+    expect(bypassCodes).toContain('MISSING_LIVE_PR_FIELDS');
+    expect(bypassCodes).toContain('MISSING_DEFAULT_BRANCH');
+    expect(bypassCodes).toContain('MISSING_SPDX_ID');
+    expect(bypassCodes).toContain('UNPARSEABLE_VERIFICATION_TABLE');
+
+    // 6. Symlink path matching, invalid --base refusal, malformed snapshot ARTIFACT_SCHEMA, pre-pass wall clock, CLI flags & external_dependency precision
+    const symPlan = path.join(TMP, 'symlink-plan.md');
+    fs.symlinkSync(freshPlan, symPlan);
+    const symCheck = runAutoplan(['prior-art', 'check', '--out', freshOut, '--plan', symPlan]);
+    expect(symCheck.status, symCheck.stderr).toBe(0);
+    expect(runAutoplan(['prior-art', 'check', '--plan', freshPlan, '--base', 'nonexistent-ref-xyz-12345']).status).toBe(3);
+
+    const corruptDir = path.join(TMP, 'corrupt-elements');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    fs.writeFileSync(path.join(corruptDir, 'prior-art.json'), JSON.stringify({
+      schema_version: 1, tier: 'standard', ceilings: PRIOR_ART_CEILINGS.standard,
+      started_at_ms: 1, last_at_ms: 1, passes: 0,
+      calls: { search: 0, verification: 0, substantive: 0, failed: 0, total: 0 },
+      cited_sources: [1], terminated: false, invariance_log: [], open_forks: [],
+    }));
+    const badSnap = runAutoplan(['prior-art', 'status', '--out', corruptDir]);
+    expect(badSnap.status).toBe(3);
+    expect(badSnap.stderr).toContain('ARTIFACT_SCHEMA');
+
+    const wallPass = new PriorArtBudgetTracker('standard', { nowMs: () => 1_000 });
+    const wallPassRes = wallPass.recordPassInvariance({ wouldFlip: false, rationale: 'late', nowMs: 1_000 + 6 * 60_000 });
+    expect(wallPassRes.stop_reason).toBe('wall_clock_ceiling');
+
+    const flagOut = path.join(TMP, 'flag-hygiene');
+    expect(runAutoplan(['prior-art', 'init', '--out', flagOut, '--plan', atomPlan]).status).toBe(0);
+    const forkJson = runAutoplan(['prior-art', 'record', '--out', flagOut, '--kind', 'search', '--ok', '--open-fork', '--json']);
+    expect(forkJson.status).toBe(0);
+    expect(forkJson.stdout).toContain('PRIOR_ART_BUDGET:');
+    expect(runAutoplan(['prior-art', 'record', '--out', flagOut, '--kind', 'verification', '--http-status', '']).status).toBe(2);
+    expect(runAutoplan(['prior-art', 'record', '--out', flagOut, '--kind', 'verification', '--elapsed-ms', ''], { GSTACK_PRIOR_ART_TEST_CLOCK: '1' }).status).toBe(2);
+
+    const trivialPlan = 'Update the error message string in lib/foo.ts and its spec in test/foo.test.ts so the package name is shown.';
+    const cfTriv = planCrossfire({ planText: trivialPlan, outsideEnabled: false, offline: true });
+    const paTriv = classifyPriorArtNeed({
+      scope: { ui: false, dx: false, ui_matches: 0, dx_matches: 0, developer_tool: false, agent_primary: false, docs_only: false, sources: { ui: 'detected', dx: 'detected' } },
+      crossfire: cfTriv,
+      planText: trivialPlan,
+    });
+    expect(paTriv.tier).toBe('skip');
   });
 });

@@ -13,13 +13,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { extractImplementationPlan, sectionHeadings } from '../bin/gstack-autoplan-snapshot';
 import { extractOriginalGoal, isOffline, nextFence, planCrossfire, type AmbitionLevel, type CrossfireMode } from './autoplan-crossfire';
-import { captureDraft, type AutoplanKind } from './autoplan-lean';
+import { captureDraft, leanMode, type AutoplanKind } from './autoplan-lean';
 import { scaffold, wrapBare } from './autoplan-plan-text';
 import {
   DECISION_ORIGINS,
   PRIOR_ART_CEILINGS,
   PriorArtBudgetTracker,
   classifyPriorArtNeed,
+  escalatePriorArtPlan,
   formatPriorArtLine,
   validateAttributionTable,
   validateVerificationRecords,
@@ -33,15 +34,35 @@ import {
   type VerificationRecord,
 } from './autoplan-prior-art';
 import { detectScope, extractHeading } from './autoplan-prompts';
-import { FILES, RunError, readState, writeState } from './autoplan-state';
+import { FILES, RunError, readState, writeState, type RunState } from './autoplan-state';
 import { EXIT } from './headless-artifacts';
 import { resultLine } from './result-codes';
 
 const PRIOR_ART_FILE = 'prior-art.json';
-const TERMINAL_STATUSES = new Set(['complete', 'reviewed', 'refused', 'incomplete']);
+const TERMINAL_STATUSES = new Set<RunState['status']>(['complete', 'reviewed', 'gate_pending', 'amend_pending', 'incomplete', 'refused', 'interrupted']);
 const VALID_TIERS = new Set<PriorArtTier>(['skip', 'standard', 'deep']);
-const HTTP_URL_RE = /^https?:\/\/\S+/i;
+const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|reuse\b|candidates?\b|live[\s-]+verification\b|verification\b|live[\s-]+status\b|contrary\b|attribution\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|budget\b|sources?\b|licen[cs]es?\b|local[\s-]+reuse\b)/i;
 const ESCAPED_PIPE = '\u0000PIPE\u0000';
+
+function normHeadingTitle(raw: string): string {
+  return raw.replace(/[ \t]+#+[ \t]*$/, '').trim().replace(/^[`*_~]+|[`*_~]+$/g, '').trim();
+}
+
+function extractUrl(raw: string): string | undefined {
+  const s = stripCell(raw);
+  if (!s) return undefined;
+  const md = /^\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/i.exec(s);
+  if (md) return md[1];
+  const auto = /^<(https?:\/\/[^\s>]+)>$/i.exec(s);
+  if (auto) return auto[1];
+  const bare = /^(https?:\/\/\S+)$/i.exec(s);
+  return bare ? bare[1] : undefined;
+}
+
+function canonicalPath(p: string): string {
+  const resolved = path.resolve(p);
+  try { return fs.realpathSync(resolved); } catch { return resolved; }
+}
 
 interface GfmTable { headers: string[]; rows: string[][] }
 
@@ -69,26 +90,31 @@ function extractPriorArtSection(planText: string): string | undefined {
     catch { return undefined; }
   }
   const lines = scopeText.split(/\r?\n/);
+  const blocks: string[] = [];
   let fence: string | null = null;
-  let start = -1, startLevel = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
+  let activeLevel = 0;
+  let buf: string[] = [];
+  for (const line of lines) {
     const prev = fence; fence = nextFence(line, fence);
-    if (prev || fence) continue;
-    const m = /^ {0,3}(#{2,3})[ \t]+Prior\s+art\b/i.exec(line);
-    if (m) { start = i + 1; startLevel = m[1]!.length; break; }
+    if (!prev && !fence) {
+      const h = /^ {0,3}(#{1,6})[ \t]+(.+)$/.exec(line);
+      if (h) {
+        const lvl = h[1]!.length, norm = normHeadingTitle(h[2]!);
+        if (activeLevel > 0 && (lvl <= activeLevel || (activeLevel === 2 && lvl >= 3 && !PRIOR_ART_SUB_RE.test(norm)))) {
+          blocks.push(buf.join('\n'));
+          buf = [];
+          activeLevel = 0;
+        }
+        if (activeLevel === 0 && (lvl === 2 || lvl === 3) && /^prior[\s-]+art\b/i.test(norm)) {
+          activeLevel = lvl;
+          continue;
+        }
+      }
+    }
+    if (activeLevel > 0) buf.push(line);
   }
-  if (start < 0) return undefined;
-  let end = lines.length;
-  fence = null;
-  for (let i = start; i < lines.length; i++) {
-    const line = lines[i]!;
-    const prev = fence; fence = nextFence(line, fence);
-    if (prev || fence) continue;
-    const h = /^ {0,3}(#{1,6})[ \t]+/.exec(line);
-    if (h && h[1]!.length <= startLevel) { end = i; break; }
-  }
-  return lines.slice(start, end).join('\n');
+  if (activeLevel > 0) blocks.push(buf.join('\n'));
+  return blocks.length ? blocks.join('\n\n') : undefined;
 }
 
 function parseGfmTables(markdown: string): GfmTable[] {
@@ -122,23 +148,27 @@ function parseGfmTables(markdown: string): GfmTable[] {
 function parseKvFields(text: string): (VerificationRecord['apiFields'] & { kind?: string }) | undefined {
   const out: NonNullable<VerificationRecord['apiFields']> & { kind?: string } = {};
   let found = false;
-  const pull = (re: RegExp) => re.exec(text)?.[1]?.trim();
-  const state = pull(/\bstate=([^\s,;)]+)/i);
+  const pull = (keyRe: string): string | undefined => {
+    const m = new RegExp(`\\b(?:${keyRe})=(?:"([^"]*)"|'([^']*)'|([^\\s,;)]+))`, 'i').exec(text);
+    const val = (m?.[1] ?? m?.[2] ?? m?.[3])?.trim();
+    return val ? val : undefined;
+  };
+  const state = pull('state');
   if (state) { out.state = state.toLowerCase(); found = true; }
-  const merged = pull(/\bmerged=(true|false)/i);
-  if (merged) { out.merged = merged.toLowerCase() === 'true'; found = true; }
-  const draft = pull(/\bdraft=(true|false)/i);
-  if (draft) { out.draft = draft.toLowerCase() === 'true'; found = true; }
-  const closedAt = pull(/\bclosed_at=([^\s,;)]+)/i);
+  const merged = pull('merged');
+  if (merged && /^(?:true|false)$/i.test(merged)) { out.merged = merged.toLowerCase() === 'true'; found = true; }
+  const draft = pull('draft');
+  if (draft && /^(?:true|false)$/i.test(draft)) { out.draft = draft.toLowerCase() === 'true'; found = true; }
+  const closedAt = pull('closed_at');
   if (closedAt) { out.closed_at = closedAt.toLowerCase() === 'null' ? null : closedAt; found = true; }
-  const defaultBranch = pull(/\bdefault_branch=([^\s,;)]+)/i);
-  if (defaultBranch) { out.default_branch = defaultBranch; found = true; }
-  const checkedBranch = pull(/\bchecked_branch=([^\s,;)]+)/i);
-  if (checkedBranch) { out.checked_branch = checkedBranch; found = true; }
-  const spdx = pull(/\b(?:license\.spdx_id|license_spdx_id|spdx)=([^\s,;)]+)/i);
-  if (spdx) { out.license_spdx_id = spdx; found = true; }
-  const kind = pull(/\bkind=(pr|issue)/i);
-  if (kind) { out.kind = kind.toLowerCase(); found = true; }
+  const defaultBranch = pull('default_branch');
+  if (defaultBranch && defaultBranch.toLowerCase() !== 'null') { out.default_branch = defaultBranch; found = true; }
+  const checkedBranch = pull('checked_branch');
+  if (checkedBranch && checkedBranch.toLowerCase() !== 'null') { out.checked_branch = checkedBranch; found = true; }
+  const spdx = pull('license\\.spdx_id|license_spdx_id|spdx');
+  if (spdx && spdx.toLowerCase() !== 'null') { out.license_spdx_id = spdx; found = true; }
+  const kind = pull('kind');
+  if (kind && /^(?:pr|issue)$/i.test(kind)) { out.kind = kind.toLowerCase(); found = true; }
   return found ? out : undefined;
 }
 
@@ -161,6 +191,11 @@ function normalizeSourceKind(raw: string): VerificationRecord['sourceKind'] {
   return 'spec_or_doc';
 }
 
+function cellClaimsVerifiedLive(cell: string): boolean {
+  const clean = stripCell(cell);
+  return /\bverified[\s_-]+live\b/i.test(clean) || normalizeClaimStatus(clean) === 'verified_live';
+}
+
 function parseVerificationTables(tables: readonly GfmTable[]): { records: VerificationRecord[]; unparsedLiveClaimTables: number } {
   const records: VerificationRecord[] = [];
   let unparsedLiveClaimTables = 0;
@@ -169,19 +204,18 @@ function parseVerificationTables(tables: readonly GfmTable[]): { records: Verifi
     const idxKind = t.headers.findIndex(h => h.includes('kind') || h.includes('type'));
     const idxCand = t.headers.findIndex((h, i) => i !== idxKind && i !== idxStatus && (h.includes('candidate') || h.includes('source') || h.includes('item') || h.includes('repo')));
     if (idxStatus < 0 || idxKind < 0 || idxCand < 0) {
-      const hasClaimMentions = (idxStatus >= 0 || idxCand >= 0) && t.rows.some(r => r.some(c => /verified_live/i.test(c)));
-      if (hasClaimMentions) unparsedLiveClaimTables += 1;
+      const isAttribution = t.headers.some(h => h.includes('origin'));
+      if (!isAttribution && t.rows.some(r => r.some(cellClaimsVerifiedLive))) unparsedLiveClaimTables += 1;
       continue;
     }
     const idxUrl = t.headers.findIndex((h, i) => i !== idxCand && i !== idxKind && i !== idxStatus && (h.includes('url') || h.includes('link')));
-    const idxHttp = t.headers.findIndex((h, i) => i !== idxUrl && h.includes('http'));
-    const idxSpec = t.headers.findIndex((h, i) => i !== idxUrl && (h.includes('cited') || h.includes('as spec') || h === 'spec'));
-    const idxApi = t.headers.findIndex(h => h.includes('api') || h.includes('field'));
+    const idxHttp = t.headers.findIndex((h, i) => i !== idxCand && i !== idxKind && i !== idxStatus && i !== idxUrl && h.includes('http'));
+    const idxSpec = t.headers.findIndex((h, i) => i !== idxCand && i !== idxKind && i !== idxStatus && i !== idxUrl && i !== idxHttp && (h.includes('cited') || h.includes('as spec') || h === 'spec'));
+    const idxApi = t.headers.findIndex((h, i) => i !== idxCand && i !== idxKind && i !== idxStatus && i !== idxUrl && i !== idxHttp && i !== idxSpec && (h.includes('api') || h.includes('field')));
     for (const r of t.rows) {
       const candidate = stripCell(r[idxCand] ?? '');
       if (!candidate) continue;
-      const urlRaw = idxUrl >= 0 ? stripCell(r[idxUrl] ?? '') : '';
-      const fetchedUrl = HTTP_URL_RE.test(urlRaw) ? urlRaw : undefined;
+      const fetchedUrl = idxUrl >= 0 ? extractUrl(r[idxUrl] ?? '') : undefined;
       const httpRaw = idxHttp >= 0 ? stripCell(r[idxHttp] ?? '').toLowerCase() : '';
       const httpOk = !httpRaw || httpRaw === '-'
         ? undefined
@@ -191,7 +225,7 @@ function parseVerificationTables(tables: readonly GfmTable[]): { records: Verifi
             ? false
             : undefined;
       const specRaw = idxSpec >= 0 ? stripCell(r[idxSpec] ?? '').toLowerCase() : '';
-      const citedAsSpec = specRaw ? /^(?:yes|true|spec)$/.test(specRaw) : undefined;
+      const citedAsSpec = specRaw ? /^(?:yes|true|spec)\b/.test(specRaw) : undefined;
       const apiFields = idxApi >= 0 ? parseKvFields((r[idxApi] ?? '').replace(/`/g, '')) : undefined;
       records.push({
         candidate,
@@ -215,17 +249,25 @@ function parseAttributionTables(tables: readonly GfmTable[]): AttributionRow[] {
     if (idxDec < 0 || idxOrigin < 0) continue;
     const idxChanged = t.headers.findIndex((h, i) => i !== idxDec && i !== idxOrigin && (h === 'changed' || h === 'shifted' || h === 'shift' || h === 'status' || (h.includes('changed') && !h.includes('unchanged') && !h.includes('what'))));
     const idxNote = t.headers.findIndex((h, i) => i !== idxDec && i !== idxOrigin && i !== idxChanged && (h.includes('unchanged') || h.includes('note') || h.includes('rationale')));
+    const noteColIsUnchanged = idxNote >= 0 && t.headers[idxNote]!.includes('unchanged');
     const idxEv = t.headers.findIndex((h, i) => i !== idxDec && i !== idxOrigin && i !== idxChanged && (h.includes('evidence') || h.includes('source')));
     for (const r of t.rows) {
       const decision = stripCell(r[idxDec] ?? '');
       if (!decision) continue;
       const origin = stripCell(r[idxOrigin] ?? '');
-      const unchangedNote = idxNote >= 0 ? stripCell(r[idxNote] ?? '') : undefined;
+      const changedRaw = idxChanged >= 0 ? stripCell(r[idxChanged] ?? '') : '';
+      let unchangedNote = idxNote >= 0 ? stripCell(r[idxNote] ?? '') : undefined;
       const evidence = idxEv >= 0 ? stripCell(r[idxEv] ?? '') : '';
-      const noteLooksUnchanged = Boolean(unchangedNote && /\b(?:unchanged|confirmed|kept|retained|no\s+change)\b/i.test(unchangedNote));
+      const noteLooksUnchanged = Boolean(unchangedNote && (
+        (noteColIsUnchanged && !/^(?:-|—|–|n\/a|none)$/i.test(unchangedNote))
+        || /^(?:unchanged|no\s+change)\b|\bunchanged\s*\(justified\)|^(?:confirmed|kept|retained)(?:\s*$|\s*[(:])/i.test(unchangedNote)
+      ));
       const changed = idxChanged >= 0
-        ? !/^(?:no|false|unchanged|0)\b/.test(stripCell(r[idxChanged] ?? '').toLowerCase())
+        ? !(changedRaw === '' || /^(?:no|false|unchanged|0|-|—|–|n\/a|none)(?:\b|$)/i.test(changedRaw))
         : !noteLooksUnchanged;
+      if (!changed && (!unchangedNote || !/unchanged\s*\(justified\)/i.test(unchangedNote)) && /unchanged/i.test(changedRaw)) {
+        unchangedNote = changedRaw;
+      }
       out.push({ decision, changed, origin, ...(unchangedNote ? { unchangedNote } : {}), evidence });
     }
   }
@@ -294,7 +336,10 @@ function parsePriorArtSnapshot(file: string): PriorArtBudgetSnapshot {
     && c && isNonNegFinite(c.max_cited_sources) && isNonNegFinite(c.max_tool_calls) && isNonNegFinite(c.max_searches) && isNonNegFinite(c.max_wall_clock_min) && isNonNegFinite(c.max_passes)
     && isNonNegFinite(s.started_at_ms) && isNonNegFinite(s.last_at_ms) && isNonNegFinite(s.passes)
     && calls && isNonNegFinite(calls.search) && isNonNegFinite(calls.verification) && isNonNegFinite(calls.substantive) && isNonNegFinite(calls.failed) && isNonNegFinite(calls.total)
-    && Array.isArray(s.cited_sources) && typeof s.terminated === 'boolean' && Array.isArray(s.invariance_log) && Array.isArray(s.open_forks),
+    && Array.isArray(s.cited_sources) && s.cited_sources.every(e => Array.isArray(e) && e.length === 2 && typeof e[0] === 'string' && typeof e[1] === 'boolean')
+    && typeof s.terminated === 'boolean'
+    && Array.isArray(s.invariance_log) && s.invariance_log.every(e => typeof e === 'string')
+    && Array.isArray(s.open_forks) && s.open_forks.every(e => typeof e === 'string'),
   );
   if (!valid) throw new RunError('ARTIFACT_SCHEMA', `${file}: malformed prior-art.json snapshot`, 3);
   return s as PriorArtBudgetSnapshot;
@@ -321,26 +366,32 @@ export function formatPriorArtCheckLines(check: PriorArtCheckSummary): string[] 
   return lines;
 }
 
-function syncRunState(outDir: string, patch: { runtime?: PriorArtBudgetSummary; check?: PriorArtCheckSummary; checkPlanFile?: string }): void {
+function assertRunMutable(outDir: string, checkPlanFile?: string): RunState | undefined {
   const runFile = path.join(outDir, FILES.run);
-  if (!fs.existsSync(runFile)) return;
+  if (!fs.existsSync(runFile)) return undefined;
   const state = readState(outDir);
   if (TERMINAL_STATUSES.has(state.status)) {
     throw new RunError('PHASE_NOT_AWAITING', `run is ${state.status}; refusing to mutate finalized run.json via prior-art`, 3);
   }
-  if (patch.checkPlanFile) {
-    const abs = path.resolve(patch.checkPlanFile);
-    const known = [state.plan_input, state.plan_source, state.active_plan].filter(Boolean).map(p => path.resolve(p!));
+  if (checkPlanFile) {
+    const abs = canonicalPath(checkPlanFile);
+    const known = [state.plan_input, state.plan_source, state.active_plan].filter(Boolean).map(p => canonicalPath(p!));
     if (known.length && !known.includes(abs)) {
       throw new RunError('PLAN_SECTIONS_INVALID', `--plan ${abs} does not match this run's plan (${known[0]})`, 3);
     }
   }
+  return state;
+}
+
+function syncRunState(outDir: string, patch: { runtime?: PriorArtBudgetSummary; check?: PriorArtCheckSummary; checkPlanFile?: string }): void {
+  const state = assertRunMutable(outDir, patch.checkPlanFile);
+  if (!state) return;
   if (patch.runtime) state.prior_art_runtime = patch.runtime;
   if (patch.check) state.prior_art_check = patch.check;
   writeState(state);
 }
 
-interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean }
+interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan }
 
 function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { planText: string; priorArt: PriorArtPlan } {
   const abs = path.resolve(planFile);
@@ -359,9 +410,11 @@ function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { plan
     catch (err: unknown) { throw new RunError('PLAN_SECTIONS_INVALID', err instanceof Error ? err.message : String(err), 3); }
     const markerAmbition = scope.marker?.find(t => t.startsWith('--ambition='))?.slice(11) as AmbitionLevel | undefined;
     const markerCrossfire = scope.marker?.find(t => t.startsWith('--crossfire='))?.slice(12) as CrossfireMode | undefined;
+    const lean = leanMode({ kind: opts.kind, base: opts.base, sessionKind: process.env.GSTACK_SESSION_KIND ?? 'unattended', env: process.env });
     let diffText: string | undefined, changedFiles: string[] | undefined;
-    if (opts.base) {
-      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, opts.base);
+    if (opts.base || lean) {
+      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, opts.base ?? lean?.base);
+      if (opts.base && draft.none) throw new RunError('PLAN_SECTIONS_INVALID', `--base ${opts.base}: ${draft.none}`, 3);
       if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
     }
     const crossfire = planCrossfire({
@@ -369,7 +422,8 @@ function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { plan
       mode: markerCrossfire ?? 'auto', ambitionMarker: markerAmbition, outsideEnabled: false,
       offline: isOffline(process.env), docsOnly: scope.docs_only,
     });
-    return { planText, priorArt: classifyPriorArtNeed({ kind: opts.kind, scope, crossfire, planText, filesCount: changedFiles?.length }) };
+    const computed = classifyPriorArtNeed({ kind: opts.kind, scope, crossfire, planText, filesCount: changedFiles?.length });
+    return { planText, priorArt: escalatePriorArtPlan(opts.existingPriorArt, computed) };
   } finally { fs.rmSync(tmpDir, { recursive: true, force: true }); }
 }
 
@@ -413,6 +467,7 @@ function parseTestElapsedMs(sub: string, vals: Map<string, string>): { ms?: numb
   if (process.env.GSTACK_PRIOR_ART_TEST_CLOCK !== '1') {
     return { error: `prior-art ${sub}: --elapsed-ms is test-only (requires GSTACK_PRIOR_ART_TEST_CLOCK=1)` };
   }
+  if (!raw.trim()) return { error: `prior-art ${sub}: --elapsed-ms must be a non-negative number` };
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) return { error: `prior-art ${sub}: --elapsed-ms must be a non-negative number` };
   return { ms: n };
@@ -432,64 +487,69 @@ function writeSnapshot(outDir: string, snap: PriorArtBudgetSnapshot): void {
 }
 
 /** Pre-validate CLI arguments before acquiring locks or creating --out. Used by bin/gstack-autoplan admission routing. */
-export function preparePriorArtCommand(rawArgs: string[]): { help?: boolean; usageError?: string; outDir?: string; mutates: boolean } {
+export function preparePriorArtCommand(rawArgs: string[]): { help?: boolean; usageError?: string; outDir?: string; mutates: boolean; json?: boolean } {
   const sub = rawArgs[0];
-  if (!sub || sub === '--help' || sub === '-h') return { help: true, mutates: false };
+  if (!sub || sub === '--help' || sub === '-h') return { help: true, mutates: false, json: false };
   const parsed = parsePriorArtFlags(sub, rawArgs.slice(1));
-  if (parsed.error) return { usageError: parsed.error, mutates: false };
+  if (parsed.error) return { usageError: parsed.error, mutates: false, json: false };
+  const json = parsed.bools.has('--json');
   const outFlag = parsed.vals.get('--out');
   const outDir = outFlag ? path.resolve(outFlag) : undefined;
-  if ((sub === 'init' || sub === 'record' || sub === 'pass' || sub === 'status') && !outDir) return { usageError: `prior-art ${sub} needs --out <dir>`, mutates: false };
-  if ((sub === 'init' || sub === 'check') && !parsed.vals.get('--plan')) return { usageError: `prior-art ${sub} needs --plan <file>`, mutates: false };
+  if ((sub === 'init' || sub === 'record' || sub === 'pass' || sub === 'status') && !outDir) return { usageError: `prior-art ${sub} needs --out <dir>`, mutates: false, json };
+  if ((sub === 'init' || sub === 'check') && !parsed.vals.get('--plan')) return { usageError: `prior-art ${sub} needs --plan <file>`, mutates: false, json };
   if (sub === 'init' || sub === 'check') {
     const k = parsed.vals.get('--kind');
-    if (k !== undefined && k !== 'fix' && k !== 'feature') return { usageError: `prior-art ${sub}: --kind takes fix or feature (got ${JSON.stringify(k)})`, mutates: false };
+    if (k !== undefined && k !== 'fix' && k !== 'feature') return { usageError: `prior-art ${sub}: --kind takes fix or feature (got ${JSON.stringify(k)})`, mutates: false, json };
   }
   if (sub === 'record') {
     const k = parsed.vals.get('--kind');
-    if (k !== 'search' && k !== 'verification' && k !== 'substantive') return { usageError: 'prior-art record needs --kind search|verification|substantive', mutates: false };
-    if (parsed.bools.has('--ok') && parsed.bools.has('--failed')) return { usageError: 'prior-art record: --ok and --failed are mutually exclusive', mutates: false };
+    if (k !== 'search' && k !== 'verification' && k !== 'substantive') return { usageError: 'prior-art record needs --kind search|verification|substantive', mutates: false, json };
+    if (parsed.bools.has('--ok') && parsed.bools.has('--failed')) return { usageError: 'prior-art record: --ok and --failed are mutually exclusive', mutates: false, json };
     const httpRaw = parsed.vals.get('--http-status');
     if (httpRaw !== undefined) {
-      const hs = Number(httpRaw);
-      if (!Number.isInteger(hs) || hs < 0 || hs > 599) return { usageError: 'prior-art record: --http-status must be an integer 0-599', mutates: false };
-      if (parsed.bools.has('--ok') && (hs < 200 || hs >= 300)) return { usageError: `prior-art record: --ok conflicts with non-2xx --http-status ${hs}`, mutates: false };
+      const hs = httpRaw.trim() ? Number(httpRaw) : Number.NaN;
+      if (!Number.isInteger(hs) || hs < 0 || hs > 599) return { usageError: 'prior-art record: --http-status must be an integer 0-599', mutates: false, json };
+      if (parsed.bools.has('--ok') && (hs < 200 || hs >= 300)) return { usageError: `prior-art record: --ok conflicts with non-2xx --http-status ${hs}`, mutates: false, json };
     }
     const el = parseTestElapsedMs(sub, parsed.vals);
-    if (el.error) return { usageError: el.error, mutates: false };
+    if (el.error) return { usageError: el.error, mutates: false, json };
   }
   if (sub === 'pass') {
     const flip = parsed.vals.get('--would-flip')?.toLowerCase();
-    if (flip !== 'yes' && flip !== 'no') return { usageError: 'prior-art pass needs --would-flip yes|no', mutates: false };
-    if (!(parsed.vals.get('--rationale') ?? '').trim()) return { usageError: 'prior-art pass needs --rationale "<why>"', mutates: false };
+    if (flip !== 'yes' && flip !== 'no') return { usageError: 'prior-art pass needs --would-flip yes|no', mutates: false, json };
+    if (!(parsed.vals.get('--rationale') ?? '').trim()) return { usageError: 'prior-art pass needs --rationale "<why>"', mutates: false, json };
     const el = parseTestElapsedMs(sub, parsed.vals);
-    if (el.error) return { usageError: el.error, mutates: false };
+    if (el.error) return { usageError: el.error, mutates: false, json };
   }
   const mutates = sub === 'init' || sub === 'record' || sub === 'pass' || (sub === 'check' && Boolean(outDir));
-  return { outDir, mutates };
+  return { outDir, mutates, json };
 }
 
 function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: boolean): number {
+  const planFile = parsed.vals.get('--plan')!;
+  const existingState = assertRunMutable(outDir, planFile);
   const file = path.join(outDir, PRIOR_ART_FILE);
   if (fs.existsSync(file) && !parsed.bools.has('--reset')) {
     process.stderr.write(`prior-art state already exists at ${file}; pass --reset to overwrite\n`);
     return EXIT.refused;
   }
-  const { priorArt } = classifyPlanFile(parsed.vals.get('--plan')!, {
+  const { priorArt } = classifyPlanFile(planFile, {
     kind: parsed.vals.get('--kind') as AutoplanKind | undefined,
     planHeading: parsed.vals.get('--plan-heading'),
     base: parsed.vals.get('--base'),
     docsOnly: parsed.bools.has('--docs-only'),
+    existingPriorArt: existingState?.prior_art,
   });
   const tracker = new PriorArtBudgetTracker(priorArt.tier, { ceilings: priorArt.ceilings });
   writeSnapshot(outDir, tracker.toSnapshot());
   const summary = tracker.summary();
-  syncRunState(outDir, { runtime: summary });
+  syncRunState(outDir, { runtime: summary, checkPlanFile: planFile });
   emitOut(json, [formatPriorArtLine(priorArt), formatPriorArtBudgetLine(summary)], { prior_art: priorArt, budget: summary, file });
   return EXIT.ok;
 }
 
 function handlePriorArtRecord(parsed: ParsedPriorArtFlags, outDir: string, json: boolean): number {
+  assertRunMutable(outDir);
   const file = path.join(outDir, PRIOR_ART_FILE);
   if (!fs.existsSync(file)) { process.stderr.write(`prior-art state missing: run prior-art init --out ${outDir} first\n`); return EXIT.refused; }
   const snap = parsePriorArtSnapshot(file);
@@ -515,6 +575,7 @@ function handlePriorArtRecord(parsed: ParsedPriorArtFlags, outDir: string, json:
 }
 
 function handlePriorArtPass(parsed: ParsedPriorArtFlags, outDir: string, json: boolean): number {
+  assertRunMutable(outDir);
   const file = path.join(outDir, PRIOR_ART_FILE);
   if (!fs.existsSync(file)) { process.stderr.write(`prior-art state missing: run prior-art init --out ${outDir} first\n`); return EXIT.refused; }
   const snap = parsePriorArtSnapshot(file);
@@ -541,11 +602,13 @@ function handlePriorArtPass(parsed: ParsedPriorArtFlags, outDir: string, json: b
 
 function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undefined, json: boolean): number {
   const planFile = parsed.vals.get('--plan')!;
+  const existingState = outDir ? assertRunMutable(outDir, planFile) : undefined;
   const { planText, priorArt } = classifyPlanFile(planFile, {
     kind: parsed.vals.get('--kind') as AutoplanKind | undefined,
     planHeading: parsed.vals.get('--plan-heading'),
     base: parsed.vals.get('--base'),
     docsOnly: parsed.bools.has('--docs-only'),
+    existingPriorArt: existingState?.prior_art,
   });
   const check = inspectPlanPriorArt(planText, priorArt);
   if (outDir) syncRunState(outDir, { check, checkPlanFile: planFile });

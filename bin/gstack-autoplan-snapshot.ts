@@ -27,6 +27,8 @@ function dxTermsFor(content: string) {
 }
 
 /** Byte-bound scope evidence; semantic product/user triggers can only enable DX. UI evidence (lib/autoplan-scope.ts) loads only here, so every other command still runs from a lone copy of this file. */
+const SNAP_PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|reuse\b|candidates?\b|live[\s-]+verification\b|verification\b|live[\s-]+status\b|contrary\b|attribution\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|budget\b|sources?\b|licen[cs]es?\b|local[\s-]+reuse\b)/i;
+const normSnapHeading = (t: string) => t.replace(/[ \t]+#+[ \t]*$/, '').trim().replace(/^[`*_~]+|[`*_~]+$/g, '').trim();
 function stripPriorArtSubsection(content: string): string {
   const out: string[] = [];
   let fence: { char: string; length: number } | null = null, skipLevel = 0;
@@ -37,11 +39,11 @@ function stripPriorArtSubsection(content: string): string {
       if (fence) { if (r[0] === fence.char && r.length >= fence.length && !d[2]!.trim()) fence = null; }
       else if (r[0] !== '`' || !d[2]!.includes('`')) fence = { char: r[0]!, length: r.length };
     } else if (!fence) {
-      const h = /^ {0,3}(#{2,6})[ \t]+(.+)$/.exec(line);
+      const h = /^ {0,3}(#{1,6})[ \t]+(.+)$/.exec(line);
       if (h) {
-        const lvl = h[1]!.length;
-        if (skipLevel > 0 && lvl <= skipLevel) skipLevel = 0;
-        if (skipLevel === 0 && (lvl === 2 || lvl === 3) && /^prior\s+art\b/i.test(h[2]!.trim())) { skipLevel = lvl; continue; }
+        const lvl = h[1]!.length, norm = normSnapHeading(h[2]!);
+        if (skipLevel > 0 && (lvl <= skipLevel || (skipLevel === 2 && lvl >= 3 && !SNAP_PRIOR_ART_SUB_RE.test(norm)))) skipLevel = 0;
+        if (skipLevel === 0 && (lvl === 2 || lvl === 3) && /^prior[\s-]+art\b/i.test(norm)) { skipLevel = lvl; continue; }
       }
     }
     if (skipLevel === 0) out.push(line);
