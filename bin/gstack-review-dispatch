@@ -52,7 +52,8 @@ import { logShipCall } from '../lib/ship-call-log';
 import { activeRunId, evaluateDispatchGate, hydrateExternalPrHistory, readBranchRoundLedger, recordCapRefusal, recordDispatchedRound, retireCancelledZeroReaderRound, type BranchRoundLedger, type BranchRoundSummary, type DispatchGateResult, type HostedPrSnapshot } from '../lib/branch-review-rounds';
 import { normalizePassId, parsePlanHistoryArgs, withPriorPlanArgs } from '../lib/branch-review-starts';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
-import { isWtreeCachePath } from '../lib/wtree-cache';
+import { resolveBase } from '../lib/gate-diff/git';
+import { isCleanWorktreeForContinuity } from '../lib/review-task-continuity';
 import { recordShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 
 function snapshotShadowSafe(
@@ -484,7 +485,10 @@ const wrongTree = (reader: string, t: TreeCheck) => `${t.moved ? 'COLLECT_TREE_M
 const PROGRAM_FILE = path.join(ROOT, 'lib', 'capy-review-pass.js');
 const PROGRAM_VERSION = 1;
 const git = (a: string[]) => { const r = spawnSync('git', a, { encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
-const mergeBaseWith = (base: string) => [`origin/${base}`, base].map(ref => git(['merge-base', ref, 'HEAD'])?.trim()).find(Boolean);
+const mergeBaseWith = (base: string, cwd = process.cwd()) => {
+  const ref = resolveBase(base, cwd, 'HEAD')?.sha ?? base;
+  return git(['merge-base', '--end-of-options', ref, 'HEAD'])?.trim();
+};
 const readerLine = (m: Manifest, r: PassReader) => `READER: ${r.reader} stage=${r.stage} state=${r.state} title="${r.title}"${r.sha256 ? ` sha256=${r.sha256} bytes=${r.bytes} chunks=${r.chunks}` : ''}${r.path ? ` path=${r.path}` : ''}`;
 /** Each selection is read once per process: the ceiling check and the outside voice's embedded diff share it. */
 const selections = new Map<string, ReaderDiff>();
@@ -739,7 +743,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, planArgsForCall, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string; error?: string; touched_gate?: true } | null; continuity_bounded_diff?: boolean; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; predecessor_tree?: string | null; current_head?: string | null; current_tree?: string | null; carried_history?: { voice_covered?: boolean; native_voice_covered?: boolean } | null; decision?: { review_action?: string; verified_diff_base?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string; error?: string; touched_gate?: true } | null; continuity_bounded_diff?: boolean; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; predecessor_tree?: string | null; predecessor_merge_base?: string | null; current_head?: string | null; current_tree?: string | null; current_merge_base?: string | null; carried_history?: { voice_covered?: boolean; native_voice_covered?: boolean } | null; decision?: { review_action?: string; verified_diff_base?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -797,13 +801,17 @@ function pass(): number {
   }
   const rangeBase = step === 'scoped' ? git(['rev-parse', '--verify', '--quiet', `${p.fix_range?.base ?? ''}^{commit}`])?.trim() : undefined;
   if (step === 'scoped' && !rangeBase) throw new BriefError('a scoped plan names no readable fix range base');
-  const mergeBase = mergeBaseWith(base);
+  const mergeBase = mergeBaseWith(base, root);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
   const continuityDiffBase = (() => {
     if (explicitBase || p.next.readOnly || p.continuity_bounded_diff !== true || p.fix_range?.error || p.fix_range?.touched_gate || p.task_continuity?.status !== 'verified_changed' || p.task_continuity?.decision?.review_action !== 'targeted_diff_review') return undefined;
     const cand = p.task_continuity.decision.verified_diff_base;
     if (typeof cand !== 'string' || p.fix_range?.base !== cand) return undefined;
+    const dispMb = mergeBase?.toLowerCase();
+    const expPredMb = typeof p.task_continuity.predecessor_merge_base === 'string' ? p.task_continuity.predecessor_merge_base.toLowerCase() : undefined;
+    const expCurMb = typeof p.task_continuity.current_merge_base === 'string' ? p.task_continuity.current_merge_base.toLowerCase() : undefined;
+    if (!dispMb || !expPredMb || !expCurMb || dispMb !== expPredMb || dispMb !== expCurMb) return undefined;
     const resolved = git(['rev-parse', '--verify', '--quiet', `${cand}^{commit}`])?.trim().toLowerCase();
     const resolvedTree = resolved ? git(['rev-parse', '--verify', '--quiet', `${resolved}^{tree}`])?.trim().toLowerCase() : undefined;
     const expTree = typeof p.task_continuity.predecessor_tree === 'string' ? p.task_continuity.predecessor_tree.toLowerCase() : undefined;
@@ -813,9 +821,7 @@ function pass(): number {
     const expHead = typeof p.task_continuity.current_head === 'string' ? p.task_continuity.current_head.toLowerCase() : undefined;
     const expCurTree = typeof p.task_continuity.current_tree === 'string' ? p.task_continuity.current_tree.toLowerCase() : undefined;
     if (!curHead || !curTree || !expHead || !expCurTree || curHead !== expHead || curTree !== expCurTree) return undefined;
-    const porcelain = git(['-c', 'core.quotePath=false', '-c', 'diff.ignoreSubmodules=none', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none']);
-    if (porcelain === null) return undefined;
-    if (porcelain.split('\0').some(e => e.length > 0 && !(e.startsWith('?? ') && isWtreeCachePath(e.slice(3))))) return undefined;
+    if (!isCleanWorktreeForContinuity(root)) return undefined;
     if (spawnSync('git', ['merge-base', '--is-ancestor', resolved, 'HEAD'], { encoding: 'utf8', timeout: 15_000 }).status !== 0) return undefined;
     return resolved;
   })();

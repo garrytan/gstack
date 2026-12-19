@@ -52,7 +52,7 @@ import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
-import { evaluateTaskContinuity, formatTaskContinuityLine } from '../lib/review-task-continuity';
+import { evaluateTaskContinuity, formatTaskContinuityLine, isCleanWorktreeForContinuity } from '../lib/review-task-continuity';
 import { isPersistedRollbackActive } from '../lib/review-convergence-log';
 
 const HELP = `gstack-review-plan — the review depth of the next /ship step (docs/review-policy.md#review-depth)
@@ -295,7 +295,10 @@ function main(): number {
           && active.excluded.size === 0 && active.keep.length === 0 && active.excerpt.length === 0
           && active.kept.length === 0 && active.record.excluded === 0 && active.record.kept === 0
         );
-        const baseUnchanged = Boolean(collected.mergeBase && baseSha && baseSha.toLowerCase() === collected.mergeBase.toLowerCase());
+        const colMb = collected.mergeBase?.toLowerCase();
+        const predMb = typeof taskContinuity?.predecessor_merge_base === 'string' ? taskContinuity.predecessor_merge_base.toLowerCase() : null;
+        const curMb = typeof taskContinuity?.current_merge_base === 'string' ? taskContinuity.current_merge_base.toLowerCase() : null;
+        const baseUnchanged = Boolean(colMb && baseSha && predMb && curMb && baseSha.toLowerCase() === colMb && predMb === colMb && curMb === colMb);
         const deltaRawModes = git(['-c', 'diff.ignoreSubmodules=none', '-c', 'diff.submodule=short', 'diff', '--ignore-submodules=none', '--raw', '-z', '--no-renames', '--no-abbrev', resolved, own]);
         const plainModifiedPaths = (() => {
           if (deltaRawModes === null) return null;
@@ -333,7 +336,7 @@ function main(): number {
         const frontendConsistent = scope.SCOPE_FRONTEND !== 'true'
           || (Boolean(collected.mergeBase) && scopeOf([collected.mergeBase!, '--head', resolved]).SCOPE_FRONTEND === 'true');
         continuityBoundedReady = Boolean(
-          baseUnchanged && noExcludeMatches && plainModifiedPaths && predNonZeroCode
+          baseUnchanged && isCleanWorktreeForContinuity(root) && noExcludeMatches && plainModifiedPaths && predNonZeroCode
           && plainModifiedPaths.size === commit.paths.length
           && !fixRange.error && !fixRange.touched_gate && fixRange.runtime_lines !== null && fixRange.runtime_lines > 0
           && range.errors.length === 0 && range.class === 'code' && range.risk.length === 0 && (rangeGateTags ?? 0) === 0

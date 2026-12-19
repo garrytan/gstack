@@ -189,10 +189,10 @@ export function hasUnlocatedVoiceBlocker(
     const blocks = findingBlocks(f);
     const crit = isRank4(f.severity) || isRank4(f.severity_tier);
     if (blocks) { allBlocking += 1; if (crit) allCrit += 1; }
-    if (isFindingOpenLocal(f, outsideDiff)) {
+    if (blocks ? isFindingOpenLocal(f, outsideDiff) : isOpenFinding(f)) {
       openTotal += 1;
       if (blocks) { openBlocking += 1; if (crit) openCrit += 1; }
-    } else if (isDerived) {
+    } else if (isDerived && blocks) {
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
@@ -484,10 +484,12 @@ function resolveRowFindingsIfDerived(
   row: Record<string, any>,
   findingsCtx?: { stateRoot: string; cwd: string },
 ): { row: Record<string, any>; failed: boolean } {
-  const needs = row.status_source === 'derived'
-    || (row.findings_file !== undefined && row.findings_file !== null)
-    || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)
-    || typeof row.findings === 'number';
+  const hasFileRef = (row.findings_file !== undefined && row.findings_file !== null)
+    || (row.findings_sha256 !== undefined && row.findings_sha256 !== null);
+  if (hasFileRef && row.findings !== undefined && row.findings !== null && !(Array.isArray(row.findings) && row.findings.length === 0)) {
+    return { row, failed: true };
+  }
+  const needs = row.status_source === 'derived' || hasFileRef || typeof row.findings === 'number';
   if (!needs || !findingsCtx) return { row, failed: false };
   const res = resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), findingsCtx.stateRoot, findingsCtx.cwd);
   if (!res.ok) return { row, failed: true };

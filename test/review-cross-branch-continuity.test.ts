@@ -34,6 +34,7 @@ import {
   continuityPaths,
   evaluateTaskContinuity,
   inspectBoundContinuityOutsideRepo,
+  isCleanWorktreeForContinuity,
   recordExactHeadApproval,
   recordTaskBranchTransition,
   recordTaskHold,
@@ -2388,4 +2389,195 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     expect(dDirty.status, String(dDirty.stderr)).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(outDirty, 'pass-manifest.json'), 'utf8')).diff_base).toBe(bDirty.mainBase);
   }, 120_000);
+
+  test('Case 10f: Voice noted-info mask, hybrid scalar findings_file, plan/dispatch cleanliness parity, merge-base parity, and 80/81-line boundary', () => {
+    // 1. Non-clean Step 11 voice row with only closed non-blocking note cannot mask unresolved/findings_open/issues_open>0
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_open', converged: false, unresolved: 1, findings_open: 1, issues_open: 1,
+      findings: [{ id: 'nit-1', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+    })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_open', converged: false, unresolved: 1, findings_open: 1, issues_open: 1,
+      findings: [{ id: 'nit-2', severity: 'INFORMATIONAL', blocking: false, action: 'deferred' }],
+    })).toBe(true);
+    const fxNote = makeFixture('feat/voice-note-mask-v1');
+    fxNote.commitFile('src/v.ts', 'export const v = 1;\n', 'feat: v');
+    fxNote.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxNote.logReview({
+      pass: 1, status: 'issues_open', converged: false, unresolved: 1, findings_open: 1, issues_open: 1,
+      findings: [{ id: 'nit-1', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+      outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+    }, 'codex-review');
+    expect(recordTaskSnapshot(fxNote.dir, fxNote.env, { taskId: 'TASK-NOTE-MASK', base: 'main' }).ok).toBe(true);
+    fxNote.git('checkout', '-qb', 'feat/voice-note-mask-v2');
+    expect(recordTaskBranchTransition(fxNote.dir, fxNote.env, { taskId: 'TASK-NOTE-MASK', fromBranch: 'feat/voice-note-mask-v1', toBranch: 'feat/voice-note-mask-v2', base: 'main' }).ok).toBe(true);
+    fxNote.commitFile('src/v.ts', 'export const v = 2;\n', 'fix: v');
+    const evNote = evaluateTaskContinuity(fxNote.dir, fxNote.env, { base: 'main' })!;
+    expect(evNote.carried_history?.unlocated_blocking).toBe(true);
+    expect(evNote.active_holds.blocking_ship).toBe(true);
+    expect(evNote.decision.review_action).toBe('full_review_required');
+    expect(unresolvedCapStopAt(fxNote.dir, fxNote.env, { head: fxNote.head(), tree: fxNote.tree(), base: 'main' }).blocked).toBe(true);
+
+    // 2. Hybrid derived voice row with findings_file + scalar/corrupt inline findings fails closed
+    const hybDir = mkTmp('cbc-hyb-');
+    const emptyFile = path.join(hybDir, 'empty.jsonl');
+    fs.writeFileSync(emptyFile, '');
+    const emptySha = createHash('sha256').update('').digest('hex');
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'clean', status_source: 'derived',
+      findings: 5, findings_file: emptyFile, findings_sha256: emptySha,
+    }, undefined, { stateRoot: hybDir, cwd: hybDir })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'clean', status_source: 'derived',
+      findings: 'corrupt', findings_file: emptyFile, findings_sha256: emptySha,
+    }, undefined, { stateRoot: hybDir, cwd: hybDir })).toBe(true);
+
+    // 3. Plan/dispatch cleanliness parity: MM staged-then-reverted index and dirty/untracked submodule expand cleanly without exit-1 crash
+    const mkCleanPair = (slug: string, taskId: string) => {
+      const fx = makeFixture(`feat/${slug}-v1`);
+      fx.commitFile('src/p.ts', 'export const p = 1;\n', 'feat: p');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      const mainBase = fx.git('merge-base', 'origin/main', 'HEAD');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId, base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/${slug}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId, fromBranch: `feat/${slug}-v1`, toBranch: `feat/${slug}-v2`, base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/p.ts', 'export const p = 2;\n', 'fix: p2');
+      return { fx, mainBase };
+    };
+    const mm = mkCleanPair('mm-idx', 'TASK-MM');
+    expect(isCleanWorktreeForContinuity(mm.fx.dir)).toBe(true);
+    fs.writeFileSync(path.join(mm.fx.dir, 'src/p.ts'), 'export const p = 99;\n');
+    mm.fx.git('add', 'src/p.ts');
+    fs.writeFileSync(path.join(mm.fx.dir, 'src/p.ts'), 'export const p = 2;\n');
+    expect(isCleanWorktreeForContinuity(mm.fx.dir)).toBe(false);
+    const mmPlan = mm.fx.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(mmPlan.status, String(mmPlan.stderr)).toBe(0);
+    expect(JSON.parse(String(mmPlan.stdout)).continuity_bounded_diff).toBe(false);
+    const mmOut = mkTmp('cbc-mm-');
+    const mmDisp = mm.fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', mmOut, '--', '--base', 'main']);
+    expect(mmDisp.status, String(mmDisp.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(mmOut, 'pass-manifest.json'), 'utf8')).diff_base).toBe(mm.mainBase);
+
+    const subDirty = makeFixture('feat/sub-untr-v1');
+    const subRepo = mkTmp('cbc-sub-untr-');
+    const runSub = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: subRepo, encoding: 'utf8', timeout: 15_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+      return String(r.stdout ?? '').trim();
+    };
+    runSub('init', '-q', '-b', 'main');
+    runSub('config', 'user.email', 'test@example.com');
+    runSub('config', 'user.name', 'Test');
+    fs.writeFileSync(path.join(subRepo, 'a.txt'), 'v1\n');
+    runSub('add', 'a.txt');
+    runSub('commit', '-qm', 'sub v1');
+    const subHead = runSub('rev-parse', 'HEAD');
+    subDirty.git('checkout', 'main');
+    subDirty.commitFile('.gitmodules', `[submodule "vendor/sub"]\n\tpath = vendor/sub\n\turl = ${subRepo}\n\tignore = all\n`, 'chore: add submodule');
+    subDirty.git('update-index', '--add', '--cacheinfo', `160000,${subHead},vendor/sub`);
+    subDirty.git('commit', '-qm', 'chore: pin submodule');
+    subDirty.git('push', '-q', 'origin', 'main');
+    subDirty.git('checkout', 'feat/sub-untr-v1');
+    subDirty.git('merge', '-q', '--no-edit', 'main');
+    const subMainBase = subDirty.git('merge-base', 'origin/main', 'HEAD');
+    fs.cpSync(subRepo, path.join(subDirty.dir, 'vendor/sub'), { recursive: true });
+    subDirty.commitFile('src/s.ts', 'export const s = 1;\n', 'feat: s');
+    subDirty.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    subDirty.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    subDirty.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(subDirty.dir, subDirty.env, { taskId: 'TASK-SUB-UNTR', base: 'main' }).ok).toBe(true);
+    subDirty.git('checkout', '-qb', 'feat/sub-untr-v2');
+    expect(recordTaskBranchTransition(subDirty.dir, subDirty.env, { taskId: 'TASK-SUB-UNTR', fromBranch: 'feat/sub-untr-v1', toBranch: 'feat/sub-untr-v2', base: 'main' }).ok).toBe(true);
+    subDirty.commitFile('src/s.ts', 'export const s = 2;\n', 'fix: s2');
+    fs.writeFileSync(path.join(subDirty.dir, 'vendor/sub/untracked.txt'), 'dirty\n');
+    expect(isCleanWorktreeForContinuity(subDirty.dir)).toBe(false);
+    const subDirtyPlan = subDirty.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(subDirtyPlan.status, String(subDirtyPlan.stderr)).toBe(0);
+    expect(JSON.parse(String(subDirtyPlan.stdout)).continuity_bounded_diff).toBe(false);
+    const subDirtyOut = mkTmp('cbc-sub-dirty-');
+    const subDirtyDisp = subDirty.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', subDirtyOut, '--', '--base', 'main']);
+    expect(subDirtyDisp.status, String(subDirtyDisp.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(subDirtyOut, 'pass-manifest.json'), 'utf8')).diff_base).toBe(subMainBase);
+
+    // 4. Merge-base parity across continuity, plan, and dispatch: M1 (refs/heads/main) -> M2 (origin/main) -> H1 -> H2 never skips M1..M2
+    const fxMb = makeFixture('feat/mb-div-v1');
+    fxMb.git('checkout', 'main');
+    const m1 = fxMb.head();
+    const unrevLines = Array.from({ length: 100 }, (_, i) => `export const u${i} = ${i};`).join('\n') + '\n';
+    fxMb.commitFile('src/unreviewed.ts', unrevLines, 'feat: unreviewed upstream');
+    const m2 = fxMb.head();
+    fxMb.git('push', '-q', 'origin', 'main');
+    fxMb.git('reset', '--hard', m1); // refs/heads/main at M1 while refs/remotes/origin/main stays at M2
+    fxMb.git('checkout', '-qb', 'feat/mb-orig', m2);
+    fxMb.commitFile('src/app.ts', 'export const app = 1;\n', 'feat: app');
+    fxMb.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxMb.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxMb.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxMb.dir, fxMb.env, { taskId: 'TASK-MB-DIV', base: 'main' }).ok).toBe(true);
+    fxMb.git('checkout', '-qb', 'feat/mb-ren');
+    expect(recordTaskBranchTransition(fxMb.dir, fxMb.env, { taskId: 'TASK-MB-DIV', fromBranch: 'feat/mb-orig', toBranch: 'feat/mb-ren', base: 'main' }).ok).toBe(true);
+    fxMb.commitFile('src/app.ts', 'export const app = 2;\n', 'fix: app');
+    const mbPlanRef = fxMb.run('gstack-review-plan', ['--base', 'refs/heads/main', '--json']);
+    expect(mbPlanRef.status, String(mbPlanRef.stderr)).toBe(0);
+    const mbPlanRefJson = JSON.parse(String(mbPlanRef.stdout));
+    expect(mbPlanRefJson.continuity_bounded_diff).toBe(false);
+    expect(mbPlanRefJson.task_continuity.decision.review_action).toBe('full_review_required');
+    const mbOutRef = mkTmp('cbc-mb-ref-');
+    const mbDispRef = fxMb.run('gstack-review-dispatch', ['pass', '--base', 'refs/heads/main', '--pass', 'p2', '--out', mbOutRef, '--', '--base', 'refs/heads/main']);
+    expect(mbDispRef.status, String(mbDispRef.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(mbOutRef, 'pass-manifest.json'), 'utf8')).diff_base).toBe(m1);
+
+    // Without origin remote (stale refs/remotes/origin/main at M2), --base main also resolves M1 and expands to full review
+    const fxNoOrig = makeFixture('feat/no-orig-v1');
+    fxNoOrig.git('checkout', 'main');
+    const m1b = fxNoOrig.head();
+    fxNoOrig.commitFile('src/unreviewed.ts', unrevLines, 'feat: unreviewed upstream');
+    const m2b = fxNoOrig.head();
+    fxNoOrig.git('push', '-q', 'origin', 'main');
+    fxNoOrig.git('reset', '--hard', m1b);
+    fxNoOrig.git('checkout', '-qb', 'feat/no-orig-a', m2b);
+    fxNoOrig.commitFile('src/app.ts', 'export const app = 1;\n', 'feat: app');
+    fxNoOrig.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+    fxNoOrig.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+    fxNoOrig.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+    expect(recordTaskSnapshot(fxNoOrig.dir, fxNoOrig.env, { taskId: 'TASK-NO-ORIG', base: 'main' }).ok).toBe(true);
+    fxNoOrig.git('checkout', '-qb', 'feat/no-orig-b');
+    expect(recordTaskBranchTransition(fxNoOrig.dir, fxNoOrig.env, { taskId: 'TASK-NO-ORIG', fromBranch: 'feat/no-orig-a', toBranch: 'feat/no-orig-b', base: 'main' }).ok).toBe(true);
+    fxNoOrig.commitFile('src/app.ts', 'export const app = 2;\n', 'fix: app');
+    fxNoOrig.git('remote', 'remove', 'origin');
+    fxNoOrig.git('update-ref', 'refs/remotes/origin/main', m2b);
+    const noOrigPlan = fxNoOrig.run('gstack-review-plan', ['--base', 'main', '--json']);
+    expect(noOrigPlan.status, String(noOrigPlan.stderr)).toBe(0);
+    const noOrigJson = JSON.parse(String(noOrigPlan.stdout));
+    expect(noOrigJson.continuity_bounded_diff).toBe(false);
+    expect(noOrigJson.task_continuity.decision.review_action).toBe('full_review_required');
+    const noOrigOut = mkTmp('cbc-no-orig-');
+    const noOrigDisp = fxNoOrig.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', noOrigOut, '--', '--base', 'main']);
+    expect(noOrigDisp.status, String(noOrigDisp.stderr)).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(noOrigOut, 'pass-manifest.json'), 'utf8')).diff_base).toBe(m1b);
+
+    // 5. Exact 80-line allowed vs 81-line rejected boundary in verifiedDiffBase
+    const runLineBoundary = (n: number) => {
+      const fx = makeFixture(`feat/bound-${n}-v1`);
+      fx.commitFile('src/b.ts', 'export const b0 = 0;\n', 'feat: b0');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      const snapHead = fx.head();
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: `TASK-BND-${n}`, base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', `feat/bound-${n}-v2`);
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: `TASK-BND-${n}`, fromBranch: `feat/bound-${n}-v1`, toBranch: `feat/bound-${n}-v2`, base: 'main' }).ok).toBe(true);
+      const extra = Array.from({ length: n }, (_, i) => `export const l${i} = ${i};`).join('\n') + '\n';
+      fx.commitFile('src/b.ts', 'export const b0 = 0;\n' + extra, `fix: add ${n} lines`);
+      return { ev: evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!, snapHead };
+    };
+    const b80 = runLineBoundary(80);
+    expect(b80.ev.decision.review_action).toBe('targeted_diff_review');
+    expect(b80.ev.decision.verified_diff_base).toBe(b80.snapHead);
+    const b81 = runLineBoundary(81);
+    expect(b81.ev.decision.review_action).toBe('full_review_required');
+    expect(b81.ev.decision.verified_diff_base).toBeUndefined();
+  }, 180_000);
 });
