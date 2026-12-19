@@ -12,9 +12,9 @@ Generated deterministically by `bun --no-env-file --config=/dev/null bin/gstack-
 
 | Pack | Skills | Passive frontmatter | Invoked body sum | Median invoked body | Heaviest invoked body | Full run sum | Heaviest full run |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Core (`core`)** | 10 | 8.6 KB (~2,207 tok) | 89.3 KB (~21,908 tok) | ~2,743 tok | ~2,760 tok (`/office-hours`) | 1.2 MB (~320,896 tok) | ~96,226 tok (`/gstack-ship` (`ship`)) |
-| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,591 tok) | ~4,111 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,572 tok) | ~30,542 tok (`/plan-devex-review`) |
-| **Total shipped top-level catalog** | 67 | 35.5 KB (~9,107 tok) | 1.2 MB (~309,499 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 3.0 MB (~774,468 tok) | ~96,226 tok (`/gstack-ship` (`ship`)) |
+| **Core (`core`)** | 10 | 8.6 KB (~2,207 tok) | 87.9 KB (~21,572 tok) | ~2,743 tok | ~2,760 tok (`/office-hours`) | 1.2 MB (~320,436 tok) | ~96,226 tok (`/gstack-ship` (`ship`)) |
+| **Opt-in (`opt-in`)** | 57 | 26.9 KB (~6,900 tok) | 1.2 MB (~287,480 tok) | ~4,111 tok | ~18,988 tok (`/design-review`) | 1.8 MB (~453,461 tok) | ~30,542 tok (`/plan-devex-review`) |
+| **Total shipped top-level catalog** | 67 | 35.5 KB (~9,107 tok) | 1.2 MB (~309,052 tok) | ~3,193 tok | ~18,988 tok (`/design-review`) | 3.0 MB (~773,897 tok) | ~96,226 tok (`/gstack-ship` (`ship`)) |
 
 Default `./setup` installs the Core pack (10 skills) plus always-enabled `/gstack-upgrade` (11 top-level skills; 56 opt-in skills omitted), cutting passive session-start frontmatter by ~6,826 tok (75%) vs all 67 shipped top-level skills (pack membership alone: 10 core vs 67 total is ~6,900 tok, 76%).
 
@@ -44,7 +44,7 @@ Ranked by full-run tokens descending: entry-file invoked body plus all remaining
 | 1 | `/gstack-ship` (`ship`) | core | 11.2 KB (~2,747 tok) | 356.0 KB (~93,479 tok) (20 files) | 367.2 KB (~96,226 tok) |
 | 2 | `/review` | core | 11.1 KB (~2,738 tok) | 224.5 KB (~58,841 tok) (21 files) | 235.7 KB (~61,579 tok) |
 | 3 | `/plan-ceo-review` | core | 11.1 KB (~2,717 tok) | 128.8 KB (~33,827 tok) (2 files) | 139.9 KB (~36,544 tok) |
-| 4 | `/office-hours` | core | 11.2 KB (~2,760 tok) | 117.3 KB (~30,801 tok) (11 files) | 128.5 KB (~33,561 tok) |
+| 4 | `/office-hours` | core | 11.2 KB (~2,760 tok) | 116.8 KB (~30,677 tok) (11 files) | 128.1 KB (~33,437 tok) |
 | 5 | `/autoplan` | core | 11.2 KB (~2,759 tok) | 116.8 KB (~30,677 tok) (11 files) | 128.1 KB (~33,436 tok) |
 | 6 | `/plan-eng-review` | core | 11.2 KB (~2,749 tok) | 116.7 KB (~30,632 tok) (2 files) | 127.9 KB (~33,381 tok) |
 | 7 | `/plan-devex-review` | opt-in | 40.7 KB (~9,915 tok) | 78.6 KB (~20,627 tok) (3 files) | 119.2 KB (~30,542 tok) |
@@ -95,7 +95,7 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/deslop-shared-libs` | opt-in | 320 B (~80 tok) | 13.0 KB (~3,161 tok) | 13.0 KB (~3,161 tok) | ~31,610 tok | ~79,025 tok | pending counted run |
 | `/modernize` | opt-in | 481 B (~121 tok) | 12.5 KB (~3,075 tok); +1.4 KB preamble | 12.5 KB (~3,075 tok) | ~30,750 tok | ~76,875 tok | pending counted run |
 | `/runaway-stopper` | opt-in | 414 B (~104 tok) | 11.9 KB (~2,895 tok) | 14.6 KB (~3,592 tok); +2 refs | ~28,950 tok | ~72,375 tok | pending counted run |
-| `/office-hours` | core | 1.2 KB (~320 tok) | 11.2 KB (~2,760 tok); +1.4 KB preamble | 128.5 KB (~33,561 tok); +11 sections | ~27,600 tok | ~69,000 tok | pending counted run |
+| `/office-hours` | core | 1.2 KB (~320 tok) | 11.2 KB (~2,760 tok); +1.4 KB preamble | 128.1 KB (~33,437 tok); +11 sections | ~27,600 tok | ~69,000 tok | pending counted run |
 | `/autoplan` | core | 1.6 KB (~401 tok) | 11.2 KB (~2,759 tok); +1.4 KB preamble | 128.1 KB (~33,436 tok); +10 sections, +1 ref | ~27,590 tok | ~68,975 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 1](#measured-eval-notes)) |
 | `/qa` | core | 456 B (~114 tok) | 11.2 KB (~2,753 tok); +1.4 KB preamble | 90.7 KB (~23,484 tok); +9 sections, +4 refs | ~27,530 tok | ~68,825 tok | pending counted run |
 | `/plan-eng-review` | core | 494 B (~124 tok) | 11.2 KB (~2,749 tok); +1.4 KB preamble | 127.9 KB (~33,381 tok); +2 sections | ~27,490 tok | ~68,725 tok | pending counted run ([gstack-evals#364](https://github.com/garrytan/gstack-evals/pull/364); [note 2](#measured-eval-notes)) |
@@ -120,11 +120,11 @@ Sorted by invoked body tokens descending (tie-broken by invoked bytes descending
 | `/ios-fix` | opt-in | 384 B (~96 tok) | 6.6 KB (~1,638 tok); +1.4 KB preamble | 6.6 KB (~1,638 tok) | ~16,380 tok | ~40,950 tok | pending counted run |
 | `/complexity-killer` | opt-in | 425 B (~107 tok) | 6.6 KB (~1,610 tok) | 6.6 KB (~1,610 tok) | ~16,100 tok | ~40,250 tok | pending counted run |
 | `/merge-queue` | opt-in | 237 B (~59 tok) | 5.8 KB (~1,433 tok); +1.4 KB preamble | 5.8 KB (~1,433 tok) | ~14,330 tok | ~35,825 tok | pending counted run |
-| `/careful` | core | 781 B (~196 tok) | 5.1 KB (~1,244 tok) | 5.1 KB (~1,244 tok) | ~12,440 tok | ~31,100 tok | pending counted run |
 | `/context-save` | opt-in | 327 B (~82 tok) | 4.9 KB (~1,196 tok) | 4.9 KB (~1,196 tok) | ~11,960 tok | ~29,900 tok | pending counted run |
-| `/freeze` | core | 991 B (~248 tok) | 4.3 KB (~1,057 tok) | 4.3 KB (~1,057 tok) | ~10,570 tok | ~26,425 tok | pending counted run |
-| `/guard` | opt-in | 1.4 KB (~361 tok) | 3.8 KB (~930 tok) | 3.8 KB (~930 tok) | ~9,300 tok | ~23,250 tok | pending counted run |
-| `/unfreeze` | core | 312 B (~78 tok) | 1.6 KB (~384 tok) | 1.6 KB (~384 tok) | ~3,840 tok | ~9,600 tok | pending counted run |
+| `/careful` | core | 781 B (~196 tok) | 4.7 KB (~1,132 tok) | 4.7 KB (~1,132 tok) | ~11,320 tok | ~28,300 tok | pending counted run |
+| `/freeze` | core | 991 B (~248 tok) | 3.9 KB (~945 tok) | 3.9 KB (~945 tok) | ~9,450 tok | ~23,625 tok | pending counted run |
+| `/guard` | opt-in | 1.4 KB (~361 tok) | 3.4 KB (~819 tok) | 3.4 KB (~819 tok) | ~8,190 tok | ~20,475 tok | pending counted run |
+| `/unfreeze` | core | 312 B (~78 tok) | 1.1 KB (~272 tok) | 1.1 KB (~272 tok) | ~2,720 tok | ~6,800 tok | pending counted run |
 
 ## Measured eval notes
 
