@@ -886,6 +886,57 @@ export function hasUnlocatedVoiceBlockerAt(
   return false;
 }
 
+const MAX_TARGET_LOG_BYTES = 8 * 1024 * 1024;
+
+export function hasAuthoritativeTargetReviewActivity(
+  reviewLogPath: string,
+  env: Env = process.env,
+  branchId?: string,
+  stateRoot?: string,
+): boolean {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(reviewLogPath);
+  } catch (err: any) {
+    return err?.code !== 'ENOENT';
+  }
+  if (!st.isFile() || st.size > MAX_TARGET_LOG_BYTES) return true;
+  if (stateRoot) {
+    try {
+      const sr = fs.realpathSync(stateRoot);
+      const rp = fs.realpathSync(reviewLogPath);
+      const srPrefix = sr.endsWith(path.sep) ? sr : sr + path.sep;
+      if (rp !== sr && !rp.startsWith(srPrefix)) return true;
+    } catch {
+      return true;
+    }
+  }
+  let text = '';
+  try {
+    text = fs.readFileSync(reviewLogPath, 'utf8');
+  } catch {
+    return true;
+  }
+  const expBid = branchId?.trim().toLowerCase();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let r: unknown;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      return true;
+    }
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return true;
+    const row = r as Record<string, any>;
+    if (!isAuthoritativeForChannel(row, env)) continue;
+    const rowBid = rowBranchIdOf(row);
+    if (expBid && rowBid && rowBid !== expBid) continue;
+    const skill = typeof row.skill === 'string' ? row.skill.trim() : '';
+    if (!skill || START_SKILLS.has(skill) || row.via === 'ship') return true;
+  }
+  return false;
+}
+
 export function readManifestMeta(manifestFile?: string): ManifestStartMeta | null {
   if (!manifestFile || !fs.existsSync(manifestFile)) return null;
   try { return JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as ManifestStartMeta; } catch { return null; }
