@@ -114,6 +114,8 @@ export function parseStrykerMutants(rawJson: string): Mutant[] {
       if (
         !m || typeof m !== 'object'
         || typeof (m as Mutant).status !== 'string'
+        || typeof (m as Mutant).mutatorName !== 'string'
+        || ((m as Mutant).replacement !== undefined && typeof (m as Mutant).replacement !== 'string')
         || typeof (m as Mutant).location?.start?.line !== 'number'
         || typeof (m as Mutant).location?.start?.column !== 'number'
       ) {
@@ -167,8 +169,10 @@ export function classifyStrykerFailure(
   },
 ): { outcome: 'failed' | 'unfinished'; failureKind: FailureKind; detail: string } {
   const budgetMs = opts.budgetMs ?? opts.budgetMin * 60_000;
-  const exit137AtBudget = opts.status === 137 && (opts.elapsedMs === undefined || opts.elapsedMs >= Math.max(0, budgetMs - 5_000));
-  if (opts.timedOut || opts.status === 124 || exit137AtBudget || isTimeoutError(opts.error)) {
+  const atBudget = opts.elapsedMs !== undefined && opts.elapsedMs >= Math.max(0, budgetMs - 5_000);
+  const exit137AtBudget = opts.status === 137 && (opts.elapsedMs === undefined || atBudget);
+  const sigkillAtBudget = opts.signal === 'SIGKILL' && atBudget;
+  if (opts.timedOut || opts.status === 124 || exit137AtBudget || sigkillAtBudget || isTimeoutError(opts.error)) {
     return {
       outcome: 'unfinished',
       failureKind: 'runtime_timeout',
@@ -201,7 +205,7 @@ export function classifyStrykerFailure(
   }
   const hasInstrError = /\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b/i.test(clean)
     || /Parse error in\s/i.test(clean)
-    || (!/DryRunExecutor/.test(clean) && /\b(?:ParseError|SyntaxError):/i.test(clean));
+    || (!/DryRunExecutor/.test(clean) && !/\bINFO\s+Instrumenter\s+Instrumented\b/.test(clean) && /\b(?:ParseError|SyntaxError):/i.test(clean));
   if (hasInstrError) {
     const instrLine = clean.split('\n').map(l => l.trim()).find(l =>
       /\bERROR\s+(?:Instrumenter|MutantInstrumenterExecutor)\b|Parse error in\s|\b(?:ParseError|SyntaxError):/i.test(l),
@@ -372,11 +376,34 @@ async function waitProcessGroupGone(pid: number, maxWaitMs: number): Promise<voi
 }
 
 function waitProcessGroupGoneSync(pid: number, maxWaitMs: number): void {
-  const stopAt = Date.now() + maxWaitMs;
+  const stopAt = Date.now() + Math.min(maxWaitMs, 50);
   const buf = new Int32Array(new SharedArrayBuffer(4));
   while (processGroupAlive(pid) && Date.now() < stopAt) {
     Atomics.wait(buf, 0, 0, PGID_REAP_POLL_MS);
   }
+}
+
+/** Build an isolated child environment that blocks live telemetry and avoids real user state roots. */
+export function buildIsolatedTestEnv(outDir: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of [
+    'GSTACK_STATE_ROOT',
+    'GSTACK_STATE_DIR',
+    'CLAUDE_PLUGIN_DATA',
+    'GSTACK_SUPABASE_URL',
+    'GSTACK_SUPABASE_API_KEY',
+    'GBRAIN_DATABASE_URL',
+    'GBRAIN_DIRECT_DATABASE_URL',
+    'DATABASE_URL',
+    'GBRAIN_HOME',
+  ]) {
+    delete env[key];
+  }
+  const isolatedHome = path.join(outDir, '.isolated-gstack-home');
+  fs.mkdirSync(isolatedHome, { recursive: true });
+  env.GSTACK_HOME = isolatedHome;
+  env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY = '1';
+  return env;
 }
 
 /** O(N) bounded tail capture with streaming needle detection so head eviction never drops a match. */
@@ -427,16 +454,17 @@ export class BoundedCapture {
   }
 }
 
-/** Spawn a command in its own process group with bounded exit-drain, SIGKILL escalation, and PGID reaping. */
+/** Spawn a command in its own process group with bounded exit-drain, SIGKILL escalation, and unconditional PGID reaping. */
 export function runCommand(
   cmd: string,
   args: string[],
   timeoutMs: number,
-  opts?: { watchNeedle?: string; exitDrainMs?: number; killGraceMs?: number; cwd?: string },
+  opts?: { watchNeedle?: string; exitDrainMs?: number; killGraceMs?: number; cwd?: string; env?: NodeJS.ProcessEnv },
 ): Promise<RunResult> {
   return new Promise(resolve => {
     const child = spawn(cmd, args, {
       cwd: opts?.cwd,
+      env: opts?.env,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -471,14 +499,19 @@ export function runCommand(
           matchedNeedle: out.matched || err.matched,
         });
       };
-      if (timedOut || interruptedSignal !== null) {
-        killProcessTree(child, 'SIGKILL');
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        if (child.pid && process.platform !== 'win32') {
+      if (child.pid && process.platform !== 'win32') {
+        const mustKill = timedOut || interruptedSignal !== null || processGroupAlive(child.pid);
+        if (mustKill) {
+          killProcessTree(child, 'SIGKILL');
+          child.stdout?.destroy();
+          child.stderr?.destroy();
           void waitProcessGroupGone(child.pid, PGID_REAP_TIMEOUT_MS).finally(finalize);
           return;
         }
+      } else if (timedOut || interruptedSignal !== null) {
+        killProcessTree(child, 'SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
       }
       finalize();
     };
@@ -498,6 +531,7 @@ export function runCommand(
 
     child.on('error', spawnErr => finish(null, null, spawnErr));
     child.on('exit', (status, signal) => {
+      clearTimeout(timer);
       exited = true;
       exitStatus = status;
       exitSignal = signal;
@@ -541,27 +575,36 @@ export function buildStrykerCommand(
   };
 }
 
-function runTests(tests: string[], deadline: number, watchNeedle?: string): Promise<RunResult> {
+function runTests(tests: string[], deadline: number, env: NodeJS.ProcessEnv, watchNeedle?: string): Promise<RunResult> {
   return runCommand(
     process.execPath,
-    ['test', ...tests.map(t => './' + t), `--timeout=${FREE_TEST_TIMEOUT_MS}`],
+    ['--no-env-file', 'test', ...tests.map(t => './' + t), `--timeout=${FREE_TEST_TIMEOUT_MS}`],
     Math.max(1_000, Math.min(CONTROL_MS, deadline - Date.now())),
-    watchNeedle ? { watchNeedle } : undefined,
+    watchNeedle ? { watchNeedle, env } : { env },
   );
 }
 
-async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound' | 'testSource'>, o: { strykerDir: string; outDir: string; budgetMs: number; concurrency: number }): Promise<FileResult> {
+async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound' | 'testSource'>, o: { strykerDir: string; outDir: string; budgetMs: number; concurrency: number; childEnv: NodeJS.ProcessEnv }): Promise<FileResult> {
   const started = Date.now();
   const deadline = started + o.budgetMs;
   const base: FileResult = { ...c, ...sel, outcome: 'failed' };
   const budgetMin = Math.round(o.budgetMs / 60_000);
-  const baseline = await runTests(sel.tests, deadline);
+  const slugHash = createHash('sha256').update(c.file).digest('hex').slice(0, 8);
+  const slug = `${c.file.replace(/[^a-zA-Z0-9]+/g, '-')}-${slugHash}`;
+  const reportFile = path.join(o.outDir, `${slug}.json`);
+  const logFile = path.join(o.outDir, `${slug}.log`);
+  const configFile = path.join(o.outDir, `${slug}.stryker.json`);
+  fs.rmSync(reportFile, { force: true });
+  fs.rmSync(logFile, { force: true });
+
+  const baseline = await runTests(sel.tests, deadline, o.childEnv);
   if (interruptedSignal) return { ...base, outcome: 'unfinished', detail: `interrupted by ${interruptedSignal}` };
   if (baseline.error) {
+    const timedOut = isTimeoutError(baseline.error);
     return {
       ...base,
-      outcome: 'unfinished',
-      failureKind: isTimeoutError(baseline.error) ? 'baseline_timeout' : 'baseline_failed',
+      outcome: timedOut ? 'unfinished' : 'failed',
+      failureKind: timedOut ? 'baseline_timeout' : 'baseline_failed',
       detail: `the selected tests did not finish unedited: ${baseline.error.message}`,
     };
   }
@@ -572,7 +615,7 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
   let control: RunResult;
   try {
     fs.writeFileSync(c.file, plantControl(fs.readFileSync(c.file, 'utf-8')));
-    control = await runTests(sel.tests, deadline, CONTROL_MESSAGE);
+    control = await runTests(sel.tests, deadline, o.childEnv, CONTROL_MESSAGE);
   } finally {
     restoreTree();
   }
@@ -587,13 +630,6 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
   if (control.status === 0 || !control.matchedNeedle)
     return { ...base, outcome: 'control survived', detail: 'the selected tests did not fail on the planted throw' };
 
-  const slugHash = createHash('sha256').update(c.file).digest('hex').slice(0, 8);
-  const slug = `${c.file.replace(/[^a-zA-Z0-9]+/g, '-')}-${slugHash}`;
-  const reportFile = path.join(o.outDir, `${slug}.json`);
-  const logFile = path.join(o.outDir, `${slug}.log`);
-  const configFile = path.join(o.outDir, `${slug}.stryker.json`);
-  fs.rmSync(reportFile, { force: true });
-  fs.rmSync(logFile, { force: true });
   fs.writeFileSync(configFile, JSON.stringify({
     appendPlugins: [path.join(o.strykerDir, 'node_modules/@hughescr/stryker-bun-runner/dist/index.js')],
     testRunner: 'bun', mutate: [c.file], inPlace: true, ignoreStatic: true,
@@ -612,12 +648,14 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
   );
   const strykerStarted = Date.now();
   let run: RunResult;
+  let strykerElapsedMs = 0;
   try {
-    run = await runCommand(strykerCmd.cmd, strykerCmd.args, strykerCmd.timeoutMs);
+    run = await runCommand(strykerCmd.cmd, strykerCmd.args, strykerCmd.timeoutMs, { env: o.childEnv });
+    strykerElapsedMs = Date.now() - strykerStarted;
   } finally {
+    if (!strykerElapsedMs) strykerElapsedMs = Date.now() - strykerStarted;
     restoreTree();
   }
-  const strykerElapsedMs = Date.now() - strykerStarted;
   if (interruptedSignal) return { ...base, outcome: 'unfinished', detail: `interrupted by ${interruptedSignal}` };
   const strykerLog = (run.stdout ?? '') + (run.stderr ?? '');
   fs.writeFileSync(logFile, strykerLog);
@@ -681,6 +719,7 @@ async function main(): Promise<void> {
   if (only && !churn.length) fail(`--only ${only} is not a lib file landed in the last ${sinceDays} days`);
   if (!churn.length) fail(`no lib files landed in the last ${sinceDays} days (is this a shallow clone?)`);
   const graph = buildGraph(process.cwd());
+  const childEnv = buildIsolatedTestEnv(resolvedOut);
   const results: FileResult[] = [];
   const write = () => {
     const meta: ReportMeta = { sinceDays, head, packages: STRYKER_PACKAGES };
@@ -689,6 +728,7 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(resolvedOut, 'mutation-report.json'), JSON.stringify(buildReportJson(results, meta), null, 2));
     return md;
   };
+  write();
   let signalGraceTimer: ReturnType<typeof setTimeout> | undefined;
   const forceSignalExit = (sig: NodeJS.Signals) => {
     if (signalGraceTimer) { clearTimeout(signalGraceTimer); signalGraceTimer = undefined; }
@@ -722,7 +762,8 @@ async function main(): Promise<void> {
       if (interruptedSignal) break;
       if (results.filter(r => r.outcome !== 'no tests' && r.outcome !== 'no mutants').length >= files) break;
       const sel = selectTests(graph, c.file);
-      const r = sel.tests.length ? await mutateFile(c, sel, { strykerDir: path.resolve(strykerDir), outDir: resolvedOut, budgetMs, concurrency }) : { ...c, ...sel, outcome: 'no tests' as const };
+      // diff-guard-ok: per-file mutation runs are bounded by --files (default 5) and require isolated tree restoration after each file
+      const r = sel.tests.length ? await mutateFile(c, sel, { strykerDir: path.resolve(strykerDir), outDir: resolvedOut, budgetMs, concurrency, childEnv }) : { ...c, ...sel, outcome: 'no tests' as const };
       if (interruptedSignal) break;
       results.push(r);
       write();

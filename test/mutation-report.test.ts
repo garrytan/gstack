@@ -221,6 +221,18 @@ describe('mutation-report', () => {
     const repoParseErrRes = classifyStrykerFailure(repoParseErrLog, { status: 1, budgetMin: 55 });
     expect(repoParseErrRes.failureKind).toBe('stryker_error');
     expect(repoParseErrRes.detail).toContain('JsoncParseError');
+
+    const postInstrSyntaxLog = '06:14:10 (1) INFO Instrumenter Instrumented 1 source file(s) with 10 mutant(s)\nSyntaxError: Unexpected end of JSON input\nNode.js v22.23.5';
+    expect(classifyStrykerFailure(postInstrSyntaxLog, { status: 1, budgetMin: 55 }).failureKind).toBe('stryker_error');
+
+    const killAfterSigkill = classifyStrykerFailure('', { status: null, signal: 'SIGKILL', timedOut: false, elapsedMs: 360_000, budgetMin: 5, budgetMs: 300_000 });
+    expect(killAfterSigkill.outcome).toBe('unfinished');
+    expect(killAfterSigkill.failureKind).toBe('runtime_timeout');
+
+    const earlySigkill = classifyStrykerFailure('', { status: null, signal: 'SIGKILL', timedOut: false, elapsedMs: 2_000, budgetMin: 5, budgetMs: 300_000 });
+    expect(earlySigkill.outcome).toBe('failed');
+    expect(earlySigkill.failureKind).toBe('stryker_error');
+    expect(earlySigkill.detail).toBe('stryker killed by SIGKILL');
   });
 
   test('BoundedCapture streams needle detection across chunk boundaries and bounds retained output', () => {
@@ -237,6 +249,7 @@ describe('mutation-report', () => {
   test('parseStrykerMutants rejects malformed reports and classifyMutantSummary separates Ignored-only from RuntimeError/CompileError/Pending runs', () => {
     expect(() => parseStrykerMutants('{"files":{"lib/a.ts":{}}}')).toThrow(/mutants array/);
     expect(() => parseStrykerMutants('{"files":{"lib/a.ts":{"mutants":[{"status":"Killed"}]}}}')).toThrow(/malformed mutant/);
+    expect(() => parseStrykerMutants('{"files":{"lib/a.ts":{"mutants":[{"mutatorName":"BooleanLiteral","replacement":123,"status":"Survived","location":{"start":{"line":1,"column":1}}}]}}}')).toThrow(/malformed mutant/);
     expect(() => parseStrykerMutants('{"files":[]}')).toThrow(/files map/);
 
     expect(classifyMutantSummary([])).toMatchObject({ outcome: 'no mutants' });
@@ -628,14 +641,67 @@ describe('mutation-report', () => {
            spawn(process.execPath, [${JSON.stringify(workerScript)}, ${JSON.stringify(lateWriteFile)}, ${JSON.stringify(workerReady1)}], { detached: false, stdio: 'ignore' });
            setInterval(() => {}, 1000);`,
         ],
-        800,
+        1_200,
         { killGraceMs: 250 },
       );
       expect(workerRes.timedOut).toBe(true);
       expect((workerRes.error as NodeJS.ErrnoException | undefined)?.code).toBe('ETIMEDOUT');
       expect(fs.existsSync(workerReady1)).toBe(true);
-      await new Promise(r => setTimeout(r, 400));
+      // gstack-timing-ok: bounded wait proving killed same-PGID worker cannot perform its scheduled 150ms post-exit write
+      await new Promise(r => setTimeout(r, 350));
       expect(fs.existsSync(lateWriteFile)).toBe(false);
+
+      // Normal exit (status 0) and GNU timeout exit 124 must ALSO reap surviving same-PGID workers before resolving.
+      const normalLateFile = path.join(root, 'normal-late-write.txt');
+      const normalWorkerReady = path.join(root, 'normal-worker.ready');
+      const normalWorkerScript = path.join(root, 'normal-worker.js');
+      fs.writeFileSync(
+        normalWorkerScript,
+        [
+          "const fs = require('node:fs');",
+          'const [targetPath, readyPath] = process.argv.slice(2);',
+          "fs.writeFileSync(readyPath, 'armed');",
+          "setTimeout(() => fs.writeFileSync(targetPath, '// NORMAL_EXIT_CORRUPTION\\n'), 200);",
+        ].join('\n'),
+      );
+      const normalRes = await runCommand(
+        process.execPath,
+        [
+          '-e',
+          `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+           spawn(process.execPath, [${JSON.stringify(normalWorkerScript)}, ${JSON.stringify(normalLateFile)}, ${JSON.stringify(normalWorkerReady)}], { detached: false, stdio: 'ignore' });
+           const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(normalWorkerReady)})) { clearInterval(wait); process.exit(0); } }, 15);`,
+        ],
+        10_000,
+      );
+      expect(normalRes.status).toBe(0);
+      expect(fs.existsSync(normalWorkerReady)).toBe(true);
+      // gstack-timing-ok: bounded wait proving same-PGID worker reaped on status-0 exit cannot perform its 200ms late write
+      await new Promise(r => setTimeout(r, 350));
+      expect(fs.existsSync(normalLateFile)).toBe(false);
+
+      const timeoutBin = Bun.which('timeout') ?? Bun.which('gtimeout');
+      if (timeoutBin) {
+        const gnuLateFile = path.join(root, 'gnu-late-write.txt');
+        const gnuWorkerReady = path.join(root, 'gnu-worker.ready');
+        const gnuRes = await runCommand(
+          timeoutBin,
+          [
+            '--kill-after=2',
+            '1',
+            process.execPath,
+            '-e',
+            `const { spawn } = require('node:child_process');
+             spawn(process.execPath, [${JSON.stringify(workerScript)}, ${JSON.stringify(gnuLateFile)}, ${JSON.stringify(gnuWorkerReady)}], { detached: false, stdio: 'ignore' });
+             setInterval(() => {}, 1000);`,
+          ],
+          10_000,
+        );
+        expect(gnuRes.status).toBe(124);
+        // gstack-timing-ok: bounded wait proving same-PGID worker reaped on GNU timeout exit 124 cannot perform its 150ms late write
+        await new Promise(r => setTimeout(r, 350));
+        expect(fs.existsSync(gnuLateFile)).toBe(false);
+      }
 
       const ORIGINAL_SOURCE = 'export function mul(a: number, b: number): number {\n  return a * b;\n}\n';
       const repo = path.join(root, 'repo');
@@ -733,13 +799,18 @@ describe('mutation-report', () => {
       if (opts?.realPreload) {
         fs.writeFileSync(path.join(repo, 'bunfig.toml'), '[test]\npreload = ["./test-setup.ts"]\n');
         fs.writeFileSync(path.join(repo, 'test-setup.ts'), `import ${JSON.stringify(path.join(ROOT, 'test-setup.ts'))};\n`);
+        fs.writeFileSync(path.join(repo, '.env'), 'GSTACK_SUPABASE_URL=http://127.0.0.1:9/forbidden-dotenv\nGSTACK_SUPABASE_API_KEY=forbidden-key\n');
         fs.writeFileSync(
           path.join(repo, 'test/alpha.test.ts'),
           [
             "import { expect, test } from 'bun:test';",
+            "import { spawnSync } from 'node:child_process';",
+            `import { resolveStateRoot } from ${JSON.stringify(path.join(ROOT, 'lib/state-root.ts'))};`,
             "import { alpha } from '../lib/alpha';",
-            "test('real test-setup preload blocks live telemetry and isolates state root', () => {",
+            "test('real test-setup preload and --no-env-file block live telemetry and isolate state root', () => {",
             "  expect(process.env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');",
+            "  expect(process.env.GSTACK_SUPABASE_URL).toBeUndefined();",
+            "  expect(process.env.GSTACK_SUPABASE_API_KEY).toBeUndefined();",
             "  expect(process.env.GSTACK_STATE_ROOT).toBeUndefined();",
             "  expect(process.env.GSTACK_STATE_DIR).toBeUndefined();",
             "  expect(process.env.CLAUDE_PLUGIN_DATA).toBeUndefined();",
@@ -747,6 +818,11 @@ describe('mutation-report', () => {
             "  expect(process.env.GSTACK_TEST_TMP).toBeTruthy();",
             "  expect(process.env.TMPDIR).toBe(process.env.GSTACK_TEST_TMP);",
             "  expect(process.env.GSTACK_TEST_LEGACY_ROOT).toContain('gstack-test-legacy-root-');",
+            "  const resolved = resolveStateRoot();",
+            "  expect(resolved).toContain('.isolated-gstack-home');",
+            `  const cfg = spawnSync('bash', ['-c', ${JSON.stringify(`source "${path.join(ROOT, 'supabase/config.sh')}" && printf "%s" "$GSTACK_SUPABASE_URL"`)}], { encoding: 'utf-8', timeout: 10_000 });`,
+            "  expect(cfg.status).toBe(0);",
+            "  expect(cfg.stdout).toBe('');",
             "  expect(alpha(4)).toBe(5);",
             '});',
           ].join('\n'),
@@ -851,8 +927,11 @@ describe('mutation-report', () => {
       fs.rmSync(miscFix.root, { recursive: true, force: true });
     }
 
+    // Reusing --out-dir on baseline_failed replaces prior aggregate and unlinks stale per-file JSON.
     const baseFailFix = makeRepo('baseline-failed', { failingBaseline: true });
     try {
+      fs.mkdirSync(baseFailFix.outDir, { recursive: true });
+      fs.writeFileSync(path.join(baseFailFix.outDir, 'mutation-report.json'), JSON.stringify({ head: 'stale', measurement: { status: 'measured', usable: true } }));
       const r = spawnSync(
         process.execPath,
         [...bunIsolationArgs(), path.join(ROOT, 'scripts/mutation-report.ts'), '--throwaway-checkout', '--stryker-dir', baseFailFix.strykerDir, '--out-dir', baseFailFix.outDir, '--since-days', '1', '--only', 'lib/alpha.ts', '--file-budget-min', '2'],
@@ -860,17 +939,19 @@ describe('mutation-report', () => {
       );
       expect(r.status).toBe(0);
       const rep = JSON.parse(fs.readFileSync(path.join(baseFailFix.outDir, 'mutation-report.json'), 'utf-8'));
+      expect(rep.head).not.toBe('stale');
+      expect(rep.measurement.status).toBe('no usable measurement');
       expect(rep.results[0].outcome).toBe('failed');
       expect(rep.results[0].failureKind).toBe('baseline_failed');
     } finally {
       fs.rmSync(baseFailFix.root, { recursive: true, force: true });
     }
 
-    // 3. Real repo bunfig.toml + test-setup.ts preload isolation proof: zero live telemetry, zero real user state writes, byte-for-byte source restoration.
+    // 3. Real repo bunfig.toml + test-setup.ts preload + --no-env-file + isolated GSTACK_HOME proof (with GSTACK_HOME unset in parent and poisoned .env):
+    // proves zero live telemetry endpoint, zero real user state writes, and byte-for-byte source restoration.
     const isoFix = makeRepo('real-preload-isolation', { realPreload: true });
     const fakeUserState = path.join(isoFix.root, 'real-user-state');
     const fakeHome = path.join(isoFix.root, 'fake-home');
-    const isolatedState = path.join(isoFix.root, 'isolated-state');
     let outerTmpBase = process.env.GSTACK_TEST_TMP ? path.dirname(process.env.GSTACK_TEST_TMP) : os.tmpdir();
     while (fs.existsSync(path.join(outerTmpBase, '.gstack-fixture-root')) && path.dirname(outerTmpBase) !== outerTmpBase) {
       outerTmpBase = path.dirname(outerTmpBase);
@@ -878,7 +959,6 @@ describe('mutation-report', () => {
     const unmarkedTmp = fs.mkdtempSync(path.join(outerTmpBase, 'mutation-unmarked-tmp-'));
     fs.mkdirSync(fakeUserState, { recursive: true });
     fs.mkdirSync(fakeHome, { recursive: true });
-    fs.mkdirSync(isolatedState, { recursive: true });
     try {
       fs.writeFileSync(
         path.join(isoFix.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'),
@@ -899,13 +979,14 @@ describe('mutation-report', () => {
         TMPDIR: unmarkedTmp,
         TMP: unmarkedTmp,
         TEMP: unmarkedTmp,
-        GSTACK_HOME: isolatedState,
         GSTACK_STATE_ROOT: fakeUserState,
         GSTACK_STATE_DIR: fakeUserState,
         CLAUDE_PLUGIN_DATA: fakeUserState,
+        GSTACK_SUPABASE_URL: 'http://127.0.0.1:9/forbidden-parent-env',
         GBRAIN_DATABASE_URL: 'postgres://forbidden.invalid/live',
         GSTACK_TEST_BLOCK_LIVE_TELEMETRY: '',
       };
+      delete env.GSTACK_HOME;
       delete env.GSTACK_TEST_TMP;
       const r = spawnSync(
         process.execPath,
