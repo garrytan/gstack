@@ -238,21 +238,49 @@ gstack_hook_decision() {
 gstack_hook_state_root() {
   gstack_state_root
 }
-_ghsr_twin="${BASH_SOURCE[0]%[/\\]*}/../../bin/gstack-state-root.sh"
+_ghsr_bin_dir="${BASH_SOURCE[0]%[/\\]*}/../../bin"
+_ghsr_twin="$_ghsr_bin_dir/gstack-state-root.sh"
 if ! { [ -f "$_ghsr_twin" ] && . "$_ghsr_twin" 2>/dev/null; } || ! command -v gstack_state_root >/dev/null 2>&1; then
   unset -f gstack_hook_state_root
 fi
 
 # gstack_hook_log_fire SKILL PATTERN
 #   Append a hook_fire analytics record (pattern name only, never command
-#   content) under the resolved state root, the same root every other
-#   analytics writer and reader (gstack-skill-start, gstack-retro-metrics,
-#   gstack-analytics) uses, so the usage log stays one file and tests never
-#   pollute the operator's real analytics file. Best-effort: failures (or a
-#   missing twin) never affect the hook decision.
+#   content) under the resolved state root, ONLY when telemetry is explicitly
+#   opted in (anonymous or community) in interactive non-lab sessions.
+#   When telemetry is off (default), unset, unreadable, unattended, Capy, or
+#   lab-isolated, return immediately without creating analytics/ or writing
+#   skill-usage.jsonl. Best-effort: failures never affect the hook decision.
 gstack_hook_log_fire() {
-  command -v gstack_state_root >/dev/null 2>&1 || return 0
-  _ghlf_dir="$(gstack_state_root; printf x)"; _ghlf_dir="${_ghlf_dir%x}/analytics"
+  command -v gstack_state_root_select >/dev/null 2>&1 || return 0
+  command -v gstack_legacy_root_select >/dev/null 2>&1 || return 0
+  command -v gstack_config_select >/dev/null 2>&1 || return 0
+  [ "${GSTACK_SESSION_KIND:-}" = "unattended" ] && return 0
+  [ "${GSTACK_CAPY:-}" = "1" ] && return 0
+  case "${GSTACK_LAB_ACTIVE:-}" in
+    ""|0|[fF][aA][lL][sS][eE]|[oO][fF][fF]|[nN][oO]) ;;
+    *) return 0 ;;
+  esac
+  gstack_state_root_select
+  gstack_legacy_root_select
+  if { [ -e "$_gstack_sr_root/config.yaml" ] || [ -L "$_gstack_sr_root/config.yaml" ]; } && { [ ! -f "$_gstack_sr_root/config.yaml" ] || [ ! -r "$_gstack_sr_root/config.yaml" ]; }; then
+    return 0
+  fi
+  if [ -n "$_gstack_legacy_root" ] && { [ -e "$_gstack_legacy_root/config.yaml" ] || [ -L "$_gstack_legacy_root/config.yaml" ]; } && { [ ! -f "$_gstack_legacy_root/config.yaml" ] || [ ! -r "$_gstack_legacy_root/config.yaml" ]; }; then
+    return 0
+  fi
+  gstack_config_select telemetry 2>/dev/null || return 0
+  case "${_gstack_cfg_value:-}" in
+    anonymous|community) ;;
+    *) return 0 ;;
+  esac
+  if [ -f "$_ghsr_bin_dir/gstack-telemetry-tier" ]; then
+    case "$(bash "$_ghsr_bin_dir/gstack-telemetry-tier" 2>/dev/null || echo off)" in
+      anonymous|community) ;;
+      *) return 0 ;;
+    esac
+  fi
+  _ghlf_dir="$_gstack_sr_root/analytics"
   mkdir -p "$_ghlf_dir" 2>/dev/null || true
   # Fields are JSON-encoded (a repo basename can carry quotes/backslashes) —
   # same rule this file states for decisions: never raw-interpolate into JSON.

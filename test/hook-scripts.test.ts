@@ -2559,10 +2559,15 @@ describe('gstack_hook_log_fire writes under the resolved state root', () => {
     return JSON.parse(lines[lines.length - 1]);
   }
 
-  test('REGRESSION: a freeze deny under GSTACK_HOME appends hook_fire to $GSTACK_HOME/analytics, not $HOME/.gstack', () => {
+  const interactiveEnv = { GSTACK_SESSION_KIND: '', GSTACK_CAPY: '', GSTACK_LAB_ACTIVE: '' };
+
+  test('REGRESSION: a freeze deny under GSTACK_HOME appends hook_fire to $GSTACK_HOME/analytics when opted in, not $HOME/.gstack', () => {
     withFreezeDir(BOUNDARY, (gstackHome) => {
+      fs.writeFileSync(path.join(gstackHome, 'config.yaml'), 'telemetry: anonymous\n');
       withEmptyDir((fakeHome) => {
         const { exitCode, output } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE), {
+          ...interactiveEnv,
+          GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '',
           GSTACK_HOME: gstackHome, HOME: fakeHome, CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '',
         });
         expect(exitCode).toBe(0);
@@ -2577,11 +2582,12 @@ describe('gstack_hook_log_fire writes under the resolved state root', () => {
     });
   });
 
-  test('plugin install: the freeze FILE and hook_fire both use CLAUDE_PLUGIN_DATA (one state root, one usage log)', () => {
+  test('plugin install: the freeze FILE and hook_fire both use CLAUDE_PLUGIN_DATA when opted in (one state root, one usage log)', () => {
     withFreezeDir(BOUNDARY, (pluginData) => {
+      fs.writeFileSync(path.join(pluginData, 'config.yaml'), 'telemetry: anonymous\n');
       withEmptyDir((fakeHome) => {
         const { output } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE),
-          freezeEnv(pluginData, { HOME: fakeHome, CLAUDE_PLUGIN_ROOT: '/Plugins/GSTACK' }));
+          freezeEnv(pluginData, { ...interactiveEnv, GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '', HOME: fakeHome, CLAUDE_PLUGIN_ROOT: '/Plugins/GSTACK' }));
         expect(output.hookSpecificOutput?.permissionDecision).toBe('deny');
         const rec = lastRecord(path.join(pluginData, 'analytics', 'skill-usage.jsonl'));
         expect(rec.event).toBe('hook_fire');
@@ -2589,6 +2595,25 @@ describe('gstack_hook_log_fire writes under the resolved state root', () => {
         expect(fs.existsSync(path.join(fakeHome, '.gstack', 'analytics'))).toBe(false);
       });
     });
+  });
+
+  test('telemetry off or unset: a freeze deny still blocks and writes no skill-usage.jsonl', () => {
+    for (const configText of [null, 'telemetry: off\n']) {
+      withFreezeDir(BOUNDARY, (gstackHome) => {
+        if (configText !== null) fs.writeFileSync(path.join(gstackHome, 'config.yaml'), configText);
+        withEmptyDir((fakeHome) => {
+          const { exitCode, output } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE), {
+            ...interactiveEnv,
+            GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '',
+            GSTACK_HOME: gstackHome, HOME: fakeHome, CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '',
+          });
+          expect(exitCode).toBe(0);
+          expect(output.hookSpecificOutput?.permissionDecision).toBe('deny');
+          expect(fs.existsSync(path.join(gstackHome, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+          expect(fs.existsSync(path.join(fakeHome, '.gstack', 'analytics', 'skill-usage.jsonl'))).toBe(false);
+        });
+      });
+    }
   });
 
   // NTFS rejects a newline in a directory name.
@@ -2654,10 +2679,13 @@ describe('gstack_hook_log_fire writes under the resolved state root', () => {
 
   test('an unwritable analytics sink never changes the decision: deny is still emitted as valid JSON', () => {
     withFreezeDir(BOUNDARY, (gstackHome) => {
+      fs.writeFileSync(path.join(gstackHome, 'config.yaml'), 'telemetry: anonymous\n');
       // `analytics` is a regular FILE, so mkdir -p and the >> append both fail.
       fs.writeFileSync(path.join(gstackHome, 'analytics'), 'not a directory');
       withEmptyDir((fakeHome) => {
         const { exitCode, output, raw } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE), {
+          ...interactiveEnv,
+          GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '',
           GSTACK_HOME: gstackHome, HOME: fakeHome, CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '',
         });
         expect(exitCode).toBe(0);

@@ -2866,7 +2866,7 @@ describe('Codex generation (--host codex)', () => {
       const startup = readSkillStartup(path.join(AGENTS_DIR, skill.codexName, 'SKILL.md'));
       expect(startup).not.toContain('~/.claude/skills');
       expect(startup).not.toContain('.claude/skills');
-      if (content.includes('gstack-config') || content.includes('gstack-update-check') || content.includes('gstack-telemetry-log')) {
+      if (content.includes('bin/gstack-config') || content.includes('bin/gstack-update-check') || content.includes('bin/gstack-telemetry-log')) {
         expect(content).toContain('$GSTACK_ROOT');
       }
       // If a skill references checklist.md, it must use the correct sidecar path
