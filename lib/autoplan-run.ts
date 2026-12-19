@@ -285,6 +285,14 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     }
   }
   const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;
+  if (state.crossfire) {
+    const activeText = fs.readFileSync(state.active_plan, 'utf8');
+    state.prior_art = classifyPriorArtNeed({ kind: state.lean?.kind, scope: state.scope, crossfire: state.crossfire, planText: activeText, filesCount: draft?.files?.length });
+    state.prior_art_check = state.prior_art.required ? inspectPlanPriorArt(activeText, state.prior_art) : undefined;
+    if (state.prior_art_check?.status === 'invalid' && state.prior_art.tier === 'deep') {
+      throw new RunError('PLAN_SECTIONS_INVALID', `Phase 0.25 prior-art check failed (${state.prior_art_check.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(state.prior_art), ...formatPriorArtCheckLines(state.prior_art_check)] });
+    }
+  }
   const liveRt = loadPriorArtRuntime(state.out);
   if (liveRt) state.prior_art_runtime = liveRt;
   const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire, priorArt: state.prior_art, priorArtRuntime: state.prior_art_runtime, priorArtCheck: state.prior_art_check });

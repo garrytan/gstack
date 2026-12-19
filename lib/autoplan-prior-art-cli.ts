@@ -41,6 +41,10 @@ interface GfmTable {
   rows: string[][];
 }
 
+function stripCell(raw: string): string {
+  return raw.trim().replace(/^[`*_~]+|[`*_~]+$/g, '').trim();
+}
+
 function splitRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
   return trimmed.split('|').map(c => c.trim());
@@ -141,11 +145,11 @@ function parseVerificationTables(tables: readonly GfmTable[]): VerificationRecor
     const idxSpec = t.headers.findIndex(h => h.includes('spec'));
     const idxApi = t.headers.findIndex(h => h.includes('api') || h.includes('field'));
     for (const r of t.rows) {
-      const candidate = (r[idxCand] ?? '').replace(/`/g, '').trim();
+      const candidate = stripCell(r[idxCand] ?? '');
       if (!candidate) continue;
-      const urlRaw = idxUrl >= 0 ? (r[idxUrl] ?? '').replace(/`/g, '').trim() : '';
+      const urlRaw = idxUrl >= 0 ? stripCell(r[idxUrl] ?? '') : '';
       const fetchedUrl = urlRaw && urlRaw !== '-' && !/^none$/i.test(urlRaw) ? urlRaw : undefined;
-      const httpRaw = idxHttp >= 0 ? (r[idxHttp] ?? '').trim().toLowerCase() : '';
+      const httpRaw = idxHttp >= 0 ? stripCell(r[idxHttp] ?? '').toLowerCase() : '';
       const httpOk = !httpRaw || httpRaw === '-'
         ? undefined
         : /^(?:2\d\d|ok|true|yes)$/.test(httpRaw)
@@ -153,13 +157,13 @@ function parseVerificationTables(tables: readonly GfmTable[]): VerificationRecor
           : /^(?:[45]\d\d|fail|failed|false|no|timeout|error)$/.test(httpRaw)
             ? false
             : undefined;
-      const specRaw = idxSpec >= 0 ? (r[idxSpec] ?? '').trim().toLowerCase() : '';
+      const specRaw = idxSpec >= 0 ? stripCell(r[idxSpec] ?? '').toLowerCase() : '';
       const citedAsSpec = specRaw ? /^(?:yes|true|spec)$/.test(specRaw) : undefined;
-      const apiFields = idxApi >= 0 ? parseKvFields(r[idxApi] ?? '') : undefined;
+      const apiFields = idxApi >= 0 ? parseKvFields((r[idxApi] ?? '').replace(/`/g, '')) : undefined;
       out.push({
         candidate,
-        sourceKind: normalizeSourceKind(r[idxKind] ?? ''),
-        claimStatus: normalizeClaimStatus(r[idxStatus] ?? ''),
+        sourceKind: normalizeSourceKind(stripCell(r[idxKind] ?? '')),
+        claimStatus: normalizeClaimStatus(stripCell(r[idxStatus] ?? '')),
         ...(fetchedUrl ? { fetchedUrl } : {}),
         ...(httpOk !== undefined ? { httpOk } : {}),
         ...(citedAsSpec !== undefined ? { citedAsSpec } : {}),
@@ -180,13 +184,14 @@ function parseAttributionTables(tables: readonly GfmTable[]): AttributionRow[] {
     const idxNote = t.headers.findIndex(h => h.includes('unchanged') || h.includes('note') || h.includes('rationale'));
     const idxEv = t.headers.findIndex(h => h.includes('evidence') || h.includes('source'));
     for (const r of t.rows) {
-      const decision = (r[idxDec] ?? '').replace(/`/g, '').trim();
+      const decision = stripCell(r[idxDec] ?? '');
       if (!decision) continue;
-      const changedRaw = idxChanged >= 0 ? (r[idxChanged] ?? '').trim().toLowerCase() : 'yes';
-      const changed = !/^(?:no|false|unchanged|0)$/.test(changedRaw);
-      const origin = (r[idxOrigin] ?? '').replace(/`/g, '').trim();
-      const unchangedNote = idxNote >= 0 ? (r[idxNote] ?? '').trim() : undefined;
-      const evidence = idxEv >= 0 ? (r[idxEv] ?? '').trim() : '';
+      const origin = stripCell(r[idxOrigin] ?? '');
+      const unchangedNote = idxNote >= 0 ? stripCell(r[idxNote] ?? '') : undefined;
+      const evidence = idxEv >= 0 ? stripCell(r[idxEv] ?? '') : '';
+      const changed = idxChanged >= 0
+        ? !/^(?:no|false|unchanged|0)$/.test(stripCell(r[idxChanged] ?? '').toLowerCase())
+        : !/unchanged\s*\(justified\)/i.test(unchangedNote ?? '');
       out.push({ decision, changed, origin, ...(unchangedNote ? { unchangedNote } : {}), evidence });
     }
   }
@@ -345,8 +350,17 @@ function handlePriorArtRecord(args: string[], outDir: string | undefined, json: 
   const ok = !args.includes('--failed');
   const httpStatusRaw = argVal(args, '--http-status');
   const httpStatus = httpStatusRaw !== undefined ? Number(httpStatusRaw) : undefined;
+  if (httpStatus !== undefined && (!Number.isFinite(httpStatus) || httpStatus < 0)) {
+    process.stderr.write('prior-art record: --http-status must be a non-negative number\n');
+    return EXIT.usage;
+  }
   const elapsedRaw = argVal(args, '--elapsed-ms');
-  const nowMs = elapsedRaw !== undefined ? snap.started_at_ms + Number(elapsedRaw) : Date.now();
+  const elapsedNum = elapsedRaw !== undefined ? Number(elapsedRaw) : undefined;
+  if (elapsedNum !== undefined && (!Number.isFinite(elapsedNum) || elapsedNum < 0)) {
+    process.stderr.write('prior-art record: --elapsed-ms must be a non-negative number\n');
+    return EXIT.usage;
+  }
+  const nowMs = elapsedNum !== undefined ? snap.started_at_ms + elapsedNum : Date.now();
   const tracker = PriorArtBudgetTracker.fromSnapshot(snap, () => nowMs);
   const decision = tracker.recordCall({
     kind,
@@ -378,7 +392,13 @@ function handlePriorArtPass(args: string[], outDir: string | undefined, json: bo
   if (!rationale.trim()) { process.stderr.write('prior-art pass needs --rationale "<why>"\n'); return EXIT.usage; }
   const snap = JSON.parse(fs.readFileSync(file, 'utf8')) as PriorArtBudgetSnapshot;
   const elapsedRaw = argVal(args, '--elapsed-ms');
-  const nowMs = elapsedRaw !== undefined ? snap.started_at_ms + Number(elapsedRaw) : Date.now();
+  const elapsedNum = elapsedRaw !== undefined ? Number(elapsedRaw) : undefined;
+  if (elapsedNum !== undefined && (!Number.isFinite(elapsedNum) || elapsedNum < 0)) {
+    process.stderr.write('prior-art pass: --elapsed-ms must be a non-negative number\n');
+    return EXIT.usage;
+  }
+  const nowMs = elapsedNum !== undefined ? snap.started_at_ms + elapsedNum : Date.now();
+  const wasTerminated = snap.terminated;
   const tracker = PriorArtBudgetTracker.fromSnapshot(snap, () => nowMs);
   const decision = tracker.recordPassInvariance({
     wouldFlip: flipRaw === 'yes',
@@ -389,12 +409,16 @@ function handlePriorArtPass(args: string[], outDir: string | undefined, json: bo
   writeSnapshot(outDir, tracker.toSnapshot(nowMs));
   const summary = tracker.summary(nowMs);
   syncRunState(outDir, { runtime: summary });
-  const lines = [`PRIOR_ART_INVARIANCE: ${summary.invariance_log[summary.invariance_log.length - 1] ?? ''}`, formatPriorArtBudgetLine(summary)];
-  if (decision.terminated && decision.stop_reason !== 'decision_invariant') {
-    lines.push(`PRIOR_ART_STOP: reason=${decision.stop_reason} escalate_forks=${summary.gate_forks_d.join(' | ') || 'none'}`);
+  const lines = [
+    ...(wasTerminated ? [] : [`PRIOR_ART_INVARIANCE: ${summary.invariance_log[summary.invariance_log.length - 1] ?? ''}`]),
+    formatPriorArtBudgetLine(summary),
+  ];
+  const refused = wasTerminated || (decision.terminated && decision.stop_reason !== 'decision_invariant');
+  if (refused) {
+    lines.push(`PRIOR_ART_STOP: reason=${decision.stop_reason ?? summary.stop_reason ?? 'terminated'} escalate_forks=${summary.gate_forks_d.join(' | ') || 'none'}`);
   }
   emitOut(json, lines, { decision, budget: summary });
-  return decision.terminated && decision.stop_reason !== 'decision_invariant' ? EXIT.refused : EXIT.ok;
+  return refused ? EXIT.refused : EXIT.ok;
 }
 
 function handlePriorArtCheck(args: string[], outDir: string | undefined, json: boolean): number {
@@ -408,12 +432,15 @@ function handlePriorArtCheck(args: string[], outDir: string | undefined, json: b
   return check.status === 'invalid' ? EXIT.refused : EXIT.ok;
 }
 
+type LockFn = <T>(out: string, fn: () => T, opts?: { steal?: boolean; waitMs?: number }) => T;
+
 /** Operational CLI entrypoint for `bin/gstack-autoplan prior-art <init|record|pass|check|status>`. */
-export function runPriorArtCommand(rawArgs: string[], json: boolean): number {
+export function runPriorArtCommand(rawArgs: string[], json: boolean, withLock?: LockFn): number {
   const sub = rawArgs[0];
   const args = rawArgs.slice(1);
   const outFlag = argVal(args, '--out');
   const outDir = outFlag ? path.resolve(outFlag) : undefined;
+  const locked = <T>(fn: () => T): T => (outDir && withLock ? withLock(outDir, fn, { waitMs: 15_000 }) : fn());
   if (!sub || sub === '--help' || sub === '-h') {
     process.stdout.write([
       'gstack-autoplan prior-art <init|record|pass|check|status> [flags]',
@@ -426,10 +453,10 @@ export function runPriorArtCommand(rawArgs: string[], json: boolean): number {
     return EXIT.ok;
   }
   try {
-    if (sub === 'init') return handlePriorArtInit(args, outDir, json);
-    if (sub === 'record') return handlePriorArtRecord(args, outDir, json);
-    if (sub === 'pass') return handlePriorArtPass(args, outDir, json);
-    if (sub === 'check') return handlePriorArtCheck(args, outDir, json);
+    if (sub === 'init') return locked(() => handlePriorArtInit(args, outDir, json));
+    if (sub === 'record') return locked(() => handlePriorArtRecord(args, outDir, json));
+    if (sub === 'pass') return locked(() => handlePriorArtPass(args, outDir, json));
+    if (sub === 'check') return locked(() => handlePriorArtCheck(args, outDir, json));
     if (sub === 'status') {
       if (!outDir) { process.stderr.write('prior-art status needs --out <dir>\n'); return EXIT.usage; }
       const summary = loadPriorArtRuntime(outDir);

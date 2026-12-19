@@ -93,8 +93,8 @@ export function classifyPriorArtNeed(inp: ClassifyPriorArtInput): PriorArtPlan {
   if (MULTI_SUBSYSTEM_RE.test(clean)) return mk('deep', 'multi_subsystem', novelty);
 
   const isMechanical = inp.crossfire.scale_signals.includes('mechanical_migration_cue') || MECHANICAL_SMALL_RE.test(clean);
-  if (noRisk && isMechanical && filesCount <= 5) return mk('skip', 'mechanical_small_no_risk', [], true);
-  if (noRisk && inp.crossfire.size_risk === 'large_narrow' && inp.crossfire.ambition === 'narrow' && isMechanical) {
+  if (noRisk && isMechanical && filesCount <= 5 && novelty.length === 0) return mk('skip', 'mechanical_small_no_risk', [], true);
+  if (noRisk && inp.crossfire.size_risk === 'large_narrow' && inp.crossfire.ambition === 'narrow' && isMechanical && novelty.length === 0) {
     return mk('skip', 'narrow_mechanical', [], true);
   }
   if (novelty.length > 0) return mk('standard', 'substantive_new_feature', novelty);
@@ -298,6 +298,10 @@ export class PriorArtBudgetTracker {
   recordPassInvariance(inp: { wouldFlip: boolean; rationale: string; openFork?: string; nowMs?: number }): ResearchCallDecision {
     const t = inp.nowMs ?? this.clock();
     this.lastAtMs = Math.max(this.lastAtMs, t);
+    if (this.terminated) {
+      if (inp.openFork?.trim()) this.openForks.add(inp.openFork.trim());
+      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
+    }
     this.passes += 1;
     this.invarianceLog.push(
       `Invariance check: would another pass flip a disposition, license constraint or architectural fork? ${inp.wouldFlip ? 'yes' : 'no'}, because ${inp.rationale.trim()}`,
@@ -407,7 +411,7 @@ export function validateVerificationRecords(records: readonly VerificationRecord
     if (r.sourceKind === 'search_snippet' && r.claimStatus === 'verified_live') {
       issues.push({ code: 'SNIPPET_NOT_VERIFIED_LIVE', subject: r.candidate, detail: 'search snippet is a lead only and cannot be labeled verified_live' });
     }
-    if (r.claimStatus === 'verified_live' && (!r.fetchedUrl || r.httpOk === false)) {
+    if (r.claimStatus === 'verified_live' && (!r.fetchedUrl || r.httpOk !== true)) {
       issues.push({ code: 'FAILED_FETCH_CLAIMED_VERIFIED', subject: r.candidate, detail: 'failed or missing fetch cannot be labeled verified_live; keep it visible as failed_fetch/unverified' });
     }
     if (r.sourceKind === 'pr_or_issue') {

@@ -611,7 +611,7 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
         '|---|---|---|---|---|---|---|',
         '| search-snippet-lead | search_snippet | verified_live | - | - | no | - |',
         '| closed-otel-pr | pr_or_issue | verified_live | https://api.github.com/repos/example/spec/pulls/5059 | 200 | yes | state=closed merged=false draft=false |',
-        '| stale-branch-lib | repo_license | verified_live | https://api.github.com/repos/example/lib | 200 | no | default_branch=main checked_branch=master license.spdx_id=GPL-2.0 |',
+        '| stale-branch-lib | repo_license | verified_live | https://api.github.com/repos/example/lib | 200 | no | default_branch=main checked_branch=master license.spdx_id=MIT |',
         '| vendor-timeout-doc | spec_or_doc | verified_live | https://example.org/doc | 504 | no | - |',
         '',
         '### Q4 Decision Attribution',
@@ -696,5 +696,115 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
     const promptText = fs.readFileSync(path.join(goodOut, `${runState.phase_order[0]}-native-prompt.md`), 'utf8');
     expect(promptText).toContain('SURFACED UNVERIFIED / FAILED SOURCES');
     expect(promptText).toContain('vendor-timeout-doc (failed_fetch)');
+  });
+});
+
+describe('Review-hardening regressions (termination guard, formatting cells, 3-col Q4, revise/escalation, lock & CLI validation)', () => {
+  test('9. recordPassInvariance refuses post-termination calls; invalid --elapsed-ms exits 2; pass_ceiling & prior-art status work cleanly', () => {
+    const t = new PriorArtBudgetTracker('standard', { nowMs: () => 1_000 });
+    expect(t.recordPassInvariance({ wouldFlip: false, rationale: 'all checked' }).stop_reason).toBe('decision_invariant');
+    const after = t.recordPassInvariance({ wouldFlip: true, rationale: 'late retry', openFork: 'd9: late fork' });
+    expect(after.allowed).toBe(false);
+    expect(after.terminated).toBe(true);
+    expect(after.stop_reason).toBe('decision_invariant');
+    expect(t.summary().passes).toBe(1);
+    expect(t.summary().gate_forks_d).toEqual(['d9: late fork']);
+
+    const planFile = writePlan(
+      'formatting-feature.md',
+      [
+        '# JSON Formatting Exporter',
+        '',
+        '## Implementation plan',
+        'Introduce a new exporter worker with JSON formatting and retry queues in src/exporter.ts and src/format.ts.',
+      ].join('\n'),
+    );
+    // Mechanical keyword "formatting" must NOT suppress substantive novelty!
+    const cls = runAutoplan(['classify', '--plan', planFile, '--json']);
+    expect(cls.status, cls.stderr).toBe(0);
+    expect(JSON.parse(cls.stdout).prior_art.tier).toBe('standard');
+
+    const outDir = path.join(TMP, 'pass-ceiling-run');
+    expect(runAutoplan(['prior-art', 'init', '--out', outDir, '--plan', planFile]).status).toBe(0);
+
+    // Invalid --elapsed-ms and --http-status return EXIT.usage (2)
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--elapsed-ms', 'abc']).status).toBe(2);
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--http-status', '-1']).status).toBe(2);
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'check', '--elapsed-ms', 'NaN']).status).toBe(2);
+
+    // 3 passes with --would-flip yes hit standard pass_ceiling (<=3) and exit 3 on 3rd; 4th also exits 3
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 1', '--elapsed-ms', '1000']).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 2', '--elapsed-ms', '2000']).status).toBe(0);
+    const hit3 = runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 3', '--open-fork', 'd4: schema version', '--elapsed-ms', '3000']);
+    expect(hit3.status).toBe(3);
+    expect(hit3.stdout).toContain('PRIOR_ART_STOP: reason=pass_ceiling');
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 4', '--elapsed-ms', '4000']).status).toBe(3);
+
+    const status = runAutoplan(['prior-art', 'status', '--out', outDir]);
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(pass_ceiling)');
+    expect(status.stdout).toContain('PRIOR_ART_FORKS: d4: schema version');
+  });
+
+  test('10. Backticked cells cannot bypass verification; 3-column Q4 table recognizes Unchanged (justified); revised Deep plan re-validates on next', () => {
+    const backtickPlan = writePlan(
+      'backtick-bypass-plan.md',
+      [
+        '# Session Revocation Engine',
+        '',
+        '## Implementation plan',
+        'Add backend auth token revocation worker touching src/auth/revoke.ts.',
+        '',
+        '## Prior art & build-vs-reuse',
+        '',
+        '### Live verification',
+        '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+        '|---|---|---|---|---|---|---|',
+        '| timed-out-doc | `spec_or_doc` | `verified_live` | `https://example.org/doc` | `504` | `no` | - |',
+        '| missing-http-doc | `spec_or_doc` | `verified_live` | `https://example.org/doc2` | - | `no` | - |',
+        '| unmerged-pr | `pr_or_issue` | `unmerged_proposal` | `https://api.github.com/repos/example/spec/pulls/9` | `200` | `yes` | `state=closed merged=false` |',
+      ].join('\n'),
+    );
+    const badCheck = runAutoplan(['prior-art', 'check', '--plan', backtickPlan]);
+    expect(badCheck.status).toBe(3);
+    expect(badCheck.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED subject="timed-out-doc"');
+    expect(badCheck.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED subject="missing-http-doc"');
+    expect(badCheck.stdout).toContain('PRIOR_ART_VIOLATION: code=UNMERGED_PROPOSAL_CITED_AS_SPEC subject="unmerged-pr"');
+
+    // 3-column Q4 table without explicit Changed column recognizes Unchanged (justified) as unchanged (0 external shifts)
+    const threeColPlan = writePlan(
+      'three-col-q4-plan.md',
+      [
+        '# Session Revocation Engine',
+        '',
+        '## Implementation plan',
+        'Add backend auth token revocation worker touching src/auth/revoke.ts.',
+        '',
+        '## Prior art & build-vs-reuse',
+        '',
+        'External decision shifts: 0',
+        '',
+        '### Q4 Decision Attribution',
+        '| Decision | Origin | Notes |',
+        '|---|---|---|',
+        '| Keep existing token expiry check | external primary source | Unchanged (justified): RFC 7009 confirms baseline invariant |',
+      ].join('\n'),
+    );
+    const okThreeCol = runAutoplan(['prior-art', 'check', '--plan', threeColPlan]);
+    expect(okThreeCol.status, okThreeCol.stderr).toBe(0);
+    expect(okThreeCol.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep verified_rows=0 attribution_rows=1 external_shifts=0 unchanged=1 issues=0');
+
+    // Revising an initialized Deep run with an invalid prior-art section is refused when next reopens the phase
+    const outRev = path.join(TMP, 'deep-revise-refusal');
+    expect(runAutoplan(['next', '--out', outRev, '--plan', threeColPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']).status).toBe(0);
+    // Replace active_plan with invalid table and clear phase snapshot to simulate phase reopen after revise
+    const statePath = path.join(outRev, 'run.json');
+    const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    fs.writeFileSync(st.active_plan, fs.readFileSync(backtickPlan, 'utf8') + '\n\n## Review record\n');
+    delete st.phases[st.phase_order[0]].snapshot;
+    fs.writeFileSync(statePath, JSON.stringify(st, null, 2));
+    const revNext = runAutoplan(['next', '--out', outRev]);
+    expect(revNext.status).toBe(3);
+    expect(revNext.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED');
   });
 });
