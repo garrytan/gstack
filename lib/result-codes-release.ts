@@ -778,4 +778,9 @@ export const RELEASE_RESULT_CODES = {
     summary: 'a completed /ship review row was logged without --finish <token>, so its reviewed tree cannot be verified',
     fix: 'pass --finish <REVIEW_START token> from gstack-review-log --start review (or pass-manifest.json log_starts) and rerun gstack-review-log',
   },
+  REVIEW_HYBRID_FINDINGS_REFUSED: {
+    anchor: 'review-hybrid-findings-refused', doc: 'crew/docs/troubleshooting.md',
+    summary: 'gstack-review-log received both --findings <file> and inline findings in the JSON payload; combining both creates a hybrid derived row that downstream gates reject',
+    fix: 'omit inline findings when passing --findings <file> (or drop --findings to log inline findings) and rerun with the preserved start token',
+  },
 } as const satisfies Record<string, ResultCode>;

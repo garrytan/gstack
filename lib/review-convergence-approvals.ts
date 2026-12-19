@@ -1,19 +1,16 @@
 /** Authoritative approval-mirror, findings resolution, and voice-row reconciliation helpers. */
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { branchKey } from "./approval-record";
-import { findingId } from "./branch-review-starts";
-import { deriveReviewStatus } from "./headless-artifacts";
-import { stampGateFindings } from "./review-evidence";
-import { isVerifiedOutsideDeferred } from "./review-outside-defer";
+import { classifyFindingOpenState, findingId, mapSeverity, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity } from "./review-finding-state";
 import { isAuthoritativeForChannel, isLabOriginatedRecord, validateApprovalSchemaVersion } from "./lab-provenance";
 import { isGstackActor } from "./ruled-notes";
 import { promoteCorroboratedStep9VoiceFindings, voiceClassFromLogRow } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
-import type { CaptainRoundAuthorization, Evidence, FindingSeverity as Severity, ReproducerType } from "./review-convergence-types";
+import type { CaptainRoundAuthorization, Evidence, ReproducerType } from "./review-convergence-types";
+export { classifyFindingOpenState, mapSeverity, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity };
 
 export const FUTURE_CLOCK_SKEW_MS = 5_000;
 export const MAX_APPROVAL_LEDGER_BYTES = 8 * 1024 * 1024;
@@ -428,59 +425,15 @@ export function verifyR4ApprovalMirror(
   };
 }
 
-const MAX_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
-const DERIVED_CHECK_KEYS = ["status", "issues_found", "findings_open", "unresolved", "critical_gaps", "findings_total"] as const;
 const NUMERIC_COUNT_KEYS = ["issues_found", "issues_open", "findings_open", "findings_fixed", "unresolved", "critical", "critical_gaps", "informational", "findings_total", "blocking_count"] as const;
 const VALID_REPRO_TYPES = new Set<ReproducerType>(["failing_regression_test", "deterministic_command", "trace_or_diff_proof", "none"]);
-const GATE_STAMP_KINDS = new Set(["unattended", "spawned", "headless"]);
 
 function isPlainObjLocal(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function isContainedLocal(rootDir: string, candidate: string): boolean {
-  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
 export function normText(v: unknown): string {
   return typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, " ") : "";
-}
-
-function matchDerivedFindings(
-  row: Record<string, unknown>,
-  findings: Array<Record<string, unknown>>,
-): Array<Record<string, unknown>> | null {
-  const rawKind = typeof row.session_kind === "string" ? row.session_kind.trim().toLowerCase() : undefined;
-  if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return null;
-  const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
-  const stamped = findings.map((r) => {
-    const copy = { ...r };
-    const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
-    if (hasG) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
-    return copy;
-  });
-  stampGateFindings(stamped, kind);
-  const derivedStamped = deriveReviewStatus(stamped) as unknown as Record<string, unknown>;
-  if (DERIVED_CHECK_KEYS.every((k) => row[k] === undefined || row[k] === derivedStamped[k])) return stamped;
-  return null;
-}
-
-const VERIFIED_CLOSED_DISPOSITIONS = new Set(["resolved", "fixed"]);
-
-export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
-  const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
-  const rawLow = rawTrim.toLowerCase();
-  const isExplicitP0 = rawLow === "p0" || (rawLow === "critical" && rawTrim !== "CRITICAL");
-  if (isExplicitP0) return { isBlocking: true, severity: "critical" };
-  const mapped = mapSeverity(item.severity, item.severity_tier);
-  if (mapped === "critical") return { isBlocking: true, severity: "critical" };
-  const isRawCrit = rawLow === "critical";
-  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
-  const explicitBlocking = item.blocking === true || hasGate || isRawCrit;
-  const isBlocking = explicitBlocking || (item.blocking !== false && mapped !== "advisory");
-  const severity: Severity | null = isRawCrit && mapped === "advisory" ? "high" : (isBlocking && mapped === "advisory" ? "medium" : mapped);
-  return { isBlocking, severity };
 }
 
 export interface ReconcileRoundLike {
@@ -494,7 +447,7 @@ export interface ReconcileVoiceLike {
   scopeDriftDetected?: boolean; riskEscalationDetected?: boolean; findings?: Array<Record<string, unknown>>;
 }
 
-export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[]): { ok: true } | { ok: false; reason: string } {
+export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voiceRows: ReconcileVoiceLike[], unavailableVoices: ReconcileVoiceLike[], opts?: { isStrictAncestor?: (ancestor: string, descendant: string) => boolean }): { ok: true } | { ok: false; reason: string } {
   const evalTreeOf = (x: { bindingState: string | null; startWtree: string | null; tree: string }, isVoice: boolean): string =>
     x.bindingState === "changed" && x.startWtree ? x.startWtree : (isVoice ? (x.startWtree || x.tree) : x.tree);
   const laterRoundOwnsTree = (idx: number, treeSha: string) => shipRounds.some((o, j) => j > idx && !o.readOnly && evalTreeOf(o, false) === treeSha);
@@ -523,7 +476,18 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     const uvFixHits = shipRounds.map((r, i) => ({ r, i })).filter(({ r, i }) => !r.readOnly && matchesRound(r, i, uv, true));
     if (uvFixHits.length === 0 && shipRounds.some((r, i) => r.readOnly && matchesRound(r, i, uv, false))) continue;
     const uvTree = evalTreeOf(uv, true);
-    const superseded = voiceRows.some((v) => v.idx > uv.idx && sameChannel(uv, v) && (uvFixHits.length > 0 ? uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true)) : (Boolean(uvTree && evalTreeOf(v, true) === uvTree) && shipRounds.some((r, i) => !r.readOnly && matchesRound(r, i, v, true)))));
+    const uvHead = (uv.head || uvFixHits.at(-1)?.r.head || "").toLowerCase();
+    const uvMaxIdx = uvFixHits.length > 0 ? Math.max(...uvFixHits.map(({ i }) => i)) : -1;
+    const supersededByDescendant = (v: ReconcileVoiceLike): boolean => shipRounds.some((r, i) => {
+      if (r.readOnly || !matchesRound(r, i, v, true)) return false;
+      const rHead = r.head.toLowerCase(), rTree = evalTreeOf(r, false);
+      if (!uvHead || !rHead || uvHead === rHead || !uvTree || !rTree || uvTree === rTree) return false;
+      return opts?.isStrictAncestor ? opts.isStrictAncestor(uvHead, rHead) : (uvMaxIdx >= 0 && i > uvMaxIdx);
+    });
+    const superseded = voiceRows.some((v) => v.idx > uv.idx && sameChannel(uv, v) && (
+      (uvFixHits.length > 0 ? uvFixHits.some(({ r, i }) => matchesRound(r, i, v, true)) : (Boolean(uvTree && evalTreeOf(v, true) === uvTree) && shipRounds.some((r, i) => !r.readOnly && matchesRound(r, i, v, true))))
+      || supersededByDescendant(v)
+    ));
     if (!superseded) return { ok: false, reason: "unavailable_authoritative_voice_row" };
   }
   for (const v of voiceRows) {
@@ -543,176 +507,11 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
   return { ok: true };
 }
 
-export function classifyFindingOpenState(item: Record<string, unknown>, outsideDiff?: (p: string) => boolean): { isOpen: boolean; isClosed: boolean; isReopened: boolean; isReg: boolean } {
-  const act = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
-  const st = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
-  const disp = typeof item.disposition === "string" ? item.disposition.trim().toLowerCase() : "";
-  const isReopened = item.reopened === true || st === "reopened" || act === "reopened";
-  const isReg = item.is_regression === true || st === "new_regression";
-  const explicitOpen = st === "open" || act === "open" || disp === "open";
-  const inPassUnverifiedFix = act === "auto-fixed" || act === "fixed";
-  const hasGate = (typeof item.gate === "string" && item.gate.trim().length > 0) || (typeof item.gate_id === "string" && item.gate_id.trim().length > 0);
-  const stClosed = st === "verified_closed" || st === "closed" || st === "resolved" || st === "fixed";
-  const isRestoredGate = act === "restored" && typeof item.gate === "string" && item.gate.trim().length > 0 && item.actor === "interactive" && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!st || stClosed);
-  if (hasGate) return { isOpen: !(!isReopened && !isReg && isRestoredGate), isClosed: !isReopened && !isReg && isRestoredGate, isReopened, isReg };
-  const isOutsideDef = act === "deferred" && (!disp || disp === "deferred") && (!st || st === "deferred") && isVerifiedOutsideDeferred(item, outsideDiff);
-  const allClosed = (Boolean(st) || Boolean(disp) || Boolean(act)) && (!st || stClosed) && (!disp || VERIFIED_CLOSED_DISPOSITIONS.has(disp)) && (!act || act === "closed" || act === "resolved");
-  const isClosed = !isReopened && !isReg && !explicitOpen && !inPassUnverifiedFix && (allClosed || isOutsideDef);
-  return { isOpen: !isClosed, isClosed, isReopened, isReg };
-}
-
 export function isValidSkippedVoiceRow(row: Record<string, unknown>): boolean {
   if (row.scope_drift_detected === true || row.risk_escalation_detected === true) return false;
   if (typeof row.findings_file === "string" && row.findings_file.trim().length > 0) return false;
   if (row.findings !== undefined && (!Array.isArray(row.findings) || row.findings.length > 0)) return false;
   return NUMERIC_COUNT_KEYS.every((k) => row[k] === undefined || row[k] === 0);
-}
-
-function validateClaimedInlineFindings(row: Record<string, unknown>, list: Array<Record<string, unknown>>): boolean {
-  let recordedTotal = 0;
-  let openTotal = 0;
-  let openBlocking = 0;
-  let allCrit = 0;
-  let openCrit = 0;
-  for (const item of list) {
-    const isOpen = classifyFindingOpenState(item).isOpen;
-    const hasRec = isOpen
-      || (typeof item.disposition === "string" && item.disposition.trim().length > 0)
-      || (typeof item.action === "string" && item.action.trim().length > 0)
-      || (typeof item.status === "string" && item.status.trim().length > 0);
-    if (hasRec) recordedTotal += 1;
-    const { isBlocking, severity } = resolveFindingBlockingAndSeverity(item);
-    const rawTrim = typeof item.severity === "string" ? item.severity.trim().replace(/^\[|\]$/g, "") : "";
-    const isCrit = severity === "critical" || rawTrim === "CRITICAL" || rawTrim.toLowerCase() === "p0";
-    if (isCrit) allCrit += 1;
-    if (!isOpen) continue;
-    openTotal += 1;
-    if (!isBlocking) continue;
-    openBlocking += 1;
-    if (isCrit) openCrit += 1;
-  }
-  if (typeof row.findings_total === "number" && row.findings_total > list.length) return false;
-  if (typeof row.issues_found === "number" && row.issues_found > recordedTotal) return false;
-  if (typeof row.findings_open === "number" && row.findings_open > openTotal) return false;
-  if (typeof row.unresolved === "number" && row.unresolved > openTotal) return false;
-  if (typeof row.blocking_count === "number" && row.blocking_count > openBlocking) return false;
-  if (typeof row.critical === "number" && row.critical > allCrit) return false;
-  if (typeof row.critical_gaps === "number" && row.critical_gaps > openCrit) return false;
-  const rowStatus = String(row.status).trim().toLowerCase();
-  if (rowStatus !== "clean" && rowStatus !== "passed" && recordedTotal === 0) return false;
-  return true;
-}
-
-function validateRowNumericFields(row: Record<string, unknown>): boolean {
-  if (typeof row.status !== "string" || !row.status.trim()) return false;
-  for (const key of NUMERIC_COUNT_KEYS) {
-    if (row[key] === undefined) continue;
-    const val = row[key];
-    if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return false;
-  }
-  return true;
-}
-
-export function resolveAuthoritativeRowFindings(
-  row: Record<string, unknown>,
-  stateRoot: string,
-  cwd: string,
-): { ok: true; findings: Array<Record<string, unknown>> } | { ok: false; reason: string } {
-  if (!validateRowNumericFields(row)) return { ok: false, reason: "review_row_invalid_status_or_counts" };
-  if (row.findings_file !== undefined && row.findings_file !== null) {
-    if (typeof row.findings_file !== "string" || !row.findings_file.trim()) return { ok: false, reason: "findings_file_invalid" };
-    if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
-    if (Array.isArray(row.findings) && row.findings.length > 0) return { ok: false, reason: "hybrid_derived_findings_row" };
-    const rawFp = row.findings_file.trim();
-    const isAbs = path.isAbsolute(rawFp);
-    const filePath = isAbs ? path.resolve(rawFp) : path.resolve(cwd, rawFp);
-    const allowedRoots = isAbs ? [stateRoot, cwd, os.tmpdir()] : [cwd];
-    if (!allowedRoots.some((r) => isContainedLocal(r, filePath))) return { ok: false, reason: "findings_file_escapes_roots" };
-    let st: fs.Stats;
-    try { st = fs.lstatSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FINDINGS_FILE_BYTES) return { ok: false, reason: "findings_file_symlink_or_oversize" };
-    try {
-      const real = fs.realpathSync(filePath);
-      if (!allowedRoots.some((r) => { try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; } })) return { ok: false, reason: "findings_file_escapes_roots" };
-    } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    let rawBuf: Buffer;
-    try { rawBuf = fs.readFileSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    if (row.findings_sha256 !== undefined) {
-      if (typeof row.findings_sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(row.findings_sha256.trim())) return { ok: false, reason: "findings_file_digest_invalid" };
-      if (createHash("sha256").update(rawBuf).digest("hex") !== row.findings_sha256.trim().toLowerCase()) return { ok: false, reason: "findings_file_digest_mismatch" };
-    }
-    const rows: Array<Record<string, unknown>> = [];
-    for (const line of rawBuf.toString("utf8").split("\n")) {
-      if (!line.trim()) continue;
-      let parsed: unknown;
-      try { parsed = JSON.parse(line); } catch { return { ok: false, reason: "findings_file_malformed" }; }
-      if (!isPlainObjLocal(parsed)) return { ok: false, reason: "findings_file_malformed" };
-      rows.push(parsed);
-    }
-    const matched = matchDerivedFindings(row, rows);
-    if (!matched) return { ok: false, reason: "findings_file_derived_mismatch" };
-    return { ok: true, findings: matched.map(({ _voice_class: _d1, voice_class: _d2, voice: _d3, ...rest }) => rest) };
-  }
-  if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) return { ok: false, reason: "orphan_findings_sha256" };
-  if (typeof row.findings === "number" && Number.isInteger(row.findings) && row.findings >= 0 && row.findings <= 200 && row.status_source !== "derived" && (row.via === null || row.via === undefined || row.via === "ship")) {
-    const stLow = typeof row.status === "string" ? row.status.trim().toLowerCase() : "";
-    const gateLow = typeof row.gate === "string" ? row.gate.trim().toLowerCase() : "";
-    const critClaim = Math.max(Number(row.critical ?? 0), Number(row.critical_gaps ?? 0));
-    const claimedMinOpen = Math.max(critClaim, Number(row.findings_open ?? 0), Number(row.issues_open ?? 0), Number(row.unresolved ?? 0), Number(row.blocking_count ?? 0));
-    const fixed = typeof row.findings_fixed === "number" && Number.isInteger(row.findings_fixed) && row.findings_fixed >= 0 ? Math.min(row.findings_fixed, row.findings) : 0;
-    const openCount = row.findings - fixed;
-    const hasBlockingClaim = claimedMinOpen > 0 || Number(row.issues_found ?? 0) > 0 || Number(row.findings_total ?? 0) > 0;
-    const isCleanScalar = !hasBlockingClaim && (stLow === "clean" || stLow === "passed" || (stLow === "completed" && (gateLow === "passed" || row.converged === true)));
-    if (isCleanScalar) return { ok: true, findings: [] };
-    if (row.via !== "ship" && (row.skill === undefined || row.skill === "review") && openCount > 0 && openCount >= claimedMinOpen && critClaim <= openCount) return { ok: true, findings: Array.from({ length: openCount }, (_, i) => ({ finding_id: `legacy-preupgrade-${i + 1}`, root_cause_id: `legacy-preupgrade-finding-${i + 1}`, path: "legacy-preupgrade", severity: i < critClaim ? "critical" : "high", blocking: true, status: "open", action: "open", _legacy_scalar: true, summary: `legacy pre-upgrade blocking finding #${i + 1}` })) };
-  } else if (row.findings !== undefined) {
-    if (!Array.isArray(row.findings)) return { ok: false, reason: "review_row_findings_not_array" };
-    const list: Array<Record<string, unknown>> = [];
-    for (const item of row.findings) {
-      if (!isPlainObjLocal(item)) return { ok: false, reason: "review_row_finding_not_object" };
-      const { _voice_class: _d1, voice_class: _d2, voice: _d3, ...clean } = item;
-      list.push(clean);
-    }
-    if (list.length > 0) {
-      if (row.status_source === "derived") {
-        const matched = matchDerivedFindings(row, list);
-        if (!matched) return { ok: false, reason: "review_row_derived_mismatch" };
-        return { ok: true, findings: matched };
-      }
-      if (!validateClaimedInlineFindings(row, list)) return { ok: false, reason: "review_row_claimed_counts_mismatch" };
-      return { ok: true, findings: list };
-    }
-  }
-  if (row.status_source === "derived") {
-    const matched = matchDerivedFindings(row, []);
-    if (!matched) return { ok: false, reason: "review_row_derived_mismatch" };
-  }
-  const claimedOpen = Number(row.issues_found ?? 0) > 0 || Number(row.issues_open ?? 0) > 0 || Number(row.findings_open ?? 0) > 0 || Number(row.unresolved ?? 0) > 0 || Number(row.critical ?? 0) > 0 || Number(row.critical_gaps ?? 0) > 0 || Number(row.findings_total ?? 0) > 0 || Number(row.blocking_count ?? 0) > 0
-    || (typeof row.status !== "string" || !["clean", "passed"].includes(row.status.trim().toLowerCase()));
-  if (claimedOpen) return { ok: false, reason: "review_row_missing_findings_payload" };
-  return { ok: true, findings: [] };
-}
-
-export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
-  if (typeof tierOverride === "string" && tierOverride.trim()) {
-    const t = tierOverride.trim().replace(/^\[|\]$/g, "").toLowerCase();
-    if (t === "critical" || t === "p0") return "critical";
-    if (t === "high" || t === "p1") return "high";
-    if (t === "medium" || t === "p2") return "medium";
-    if (t === "low" || t === "p3") return "low";
-    if (t === "informational" || t === "advisory" || t === "info" || t === "nit") return "advisory";
-    return null;
-  }
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim().replace(/^\[|\]$/g, "");
-  if (trimmed === "CRITICAL") return "high";
-  const s = trimmed.toLowerCase();
-  if (s === "critical" || s === "p0") return "critical";
-  if (s === "high" || s === "p1") return "high";
-  if (s === "medium" || s === "p2") return "medium";
-  if (s === "low" || s === "p3") return "low";
-  if (s === "informational" || s === "advisory" || s === "info" || s === "nit") return "advisory";
-  return null;
 }
 
 export function mapFindingEvidence(

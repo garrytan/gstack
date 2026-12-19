@@ -15,6 +15,7 @@ import {
   deferredRecord, isBlocking, kindOf, locusOf, mapStateMatrixOutput, parseHunks, raisedBy, renderDeferredSection, reviewLoopLine, scopeFindings, scopeLine, summarizeReviewLoop,
   UNTESTED_CELL, type ScopedFinding, type ScopeFinding,
 } from '../lib/review-scope';
+import { reconcileScannedVoiceRows, type ReconcileRoundLike, type ReconcileVoiceLike } from '../lib/review-convergence-approvals';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -511,4 +512,68 @@ describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
     expect(JSON.parse(p1.out).findings.map((x: ScopedFinding) => `${x.fingerprint}=${x.locus}`)).toEqual([
       'src/auth.ts:10:logic=diff', 'src/auth.ts:25:logic=outside', 'results/trials.jsonl:3:data=diff']);
   }, 120_000);
+});
+
+describe('reconcileScannedVoiceRows historical ancestor unavailability supersession', () => {
+  const H1 = '1'.repeat(40), T1 = 'a'.repeat(40);
+  const H2 = '2'.repeat(40), T2 = 'b'.repeat(40);
+  const H3 = '3'.repeat(40), T3 = 'c'.repeat(40);
+  const mkRound = (head: string, tree: string, pass: number, readOnly = false): ReconcileRoundLike => ({
+    head, tree, startWtree: tree, endWtree: tree, bindingState: 'verified', pass, readOnly, findings: [],
+  });
+  const mkVoice = (idx: number, head: string, tree: string, overrides: Partial<ReconcileVoiceLike> = {}): ReconcileVoiceLike => ({
+    idx, skill: 'codex-review', head, tree, startWtree: tree, endWtree: tree, bindingState: 'verified',
+    pass: null, source: 'codex', outsideProvider: 'codex', outsideStatus: 'completed', completed: true, findings: [], ...overrides,
+  });
+
+  test('supersedes historical ancestor unavailability when a later completed same-channel voice lands on a strict descendant with a new tree', () => {
+    const rounds = [mkRound(H1, T1, 1), mkRound(H2, T2, 2)];
+    const unavailable = [mkVoice(1, H1, T1, { outsideStatus: 'unavailable' })];
+    const voices = [mkVoice(2, H2, T2, { outsideStatus: 'completed' })];
+    const res = reconcileScannedVoiceRows(rounds, voices, unavailable, { isStrictAncestor: (a, d) => a === H1 && d === H2 });
+    expect(res).toEqual({ ok: true });
+    expect(rounds[1]!.completedVoices?.has('outside-voice')).toBe(true);
+  });
+
+  test('stays fail-closed when unavailability is on HEAD, same tree, readOnly descendant, different channel, or non-ancestor', () => {
+    // 1. Unavailable on HEAD (H2) with no later same-channel voice
+    expect(reconcileScannedVoiceRows(
+      [mkRound(H1, T1, 1), mkRound(H2, T2, 2)],
+      [mkVoice(1, H1, T1)],
+      [mkVoice(2, H2, T2, { outsideStatus: 'unavailable' })],
+      { isStrictAncestor: (a, d) => a === H1 && d === H2 },
+    )).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+
+    // 2. Descendant is same tree (T1 === T1)
+    expect(reconcileScannedVoiceRows(
+      [mkRound(H1, T1, 1), mkRound(H2, T1, 2)],
+      [mkVoice(2, H2, T1)],
+      [mkVoice(1, H1, T1, { outsideStatus: 'unavailable' })],
+      { isStrictAncestor: (a, d) => a === H1 && d === H2 },
+    )).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+
+    // 3. Descendant round is readOnly
+    expect(reconcileScannedVoiceRows(
+      [mkRound(H1, T1, 1), mkRound(H2, T2, 2, true)],
+      [mkVoice(2, H2, T2)],
+      [mkVoice(1, H1, T1, { outsideStatus: 'unavailable' })],
+      { isStrictAncestor: (a, d) => a === H1 && d === H2 },
+    )).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+
+    // 4. Different voice channel completed on descendant (native vs outside-voice)
+    expect(reconcileScannedVoiceRows(
+      [mkRound(H1, T1, 1), mkRound(H2, T2, 2)],
+      [mkVoice(2, H2, T2, { skill: 'adversarial-review', source: 'in-host', outsideProvider: null, outsideStatus: null })],
+      [mkVoice(1, H1, T1, { outsideStatus: 'unavailable' })],
+      { isStrictAncestor: (a, d) => a === H1 && d === H2 },
+    )).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+
+    // 5. Non-ancestor commit (H3 not descendant of H1)
+    expect(reconcileScannedVoiceRows(
+      [mkRound(H1, T1, 1), mkRound(H3, T3, 2)],
+      [mkVoice(2, H3, T3)],
+      [mkVoice(1, H1, T1, { outsideStatus: 'unavailable' })],
+      { isStrictAncestor: () => false },
+    )).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+  });
 });

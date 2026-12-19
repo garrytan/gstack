@@ -12,7 +12,9 @@ import { branchKey } from './approval-record';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
-import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
+import { isOpenFinding } from './headless-artifacts';
+import { hydrateRowFindings, isRank4Severity } from './review-finding-state';
+import { isAncestorCached } from './review-stop-clearing';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
@@ -41,7 +43,6 @@ const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);
 const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
 const RULABLE_ACTIONS = new Set(['open', 'skipped', 'noted', 'deferred']);
 const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
-const DERIVED_COMPARE_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps', 'findings_total', 'findings_open', 'findings_resolved'] as const;
 const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/;
 const OPAQUE_PASS_DIR = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
@@ -64,8 +65,7 @@ const safeBaseRef = (raw: unknown): string | undefined => {
   if (!afterOrigin || afterOrigin.startsWith('-')) return undefined;
   return s;
 };
-const ancestor = (repoRoot: string, a: string, d: string) =>
-  a.toLowerCase() === d.toLowerCase() || git(repoRoot, ['merge-base', '--is-ancestor', '--end-of-options', a, d]) !== null;
+const ancestor = (repoRoot: string, a: string, d: string) => isAncestorCached(repoRoot, a, d);
 const strictlyNotAncestor = (repoRoot: string, a: string, d: string): boolean =>
   a.toLowerCase() !== d.toLowerCase()
   && spawnSync('git', ['merge-base', '--is-ancestor', '--end-of-options', a, d], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 }).status === 1;
@@ -99,7 +99,6 @@ const guardedFilesUnchanged = (
 };
 const findingsOf = (r: Row): Row[] => (Array.isArray(r?.findings) ? r.findings.filter((f: unknown) => !!f && typeof f === 'object' && !Array.isArray(f)) : []);
 const nameOf = (b: OpenBlocker) => (typeof b === 'string' ? b : b.id);
-const isRank4 = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 const isKnownBelowFloorSeverity = (s: unknown): boolean =>
   typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 const isNonBlockingAllowedSeverity = (s: unknown): boolean =>
@@ -353,37 +352,17 @@ function derivedFindingsOpenOrUnreadable(
   resolveGateDisps?: GateResolver,
   hydratedInline?: readonly Row[],
 ): boolean {
-  if (typeof r.findings_file !== 'string' || !r.findings_file.trim()) return true;
-  let read: ReturnType<typeof readJsonl>;
-  try { read = readJsonl(r.findings_file); }
-  catch { return true; }
-  if (read.errors.length > 0) return true;
-  const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object' && !Array.isArray(f));
-  if (rows.length !== read.rows.length) return true;
-  const stamped = rows.map(f => {
-    if (!isGateFinding(f)) return f;
-    if (typeof f.gate === 'string' && f.gate.length > 0) {
-      const copy: Row = { ...f, actor: 'unattended', action: 'open' };
-      delete copy.reason;
-      return copy;
-    }
-    return { ...f, action: 'open' };
-  });
-  const derived = deriveReviewStatus(stamped);
-  for (const key of DERIVED_COMPARE_KEYS) {
-    if (r[key] !== undefined && r[key] !== null && r[key] !== derived[key]) return true;
-  }
-  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4(f.severity)).length) return true;
+  const h = hydrateRowFindings(r, { enforceContainment: false, allowHydratedFrom: hydratedInline !== undefined });
+  if (!h.ok) return true;
+  const stamped = h.findings as Row[];
+  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4Severity(f.severity)).length) return true;
   const verifiedGates = resolveGateDisps?.(stamped);
-  if (hydratedInline !== undefined) {
-    if (hydratedInline.length !== stamped.length
-      || !stamped.every((stampedRow, i) => hydratedMatchesStampedRow(hydratedInline[i]!, stampedRow, verifiedGates))) return true;
-  }
+  if (hydratedInline !== undefined && (hydratedInline.length !== stamped.length
+    || !stamped.every((stampedRow, i) => hydratedMatchesStampedRow(hydratedInline[i]!, stampedRow, verifiedGates)))) return true;
   const ruledFps = resolveRuledFps?.(stamped);
   if (stamped.some(f => isOpenFindingItem(f, verifiedGates, getOutsideDiff, true, ruledFps))) return true;
   const hasClearedOpen = stamped.some(f => isOpenFinding(f) && (!isNonBlockingInformationalNote(f) || isRuledByOwner(f, ruledFps, true)));
-  if ((derived.status !== 'clean' || derived.findings_open > 0) && !hasClearedOpen) return true;
-  return false;
+  return (h.derived.status !== 'clean' || Number(h.derived.findings_open ?? 0) > 0) && !hasClearedOpen;
 }
 
 function rowHasOpenBlocker(
@@ -425,7 +404,7 @@ function rowHasOpenBlocker(
       && !isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps))
     : [];
   const approvedCount = approvedItems.length;
-  const approvedCritCount = approvedItems.filter(f => isRank4(f.severity)).length;
+  const approvedCritCount = approvedItems.filter(f => isRank4Severity(f.severity)).length;
   if (typeof r.findings_open === 'number' && r.findings_open > approvedCount) return true;
   if (Number(r.unresolved ?? 0) > approvedCount || Number(r.critical_gaps ?? 0) > approvedCritCount) return true;
   const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
@@ -436,7 +415,7 @@ function rowHasOpenBlocker(
     if (typeof r.issues_found === 'number' && r.issues_found > fixed) return true;
   } else {
     if (typeof r.issues_found === 'number' && r.issues_found > ownFindings.length) return true;
-    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isRank4(f.severity)).length) return true;
+    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isRank4Severity(f.severity)).length) return true;
   }
   if (st === 'issues_found' && ownFindings.length === 0) return true;
   return false;

@@ -7,7 +7,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { deriveReviewStatus, readJsonl } from './headless-artifacts';
+import { readJsonl } from './headless-artifacts';
+import { hydrateRowFindings } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { classifyPath } from './review-depth';
 import { forbiddenPath } from './review-fetch';
@@ -141,6 +142,14 @@ function canonicalJson(v: unknown, stripDisp = false): string {
   return `{${Object.keys(rec).filter(k => !(stripDisp && k === 'disposition')).sort().map(k => `${JSON.stringify(k)}:${canonicalJson(rec[k])}`).join(',')}}`;
 }
 
+function isZeroBlockerDiskRow(f: unknown): f is Row {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
+  const rec = f as Row, fAct = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : '';
+  if (isReopenedFinding(rec) || isGateFinding(rec) || rec.blocking === true || fAct === 'open') return false;
+  const r = rank(rec.severity);
+  return r !== null && r < 4;
+}
+
 function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirReal?: string): Row[] | null {
   const real = resolveSafeFile(file, runDirReal);
   if (!real) return null;
@@ -152,17 +161,11 @@ function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirR
       const line = raw.trim();
       if (!line) continue;
       const f = JSON.parse(line);
-      if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-      const fAct = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-      if (isReopenedFinding(f) || isGateFinding(f) || f.blocking === true || fAct === 'open') return null;
-      const r = rank(f.severity);
-      if (r === null || r >= 4) return null;
-      rows.push(f as Row);
+      if (!isZeroBlockerDiskRow(f)) return null;
+      rows.push(f);
     }
     return rows;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string, runDirReal?: string): boolean {
@@ -218,40 +221,18 @@ export function mergedFileHasReopenedOrGate(file: string, quarantined?: Readonly
 }
 
 export function isVerifiedDerivedZeroBlockerRow(row: Row, runDirReal?: string): boolean {
-  if (row.status_source !== 'derived') return false;
-  if (typeof row.findings_file !== 'string' || !row.findings_file) return false;
-  if (typeof row.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.findings_sha256)) return false;
   if (!isZeroCount(row.critical) || !isZeroCount(row.blocking_found) || !isZeroCount(row.unrecorded)) return false;
   if (row.findings !== undefined && !Array.isArray(row.findings)) return false;
-  const fileRows = readVerifiedZeroBlockerRows(row.findings_file, row.findings_sha256, runDirReal);
-  if (!fileRows) return false;
-  try {
-    const derived = deriveReviewStatus(fileRows);
-    if (derived.critical_gaps !== 0) return false;
-    if (row.status !== undefined && row.status !== derived.status) return false;
-    if (row.findings_total !== undefined && row.findings_total !== derived.findings_total) return false;
-    if (row.findings_open !== undefined && row.findings_open !== derived.findings_open) return false;
-    if (row.findings_resolved !== undefined && row.findings_resolved !== derived.findings_resolved) return false;
-    if (row.unresolved !== undefined && row.unresolved !== derived.unresolved) return false;
-    if (row.issues_found !== undefined && row.issues_found !== derived.issues_found) return false;
-    if (row.critical_gaps !== undefined && row.critical_gaps !== derived.critical_gaps) return false;
-    if (Array.isArray(row.findings)) {
-      const isHydrated = typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
-      if (isHydrated) {
-        if (row.findings.length !== fileRows.length) return false;
-        for (let i = 0; i < fileRows.length; i++) {
-          const rf = row.findings[i];
-          if (!rf || typeof rf !== 'object' || Array.isArray(rf)) return false;
-          if (canonicalJson(rf) !== canonicalJson(fileRows[i], !('disposition' in rf))) return false;
-        }
-      } else if (row.findings.some((f: Row) => isOpenFindingEntry(f, false))) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
+  if (typeof row.findings_file !== 'string' || !resolveSafeFile(row.findings_file, runDirReal)) return false;
+  const h = hydrateRowFindings(row, { enforceContainment: false, allowHydratedFrom: true, requireSha256: true });
+  if (!h.ok || h.derived.critical_gaps !== 0 || !h.findings.every(isZeroBlockerDiskRow)) return false;
+  if (Array.isArray(row.findings) && typeof row.findings_from === 'string' && row.findings_from === row.findings_file) {
+    return row.findings.length === h.findings.length && h.findings.every((f, i) => {
+      const rf = row.findings[i];
+      return !!rf && typeof rf === 'object' && !Array.isArray(rf) && canonicalJson(rf) === canonicalJson(f, !('disposition' in rf));
+    });
   }
+  return true;
 }
 
 export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {

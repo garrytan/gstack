@@ -12,7 +12,9 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { branchRoundsPath, readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { ReviewLogError, bindReview, deriveFromFindings, reviewFreshness } from '../lib/review-evidence';
+import { hydrateRowFindings } from '../lib/review-finding-state';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-review-log');
@@ -217,5 +219,131 @@ describe('lib: deriveFromFindings, bindReview order and reviewFreshness', () => 
     expect(reviewFreshness({ ...base, status: 'clean', findings_open: 1, issues_found: 1 }, w)?.status).toBe('UNVERIFIED');
     expect(reviewFreshness({ ...base, status: 'clean', findings_open: 0, critical: 1 }, w)?.status).toBe('UNVERIFIED');
     expect(reviewFreshness({ ...base, skill: 'codex-review', status: 'clean', findings_open: 0, findings: 2, findings_fixed: 1 }, w)?.status).toBe('UNVERIFIED');
+  });
+});
+
+describe('write-time hybrid findings refusal, clean --findings round-trip, and tamper fail-closed (#5630/#5633)', () => {
+  test('gstack-review-log refuses non-empty or non-array inline findings alongside --findings without consuming the start token, and strips empty findings:[]', () => {
+    const cleanFile = findings([
+      { id: 'p1/specialist-batched#1', fingerprint: 'src/a.ts:10:logic', severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'fixed' },
+    ], 'clean-fixed.jsonl');
+    const startDir = path.join(home, 'hybrid-starts', '.review-starts');
+    fs.mkdirSync(startDir, { recursive: true });
+    const token = '88888888-2222-3333-4444-555555555555';
+    const w = 'a'.repeat(40);
+    const tokenPath = path.join(startDir, `${token}.json`);
+    fs.writeFileSync(tokenPath, JSON.stringify({ skill: 'review', repo: '/r', branch: 'feat/hybrid', wtree: w, started_at: new Date().toISOString() }));
+    const env = { GSTACK_REVIEW_DIR: path.join(home, 'hybrid-starts'), GSTACK_REVIEW_REPO: '/r', GSTACK_REVIEW_BRANCH: 'feat/hybrid', GSTACK_STAMP_WTREE: w };
+
+    // Non-empty inline findings with --findings fails closed with REVIEW_HYBRID_FINDINGS_REFUSED and preserves the token
+    expect(() => bindReview(
+      { skill: 'review', via: 'ship', completed: true, converged: true, findings: [{ id: 'p1/specialist-batched#1', severity: 'CRITICAL', action: 'fixed' }] },
+      token, env, cleanFile,
+    )).toThrow('REVIEW_HYBRID_FINDINGS_REFUSED');
+    expect(fs.existsSync(tokenPath)).toBe(true);
+
+    // Non-array inline findings with --findings also fails closed
+    expect(() => deriveFromFindings({ skill: 'review', findings: 1 }, cleanFile)).toThrow('REVIEW_HYBRID_FINDINGS_REFUSED');
+
+    // Empty findings:[] is stripped cleanly and consumes the preserved start token
+    const bound = bindReview({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, findings: [] }, token, env, cleanFile);
+    expect(bound.status).toBe('clean');
+    expect(bound.status_source).toBe('derived');
+    expect(bound.findings).toBeUndefined();
+    expect(bound.findings_file).toBe(cleanFile);
+    expect(fs.existsSync(tokenPath)).toBe(false);
+  });
+
+  test('clean --findings row round-trips end-to-end across review-log, review-read, readBranchRoundSummary, and review-scope summary, while tampered files fail closed', () => {
+    const repo = path.join(home, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' } });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    git('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 1;\n');
+    git('add', '.'); git('commit', '-qm', 'seed');
+    git('checkout', '-qb', 'feat/derived-roundtrip');
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n');
+    git('add', '.'); git('commit', '-qm', 'feat: update v');
+
+    const env = { ...process.env, GSTACK_HOME: home, GSTACK_STATE_ROOT: home };
+    const runBinLocal = (binName: string, args: string[]) =>
+      spawnSync(path.join(ROOT, 'bin', binName), args, { cwd: repo, encoding: 'utf8', timeout: 60_000, env });
+
+    const cleanFindingsFile = path.join(home, 'derived-clean.jsonl');
+    const cleanFinding = {
+      schema_version: 1, run: 'r1', phase: 'review', voice: 'native',
+      id: 'p1/specialist-batched#1', ledger_id: 'p1/specialist-batched#1', fingerprint: 'app.ts:1:logic',
+      path: 'app.ts', line: 1, severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'fixed',
+      raised_by: 'specialist-batched', locus: 'diff', title: 'fixed issue',
+    };
+    fs.writeFileSync(cleanFindingsFile, JSON.stringify(cleanFinding) + '\n');
+
+    const since = new Date(Date.now() - 5_000).toISOString();
+    const startRes = runBinLocal('gstack-review-log', ['--start', 'review']);
+    expect(startRes.status, startRes.stderr).toBe(0);
+    const token = startRes.stdout.trim();
+
+    // CLI write-time hybrid check
+    const hybridCli = runBinLocal('gstack-review-log', [
+      '--findings', cleanFindingsFile, '--finish', token,
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, findings: [cleanFinding] }),
+    ]);
+    expect(hybridCli.status).toBe(1);
+    expect(hybridCli.stderr).toContain('REVIEW_HYBRID_FINDINGS_REFUSED');
+
+    // Clean write using the preserved start token
+    const logRes = runBinLocal('gstack-review-log', [
+      '--findings', cleanFindingsFile, '--finish', token,
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true, timestamp: new Date().toISOString() }),
+    ]);
+    expect(logRes.status, logRes.stderr).toBe(0);
+
+    // gstack-review-read hydrates clean derived rows, strips f.disposition, and keeps CURRENT freshness
+    const parseReviewReadRows = (out: string) =>
+      out.split('\n---CONFIG---')[0]!.trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const readRes = runBinLocal('gstack-review-read', []);
+    expect(readRes.status, readRes.stderr).toBe(0);
+    const rows = parseReviewReadRows(readRes.stdout);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('clean');
+    expect(rows[0].findings_from).toBe(cleanFindingsFile);
+    expect(rows[0].findings).toHaveLength(1);
+    expect(rows[0].findings[0].disposition).toBeUndefined();
+    expect(rows[0].review_freshness?.status).toBe('CURRENT');
+
+    // readBranchRoundSummary reads clean exact-head evidence
+    const summary = readBranchRoundSummary(repo, env, { base: 'main' })!;
+    expect(summary.evidence.valid).toBe(true);
+    expect(summary.unresolved_blockers).toEqual([]);
+
+    // gstack-review-scope summary round-trips cleanly with 0 open blockers
+    const scopeRes = runBinLocal('gstack-review-scope', ['summary', '--since', since, '--no-ledger', '--json']);
+    expect(scopeRes.status, scopeRes.stderr).toBe(0);
+    const scopeJson = JSON.parse(scopeRes.stdout);
+    expect(scopeJson.passes).toBe(1);
+    expect(scopeJson.fixed).toBe(1);
+    expect(scopeJson.unrecorded ?? 0).toBe(0);
+    expect(scopeJson.open ?? []).toEqual([]);
+
+    // Tamper test (same counts, modified content -> caught by findings_sha256)
+    fs.writeFileSync(cleanFindingsFile, JSON.stringify({ ...cleanFinding, title: 'tampered post-log title' }) + '\n');
+    const loc = branchRoundsPath(repo, env);
+    const rawLoggedRow = JSON.parse(fs.readFileSync(loc.reviewLog, 'utf8').trim().split('\n').at(-1)!);
+    const tamperedHydration = hydrateRowFindings(rawLoggedRow, { stateRoot: home, cwd: repo });
+    expect(tamperedHydration.ok).toBe(false);
+    expect(tamperedHydration.ok ? '' : tamperedHydration.reason).toBe('findings_file_digest_mismatch');
+
+    const readTampered = runBinLocal('gstack-review-read', []);
+    expect(readTampered.status, readTampered.stderr).toBe(0);
+    const tamperedRow = parseReviewReadRows(readTampered.stdout).at(-1)!;
+    expect(tamperedRow.findings_unread).toContain('digest no longer matches findings_sha256');
+    expect(tamperedRow.review_freshness?.status).toBe('UNVERIFIED');
+
+    const tamperedSummary = readBranchRoundSummary(repo, env, { base: 'main' })!;
+    expect(tamperedSummary.evidence.valid).toBe(false);
   });
 });
