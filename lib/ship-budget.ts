@@ -593,22 +593,23 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
   const stateRoot = path.dirname(path.dirname(path.dirname(marker)));
   const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const isDefault = (f: string) => norm(f) === norm(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(f)), 'budget.json'));
-  if (!fs.existsSync(marker) && (l.cap === null || l.mode === 'observe') && isDefault(l.file)) return;
+  const dirExists = fs.existsSync(path.dirname(marker));
+  if (!dirExists && (l.cap === null || l.mode === 'observe') && isDefault(l.file)) return;
   fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
   withFileLock(marker, () => {
+    let prev: { ledger?: unknown; custom_ledgers?: unknown } | undefined;
+    try { fs.lstatSync(marker); prev = JSON.parse(fs.readFileSync(marker, 'utf8')); }
+    catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
     const custom: string[] = [], seen = new Set<string>([norm(l.file)]);
-    try {
-      const prev = JSON.parse(fs.readFileSync(marker, 'utf8'));
-      const raw = [prev?.ledger, ...(Array.isArray(prev?.custom_ledgers) ? prev.custom_ledgers : [])];
-      for (const f of raw) {
-        if (typeof f !== 'string' || !f.trim() || isDefault(f)) continue;
-        const k = norm(f);
-        if (seen.has(k)) continue;
-        try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-        try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); custom.push(f); } }
-        catch { seen.add(k); custom.push(f); }
-      }
-    } catch {}
+    const raw = prev ? [prev.ledger, ...(Array.isArray(prev.custom_ledgers) ? prev.custom_ledgers : [])] : [];
+    for (const f of raw) {
+      if (typeof f !== 'string' || !f.trim()) continue;
+      const k = norm(f);
+      if (seen.has(k)) continue;
+      try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && (!isDefault(f) || (ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
+      catch { seen.add(k); custom.push(f); }
+    }
     if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
     writePrivate(marker, JSON.stringify(custom.length ? { run: l.run, ledger: l.file, custom_ledgers: custom } : { run: l.run, ledger: l.file }) + '\n');
   });
@@ -655,13 +656,7 @@ export function admitReviewStart(marker: string, reservation: string | undefined
   });
 }
 
-/**
- * gstack-review-log --finish TOKEN: the pass is over, so settle the reservation
- * that start consumed, every other dispatch reservation started in the same
- * step (a pass logs one row even when its reviewers were admitted one by one),
- * and every later batch of the pass reserved after it that took no start (Step
- * 9's Red Team or an ADMIT remainder).
- */
+/** gstack-review-log --finish TOKEN: settle the consumed dispatch reservation and sibling pass reservations. */
 export function settleReviewFinish(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const started = (r: Reservation) => (r.state === 'consumed' || r.state === 'settled') && (r.token === token || !!r.starts?.some(s => s.token === token));
   const active = activeLedgers(marker).find(l => l.reservations.some(started));

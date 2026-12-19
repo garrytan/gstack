@@ -1339,7 +1339,7 @@ export function readBranchRoundSummary(
     const stopMs = Date.parse(stop.at);
     let clearedLater = false;
     if (sameHead) {
-      clearedLater = isSameHeadStopCleared(stop, authCompleted as unknown as Record<string, any>[], { head: targetHead, tree: targetTree }, env, hasSameHeadBlocker, { allowTransientIssuesFound: true });
+      clearedLater = isSameHeadStopCleared(stop, authCompleted as unknown as Record<string, any>[], { head: targetHead, tree: targetTree }, env, hasSameHeadBlocker, { allowTransientIssuesFound: true, allowInterruptedActiveRound: true });
     } else if (ancestorStop) {
       clearedLater = authCompleted.some(r => {
         if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
@@ -3339,7 +3339,7 @@ export function unresolvedCapStopAt(
       const summaryUnresolvedSet = new Set(summary.unresolved_blockers);
       const unclearedStopBlockers = new Set<string>();
       for (const s of summary.stops) {
-        if (!isAuthoritativeForChannel(s, env) || isSupersededCapRefusal(s, stopRev, summary, env)) continue;
+        if (!isAuthoritativeForChannel(s, env)) continue;
         const sHead = s.head.toLowerCase();
         const relevant = sHead === head
           || (Boolean(capTargetTree) && s.tree === capTargetTree)
@@ -3361,9 +3361,15 @@ export function unresolvedCapStopAt(
       }
     }
     if (summary.rounds >= summary.cap) {
-      const atHead = summary.records.filter(r => isAuthoritativeForChannel(r, env) && (r.head === head || (tree && r.tree === tree)));
+      const capVoiceIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+      const isCapVoice = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && capVoiceIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && capVoiceIds.has(r.pass_id)))));
+      const atHead = summary.records.filter(r => isAuthoritativeForChannel(r, env) && !r.read_only && r.source !== 'stop' && !isCapVoice(r) && (r.head === head || (tree && r.tree === tree)));
       const latestAtHead = atHead.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped').at(-1) ?? atHead.at(-1);
-      const openAtHead = (latestAtHead?.blocking_open ?? [])
+      const allOpenAtHead = [
+        ...(latestAtHead?.blocking_open ?? []),
+        ...summary.records.filter(r => isAuthoritativeForChannel(r, env) && !r.read_only && r.source !== 'stop' && isCapVoice(r) && (r.head === head || (tree && r.tree === tree))).flatMap(r => r.blocking_open),
+      ];
+      const openAtHead = [...new Set(allOpenAtHead)]
         .filter(b => b && b !== '?::')
         .filter(b => !isFindingClosed(cwd, head, b, getRuled(), getGated()));
       if (openAtHead.length > 0) {

@@ -424,7 +424,7 @@ export function isSameHeadStopCleared(
   target: { head: string; tree: string },
   env: NodeJS.ProcessEnv,
   hasBlockerAt: (head: string, tree: string) => boolean,
-  opts: { allowTransientIssuesFound?: boolean } = {},
+  opts: { allowTransientIssuesFound?: boolean; allowInterruptedActiveRound?: boolean } = {},
 ): boolean {
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
@@ -459,7 +459,10 @@ export function isSameHeadStopCleared(
   const latestClean = latestR.status === "clean" && latestBlocking.length === 0 && !latestR.unlocated_blocking && !hasBlockerAt(head, tree);
   if (latestClean) return true;
   if (opts.allowTransientIssuesFound !== false && latestR.status === "issues_found") {
-    const isInterruptedActiveRound = stop.source === "cap-refusal" && /working tree changed during active convergence round/i.test(stop.reason);
+    const isInterruptedActiveRound = opts.allowInterruptedActiveRound === true
+      && stop.source === "cap-refusal"
+      && latestR.convergence_mode === true
+      && /working tree changed during active convergence round/i.test(stop.reason);
     if (isInterruptedActiveRound && latestBlocking.length > 0) return true;
     if (isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) {
       const stopBlockers = Array.isArray(stop.unresolved_blockers)
@@ -484,7 +487,8 @@ export function collectUnclearedAncestorStopBlockers(
   const stops: ShadowBranchStop[] = [];
   for (const s of [...ledger.stops, ...summary.stops]) {
     if (!isAuthoritativeForChannel(s, env)) continue;
-    if (s.source === "cap-refusal" && isSupersededStop?.(s)) continue;
+    const hasRealStopBlockers = (s.unresolved_blockers ?? []).some((b) => typeof b === "string" && b.trim() && b.trim() !== "?::");
+    if (s.source === "cap-refusal" && !hasRealStopBlockers && isSupersededStop?.(s)) continue;
     const key = `${s.at}|${s.head}|${s.tree}|${s.source}|${s.reason}|${(s.unresolved_blockers ?? []).join(",")}`;
     if (seenStops.has(key)) continue;
     seenStops.add(key);

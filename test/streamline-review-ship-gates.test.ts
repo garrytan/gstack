@@ -3804,4 +3804,71 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(settleReviewFinish(marker2, 'tok-custom-2', f2.env)).toContain(resId);
     }
   }, 60_000);
+
+  test('Pass 22 regressions: pointMarker retains open capped default ledgers & fails closed on corrupt marker JSON, blocker-bearing cap-refusal stops stay enforced, and trailing read_only/voices_only passes never shadow open blockers in unresolvedCapStopAt', () => {
+    // 1. Open capped default ledger is preserved across uncapped/observe default start; corrupt marker JSON fails closed on pointMarker
+    {
+      const f1 = makeRepo('feat/pass22-default-cap-retain');
+      f1.commitFiles({ 'src/d.ts': 'export const d = 1;\n' }, 'feat: d1');
+      const recCap = path.join(f1.root, 'rec-cap.md');
+      const recUncap = path.join(f1.root, 'rec-uncap.md');
+      fs.writeFileSync(recCap, '# cap\n');
+      fs.writeFileSync(recUncap, '# uncap\n');
+      const sCap = runBin(f1.repo, 'gstack-ship-budget', ['start', '--record', recCap, '--token-cap', '50M', '--reading', '1000'], f1.env);
+      expect(sCap.status, sCap.stdout + sCap.stderr).toBe(0);
+      const capLedger = /ledger=(\S+)/.exec(sCap.stdout)?.[1] ?? '';
+      expect(capLedger).toBeTruthy();
+      const sUncap = runBin(f1.repo, 'gstack-ship-budget', ['start', '--record', recUncap, '--token-cap', 'none', '--reading', '1000'], f1.env);
+      expect(sUncap.status, sUncap.stdout + sUncap.stderr).toBe(0);
+      const sum1 = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      const marker1 = path.join(path.dirname(sum1.review_log), 'feat-pass22-default-cap-retain-ship-budget.json');
+      expect(fs.existsSync(marker1)).toBe(true);
+      expect(() => admitReviewStart(marker1, undefined, () => 'tok', f1.env)).toThrow(/BUDGET_CHECK_SKIPPED/);
+      // Corrupt marker JSON fails closed instead of being unlinked by an uncapped start
+      fs.writeFileSync(marker1, '{corrupt-marker-json');
+      const recCorrupt = path.join(f1.root, 'rec-corrupt.md');
+      fs.writeFileSync(recCorrupt, '# corrupt\n');
+      const sCorrupt = runBin(f1.repo, 'gstack-ship-budget', ['start', '--record', recCorrupt, '--token-cap', 'none', '--reading', '1000'], f1.env);
+      expect(sCorrupt.status).not.toBe(0);
+      expect(fs.existsSync(marker1)).toBe(true);
+    }
+
+    // 2. Blocker-bearing transient cap-refusal stop at rounds < cap and trailing read_only/voices_only clean passes at rounds >= cap stay blocked in unresolvedCapStopAt & collectUnclearedAncestorStopBlockers
+    {
+      const f2 = makeRepo('feat/pass22-cap-stop-blockers');
+      const c1 = f2.commitFiles({ 'src/c.ts': 'export const c = 1;\n' }, 'feat: c1');
+      const sum0 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      // Case A: rounds=1 < cap=2 with reversible cap-refusal carrying real blocker B1 -> MUST stay blocked
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/pass22-cap-stop-blockers', slug: sum0.slug,
+        stops: [{
+          at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree,
+          source: 'cap-refusal', reason: 'fixed2_opt_out', reversible_opt_out: true, rounds: 1, cap: 2,
+          unresolved_blockers: ['src/c.ts:1:B1'], evidence_paths: [],
+        }],
+        rounds: [{
+          id: 'r1', round_kind: 'full', source: 'dispatch',
+          head: c1.head, tree: c1.tree, started_at: '2026-12-18T09:55:00.000Z', completed_at: '2026-12-18T09:59:00.000Z',
+          status: 'issues_found', blocking_open: ['src/c.ts:1:B1'], evidence_paths: [],
+        }],
+      }, null, 2));
+      expect(unresolvedCapStopAt(f2.repo, f2.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(true);
+      const sumA = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      const ancA = collectUnclearedAncestorStopBlockers(f2.repo, f2.env, sumA, readBranchRoundLedger(sum0.file, sumA.branch, sumA.slug));
+      expect(ancA.ok && ancA.entries.some(e => e.blocker === 'src/c.ts:1:B1')).toBe(true);
+
+      // Case B: rounds=2 >= cap=2 with open issues_found round shadowed by trailing clean read_only pass -> MUST stay blocked
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/pass22-cap-stop-blockers', slug: sum0.slug,
+        stops: [],
+        rounds: [
+          { id: 'r1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, started_at: '2026-12-18T09:50:00.000Z', completed_at: '2026-12-18T09:51:00.000Z', status: 'issues_found', blocking_open: ['src/c.ts:1:B1'], evidence_paths: [] },
+          { id: 'r2', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, started_at: '2026-12-18T09:55:00.000Z', completed_at: '2026-12-18T09:56:00.000Z', status: 'issues_found', blocking_open: ['src/c.ts:1:B1'], evidence_paths: [] },
+          { id: 'r3-ro', round_kind: 'full', source: 'dispatch', read_only: true, head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:00:00.000Z', completed_at: '2026-12-18T10:01:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+      }, null, 2));
+      expect(unresolvedCapStopAt(f2.repo, f2.env, { head: c1.head, tree: c1.tree, base: 'main' }).blocked).toBe(true);
+    }
+  }, 60_000);
 });
