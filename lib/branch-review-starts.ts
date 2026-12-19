@@ -774,7 +774,7 @@ export function readShipReviewRows(
     for (const rawR of group) {
       const eff = resolveRowFindingsIfDerived(rawR, findingsCtx);
       const r = eff.row;
-      if (eff.failed || hasUnlocatedVoiceBlocker(r, outsideDiff, findingsCtx)) { anyFailed = true; anyIssues = true; allClean = false; }
+      if (eff.failed || hasUnlocatedVoiceBlocker(rawR, outsideDiff, findingsCtx)) { anyFailed = true; anyIssues = true; allClean = false; }
       const open = rowOpenBlockers(r, outsideDiff);
       const cls = eff.failed ? 'issues_found' : classifyReviewLogRowStatus(r, open, outsideDiff);
       if (cls === 'issues_found') anyIssues = true;

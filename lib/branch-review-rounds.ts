@@ -2804,7 +2804,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; diffBase?: string; readerDiffBases?: string[]; expectedHead?: string; expectedTree?: string; expectedMergeBase?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; diffBase?: string; readerDiffBases?: string[]; expectedHead?: string; expectedTree?: string; expectedMergeBase?: string; continuityBounded?: boolean; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   let caughtError: string | null = null;
   let held:
@@ -2831,6 +2831,14 @@ export function recordDispatchedRound(
       if (rev.dirty || rev.head !== pin.head || rev.tree !== pin.tree || rev.wtree !== pin.tree) {
         const why = `continuity-bounded revision moved during dispatch admission: snapshot revision (${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)} dirty=${rev.dirty}) diverged from verified pin (${pin.head.slice(0, 12)}/${pin.tree.slice(0, 12)})`;
         return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
+      }
+      const wantDb = typeof opts.diffBase === 'string' ? opts.diffBase.trim().toLowerCase() : '';
+      if (opts.continuityBounded === true || (wantDb && wantDb !== pin.mergeBase)) {
+        const tc = summary.task_continuity;
+        if (!tc || tc.status !== 'verified_changed' || tc.decision.review_action !== 'targeted_diff_review' || !tc.decision.verified_diff_base || tc.decision.verified_diff_base.toLowerCase() !== wantDb) {
+          const why = `continuity-bounded task continuity changed during dispatch admission (status=${tc?.status ?? 'none'}, action=${tc?.decision.review_action ?? 'none'}, expected_diff_base=${wantDb.slice(0, 12)}, live_diff_base=${tc?.decision.verified_diff_base?.slice(0, 12) ?? 'none'}); start a fresh pass`;
+          return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] } };
+        }
       }
     }
     const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);

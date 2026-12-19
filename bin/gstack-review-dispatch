@@ -1024,7 +1024,7 @@ function pass(): number {
       const readerDiffBases = [...new Set(m.readers.map(r => resolveDiffSha(r.diff_base ?? m.diff_base)))];
       const admitted = recordDispatchedRound(root, process.env, {
         out, passId: id, ledger: passLedger, merged: passMerged, base, diffBase: resolvedDiffBase, readerDiffBases,
-        ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb } : {}),
+        ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb, continuityBounded: true } : {}),
         run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
         hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
       });

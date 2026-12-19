@@ -12,6 +12,7 @@ import { predecessorReviewCoversMergeBase } from '../lib/branch-review-starts';
 import {
   evaluateTaskContinuity,
   recordTaskBranchTransition,
+  recordTaskHold,
   recordTaskSnapshot,
 } from '../lib/review-task-continuity';
 import {
@@ -611,15 +612,105 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(rShadow.status).not.toBe(0);
       expect(String(rShadow.stderr)).toContain('continuity-bounded manifest diff_base mismatch on render');
 
-      // 4c. Brand-new --out directory rolls back completely (removing --out and its committed review-ledger.jsonl) when recordDispatchedRound refuses!
-      // At rounds=2/2 (predecessor round 1 + boundedOut round 2), a fresh pass into a brand-new --out is refused by PR_ROUND_CAP inside recordDispatchedRound.
-      const brandNewOut = path.join(mkTmp('cbc-p15-newout-'), 'p3-unadmitted');
-      expect(fs.existsSync(brandNewOut)).toBe(false);
-      // Force admission refusal after render via cap: seed one more clean round at current branch so rounds reach cap
-      const resCap = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p3', '--out', brandNewOut, '--', '--base', 'main']);
-      expect(resCap.status).not.toBe(0);
-      expect(fs.existsSync(brandNewOut)).toBe(false);
-      expect(mb.length).toBe(40);
+      // 4c. Non-git continuity revocation between plan and recordDispatchedRound (ship_hold OR target-branch review-log activity while git HEAD/tree/mergeBase stay unchanged and clean!) MUST fail closed at admission!
+      {
+        const fxRev = makeFixture('feat/p16-non-git-rev-v1');
+        fxRev.commitFile('src/ng.ts', 'export const ng = 1;\n', 'feat: ng v1');
+        fxRev.seedDispatchedRound('main', 'p1');
+        fxRev.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+        const ngSnap = fxRev.head();
+        const ngMb = fxRev.git('merge-base', 'main', 'HEAD').toLowerCase();
+        expect(recordTaskSnapshot(fxRev.dir, fxRev.env, { taskId: 'TASK-P16-NG', base: 'main' }).ok).toBe(true);
+        fxRev.git('checkout', '-qb', 'feat/p16-non-git-rev-v2');
+        expect(recordTaskBranchTransition(fxRev.dir, fxRev.env, { taskId: 'TASK-P16-NG', fromBranch: 'feat/p16-non-git-rev-v1', toBranch: 'feat/p16-non-git-rev-v2', base: 'main' }).ok).toBe(true);
+        fxRev.commitFile('src/ng.ts', 'export const ng = 2;\n', 'fix: ng v2');
+        const ngHead = fxRev.head();
+        const ngTree = fxRev.tree();
+        expect(evaluateTaskContinuity(fxRev.dir, fxRev.env, { base: 'main' })?.decision.review_action).toBe('targeted_diff_review');
+
+        // Revoke via target-branch review-log activity while rounds < cap and git state is untouched
+        fxRev.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] }, 'adversarial-review');
+        const revOut1 = path.join(mkTmp('cbc-p16-ng1-'), 'p2');
+        const admLog = recordDispatchedRound(fxRev.dir, fxRev.env, {
+          out: revOut1, passId: 'p2', ledger: path.join(revOut1, 'review-ledger.jsonl'), merged: path.join(revOut1, 'merged.jsonl'),
+          base: 'main', diffBase: ngSnap, readerDiffBases: [ngSnap, ngMb],
+          expectedHead: ngHead, expectedTree: ngTree, expectedMergeBase: ngMb, nextStep: 'full',
+        });
+        expect(admLog.ok).toBe(false);
+        if (!admLog.ok) {
+          expect(admLog.gate.transientRefusal).toBe(true);
+          expect(admLog.gate.reason).toContain('continuity-bounded task continuity changed during dispatch admission');
+        }
+        // Also verify ship_hold revocation on a fresh pristine successor branch
+        const fxHold = makeFixture('feat/p16-hold-rev-v1');
+        fxHold.commitFile('src/hd.ts', 'export const hd = 1;\n', 'feat: hd v1');
+        fxHold.seedDispatchedRound('main', 'p1');
+        fxHold.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+        const hdSnap = fxHold.head();
+        const hdMb = fxHold.git('merge-base', 'main', 'HEAD').toLowerCase();
+        expect(recordTaskSnapshot(fxHold.dir, fxHold.env, { taskId: 'TASK-P16-HD', base: 'main' }).ok).toBe(true);
+        fxHold.git('checkout', '-qb', 'feat/p16-hold-rev-v2');
+        expect(recordTaskBranchTransition(fxHold.dir, fxHold.env, { taskId: 'TASK-P16-HD', fromBranch: 'feat/p16-hold-rev-v1', toBranch: 'feat/p16-hold-rev-v2', base: 'main' }).ok).toBe(true);
+        fxHold.commitFile('src/hd.ts', 'export const hd = 2;\n', 'fix: hd v2');
+        const hdHead = fxHold.head();
+        const hdTree = fxHold.tree();
+        expect(recordTaskHold(fxHold.dir, fxHold.env, { taskId: 'TASK-P16-HD', kind: 'ship_hold', reason: 'pause', by: 'maintainer-alice' }).ok).toBe(true);
+        const revOut2 = path.join(mkTmp('cbc-p16-ng2-'), 'p2');
+        const admHold = recordDispatchedRound(fxHold.dir, fxHold.env, {
+          out: revOut2, passId: 'p2', ledger: path.join(revOut2, 'review-ledger.jsonl'), merged: path.join(revOut2, 'merged.jsonl'),
+          base: 'main', diffBase: hdSnap, readerDiffBases: [hdSnap, hdMb],
+          expectedHead: hdHead, expectedTree: hdTree, expectedMergeBase: hdMb, continuityBounded: true, nextStep: 'full',
+        });
+        expect(admHold.ok).toBe(false);
+        if (!admHold.ok) {
+          expect(admHold.gate.transientRefusal).toBe(true);
+          expect(admHold.gate.reason).toContain('continuity-bounded task continuity changed during dispatch admission');
+        }
+      }
+
+      // 4d. Genuine post-commitLedger refusal rollback for a brand-new --out directory:
+      //     A deterministic git wrapper injects an untracked file into the worktree the exact instant
+      //     brandNewOut/review-ledger.jsonl is committed by renderSnap.commitLedger() (AFTER preGate & renderStage,
+      //     BEFORE recordDispatchedRound's verifyContinuityRevisionPin), proving witness ledger existed AND
+      //     cleanupUnadmittedOut() deleted brandNewOut + review-ledger.jsonl when !admitted.ok!
+      {
+        const fxRb = makeFixture('feat/p16-post-commit-rb-v1');
+        fxRb.commitFile('src/rb.ts', 'export const rb = 1;\n', 'feat: rb v1');
+        fxRb.seedDispatchedRound('main', 'p1');
+        fxRb.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+        expect(recordTaskSnapshot(fxRb.dir, fxRb.env, { taskId: 'TASK-P16-RB', base: 'main' }).ok).toBe(true);
+        fxRb.git('checkout', '-qb', 'feat/p16-post-commit-rb-v2');
+        expect(recordTaskBranchTransition(fxRb.dir, fxRb.env, { taskId: 'TASK-P16-RB', fromBranch: 'feat/p16-post-commit-rb-v1', toBranch: 'feat/p16-post-commit-rb-v2', base: 'main' }).ok).toBe(true);
+        fxRb.commitFile('src/rb.ts', 'export const rb = 2;\n', 'fix: rb v2');
+
+        const brandNewOut = path.join(mkTmp('cbc-p16-newout-'), 'p2-unadmitted');
+        const ledgerFile = path.join(brandNewOut, 'review-ledger.jsonl');
+        const witnessFile = path.join(mkTmp('cbc-p16-witness-'), 'saw-committed-ledger.txt');
+        const shimDir = mkTmp('cbc-p16-gitshim-');
+        const realGit = Bun.which('git') || '/usr/bin/git';
+        const shimPath = path.join(shimDir, 'git');
+        fs.writeFileSync(
+          shimPath,
+          `#!/bin/sh\nif [ -s "${ledgerFile}" ] && [ ! -f "${witnessFile}" ]; then\n  cp "${ledgerFile}" "${witnessFile}"\n  printf 'post-commit-drift\\n' > "${fxRb.dir}/post-commit-drift.txt"\nfi\nexec "${realGit}" "$@"\n`,
+          { mode: 0o755 },
+        );
+        expect(fs.existsSync(brandNewOut)).toBe(false);
+        const resRb = fxRb.run(
+          'gstack-review-dispatch',
+          ['pass', '--base', 'main', '--pass', 'p2', '--out', brandNewOut, '--', '--base', 'main'],
+          { PATH: shimDir + path.delimiter + (fxRb.env.PATH ?? '') },
+        );
+        expect(resRb.status).not.toBe(0);
+        expect(String(resRb.stderr)).toContain('continuity-bounded revision moved during dispatch admission');
+        // Witness proves renderStage + renderSnap.commitLedger() genuinely created non-empty brandNewOut/review-ledger.jsonl
+        expect(fs.existsSync(witnessFile)).toBe(true);
+        expect(fs.readFileSync(witnessFile, 'utf8')).toContain('"event":"rendered"');
+        // Rollback deleted the brand-new --out directory and its committed ledger cleanly
+        expect(fs.existsSync(brandNewOut)).toBe(false);
+        // Zero unadmitted round persisted in branch round ledger
+        expect(readBranchRoundSummary(fxRb.dir, fxRb.env, { base: 'main' })?.records.filter(r => r.pass_id === 'p2').length ?? 0).toBe(0);
+        expect(mb.length).toBe(40);
+      }
     }
   }, 180_000);
 });
