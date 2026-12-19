@@ -942,91 +942,25 @@ export function hasAuthoritativeTargetReviewActivity(
   return false;
 }
 
-function readSafeFileUnderRoot(filePath: string, stateRoot: string, maxBytes: number): string | null {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (!st.isFile() || st.size > maxBytes) return null;
-    const sr = fs.realpathSync(stateRoot);
-    const rp = fs.realpathSync(filePath);
-    const srPrefix = sr.endsWith(path.sep) ? sr : sr + path.sep;
-    if (rp !== sr && !rp.startsWith(srPrefix)) return null;
-    return fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
 export function predecessorReviewCoversMergeBase(
-  cwd: string,
-  env: Env,
-  stateRoot: string,
-  logAbs: string,
-  branchIdHex: string,
+  _cwd: string,
+  _env: Env,
+  _stateRoot: string,
+  _logAbs: string,
+  _branchIdHex: string,
   snap: { head: string; tree: string; merge_base: string },
   lastFix: { source: string; head: string; tree: string; base?: string; diff_base?: string; reader_diff_bases?: readonly string[]; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
   resolveBaseMb: (base: string, head: string) => string | null,
 ): boolean {
-  if (!lastFix || lastFix.round_kind === 'scoped' || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
-  const coversSnapMb = (sha: unknown): boolean => {
-    if (typeof sha !== 'string' || !SHA40_RE.test(sha.trim())) return false;
-    const r = spawnSync('git', ['merge-base', '--is-ancestor', sha.trim().toLowerCase(), snap.merge_base], { cwd, encoding: 'utf8', timeout: 15_000 });
-    return r.status === 0;
-  };
-  const baseRefCovers = (base: unknown): boolean => {
-    if (typeof base !== 'string' || !base.trim()) return false;
-    const mb = resolveBaseMb(base.trim(), snap.head);
-    return Boolean(mb && coversSnapMb(mb));
-  };
-  if (lastFix.source === 'dispatch') {
-    if (!baseRefCovers(lastFix.base)) return false;
-    if (!coversSnapMb(lastFix.diff_base)) return false;
-    if (!Array.isArray(lastFix.reader_diff_bases) || lastFix.reader_diff_bases.length === 0) return false;
-    return lastFix.reader_diff_bases.every(coversSnapMb);
-  }
-  if (lastFix.source === 'receipt') {
-    return false;
-  }
-  if (lastFix.source === 'review-log') {
-    const raw = readSafeFileUnderRoot(logAbs, stateRoot, MAX_TARGET_LOG_BYTES);
-    if (raw === null) return false;
-    const expBid = branchIdHex.trim().toLowerCase();
-    let matched: Record<string, any> | null = null;
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      let parsed: unknown;
-      try { parsed = JSON.parse(line); } catch { return false; }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-      const row = parsed as Record<string, any>;
-      if (!isAuthoritativeForChannel(row, env) || row.via !== 'ship' || row.skill !== 'review') continue;
-      const rowBid = rowBranchIdOf(row);
-      if (expBid && rowBid && rowBid !== expBid) continue;
-      if (row.completed !== true || row.dirty === true || row.read_only === true) continue;
-      if (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped') continue;
-      const rb = row.review_binding && typeof row.review_binding === 'object' ? row.review_binding as Record<string, any> : undefined;
-      if (rb?.state !== 'verified') continue;
-      const st = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-      const gt = typeof row.gate === 'string' ? row.gate.trim().toLowerCase() : '';
-      if (gt === 'fail' || gt === 'failed') continue;
-      if (!(st === 'clean' || st === 'passed' || (st === 'issues_found' && lastFix.ruled_certifiable === true))) continue;
-      const ck = rowCommitKey(row);
-      if (!ck || !(ck === snap.head || (ck.length >= 7 && snap.head.startsWith(ck)))) continue;
-      const rt = rowTreeKey(row);
-      const sw = typeof rb.start_wtree === 'string' ? rb.start_wtree.toLowerCase() : '';
-      const ew = typeof rb.end_wtree === 'string' ? rb.end_wtree.toLowerCase() : '';
-      if (rt !== snap.tree || sw !== snap.tree || ew !== snap.tree) continue;
-      matched = row;
-    }
-    if (!matched) return false;
-    if (matched.range_base !== undefined && matched.range_base !== null && !coversSnapMb(matched.range_base)) return false;
-    if (matched.fix_base !== undefined && matched.fix_base !== null && !coversSnapMb(matched.fix_base)) return false;
-    const hasDiffBase = matched.diff_base !== undefined && matched.diff_base !== null;
-    const hasBase = matched.base !== undefined && matched.base !== null;
-    if (!hasDiffBase && !hasBase) return false;
-    if (hasDiffBase && !coversSnapMb(matched.diff_base)) return false;
-    if (hasBase && !baseRefCovers(matched.base)) return false;
-    return true;
-  }
-  return false;
+  if (!lastFix || lastFix.source !== 'dispatch' || lastFix.round_kind === 'scoped' || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
+  const snapMb = typeof snap.merge_base === 'string' && SHA40_RE.test(snap.merge_base.trim()) ? snap.merge_base.trim().toLowerCase() : '';
+  if (!snapMb) return false;
+  const matchesSnapMb = (sha: unknown): boolean => typeof sha === 'string' && SHA40_RE.test(sha.trim()) && sha.trim().toLowerCase() === snapMb;
+  if (typeof lastFix.base !== 'string' || !lastFix.base.trim()) return false;
+  if (!matchesSnapMb(resolveBaseMb(lastFix.base.trim(), snap.head))) return false;
+  if (!matchesSnapMb(lastFix.diff_base)) return false;
+  if (!Array.isArray(lastFix.reader_diff_bases) || lastFix.reader_diff_bases.length === 0) return false;
+  return lastFix.reader_diff_bases.every(matchesSnapMb);
 }
 
 export function readManifestMeta(manifestFile?: string): ManifestStartMeta | null {
@@ -1058,7 +992,7 @@ export interface ManifestReaderMeta {
 }
 
 export interface ManifestStartMeta {
-  round_id?: string; bound_head?: string; bound_tree?: string; read_only?: boolean; retired_zero_readers?: boolean;
+  round_id?: string; bound_head?: string; bound_tree?: string; bound_merge_base?: string; continuity_bounded_diff?: boolean; read_only?: boolean; retired_zero_readers?: boolean;
   convergence_mode?: boolean; convergence_round?: number; convergence_r4_approval?: string;
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;

@@ -1879,6 +1879,10 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && isVoicesCall && cleanUnchangedTree && step9AllowsVoices && !capRefusedVoices
     && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice) && !otherSharedStarted,
   );
+  if (meta.continuity_bounded_diff === true && !cleanUnchangedTree) {
+    const why = `continuity-bounded manifest ${manifestPath} requires a clean pinned working tree (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)})`;
+    return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
+  }
   if (meta.read_only) {
     const readOnlyAdmitted = Boolean(
       matched?.read_only === true
@@ -2871,7 +2875,7 @@ export function recordDispatchedRound(
         existing.superseded_attempts ??= [];
         existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, ...(existing.ledger ? { ledger: existing.ledger } : {}), started_at: existing.started_at, at: now, reason: 'incomplete_retry' });
         existing.pass_id = opts.passId; existing.out = outCanon; existing.ledger = ledgerCanon;
-        existing.merged = mergedCanon; existing.run = run ?? existing.run;
+        existing.merged = mergedCanon; existing.run = run ?? existing.run; existing.base = opts.base;
         if (opts.diffBase) existing.diff_base = opts.diffBase.toLowerCase(); else delete existing.diff_base;
         if (opts.readerDiffBases?.length) existing.reader_diff_bases = [...new Set(opts.readerDiffBases.map(s => s.toLowerCase()))]; else delete existing.reader_diff_bases;
         existing.started_at = now; existing.status = 'in_progress';

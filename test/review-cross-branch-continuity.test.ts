@@ -66,6 +66,7 @@ interface ContinuityFixture {
   runViaPath: (cmd: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
   commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
   logReview: (row: Record<string, unknown>, skill?: string, startArgs?: string[]) => void;
+  seedDispatchedRound: (base?: string, passId?: string) => { out: string; mb: string };
   head: () => string;
   tree: () => string;
 }
@@ -149,7 +150,18 @@ function makeFixture(branch = 'feat/auth-hardening'): ContinuityFixture {
     expect(fin.status, String(fin.stderr)).toBe(0);
   };
 
-  return { bare, dir, state, env, git, run, runViaPath, commitFile, logReview, head, tree };
+  const seedDispatchedRound = (base = 'main', passId = 'p1') => {
+    const out = mkTmp('cbc-seed-dispatch-');
+    const mb = git('merge-base', base, 'HEAD').toLowerCase();
+    const res = recordDispatchedRound(dir, env, {
+      out, passId, ledger: path.join(out, 'review-ledger.jsonl'), merged: path.join(out, 'merged.jsonl'),
+      base, diffBase: mb, readerDiffBases: [mb], nextStep: 'full',
+    });
+    expect(res.ok, res.ok ? '' : String(res.gate.reason)).toBe(true);
+    return { out, mb };
+  };
+
+  return { bare, dir, state, env, git, run, runViaPath, commitFile, logReview, seedDispatchedRound, head, tree };
 }
 
 function countManifests(dir: string): number {
@@ -1458,6 +1470,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       const engine = Array.from({ length: lines }, (_, i) => `export function step${i}(v: number): number { return v + ${i}; }`).join('\n') + '\n';
       fx.commitFile('src/engine.ts', engine, 'feat: engine');
       fx.commitFile('src/parser.ts', 'export function parse(s: string) { return s.trim().split(",").map(x => x.trim()); }\n', 'feat: parser');
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -1588,6 +1601,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       fx.commitFile('src/engine.ts', engine, 'feat: engine');
       fx.commitFile('src/parser.ts', 'export function parse(s: string) { return s.trim().split(","); }\n', 'feat: parser');
       if (opts?.extraFile) fx.commitFile(opts.extraFile[0], opts.extraFile[1], 'feat: extra');
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       if (opts?.withVoices !== false) {
         fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
@@ -1795,6 +1809,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
         fx.git('add', opts.symlink[0]);
         fx.git('commit', '-qm', 'feat: symlink');
       }
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       if (opts?.withVoices !== false) {
         fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
@@ -1981,6 +1996,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
 
     const fxNullV = makeFixture('feat/v-null-v1');
     fxNullV.commitFile('src/parser.ts', 'export const p = 1;\n', 'feat: p');
+    fxNullV.seedDispatchedRound('main', 'p1');
     fxNullV.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
     fxNullV.logReview({ pass: 1, status: 'clean', converged: true, issues_found: null, critical: null, informational: null, findings: [], source: 'in-host' }, 'adversarial-review');
     expect(recordTaskSnapshot(fxNullV.dir, fxNullV.env, { taskId: 'TASK-NULLV', base: 'main' }).ok).toBe(true);
@@ -2114,6 +2130,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     // 11e. Light code PR with native_voice_covered=true (no outside-voice required) narrows adversarial-native to snap.head
     const fxLight = makeFixture('feat/light-native-v1');
     fxLight.commitFile('src/small.ts', 'export function small(x: number): number { return x + 1; }\n', 'feat: light code');
+    fxLight.seedDispatchedRound('main', 'p1');
     fxLight.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
     fxLight.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
     const lightSnap = fxLight.head();
@@ -2209,6 +2226,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     // 11i. Bounded-delta negative & changelog tests: untouched main file (src/base.ts), dirty worktree, amended non-ancestor v2, docs-only delta, changelog.d PR
     const fxMainTouch = makeFixture('feat/p2-untouched-main-v1');
     fxMainTouch.commitFile('src/existing.ts', 'export const x = 1;\n', 'feat: existing');
+    fxMainTouch.seedDispatchedRound('main', 'p1');
     fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
     fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
     fxMainTouch.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -2260,6 +2278,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const fxChg = makeFixture('feat/p2-changelog-v1');
     fxChg.commitFile('src/core.ts', 'export function core(n: number): number { return n + 1; }\n', 'feat: core');
     fxChg.commitFile('changelog.d/feat-p2-changelog.md', '- Added core helper.\n', 'docs: changelog');
+    fxChg.seedDispatchedRound('main', 'p1');
     fxChg.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
     fxChg.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
     fxChg.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -2351,6 +2370,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const mkBoundedBranch = (slug: string, taskId: string) => {
       const fx = makeFixture(`feat/${slug}-v1`);
       fx.commitFile('src/cache-ok.ts', 'export const ok = 1;\n', 'feat: cache ok');
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -2562,6 +2582,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     const runLineBoundary = (n: number) => {
       const fx = makeFixture(`feat/bound-${n}-v1`);
       fx.commitFile('src/b.ts', 'export const b0 = 0;\n', 'feat: b0');
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -2699,6 +2720,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       const fx = makeFixture(`feat/${slug}-v1`);
       fx.commitFile('src/engine.ts', 'export const engine = 1;\n', 'feat: engine');
       fx.commitFile('src/parser.ts', 'export const parser = 1;\n', 'feat: parser');
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -3019,6 +3041,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       const fx = makeFixture('feat/noprefix-v1');
       fx.git('config', 'diff.noprefix', 'true');
       fx.commitFile('src/np.ts', 'export const np = 1;\n', 'feat: np1');
+      fx.seedDispatchedRound('main', 'p1');
       fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
       fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
@@ -3100,7 +3123,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       fx.commitFile('src/ext.ts', 'export const ext = 1;\n', 'feat: ext1');
       const predOut = outKind === 'repo-dot-gstack'
         ? path.join(fx.dir, '.gstack', 'tmp', 'pred-ext-p1')
-        : path.join(path.dirname(fx.state), 'external-work', 'pred-ext-p1');
+        : path.join(mkTmp('cbc-ext-work-'), 'pred-ext-p1');
       const dpPred = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']);
       expect(dpPred.status, String(dpPred.stderr)).toBe(0);
       // Verify ledger persisted diff_base and reader_diff_bases before cleanup
@@ -3353,16 +3376,206 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(predecessorReviewCoversMergeBase(fxFix.dir, fxFix.env, fxFix.state, fbLogAbs, fbBid, { head: fbHead, tree: fbTree, merge_base: fbMb }, {
         source: 'review-log', head: fbHead, tree: fbTree, base: 'main', round_kind: 'full',
       }, (b, h) => fxFix.git('merge-base', b, h))).toBe(false);
-      // Valid clean row passes, then a malformed JSON line in review-log fails closed
+      // Even a clean review-log-only row carrying base + diff_base fails closed (must be dispatch-recorded)
       fs.unlinkSync(fbLogAbs);
       fxFix.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', diff_base: fbMb, findings: [] });
       expect(predecessorReviewCoversMergeBase(fxFix.dir, fxFix.env, fxFix.state, fbLogAbs, fbBid, { head: fbHead, tree: fbTree, merge_base: fbMb }, {
         source: 'review-log', head: fbHead, tree: fbTree, base: 'main', round_kind: 'full',
-      }, (b, h) => fxFix.git('merge-base', b, h))).toBe(true);
-      fs.appendFileSync(fbLogAbs, '{not-valid-json\n');
-      expect(predecessorReviewCoversMergeBase(fxFix.dir, fxFix.env, fxFix.state, fbLogAbs, fbBid, { head: fbHead, tree: fbTree, merge_base: fbMb }, {
-        source: 'review-log', head: fbHead, tree: fbTree, base: 'main', round_kind: 'full',
       }, (b, h) => fxFix.git('merge-base', b, h))).toBe(false);
+    }
+  }, 180_000);
+
+  test('Case 10j: exact merge-base equality (strict ancestor revert fail-closed), review-log-only fail-closed, pass() resume pin + bound_merge_base + base-tip drift, retry base refresh, and explicit-ledger cleanup', () => {
+    // 1. Strict ancestor C0 < snap.merge_base (M1) MUST fail closed when predecessor reverts C0..M1 and is reviewed against release (C0)
+    {
+      const fx = makeFixture('feat/strict-anc-seed');
+      fx.git('checkout', '-q', 'main');
+      fx.commitFile('src/validator.ts', 'export const valid = (x: string) => x.length > 0;\n', 'feat: baseline C0');
+      fx.git('push', '-q', 'origin', 'main');
+      const c0 = fx.head();
+      fx.git('branch', 'release', 'main');
+      fx.git('push', '-q', 'origin', 'release');
+      fx.commitFile('src/validator.ts', 'export const valid = (x: string) => x.length > 0 && !x.includes("..");\n', 'fix: security check M1');
+      fx.git('push', '-q', 'origin', 'main');
+      const m1 = fx.head();
+      expect(m1).not.toBe(c0);
+
+      fx.git('checkout', '-qb', 'feat/strict-anc-v1');
+      // Revert M1 back to C0 (so diff C0..H1 omits src/validator.ts completely) + add benign util
+      fx.commitFile('src/validator.ts', 'export const valid = (x: string) => x.length > 0;\n', 'chore: revert validator');
+      fx.commitFile('src/util.ts', 'export const util = 1;\n', 'feat: util');
+      const predOut = path.join(mkTmp('cbc-strict-anc-'), 'p1');
+      const dpPred = fx.run('gstack-review-dispatch', ['pass', '--base', 'release', '--pass', 'p1', '--out', predOut, '--', '--base', 'release']);
+      expect(dpPred.status, String(dpPred.stderr)).toBe(0);
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+
+      const h1 = fx.head();
+      const t1 = fx.tree();
+      const bid = createHash('sha256').update('feat/strict-anc-v1').digest('hex');
+      const logAbs = branchRoundsPath(fx.dir, fx.env).reviewLog;
+      // Direct check: strict ancestor C0 < M1 returns false
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, { head: h1, tree: t1, merge_base: m1 }, {
+        source: 'dispatch', head: h1, tree: t1, base: 'release', diff_base: c0, reader_diff_bases: [c0], round_kind: 'full',
+      }, (b, h) => fx.git('merge-base', b, h))).toBe(false);
+      // Even if lastFix.base were 'main', strict ancestor diff_base=c0 still returns false
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, { head: h1, tree: t1, merge_base: m1 }, {
+        source: 'dispatch', head: h1, tree: t1, base: 'main', diff_base: c0, reader_diff_bases: [c0], round_kind: 'full',
+      }, (b, h) => fx.git('merge-base', b, h))).toBe(false);
+
+      // End-to-end: snapshot against main (M1), transition to v2, 1-line edit to util.ts -> MUST require full review
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-STRICT-ANC', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/strict-anc-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-STRICT-ANC', fromBranch: 'feat/strict-anc-v1', toBranch: 'feat/strict-anc-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/util.ts', 'export const util = 2;\n', 'fix: util 2');
+      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(ev.carried_history?.latest_review_covers_merge_base).toBe(false);
+      expect(ev.decision.review_action).toBe('full_review_required');
+      expect(ev.decision.verified_diff_base).toBeUndefined();
+      const pl = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
+      expect(pl.status, String(pl.stderr)).toBe(0);
+      expect(JSON.parse(String(pl.stdout)).continuity_bounded_diff).toBe(false);
+    }
+
+    // 2. review-log-only predecessor (no dispatch round, caller-supplied base + diff_base) MUST fail closed end-to-end
+    {
+      const fx = makeFixture('feat/revlog-only-v1');
+      fx.commitFile('src/a.ts', 'export const a = 1;\n', 'feat: a1');
+      fx.commitFile('src/a.ts', 'export const a = 2;\n', 'feat: a2');
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', diff_base: mb, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-REVLOG-ONLY', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/revlog-only-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-REVLOG-ONLY', fromBranch: 'feat/revlog-only-v1', toBranch: 'feat/revlog-only-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/a.ts', 'export const a = 3;\n', 'fix: a3');
+      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(ev.carried_history?.latest_review_covers_merge_base).toBe(false);
+      expect(ev.decision.review_action).toBe('full_review_required');
+      expect(ev.decision.verified_diff_base).toBeUndefined();
+      const pl = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
+      expect(pl.status, String(pl.stderr)).toBe(0);
+      expect(JSON.parse(String(pl.stdout)).continuity_bounded_diff).toBe(false);
+    }
+
+    // 3. pass() manifest resume + checkManifestGate dirty-tree refusal + bound_merge_base & origin/main tip drift refusal
+    {
+      const fx = makeFixture('feat/pass-resume-pin-v1');
+      fx.commitFile('src/app.ts', 'export const app = 1;\n', 'feat: app1');
+      const predOut = path.join(mkTmp('cbc-prp-pred-'), 'p1');
+      expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], source: 'in-host' }, 'adversarial-review');
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [], outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic' }, 'codex-review');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-PRP', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/pass-resume-pin-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-PRP', fromBranch: 'feat/pass-resume-pin-v1', toBranch: 'feat/pass-resume-pin-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/app.ts', 'export const app = 2;\n', 'fix: app2');
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+
+      const succOut = path.join(mkTmp('cbc-prp-succ-'), 'p2');
+      const dpSucc = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(dpSucc.status, String(dpSucc.stderr)).toBe(0);
+      const manifestPath = path.join(succOut, 'pass-manifest.json');
+      const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      expect(mf.continuity_bounded_diff).toBe(true);
+      expect(mf.bound_merge_base).toBe(mb);
+
+      // 3a. Clean pass resume succeeds
+      const cleanResume = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(cleanResume.status, String(cleanResume.stderr)).toBe(0);
+      expect(String(cleanResume.stdout)).toContain('resumed');
+
+      // 3b. Dirty working tree (tracked edit + untracked gate path) refuses BOTH pass() resume and checkManifestGate()
+      fs.writeFileSync(path.join(fx.dir, 'src/app.ts'), 'export const app = 999;\n');
+      fs.mkdirSync(path.join(fx.dir, '.github/workflows'), { recursive: true });
+      fs.writeFileSync(path.join(fx.dir, '.github/workflows/evil.yml'), 'name: evil\n');
+      const dirtyPass = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(dirtyPass.status).not.toBe(0);
+      expect(String(dirtyPass.stderr)).toContain('continuity-bounded revision moved during pass resume');
+      const gateDirty = evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', out: succOut, passId: 'p2', manifestPath, base: 'main' })!;
+      expect(gateDirty.allowed).toBe(false);
+      expect(gateDirty.transientRefusal).toBe(true);
+      expect(gateDirty.reason).toContain('requires a clean pinned working tree');
+
+      // Restore clean tree; mismatched --base on pass resume also refuses
+      fx.git('checkout', '--', 'src/app.ts');
+      fs.rmSync(path.join(fx.dir, '.github'), { recursive: true, force: true });
+      const wrongBaseResume = fx.run('gstack-review-dispatch', ['pass', '--base', 'other', '--pass', 'p2', '--out', succOut, '--', '--base', 'other']);
+      expect(wrongBaseResume.status).not.toBe(0);
+      expect(String(wrongBaseResume.stderr)).toContain('manifest base mismatch on pass resume');
+
+      // 3c. Advancing origin/main (base tip moves while merge-base(main, HEAD) remains mb) refuses pass resume, stage, and resume
+      fx.git('checkout', '-q', 'main');
+      fx.commitFile('README.md', '# moved main tip\n', 'chore: advance main tip');
+      fx.git('push', '-q', 'origin', 'main');
+      fx.git('checkout', '-q', 'feat/pass-resume-pin-v2');
+      const baseDriftPass = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(baseDriftPass.status).not.toBe(0);
+      expect(String(baseDriftPass.stderr)).toContain('continuity-bounded revision moved during pass resume');
+      const targetReader = mf.readers.find((r: any) => r.stage === 'specialists' || r.stage === 'first');
+      const baseDriftResume = fx.run('gstack-review-dispatch', ['resume', '--manifest', manifestPath, '--reader', targetReader.reader]);
+      expect(baseDriftResume.status).not.toBe(0);
+      expect(String(baseDriftResume.stderr)).toContain('continuity-bounded revision moved during resume pre-render');
+    }
+
+    // 4. retry-incomplete refreshes existing.base alongside diff_base/reader_diff_bases when opts.base changes
+    {
+      const fx = makeFixture('feat/retry-base-v1');
+      fx.git('branch', 'release', 'main');
+      fx.git('push', '-q', 'origin', 'release');
+      fx.git('checkout', '-q', 'main');
+      fx.commitFile('src/m.ts', 'export const m = 1;\n', 'feat: main advance');
+      fx.git('push', '-q', 'origin', 'main');
+      fx.git('checkout', '-qb', 'feat/retry-base-run');
+      fx.commitFile('src/r.ts', 'export const r = 1;\n', 'feat: r1');
+      const mbRel = fx.git('merge-base', 'release', 'HEAD');
+      const mbMain = fx.git('merge-base', 'main', 'HEAD');
+      expect(mbRel).not.toBe(mbMain);
+
+      const out1 = mkTmp('cbc-rb-1-');
+      const r1 = recordDispatchedRound(fx.dir, fx.env, {
+        out: out1, passId: 'p1', ledger: path.join(out1, 'review-ledger.jsonl'), merged: path.join(out1, 'merged.jsonl'),
+        base: 'release', diffBase: mbRel, readerDiffBases: [mbRel], nextStep: 'full',
+      });
+      expect(r1.ok).toBe(true);
+      fs.writeFileSync(path.join(out1, 'pass-manifest.json'), JSON.stringify({ readers: [{ stage: 'specialists', state: 'failed' }] }) + '\n');
+      const out2 = mkTmp('cbc-rb-2-');
+      const r2 = recordDispatchedRound(fx.dir, fx.env, {
+        out: out2, passId: 'p1-retry', ledger: path.join(out2, 'review-ledger.jsonl'), merged: path.join(out2, 'merged.jsonl'),
+        base: 'main', diffBase: mbMain, readerDiffBases: [mbMain], nextStep: 'full',
+      });
+      expect(r2.ok).toBe(true);
+      if (r2.ok) {
+        expect(r2.gate.mode).toBe('retry-incomplete');
+        expect(r2.round?.base).toBe('main');
+        expect(r2.round?.diff_base).toBe(mbMain);
+        expect(r2.round?.reader_diff_bases).toEqual([mbMain]);
+      }
+    }
+
+    // 5. Unadmitted pass with pre-existing --out, explicit --ledger, and pre-existing briefs/ cleans up newly created ledger and preserves prior briefs files
+    {
+      const fx = makeFixture('feat/cleanup-ledger-v1');
+      fx.commitFile('src/cl.ts', 'export const cl = 1;\n', 'feat: cl1');
+      const outDir = mkTmp('cbc-cleanup-out-');
+      const customLedger = path.join(outDir, 'custom.jsonl');
+      const briefsDir = path.join(outDir, 'briefs');
+      fs.mkdirSync(briefsDir, { recursive: true });
+      const sentinelBrief = path.join(briefsDir, 'preexisting-note.txt');
+      fs.writeFileSync(sentinelBrief, 'keep-me\n');
+      // Use a nonexistent --learnings-file / invalid --extras? No — trigger a real post-render failure by blocking the branch ledger lock after render?
+      // Trigger renderStage failure cleanly via unreadable --extras prompt_file (after renderStage writes specialist briefs + customLedger)
+      const extrasPath = path.join(mkTmp('cbc-cleanup-extras-'), 'extras.json');
+      fs.writeFileSync(extrasPath, JSON.stringify([{ name: 'missing-extra', prompt_file: path.join(outDir, 'does-not-exist.md') }]) + '\n');
+      const badPass = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--ledger', customLedger, '--extras', extrasPath, '--', '--base', 'main']);
+      expect(badPass.status).not.toBe(0);
+      expect(fs.existsSync(customLedger)).toBe(false);
+      expect(fs.existsSync(path.join(outDir, 'pass-manifest.json'))).toBe(false);
+      expect(fs.readFileSync(sentinelBrief, 'utf8')).toBe('keep-me\n');
+      expect(fs.readdirSync(briefsDir)).toEqual(['preexisting-note.txt']);
     }
   }, 180_000);
 });

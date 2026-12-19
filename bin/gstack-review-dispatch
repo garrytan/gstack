@@ -95,7 +95,7 @@ const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined)
   gate
   && (
     gate.liveShipHoldRefusal === true
-    || (gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? ''))
+    || (gate.transientRefusal === true && /^(?:TASK_CONTINUITY_HOLD\b|continuity-bounded\b)/i.test(gate.reason ?? ''))
     || (
       gate.summary.evidence.valid
       && gate.summary.evidence.head === gate.summary.revision.head
@@ -559,19 +559,28 @@ function slicesMoved(readers: readonly PassReader[], head?: string): string | nu
   return null;
 }
 
-function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: string): { head: string; tree: string } | null {
+function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: string): { head: string; tree: string; mergeBase: string } | null {
   if (m.continuity_bounded_diff !== true) return null;
   const expectedHead = typeof m.bound_head === 'string' && /^[0-9a-f]{40,64}$/i.test(m.bound_head) ? m.bound_head.toLowerCase() : '';
   const expectedTree = typeof m.bound_tree === 'string' && /^[0-9a-f]{40,64}$/i.test(m.bound_tree) ? m.bound_tree.toLowerCase() : '';
-  if (!expectedHead || !expectedTree) {
-    throw new BriefError(`continuity-bounded manifest missing bound_head/bound_tree (${phase}); start a fresh pass`);
+  const expectedMb = typeof m.bound_merge_base === 'string' && /^[0-9a-f]{40,64}$/i.test(m.bound_merge_base) ? m.bound_merge_base.toLowerCase() : '';
+  if (!expectedHead || !expectedTree || !expectedMb) {
+    throw new BriefError(`continuity-bounded manifest missing bound_head/bound_tree/bound_merge_base (${phase}); start a fresh pass`);
   }
   const lh = git(['rev-parse', '--verify', '--quiet', 'HEAD'])?.trim().toLowerCase();
   const lt = git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])?.trim().toLowerCase();
-  if (lh !== expectedHead || lt !== expectedTree || !isCleanWorktreeForContinuity(workdir)) {
-    throw new BriefError(`continuity-bounded revision moved during ${phase} (expected ${expectedHead.slice(0, 12)}/${expectedTree.slice(0, 12)}, live ${lh?.slice(0, 12) ?? 'unknown'}/${lt?.slice(0, 12) ?? 'unknown'}); start a fresh pass`);
+  const liveBaseSha = resolveBase(m.base, workdir, 'HEAD')?.sha?.toLowerCase();
+  const liveMb = mergeBaseWith(m.base, workdir)?.toLowerCase();
+  const diffBaseSha = git(['rev-parse', '--verify', '--quiet', `${m.diff_base}^{commit}`])?.trim().toLowerCase();
+  const diffBaseOnLineage = Boolean(
+    diffBaseSha
+    && spawnSync('git', ['merge-base', '--is-ancestor', expectedMb, diffBaseSha], { cwd: workdir, encoding: 'utf8', timeout: 15_000 }).status === 0
+    && spawnSync('git', ['merge-base', '--is-ancestor', diffBaseSha, expectedHead], { cwd: workdir, encoding: 'utf8', timeout: 15_000 }).status === 0,
+  );
+  if (lh !== expectedHead || lt !== expectedTree || liveMb !== expectedMb || liveBaseSha !== expectedMb || !diffBaseOnLineage || !isCleanWorktreeForContinuity(workdir)) {
+    throw new BriefError(`continuity-bounded revision moved during ${phase} (expected ${expectedHead.slice(0, 12)}/${expectedTree.slice(0, 12)} mb=${expectedMb.slice(0, 12)}, live ${lh?.slice(0, 12) ?? 'unknown'}/${lt?.slice(0, 12) ?? 'unknown'} mb=${liveMb?.slice(0, 12) ?? 'unknown'} base=${liveBaseSha?.slice(0, 12) ?? 'unknown'}); start a fresh pass`);
   }
-  return { head: expectedHead, tree: expectedTree };
+  return { head: expectedHead, tree: expectedTree, mergeBase: expectedMb };
 }
 
 /**
@@ -700,6 +709,10 @@ function pass(): number {
     if (m.next === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
     if (own.includes('--audit-only') && m.next !== 'audit') throw new BriefError(`${file} is a ${m.next} pass, not an audit-only pass; drop --audit-only`);
     const resumeRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+    if (m.continuity_bounded_diff === true && base !== m.base) {
+      throw new BriefError(`continuity-bounded manifest base mismatch on pass resume (expected ${m.base}, got ${base}); start a fresh pass`);
+    }
+    assertContinuityManifestPinned(m, resumeRoot, 'pass resume');
     const isAudit = m.next === 'audit';
     const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
     if (!isAudit && !hydratedResume) return EXIT.refused;
@@ -718,6 +731,7 @@ function pass(): number {
       process.stderr.write(`gstack-review-dispatch pass: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
+    assertContinuityManifestPinned(m, resumeRoot, 'pass resume post-gate');
     if (resumeGate) {
       emitShadowTelemetrySafe(resumeRoot, 'pass', { nextStep: m.next, standingAllowed: true, standingMode: resumeGate.mode, snap: snapshotShadowSafe(resumeGate.summary), hosted: hydratedResume?.hosted });
     }
@@ -824,9 +838,10 @@ function pass(): number {
     const cand = p.task_continuity.decision.verified_diff_base;
     if (typeof cand !== 'string' || p.fix_range?.base !== cand) return undefined;
     const dispMb = mergeBase?.toLowerCase();
+    const dispBaseSha = resolveBase(base, root, 'HEAD')?.sha?.toLowerCase();
     const expPredMb = typeof p.task_continuity.predecessor_merge_base === 'string' ? p.task_continuity.predecessor_merge_base.toLowerCase() : undefined;
     const expCurMb = typeof p.task_continuity.current_merge_base === 'string' ? p.task_continuity.current_merge_base.toLowerCase() : undefined;
-    if (!dispMb || !expPredMb || !expCurMb || dispMb !== expPredMb || dispMb !== expCurMb) return undefined;
+    if (!dispMb || !dispBaseSha || dispBaseSha !== dispMb || !expPredMb || !expCurMb || dispMb !== expPredMb || dispMb !== expCurMb) return undefined;
     const resolved = git(['rev-parse', '--verify', '--quiet', `${cand}^{commit}`])?.trim().toLowerCase();
     const resolvedTree = resolved ? git(['rev-parse', '--verify', '--quiet', `${resolved}^{tree}`])?.trim().toLowerCase() : undefined;
     const expTree = typeof p.task_continuity.predecessor_tree === 'string' ? p.task_continuity.predecessor_tree.toLowerCase() : undefined;
@@ -845,8 +860,9 @@ function pass(): number {
     if (!continuityPin) return;
     const liveHead = git(['rev-parse', '--verify', '--quiet', 'HEAD'])?.trim().toLowerCase();
     const liveTree = git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])?.trim().toLowerCase();
+    const liveBaseSha = resolveBase(base, root, 'HEAD')?.sha?.toLowerCase();
     const liveMb = mergeBaseWith(base, root)?.toLowerCase();
-    if (liveHead !== continuityPin.plannedHead || liveTree !== continuityPin.plannedTree || liveMb !== continuityPin.plannedMb || !isCleanWorktreeForContinuity(root)) {
+    if (liveHead !== continuityPin.plannedHead || liveTree !== continuityPin.plannedTree || liveMb !== continuityPin.plannedMb || liveBaseSha !== continuityPin.plannedMb || !isCleanWorktreeForContinuity(root)) {
       throw new BriefError(`continuity-bounded revision moved during dispatch (${phase}: expected ${continuityPin.plannedHead.slice(0, 12)}/${continuityPin.plannedTree.slice(0, 12)}, live ${liveHead?.slice(0, 12) ?? 'unknown'}/${liveTree?.slice(0, 12) ?? 'unknown'}); rerun without stale plan`);
     }
   };
@@ -883,15 +899,24 @@ function pass(): number {
     m.continuity_bounded_diff = true;
     m.bound_head = continuityPin.plannedHead;
     m.bound_tree = continuityPin.plannedTree;
+    m.bound_merge_base = continuityPin.plannedMb;
   }
   const outExistedBefore = fs.existsSync(m.out);
   const ledgerExistedBefore = fs.existsSync(passLedger);
+  const briefsDir = path.join(m.out, 'briefs');
+  const briefsExistedBefore = fs.existsSync(briefsDir);
+  const priorBriefEntries = briefsExistedBefore ? new Set(fs.readdirSync(briefsDir)) : null;
   const cleanupUnadmittedOut = () => {
     try {
       if (!outExistedBefore) fs.rmSync(m.out, { recursive: true, force: true });
       else {
-        if (!flag('--ledger') && !ledgerExistedBefore) fs.rmSync(passLedger, { force: true });
-        fs.rmSync(path.join(m.out, 'briefs'), { recursive: true, force: true });
+        if (!ledgerExistedBefore) fs.rmSync(passLedger, { force: true });
+        if (!briefsExistedBefore) fs.rmSync(briefsDir, { recursive: true, force: true });
+        else if (priorBriefEntries && fs.existsSync(briefsDir)) {
+          for (const ent of fs.readdirSync(briefsDir)) {
+            if (!priorBriefEntries.has(ent)) fs.rmSync(path.join(briefsDir, ent), { recursive: true, force: true });
+          }
+        }
       }
     } catch { /* best-effort cleanup when a pass is not admitted */ }
   };
@@ -975,6 +1000,7 @@ function passStep(cmd: string): number {
     if (!stage || !STAGES.includes(stage)) { process.stderr.write(`gstack-review-dispatch stage: --stage ${STAGES.join('|')}\n`); return EXIT.usage; }
     assertPassLedgerDir(m.out, m.ledger);
     const stageRoot = checkoutRoot();
+    const stagePin = assertContinuityManifestPinned(m, stageRoot, `stage ${stage} pre-render`);
     const isAudit = m.next === 'audit';
     const hydratedStage = isAudit ? null : hydrateOrRefuse('stage', stageRoot, m.base);
     if (!isAudit && !hydratedStage) return EXIT.refused;
@@ -990,7 +1016,7 @@ function passStep(cmd: string): number {
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
-    const stagePin = assertContinuityManifestPinned(m, stageRoot, `stage ${stage} pre-render`);
+    if (stagePin) assertContinuityManifestPinned(m, stageRoot, `stage ${stage} post-gate`);
     const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
     const moved = slicesMoved(pending, stagePin?.head);
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
@@ -1119,6 +1145,7 @@ function resumeStage(): number {
     return EXIT.ok;
   }
   const resumeRoot = checkoutRoot();
+  const resumePin = assertContinuityManifestPinned(m, resumeRoot, 'resume pre-render');
   const hydrated = hydrateOrRefuse('resume', resumeRoot, m.base);
   if (!hydrated) return EXIT.refused;
   const resumeGate = evaluateDispatchGate(resumeRoot, process.env, {
@@ -1141,7 +1168,7 @@ function resumeStage(): number {
     process.stderr.write(`gstack-review-dispatch resume: ${resumeGate.reason ?? 'PR_ROUND_CAP'}\n`);
     return EXIT.refused;
   }
-  const resumePin = assertContinuityManifestPinned(m, resumeRoot, 'resume pre-render');
+  if (resumePin) assertContinuityManifestPinned(m, resumeRoot, 'resume post-gate');
   const r = check.reader;
   const moved = slicesMoved([r], resumePin?.head);
   if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices; start a fresh pass`);
