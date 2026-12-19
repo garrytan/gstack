@@ -43,8 +43,11 @@ export function voiceClassFromLogRow(v: {
 }): CanonicalVoiceClass {
   const skill = typeof v.skill === "string" ? v.skill.trim() : "";
   if (skill === "review" || skill === "review-fix-check") return "step9";
-  const isNative = v.source === "in-host" || v.source === "claude";
-  const isOutside = !isNative && (skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
+  const src = typeof v.source === "string" ? v.source.trim().toLowerCase() : "";
+  const outSt = typeof v.outsideStatus === "string" ? v.outsideStatus.trim().toLowerCase() : "";
+  const isNative = src === "in-host" || src === "claude";
+  const activeOutSt = Boolean(outSt) && outSt !== "disabled" && outSt !== "skipped";
+  const isOutside = !isNative && (skill === "codex-review" || Boolean(src) || Boolean(v.outsideProvider) || activeOutSt);
   if (isOutside) return "outside-voice";
   if (skill === "adversarial-review" || skill === "edge-case-audit") return "adversarial-native";
   return "step9";

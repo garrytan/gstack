@@ -5569,6 +5569,34 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(rowOpenBlockers(allRow, outFn)).toEqual(['src/outside.ts:5:out']);
       expect(classifyReviewLogRowStatus(dpbRow, rowOpenBlockers(dpbRow, outFn), outFn)).toBe('issues_found');
       expect(classifyReviewLogRowStatus(allRow, rowOpenBlockers(allRow, outFn), outFn)).toBe('issues_found');
+
+      // (e) Case/whitespace/skipped/disabled outside_status claims fail closed on native-only manifest
+      const nvOut = path.join(f5.stateRoot, 'nv-p1');
+      fs.mkdirSync(nvOut, { recursive: true });
+      const nvLed = path.join(nvOut, 'review-ledger.jsonl');
+      const nvMrg = path.join(nvOut, 'merged.jsonl');
+      const nvBrief = path.join(nvOut, 'an.md');
+      fs.writeFileSync(nvBrief, 'native brief\n');
+      const nvTLine = `${c2.tree} ${fs.realpathSync(f5.repo)}`;
+      appendEvent(nvLed, { event: 'rendered', pass: 'p1-voices', stage: 'voices', reader: 'adversarial-native', role: 'adversarial-native', file: nvBrief, sha256: promptHash('native brief\n'), tree: nvTLine });
+      expect(recordSent(nvLed, 'adversarial-native', 'native brief\n', { subagent: '1', tree: c2.tree, atomic: true }).ok).toBe(true);
+      const nvOutTxt = path.join(nvOut, 'an.out.txt');
+      fs.writeFileSync(nvOutTxt, `REVIEWED_TREE: ${nvTLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`);
+      fs.writeFileSync(nvMrg, '');
+      collectLedger(nvLed, 'adversarial-native', fs.readFileSync(nvOutTxt, 'utf8'), nvMrg, nvOutTxt);
+      const nvJud = path.join(nvOut, 'judged.jsonl');
+      fs.writeFileSync(nvJud, '');
+      expect(recordJudgment(nvLed, [], [], nvJud, nvMrg).ok).toBe(true);
+      const nvMf = path.join(nvOut, 'pass-manifest.json');
+      fs.writeFileSync(nvMf, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, out: nvOut, ledger: nvLed, merged: nvMrg, base: 'main', via: 'ship', bound_head: c2.head, bound_tree: c2.tree,
+        readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: promptHash('native brief\n'), tree: nvTLine, path: '1' }],
+      }));
+      for (const badOutStatus of ['COMPLETED', ' completed ', 'skipped', 'disabled']) {
+        const tokBad = runBin(f5.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f5.env).stdout.trim();
+        const resBad = runBin(f5.repo, 'gstack-review-log', ['--finish', tokBad, '--manifest', nvMf, JSON.stringify({ skill: 'adversarial-review', outside_status: badOutStatus, status: 'clean', findings: [] })], f5.env);
+        expect(resBad.status).not.toBe(0);
+      }
     }
 
     // 7. Symlinked review-rounds, *-reviews.jsonl, and .review-starts/*.json fail closed in endClosedRun & liveRun

@@ -300,7 +300,7 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * severity + disposition/action). A claimed value that disagrees rejects the
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
-export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
+function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
   if (rec.findings !== undefined && (!Array.isArray(rec.findings) || rec.findings.length > 0)) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', 'cannot combine inline findings with --findings <file>'));
   }
@@ -338,12 +338,14 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   const effectiveActor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
   const hasInteractiveGate = effectiveActor === 'interactive' && rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
   const { findings_session_kind: _dropSessionKind, findings: _dropEmptyFindings, ...cleanRec } = rec;
-  return { ...cleanRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha, ...(hasInteractiveGate ? { findings_session_kind: 'interactive' } : {}) };
+  return {
+    rec: { ...cleanRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha, ...(hasInteractiveGate ? { findings_session_kind: 'interactive' } : {}) },
+    rows,
+  };
 }
 
-function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  const out = deriveFromFindings(rec, findingsPath, sessionKind);
-  return { rec: out, rows: readJsonl(findingsPath).rows };
+export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
+  return deriveWithRows(rec, findingsPath, sessionKind).rec;
 }
 
 /** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */
@@ -473,11 +475,14 @@ function discoverManifestFromBranchRounds(
   const targetTree = startWtree ?? envTree;
   if (!targetTree) return null;
   const wantsVoices = skillName !== undefined && skillName !== 'review' && skillName !== 'review-fix-check';
-  const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
+  const rawSource = typeof rec.source === 'string' ? rec.source.trim().toLowerCase() : '';
+  const rawStatus = typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
+  const rawOutStatus = typeof rec.outside_status === 'string' ? rec.outside_status.trim().toLowerCase() : '';
   const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
-  const claimsOutside = skillName === 'codex-review' || rec.outside_status === 'completed'
-    || (Boolean(rawSource) && !isExplicitNative && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
-    || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
+  const claimsOutside = skillName === 'codex-review'
+    || (Boolean(rawOutStatus) && rawOutStatus !== 'unavailable')
+    || (Boolean(rawSource) && !isExplicitNative && rawOutStatus !== 'unavailable' && rawStatus !== 'unavailable')
+    || (Boolean(rec.outside_provider || rec.outside_model) && rawOutStatus !== 'unavailable');
   const wantsOutsideOnly = wantsVoices && (skillName === 'codex-review' || (Boolean(rawSource) && !isExplicitNative));
   const wantsNativeOnly = wantsVoices && isExplicitNative && !claimsOutside;
   const isOutR = (x: any) => String(x.role) === 'outside-voice' || mayBeUnavailable(String(x.reader));
@@ -596,12 +601,14 @@ function deriveFromVerifiedManifest(
   const expectedTree = normTreeSha(start?.wtree) ?? normTreeSha(env.GSTACK_STAMP_TREE);
   const activeReaders = (mf.readers as any[]).filter(r => record(r) && !r.quarantined && !r.superseded_by && !r.prompt_file);
   const isOutsideReader = (r: any): boolean => String(r.role) === 'outside-voice' || mayBeUnavailable(String(r.reader));
-  const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
+  const rawSource = typeof rec.source === 'string' ? rec.source.trim().toLowerCase() : '';
+  const rawStatus = typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
+  const rawOutStatus = typeof rec.outside_status === 'string' ? rec.outside_status.trim().toLowerCase() : '';
   const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
   const claimsCompletedOutside = skillName === 'codex-review'
-    || rec.outside_status === 'completed'
-    || (Boolean(rawSource) && !isExplicitNative && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
-    || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
+    || (Boolean(rawOutStatus) && rawOutStatus !== 'unavailable')
+    || (Boolean(rawSource) && !isExplicitNative && rawOutStatus !== 'unavailable' && rawStatus !== 'unavailable')
+    || (Boolean(rec.outside_provider || rec.outside_model) && rawOutStatus !== 'unavailable');
   const isOutsideOnlyRow = isVoicesSkill && (skillName === 'codex-review' || (Boolean(rawSource) && !isExplicitNative));
   const isNativeOnlyRow = isVoicesSkill && isExplicitNative && !claimsCompletedOutside;
   const allVoiceReaders = activeReaders.filter(r => r.stage === 'voices');
