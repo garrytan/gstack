@@ -773,6 +773,9 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     ledgerPath: artifactOpts?.ledgerPath ?? (env.GSTACK_REVIEW_LEDGER || undefined),
   };
   rec = deriveFromDispatchArtifacts(rec, token, env, derived?.rows, effArtifacts, rawHasManualPayload);
+  if (typeof rec.skill === 'string' && rec.skill.trim() === 'review') {
+    for (const key of ['outside_voice', 'outside_status', 'outside_provider']) delete rec[key];
+  }
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {

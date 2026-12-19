@@ -3046,4 +3046,76 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(fs.existsSync(startFile)).toBe(true);
     }
   }, 90_000);
+
+  test('Pass 15 regressions: same-target transient stop parity (tainted clean and trailing stopped) and post-derive outside-voice field stripping on skill:review', () => {
+    // 1. Same-target transient stop is NOT cleared by a tainted clean round (same-head voice blocker) or superseded by a trailing stopped round
+    {
+      const fSt = makeRepo('feat/same-target-stop-parity');
+      const c1 = fSt.commitFiles({ 'src/s.ts': 'export const s = 1;\n' }, 'feat: s1');
+      const sum0 = readBranchRoundSummary(fSt.repo, fSt.env, { base: 'main' })!;
+      const stopS = { at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop' as const, reason: 'stop_budget_exhausted', rounds: 1, cap: 2, unresolved_blockers: ['src/s.ts:1:bug'], evidence_paths: [] };
+      // Case A: clean round coexists with same-(head,tree) blocking voice round -> tainted clean must NOT clear transient stop
+      const voiceBlk = { id: 'v1', round_kind: 'full' as const, voices_only: true, source: 'dispatch' as const, head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:04:00.000Z', completed_at: '2026-12-18T10:04:00.000Z', status: 'issues_found' as const, blocking_open: ['src/s.ts:1:voice'], evidence_paths: [] };
+      const cleanTainted = { id: 'r2', round_kind: 'full' as const, source: 'dispatch' as const, head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'clean' as const, blocking_open: [], evidence_paths: [] };
+      const resA = collectUnclearedAncestorStopBlockers(
+        fSt.repo, fSt.env,
+        { ...sum0, revision: { ...sum0.revision, head: c1.head, tree: c1.tree }, records: [voiceBlk, cleanTainted], stops: [stopS] },
+        { branch: sum0.branch, slug: sum0.slug, rounds: [voiceBlk, cleanTainted], stops: [stopS] },
+      );
+      expect(resA.ok).toBe(true);
+      if (resA.ok) expect(resA.entries.map(e => e.blocker)).toContain('src/s.ts:1:bug');
+
+      // Case B: earlier issues_found round followed by a later stopped round -> trailing stopped prevents clearing
+      const earlierIssues = { id: 'r2-iss', round_kind: 'full' as const, source: 'dispatch' as const, head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'issues_found' as const, blocking_open: ['src/s.ts:1:bug'], evidence_paths: [] };
+      const laterStopped = { id: 'r3-stop', round_kind: 'full' as const, source: 'dispatch' as const, head: c1.head, tree: c1.tree, started_at: '2026-12-18T10:06:00.000Z', completed_at: '2026-12-18T10:06:00.000Z', status: 'stopped' as const, blocking_open: ['src/s.ts:1:bug'], evidence_paths: [] };
+      const resB = collectUnclearedAncestorStopBlockers(
+        fSt.repo, fSt.env,
+        { ...sum0, revision: { ...sum0.revision, head: c1.head, tree: c1.tree }, records: [earlierIssues, laterStopped], stops: [stopS] },
+        { branch: sum0.branch, slug: sum0.slug, rounds: [earlierIssues, laterStopped], stops: [stopS] },
+      );
+      expect(resB.ok).toBe(true);
+      if (resB.ok) expect(resB.entries.map(e => e.blocker)).toContain('src/s.ts:1:bug');
+    }
+
+    // 2. Auto-derived skill:'review' via --manifest strips spoofed outside_voice / outside_status / outside_provider
+    {
+      const fSpoof = makeRepo('feat/strip-outside-after-derive');
+      const c1 = fSpoof.commitFiles({ 'src/p.ts': 'export const p = 1;\n' }, 'feat: p1');
+      const pDir = path.join(fSpoof.root, 'p1-spoof');
+      fs.mkdirSync(pDir, { recursive: true });
+      const bPath = path.join(pDir, 'b.txt');
+      const oPath = path.join(pDir, 'o.txt');
+      const lPath = path.join(pDir, 'review-ledger.jsonl');
+      const mPath = path.join(pDir, 'merged.jsonl');
+      const jPath = path.join(pDir, 'judged.jsonl');
+      const brief = 'Brief ' + c1.tree + '\n';
+      const tLine = c1.tree + ' ' + fSpoof.repo;
+      const reply = 'REVIEWED_TREE: ' + tLine + '\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n';
+      fs.writeFileSync(bPath, brief);
+      fs.writeFileSync(oPath, reply);
+      const bSha = promptHash(brief);
+      appendEvent(lPath, { event: 'rendered', reader: 'red-team', role: 'red-team', sha256: bSha, bytes: Buffer.byteLength(brief, 'utf8'), file: bPath, tree: tLine });
+      expect(recordSent(lPath, 'red-team', brief, { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+      const col = collectLedger(lPath, 'red-team', reply, mPath, oPath);
+      fs.writeFileSync(jPath, '');
+      expect(recordJudgment(lPath, col.lines, [], jPath, mPath).ok).toBe(true);
+      const mfPath = path.join(pDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', out: pDir, ledger: lPath, merged: mPath, base: 'main', via: 'ship', review_scope: 'all', bound_head: c1.head, bound_tree: c1.tree,
+        readers: [{ reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'collected', sha256: bSha, tree: c1.tree, path: '1' }],
+      }, null, 2));
+      const tok = runBin(fSpoof.repo, 'gstack-review-log', ['--start', 'review'], fSpoof.env).stdout.trim();
+      const res = runBin(fSpoof.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, JSON.stringify({
+        outside_voice: true, outside_status: 'completed', outside_provider: 'spoofed', findings: [],
+      })], fSpoof.env);
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      const sumS = readBranchRoundSummary(fSpoof.repo, fSpoof.env, { base: 'main' })!;
+      const rows = fs.readFileSync(sumS.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      const last = rows.at(-1);
+      expect(last.skill).toBe('review');
+      expect(last.outside_voice).toBeUndefined();
+      expect(last.outside_status).toBeUndefined();
+      expect(last.outside_provider).toBeUndefined();
+    }
+  }, 60_000);
 });

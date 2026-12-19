@@ -41,10 +41,12 @@ export function voiceClassFromLogRow(v: {
   outsideProvider?: string | null;
   outsideStatus?: string | null;
 }): CanonicalVoiceClass {
+  const skill = typeof v.skill === "string" ? v.skill.trim() : "";
+  if (skill === "review" || skill === "review-fix-check") return "step9";
   const isNative = v.source === "in-host" || v.source === "claude";
-  const isOutside = !isNative && (v.skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
+  const isOutside = !isNative && (skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
   if (isOutside) return "outside-voice";
-  if (v.skill === "adversarial-review" || v.skill === "edge-case-audit") return "adversarial-native";
+  if (skill === "adversarial-review" || skill === "edge-case-audit") return "adversarial-native";
   return "step9";
 }
 
@@ -387,6 +389,7 @@ function makeFallbackReviewLogVoiceBlockerAt(
     for (const row of rows) {
       if (!isAuthoritativeForChannel(row, env) || row.read_only === true) continue;
       const skill = typeof row.skill === "string" ? row.skill.trim() : "";
+      if (skill === "review" || skill === "review-fix-check") continue;
       const isVoice = VOICE_SKILL_IDS.has(skill)
         || voiceClassFromLogRow({
           skill,
@@ -459,8 +462,13 @@ export function collectUnclearedAncestorStopBlockers(
     blockerAtCache.set(key, hit);
     return hit;
   };
-  const authCompleted = mergedRounds.filter((r) => {
-    if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;
+  const authCompletedChrono = mergedRounds
+    .map((r, idx) => ({ r, idx, ms: Date.parse(r.completed_at ?? r.started_at) }))
+    .filter(({ r }) => isAuthoritativeForChannel(r, env) && !r.read_only && (r.status === "clean" || r.status === "issues_found" || r.status === "stopped"))
+    .sort((a, b) => (Number.isFinite(a.ms) && Number.isFinite(b.ms) && a.ms !== b.ms ? a.ms - b.ms : a.idx - b.idx))
+    .map(({ r }) => r);
+  const latestCompleted = authCompletedChrono.at(-1);
+  const authCompleted = authCompletedChrono.filter((r) => {
     const rec = r as Record<string, any>;
     if (rec.source === "stop" || rec.round_kind === "scoped" || isStandaloneVoice(rec)) return false;
     return r.status === "clean" || r.status === "issues_found";
@@ -484,14 +492,28 @@ export function collectUnclearedAncestorStopBlockers(
     const stopMs = Date.parse(s.at);
     let cleared = false;
     if (Number.isFinite(stopMs)) {
-      for (const r of authCompleted) {
-        const rMs = Date.parse(r.completed_at ?? r.started_at);
-        if (!Number.isFinite(rMs) || rMs < stopMs) continue;
-        const isClean = r.status === "clean" && Array.isArray(r.blocking_open) && r.blocking_open.length === 0 && !r.unlocated_blocking && !hasBlockerAt(r.head, r.tree);
-        if (sameTarget) {
-          if (r.head.toLowerCase() !== head || r.tree.toLowerCase() !== tree) continue;
-          if (isClean || (isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason))) { cleared = true; break; }
-        } else if (isClean) {
+      if (sameTarget) {
+        const latestRec = latestCompleted as Record<string, any> | undefined;
+        const latestMs = latestCompleted ? Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) : Number.NaN;
+        const latestEligible = Boolean(
+          latestCompleted && latestRec
+          && latestRec.source !== "stop" && latestRec.round_kind !== "scoped" && !isStandaloneVoice(latestRec)
+          && latestCompleted.head.toLowerCase() === head && latestCompleted.tree.toLowerCase() === tree
+          && Number.isFinite(latestMs) && latestMs >= stopMs,
+        );
+        const latestClean = latestEligible && latestCompleted!.status === "clean"
+          && Array.isArray(latestCompleted!.blocking_open) && latestCompleted!.blocking_open.length === 0
+          && !latestCompleted!.unlocated_blocking && !hasBlockerAt(latestCompleted!.head, latestCompleted!.tree);
+        cleared = latestEligible && (
+          latestClean
+          || ((isTransientOrReversibleStop(s) || isAttemptScopedStopReason(s.reason)) && latestCompleted!.status === "issues_found")
+        );
+      } else {
+        for (const r of authCompleted) {
+          const rMs = Date.parse(r.completed_at ?? r.started_at);
+          if (!Number.isFinite(rMs) || rMs < stopMs) continue;
+          const isClean = r.status === "clean" && Array.isArray(r.blocking_open) && r.blocking_open.length === 0 && !r.unlocated_blocking && !hasBlockerAt(r.head, r.tree);
+          if (!isClean) continue;
           const chk = isStrictAncestorStopClearedBy({ head: sHead, tree: sTree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, head, cwd, env);
           if (!chk.ok) return chk;
           if (chk.cleared) { cleared = true; break; }
