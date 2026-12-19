@@ -1,0 +1,1 @@
+- **Local pre-push focused edit check**: Add an opt-in `edit-check` subcommand (`--budget-s 120`, `--verify`) that runs touched checks and affected tests locally before pushing, enforces exact commit-tree binding, treats incomplete or unmapped scope as unknown rather than passing, and writes strictly to `.gstack/tmp/edit-verdict.json`.
