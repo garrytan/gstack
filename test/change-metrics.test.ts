@@ -213,7 +213,7 @@ describe('change-metrics: Rule 1 exact canonicalRepoIdentity and cross-host isol
     });
     expect(gh.ok).toBe(true);
     if (gh.ok) {
-      expect(gh.report.objectives[0]!.review_rounds).toBe(4);
+      expect(gh.report.objectives[0]!.review_rounds).toBeNull();
       expect(gh.report.objectives[0]!.cost_usd).toBeNull();
       expect(gh.report.objectives[0]!.shadow_rows_read).toBe(1);
     }
@@ -288,7 +288,7 @@ describe('change-metrics: Rule 2 observational non-monotonic shadow reads', () =
     expect(afterTree).toEqual(beforeTree);
     expect(res.ok).toBe(true);
     if (res.ok) {
-      expect(res.report.objectives[0]!.review_rounds).toBe(3);
+      expect(res.report.objectives[0]!.review_rounds).toBeNull();
       expect(res.report.objectives[0]!.cost_usd).toBeNull();
       expect(res.report.objectives[0]!.shadow_rows_read).toBe(1);
     }
@@ -583,7 +583,8 @@ describe('change-metrics: Rule 5 honest timestamps, disjoint 3-way timing, and c
       expect(o.measured_mechanical_wait_s).toBeNull();
       expect(o.unexplained_gap_s).toBeNull();
       expect(o.observation_status).toBe('incomplete');
-      expect(o.review_rounds).toBe(2);
+      expect(o.review_rounds).toBeNull();
+      expect(o.shadow_rows_read).toBe(1);
     }
 
     // Explicit empty [] active_intervals = observed zero -> complete!
@@ -921,9 +922,9 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     if (res.ok) {
       for (const o of res.report.objectives) {
         expect(o.shadow_rows_read).toBe(1);
+        expect(o.review_rounds).toBeNull();
         expect(o.cost_usd).toBeNull();
       }
-      expect(res.report.objectives.map((o) => o.review_rounds)).toEqual([2, 2, null, 1, 1]);
       expect(res.report.summary.per_objective_cost_usd.observed_count).toBe(0);
       expect(res.report.summary.per_objective_cost_usd.total_usd).toBeNull();
     }
@@ -985,7 +986,7 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     ], { repo: REPO, env: makeEnv(state), nowMs: earlyNow });
     expect(causalOpen.ok).toBe(true);
     if (causalOpen.ok) {
-      expect(causalOpen.report.objectives[0]!.review_rounds).toBe(1);
+      expect(causalOpen.report.objectives[0]!.review_rounds).toBeNull();
       expect(causalOpen.report.objectives[0]!.cost_usd).toBeNull();
       expect(causalOpen.report.objectives[0]!.shadow_rows_read).toBe(1);
     }
@@ -1097,7 +1098,7 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
       const o30 = res.report.objectives.find((o) => o.pr_chain[0] === 30)!;
       const o31 = res.report.objectives.find((o) => o.pr_chain[0] === 31)!;
       const o32 = res.report.objectives.find((o) => o.pr_chain[0] === 32)!;
-      expect(o30.review_rounds).toBe(1);
+      expect(o30.review_rounds).toBeNull();
       expect(o30.cost_usd).toBeNull();
       expect(o30.shadow_rows_read).toBe(1);
       expect(o31.review_rounds).toBeNull();
@@ -1228,4 +1229,89 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
       }
     });
   }
+
+  test('does not echo malformed JSON contents in errors or CLI stderr', () => {
+    const state = mkTmp('gstack-cm-secret-err-');
+    const dir = mkTmp('gstack-cm-secret-dir-');
+    const badFile = path.join(dir, 'malformed.json');
+    const sentinel = ['SYNTHETIC', 'BEARER', '99887766'].join('_');
+    fs.writeFileSync(badFile, sentinel, 'utf8');
+    const r = computeChangeMetricsFromFile(dir, makeEnv(state), { inputPath: badFile, repo: REPO, nowMs: NOW_MS });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error).toBe('invalid_input_file: invalid JSON');
+      expect(r.error).not.toContain(sentinel);
+    }
+    const cli = runCli(['metrics', '--input', badFile, '--repo', REPO], dir, makeEnv(state));
+    expect(cli.status).toBe(EXIT.refused);
+    expect(cli.stderr).toContain('invalid_input_file: invalid JSON');
+    expect(cli.stderr).not.toContain(sentinel);
+  });
+
+  test('refuses relative local git remotes during origin inference while keeping canonical explicit --repo support', () => {
+    const state = mkTmp('gstack-cm-rel-origin-');
+    const repoDir = makeGitRepo('git-mirrors/acme/widget.git');
+    const inferred = computeChangeMetrics([baseAttempt({ repo: 'git-mirrors/acme/widget' })], {
+      cwd: repoDir,
+      env: makeEnv(state),
+      nowMs: NOW_MS,
+    });
+    expect(inferred.ok).toBe(false);
+    if (!inferred.ok) expect(inferred.error).toContain('missing_or_invalid_canonical_repo');
+  });
+
+  test('rejects backwards creation times on predecessor edges, rejects intent > closeMs, and omits post-creation partial-chain intent', () => {
+    const state = mkTmp('gstack-cm-edge-order-');
+    const env = makeEnv(state);
+    // Backwards creation order (Dec 10 predecessor -> Dec 1 successor) refused
+    const backwards = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'closed', created_at_utc: '2026-12-10T10:00:00.000Z', closed_or_merged_at_utc: '2026-12-10T11:00:00.000Z', active_intervals: [], mechanical_wait_intervals: [] }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: '2026-12-11T11:00:00.000Z', active_intervals: [], mechanical_wait_intervals: [] }),
+    ], { repo: REPO, env, nowMs: Date.parse('2026-12-12T00:00:00.000Z') });
+    expect(backwards.ok).toBe(false);
+
+    // Overlapping predecessor/successor creation (PR #2 opened while PR #1 still open) allowed
+    const overlapChain = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'closed', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z', t_intent_or_first_edit_utc: null }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged', created_at_utc: '2026-12-01T10:30:00.000Z', closed_or_merged_at_utc: '2026-12-01T12:00:00.000Z', t_intent_or_first_edit_utc: '2026-12-01T10:25:00.000Z' }),
+    ], { repo: REPO, env, nowMs: NOW_MS });
+    expect(overlapChain.ok).toBe(true);
+    // PR #2 intent (10:25) is after PR #1 created_at_utc (10:00), so objective t_intent_or_first_edit_utc stays null
+    if (overlapChain.ok) expect(overlapChain.report.objectives[0]!.t_intent_or_first_edit_utc).toBeNull();
+
+    // Per-attempt t_intent_or_first_edit_utc after closed_or_merged_at_utc refused
+    const lateIntent = computeChangeMetrics([
+      baseAttempt({ pr_number: 3, branch: 'b3', state: 'merged', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z', reverted_at_utc: '2026-12-01T13:00:00.000Z', t_intent_or_first_edit_utc: '2026-12-01T12:00:00.000Z' }),
+    ], { repo: REPO, env, nowMs: NOW_MS });
+    expect(lateIntent.ok).toBe(false);
+  });
+
+  test('aggregates unrounded cohort spend before rounding and round-trips @/: path segments while rejecting bad ports', () => {
+    const state = mkTmp('gstack-cm-cost-prec-');
+    const res = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', cost_usd: 0.0000004 }),
+      baseAttempt({ pr_number: 2, branch: 'b2', cost_usd: 0.0000004 }),
+      baseAttempt({ pr_number: 3, branch: 'b3', cost_usd: 0.0000004 }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.report.summary.per_objective_cost_usd.observed_count).toBe(3);
+      expect(res.report.summary.per_objective_cost_usd.total_usd).toBe(0.000001);
+    }
+
+    const atPath = canonicalRepoIdentity('https://github.com/@org/repo');
+    expect(atPath).toBe('github.com/@org/repo');
+    expect(canonicalRepoIdentity(atPath!)).toBe('github.com/@org/repo');
+
+    const colonPath = canonicalRepoIdentity('https://github.com/org/repo:v2');
+    expect(colonPath).toBe('github.com/org/repo:v2');
+    expect(canonicalRepoIdentity(colonPath!)).toBe('github.com/org/repo:v2');
+
+    expect(canonicalRepoIdentity('https://github.com:notaport/org/repo')).toBeNull();
+    expect(canonicalRepoIdentity('https://github.com:0/org/repo')).toBeNull();
+    expect(canonicalRepoIdentity('https://github.com:65536/org/repo')).toBeNull();
+    expect(canonicalRepoIdentity('https://[::1]:0/org/repo')).toBeNull();
+    expect(canonicalRepoIdentity('https://[::1]:65536/org/repo')).toBeNull();
+    expect(canonicalRepoIdentity('git@github.com://[::1]/a/b')).toBeNull();
+  });
 });
