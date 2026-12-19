@@ -1313,6 +1313,28 @@ export function readBranchRoundSummary(
   const targetTree = targetHead === rev.head
     ? rev.tree
     : (optTree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
+  const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
+  const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
+  const resolveCommitForSummary = (c: string) => resolveCommit(cwd, c, '');
+  const sameHeadBlockerCache = new Map<string, boolean>();
+  const hasSameHeadBlocker = (h: string, t: string): boolean => {
+    const hl = h.toLowerCase();
+    const tl = t.toLowerCase();
+    const key = `${hl}:${tl}`;
+    const cached = sameHeadBlockerCache.get(key);
+    if (cached !== undefined) return cached;
+    const hit = authCompleted.some(m =>
+      !m.read_only
+      && m.source !== 'stop'
+      && m.head === hl
+      && (!tl || m.tree === tl)
+      && (Boolean(m.unlocated_blocking) || m.blocking_open.length > 0),
+    )
+      || readVoiceOpenBlockersAt(loc.reviewLog, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex).length > 0
+      || hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex);
+    sameHeadBlockerCache.set(key, hit);
+    return hit;
+  };
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     const sameTarget = stop.head === targetHead || (Boolean(targetTree) && stop.tree === targetTree);
@@ -1326,7 +1348,7 @@ export function readBranchRoundSummary(
         latestCompleted
         && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
         && Number.isFinite(stopMs) && Number.isFinite(latestMs) && latestMs >= stopMs
-        && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestCompleted.status === 'issues_found')),
+        && ((isCleanWithoutOpen(latestCompleted) && !hasSameHeadBlocker(targetHead, targetTree)) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && latestCompleted.status === 'issues_found')),
       );
     } else {
       const voiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
@@ -1334,7 +1356,7 @@ export function readBranchRoundSummary(
         r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
       );
       clearedLater = authCompleted.some(r => {
-        if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r)) return false;
+        if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
         const chk = isStrictAncestorStopClearedBy({ head: stop.head, tree: stop.tree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, targetHead, cwd, env);
         return chk.ok && chk.cleared;
@@ -1343,8 +1365,6 @@ export function readBranchRoundSummary(
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') blockerCandidates.add(b);
   }
   const { hasStableUnlocatedOpen } = retainStableOpenBlockers(completed, completed.findLast(r => r.status === 'clean' || r.status === 'issues_found'), blockerCandidates, targetHead, targetTree, env);
-  const fCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
-  const branchIdHex = createHash('sha256').update(rev.branch).digest('hex');
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) blockerCandidates.add(b);
   const latestSubstantiveIsAncestor = Boolean(
     latestSubstantive && latestSubstantive.head !== targetHead && SHA40.test(latestSubstantive.head) && ancestorCheck(cwd, latestSubstantive.head, targetHead) !== 'no',

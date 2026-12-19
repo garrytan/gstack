@@ -307,7 +307,28 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
   const read = readRunRecord(checkout, undefined, env);
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
   const run = read.record.run;
-  const ledgers = shipLedgers(stateRoot);
+  const baseLedgers = shipLedgers(stateRoot);
+  const seenLedgerFiles = new Set(baseLedgers.map(x => { try { return fs.realpathSync(x.file); } catch { return path.resolve(x.file); } }));
+  const ledgers: Ledgers = [...baseLedgers];
+  const markerSuffix = inLab ? '-ship-budget.lab.json' : '-ship-budget.json';
+  const resolvedSlug = resolveCheckoutSlug(stateRoot, checkout, env);
+  const projectDirs = resolvedSlug
+    ? [path.join(stateRoot, 'projects', resolvedSlug)]
+    : dirs(path.join(stateRoot, 'projects'));
+  for (const pDir of projectDirs) {
+    for (const mf of files(pDir, markerSuffix)) {
+      const marker = json(mf);
+      const customFile = typeof marker?.ledger === 'string' && marker.ledger.trim() ? marker.ledger.trim() : '';
+      if (!customFile) continue;
+      let key: string;
+      try { key = fs.realpathSync(customFile); } catch { key = path.resolve(customFile); }
+      if (seenLedgerFiles.has(key)) continue;
+      const l = json(customFile);
+      if (l?.kind !== 'gstack-ship-budget') continue;
+      seenLedgerFiles.add(key);
+      ledgers.push({ file: customFile, l });
+    }
+  }
   const closed = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && samePath(x.l.checkout, checkout) && x.l.ship_run === run && x.l.closed_at);
   if (closed) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });

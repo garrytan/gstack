@@ -272,7 +272,7 @@ describe('the budget section states both contracts', () => {
     // GSTA-167 calls PR 2: the order now lives in the program the loader runs unchanged.
     const program = fs.readFileSync(path.join(import.meta.dir, '..', 'lib', 'capy-review-pass.js'), 'utf8');
     for (const s of ['tools.subagent.list', 'tools.subagent.get']) expect(program).toContain(s);
-    const order = ["bin, 'pass'", 'gstack-review-log --start', "' sent --ledger '", "' --before '", "mark(r.reader, 'intent'", 'tools.subagent.create', 'gstack-ship-budget note', '--dispatched-at', "'OUTPUT: '"];
+    const order = ["bin, 'pass'", 'gstack-review-log --start', "' sent --preflight --ledger '", "' --before '", 'tools.subagent.create', "' sent --ledger '", 'gstack-ship-budget note', '--dispatched-at', "'OUTPUT: '"];
     const block = tmpl.slice(tmpl.indexOf('**One program per review pass.**'));
     const tmplOrder = ['gstack-review-plan', 'check --step <n> --next dispatch:<roles>', 'gstack-review-log --start', 'BEFORE', 'AFTER', 'gstack-ship-budget settle', 'the collect'];
     for (const [text, want] of [[program, order], [block, tmplOrder]] as const) {

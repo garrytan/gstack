@@ -2829,4 +2829,41 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(classifyReviewLogRowStatus({ status_source: 'claimed', status: 'clean', completed: true, converged: false, review_binding: { state: 'changed' }, findings: [{ action: 'fixed' }] }, [])).toBe('issues_found');
     }
   }, 120_000);
+
+  test('Pass 13 regressions: readBranchRoundSummary retains ancestor stop blockers alongside same-(head,tree) blocking voice round, and endClosedRun preserves custom-path open budget ledgers', () => {
+    // 1. readBranchRoundSummary retains ancestor stop unresolved_blockers when a same-(head, tree) blocking voice round coexists with a clean review round
+    {
+      const fVoice = makeRepo('feat/summary-voice-blocker-anc');
+      const c1 = fVoice.commitFiles({ 'src/v.ts': 'export const v = 1;\n' }, 'feat: v1');
+      const c2 = fVoice.commitFiles({ 'src/v.ts': 'export const v = 2;\n' }, 'fix: v2');
+      const sum0 = readBranchRoundSummary(fVoice.repo, fVoice.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/summary-voice-blocker-anc', slug: sum0.slug,
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop', reason: 'stop_critical_defect', unresolved_blockers: ['src/v.ts:1:bug'], evidence_paths: [] }],
+        rounds: [
+          { id: 'voice-r1', round_kind: 'full', voices_only: true, source: 'dispatch', head: c2.head, tree: c2.tree, started_at: '2026-12-18T10:05:00.000Z', completed_at: '2026-12-18T10:05:00.000Z', status: 'issues_found', blocking_open: ['src/v.ts:2:voice'], evidence_paths: [] },
+          { id: 'rev-r2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, started_at: '2026-12-18T10:06:00.000Z', completed_at: '2026-12-18T10:06:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+      }, null, 2));
+      const sumAfter = readBranchRoundSummary(fVoice.repo, fVoice.env, { base: 'main', head: c2.head })!;
+      expect(sumAfter.unresolved_blockers).toContain('src/v.ts:1:bug');
+    }
+
+    // 2. endClosedRun does not auto-close an open run record when a custom-path open budget ledger is referenced by projects/<slug>/*-ship-budget.json
+    {
+      const fBud = makeRepo('feat/custom-ledger-marker');
+      const runId = 'custom-ledger-run';
+      changeRunRecord(fBud.repo, 'preflight', runId, { started_at: '2026-12-18T10:00:00.000Z', owner: { pid: 999999999, machine: 'dead', boot: '0', start: 0, comm: 'bun' } });
+      const customLedger = path.join(fBud.root, 'custom-budget.json');
+      fs.writeFileSync(customLedger, JSON.stringify({ schema_version: 1, kind: 'gstack-ship-budget', run: 'ship-custom', ship_run: runId, checkout: fBud.repo, created_at: '2026-12-18T09:59:00.000Z', cap: 100000 }));
+      const sumB = readBranchRoundSummary(fBud.repo, fBud.env, { base: 'main' })!;
+      const projDir = path.dirname(sumB.review_log);
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.writeFileSync(path.join(projDir, 'feat-custom-ledger-marker-ship-budget.json'), JSON.stringify({ run: 'ship-custom', ledger: customLedger }));
+      const stateRoot = path.dirname(path.dirname(projDir));
+      expect(endClosedRun(fBud.repo, stateRoot, fBud.env)).toBeNull();
+      expect(readRunRecord(fBud.repo, undefined, fBud.env).kind).toBe('record');
+    }
+  }, 60_000);
 });
