@@ -1,0 +1,1 @@
+- Enforce the unattended `/gstack-ship` no-push and no-new-PR boundary across `gstack-ship-release push`, `gstack-post pr-create`, and `gstack-greptile-early`, remove the contradictory unattended pre-push deferral path and driver/finish push instructions, and align `ship/DRIVER.md`, ship sections, and `docs/unattended.md`.

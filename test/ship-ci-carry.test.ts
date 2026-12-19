@@ -119,7 +119,7 @@ describe('finish, push --early and accept (A1)', () => {
     expect(f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', out, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
     return out;
   };
-  const unattended = { GSTACK_SESSION_KIND: 'unattended' };
+  const pushEarly = (f: ShipFx) => { f.markPrompted(); return f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main']); };
 
   // Value: protects=finish never runs a mapped lane locally on the stamped tree: it defers it to accept and runs only pregate's preflight stage; accept carries
   //   it from the green run at the pushed head and reruns the pregate there; fails_when=the stamped tree reruns the suite, or accept trusts a run at another tree;
@@ -127,7 +127,7 @@ describe('finish, push --early and accept (A1)', () => {
   test('accept checks a carried lane under the label it was recorded with: spaces and colons (TRUT-7)', () => {
     const f = fx();
     world(f);
-    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], unattended).status).toBe(0);
+    expect(pushEarly(f).status).toBe(0);
     for (const label of ['pnpm lint', 'db:test']) {
       const ok = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `${label}=${FREE}`, '--wait', '0']);
       expect([ok.status, ok.stdout], label).toEqual([0, expect.not.stringContaining('not FRESH')]);
@@ -139,7 +139,7 @@ describe('finish, push --early and accept (A1)', () => {
   test('a carried row that no longer grades FRESH leaves no ci_carried entry (TRUT-7: pnpm lint)', () => {
     const f = fx();
     world(f);
-    expect(f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], unattended).status).toBe(0);
+    expect(pushEarly(f).status).toBe(0);
     expect(f.run(RELEASE, ['accept', '--base', 'main', '--lane', `pnpm lint=${FREE}`, '--wait', '0']).status).toBe(0);
     const carried = () => JSON.parse(f.run(path.join(BIN, 'gstack-evidence'), ['carried', '--base', 'main', '--json']).stdout);
     expect(carried()).toEqual([expect.objectContaining({ lane: 'pnpm_lint', run: 7, attempt: 1 })]);
@@ -167,7 +167,7 @@ describe('finish, push --early and accept (A1)', () => {
     expect(runs(f, 'free-runs')).toBe(0);
     const notPushed = f.run(RELEASE, ['accept', '--base', 'main', '--lane', `free=${FREE}`, '--wait', '0']);
     expect(notPushed.stdout).toContain('is not origin/feat: run gstack-ship-release push first');
-    const push = f.run(RELEASE, ['push', '--branch', 'feat', '--early', '--base', 'main'], unattended);
+    const push = pushEarly(f);
     expect(lineOf(push.stdout, 'SECRETS')).toMatch(/^SECRETS: (pass|warn) \(early push\)$/);
     expect(lineOf(push.stdout, 'PUSH')).toMatch(/^PUSH: pushed /);
     world(f, { run: { status: 'in_progress', conclusion: null } });
