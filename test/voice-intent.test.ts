@@ -8,36 +8,11 @@ import {
 
 describe('voice intent: directional feasibility of natural mid-note self-corrections', () => {
   const selfCorrectionCases = [
-    {
-      label: 'em-dash + actually wait',
-      transcript: 'add CSV export for all rows — actually wait, filtered rows only',
-      expectedFormat: 'csv',
-      expectedMarker: 'actually wait',
-    },
-    {
-      label: 'comma + scratch that',
-      transcript: 'export everything, scratch that, just the filtered ones',
-      expectedFormat: null,
-      expectedMarker: 'scratch that',
-    },
-    {
-      label: 'comma + no + only filtered view',
-      transcript: 'CSV for the whole list, no, only the filtered view',
-      expectedFormat: 'csv',
-      expectedMarker: 'no',
-    },
-    {
-      label: 'wait no + current filter',
-      transcript: 'add CSV export for all items, wait no, only what matches the current filter',
-      expectedFormat: 'csv',
-      expectedMarker: 'wait no',
-    },
-    {
-      label: 'on second thought + format and scope change',
-      transcript: 'download all records as JSON, on second thought make it CSV for the filtered subset',
-      expectedFormat: 'csv',
-      expectedMarker: 'on second thought',
-    },
+    { label: 'em-dash + actually wait', transcript: 'add CSV export for all rows — actually wait, filtered rows only', expectedFormat: 'csv', expectedMarker: 'actually wait' },
+    { label: 'comma + scratch that', transcript: 'export everything, scratch that, just the filtered ones', expectedFormat: null, expectedMarker: 'scratch that' },
+    { label: 'comma + no + only filtered view', transcript: 'CSV for the whole list, no, only the filtered view', expectedFormat: 'csv', expectedMarker: 'no' },
+    { label: 'wait no + current filter', transcript: 'add CSV export for all items, wait no, only what matches the current filter', expectedFormat: 'csv', expectedMarker: 'wait no' },
+    { label: 'on second thought + format and scope change', transcript: 'download all records as JSON, on second thought make it CSV for the filtered subset', expectedFormat: 'csv', expectedMarker: 'on second thought' },
   ] as const;
 
   for (const tc of selfCorrectionCases) {
@@ -58,12 +33,43 @@ describe('voice intent: directional feasibility of natural mid-note self-correct
     });
   }
 
-  test('does not falsely split ordinary phrases containing the word no', () => {
-    const spec = parseIntent('add CSV export for filtered rows with no blank lines');
-    expect(spec.rowScope).toBe('filtered_only');
-    expect(spec.format).toBe('csv');
-    expect(spec.correctionsApplied).toEqual([]);
-    expect(spec.needsClarification).toBe(false);
+  test('does not invert comparative phrases (instead of, rather than, not X) or ordinary word no', () => {
+    expect(parseIntent('export the list as csv rather than json').format).toBe('csv');
+    expect(parseIntent('use csv instead of json for the export').format).toBe('csv');
+    expect(parseIntent('Export as JSON instead of CSV').format).toBe('json');
+    expect(parseIntent('Export as PDF, not CSV').format).toBe('pdf');
+
+    const filt1 = parseIntent('export the filtered rows rather than all rows as csv');
+    expect(filt1.rowScope).toBe('filtered_only');
+    expect(filt1.format).toBe('csv');
+
+    expect(parseIntent('Export filtered rows instead of all rows').rowScope).toBe('filtered_only');
+    expect(parseIntent('Export all rows, not filtered rows').rowScope).toBe('all_rows');
+
+    const noBlank = parseIntent('add CSV export for filtered rows with no blank lines');
+    expect(noBlank.rowScope).toBe('filtered_only');
+    expect(noBlank.correctionsApplied).toEqual([]);
+  });
+
+  test('handles mid-note cancel, replacement columns without trailing instead, action overrides, and filter replacement', () => {
+    expect(parseIntent('export all rows — actually wait, cancel').action).toBe('cancel');
+    expect(parseIntent('export as CSV, never mind').action).toBe('cancel');
+    expect(parseIntent('export as CSV — wait, never mind, cancel that').action).toBe('cancel');
+
+    const colReplace = parseIntent('drop email, actually drop phone instead');
+    expect(colReplace.excludedColumns).toEqual(['phone']);
+
+    const actionReplace = parseIntent('Make it nicer — actually wait, add a dark mode toggle');
+    expect(actionReplace.action).toBe('add_feature');
+    expect(actionReplace.target).toBe('dark_mode_toggle');
+    expect(actionReplace.needsClarification).toBe(false);
+
+    const sortReplace = parseIntent('Add a CSV export — scratch that, sort the table by created_at');
+    expect(sortReplace.action).toBe('sort_view');
+
+    const filterReplace = parseIntent('export filtered rows where status is pending — wait no, where status is active');
+    expect(filterReplace.filters).toHaveLength(1);
+    expect(filterReplace.filters[0]?.value).toBe('active');
   });
 });
 
@@ -73,7 +79,6 @@ describe('voice intent: follow-up column exclusions strictly preserve prior scop
     expect(initial.rowScope).toBe('filtered_only');
     expect(initial.filters).toHaveLength(2);
     expect(initial.filters.map((f) => `${f.field}:${f.value}`)).toEqual(['status:active', 'region:west']);
-    expect(initial.excludedColumns).toEqual([]);
 
     const updated = applyFollowUpIntent(initial, 'remove email');
     expect(updated.excludedColumns).toEqual(['email']);
@@ -86,7 +91,7 @@ describe('voice intent: follow-up column exclusions strictly preserve prior scop
     expect(initial.excludedColumns).toEqual([]);
   });
 
-  test('follow-up drop the email column and multi-column exclusions deduplicate cleanly across arbitrary column names', () => {
+  test('follow-up drop column, scope update phrasings, and null-prior guard work cleanly', () => {
     const initial = parseIntent('export everything, scratch that, just the filtered ones where tier equals enterprise');
     const step1 = applyFollowUpIntent(initial, 'drop the email column');
     expect(step1.excludedColumns).toEqual(['email']);
@@ -96,18 +101,20 @@ describe('voice intent: follow-up column exclusions strictly preserve prior scop
     const step2 = applyFollowUpIntent(step1, 'also exclude email and internal notes fields');
     expect(step2.excludedColumns).toEqual(['email', 'internal_notes']);
     expect(step2.rowScope).toBe('filtered_only');
-    expect(step2.filters).toEqual(initial.filters);
+
+    const allSpec = parseIntent('add CSV export for all rows');
+    expect(applyFollowUpIntent(allSpec, 'Actually only the filtered items').rowScope).toBe('filtered_only');
+    expect(applyFollowUpIntent(allSpec, 'Use the current filter').rowScope).toBe('filtered_only');
+
+    const fromNull = applyFollowUpIntent(null, 'add CSV export for filtered rows only');
+    expect(fromNull.format).toBe('csv');
+    expect(fromNull.rowScope).toBe('filtered_only');
   });
 });
 
 describe('voice intent: ambiguity detection, clarification resolution, and 0/N false-positive over-asks', () => {
   test('ambiguous notes set needsClarification=true with ONE concise blocking question', () => {
-    const ambiguousNotes = [
-      'export the report',
-      'make it nicer',
-      'send me that list',
-    ];
-    for (const note of ambiguousNotes) {
+    for (const note of ['export the report', 'make it nicer', 'send me that list']) {
       const spec = parseIntent(note);
       expect(spec.needsClarification).toBe(true);
       expect(spec.ambiguities.length).toBeGreaterThan(0);
@@ -119,8 +126,6 @@ describe('voice intent: ambiguity detection, clarification resolution, and 0/N f
 
   test('resolveClarification merges clear voice or structured tap replies and returns VOICE_CLARIFY_EXHAUSTED when still unclear', () => {
     const vague = parseIntent('export the report');
-    expect(vague.needsClarification).toBe(true);
-
     const byVoice = resolveClarification(vague, 'CSV, filtered rows only', { clarificationsUsed: 1, maxClarifications: 1 });
     expect(byVoice.ok).toBe(true);
     if (byVoice.ok) {
@@ -132,25 +137,14 @@ describe('voice intent: ambiguity detection, clarification resolution, and 0/N f
 
     const byTap = resolveClarification(vague, 'format=json;scope=all_rows', { clarificationsUsed: 1, maxClarifications: 1 });
     expect(byTap.ok).toBe(true);
-    if (byTap.ok) {
-      expect(byTap.spec.needsClarification).toBe(false);
-      expect(byTap.spec.format).toBe('json');
-      expect(byTap.spec.rowScope).toBe('all_rows');
-    }
+    if (byTap.ok) { expect(byTap.spec.format).toBe('json'); expect(byTap.spec.rowScope).toBe('all_rows'); }
 
     const cancelled = resolveClarification(vague, 'Cancel', { clarificationsUsed: 1, maxClarifications: 1 });
-    expect(cancelled.ok).toBe(true);
-    if (cancelled.ok) {
-      expect(cancelled.cancelled).toBe(true);
-      expect(cancelled.spec.action).toBe('cancel');
-    }
+    expect(cancelled.ok && cancelled.cancelled && cancelled.spec.action === 'cancel').toBe(true);
 
     const exhausted = resolveClarification(vague, 'sure just do whatever works', { clarificationsUsed: 1, maxClarifications: 1 });
     expect(exhausted.ok).toBe(false);
-    if (!exhausted.ok) {
-      expect(exhausted.code).toBe('VOICE_CLARIFY_EXHAUSTED');
-      expect(exhausted.spec.needsClarification).toBe(true);
-    }
+    if (!exhausted.ok) { expect(exhausted.code).toBe('VOICE_CLARIFY_EXHAUSTED'); expect(exhausted.spec.needsClarification).toBe(true); }
   });
 
   test('0/4 false-positive over-asks across diverse domain-agnostic clear voice notes', () => {

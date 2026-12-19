@@ -63,20 +63,24 @@ interface ParsedClause {
   target: string | null;
   format: ExportFormat | null;
   rowScope: RowScope;
+  explicitRowScope: RowScope;
   excludedColumns: string[];
   filters: IntentFilter[];
   concreteFeature: string | null;
   isVagueImprovement: boolean;
 }
 
-const PURE_CANCEL_RE = /^(?:\/cancel|cancel(?:\s+(?:this|that|it|now|build|request|session|export))?|abort|stop(?:\s+this)?|never\s*mind|forget\s+it)[.!?\s]*$/i;
+const PURE_CANCEL_RE = /^(?:(?:wait|actually|oh\s+wait)[,\s]+)*(?:\/cancel|cancel(?:\s+(?:this|that|it|now|build|request|session|export))?|abort|stop(?:\s+this)?|never\s*mind|forget\s+(?:it|that))[.!?\s]*$/i;
+const TRAILING_CANCEL_RE = /(?:[\u2014\u2013-]+|[,;.])\s*(?:(?:wait|actually|oh\s+wait)[,\s]+)*(?:never\s*mind|cancel(?:\s+(?:this|that|it))?|forget\s+(?:it|that)|abort)[.!?\s]*$/i;
 
-const SELF_CORRECTION_RE = /(?:(?:\s*[\u2014\u2013-]+\s*|\s*[,;.]\s*|\s+)(actually\s+wait|wait\s+actually|wait\s+no|oh\s+wait|scratch\s+that|on\s+second\s+thought|change\s+that\s+to|forget\s+that|never\s*mind|make\s+that|rather|actually|instead|correction|not\s+that)(?:\s*[,;:]\s*|\s+)|(?:\s*[\u2014\u2013-]+\s*|\s*[,;.]\s*)(no)(?:\s*,\s*|\s+(?=(?:only|just|wait|make|use|keep|do|export|show|filtered|selected|all)\b)))/gi;
+const SELF_CORRECTION_RE = /(?:(?:\s*[\u2014\u2013-]+\s*|\s*[,;.]\s*|\s+)(actually\s+wait|wait\s+actually|wait\s+no|oh\s+wait|scratch\s+that|on\s+second\s+thought|change\s+that\s+to|forget\s+that|never\s*mind|make\s+that|rather(?!\s+than\b)|actually|instead(?!\s+of\b)|correction|not\s+that)(?:\s*[,;:]\s*|\s+)|(?:\s*[\u2014\u2013-]+\s*|\s*[,;.]\s*)(no)(?:\s*,\s*|\s+(?=(?:only|just|wait|make|use|keep|do|export|show|filtered|selected|all)\b)))/gi;
+
+const NEGATED_COMPARE_RE = /(?:\b(?:instead\s+of|rather\s+than)|(?:,\s*|\s+)not)\s+(?:the\s+)?(?:(?:all|filtered|selected|whole|entire|full|every)\s+(?:rows?|records?|items?|entries|ones?|view|subset|list|table|dataset)|everything|csv|json|tsv|xlsx|pdf|excel|spreadsheet)\b/gi;
 
 const COLUMN_STOP_WORDS = new Set([
   'it', 'that', 'them', 'this', 'everything', 'all', 'rows', 'row',
   'all_rows', 'filtered_rows', 'selected_rows', 'list', 'table', 'view',
-  'report', 'export', 'data', 'items', 'records', 'entries', 'results',
+  'report', 'export', 'data', 'items', 'records', 'entries', 'results', 'instead',
 ]);
 
 const VAGUE_CHANGE_RE = /\b(?:make\s+(?:it|this|that|the\s+(?:page|view|screen|ui|app|table|list|report))\s+(?:nicer|better|cleaner|prettier|good|cooler|pop|modern|look\s+(?:better|nicer|good))|(?:clean|spruce|jazz|polish|tidy)\s+(?:it|this|that)\s+up|(?:fix|improve|update|redo|tweak)\s+(?:it|this|that|the\s+(?:page|view|ui)))\b/i;
@@ -90,11 +94,16 @@ const FORMAT_PATTERNS: Array<[ExportFormat, RegExp]> = [
 ];
 
 function normalizeText(raw: string): string {
+  if (typeof raw !== 'string') return '';
   return raw
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripNegatedComparisons(text: string): string {
+  return text.replace(NEGATED_COMPARE_RE, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function toIdentifier(raw: string): string {
@@ -115,14 +124,20 @@ function dedupeStrings(items: string[]): string[] {
   return out;
 }
 
-function dedupeFilters(items: IntentFilter[]): IntentFilter[] {
-  const seen = new Set<string>();
-  const out: IntentFilter[] = [];
-  for (const item of items) {
+function mergeFilters(base: IntentFilter[], incoming: IntentFilter[], replaceSameField: boolean): IntentFilter[] {
+  const out = base.map((f) => ({ ...f }));
+  for (const item of incoming) {
+    if (replaceSameField && item.field) {
+      const idx = out.findIndex((existing) => existing.field === item.field);
+      if (idx >= 0) {
+        out[idx] = { ...item };
+        continue;
+      }
+    }
     const key = `${item.field ?? ''}|${item.operator ?? ''}|${item.value ?? ''}|${item.raw.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ ...item });
+    if (!out.some((e) => `${e.field ?? ''}|${e.operator ?? ''}|${e.value ?? ''}|${e.raw.toLowerCase()}` === key)) {
+      out.push({ ...item });
+    }
   }
   return out;
 }
@@ -130,6 +145,23 @@ function dedupeFilters(items: IntentFilter[]): IntentFilter[] {
 export function isCancelCommand(text: string): boolean {
   const cleaned = normalizeText(text);
   return cleaned.length > 0 && PURE_CANCEL_RE.test(cleaned);
+}
+
+function makeCancelSpec(rawTranscript: string, prior?: IntentSpec): IntentSpec {
+  return {
+    action: 'cancel',
+    target: null,
+    format: null,
+    rowScope: 'unspecified',
+    excludedColumns: prior ? [...prior.excludedColumns] : [],
+    filters: prior ? prior.filters.map((f) => ({ ...f })) : [],
+    correctionsApplied: prior ? prior.correctionsApplied.map((c) => ({ ...c })) : [],
+    ambiguities: [],
+    needsClarification: false,
+    clarificationQuestion: null,
+    confidence: 1,
+    rawTranscript,
+  };
 }
 
 function splitSelfCorrectionClauses(text: string): ClauseSegment[] {
@@ -158,28 +190,34 @@ function splitSelfCorrectionClauses(text: string): ClauseSegment[] {
 }
 
 function extractFormat(text: string): ExportFormat | null {
-  const kv = /\bformat\s*[:=]\s*(csv|tsv|json|xlsx|pdf)\b/i.exec(text);
+  const clean = stripNegatedComparisons(text);
+  const kv = /\bformat\s*[:=]\s*(csv|tsv|json|xlsx|pdf)\b/i.exec(clean);
   if (kv) return kv[1].toLowerCase() as ExportFormat;
+  let best: { fmt: ExportFormat; idx: number } | null = null;
   for (const [fmt, re] of FORMAT_PATTERNS) {
-    if (re.test(text)) return fmt;
+    const m = re.exec(clean);
+    if (m && (best === null || m.index < best.idx)) {
+      best = { fmt, idx: m.index };
+    }
   }
-  return null;
+  return best ? best.fmt : null;
 }
 
 function extractRowScope(text: string): RowScope {
-  if (/\b(?:scope\s*[:=]\s*)?filtered_only\b/i.test(text)) return 'filtered_only';
-  if (/\b(?:scope\s*[:=]\s*)?selected_only\b/i.test(text)) return 'selected_only';
-  if (/\b(?:scope\s*[:=]\s*)?all_rows\b/i.test(text)) return 'all_rows';
+  const clean = stripNegatedComparisons(text);
+  if (/\b(?:scope\s*[:=]\s*)?filtered_only\b/i.test(clean)) return 'filtered_only';
+  if (/\b(?:scope\s*[:=]\s*)?selected_only\b/i.test(clean)) return 'selected_only';
+  if (/\b(?:scope\s*[:=]\s*)?all_rows\b/i.test(clean)) return 'all_rows';
 
   if (
-    /\b(?:filtered\s+(?:rows?|ones?|view|items?|records?|entries|results?|subset|list)|only\s+(?:the\s+)?filtered|just\s+(?:the\s+)?filtered|(?:current|active)\s+filter(?:s|\s+view|\s+results?)?|matching\s+(?:the\s+)?(?:current\s+)?filter|what\s+matches\s+the\s+(?:current\s+)?filter|visible\s+filtered)\b/i.test(text)
+    /\b(?:filtered\s+(?:rows?|ones?|view|items?|records?|entries|results?|subset|list)|only\s+(?:the\s+)?filtered|just\s+(?:the\s+)?filtered|(?:current|active)\s+filter(?:s|\s+view|\s+results?)?|matching\s+(?:the\s+)?(?:current\s+)?filter|what\s+matches\s+the\s+(?:current\s+)?filter|visible\s+filtered)\b/i.test(clean)
   ) {
     return 'filtered_only';
   }
-  if (/\b(?:selected\s+(?:rows?|ones?|items?|records?|entries)|only\s+(?:the\s+)?selected|just\s+(?:the\s+)?selected|checked\s+rows?)\b/i.test(text)) {
+  if (/\b(?:selected\s+(?:rows?|ones?|items?|records?|entries)|only\s+(?:the\s+)?selected|just\s+(?:the\s+)?selected|checked\s+rows?)\b/i.test(clean)) {
     return 'selected_only';
   }
-  if (/\b(?:all\s+(?:rows?|records?|items?|entries|data)|every\s+row|everything|whole\s+(?:list|table|dataset|set)|entire\s+(?:list|table|dataset)|full\s+(?:list|table|dataset))\b/i.test(text)) {
+  if (/\b(?:all\s+(?:rows?|records?|items?|entries|data)|every\s+row|everything|whole\s+(?:list|table|dataset|set)|entire\s+(?:list|table|dataset)|full\s+(?:list|table|dataset))\b/i.test(clean)) {
     return 'all_rows';
   }
   return 'unspecified';
@@ -187,14 +225,14 @@ function extractRowScope(text: string): RowScope {
 
 function extractExcludedColumns(text: string): string[] {
   const found: string[] = [];
-  const re = /\b(?:remove|drop|exclude|hide|omit|strip(?:\s+out)?|leave\s+out|without|don'?t\s+include|do\s+not\s+include)\s+(?:the\s+)?([a-z0-9][a-z0-9\s,_-]{0,80}?)(?=\s+(?:from\b|in\b|on\b|when\b|where\b|and\s+(?:filter|sort|export|keep|show|preserve)\b)|[.;!?]|$)/gi;
+  const re = /\b(?:remove|drop|exclude|hide|omit|strip(?:\s+out)?|leave\s+out|without|don'?t\s+include|do\s+not\s+include)\s+(?:the\s+)?([a-z0-9][a-z0-9\s,_-]{0,80}?)(?=\s+(?:from\b|in\b|on\b|when\b|where\b|instead\b|and\s+(?:filter|sort|export|keep|show|preserve)\b)|[.;!?]|$)/gi;
   for (const m of text.matchAll(re)) {
     const rawList = m[1] ?? '';
     const parts = rawList.split(/\s*,\s*|\s+\band\b\s+/i);
     for (const rawPart of parts) {
       const stripped = rawPart
         .replace(/^(?:the|a|an)\s+/i, '')
-        .replace(/\s+(?:columns?|fields?|attrs?|attributes?)$/i, '')
+        .replace(/\s+(?:columns?|fields?|attrs?|attributes?|instead)$/gi, '')
         .trim();
       const id = toIdentifier(stripped);
       if (!id || id.length > 48 || COLUMN_STOP_WORDS.has(id)) continue;
@@ -210,8 +248,7 @@ function extractFilters(text: string): IntentFilter[] {
   const clauseRe = /\bwhere\s+([^.;!?]+?)(?=\s+(?:without\b|excluding\b|sorted\b|export\b|as\s+(?:csv|json|tsv|xlsx|pdf)\b)|[.;!?]|$)/gi;
   const predRe = /^([a-z][a-z0-9_\s]{0,30}?)\s+(is\s+not|!=|equals|is|=|contains|includes|greater\s+than|>|over|above|less\s+than|<|under|below)\s+([a-z0-9_.-]+(?:\s+[a-z0-9_.-]+)?)$/i;
   for (const cm of text.matchAll(clauseRe)) {
-    const parts = cm[1].split(/\s+\band\b\s+/i);
-    for (const part of parts) {
+    for (const part of cm[1].split(/\s+\band\b\s+/i)) {
       const m = predRe.exec(part.trim());
       if (!m) continue;
       const field = toIdentifier(m[1]);
@@ -229,25 +266,15 @@ function extractFilters(text: string): IntentFilter[] {
 
   const filterByRe = /\bfilter(?:ed)?\s+by\s+([a-z][a-z0-9_]{0,30})\s*(?:=|:|\bis\b)\s*([a-z0-9_.-]+)/gi;
   for (const m of text.matchAll(filterByRe)) {
-    filters.push({
-      field: toIdentifier(m[1]),
-      operator: 'eq',
-      value: m[2].trim().toLowerCase(),
-      raw: m[0].trim(),
-    });
+    filters.push({ field: toIdentifier(m[1]), operator: 'eq', value: m[2].trim().toLowerCase(), raw: m[0].trim() });
   }
 
   const statusRe = /\b(?:only|just|show\s+only)\s+(?:the\s+)?(active|archived|open|closed|pending|verified|published|completed|draft|unread)\s+(?:rows?|items?|records?|entries)\b/gi;
   for (const m of text.matchAll(statusRe)) {
-    filters.push({
-      field: 'status',
-      operator: 'eq',
-      value: m[1].toLowerCase(),
-      raw: m[0].trim(),
-    });
+    filters.push({ field: 'status', operator: 'eq', value: m[1].toLowerCase(), raw: m[0].trim() });
   }
 
-  return dedupeFilters(filters);
+  return mergeFilters([], filters, false);
 }
 
 function extractConcreteFeature(text: string): string | null {
@@ -262,10 +289,11 @@ function extractConcreteFeature(text: string): string | null {
 
 function parseSingleClause(text: string): ParsedClause {
   const format = extractFormat(text);
-  const rowScope = extractRowScope(text);
+  const explicitRowScope = extractRowScope(text);
   const excludedColumns = extractExcludedColumns(text);
   const filters = extractFilters(text);
-  const isExport = /\b(?:export|download|send\s+(?:me\s+)?(?:that|the|a)?\s*(?:list|report|file|data|table)|csv|tsv|xlsx|pdf|json)\b/i.test(text);
+  const cleanForExport = stripNegatedComparisons(text);
+  const isExport = /\b(?:export|download|send\s+(?:me\s+)?(?:that|the|a)?\s*(?:list|report|file|data|table)|csv|tsv|xlsx|pdf|json)\b/i.test(cleanForExport);
   const isSort = /\b(?:sort|order)\s+(?:the\s+)?(?:table|list|rows?|items?|records?|results?)?\s*by\s+[a-z0-9_\s]+/i.test(text);
   const isFilter = filters.length > 0 || /\bfilter\s+(?:the\s+)?(?:table|list|rows?|items?|records?)\b/i.test(text);
   const isVagueImprovement = VAGUE_CHANGE_RE.test(text);
@@ -294,12 +322,13 @@ function parseSingleClause(text: string): ParsedClause {
     target = null;
   }
 
-  const effectiveScope: RowScope = rowScope === 'unspecified' && filters.length > 0 ? 'filtered_only' : rowScope;
+  const rowScope: RowScope = explicitRowScope === 'unspecified' && filters.length > 0 ? 'filtered_only' : explicitRowScope;
   return {
     action,
     target,
     format,
-    rowScope: effectiveScope,
+    rowScope,
+    explicitRowScope,
     excludedColumns,
     filters,
     concreteFeature,
@@ -362,29 +391,21 @@ export function parseIntent(transcript: string): IntentSpec {
       excludedColumns: [],
       filters: [],
       correctionsApplied: [],
-      rawTranscript: transcript,
+      rawTranscript: typeof transcript === 'string' ? transcript : '',
     };
     return { ...base, ...evaluateAmbiguity(base) };
   }
 
-  if (isCancelCommand(cleaned)) {
-    return {
-      action: 'cancel',
-      target: null,
-      format: null,
-      rowScope: 'unspecified',
-      excludedColumns: [],
-      filters: [],
-      correctionsApplied: [],
-      ambiguities: [],
-      needsClarification: false,
-      clarificationQuestion: null,
-      confidence: 1,
-      rawTranscript: transcript,
-    };
+  if (isCancelCommand(cleaned) || TRAILING_CANCEL_RE.test(cleaned)) {
+    return makeCancelSpec(transcript);
   }
 
   const segments = splitSelfCorrectionClauses(cleaned);
+  const lastSeg = segments[segments.length - 1];
+  if (segments.length > 1 && isCancelCommand(lastSeg.text)) {
+    return makeCancelSpec(transcript);
+  }
+
   const first = parseSingleClause(segments[0].text);
   let action: IntentAction = first.action;
   let target: string | null = first.target;
@@ -399,6 +420,7 @@ export function parseIntent(transcript: string): IntentSpec {
     const seg = segments[i];
     const delta = parseSingleClause(seg.text);
     const marker = seg.marker ?? 'correction';
+    const isAdditive = /^(?:and|also)\b/i.test(seg.text);
 
     if (delta.rowScope !== 'unspecified' && delta.rowScope !== rowScope) {
       correctionsApplied.push({
@@ -410,6 +432,7 @@ export function parseIntent(transcript: string): IntentSpec {
         replacementClause: seg.text,
       });
       rowScope = delta.rowScope;
+      if (delta.rowScope === 'all_rows' && delta.filters.length === 0) filters = [];
     }
 
     if (delta.format !== null && delta.format !== format) {
@@ -423,29 +446,44 @@ export function parseIntent(transcript: string): IntentSpec {
       });
       format = delta.format;
       target = `${delta.format}_export`;
-      if (action === 'unknown') action = 'add_export';
+      if (action === 'unknown' || action === 'modify_view') action = 'add_export';
     }
 
     if (delta.excludedColumns.length > 0) {
-      const mergedCols = dedupeStrings([...excludedColumns, ...delta.excludedColumns]);
+      const nextCols = !isAdditive && excludedColumns.length > 0
+        ? dedupeStrings(delta.excludedColumns)
+        : dedupeStrings([...excludedColumns, ...delta.excludedColumns]);
       correctionsApplied.push({
         field: 'excludedColumns',
         superseded: excludedColumns.join(',') || 'none',
-        resolvedTo: mergedCols.join(','),
+        resolvedTo: nextCols.join(','),
         marker,
         supersededClause: lastClauseText,
         replacementClause: seg.text,
       });
-      excludedColumns = mergedCols;
+      excludedColumns = nextCols;
     }
 
     if (delta.filters.length > 0) {
-      filters = dedupeFilters([...filters, ...delta.filters]);
+      filters = mergeFilters(filters, delta.filters, true);
     }
 
-    if (action === 'unknown' && delta.action !== 'unknown') {
+    const replacesAction =
+      delta.action !== 'unknown' &&
+      delta.action !== action &&
+      (action === 'unknown' || action === 'modify_view' || (delta.action !== 'remove_columns' && delta.action !== 'modify_view'));
+    if (replacesAction) {
+      correctionsApplied.push({
+        field: 'action',
+        superseded: action,
+        resolvedTo: delta.action,
+        marker,
+        supersededClause: lastClauseText,
+        replacementClause: seg.text,
+      });
       action = delta.action;
       target = delta.target ?? target;
+      if (delta.action !== 'add_export' && delta.action !== 'update_export') format = delta.format;
     }
     lastClauseText = seg.text;
   }
@@ -463,31 +501,26 @@ export function parseIntent(transcript: string): IntentSpec {
   return { ...assembled, ...evaluateAmbiguity(assembled) };
 }
 
-export function applyFollowUpIntent(prior: IntentSpec, transcript: string): IntentSpec {
+export function applyFollowUpIntent(prior: IntentSpec | null | undefined, transcript: string): IntentSpec {
+  if (!prior) return parseIntent(transcript);
   const cleaned = normalizeText(transcript);
-  if (isCancelCommand(cleaned)) {
-    return {
-      ...prior,
-      action: 'cancel',
-      excludedColumns: [...prior.excludedColumns],
-      filters: prior.filters.map((f) => ({ ...f })),
-      correctionsApplied: prior.correctionsApplied.map((c) => ({ ...c })),
-      ambiguities: [],
-      needsClarification: false,
-      clarificationQuestion: null,
-      confidence: 1,
-      rawTranscript: `${prior.rawTranscript} | ${transcript}`,
-    };
+  if (isCancelCommand(cleaned) || TRAILING_CANCEL_RE.test(cleaned)) {
+    return makeCancelSpec(`${prior.rawTranscript} | ${transcript}`, prior);
   }
 
   const parsed = parseIntent(cleaned);
+  if (parsed.action === 'cancel') {
+    return makeCancelSpec(`${prior.rawTranscript} | ${transcript}`, prior);
+  }
+
   const excludedColumns = dedupeStrings([...prior.excludedColumns, ...parsed.excludedColumns]);
-  const filters = dedupeFilters([...prior.filters, ...parsed.filters]);
-  const correctionsApplied = prior.correctionsApplied.map((c) => ({ ...c }));
+  const filters = mergeFilters(prior.filters, parsed.filters, true);
+  const correctionsApplied = [
+    ...prior.correctionsApplied.map((c) => ({ ...c })),
+    ...parsed.correctionsApplied.map((c) => ({ ...c })),
+  ];
 
-  const explicitScope = /\b(?:all\s+rows?|filtered\s+(?:rows?|view|ones?)|selected\s+(?:rows?|ones?)|filtered_only|all_rows|selected_only)\b/i.test(cleaned);
-  const rowScope = explicitScope && parsed.rowScope !== 'unspecified' ? parsed.rowScope : prior.rowScope;
-
+  const rowScope = parsed.rowScope !== 'unspecified' ? parsed.rowScope : prior.rowScope;
   if (rowScope !== prior.rowScope) {
     correctionsApplied.push({
       field: 'rowScope',
@@ -500,8 +533,23 @@ export function applyFollowUpIntent(prior: IntentSpec, transcript: string): Inte
   }
 
   const format = parsed.format ?? prior.format;
-  const target = parsed.format ? `${parsed.format}_export` : prior.target;
-  const action: IntentAction = prior.action !== 'unknown' ? prior.action : parsed.action;
+  if (parsed.format && parsed.format !== prior.format) {
+    correctionsApplied.push({
+      field: 'format',
+      superseded: prior.format ?? 'unspecified',
+      resolvedTo: parsed.format,
+      marker: 'follow_up',
+      supersededClause: prior.rawTranscript,
+      replacementClause: cleaned,
+    });
+  }
+
+  let action: IntentAction = prior.action;
+  let target: string | null = parsed.format ? `${parsed.format}_export` : prior.target;
+  if (prior.action === 'unknown' || prior.action === 'modify_view') {
+    action = parsed.action;
+    target = parsed.target ?? target;
+  }
 
   const merged = {
     action,
@@ -522,30 +570,19 @@ export function resolveClarification(
   opts: ResolveClarificationOptions = {},
 ): ResolveClarificationResult {
   const cleaned = normalizeText(reply);
-  if (isCancelCommand(cleaned)) {
-    return {
-      ok: true,
-      cancelled: true,
-      spec: {
-        ...prior,
-        action: 'cancel',
-        excludedColumns: [...prior.excludedColumns],
-        filters: prior.filters.map((f) => ({ ...f })),
-        correctionsApplied: prior.correctionsApplied.map((c) => ({ ...c })),
-        ambiguities: [],
-        needsClarification: false,
-        clarificationQuestion: null,
-        confidence: 1,
-        rawTranscript: `${prior.rawTranscript} | ${reply}`,
-      },
-    };
+  if (isCancelCommand(cleaned) || TRAILING_CANCEL_RE.test(cleaned)) {
+    return { ok: true, cancelled: true, spec: makeCancelSpec(`${prior.rawTranscript} | ${reply}`, prior) };
   }
 
   const delta = parseIntent(cleaned);
+  if (delta.action === 'cancel') {
+    return { ok: true, cancelled: true, spec: makeCancelSpec(`${prior.rawTranscript} | ${reply}`, prior) };
+  }
+
   const format = delta.format ?? prior.format;
   const rowScope = delta.rowScope !== 'unspecified' ? delta.rowScope : prior.rowScope;
   const excludedColumns = dedupeStrings([...prior.excludedColumns, ...delta.excludedColumns]);
-  const filters = dedupeFilters([...prior.filters, ...delta.filters]);
+  const filters = mergeFilters(prior.filters, delta.filters, true);
 
   let action: IntentAction = prior.action;
   let target: string | null = prior.target;
@@ -580,8 +617,8 @@ export function resolveClarification(
     return { ok: true, cancelled: false, spec: merged };
   }
 
-  const clarificationsUsed = opts.clarificationsUsed ?? 1;
-  const maxClarifications = opts.maxClarifications ?? 1;
+  const clarificationsUsed = typeof opts.clarificationsUsed === 'number' && Number.isFinite(opts.clarificationsUsed) ? opts.clarificationsUsed : 1;
+  const maxClarifications = typeof opts.maxClarifications === 'number' && Number.isFinite(opts.maxClarifications) ? opts.maxClarifications : 1;
   if (clarificationsUsed >= maxClarifications) {
     return {
       ok: false,
