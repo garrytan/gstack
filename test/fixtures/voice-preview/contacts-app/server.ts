@@ -13,16 +13,20 @@ function escapeCsvCell(value: string): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
+const VALID_STATUS_FILTERS = new Set(['all', 'active', 'inactive', 'paused']);
+
 function parseConfig(): {
   port: number;
   unixSocket: string | null;
   revision: number;
+  defaultFilter: string;
   omittedColumns: Set<string>;
 } {
   const args = process.argv.slice(2);
   let port = Number(process.env.FIXTURE_PORT ?? '0');
   let unixSocket: string | null = process.env.FIXTURE_UNIX_SOCKET || null;
   let revision = Number(process.env.FIXTURE_REVISION ?? '1');
+  let defaultFilter = (process.env.FIXTURE_DEFAULT_FILTER ?? 'all').trim().toLowerCase();
   const omitted = new Set<string>(
     (process.env.FIXTURE_OMIT_COLUMNS ?? '')
       .split(',')
@@ -33,6 +37,7 @@ function parseConfig(): {
     if (args[i] === '--port' && args[i + 1]) port = Number(args[++i]);
     else if (args[i] === '--unix' && args[i + 1]) unixSocket = args[++i];
     else if (args[i] === '--revision' && args[i + 1]) revision = Number(args[++i]);
+    else if (args[i] === '--default-filter' && args[i + 1]) defaultFilter = args[++i].trim().toLowerCase();
     else if (args[i] === '--omit-columns' && args[i + 1]) {
       for (const c of args[++i].split(',')) {
         const trimmed = c.trim().toLowerCase();
@@ -40,7 +45,8 @@ function parseConfig(): {
       }
     }
   }
-  return { port, unixSocket, revision, omittedColumns: omitted };
+  if (!VALID_STATUS_FILTERS.has(defaultFilter)) defaultFilter = 'all';
+  return { port, unixSocket, revision, defaultFilter, omittedColumns: omitted };
 }
 
 function filterContacts(statusParam: string | null): ContactRow[] {
@@ -65,7 +71,7 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function renderIndexHtml(revision: number, columns: (keyof ContactRow)[]): string {
+function renderIndexHtml(revision: number, columns: (keyof ContactRow)[], defaultFilter: string): string {
   const contactsJson = JSON.stringify(SYNTHETIC_CONTACTS).replace(/</g, '\\u003c');
   const colsJson = JSON.stringify(columns).replace(/</g, '\\u003c');
   return `<!doctype html>
@@ -106,10 +112,10 @@ function renderIndexHtml(revision: number, columns: (keyof ContactRow)[]): strin
       <span class="rev-badge" data-testid="rev-badge">rev ${escapeHtml(String(revision))}</span>
     </header>
     <div class="filters" role="group" aria-label="Filter by status">
-      <button type="button" data-filter="all" aria-pressed="true">All (5)</button>
-      <button type="button" data-filter="active" aria-pressed="false">Active (2)</button>
-      <button type="button" data-filter="inactive" aria-pressed="false">Inactive (2)</button>
-      <button type="button" data-filter="paused" aria-pressed="false">Paused (1)</button>
+      <button type="button" data-filter="all" aria-pressed="${defaultFilter === 'all' ? 'true' : 'false'}">All (5)</button>
+      <button type="button" data-filter="active" aria-pressed="${defaultFilter === 'active' ? 'true' : 'false'}">Active (2)</button>
+      <button type="button" data-filter="inactive" aria-pressed="${defaultFilter === 'inactive' ? 'true' : 'false'}">Inactive (2)</button>
+      <button type="button" data-filter="paused" aria-pressed="${defaultFilter === 'paused' ? 'true' : 'false'}">Paused (1)</button>
     </div>
     <button type="button" class="primary" id="export-btn" data-testid="export-csv">Export CSV</button>
     <section class="list" id="contact-list" aria-live="polite"></section>
@@ -135,7 +141,7 @@ function renderIndexHtml(revision: number, columns: (keyof ContactRow)[]): strin
   <script>
     const CONTACTS = ${contactsJson};
     const COLUMNS = ${colsJson};
-    let activeFilter = 'all';
+    let activeFilter = ${JSON.stringify(defaultFilter)};
     let lastPayload = null;
 
     function filteredContacts() {
@@ -283,7 +289,7 @@ function handleRequest(req: Request): Response {
       });
     }
     if (url.pathname === '/' || url.pathname === '/index.html') {
-      return new Response(renderIndexHtml(cfg.revision, activeColumns), {
+      return new Response(renderIndexHtml(cfg.revision, activeColumns, cfg.defaultFilter), {
         status: 200,
         headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
       });
