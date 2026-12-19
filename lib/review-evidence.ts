@@ -16,7 +16,7 @@ import { readRunRecord, thisRunOwner } from './ship-run-record';
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
-const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
+const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice', 'design-review-lite', 'ship']);
 const isEdgeCaseAuditSkill = (skill: unknown): boolean => typeof skill === 'string' && EDGE_CASE_AUDIT_SKILLS.has(skill);
 const sameReviewSkill = (a: unknown, b: unknown): boolean => (typeof a === 'string' && a === b) || (isEdgeCaseAuditSkill(a) && isEdgeCaseAuditSkill(b));
 const SHARED_LIBS_COVERAGE_VERSION = 1;
@@ -360,14 +360,14 @@ function readRegularFileJson(filePath: string, label: string): Record<string, an
     throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${label} ${filePath}: ${e?.message ?? 'unreadable'}`));
   }
   if (!st.isFile() || st.isSymbolicLink()) {
-    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `${label} ${filePath}: must be a regular non-symlink file`));
+    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `${label} ${filePath}: must be a regular non-symlink file`), true);
   }
   let parsed: unknown;
   try { parsed = JSON.parse(readFileSync(filePath, 'utf8')); } catch (e: any) {
-    throw new ReviewLogError('ARTIFACT_INVALID_JSON', resultLine('review-log', 'ARTIFACT_INVALID_JSON', `${label} ${filePath}: invalid JSON (${e?.message ?? 'parse error'})`));
+    throw new ReviewLogError('ARTIFACT_INVALID_JSON', resultLine('review-log', 'ARTIFACT_INVALID_JSON', `${label} ${filePath}: invalid JSON (${e?.message ?? 'parse error'})`), true);
   }
   if (!record(parsed)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `${label} ${filePath}: expected a JSON object`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `${label} ${filePath}: expected a JSON object`), true);
   }
   return parsed;
 }
@@ -412,13 +412,21 @@ function discoverManifestFromBranchRounds(
   const voiceSlots: any[] = Array.isArray(parsed?.voice_slots) ? parsed.voice_slots : [];
   const candidates = [...rounds, ...voiceSlots];
   const inLab = isLabSession(env);
+  const preTargetTree = normTreeSha(start?.wtree) ?? normTreeSha(env.GSTACK_STAMP_TREE);
   const loaded: Array<{ r: Record<string, any>; mfPath: string; mf: Record<string, any> }> = [];
   for (let i = candidates.length - 1; i >= 0; i -= 1) {
     const r = candidates[i];
     if (!record(r) || typeof r.out !== 'string' || !r.out) continue;
     if (isLabOriginatedRecord(r) !== inLab) continue;
     const mfPath = join(r.out, 'pass-manifest.json');
-    if (!existsSync(mfPath)) continue;
+    let mfSt;
+    try { mfSt = lstatSync(mfPath); } catch { continue; }
+    if (mfSt.isSymbolicLink() || !mfSt.isFile()) {
+      if (preTargetTree && normTreeSha(r.tree) === preTargetTree) {
+        throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `pass-manifest ${mfPath}: must be a regular non-symlink file`), true);
+      }
+      continue;
+    }
     let mf: any;
     try { mf = JSON.parse(readFileSync(mfPath, 'utf8')); } catch { continue; }
     if (!record(mf)) continue;
@@ -521,7 +529,7 @@ function deriveFromVerifiedManifest(
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: missing version=1, pass, ledger, or readers`));
   }
   if (!isAuthoritativeForChannel(mf, env)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: tool provenance channel does not match current session`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: tool provenance channel does not match current session`), true);
   }
   const passRaw = mf.pass.trim();
   const hasVoicesSuffix = /(?:^|[-_])voices$/i.test(passRaw);
@@ -533,7 +541,7 @@ function deriveFromVerifiedManifest(
   const canon = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
   const outDir = resolve(dirname(mfPath));
   if (typeof mf.out === 'string' && mf.out.trim() && canon(resolve(mf.out)) !== canon(outDir)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: mf.out (${mf.out}) does not match manifest directory ${outDir}`));
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: mf.out (${mf.out}) does not match manifest directory ${outDir}`), true);
   }
   const mfLedgerFile = resolve(mf.ledger);
   const ledgerFile = explicitLedgerPath ? resolve(explicitLedgerPath) : mfLedgerFile;
@@ -626,7 +634,7 @@ function deriveFromVerifiedManifest(
     const rTree = normTreeSha(rend.tree) ?? normTreeSha(r.tree);
     if (!renderedTree && rTree) renderedTree = rTree;
     if (expectedTree && (!rTree || rTree !== expectedTree)) {
-      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} tree ${rTree ? rTree.slice(0, 12) : 'missing'} does not match checkout ${expectedTree.slice(0, 12)}`));
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: reader ${String(r.reader)} tree ${rTree ? rTree.slice(0, 12) : 'missing'} does not match checkout ${expectedTree.slice(0, 12)}`), true);
     }
   }
   const mergedFile = typeof mf.merged === 'string' && mf.merged.trim() ? resolve(mf.merged) : join(outDir, 'merged.jsonl');
@@ -1045,8 +1053,8 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
       continue;
     }
     let shaMismatch: string | undefined;
-    if (typeof rec.findings_sha256 === 'string' && rec.findings_sha256) {
-      const expectedSha = rec.findings_sha256.trim().toLowerCase();
+    if (rec.findings_sha256 !== undefined && rec.findings_sha256 !== null) {
+      const expectedSha = typeof rec.findings_sha256 === 'string' ? rec.findings_sha256.trim().toLowerCase() : '';
       const actualSha = createHash('sha256').update(rawBuf).digest('hex');
       if (!/^[0-9a-f]{64}$/.test(expectedSha) || actualSha !== expectedSha) {
         shaMismatch = `its findings file ${rec.findings_file} sha256 no longer matches what the row recorded`;

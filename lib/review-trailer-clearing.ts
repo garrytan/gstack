@@ -35,7 +35,7 @@ export interface TrailerClearing { id: string; commit: string; review: string }
 
 const SHA = /^[0-9a-f]{40}$/i;
 const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
-const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit']);
+const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
 const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);

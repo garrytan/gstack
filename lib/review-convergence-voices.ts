@@ -44,7 +44,7 @@ export function voiceClassFromLogRow(v: {
   const skill = typeof v.skill === "string" ? v.skill.trim() : "";
   if (skill === "review" || skill === "review-fix-check") return "step9";
   const isNative = v.source === "in-host" || v.source === "claude";
-  const isOutside = !isNative && (skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
+  const isOutside = !isNative && (skill === "codex-review" || skill === "outside-voice" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
   if (isOutside) return "outside-voice";
   if (skill === "adversarial-review" || skill === "edge-case-audit") return "adversarial-native";
   return "step9";

@@ -37,14 +37,34 @@ const hasRecordedDisposition = (f: Row, derived: boolean): boolean => {
 
 function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows: readonly Row[]; derived: boolean } | { error: string } {
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
+  if (row.findings_unread) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}` };
   const inline = Array.isArray(row.findings) ? row.findings : [];
   if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
     return { rows: inline, derived: row.status_source === 'derived' };
   }
   try {
-    const read = readJsonl(row.findings_file);
-    if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
-    return { rows: read.rows, derived: true };
+    const st = fs.lstatSync(row.findings_file);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} must be a regular non-symlink file` };
+    }
+    const rawBuf = fs.readFileSync(row.findings_file);
+    if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) {
+      const exp = typeof row.findings_sha256 === 'string' ? row.findings_sha256.trim().toLowerCase() : '';
+      if (!/^[0-9a-f]{64}$/.test(exp) || createHash('sha256').update(rawBuf).digest('hex') !== exp) {
+        return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} sha256 mismatch` };
+      }
+    }
+    const rows: Row[] = [];
+    for (const rawLine of rawBuf.toString('utf8').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const obj = JSON.parse(line);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
+      }
+      rows.push(obj);
+    }
+    return { rows, derived: true };
   } catch {
     return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
   }

@@ -17,7 +17,7 @@ type Env = NodeJS.ProcessEnv;
 export const MAX_REVIEW_LOG_BYTES = 8 * 1024 * 1024;
 export const MAX_CONVERGENCE_STATE_BYTES = 2 * 1024 * 1024;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
-const VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review"]);
+const VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review", "outside-voice"]);
 
 export interface PersistedRollbackCheck { active: boolean; reason?: string; state: Record<string, unknown> | null }
 export interface ScannedReviewRound {

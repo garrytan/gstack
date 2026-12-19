@@ -419,7 +419,7 @@ function readPriorShadowSummary(shadowFile: string, stateRoot: string, lineageKe
   return { earliestStartMs, maxWallMs, maxActiveMs };
 }
 
-const SHADOW_VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review"]);
+const SHADOW_VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review", "outside-voice"]);
 
 function resolveReviewRowFindings(
   lastRow: Record<string, unknown>,

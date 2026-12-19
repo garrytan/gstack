@@ -551,22 +551,20 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
         if (!m) return;
         const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
         const closedKey = norm(closedFile!);
-        const isPrimary = norm(m.ledger) === closedKey;
-        const inCustom = m.custom_ledgers.some(c => norm(c) === closedKey);
+        const regSt = (p: string) => { try { return fs.lstatSync(p); } catch (e: any) { return e?.code === 'ENOENT' ? null : 'err'; } };
+        const pSt = regSt(m.ledger), pBad = pSt === 'err' || (pSt !== null && (pSt.isSymbolicLink() || !pSt.isFile()));
+        const isPrimary = !pBad && norm(m.ledger) === closedKey;
+        const inCustom = m.custom_ledgers.some(c => { const s = regSt(c); return s !== null && s !== 'err' && !s.isSymbolicLink() && s.isFile() && norm(c) === closedKey; });
         if (!isPrimary && !inCustom) return;
-        const openCustom: Ledger[] = [], corruptCustom: string[] = [];
-        const seen = new Set<string>([closedKey]);
+        const openCustom: Ledger[] = [], corruptCustom: string[] = [], seen = new Set<string>([closedKey]);
         for (const c of m.custom_ledgers) {
-          let st: fs.Stats | undefined;
-          try { st = fs.lstatSync(c); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-          if (!st || st.isSymbolicLink() || !st.isFile()) { if (!corruptCustom.includes(c)) corruptCustom.push(c); continue; }
-          const k = norm(c);
-          if (seen.has(k)) continue;
-          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex)) { seen.add(k); openCustom.push(ex); } }
-          catch { seen.add(k); corruptCustom.push(c); }
+          const st = regSt(c);
+          if (st === null) continue;
+          if (st === 'err' || st.isSymbolicLink() || !st.isFile()) { if (!corruptCustom.includes(c)) corruptCustom.push(c); continue; }
+          const k = norm(c); if (seen.has(k)) continue;
+          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex)) { seen.add(k); openCustom.push(ex); } } catch { seen.add(k); corruptCustom.push(c); }
         }
-        const primaryOpen = !isPrimary
-          && (() => { try { const st = fs.lstatSync(m.ledger); if (st.isSymbolicLink() || !st.isFile()) return true; } catch (e: any) { return e?.code !== 'ENOENT'; } try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex); } catch { return true; } })();
+        const primaryOpen = !isPrimary && (pBad || (pSt !== null && (() => { try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex); } catch { return true; } })()));
         if (!primaryOpen) {
           if (openCustom.length === 0 && corruptCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
           const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe' && !x.stopped)
@@ -671,6 +669,7 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
   if (o['rebuild-from-record'] === true) {
     try { readLedger(file); } catch { rebuildLedger(file, record, ctx, o); lines.push(`REBUILT: ledger=${file} from=${record}`); }
   }
+  let resumedLedger: Ledger | undefined;
   const out = mutateLedger(file, ctx.env, l => {
     const meter = pickMeter(o) ?? l.meter.contract.meter;
     const successor = source !== undefined && source !== l.meter.source;
@@ -705,10 +704,11 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
     const taken = l.superseded_by ? supersedeSuccessor(l, ctx.env) : [];
     delete l.superseded_by;
     if (was?.reason === 'past_100_minutes') l.clock_from = new Date().toISOString();
-    return { ledger: { ...l }, out: [...taken, `BUDGET_RUN: id=${l.run} ledger=${l.file}`, `RESUMED: from=${was ? `Step ${was.step} (${was.reason})` : 'running'}`, ...(was?.reason === 'past_100_minutes' ? [`CLOCK: restarted at ${l.clock_from} (observational elapsed clock restarted)`] : []), budgetLine(l, { call: null, next: was?.next ?? '-', projected: 0, verdict: 'continue' })] };
+    resumedLedger = { ...l };
+    return [...taken, `BUDGET_RUN: id=${l.run} ledger=${l.file}`, `RESUMED: from=${was ? `Step ${was.step} (${was.reason})` : 'running'}`, ...(was?.reason === 'past_100_minutes' ? [`CLOCK: restarted at ${l.clock_from} (observational elapsed clock restarted)`] : []), budgetLine(l, { call: null, next: was?.next ?? '-', projected: 0, verdict: 'continue' })];
   });
-  pointMarker(out.ledger.marker, out.ledger);
-  return { stdout: [...lines, ...out.out], exit: 0 };
+  if (resumedLedger) pointMarker(resumedLedger.marker, resumedLedger);
+  return { stdout: [...lines, ...out], exit: 0 };
 }
 
 /**

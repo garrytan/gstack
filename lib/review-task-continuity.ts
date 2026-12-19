@@ -21,7 +21,7 @@ const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /
 const MAX_FILE_BYTES = 2 * 1024 * 1024, MAX_VOICE_LOG_BYTES = 8 * 1024 * 1024;
 const GIT_ENV: Env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
 const DISALLOWED_ACTORS = new Set(['agent', 'bot', 'self', 'gstack', 'claude', 'codex', 'gemini', 'assistant', 'ai', 'llm', 'automation', 'auto']);
-const ALL_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']), VOICE_PASS_IDS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']), NATIVE_SOURCES = new Set(['in-host', 'claude']), isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && VOICE_PASS_IDS.has(r.log_skill)) || (typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)))));
+const ALL_VOICE_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice']), VOICE_PASS_IDS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']), NATIVE_SOURCES = new Set(['in-host', 'claude']), isVoiceRec = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && VOICE_PASS_IDS.has(r.log_skill)) || (typeof r.pass_id === 'string' && VOICE_PASS_IDS.has(r.pass_id)))));
 
 export type TaskHoldKind = 'ship_hold' | 'stop_owner_hold';
 export type TaskContinuityStatus = 'none' | 'verified_unchanged' | 'verified_changed' | 'ambiguous_fail_closed';

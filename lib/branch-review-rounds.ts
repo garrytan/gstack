@@ -564,8 +564,10 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
       const ledEvents = readLedgerEvents(r.ledger);
       const latestRend = new Map<string, Record<string, any>>();
       for (const ev of ledEvents) if (ev?.event === 'rendered' && typeof ev.reader === 'string') latestRend.set(ev.reader, ev);
+      const ledgerActive = (active as Array<Record<string, any>>).filter(x => !x.prompt_file);
+      if (ledgerActive.length === 0) return false;
       let matchedCount = 0;
-      for (const x of active as Array<Record<string, any>>) {
+      for (const x of ledgerActive) {
         const xReader = typeof x.reader === 'string' ? x.reader : '';
         const xKey = typeof x.role === 'string' && x.role
           ? readerKey(x.role, typeof x.name === 'string' ? x.name : undefined, x.slice && typeof x.slice.index === 'number' && typeof x.slice.total === 'number' ? { index: x.slice.index, total: x.slice.total } : undefined)
@@ -3482,7 +3484,7 @@ export function branchPreflightLines(summary: BranchRoundSummary, env: Env = pro
 
 const ABORT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ABORTABLE_START_SKILLS = new Set(['review']);
-const REVIEW_LOG_BLOCK_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
+const REVIEW_LOG_BLOCK_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice', 'design-review-lite', 'ship']);
 const PRE_DISPATCH_LEDGER_EVENTS = new Set(['program', 'rendered', 'cancelled', 'blocked']);
 
 export interface AbortZeroReaderStartResult {

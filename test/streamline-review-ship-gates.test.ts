@@ -60,6 +60,8 @@ import { scan as redactScan } from '../lib/redact-engine';
 import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
 import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
 import { clearByReview } from '../lib/review-trailer-clearing';
+import { summarizeReviewLoop } from '../lib/review-scope';
+import { evaluateRunStages } from '../lib/review-stages';
 import { renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { endClosedRun, liveRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
@@ -5279,6 +5281,215 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       }, null, 2) + '\n');
       const sumAfter = readBranchRoundSummary(f4.repo, f4.env, { base: 'main' })!;
       expect(sumAfter.records.find(r => r.id === 'r-miss')?.status).not.toBe('clean');
+    }
+  }, 60_000);
+
+  test('Pass 35 regressions: findings_unread emits unbound, --extras prompt_file reconciles clean, auto-discovered symlinked manifest fails closed, cmdClose retains symlink primary, mixed-tree carry keeps T1 pass_from_tree, outside-voice skill binds & blocks clearByReview, and symlinked live-run artifacts fail closed', () => {
+    // 1. Clean derived row with empty findings_sha256 or tampered file sets findings_unread and emits unbound in summarizeReviewLoop
+    {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'p35-unread-'));
+      tmps.push(tmp);
+      const fPath = path.join(tmp, 'f.jsonl');
+      fs.writeFileSync(fPath, JSON.stringify({
+        schema_version: 1, run: 'r', phase: 'review', voice: 'native', title: 'fixed',
+        fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', action: 'fixed',
+      }) + '\n');
+      const nowIso = new Date().toISOString();
+      const rowEmptySha: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: nowIso,
+        status: 'clean', status_source: 'derived', completed: true, converged: true,
+        unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0,
+        findings_file: fPath, findings_sha256: '',
+      };
+      withCollectedFindings([rowEmptySha]);
+      expect(rowEmptySha.findings_unread).toContain('sha256');
+      const sum = summarizeReviewLoop([rowEmptySha], new Date(Date.now() - 60_000).toISOString());
+      expect(sum.unbound?.length ?? 0).toBeGreaterThan(0);
+    }
+
+    // 2. Clean pass with collected --extras prompt_file reader reconciles to status='clean' in readBranchRoundSummary
+    {
+      const f1 = makeRepo('feat/p35-extras-clean');
+      const c1 = f1.commitFiles({ 'src/e.ts': 'export const e = 1;\n' }, 'feat: e');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p35-extras');
+      fs.mkdirSync(outDir, { recursive: true });
+      const led = path.join(outDir, 'review-ledger.jsonl');
+      const mrg = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const spB = path.join(outDir, 'sp.brief.md');
+      fs.writeFileSync(spB, 'SP brief\n');
+      const spSha = promptHash('SP brief\n');
+      appendEvent(led, { event: 'rendered', reader: 'specialist-batched', file: spB, sha256: spSha, tree: tLine });
+      expect(recordSent(led, 'specialist-batched', 'SP brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const spOut = path.join(outDir, 'sp.out.txt');
+      const spBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(spOut, spBody);
+      fs.writeFileSync(mrg, '');
+      collectLedger(led, 'specialist-batched', spBody, mrg, spOut);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile, '');
+      expect(recordJudgment(led, [], [], jFile, mrg).ok).toBe(true);
+      fs.writeFileSync(path.join(outDir, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: outDir, ledger: led, merged: mrg, review_scope: 'frozen',
+        readers: [
+          { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', sha256: spSha, tree: tLine },
+          { reader: 'extra-docs', role: 'extra-docs', stage: 'extras', state: 'collected', prompt_file: 'prompts/docs.md' },
+        ],
+      }, null, 2));
+      const sum0 = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum0.file), { recursive: true });
+      fs.writeFileSync(sum0.file, JSON.stringify({
+        v: 1, branch: 'feat/p35-extras-clean', slug: sum0.slug,
+        rounds: [{ id: 'r-ext', source: 'dispatch', round_kind: 'full', head: c1.head, tree: c1.tree, out: outDir, ledger: led, merged: mrg, started_at: '2026-12-18T10:00:00.000Z', status: 'in_progress', blocking_open: [], evidence_paths: [led] }],
+        stops: [],
+      }, null, 2) + '\n');
+      const sumAfter = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      expect(sumAfter.records.find(r => r.id === 'r-ext')?.status).toBe('clean');
+    }
+
+    // 3. Auto-discovered symlinked pass-manifest.json fails closed with ARTIFACT_PATH_ESCAPE
+    {
+      const f2 = makeRepo('feat/p35-sym-mf');
+      const c1 = f2.commitFiles({ 'src/s.ts': 'export const s = 1;\n' }, 'feat: s');
+      const outDir = path.join(f2.stateRoot, 'ship-runs', 'p35-sym');
+      fs.mkdirSync(outDir, { recursive: true });
+      const realMf = path.join(f2.root, 'outside-manifest.json');
+      fs.writeFileSync(realMf, JSON.stringify({ version: 1, pass: 'p1', readers: [] }));
+      fs.symlinkSync(realMf, path.join(outDir, 'pass-manifest.json'));
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum2.file), { recursive: true });
+      fs.writeFileSync(sum2.file, JSON.stringify({
+        v: 1, branch: 'feat/p35-sym-mf', slug: sum2.slug,
+        rounds: [{ id: 'r-sym', source: 'dispatch', round_kind: 'full', head: c1.head, tree: c1.tree, out: outDir, started_at: new Date().toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] }],
+        stops: [],
+      }, null, 2) + '\n');
+      const tok = runBin(f2.repo, 'gstack-review-log', ['--start', 'review'], f2.env).stdout.trim();
+      const res = runBin(f2.repo, 'gstack-review-log', ['--finish', tok, '--payload', JSON.stringify({ skill: 'review', via: 'ship', status: 'clean', findings: [] })], f2.env);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain('ARTIFACT_PATH_ESCAPE');
+    }
+
+    // 4. cmdClose retains branch budget marker when primary ledger is a symlink pointing to closedFile
+    {
+      const f3 = makeRepo('feat/p35-close-sym');
+      f3.commitFiles({ 'src/c.ts': 'export const c = 1;\n' }, 'feat: c');
+      const recFile = path.join(f3.root, 'rec.md');
+      fs.writeFileSync(recFile, '# rec\n');
+      const st = runBin(f3.repo, 'gstack-ship-budget', ['start', '--record', recFile, '--token-cap', '50M', '--reading', '1000'], f3.env);
+      expect(st.status, st.stdout + st.stderr).toBe(0);
+      const m = /BUDGET_RUN: id=(\S+) ledger=(\S+)/.exec(st.stdout);
+      expect(m).toBeTruthy();
+      const runId = m![1]!;
+      const realLed = m![2]!;
+      const sum3 = readBranchRoundSummary(f3.repo, f3.env, { base: 'main' })!;
+      const markerDir = path.dirname(sum3.review_log);
+      const markerPath = path.join(markerDir, 'feat-p35-close-sym-ship-budget.json');
+      const symLed = path.join(f3.root, 'sym-primary-budget.json');
+      fs.symlinkSync(realLed, symLed);
+      fs.writeFileSync(markerPath, JSON.stringify({ run: runId, ledger: symLed }) + '\n');
+      const cl = runBin(f3.repo, 'gstack-ship-budget', ['close', '--run', runId, '--reading', '1100'], f3.env);
+      expect(cl.status, cl.stdout + cl.stderr).toBe(0);
+      expect(fs.existsSync(markerPath)).toBe(true);
+    }
+
+    // 5. Mixed-tree carried pass (p1 on T1 + p1-voices on T2 after docs commit) preserves pass_from_tree = T1
+    {
+      const f4 = makeRepo('feat/p35-mixed-carry');
+      const c1 = f4.commitFiles({ 'src/m.ts': 'export const m = 1;\n' }, 'feat: m');
+      const p1Dir = path.join(f4.stateRoot, 'ship-runs', 'p1');
+      const pvDir = path.join(f4.stateRoot, 'ship-runs', 'p1-voices');
+      fs.mkdirSync(p1Dir, { recursive: true });
+      fs.mkdirSync(pvDir, { recursive: true });
+      const t1Line = `${c1.tree} ${f4.repo}`;
+      const led1 = path.join(p1Dir, 'review-ledger.jsonl');
+      const mrg1 = path.join(p1Dir, 'merged.jsonl');
+      const b1 = path.join(p1Dir, 'sp.md');
+      fs.writeFileSync(b1, 'SP T1\n');
+      appendEvent(led1, { event: 'rendered', pass: 'p1', stage: 'specialists', reader: 'specialist-batched', role: 'specialist-batched', file: b1, sha256: promptHash('SP T1\n'), tree: t1Line });
+      expect(recordSent(led1, 'specialist-batched', 'SP T1\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const o1 = path.join(p1Dir, 'sp.out.txt');
+      fs.writeFileSync(o1, `REVIEWED_TREE: ${t1Line}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`);
+      fs.writeFileSync(mrg1, '');
+      collectLedger(led1, 'specialist-batched', fs.readFileSync(o1, 'utf8'), mrg1, o1);
+      const j1 = path.join(p1Dir, 'judged.jsonl');
+      fs.writeFileSync(j1, '');
+      expect(recordJudgment(led1, [], [], j1, mrg1).ok).toBe(true);
+
+      const c2 = f4.commitFiles({ 'docs/note.md': '# Note\n\nPlain docs.\n' }, 'docs: note');
+      const t2Line = `${c2.tree} ${f4.repo}`;
+      const led2 = path.join(pvDir, 'review-ledger.jsonl');
+      const mrg2 = path.join(pvDir, 'merged.jsonl');
+      const b2 = path.join(pvDir, 'an.md');
+      fs.writeFileSync(b2, 'AN T2\n');
+      appendEvent(led2, { event: 'rendered', pass: 'p1-voices', stage: 'voices', reader: 'adversarial-native', role: 'adversarial-native', file: b2, sha256: promptHash('AN T2\n'), tree: t2Line });
+      expect(recordSent(led2, 'adversarial-native', 'AN T2\n', { subagent: '2', tree: c2.tree, atomic: true }).ok).toBe(true);
+      const o2 = path.join(pvDir, 'an.out.txt');
+      fs.writeFileSync(o2, `REVIEWED_TREE: ${t2Line}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`);
+      fs.writeFileSync(mrg2, '');
+      collectLedger(led2, 'adversarial-native', fs.readFileSync(o2, 'utf8'), mrg2, o2);
+      const j2 = path.join(pvDir, 'judged.jsonl');
+      fs.writeFileSync(j2, '');
+      expect(recordJudgment(led2, [], [], j2, mrg2).ok).toBe(true);
+
+      const stages = evaluateRunStages({
+        ledgers: [led1, led2],
+        workdir: f4.repo,
+        base: 'main',
+        workdirClean: true,
+        carryCheck: checkStageTreeCarry,
+      });
+      expect(stages?.review_complete).toBe(true);
+      expect(stages?.carried?.pass_from_tree?.startsWith(c1.tree)).toBe(true);
+    }
+
+    // 6. skill='outside-voice' binds cleanly in gstack-review-log --start/--finish and blocks clearByReview when open CRITICAL
+    {
+      const f5 = makeRepo('feat/p35-ov-skill');
+      const c1 = f5.commitFiles({ 'src/o.ts': 'export const o = 1;\n' }, 'feat: o1');
+      const c2 = f5.commitFiles({ 'src/o.ts': 'export const o = 2;\n' }, 'fix: o2');
+      const tok = runBin(f5.repo, 'gstack-review-log', ['--start', 'outside-voice'], f5.env);
+      expect(tok.status, tok.stdout + tok.stderr).toBe(0);
+      const fin = runBin(f5.repo, 'gstack-review-log', ['--finish', tok.stdout.trim(), '--payload', JSON.stringify({ skill: 'outside-voice', via: 'ship', status: 'clean', completed: true, converged: true, findings: [] })], f5.env);
+      expect(fin.status, fin.stdout + fin.stderr).toBe(0);
+      const tP1 = new Date(Date.now() - 10_000).toISOString();
+      const tP2 = new Date(Date.now() + 5_000).toISOString();
+      const blockedByOv = clearByReview(f5.repo, {
+        head: c2.head, baseRef: 'main', open: ['src/o.ts:1:bug'],
+        rows: [
+          { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', commit_full: c1.head, tree: c1.tree, wtree: c1.tree, status: 'issues_found', completed: true, converged: false, timestamp: tP1, review_binding: { state: 'incomplete', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [{ fingerprint: 'src/o.ts:1:bug', path: 'src/o.ts', line: 1, severity: 'CRITICAL', action: 'open' }] },
+          { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'clean', completed: true, converged: true, timestamp: tP2, review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] },
+          { skill: 'outside-voice', via: 'ship', pass: 2, review_scope: 'frozen', commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'issues_found', completed: true, converged: false, timestamp: tP2, review_binding: { state: 'incomplete', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [{ fingerprint: 'src/o.ts:2:ov-bug', path: 'src/o.ts', line: 2, severity: 'CRITICAL', action: 'open' }] },
+        ],
+      });
+      expect(blockedByOv).toEqual([]);
+    }
+
+    // 7. Symlinked review-rounds, *-reviews.jsonl, and .review-starts/*.json fail closed in endClosedRun & liveRun
+    {
+      const f6 = makeRepo('feat/p35-sym-live');
+      f6.commitFiles({ 'src/l.ts': 'export const l = 1;\n' }, 'feat: l');
+      const sum6 = readBranchRoundSummary(f6.repo, f6.env, { base: 'main' })!;
+      const projDir = path.dirname(sum6.review_log);
+      const runMarker = path.join(f6.repo, '.git', 'gstack-ship-run');
+      fs.writeFileSync(runMarker, 'run=ship-p35\nbranch=feat/p35-sym-live\nstate=open\nstarted_at=2026-12-18T10:00:00.000Z\n');
+
+      // Symlinked *-reviews.jsonl blocks endClosedRun
+      const benignLog = path.join(f6.root, 'benign-reviews.jsonl');
+      fs.writeFileSync(benignLog, '');
+      fs.mkdirSync(projDir, { recursive: true });
+      fs.symlinkSync(benignLog, sum6.review_log);
+      expect(endClosedRun(fs.realpathSync(f6.repo), f6.stateRoot, f6.env)).toBeNull();
+      fs.unlinkSync(sum6.review_log);
+
+      // Symlinked .review-starts/*.json (even pointing to old dead-owner JSON) still holds liveRun
+      const startsDir = path.join(projDir, '.review-starts');
+      fs.mkdirSync(startsDir, { recursive: true });
+      const oldTarget = path.join(f6.root, 'old-start.json');
+      fs.writeFileSync(oldTarget, JSON.stringify({ skill: 'review', repo: f6.repo, owner: makeDeadOwner(999_993) }) + '\n');
+      const oldTime = new Date(Date.now() - 86_400_000);
+      fs.utimesSync(oldTarget, oldTime, oldTime);
+      fs.symlinkSync(oldTarget, path.join(startsDir, 'sym-start.json'));
+      expect(liveRun(f6.stateRoot, Date.now(), f6.env).live).toContain('review run sym-start');
     }
   }, 60_000);
 });

@@ -38,8 +38,34 @@ const recordEnded = (checkout: unknown, ours: (r: RunRecord) => boolean, forLab 
   const read = readRunRecord(checkout, undefined, channelEnv(forLab));
   return read.kind === 'record' && ENDED.has(read.record.state) && ours(read.record);
 };
-const fresh = (file: string, within: number, now: number) => { try { return now - fs.statSync(file).mtimeMs < within; } catch { return false; } };
-const json = (file: string): Record<string, any> | null => { try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return v && typeof v === 'object' ? v : null; } catch { return null; } };
+const fresh = (file: string, within: number, now: number) => {
+  try {
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return true;
+    return now - st.mtimeMs < within;
+  } catch { return false; }
+};
+const json = (file: string): Record<string, any> | null => {
+  try {
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return v && typeof v === 'object' ? v : null;
+  } catch { return null; }
+};
+const isRegularFileInDir = (filePath: string, dirPath: string): boolean => {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    const dirReal = fs.realpathSync(dirPath);
+    const fileReal = fs.realpathSync(filePath);
+    return fileReal === dirReal || fileReal.startsWith(dirReal + path.sep);
+  } catch { return false; }
+};
+const readManifestInDir = (outDir: string): Record<string, any> | null => {
+  const mfPath = path.join(outDir, 'pass-manifest.json');
+  return isRegularFileInDir(mfPath, outDir) ? json(mfPath) : null;
+};
 const dirs = (dir: string) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => path.join(dir, d.name)).sort(); } catch { return []; } };
 const files = (dir: string, ext: string) => { try { return fs.readdirSync(dir).filter(n => n.endsWith(ext)).map(n => path.join(dir, n)).sort(); } catch { return []; } };
 
@@ -109,7 +135,7 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
  * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
 function manifestHasActiveDispatch(outDir: string, ledgerPath?: string, mergedPath?: string): boolean {
-  const mf = json(path.join(outDir, 'pass-manifest.json'));
+  const mf = readManifestInDir(outDir);
   if (!mf) return true;
   return !isUnstartedZeroReaderManifest(outDir, mf, ledgerPath, mergedPath);
 }
@@ -269,7 +295,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
       if (!r || isLabOriginatedRecord(r) !== inLab) continue;
       if (!sameRunId(r.run, run)) {
         if (hasRunId(r.run) || !afterStart(r.started_at ?? r.completed_at)) continue;
-        const rMf = typeof r.out === 'string' && r.out ? json(path.join(r.out, 'pass-manifest.json')) : null;
+        const rMf = typeof r.out === 'string' && r.out ? readManifestInDir(r.out) : null;
         const rDir = manifestCheckoutDir(rMf);
         if (rDir && !samePath(rDir, checkout)) continue;
       }
@@ -291,7 +317,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
     for (const v of voiceSlots) {
       if (!v || isLabOriginatedRecord(v) !== inLab) continue;
       if (typeof v.out !== 'string' || !v.out) return true;
-      const vMf = json(path.join(v.out, 'pass-manifest.json'));
+      const vMf = readManifestInDir(v.out);
       const vStartedMs = Date.parse(String(v.started_at ?? ''));
       const explicitRunMatch = sameRunId(path.dirname(v.out), run) || sameRunId(v.out, run) || sameRunId(vMf?.run, run);
       if (explicitRunMatch) {
@@ -309,7 +335,11 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
   }
   for (const logFile of files(project, '-reviews.jsonl')) {
     let raw: string;
-    try { raw = fs.readFileSync(logFile, 'utf8'); } catch { return true; }
+    try {
+      const st = fs.lstatSync(logFile);
+      if (st.isSymbolicLink() || !st.isFile()) return true;
+      raw = fs.readFileSync(logFile, 'utf8');
+    } catch { return true; }
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed) continue;

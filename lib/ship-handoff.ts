@@ -296,7 +296,8 @@ export function parseReturn(text: string): { handoff: string; status: string; to
 
 export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['run', 'record', 'return', 'handoff', 'reading', 'credits', 'prior-reading']);
-  const res = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
+  let post: { childLedgers: string[]; reconciledAt: string; run: string; marker: string | undefined; ledger: Ledger } | undefined;
+  const outcome = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     const retFile = str(o, 'return');
     const text = retFile && fs.existsSync(retFile) ? fs.readFileSync(retFile, 'utf8') : undefined;
     const parsed = text ? parseReturn(text) : undefined;
@@ -306,7 +307,8 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     const exitFor = (s: string | undefined) => (s === 'complete' ? 0 : 3);
     if (l.marker) parseBudgetMarker(l.marker);
     if (h.reconciled_at) {
-      return { outcome: { stdout: [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${h.child_used} (already reconciled at ${h.reconciled_at}; nothing charged twice)`, budgetLine(l, { call: null, next: '-', projected: 0, verdict: 'continue' })], exit: exitFor(h.status) }, post: { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } } };
+      post = { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } };
+      return { stdout: [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${h.child_used} (already reconciled at ${h.reconciled_at}; nothing charged twice)`, budgetLine(l, { call: null, next: '-', projected: 0, verdict: 'continue' })], exit: exitFor(h.status) };
     }
     const own = !parsed && fs.existsSync(h.return_file) ? parseReturn(fs.readFileSync(h.return_file, 'utf8')) : undefined;
     const ret = parsed ?? (own?.handoff === h.sha ? own : undefined);
@@ -324,24 +326,25 @@ export function cmdReconcile(argv: string[], ctx: Ctx): Outcome {
     const after = SHIP_STEPS[SHIP_STEPS.indexOf(h.to as any) + 1] ?? '-';
     const lines = [`RECONCILED: handoff=${h.sha} child=${h.status} child_used=${childUsed}`, budgetLine(l, { call, next: h.status === 'complete' ? after : h.from, projected: 0, verdict: h.status === 'complete' ? 'continue' : 'stop' })];
     if (h.status !== 'complete') lines.push(`NEXT: the child returned ${h.status}; regenerate the handoff (gstack-ship-budget handoff --run ${l.run} --from ${h.from} --to ${h.to} --base origin/<base>) or stop. Every check refuses until a regenerated child reconciles complete or the owner resumes (gstack-ship-budget resume --record ${l.record})`);
-    return { outcome: { stdout: lines, exit: exitFor(h.status) }, post: { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } } };
+    post = { childLedgers: [...(h.child_ledgers ?? [])], reconciledAt: h.reconciled_at, run: l.run, marker: l.marker, ledger: { ...l } };
+    return { stdout: lines, exit: exitFor(h.status) };
   });
-  if (res.post) {
+  if (post) {
     const childErrors: unknown[] = [];
     try {
-      for (const cf of res.post.childLedgers) {
+      for (const cf of post.childLedgers) {
         try {
           const st = fs.lstatSync(cf);
           if (st.isSymbolicLink() || !st.isFile()) { childErrors.push(budgetError('BUDGET_LEDGER_INVALID', `${cf}: child ledger must be a regular file`)); continue; }
-          mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = res.post!.reconciledAt; if (!c.superseded_by) c.superseded_by = res.post!.run; });
+          mutateLedger(cf, ctx.env, c => { if (!c.closed_at) c.closed_at = post!.reconciledAt; if (!c.superseded_by) c.superseded_by = post!.run; });
         } catch (e: any) { if (e?.code !== 'ENOENT') childErrors.push(e); }
       }
     } finally {
-      pointMarker(res.post.marker, res.post.ledger);
+      pointMarker(post.marker, post.ledger);
     }
     if (childErrors.length) throw childErrors[0];
   }
-  return res.outcome;
+  return outcome;
 }
 
 /** Explicit permissions for a headless child (build-spec r2 item 7, M1): edits and the shell, nothing broader. */
