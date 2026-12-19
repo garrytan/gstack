@@ -1,5 +1,6 @@
 /** Read-only linked-objective change metrics: exact canonicalRemote identity, fail-closed lineage, observational shadow reads. */
 import * as fs from 'node:fs';
+import { isIPv6 } from 'node:net';
 import * as path from 'node:path';
 import { branchKey, type Env } from './approval-record';
 import { canonicalRemote } from './remote-identity';
@@ -14,13 +15,13 @@ export interface ChangeMetricsSummary { total_objectives: number; merged_count: 
 export interface ChangeMetricsReport { schema_version: 1; repo: string; observed_at_utc: string; objectives: ChangeObjectiveRecord[]; summary: ChangeMetricsSummary }
 export type ChangeMetricsResult = { ok: true; report: ChangeMetricsReport } | { ok: false; error: string };
 type ReadRes = { s: 'ok'; text: string; dev: number; ino: number } | { s: 'absent' } | { s: 'unsafe'; err: string };
-type ShadowCache = Map<string, { unsafe: boolean; rows: Array<Record<string, unknown>> }>;
-const MAX_BYTES = 4 * 1024 * 1024, MAX_DATE_MS = 8.64e15, SLUG_RE = /^[A-Za-z0-9._-]+$/, HOST_RE = /^(\[[0-9a-fA-F:.]*:[0-9a-fA-F:.]*\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)$/;
+type ShadowRow = { recMs: number; br: string; rounds: number | null; pred: boolean }; type ShadowCache = Map<string, { unsafe: boolean; prs: Set<unknown>; minByBr: Map<string, number>; byPr: Map<number, ShadowRow[]> }>;
+const MAX_BYTES = 4 * 1024 * 1024, MAX_DATE_MS = 8.64e15, SLUG_RE = /^[A-Za-z0-9._-]+$/, DNS_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const ALLOWED_KEYS = new Set(['repo', 'pr_number', 'branch', 'state', 'created_at_utc', 'closed_or_merged_at_utc', 'reverted_at_utc', 't_intent_or_first_edit_utc', 'objective_id', 'predecessor_pr', 'predecessor_branch', 'active_intervals', 'mechanical_wait_intervals', 'review_rounds', 'cost_usd']);
 const GIT_POISON = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_SUPER_PREFIX']);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v)), isInt = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.trim() === v && !/[\r\n\0]/.test(v), isUsd = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v * 1e6) && v >= 0;
-const toSec = (ms: number) => (Math.round(ms) / 1000) || 0, fail = (error: string): ChangeMetricsResult => ({ ok: false, error });
+const validHost = (h: string) => h.startsWith('[') ? (h.endsWith(']') && h.length <= 47 && isIPv6(h.slice(1, -1))) : (h.length > 0 && h.length <= 253 && DNS_RE.test(h)), toSec = (ms: number) => (Math.round(ms) / 1000) || 0, fail = (error: string): ChangeMetricsResult => ({ ok: false, error });
 const clip = (ivs: Array<[number, number]>, lo: number, hi: number) => ivs.map(([s, e]): [number, number] => [Math.max(s, lo), Math.min(e, hi)]).filter(([s, e]) => e > s), pct = (vals: number[], p: number): number | null => !vals.length ? null : (round6([...vals].sort((a, b) => a - b)[Math.max(0, Math.min(vals.length - 1, Math.ceil((p / 100) * vals.length) - 1))]!) || 0);
 const parseIso = (v: unknown): number | null => { const ms = parseIsoUtcMsStrict(v), m = ms !== null ? String(v).trim().match(/^(\d{4})-(\d{2})-(\d{2})T/) : null, d = m ? new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!)) : null; return d && d.getUTCFullYear() === +m![1]! && d.getUTCMonth() === +m![2]! - 1 && d.getUTCDate() === +m![3]! ? ms : null; };
 function readBounded(abs: string, max: number, noFollow: boolean): ReadRes {
@@ -32,12 +33,15 @@ function readBounded(abs: string, max: number, noFollow: boolean): ReadRes {
 }
 const readSafe = (root: string, abs: string, max: number): ReadRes => !isSafePathUnderProjects(root, abs) ? { s: 'unsafe', err: 'unsafe_path' } : readBounded(abs, max, true);
 export function canonicalRepoIdentity(raw: string): string | null {
-  const s = typeof raw === 'string' ? raw.trim() : ''; if (!s || /[\x00-\x1f\x7f\s?#\\]/.test(s)) return null;
-  const bareIpv6 = /^\[[^\]]+\]\//.test(s), barePath = !bareIpv6 && !s.includes(':') && !s.includes('@') && !s.startsWith('/') && !s.startsWith('.');
-  let id = bareIpv6 ? canonicalRemote(`https://${s}`) : canonicalRemote(s);
-  if (!id.hosted && barePath) { const p = s.replace(/\/+$/, '').split('/'); if (p.length >= 3 && p.every(Boolean) && HOST_RE.test(p[0]!)) id = canonicalRemote(`https://${s}`); }
-  const host = id.canonical.split('/')[0] ?? '';
-  return id.hosted && HOST_RE.test(host) && id.segments.length >= 2 && !id.segments.some((x) => x === '.' || x === '..') && canonicalRemote(`https://${id.canonical}`).canonical === id.canonical ? id.canonical : null;
+  const s = typeof raw === 'string' ? raw.trim() : ''; if (!s || /^([A-Za-z]:|[\/.])/.test(s) || /[\x00-\x1f\x7f\s?#\\]/.test(s)) return null;
+  let bareIpv6 = false; if (s.includes('[') || s.includes(']')) {
+    const schemeEnd = s.indexOf('://'), authStart = schemeEnd >= 0 ? schemeEnd + 3 : 0, slash = s.indexOf('/', authStart); if (slash < 0 || (schemeEnd < 0 && s[0] !== '[')) return null;
+    const auth = s.slice(authStart, slash), hp = auth.slice(auth.lastIndexOf('@') + 1), rb = hp.indexOf(']'); if (hp[0] !== '[' || rb < 2 || rb > 46 || !isIPv6(hp.slice(1, rb))) return null;
+    const tail = hp.slice(rb + 1); if (tail && (schemeEnd < 0 || !/^:\d{1,5}$/.test(tail))) return null; bareIpv6 = schemeEnd < 0;
+  }
+  const barePath = !bareIpv6 && !s.includes(':') && !s.includes('@'); let id = bareIpv6 ? canonicalRemote(`https://${s}`) : canonicalRemote(s);
+  if (!id.hosted && barePath) { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end--; const p = s.slice(0, end).split('/'); if (p.length >= 3 && p.every(Boolean) && validHost(p[0]!)) id = canonicalRemote(`https://${s}`); }
+  const host = id.canonical.split('/')[0] ?? ''; return id.hosted && validHost(host) && id.segments.length >= 2 && !id.segments.some((x) => x === '.' || x === '..') && canonicalRemote(`https://${id.canonical}`).canonical === id.canonical ? id.canonical : null;
 }
 function gitOriginUrl(cwd: string, env: Env): string | null {
   const clean: Env = {}; for (const [k, v] of Object.entries(env)) { const u = k.toUpperCase(); if (!GIT_POISON.has(u) && !u.startsWith('GIT_CONFIG')) clean[k] = v; }
@@ -50,30 +54,29 @@ function findShadowDir(root: string, repo: string): { slug: string; dir: string 
   const hit = dirs.filter((n) => { if (n === '.' || n === '..' || !SLUG_RE.test(n)) return false; const r = readSafe(root, path.join(pDir, n, '.repo-identity'), 4096); return r.s === 'ok' && r.text.split('\n')[0]?.trim() === exp; });
   return hit.length === 1 ? { slug: hit[0]!, dir: path.join(pDir, hit[0]!, 'convergence-shadow') } : null;
 }
-function loadBranchShadow(root: string, loc: { slug: string; dir: string }, key: string, cache: ShadowCache) {
+function loadBranchShadow(root: string, loc: { slug: string; dir: string }, repo: string, nowMs: number, key: string, cache: ShadowCache) {
   const hit = cache.get(key); if (hit) return hit;
   const p0 = path.join(loc.dir, `${key}.jsonl`), p1 = path.join(loc.dir, `${key}.jsonl.1`);
   for (let tries = 0; tries < 2; tries++) {
     const r0 = readSafe(root, p0, MAX_BYTES), r1 = readSafe(root, p1, MAX_BYTES); if (r0.s === 'unsafe' || r1.s === 'unsafe') break;
     let rot = r0.s === 'ok' && r1.s === 'ok' && r0.dev === r1.dev && r0.ino === r1.ino && r0.ino !== 0;
     if (!rot) try { const st = fs.lstatSync(p0); rot = r0.s === 'absent' || (r0.s === 'ok' && (st.isSymbolicLink() || st.dev !== r0.dev || st.ino !== r0.ino)); } catch (e) { rot = (e as NodeJS.ErrnoException)?.code !== 'ENOENT' || r0.s === 'ok'; }
-    if (rot) continue; const rows: Array<Record<string, unknown>> = []; for (const r of [r1, r0]) if (r.s === 'ok') for (const line of r.text.split('\n')) { if (!line.trim()) continue; try { const j = JSON.parse(line); if (isObj(j)) rows.push(j); } catch {} }
-    const out = { unsafe: false, rows }; cache.set(key, out); return out;
+    if (rot) continue; const prs = new Set<unknown>(), minByBr = new Map<string, number>(), byPr = new Map<number, ShadowRow[]>();
+    for (const r of [r1, r0]) if (r.s === 'ok') for (const line of r.text.split('\n')) {
+      if (!line.trim()) continue; let j: unknown; try { j = JSON.parse(line); } catch { continue; }
+      if (!isObj(j) || !isObj(j.lineage)) continue; const lin = j.lineage, recMs = parseIso(j.recorded_at_utc);
+      if (typeof lin.repo !== 'string' || !(lin.repo.includes('/') ? canonicalRepoIdentity(lin.repo) === repo : lin.repo === loc.slug) || recMs === null || recMs > nowMs) continue;
+      if (lin.pr_number != null) prs.add(lin.pr_number); if (typeof lin.branch === 'string') minByBr.set(lin.branch, Math.min(minByBr.get(lin.branch) ?? Infinity, recMs));
+      if (isInt(lin.pr_number, 1) && typeof lin.branch === 'string') { const rounds = isInt(j.completed_rounds, 0) ? j.completed_rounds : isInt(j.round_index, 0) ? j.round_index : null, pred = (typeof lin.predecessor_count === 'number' && lin.predecessor_count > 0) || lin.supersedes_pr != null, list = byPr.get(lin.pr_number); const e: ShadowRow = { recMs, br: lin.branch, rounds, pred }; if (list) list.push(e); else byPr.set(lin.pr_number, [e]); }
+    }
+    const out = { unsafe: false, prs, minByBr, byPr }; cache.set(key, out); return out;
   }
-  const bad = { unsafe: true, rows: [] }; cache.set(key, bad); return bad;
+  const bad = { unsafe: true, prs: new Set(), minByBr: new Map(), byPr: new Map() }; cache.set(key, bad); return bad;
 }
 function readShadow(root: string, loc: { slug: string; dir: string } | null, repo: string, pr: number, branch: string, uniqueBr: boolean, minMs: number | null, closeMs: number | null, nowMs: number, cache: ShadowCache) {
-  if (!loc) return { rounds: null as number | null, rowsRead: 0 };
-  const loaded = loadBranchShadow(root, loc, branchKey(branch), cache); if (loaded.unsafe) return { rounds: null as number | null, rowsRead: 0 };
-  const scoped = loaded.rows.filter((row) => { const lin = isObj(row.lineage) ? row.lineage : null, recMs = parseIso(row.recorded_at_utc); return typeof lin?.repo === 'string' && (lin.repo.includes('/') ? canonicalRepoIdentity(lin.repo) === repo : lin.repo === loc.slug) && recMs !== null && recMs <= nowMs; });
-  const foreignPr = scoped.some((row) => { const p = (row.lineage as Record<string, unknown>).pr_number; return p != null && p !== pr; });
-  const priorRow = minMs !== null && scoped.some((row) => (row.lineage as Record<string, unknown>).branch === branch && parseIso(row.recorded_at_utc)! < minMs);
-  let rounds: number | null = null, rowsRead = 0, roundsBad = !uniqueBr || foreignPr || priorRow;
-  for (const row of scoped) {
-    const lin = row.lineage as Record<string, unknown>, recMs = parseIso(row.recorded_at_utc)!; if (lin.pr_number !== pr || lin.branch !== branch || (closeMs !== null && recMs > closeMs)) continue;
-    rowsRead += 1; const r = isInt(row.completed_rounds, 0) ? row.completed_rounds : isInt(row.round_index, 0) ? row.round_index : null;
-    if ((typeof lin.predecessor_count === 'number' && lin.predecessor_count > 0) || lin.supersedes_pr != null) roundsBad = true; else if (r !== null) rounds = rounds === null ? r : Math.max(rounds, r);
-  }
+  if (!loc) return { rounds: null as number | null, rowsRead: 0 }; const loaded = loadBranchShadow(root, loc, repo, nowMs, branchKey(branch), cache); if (loaded.unsafe) return { rounds: null as number | null, rowsRead: 0 };
+  let rounds: number | null = null, rowsRead = 0, roundsBad = !uniqueBr || loaded.prs.size > (loaded.prs.has(pr) ? 1 : 0) || (minMs !== null && (loaded.minByBr.get(branch) ?? Infinity) < minMs);
+  for (const e of loaded.byPr.get(pr) ?? []) { if (e.br !== branch || (closeMs !== null && e.recMs > closeMs)) continue; rowsRead += 1; if (e.pred) roundsBad = true; else if (e.rounds !== null) rounds = rounds === null ? e.rounds : Math.max(rounds, e.rounds); }
   return { rounds: roundsBad ? null : rounds, rowsRead };
 }
 function parseIntervals(raw: unknown, nowMs: number): Array<[number, number]> | null | 'invalid' {

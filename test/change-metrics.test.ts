@@ -889,23 +889,24 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
     }
   });
 
-  test('fails closed on shadow cost for multi_pr_shared_thread, shared thread_id, parse_errors, and shadow predecessor markers', () => {
+  test('reads valid dated shadow rows without promoting shadow cost and fails closed on shadow predecessor rounds', () => {
     const state = mkTmp('gstack-cm-cost-guard-');
     const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
+    const ts = '2026-12-01T10:30:00.000Z';
     writeShadowRows(bucket, 'feat/shared-flag', [
-      { completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 1, branch: 'feat/shared-flag', multi_pr_shared_thread: true }, cost: { decision_point_cumulative_list_usd: 120 } },
+      { recorded_at_utc: ts, completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 1, branch: 'feat/shared-flag', multi_pr_shared_thread: true }, cost: { decision_point_cumulative_list_usd: 120 } },
     ]);
     writeShadowRows(bucket, 'feat/parse-err', [
-      { completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 2, branch: 'feat/parse-err' }, cost: { decision_point_cumulative_list_usd: 15, parse_errors: ['bad_env'] } },
+      { recorded_at_utc: ts, completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 2, branch: 'feat/parse-err' }, cost: { decision_point_cumulative_list_usd: 15, parse_errors: ['bad_env'] } },
     ]);
     writeShadowRows(bucket, 'feat/shadow-pred', [
-      { completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 3, branch: 'feat/shadow-pred', predecessor_count: 1, supersedes_pr: '#0' }, cost: { decision_point_cumulative_list_usd: 40 } },
+      { recorded_at_utc: ts, completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 3, branch: 'feat/shadow-pred', predecessor_count: 1, supersedes_pr: '#0' }, cost: { decision_point_cumulative_list_usd: 40 } },
     ]);
     writeShadowRows(bucket, 'feat/tid-a', [
-      { completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 4, branch: 'feat/tid-a', thread_id: 'thr-shared-1' }, cost: { decision_point_cumulative_list_usd: 30 } },
+      { recorded_at_utc: ts, completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 4, branch: 'feat/tid-a', thread_id: 'thr-shared-1' }, cost: { decision_point_cumulative_list_usd: 30 } },
     ]);
     writeShadowRows(bucket, 'feat/tid-b', [
-      { completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 5, branch: 'feat/tid-b', thread_id: 'thr-shared-1' }, cost: { decision_point_cumulative_list_usd: 50 } },
+      { recorded_at_utc: ts, completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 5, branch: 'feat/tid-b', thread_id: 'thr-shared-1' }, cost: { decision_point_cumulative_list_usd: 50 } },
     ]);
 
     const res = computeChangeMetrics([
@@ -918,7 +919,11 @@ describe('change-metrics: Pass 1 review hardening regressions', () => {
 
     expect(res.ok).toBe(true);
     if (res.ok) {
-      for (const o of res.report.objectives) expect(o.cost_usd).toBeNull();
+      for (const o of res.report.objectives) {
+        expect(o.shadow_rows_read).toBe(1);
+        expect(o.cost_usd).toBeNull();
+      }
+      expect(res.report.objectives.map((o) => o.review_rounds)).toEqual([2, 2, null, 1, 1]);
       expect(res.report.summary.per_objective_cost_usd.observed_count).toBe(0);
       expect(res.report.summary.per_objective_cost_usd.total_usd).toBeNull();
     }
@@ -1148,6 +1153,14 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
     expect(canonicalRepoIdentity('https://github.com/acme/repo.git.git')).toBeNull();
     expect(canonicalRepoIdentity('https://bitbucket.example/scm/scm/proj/repo')).toBeNull();
     expect(canonicalRepoIdentity('[::1]:8443/org/repo')).toBeNull();
+    expect(canonicalRepoIdentity('https://[::1]evil.com/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('https://[::1]:notaport/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('https://[:]/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('C:foo/bar')).toBeNull();
+    // Linear-time rejection of 200 KiB adversarial ReDoS inputs (no quadratic backtracking)
+    expect(canonicalRepoIdentity(`[${':'.repeat(200_000)}X]/a/b`)).toBeNull();
+    expect(canonicalRepoIdentity(`https://[${':'.repeat(200_000)}X]/a/b`)).toBeNull();
+    expect(canonicalRepoIdentity(`a${'/'.repeat(200_000)}b`)).toBeNull();
   });
 
   test('resolves repository-local [include] origin while ignoring ambient GIT_CONFIG_GLOBAL', () => {
