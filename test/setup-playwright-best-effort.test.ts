@@ -1054,6 +1054,7 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
       secondProbeStage: 'navigate',
       secondProbeErr: '',
       secondProbeRc: 124,
+      extraPrelude: 'node() { return 0; }\nnpm() { return 99; }',
     });
     expect(winNavTimeout.status).toBe(0);
     expect(winNavTimeout.stdout).toContain('REASON=post-install-navigate\n');
@@ -1065,9 +1066,27 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
       firstProbeErr: "browserType.launch: Executable doesn't exist",
       secondProbeStage: 'close',
       secondProbeErr: 'Error: browser process died',
+      extraPrelude: 'node() { return 0; }\nnpm() { return 99; }',
     });
     expect(winCloseErr.status).toBe(0);
     expect(winCloseErr.stdout).toContain('REASON=post-install-close\n');
     expect(winCloseErr.stderr).toContain('Error: browser process died');
+
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sb-enoent-'));
+    const fakeBin = path.join(binDir, 'chrome');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    try {
+      const postLaunchEnoentSandbox = runClassified({
+        firstProbeErr: '<launching> ' + fakeBin + ' --headless\n[ERROR:bus.cc] failed ENOENT\n[FATAL:zygote_host_impl_linux.cc] No usable sandbox! unprivileged user namespaces disabled',
+        osRelease: 'ID=ubuntu\nVERSION_ID="24.04"\n',
+        extraPrelude: 'uname() { echo Linux; }\nldd() { return 1; }',
+      });
+      expect(postLaunchEnoentSandbox.status).toBe(0);
+      expect(postLaunchEnoentSandbox.stdout).toContain('REASON=post-install-sandbox\n');
+      expect(postLaunchEnoentSandbox.stderr).toContain('AppArmor');
+      expect(postLaunchEnoentSandbox.stderr).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
   }, 15_000);
 });

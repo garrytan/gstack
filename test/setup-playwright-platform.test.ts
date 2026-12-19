@@ -155,10 +155,19 @@ describe('actual setup launch probe diagnostics', () => {
       expect(bunOpts.executablePath).toBeUndefined();
     }
 
-    const customBin = runProbe({ GSTACK_CHROMIUM_PATH: '/usr/bin/chromium-browser' });
+    const customChromium = join(dir, 'custom-chromium');
+    const customBin = runProbe({ GSTACK_CHROMIUM_PATH: customChromium });
     expect(customBin.stdout).toBe('RC=0\nSTAGE=ok\n');
     const customOpts = JSON.parse(readFileSync(record, 'utf8'));
-    expect(customOpts.executablePath).toBe('/usr/bin/chromium-browser');
+    expect(customOpts.executablePath.replace(/\\/g, '/')).toBe(customChromium.replace(/\\/g, '/'));
     expect(customOpts.handleSIGTERM).toBe(false);
+
+    // Fail-closed: if launch() returns an unsettled promise and the event loop drains,
+    // ensure_playwright_browser must return non-zero (not 0).
+    writeFileSync(join(dir, 'node_modules', 'playwright', 'index.js'),
+      'module.exports = { chromium: { launch: () => new Promise(() => {}) } };\n');
+    const unsettled = runProbe({});
+    expect(unsettled.stdout).not.toContain('RC=0\n');
+    expect(unsettled.stdout).toContain('STAGE=launch\n');
   }, 15_000);
 });

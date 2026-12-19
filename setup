@@ -2868,7 +2868,7 @@ ensure_playwright_browser() {
   _PW_PROBE_ERR=""
   _PW_PROBE_RC=0
   local probe_js err_file stage_file stage_env rc=0
-  probe_js='const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
+  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
   err_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-err.XXXXXX" 2>/dev/null || true)"
   stage_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-stage.XXXXXX" 2>/dev/null || true)"
   stage_env="$stage_file"
@@ -2906,6 +2906,9 @@ ensure_playwright_browser() {
   if [ -n "$stage_file" ] && [ -f "$stage_file" ]; then
     _PW_PROBE_STAGE="$(cat "$stage_file" 2>/dev/null || true)"
     rm -f "$stage_file" 2>/dev/null || true
+    if [ "$rc" -eq 0 ] && [ "$_PW_PROBE_STAGE" != "ok" ]; then
+      rc=1
+    fi
   fi
   if [ -n "$err_file" ] && [ -f "$err_file" ]; then
     if [ "$rc" -ne 0 ]; then
@@ -3608,7 +3611,10 @@ _pw_sandbox_hint() {
 }
 _pw_sanitize_err_line() {
   local raw="${1:-}" line=""
-  line="$(printf '%s\n' "$raw" | grep -Ei 'error while loading shared libraries|Error loading shared library|cannot open shared object|Host system is missing dependencies|No usable sandbox|Chromium sandboxing failed|Missing shared library|ENOEXEC|ENOENT|Timeout|Error:' | head -1 || true)"
+  line="$(printf '%s\n' "$raw" | grep -Ei 'error while loading shared libraries|Error loading shared library|cannot open shared object|Host system is missing dependencies|No usable sandbox|Chromium sandboxing failed|Missing shared library' | head -1 || true)"
+  if [ -z "$line" ]; then
+    line="$(printf '%s\n' "$raw" | grep -Ei 'ENOEXEC|ENOENT|Timeout|Error:' | head -1 || true)"
+  fi
   if [ -z "$line" ]; then
     line="$(printf '%s\n' "$raw" | tr -cd ' -~\n' | grep -E '[A-Za-z0-9]' | head -1 || true)"
   fi
@@ -3619,9 +3625,11 @@ _pw_sanitize_err_line() {
   printf '%s' "$line" | tr -cd ' -~' | cut -c1-200
 }
 _pw_detect_missing_libs() {
-  local err="${1:-}" lib="" bin="" ldd_raw="" libs="" glibc_libs="" musl_libs="" count=0 first=""
+  local err="${1:-}" lib="" launch_bin="" spawn_bin="" bin="" ldd_raw="" libs="" glibc_libs="" musl_libs="" count=0 first=""
   lib="$(printf '%s\n' "$err" | sed -nE 's/.*error while loading shared libraries:[[:space:]]*([^:[:space:]]+).*/\1/p; s/.*Error loading shared library[[:space:]]+([^:[:space:]]+):.*/\1/p; s/.*Missing shared library:[[:space:]]*([^:[:space:]]+).*/\1/p' | head -1 || true)"
-  bin="$(printf '%s\n' "$err" | sed -nE 's/.*<launching>[[:space:]]+([^[:space:]]+).*/\1/p; s/.*spawn[[:space:]]+([^[:space:]]+)[[:space:]]+ENOENT.*/\1/p' | head -1 || true)"
+  launch_bin="$(printf '%s\n' "$err" | sed -nE 's/.*<launching>[[:space:]]+([^[:space:]]+).*/\1/p' | head -1 || true)"
+  spawn_bin="$(printf '%s\n' "$err" | sed -nE 's/.*spawn[[:space:]]+([^[:space:]]+)[[:space:]]+ENOENT.*/\1/p' | head -1 || true)"
+  bin="${launch_bin:-$spawn_bin}"
   if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$bin" ] && [ -f "$bin" ] && command -v ldd >/dev/null 2>&1; then
     ldd_raw="$(ldd "$bin" 2>&1 || true)"
     glibc_libs="$(printf '%s\n' "$ldd_raw" | grep 'not found' | awk '{print $1}' | grep -E '^[A-Za-z0-9._+-]+\.so' || true)"
@@ -3646,7 +3654,7 @@ _pw_detect_missing_libs() {
     printf 'shared libraries'
     return 0
   fi
-  if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$bin" ] && [ -f "$bin" ] && printf '%s' "$err" | grep -q 'ENOENT'; then
+  if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$spawn_bin" ] && [ -f "$spawn_bin" ]; then
     printf 'glibc dynamic linker (musl incompatible)'
     return 0
   fi
@@ -3656,13 +3664,13 @@ _pw_is_sandbox_err() {
   printf '%s' "${1:-}" | grep -qiE 'No usable sandbox|Chromium sandboxing failed|apparmor_restrict_unprivileged_userns|unprivileged user namespaces|crbug\.com/357670|crbug\.com/638180|SUID sandbox helper binary|Running as root without --no-sandbox'
 }
 _pw_probe_already_installed_os_block() {
-  if [ -n "${GSTACK_CHROMIUM_PATH:-}" ]; then
-    return 0
-  fi
   if [ "${_PW_PROBE_STAGE:-}" = "navigate" ] || [ "${_PW_PROBE_STAGE:-}" = "close" ]; then
     return 0
   fi
   [ "$IS_WINDOWS" -eq 0 ] || return 1
+  if [ -n "${GSTACK_CHROMIUM_PATH:-}" ]; then
+    return 0
+  fi
   local err="${_PW_PROBE_ERR:-}"
   [ -n "$err" ] || return 1
   if _pw_detect_missing_libs "$err" >/dev/null 2>&1; then
@@ -3690,6 +3698,11 @@ _pw_record_probe_failure() {
         detail="$(_pw_sanitize_err_line "$err")"
         _pw_fail post-install-close "Playwright Chromium launched via Node.js but did not close cleanly${detail:+ — $detail}"
       fi
+    elif [ "$rc" -eq 124 ]; then
+      _pw_fail post-install-launch "Playwright Chromium launch probe timed out after 90s via Node.js — re-run ./setup"
+    elif [ -n "${GSTACK_CHROMIUM_PATH:-}" ]; then
+      detail="$(_pw_sanitize_err_line "$err")"
+      _pw_fail post-install-launch "Playwright Chromium could not launch GSTACK_CHROMIUM_PATH via Node.js${detail:+ ($detail)} — verify GSTACK_CHROMIUM_PATH and re-run ./setup"
     else
       _pw_fail post-install-launch "Playwright Chromium could not be launched via Node.js (oven-sh/bun#4253) — ensure 'node -e \"require('playwright')\"' works, then re-run ./setup"
     fi
@@ -3745,6 +3758,7 @@ elif ! ensure_playwright_browser; then
   if _pw_probe_already_installed_os_block; then
     _pw_record_probe_failure
   else
+  if [ -z "${GSTACK_CHROMIUM_PATH:-}" ]; then
   echo "Installing Playwright Chromium..."
   # XProtect self-heal (#2554): the probe failure may be the OS killing the
   # cached Chromium, not a missing install. Clear quarantine on the Playwright
@@ -3836,6 +3850,7 @@ elif ! ensure_playwright_browser; then
     trap cleanup_copied_bun EXIT
   else
     _pw_fail chromium-install-locked "another gstack setup is installing Chromium (lock: $_PW_LOCK) — re-run ./setup after it finishes, or remove a stale lock: rm -rf \"$_PW_LOCK\""
+  fi
   fi
 
   if [ -z "$_PW_FAIL_REASON" ] && [ "$IS_WINDOWS" -eq 1 ]; then

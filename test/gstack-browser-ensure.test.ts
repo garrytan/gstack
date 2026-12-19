@@ -400,28 +400,37 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     }
   });
 
-  test('probe honors GSTACK_CHROMIUM_PATH, sets handleSIGTERM=false, and skips playwright install when custom path fails', () => {
+  test('probe honors GSTACK_CHROMIUM_PATH, sets handleSIGTERM=false, skips reinstall, and omits self-contradictory --with-deps hint', () => {
     const ok = failingFixture({ recordOpts: true });
-    const okR = ok.run(['--check'], { GSTACK_CHROMIUM_PATH: '/usr/bin/chromium-browser' });
+    const customChromium = path.join(ok.base, 'custom-chromium');
+    const okR = ok.run(['--check'], { GSTACK_CHROMIUM_PATH: customChromium });
     expect(okR.status).toBe(0);
     const opts = JSON.parse(fs.readFileSync(ok.optsFile, 'utf8'));
-    expect(opts.executablePath).toBe('/usr/bin/chromium-browser');
+    expect(opts.executablePath.replace(/\\/g, '/')).toBe(customChromium.replace(/\\/g, '/'));
     expect(opts.handleSIGTERM).toBe(false);
 
-    const bad = failingFixture({ launchErr: 'Error: spawn /bad/chromium ENOENT' });
-    const badR = bad.run([], { GSTACK_CHROMIUM_PATH: '/bad/chromium' });
+    const bad = failingFixture({
+      launchErr: 'chrome: error while loading shared libraries: libnss3.so: cannot open shared object file',
+      osRelease: 'ID=ubuntu\nVERSION_ID="24.04"\n',
+    });
+    const badR = bad.run([], { ...bad.osEnv, GSTACK_CHROMIUM_PATH: path.join(bad.base, 'custom-chromium') });
     expect(badR.status).toBe(1);
     expect(lastLine(badR.stdout)).toContain('BROWSER_UNAVAILABLE');
+    expect(badR.stderr).toContain('playwright install-deps chromium');
+    expect(badR.stderr).not.toContain('--with-deps');
     expect(bad.calls()).toBe('');
   });
 
-  test('Alpine/musl spawn ENOENT against existing binary and musl Error loading shared library classify as missing libs', () => {
+  test('Alpine/musl spawn ENOENT against existing binary and musl Error loading shared library classify as missing libs; post-launch ENOENT stays sandbox', () => {
     const f = failingFixture({ osRelease: "ID='alpine'\nVERSION_ID='3.21'\n" });
     const fakeBin = path.join(f.base, 'chrome-headless-shell');
     fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    const shimBin = path.join(f.base, 'linux-shim');
+    write(path.join(shimBin, 'uname'), '#!/usr/bin/env bash\necho Linux\n', 0o755);
+    write(path.join(shimBin, 'ldd'), '#!/usr/bin/env bash\nexit 1\n', 0o755);
     write(path.join(f.root, 'node_modules/playwright/index.js'),
       'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('browserType.launch: Failed to launch: Error: spawn ' + fakeBin + ' ENOENT') + '); } };\n');
-    const r = f.run([], f.osEnv);
+    const r = f.run([], { ...f.osEnv, PATH: shimBin + path.delimiter + path.join(f.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
     expect(r.status).toBe(1);
     expect(lastLine(r.stdout)).toContain('missing Linux shared libraries');
     expect(r.stderr).toContain('apk add --no-cache chromium');
@@ -436,6 +445,17 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     expect(mR.status).toBe(1);
     expect(lastLine(mR.stdout)).toContain('missing Linux shared libraries');
     expect(mR.stderr).toContain('apk add --no-cache chromium');
+
+    const sbEnoent = failingFixture({ osRelease: 'ID=ubuntu\nVERSION_ID="24.04"\n' });
+    const sbBin = path.join(sbEnoent.base, 'chrome');
+    fs.writeFileSync(sbBin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    write(path.join(sbEnoent.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('<launching> ' + sbBin + ' --headless\n[ERROR:bus.cc] failed ENOENT\n[FATAL:zygote_host_impl_linux.cc] No usable sandbox! unprivileged user namespaces disabled') + '); } };\n');
+    const sbR = sbEnoent.run([], { ...sbEnoent.osEnv, PATH: shimBin + path.delimiter + path.join(sbEnoent.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
+    expect(sbR.status).toBe(1);
+    expect(lastLine(sbR.stdout)).toContain('sandbox');
+    expect(lastLine(sbR.stdout)).toContain('No usable sandbox');
+    expect(lastLine(sbR.stdout)).not.toContain('bus.cc');
   });
 
   test('--with-deps bypasses short-circuit ONLY on missing libs (not sandbox) and reports OS-dep failure cleanly', () => {
@@ -467,13 +487,17 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     expect(sandbox.calls()).toBe('');
   });
 
-  test('close hang hitting timeout classifies as close timeout promptly without reinstalling or emitting RENDER_OK', () => {
+  test('close hang hitting timeout classifies as close timeout promptly; non-POSIX timeout falls back cleanly; --with-deps forwards stdin', () => {
     const f = fixture();
     const binDir = path.join(f.base, 'timeout-bin');
     fs.mkdirSync(binDir, { recursive: true });
-    write(path.join(binDir, 'timeout'),
-      '#!/usr/bin/env bash\nif [ "$1" = "-k" ]; then shift 2; fi\nif [ "$1" = "0" ]; then shift; exec "$@"; fi\nshift\nexec /usr/bin/timeout -k 1 1 "$@"\n',
-      0o755);
+    write(path.join(binDir, 'timeout'), [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = "-k" ]; then shift 2; fi',
+      'dur="$1"; shift',
+      'if [ "$dur" = "1" ] && [ "$1" = "true" ]; then exit 0; fi',
+      'exec node -e \'const { spawn } = require("child_process"); const c = spawn(process.argv[1], process.argv.slice(2), { stdio: "inherit" }); const t = setTimeout(() => { try { c.kill("SIGTERM"); } catch {} setTimeout(() => { try { c.kill("SIGKILL"); } catch {} process.exit(124); }, 300); }, 500); c.on("exit", (code) => { clearTimeout(t); process.exit(code ?? 124); });\' "$@"',
+    ].join('\n') + '\n', 0o755);
     write(path.join(f.root, 'node_modules/playwright/index.js'), [
       'module.exports.chromium = { launch: async () => ({',
       '  version: () => "159.0.8154.6",',
@@ -481,13 +505,46 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
       '  close: async () => new Promise(() => { setInterval(() => {}, 10000); }),',
       '}) };',
     ].join('\n'));
-    const r = f.run([], { PATH: binDir + ':' + path.join(f.base, 'stub') + ':' + (process.env.PATH ?? '') });
+    const r = f.run([], { PATH: binDir + path.delimiter + path.join(f.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
     expect(r.status).toBe(1);
     expect(lastLine(r.stdout)).toContain('BROWSER_UNAVAILABLE');
     expect(lastLine(r.stdout)).toContain('closing Chromium timed out');
     expect(r.stdout).not.toContain('RENDER_OK');
     expect(f.calls()).toBe('');
-  }, 15_000);
+
+    const winTimeout = failingFixture({});
+    const badT = path.join(winTimeout.base, 'bad-timeout');
+    write(path.join(badT, 'timeout'), '#!/usr/bin/env bash\necho "ERROR: Invalid syntax."\nexit 1\n', 0o755);
+    const wtR = winTimeout.run(['--check', '--quiet'], { PATH: badT + path.delimiter + path.join(winTimeout.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
+    expect(wtR.status).toBe(0);
+    expect(wtR.stdout.trim()).toBe('BROWSER_OK node 159.0.8154.6');
+
+    const stdinF = fixture();
+    const stdinCapture = path.join(stdinF.base, 'stdin.txt');
+    write(path.join(stdinF.base, 'stub/bun'), [
+      '#!/usr/bin/env bash',
+      '[ "$1" = --version ] && { echo 1.4.2; exit 0; }',
+      'read -r line || true',
+      'printf "%s" "$line" > ' + JSON.stringify(stdinCapture),
+      'touch ' + JSON.stringify(stdinF.marker),
+    ].join('\n') + '\n', 0o755);
+    write(path.join(stdinF.root, 'node_modules/playwright/index.js'), [
+      'const fs = require("fs");',
+      'const marker = ' + JSON.stringify(stdinF.marker) + ';',
+      'module.exports.chromium = { launch: async () => {',
+      '  if (!fs.existsSync(marker)) throw new Error("chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file");',
+      '  return { version: () => "159.0.8154.6", close: async () => {}, newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }) };',
+      '} };',
+    ].join('\n'));
+    const stdinR = spawnSync('bash', [path.join(stdinF.root, 'bin/gstack-browser-ensure'), '--with-deps'], {
+      encoding: 'utf8',
+      input: 'sudo-stdin-ok\n',
+      env: { PATH: path.join(stdinF.base, 'stub') + path.delimiter + (process.env.PATH ?? ''), HOME: stdinF.base, TMPDIR: stdinF.base, GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT: '20' },
+      timeout: 30_000,
+    });
+    expect(stdinR.status).toBe(0);
+    expect(fs.readFileSync(stdinCapture, 'utf8')).toBe('sudo-stdin-ok');
+  }, 20_000);
 
   test('--check classified failures, boxed Playwright errors, stderr logging, and HOME="/" work cleanly', () => {
     const f = failingFixture({
