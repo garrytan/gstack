@@ -1314,4 +1314,113 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
     expect(canonicalRepoIdentity('https://[::1]:65536/org/repo')).toBeNull();
     expect(canonicalRepoIdentity('git@github.com://[::1]/a/b')).toBeNull();
   });
+  test('fails closed on ambiguous leading scm/ namespaces instead of collapsing distinct repositories', () => {
+    const state = mkTmp('gstack-cm-scm-');
+    const env = makeEnv(state);
+
+    // Distinct GitLab/GitHub/Bitbucket/self-hosted 3+ segment scm/ paths refuse instead of collapsing
+    for (const ambiguous of [
+      'gitlab.com/scm/team/widget',
+      'https://gitlab.com/scm/team/widget.git',
+      'https://gitlab.com/scm/team/widget///',
+      'git@gitlab.com:scm/team/widget.git',
+      'git@gitlab.com:/scm/team/widget.git',
+      'https://gitlab.example.com/scm/team/widget.git',
+      'github.com/scm/team/widget',
+      'bitbucket.org/scm/team/widget',
+      'https://[2001:db8::1]/scm/team/widget',
+      'https://gitlab.com/scm/team/widget/.git',
+    ]) {
+      expect(canonicalRepoIdentity(ambiguous)).toBeNull();
+    }
+
+    // Attempt claiming gitlab.com/scm/team/widget must NOT be accepted under gitlab.com/team/widget
+    const crossNs = computeChangeMetrics(
+      [baseAttempt({ repo: 'gitlab.com/scm/team/widget' })],
+      { repo: 'gitlab.com/team/widget', env, nowMs: NOW_MS },
+    );
+    expect(crossNs.ok).toBe(false);
+
+    // Legitimate non-stripped forms remain accepted and idempotent
+    expect(canonicalRepoIdentity('gitlab.com/team/widget')).toBe('gitlab.com/team/widget');
+    expect(canonicalRepoIdentity('https://github.com/scm/widget.git')).toBe('github.com/scm/widget');
+    expect(canonicalRepoIdentity('https://dev.azure.com/scm/proj/_git/repo')).toBe('dev.azure.com/scm/proj/repo');
+
+    // Bare bracketed userinfo spoofing, path brackets, and control chars before trim all fail closed
+    expect(canonicalRepoIdentity('[x@github.com/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('[::1]@github.com/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('https://github.com/acme/[widget]')).toBeNull();
+    expect(canonicalRepoIdentity('https://github.com/acme/widget]')).toBeNull();
+    expect(canonicalRepoIdentity('\nhttps://github.com/acme/widget\n')).toBeNull();
+    expect(canonicalRepoIdentity('https://github.com/acme/widget\nevil')).toBeNull();
+  });
+
+  test('reads remote.origin.url with NUL delimiters and rejects multiline or empty-first git config values', () => {
+    const state = mkTmp('gstack-cm-gitz-');
+    const env = makeEnv(state);
+
+    // Multiline quoted remote.origin.url whose first line looks valid must fail closed
+    const multilineDir = makeGitRepo('https://github.com/acme/widget.git');
+    fs.writeFileSync(
+      path.join(multilineDir, '.git', 'config'),
+      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = "https://github.com/acme/widget.git\\nevil"\n',
+      'utf8',
+    );
+    const multilineRes = computeChangeMetrics([baseAttempt()], { cwd: multilineDir, env, nowMs: NOW_MS });
+    expect(multilineRes.ok).toBe(false);
+    if (!multilineRes.ok) expect(multilineRes.error).toBe('missing_or_invalid_canonical_repo');
+
+    // Leading-newline quoted remote.origin.url also fails closed
+    const leadNlDir = makeGitRepo('https://github.com/acme/widget.git');
+    fs.writeFileSync(
+      path.join(leadNlDir, '.git', 'config'),
+      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = "\\nhttps://github.com/acme/widget.git"\n',
+      'utf8',
+    );
+    expect(computeChangeMetrics([baseAttempt()], { cwd: leadNlDir, env, nowMs: NOW_MS }).ok).toBe(false);
+
+    // Empty first remote.origin.url followed by a second valid value fails closed instead of falling through
+    const emptyFirstDir = makeGitRepo('https://github.com/acme/widget.git');
+    fs.writeFileSync(
+      path.join(emptyFirstDir, '.git', 'config'),
+      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = ""\n\turl = https://github.com/acme/widget.git\n',
+      'utf8',
+    );
+    expect(computeChangeMetrics([baseAttempt()], { cwd: emptyFirstDir, env, nowMs: NOW_MS }).ok).toBe(false);
+  });
+
+  test('fails closed on invalid UTF-8 input/shadow files and C0/DEL control characters in identifiers', () => {
+    const state = mkTmp('gstack-cm-utf8-');
+    const env = makeEnv(state);
+
+    // Invalid UTF-8 byte inside objective_id must fail closed instead of substituting U+FFFD
+    const badJsonPath = path.join(state, 'bad-utf8.json');
+    const prefix = Buffer.from(JSON.stringify([baseAttempt({ objective_id: 'OBJ_PLACEHOLDER' })]), 'utf8');
+    const idx = prefix.indexOf(Buffer.from('OBJ_PLACEHOLDER', 'utf8'));
+    const corrupted = Buffer.concat([
+      prefix.subarray(0, idx),
+      Buffer.from([0x6f, 0x62, 0x6a, 0xff, 0x31]), // "objÿ1"
+      prefix.subarray(idx + 'OBJ_PLACEHOLDER'.length),
+    ]);
+    fs.writeFileSync(badJsonPath, corrupted);
+    const badFileRes = computeChangeMetricsFromFile(state, env, { inputPath: badJsonPath, repo: REPO, nowMs: NOW_MS });
+    expect(badFileRes.ok).toBe(false);
+    if (!badFileRes.ok) expect(badFileRes.error).toContain('unreadable file');
+
+    // Invalid UTF-8 in shadow file fails closed to shadow_rows_read=0 without throwing
+    const projDir = path.join(state, 'projects', 'acme-widget');
+    const shadowDir = path.join(projDir, 'convergence-shadow');
+    fs.mkdirSync(shadowDir, { recursive: true });
+    fs.writeFileSync(path.join(projDir, '.repo-identity'), `remote:${REPO}\n`, 'utf8');
+    fs.writeFileSync(path.join(shadowDir, `${branchKey('feat/demo')}.jsonl`), Buffer.from([0x7b, 0xff, 0x7d, 0x0a]));
+    const shadowRes = computeChangeMetrics([baseAttempt()], { repo: REPO, env, nowMs: NOW_MS });
+    expect(shadowRes.ok).toBe(true);
+    if (shadowRes.ok) expect(shadowRes.report.objectives[0]!.shadow_rows_read).toBe(0);
+
+    // C0/DEL control characters in objective_id, branch, or predecessor_branch fail closed
+    for (const badStr of ['feat/\x1b[31mred', 'feat/\tbranch', 'feat/\x07bell', 'feat/\x7fdel']) {
+      expect(computeChangeMetrics([baseAttempt({ objective_id: badStr })], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
+      expect(computeChangeMetrics([baseAttempt({ branch: badStr })], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
+    }
+  });
 });

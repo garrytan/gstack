@@ -19,7 +19,7 @@ const MAX_BYTES = 4 * 1024 * 1024, MAX_DATE_MS = 8.64e15, SLUG_RE = /^[A-Za-z0-9
 const ALLOWED_KEYS = new Set(['repo', 'pr_number', 'branch', 'state', 'created_at_utc', 'closed_or_merged_at_utc', 'reverted_at_utc', 't_intent_or_first_edit_utc', 'objective_id', 'predecessor_pr', 'predecessor_branch', 'active_intervals', 'mechanical_wait_intervals', 'review_rounds', 'cost_usd']);
 const GIT_POISON = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_SUPER_PREFIX']);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v)), isInt = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min;
-const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.trim() === v && !/[\r\n\0]/.test(v), isUsd = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v * 1e6) && v >= 0;
+const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.trim() === v && !/[\x00-\x1f\x7f]/.test(v), isUsd = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v * 1e6) && v >= 0;
 const validPort = (p: string) => /^\d{1,5}$/.test(p) && +p >= 1 && +p <= 65535, validHost = (h: string) => h.startsWith('[') ? (h.endsWith(']') && h.length <= 47 && isIPv6(h.slice(1, -1))) : (h.length > 0 && h.length <= 253 && DNS_RE.test(h));
 const toSec = (ms: number) => (Math.round(ms) / 1000) || 0, fail = (error: string): ChangeMetricsResult => ({ ok: false, error });
 const clip = (ivs: Array<[number, number]>, lo: number, hi: number) => ivs.map(([s, e]): [number, number] => [Math.max(s, lo), Math.min(e, hi)]).filter(([s, e]) => e > s), pct = (vals: number[], p: number): number | null => !vals.length ? null : (round6([...vals].sort((a, b) => a - b)[Math.max(0, Math.min(vals.length - 1, Math.ceil((p / 100) * vals.length) - 1))]!) || 0);
@@ -27,29 +27,33 @@ const parseIso = (v: unknown): number | null => { const ms = parseIsoUtcMsStrict
 function readBounded(abs: string, max: number, noFollow: boolean): ReadRes {
   let fd = -1; try { fd = fs.openSync(abs, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (noFollow ? (fs.constants.O_NOFOLLOW ?? 0) : 0)); const st = fs.fstatSync(fd); if (!st.isFile() || st.size > max) return { s: 'unsafe', err: `must be a regular file <= ${max} bytes` };
     const chunks: Buffer[] = []; let total = 0; while (total <= max) { const b = Buffer.allocUnsafe(Math.min(65536, max + 1 - total)); const n = fs.readSync(fd, b, 0, b.length, null); if (n <= 0) break; total += n; chunks.push(n === b.length ? b : b.subarray(0, n)); }
-    return total > max ? { s: 'unsafe', err: `must be a regular file <= ${max} bytes` } : { s: 'ok', text: Buffer.concat(chunks, total).toString('utf8'), dev: st.dev, ino: st.ino };
+    return total > max ? { s: 'unsafe', err: `must be a regular file <= ${max} bytes` } : { s: 'ok', text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, total)), dev: st.dev, ino: st.ino };
   } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? { s: 'absent' } : { s: 'unsafe', err: 'unreadable file' }; } finally { if (fd >= 0) try { fs.closeSync(fd); } catch {} }
 }
 const readSafe = (root: string, abs: string, max: number): ReadRes => !isSafePathUnderProjects(root, abs) ? { s: 'unsafe', err: 'unsafe_path' } : readBounded(abs, max, true);
 function canonicalRepo(raw: string, allowBare: boolean): string | null {
-  const s = typeof raw === 'string' ? raw.trim() : ''; if (!s || /^([A-Za-z]:|[\/.])/.test(s) || /[\x00-\x1f\x7f\s?#\\]/.test(s)) return null;
-  const sm = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(s), hasScheme = sm !== null, bareIpv6 = allowBare && !hasScheme && s[0] === '['; if (hasScheme && sm[1]!.toLowerCase() === 'file') return null;
+  if (typeof raw !== 'string' || /[\x00-\x1f\x7f]/.test(raw)) return null; const s = raw.trim(); if (!s || /^([A-Za-z]:|[\/.])/.test(s) || /[\s?#\\]/.test(s)) return null;
+  const sm = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(s), hasScheme = sm !== null, bareIpv6 = allowBare && !hasScheme && s[0] === '['; let rawPath = ''; if (hasScheme && sm[1]!.toLowerCase() === 'file') return null;
   if (hasScheme || bareIpv6) {
     const slash = s.indexOf('/', hasScheme ? sm[0].length : 0); if (slash < 0) return null;
-    const auth = s.slice(hasScheme ? sm[0].length : 0, slash), hp = auth.slice(auth.lastIndexOf('@') + 1);
+    rawPath = s.slice(slash + 1); if (rawPath.includes('[') || rawPath.includes(']')) return null;
+    const auth = s.slice(hasScheme ? sm[0].length : 0, slash), hp = hasScheme ? auth.slice(auth.lastIndexOf('@') + 1) : auth;
     if (hp.startsWith('[')) { const rb = hp.indexOf(']'); if (rb < 2 || rb > 46 || !isIPv6(hp.slice(1, rb))) return null; const tail = hp.slice(rb + 1); if (tail && (bareIpv6 || tail[0] !== ':' || !validPort(tail.slice(1)))) return null; }
     else if (hp.includes('[') || hp.includes(']')) return null; else { const ci = hp.indexOf(':'), h = ci >= 0 ? hp.slice(0, ci) : hp; if (!validHost(h) || (ci >= 0 && !validPort(hp.slice(ci + 1)))) return null; }
   } else if (s.includes('[') || s.includes(']')) return null;
   const firstSlash = s.indexOf('/'), headSeg = firstSlash >= 0 ? s.slice(0, firstSlash) : s, barePath = allowBare && !hasScheme && !bareIpv6 && !headSeg.includes(':') && !headSeg.includes('@');
-  let id = bareIpv6 ? canonicalRemote(`https://${s}`) : canonicalRemote(s);
+  if (!hasScheme && !bareIpv6) rawPath = barePath ? (firstSlash >= 0 ? s.slice(firstSlash + 1) : '') : (headSeg.includes(':') ? s.slice(s.indexOf(':') + 1) : '');
+  let id = bareIpv6 ? canonicalRemote(`https://${s}`) : canonicalRemote(s), pEnd = rawPath.length;
   if (!id.hosted && barePath) { let end = s.length; while (end > 0 && s.charCodeAt(end - 1) === 47) end--; const p = s.slice(0, end).split('/'); if (p.length >= 3 && p.every(Boolean) && validHost(p[0]!)) id = canonicalRemote(`https://${s}`); }
-  const host = id.canonical.split('/')[0] ?? ''; return id.hosted && validHost(host) && id.segments.length >= 2 && !id.segments.some((x) => x === '.' || x === '..') && canonicalRemote(`https://${id.canonical}`).canonical === id.canonical ? id.canonical : null;
+  while (pEnd > 0 && rawPath.charCodeAt(pEnd - 1) === 47) pEnd--; const pTrim = rawPath.slice(0, pEnd), rawSegs = (pTrim.endsWith('.git') ? pTrim.slice(0, -4) : pTrim).split('/').filter(Boolean), host = id.canonical.split('/')[0] ?? '';
+  return id.hosted && validHost(host) && !(host !== 'dev.azure.com' && rawSegs.length >= 3 && rawSegs[0] === 'scm') && id.segments.length >= 2 && !id.segments.some((x) => x === '.' || x === '..') && canonicalRemote(`https://${id.canonical}`).canonical === id.canonical ? id.canonical : null;
 }
 export const canonicalRepoIdentity = (raw: string): string | null => canonicalRepo(raw, true);
 function gitOriginUrl(cwd: string, env: Env): string | null {
   const clean: Env = {}; for (const [k, v] of Object.entries(env)) { const u = k.toUpperCase(); if (!GIT_POISON.has(u) && !u.startsWith('GIT_CONFIG')) clean[k] = v; }
   Object.assign(clean, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' });
-  const r = spawnSync('git', ['-C', cwd, 'config', '--get-all', 'remote.origin.url'], { encoding: 'utf8', timeout: 10_000, env: clean }); return r.status === 0 ? (r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? null : null;
+  let r; try { r = spawnSync('git', ['-C', cwd, 'config', '-z', '--get-all', 'remote.origin.url'], { encoding: 'utf8', timeout: 10_000, env: clean }); } catch { return null; }
+  const vals = r.status === 0 ? (r.stdout ?? '').split('\0') : [], first = vals.length >= 2 ? vals[0]! : ''; return first && !/[\x00-\x1f\x7f\s]/.test(first) ? first : null;
 }
 function findShadowDir(root: string, repo: string): { slug: string; dir: string } | null {
   const pDir = path.join(root, 'projects'), exp = `remote:${repo}`; let dirs: string[]; try { const st = fs.lstatSync(pDir); if (!st.isDirectory() || st.isSymbolicLink()) return null; dirs = fs.readdirSync(pDir); } catch { return null; }
@@ -121,7 +125,7 @@ export function computeChangeMetrics(rawInput: unknown, opts: { cwd?: string; en
     const ids = [...new Set(chain.map((a) => a.raw.objective_id).filter((x): x is string => typeof x === 'string'))], objId = ids[0] ?? `${repo}#${chain[0]!.raw.pr_number}`;
     if (ids.length > 1 || seenObj.has(objId)) return fail(ids.length > 1 ? `conflicting_objective_id: #${chain[0]!.raw.pr_number}` : `multi_frontier_objective: ${objId}`);
     seenObj.add(objId);
-    const term = chain[chain.length - 1]!, endMs = term.raw.state === 'open' ? nowMs : (term.revertMs ?? term.closeMs!), createdMs = chain[0]!.createdMs, intents = chain.map((a) => a.intentMs).filter((x): x is number => x !== null), minIntent = intents.length ? Math.min(...intents) : null, intentMs = minIntent !== null && minIntent <= createdMs ? minIntent : null, startMs = intentMs ?? createdMs;
+    const term = chain[chain.length - 1]!, endMs = term.raw.state === 'open' ? nowMs : (term.revertMs ?? term.closeMs!), createdMs = chain[0]!.createdMs, intents = chain.map((a) => a.intentMs).filter((x): x is number => x !== null), minIntent = intents.length ? intents.reduce((m, x) => (x < m ? x : m)) : null, intentMs = minIntent !== null && minIntent <= createdMs ? minIntent : null, startMs = intentMs ?? createdMs;
     if (startMs > endMs || chain.some((a, idx) => a.createdMs > endMs || (idx > 0 && a.createdMs < chain[idx - 1]!.createdMs) || (a.intentMs !== null && a.intentMs > endMs)) || chain.slice(0, -1).some((a) => !(a.raw.state === 'closed' || (a.raw.state === 'merged' && a.revertMs !== null)) || a.closeMs! > endMs || (a.revertMs !== null && a.revertMs > endMs))) return fail(`invalid_timestamp_or_predecessor_state: ${objId}`);
     const shadowRowsRead = chain.reduce((x, a) => x + countShadowRows(root, shadowLoc, repo, a.raw.pr_number, a.raw.branch, a.closeMs, nowMs, shadowCache), 0), hasActive = chain.every((a) => a.active !== null), hasWait = chain.every((a) => a.wait !== null), totalMs = endMs - startMs;
     const allAct = hasActive ? clip(chain.flatMap((a) => a.active!), startMs, endMs) : [], allWait = hasWait ? clip(chain.flatMap((a) => a.wait!), startMs, endMs) : [], actMs = hasActive ? mergeActiveIntervalsMs(allAct) : null, bothMs = hasActive && hasWait ? mergeActiveIntervalsMs([...allAct, ...allWait]) : null;
@@ -135,6 +139,6 @@ export function computeChangeMetrics(rawInput: unknown, opts: { cwd?: string; en
 }
 export function computeChangeMetricsFromFile(cwd: string, env: Env, opts: { inputPath: string; repo?: string; nowMs?: number }): ChangeMetricsResult {
   const r = readBounded(path.resolve(cwd, opts.inputPath), MAX_BYTES, false); if (r.s !== 'ok') return fail(`invalid_input_file: ${r.s === 'absent' ? 'file not found' : r.err}`);
-  try { return computeChangeMetrics(JSON.parse(r.text), { cwd, env, repo: opts.repo, nowMs: opts.nowMs }); } catch { return fail('invalid_input_file: invalid JSON'); }
+  let parsed: unknown; try { parsed = JSON.parse(r.text); } catch { return fail('invalid_input_file: invalid JSON'); } return computeChangeMetrics(parsed, { cwd, env, repo: opts.repo, nowMs: opts.nowMs });
 }
 export const formatChangeMetricsLine = (r: ChangeMetricsReport): string => `CHANGE_METRICS: repo=${r.repo} objectives=${r.summary.total_objectives} merged=${r.summary.merged_count} abandoned=${r.summary.abandoned_count} open=${r.summary.open_right_censored_count} p50_s=${r.summary.merged_elapsed_s.p50_s ?? 'null'} p90_s=${r.summary.merged_elapsed_s.p90_s ?? 'null'} cr_median_s=${r.summary.merged_elapsed_s.competing_risk_median_s ?? 'null'} abandon_rate=${r.summary.abandonment_rate ?? 'null'}`;
