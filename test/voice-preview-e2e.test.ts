@@ -170,6 +170,18 @@ describe('voice-preview end-to-end orchestrator, doctor, baseline, and CLI', () 
     );
     expect(() => loadFixtureManifest(badFlagDir)).toThrow(/entryFile/);
 
+    fs.writeFileSync(path.join(badFlagDir, '--env-file'), 'export {};');
+    fs.writeFileSync(
+      path.join(badFlagDir, 'voice-preview.manifest.json'),
+      JSON.stringify({ schema_version: 1, entryFile: './--env-file', filterControl: { kind: 'click', selectorTemplate: '#a', defaultValue: 'all' }, exportTriggerSelector: '#b' }),
+    );
+    expect(() => loadFixtureManifest(badFlagDir)).toThrow(/normalized path/);
+
+    const danglingLink = path.join(tmp, 'dangling-state');
+    fs.symlinkSync(path.join(tmp, 'nonexistent-target'), danglingLink);
+    const danglingDoc = runVoicePreviewDoctor({ stateDir: danglingLink });
+    expect(danglingDoc.checks.find((c) => c.name === 'state_root')?.ok).toBe(false);
+
     const badSelDir = path.join(tmp, 'bad-sel');
     fs.mkdirSync(badSelDir);
     fs.writeFileSync(path.join(badSelDir, 'server.ts'), 'export {};');

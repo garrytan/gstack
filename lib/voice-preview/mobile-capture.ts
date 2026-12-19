@@ -85,8 +85,11 @@ function assertSafeEntryFile(fixtureRoot: string, entryFile: unknown): string {
     throw new Error('Unsafe manifest entryFile: flags and absolute paths are forbidden');
   }
   const normalized = path.normalize(entryFile);
+  if (normalized === '.' || normalized.startsWith('-') || path.isAbsolute(normalized)) {
+    throw new Error('Unsafe manifest entryFile: normalized path cannot be a flag, dot, or absolute path');
+  }
   const parts = normalized.split(/[\\/]+/);
-  if (parts.some((p) => p === '..' || p === '.git')) {
+  if (parts.some((p) => p === '..' || p.toLowerCase() === '.git')) {
     throw new Error('Unsafe manifest entryFile: traversal or .git path forbidden');
   }
   const full = path.resolve(fixtureRoot, normalized);

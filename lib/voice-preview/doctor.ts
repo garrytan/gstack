@@ -73,8 +73,13 @@ function probeCommandVersion(
 function checkStateRootReadOnly(stateRoot: string, platform: NodeJS.Platform): DoctorCheckItem {
   try {
     const resolved = path.resolve(stateRoot);
-    if (fs.existsSync(resolved)) {
-      const st = fs.lstatSync(resolved);
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(resolved);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    if (st) {
       if (st.isSymbolicLink()) {
         return {
           name: 'state_root',

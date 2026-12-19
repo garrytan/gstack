@@ -103,13 +103,13 @@ function readHmacKey(flags: Map<string, string>): string {
   throw new CliUsageError('missing HMAC key: pass --hmac-key-file <file> or set GSTACK_VOICE_HMAC_KEY');
 }
 
-function detectForbiddenCheckoutRoot(): string {
+function detectForbiddenCheckoutRoot(): string | undefined {
   try {
     const res = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 3_000 });
     const root = (res.stdout ?? '').trim();
     if (res.status === 0 && root && fs.existsSync(root)) return root;
   } catch { /* ignore */ }
-  return process.cwd();
+  return undefined;
 }
 
 function exitCodeForResult(result: VoicePreviewResult): number {
@@ -209,6 +209,18 @@ async function main(): Promise<void> {
     const serveMode = bools.has('--serve');
     const redeemOut = flags.get('--redeem-out');
     if (redeemOut && !serveMode) throw new CliUsageError('--redeem-out requires --serve');
+    if (redeemOut) {
+      const parentDir = path.dirname(path.resolve(redeemOut));
+      let parentSt: fs.Stats;
+      try {
+        parentSt = fs.lstatSync(parentDir);
+      } catch {
+        throw new CliUsageError(`--redeem-out parent directory does not exist: ${parentDir}`);
+      }
+      if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) {
+        throw new CliUsageError(`--redeem-out parent must be a real non-symlink directory: ${parentDir}`);
+      }
+    }
 
     const fn = subcommand === 'run' ? runVoicePreview : subcommand === 'clarify' ? clarifyVoicePreview : followupVoicePreview;
     const stateDir = flags.get('--state-dir');
@@ -228,20 +240,28 @@ async function main(): Promise<void> {
       forbiddenCheckoutRoot: detectForbiddenCheckoutRoot(),
     });
 
+    const resolvedState = resolvePreviewStateDir(stateDir);
     const tokenVal = result.artifact?.redeemUrl ? (new URL(result.artifact.redeemUrl).searchParams.get('token') ?? '') : '';
     const extraSecrets = [hmacKey, ...(tokenVal ? [tokenVal] : [])];
-    if (serveMode && result.ok && result.artifact && redeemOut) {
-      atomicWriteSync(path.resolve(redeemOut), `${result.artifact.redeemUrl}\n`, { mode: 0o600 });
-    }
-    const out = sanitizeResult(result, serveMode, extraSecrets);
-    if (json) {
-      process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
-    } else {
-      const detail = result.ok ? '' : ` code=${result.code ?? 'ERROR'} reason=${result.reason ?? ''}`;
-      process.stdout.write(redactPreviewText(`status=${result.status} ok=${result.ok} builds=${result.buildsLaunched}${detail}\n`, extraSecrets));
+    try {
+      if (serveMode && result.ok && result.artifact && redeemOut) {
+        atomicWriteSync(path.resolve(redeemOut), `${result.artifact.redeemUrl}\n`, { mode: 0o600 });
+      }
+      const out = sanitizeResult(result, serveMode, extraSecrets);
+      if (json) {
+        process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+      } else {
+        const detail = result.ok ? '' : ` code=${result.code ?? 'ERROR'} reason=${result.reason ?? ''}`;
+        process.stdout.write(redactPreviewText(`status=${result.status} ok=${result.ok} builds=${result.buildsLaunched}${detail}\n`, extraSecrets));
+      }
+    } catch (postServeErr) {
+      if (serveMode && result.ok && result.artifact) {
+        try { await teardownGate({ stateDir: resolvedState, localOnly: bools.has('--local-only') }); } catch { /* ignore */ }
+        try { await result.artifact.cleanup(); } catch { /* ignore */ }
+      }
+      throw postServeErr;
     }
     if (serveMode && result.ok && result.artifact) {
-      const resolvedState = resolvePreviewStateDir(stateDir);
       let stopping = false;
       const shutdown = async () => {
         if (stopping) return;
