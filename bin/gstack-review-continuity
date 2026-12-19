@@ -12,6 +12,7 @@
  *   verify       [--base <ref>] [--branch <name>] [--task <id>] [--json]
  *   metrics      [--base <ref>] [--branch <name>] [--input <path>] [--cutoff <iso>] [--json]
  */
+import * as path from 'node:path';
 import { formatChangeMetricsScorecard, projectRepoChangeMetrics } from '../lib/change-metrics';
 import { EXIT } from '../lib/headless-artifacts';
 import {
@@ -67,6 +68,17 @@ function main(): number {
     return n;
   };
   const json = has('--json');
+  if (cmd === 'metrics') {
+    try {
+      const optVal = (f: string): string | undefined => { const i = rest.indexOf(f); if (i < 0) return undefined; const v = rest[i + 1]; if (v === undefined || !v.trim() || v.startsWith('--')) throw new Error(`${f} requires a non-empty value`); return v; };
+      const rawInput = optVal('--input'), cwd = rawInput !== undefined ? process.cwd() : repoRoot();
+      if (!cwd) { process.stderr.write('gstack-review-continuity: must run inside a git repository\n'); return EXIT.fail; }
+      const res = projectRepoChangeMetrics(cwd, process.env, { base: optVal('--base'), branch: optVal('--branch'), inputPath: rawInput !== undefined ? path.resolve(cwd, rawInput) : undefined, cutoffUtc: optVal('--cutoff') });
+      if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
+      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : formatChangeMetricsScorecard(res.summary) + '\n');
+      return EXIT.ok;
+    } catch (e: unknown) { process.stderr.write(`gstack-review-continuity: ${(e as Error)?.message ?? String(e)}\n`); return EXIT.usage; }
+  }
   const root = repoRoot();
   if (!root) {
     process.stderr.write('gstack-review-continuity: must run inside a git repository\n');
@@ -152,12 +164,7 @@ function main(): number {
       process.stdout.write(json ? JSON.stringify(ev, null, 2) + '\n' : formatTaskContinuityLine(ev) + '\n');
       return EXIT.ok;
     }
-    if (cmd === 'metrics') {
-      const res = projectRepoChangeMetrics(root, process.env, { base: flag('--base'), branch: flag('--branch'), inputPath: flag('--input'), cutoffUtc: flag('--cutoff') });
-      if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
-      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : formatChangeMetricsScorecard(res.summary) + '\n');
-      return EXIT.ok;
-    }
+
     process.stderr.write(`gstack-review-continuity: unknown subcommand '${cmd}'\n`);
     return EXIT.usage;
   } catch (e: unknown) {
