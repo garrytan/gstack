@@ -1295,7 +1295,7 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
     expect(lateIntent.ok).toBe(false);
   });
 
-  test('aggregates unrounded cohort spend before rounding and round-trips @/: path segments while rejecting bad ports', () => {
+  test('aggregates unrounded cohort spend before rounding, rejects @ in paths, round-trips : path segments, and rejects bad ports', () => {
     const state = mkTmp('gstack-cm-cost-prec-');
     const res = computeChangeMetrics([
       baseAttempt({ pr_number: 1, branch: 'b1', cost_usd: 0.0000004 }),
@@ -1308,9 +1308,7 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
       expect(res.report.summary.per_objective_cost_usd.total_usd).toBe(0.000001);
     }
 
-    const atPath = canonicalRepoIdentity('https://github.com/@org/repo');
-    expect(atPath).toBe('github.com/@org/repo');
-    expect(canonicalRepoIdentity(atPath!)).toBe('github.com/@org/repo');
+    expect(canonicalRepoIdentity('https://github.com/@org/repo')).toBeNull();
 
     const colonPath = canonicalRepoIdentity('https://github.com/org/repo:v2');
     expect(colonPath).toBe('github.com/org/repo:v2');
@@ -1444,12 +1442,24 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
     const tok = ['SYNTH', 'TOK', '9876'].join('_');
     const host = 'github.com';
 
+    const slashTok = ['SYNTH', 'P1/P2', '9876'].join('_');
     for (const bad of [
       `oauth2:${tok}@${host}/acme/widget.git`,
       `oauth2:${tok}@${host}:acme/widget.git`,
+      `oauth2:${slashTok}@${host}/acme/widget.git`,
+      `oauth2:${tok}/@${host}/acme/widget.git`,
+      `bot.ci:${tok}/@${host}/acme/widget.git`,
+      `${slashTok}@${host}/acme/widget.git`,
+      `${tok}/@${host}/acme/widget.git`,
+      `https://${tok}/@${host}/acme/widget.git`,
+      `https://u:443/${slashTok}@${host}/acme/widget.git`,
+      `https://a.b/${tok}/@${host}/acme/widget.git`,
+      `[::1]/${slashTok}@${host}/acme/widget.git`,
+      `[::1]/${tok}/@${host}/acme/widget.git`,
       `git@https://u:${tok}@${host}/acme/widget.git`,
       `u@ssh://t:${tok}@${host}:22/acme/widget.git`,
       `https:/u:${tok}@${host}/acme/widget.git`,
+      `https:/u:${slashTok}@${host}/acme/widget.git`,
       `git@https:/u:${tok}@${host}/acme/widget.git`,
       `git@${host}:u:${tok}@evil.example/acme/widget.git`,
       'file:/etc/passwd/acme/widget',
@@ -1458,32 +1468,25 @@ describe('change-metrics: Pass 3 and Step 11 subtractive rescope regressions', (
       expect(canonicalRepoIdentity(bad)).toBeNull();
       const r = computeChangeMetrics([baseAttempt({ repo: bad })], { repo: REPO, env, nowMs: NOW_MS });
       expect(r.ok).toBe(false);
-      if (!r.ok) expect(r.error).not.toContain(tok);
+      if (!r.ok) {
+        expect(r.error).not.toContain(tok);
+        expect(r.error).not.toContain('P1/P2');
+      }
     }
 
-    // Legitimate scoped SCP paths remain accepted
-    expect(canonicalRepoIdentity('git@github.com:@org/widget.git')).toBe('github.com/@org/widget');
-    expect(canonicalRepoIdentity('git@github.com:acme/@scope/widget.git')).toBe('github.com/acme/@scope/widget');
+    // Legitimate credentialed scheme and SCP URLs (userinfo before host, no @ in path) still normalize safely without echoing secrets
+    expect(canonicalRepoIdentity(`https://oauth2:${tok}@${host}/acme/widget.git`)).toBe('github.com/acme/widget');
+    expect(canonicalRepoIdentity(`git@${host}:acme/widget.git`)).toBe('github.com/acme/widget');
 
     // CLI usage errors must redact values and never echo credentials from --repo= or positional args
     const inputPath = path.join(state, 'in.json');
     fs.writeFileSync(inputPath, JSON.stringify([baseAttempt()]), 'utf8');
-    const eqCli = spawnSync('bun', [CLI, 'metrics', '--input', inputPath, `--repo=https://oauth2:${tok}@${host}/acme/widget.git`], {
-      cwd: state,
-      env: { ...process.env, ...env },
-      encoding: 'utf8',
-      timeout: 15_000,
-    });
+    const eqCli = runCli(['metrics', '--input', inputPath, `--repo=https://oauth2:${tok}@${host}/acme/widget.git`], state, env);
     expect(eqCli.status).toBe(2);
     expect(eqCli.stderr).toContain("'--repo=<redacted>'");
     expect(eqCli.stderr).not.toContain(tok);
 
-    const posCli = spawnSync('bun', [CLI, 'metrics', '--input', inputPath, `https://oauth2:${tok}@${host}/acme/widget.git`], {
-      cwd: state,
-      env: { ...process.env, ...env },
-      encoding: 'utf8',
-      timeout: 15_000,
-    });
+    const posCli = runCli(['metrics', '--input', inputPath, `https://oauth2:${tok}@${host}/acme/widget.git`], state, env);
     expect(posCli.status).toBe(2);
     expect(posCli.stderr).toContain("'<redacted>'");
     expect(posCli.stderr).not.toContain(tok);
