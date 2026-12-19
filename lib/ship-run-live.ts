@@ -22,7 +22,7 @@ import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { withCollectedFindings } from './review-evidence';
 import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
 import { spawnSync } from './spawn-sync';
-import { mutateLedger } from './ship-budget';
+import { isRetiredChildLedger, mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
 import { resolveStateRoot } from './state-root';
 
@@ -449,7 +449,7 @@ export function liveRun(stateRoot: string, now = Date.now(), env: NodeJS.Process
   if (unreadableMarker) live ??= '/ship run (unreadable budget marker)';
   for (const { file, l } of ledgers) {
     if (!fresh(file, LEDGER_HOLD_MS, now)) continue;
-    if (!l || l.closed_at || l.superseded_by) continue;
+    if (!l || l.closed_at || l.superseded_by || isRetiredChildLedger({ ...l, file })) continue;
     const isLab = isLabOriginatedRecord(l);
     if (!inLab && isLab) continue;
     const id = path.basename(path.dirname(file));

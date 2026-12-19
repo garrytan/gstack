@@ -33,7 +33,7 @@ import { resolveStateRoot } from './state-root';
 
 export const START_UUID = /^[0-9a-f-]{36}$/i;
 const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'ship']);
-const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
+const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
 const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));

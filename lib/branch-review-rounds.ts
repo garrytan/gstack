@@ -3369,10 +3369,11 @@ export function unresolvedCapStopAt(
       const capVoiceIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
       const isCapVoice = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && capVoiceIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && capVoiceIds.has(r.pass_id)))));
       const atHead = summary.records.filter(r => isAuthoritativeForChannel(r, env) && !r.read_only && r.source !== 'stop' && !isCapVoice(r) && (r.head === head || (tree && r.tree === tree)));
+      const auxiliaryAtHead = summary.records.filter(r => isAuthoritativeForChannel(r, env) && r.source !== 'stop' && (r.read_only || isCapVoice(r)) && (r.head === head || (tree && r.tree === tree)));
       const latestAtHead = atHead.filter(r => r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped').at(-1) ?? atHead.at(-1);
       const allOpenAtHead = [
         ...(latestAtHead?.blocking_open ?? []),
-        ...summary.records.filter(r => isAuthoritativeForChannel(r, env) && !r.read_only && r.source !== 'stop' && isCapVoice(r) && (r.head === head || (tree && r.tree === tree))).flatMap(r => r.blocking_open),
+        ...auxiliaryAtHead.flatMap(r => r.blocking_open),
       ];
       const openAtHead = [...new Set(allOpenAtHead)]
         .filter(b => b && b !== '?::')
@@ -3386,6 +3387,7 @@ export function unresolvedCapStopAt(
       }
       const unlocatedAtHead = Boolean(
         latestAtHead?.unlocated_blocking
+        || auxiliaryAtHead.some(r => r.unlocated_blocking)
         || hasUnlocatedVoiceBlockerAt(summary.review_log, { head, tree: tree || summary.revision.tree }, c => resolveCommit(cwd, c, ''), { stateRoot: resolveStateRoot(env), cwd, base: opts.base }, env),
       );
       if (unlocatedAtHead) {

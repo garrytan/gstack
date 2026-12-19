@@ -1571,6 +1571,10 @@ function cmdCarry(rest: string[], json: boolean): number {
     const baseContext: string[] = [];
     const stampOnly: string[] = [];
     const absorbed: string[] = [];
+    const retargetDemoted = retarget ? spec.changed.filter(c => c.class === 'product' && spec.demoted.includes(c.path) && !spec.ownRows.includes(c.path)).map(c => c.path) : [];
+    if (retargetDemoted.length > 0) {
+      return refused('RECEIPT_CARRY_PRODUCT_CHANGED', `product diff changed between ${from.slice(0, 12)} and ${head.slice(0, 12)}: ${retargetDemoted.slice(0, CARRY_NAMED_PATHS).join(', ')}${retargetDemoted.length > CARRY_NAMED_PATHS ? ` (+${retargetDemoted.length - CARRY_NAMED_PATHS} more)` : ''}`);
+    }
     if (retarget && reviewed !== current) changedProduct.push(`HEAD's product diff against ${base} is not the one reviewed against ${reviewedBase} (the parent has not fully landed on ${base}, or the branch changed since)`);
     else if (productFrom !== productHead && !retarget) {
       // planCarry names at most CARRY_NAMED_PATHS differing paths, so the walk stops there, and it reads only the paths the
@@ -2699,7 +2703,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const verifyRoots = owningRoots.length > 0
     ? owningRoots
     : (requestedPr === undefined && !verifyRepoMismatch
-      ? dedupRootsByRepo([argRoot, cwdRoot].filter((x): x is string => Boolean(x)))
+      ? dedupRootsByRepo([argMatchesRepo ? argRoot : null, cwdMatchesRepo ? cwdRoot : null].filter((x): x is string => Boolean(x)))
       : []);
   const verifyRepoSlug = (() => {
     const raw = (verifyRepoArg || '').trim().replace(/^\/+|\/+$/g, '');

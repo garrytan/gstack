@@ -1,22 +1,9 @@
 /**
- * ship-budget — the /ship token budget (GSTA-152, docs/ship-budget.md): an
- * ADMISSION cap on a token ledger, never a hard ceiling. A step or dispatch
- * starts only when used + open reservations + unknown charges + its projection
- * + the parent's tail reserve + the stop overhead fits under the cap; the
- * overshoot is bounded by the misprojection of work already admitted.
- *
- * The ledger is its own schema (build-spec r2 item 7, the "reuse only
- * withFileLock" choice): one JSON file per run under
- * <state root>/ship-runs/<run>/budget.json (mode 0600), mutated only under
- * lib/spend-ledger.ts's withFileLock, so lib/autoplan-budget.ts's USD ledger is
- * untouched. Meters are versioned contracts (unit, host field, scope,
- * descendants, epoch); a reading lower than the last one of its epoch is
- * rejected; a meter change, or a successor thread's counter (resume --meter-source,
- * GST-1655), opens a new epoch that keeps prior usage. Under a
- * cap, start writes a per-branch marker next to the review log so
- * gstack-review-log --start refuses a dispatch without an unspent reservation;
- * without a cap no marker exists and review-log behaves as before. Commands:
- * lib/ship-budget-cli.ts; handoffs: lib/ship-handoff.ts.
+ * ship-budget — /ship token budget admission ledger (GSTA-152, docs/ship-budget.md).
+ * One JSON file per run under <state root>/ship-runs/<run>/budget.json (0600), mutated
+ * under lib/spend-ledger.ts withFileLock. Meters use versioned epochs; capped runs write
+ * a per-branch marker so gstack-review-log --start requires an unspent reservation.
+ * Commands: lib/ship-budget-cli.ts; handoffs: lib/ship-handoff.ts.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -597,9 +584,15 @@ export function parseBudgetMarker(marker: string): { run?: unknown; ledger: stri
   }
   return { run: p.run, ledger: p.ledger, custom_ledgers: (p.custom_ledgers as string[] | undefined) ?? [] };
 }
-export function isRetiredChildLedger(l: Ledger): boolean {
-  if (l.role !== 'child' || !l.parent?.ledger) return false;
-  try { const p = readLedger(l.parent.ledger); return Boolean(p.closed_at || p.superseded_by || p.handoffs.some(h => h.sha === l.parent!.handoff_sha && h.reconciled_at)); } catch { return false; }
+export function isRetiredChildLedger(l: Partial<Pick<Ledger, 'role' | 'parent'>> & { file?: string }): boolean {
+  const seen = new Set<string>(l.file ? [normPath(l.file)] : []);
+  for (let cur = l; cur.role === 'child' && cur.parent?.ledger; ) {
+    const k = normPath(cur.parent.ledger);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    try { const p = readLedger(cur.parent.ledger); if (p.closed_at || p.superseded_by || p.handoffs.some(h => h.sha === cur.parent!.handoff_sha && h.reconciled_at)) return true; cur = p; } catch { return false; }
+  }
+  return false;
 }
 export function pointMarker(marker: string | undefined, l: Ledger): void {
   if (!marker) return;
