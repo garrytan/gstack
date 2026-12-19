@@ -4580,4 +4580,119 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(m4After.custom_ledgers).toContain(childLedger);
     }
   }, 60_000);
+
+  test('Pass 29 regressions: sliced outside-voice partial unavailability enforced per slice, native review/adversarial-review log cleanly on combined manifest with outside-voice UNAVAILABLE, and roleOf strips @<n> episode suffixes', () => {
+    // 1. Sliced outside-voice: slice 1/2 MATCH + slice 2/2 UNAVAILABLE refuses codex-review / outside_status:completed
+    {
+      const f1 = makeRepo('feat/pass29-sliced-unavail');
+      const c1 = f1.commitFiles({ 'src/sl.ts': 'export const sl = 1;\n' }, 'feat: sl');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p29-sliced');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const s1B = path.join(outDir, 'ov1.brief.md');
+      const s2B = path.join(outDir, 'ov2.brief.md');
+      fs.writeFileSync(s1B, 'OV slice 1\n');
+      fs.writeFileSync(s2B, 'OV slice 2\n');
+      const s1Sha = promptHash('OV slice 1\n');
+      const s2Sha = promptHash('OV slice 2\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice#1/2', file: s1B, sha256: s1Sha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice#1/2', 'OV slice 1\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const s1Out = path.join(outDir, 'ov1.out.txt');
+      const s1Body = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nRecommendation: Ship as-is.\n`;
+      fs.writeFileSync(s1Out, s1Body);
+      fs.writeFileSync(merged, '');
+      collectLedger(ledger, 'outside-voice#1/2', s1Body, merged, s1Out);
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice#2/2', file: s2B, sha256: s2Sha, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice#2/2', 'OV slice 2\n', { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const s2Out = path.join(outDir, 'ov2.out.txt');
+      fs.writeFileSync(s2Out, 'timeout\n');
+      expect(runBin(f1.repo, 'gstack-review-dispatch', ['collect', '--ledger', ledger, '--role', 'outside-voice', '--slice', '2/2', '--output', s2Out, '--merged', merged, '--unavailable', 'timeout'], f1.env).status).toBe(0);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile, '');
+      expect(recordJudgment(ledger, [], [], jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1-voices', voices_only: true, base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [
+          { reader: 'outside-voice#1/2', role: 'outside-voice', slice: { index: 1, total: 2 }, stage: 'voices', state: 'collected', sha256: s1Sha, tree: tLine },
+          { reader: 'outside-voice#2/2', role: 'outside-voice', slice: { index: 2, total: 2 }, stage: 'voices', state: 'collected', sha256: s2Sha, tree: tLine },
+        ],
+      }, null, 2));
+      const tok = runBin(f1.repo, 'gstack-review-log', ['--start', 'codex-review'], f1.env).stdout.trim();
+      const bad = runBin(f1.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'codex-review' })], f1.env);
+      expect(bad.status).not.toBe(0);
+      expect(bad.stdout + bad.stderr).toContain('outside-voice:UNAVAILABLE');
+      expect(bad.stdout + bad.stderr).toContain('outside-voice#2/2');
+    }
+
+    // 2. Combined manifest with re-rendered outside-voice@2 UNAVAILABLE: native review and native adversarial-review (source: 'in-host') both succeed while codex-review refuses
+    {
+      const f2 = makeRepo('feat/pass29-combined-unavail');
+      const c1 = f2.commitFiles({ 'src/cb.ts': 'export const cb = 1;\n' }, 'feat: cb');
+      const outDir = path.join(f2.stateRoot, 'ship-runs', 'p29-comb');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f2.repo}`;
+      const spB = path.join(outDir, 'sp.brief.md');
+      const anB = path.join(outDir, 'an.brief.md');
+      const ovB1 = path.join(outDir, 'ov1.brief.md');
+      const ovB2 = path.join(outDir, 'ov2.brief.md');
+      fs.writeFileSync(spB, 'SP brief\n');
+      fs.writeFileSync(anB, 'AN brief\n');
+      fs.writeFileSync(ovB1, 'OV brief 1\n');
+      fs.writeFileSync(ovB2, 'OV brief 2\n');
+      const spSha = promptHash('SP brief\n');
+      const anSha = promptHash('AN brief\n');
+      const ovSha1 = promptHash('OV brief 1\n');
+      const ovSha2 = promptHash('OV brief 2\n');
+      appendEvent(ledger, { event: 'rendered', reader: 'specialist', file: spB, sha256: spSha, tree: tLine });
+      expect(recordSent(ledger, 'specialist', 'SP brief\n', { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const spOut = path.join(outDir, 'sp.out.txt');
+      const cleanBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(spOut, cleanBody);
+      fs.writeFileSync(merged, '');
+      collectLedger(ledger, 'specialist', cleanBody, merged, spOut);
+      appendEvent(ledger, { event: 'rendered', reader: 'adversarial-native', file: anB, sha256: anSha, tree: tLine });
+      expect(recordSent(ledger, 'adversarial-native', 'AN brief\n', { subagent: '2', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const anOut = path.join(outDir, 'an.out.txt');
+      fs.writeFileSync(anOut, cleanBody);
+      collectLedger(ledger, 'adversarial-native', cleanBody, merged, anOut);
+      // Episode 1 cancelled, episode 2 (outside-voice@2) UNAVAILABLE
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovB1, sha256: ovSha1, tree: tLine });
+      expect(runBin(f2.repo, 'gstack-review-dispatch', ['cancel', '--ledger', ledger, '--role', 'outside-voice', '--reason', 'retry'], f2.env).status).toBe(0);
+      appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', file: ovB2, sha256: ovSha2, tree: tLine });
+      expect(recordSent(ledger, 'outside-voice', 'OV brief 2\n', { subagent: '3', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const ovOut = path.join(outDir, 'ov2.out.txt');
+      fs.writeFileSync(ovOut, 'outage\n');
+      expect(runBin(f2.repo, 'gstack-review-dispatch', ['collect', '--ledger', ledger, '--role', 'outside-voice', '--output', ovOut, '--merged', merged, '--unavailable', 'outage'], f2.env).status).toBe(0);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      fs.writeFileSync(jFile, '');
+      expect(recordJudgment(ledger, [], [], jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [
+          { reader: 'specialist', role: 'specialist', stage: 'specialists', state: 'collected', sha256: spSha, tree: tLine },
+          { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', sha256: anSha, tree: tLine },
+          { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', sha256: ovSha2, tree: tLine },
+        ],
+      }, null, 2));
+      // Native skill:'review' succeeds cleanly (even though outside-voice@2 is UNAVAILABLE)
+      const tokRev = runBin(f2.repo, 'gstack-review-log', ['--start', 'review'], f2.env).stdout.trim();
+      const okRev = runBin(f2.repo, 'gstack-review-log', ['--finish', tokRev, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'review' })], f2.env);
+      expect(okRev.status, okRev.stdout + okRev.stderr).toBe(0);
+      // Native skill:'adversarial-review' with source:'in-host' succeeds cleanly without outside_status
+      const tokAdv = runBin(f2.repo, 'gstack-review-log', ['--start', 'adversarial-review'], f2.env).stdout.trim();
+      const okAdv = runBin(f2.repo, 'gstack-review-log', ['--finish', tokAdv, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'adversarial-review', source: 'in-host' })], f2.env);
+      expect(okAdv.status, okAdv.stdout + okAdv.stderr).toBe(0);
+      // codex-review refuses with outside-voice:UNAVAILABLE
+      const tokCodex = runBin(f2.repo, 'gstack-review-log', ['--start', 'codex-review'], f2.env).stdout.trim();
+      const badCodex = runBin(f2.repo, 'gstack-review-log', ['--finish', tokCodex, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'codex-review' })], f2.env);
+      expect(badCodex.status).not.toBe(0);
+      expect(badCodex.stdout + badCodex.stderr).toContain('outside-voice:UNAVAILABLE');
+    }
+  }, 60_000);
 });

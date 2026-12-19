@@ -49,7 +49,7 @@ export function formatReviewBlockedLine(r: Pick<ReviewBlockedRecord, 'kind' | 'r
 export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep' | 'cancelled' | 'blocked' | 'stage-resumed'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
 /** A reader key's role: its first segment before a name (`/`) or a slice of an over-ceiling diff (`#i/k`, lib/review-slices.ts). */
-export const roleOf = (reader: string) => reader.split(/[/#]/)[0]!;
+export const roleOf = (reader: string) => reader.replace(/@\d+$/, '').split(/[/#]/)[0]!;
 
 export function appendEvent(ledger: string, e: LedgerEvent): void {
   fs.appendFileSync(ledger, JSON.stringify({ ...e, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
