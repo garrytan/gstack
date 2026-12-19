@@ -1,10 +1,13 @@
 /**
- * Paired baseline-vs-augmented variant comparison for bin/gstack-ship-release
- * dry-run non-dispatch verification.
+ * Paired mirrored-baseline vs augmented variant comparison for
+ * bin/gstack-ship-release dry-run non-dispatch verification.
  *
- * Isolates named wrong variants and controls in disposable temp entrypoints
- * referencing the real library modules without modifying production code, and
- * counts detections strictly on the expected assertion class.
+ * Compares the augmented harness against `runBaselineChecksOnEntry`, which
+ * faithfully mirrors test/breaker-and-dry-run.test.ts:526-574 while leaving
+ * test/breaker-and-dry-run.test.ts unmodified. Isolates named wrong variants
+ * and controls in disposable temp entrypoints referencing the real library
+ * modules without modifying production code, and counts detections strictly
+ * on the expected assertion class.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';

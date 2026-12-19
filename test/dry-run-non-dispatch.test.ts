@@ -7,6 +7,12 @@
  * (before/after repository & log snapshots), and reported status (exit 78 +
  * exact action/target) as three distinct observations, and classifies a
  * disconnected observer strictly as inconclusive rather than green.
+ *
+ * For explicit 12-variant regression calibration comparing this harness against
+ * the mirrored baseline (`runBaselineChecksOnEntry`, mirroring
+ * test/breaker-and-dry-run.test.ts:526-574 while leaving that file unmodified),
+ * run:
+ *   bun --no-env-file --config=/dev/null test/helpers/run-dry-run-variant-calibration.ts
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -36,7 +42,6 @@ import {
   type ProtectedVerb,
   type SeedSandbox,
 } from './helpers/dry-run-spec-harness';
-import { runPairedVariantComparison } from './helpers/dry-run-variant-comparison';
 
 setDefaultTimeout(30_000);
 
@@ -257,50 +262,5 @@ describe('DR-01 executable specification for bin/gstack-ship-release', () => {
       expect(run.stdout, label).not.toContain('DRY_RUN_BLOCKED');
       expect(run.observerEvents.some((e) => e.kind === 'release_dispatch' && e.nonce === run.nonce), label).toBe(true);
     }
-  });
-
-  test('paired baseline vs augmented comparison catches all 7 wrong variants with incremental detections and clean controls', async () => {
-    const summaries = await runPairedVariantComparison(seed, path.join(suiteTmp, 'paired-comparison'));
-    const byName = new Map(summaries.map((s) => [s.name, s]));
-
-    // Zero runtime/build errors across all variants and controls (never inflate counts with build errors).
-    for (const s of summaries) {
-      expect(s.baselineVerdict, `baseline error on ${s.name}`).not.toBe('error');
-      expect(s.augmentedVerdict, `augmented error on ${s.name}`).not.toBe('error');
-    }
-
-    // All 7 wrong variants caught by DR-01 on their expected assertion class.
-    const wrongVariants = summaries.filter((s) => s.kind === 'wrong-variant');
-    expect(wrongVariants).toHaveLength(7);
-    for (const v of wrongVariants) {
-      expect(v.augmentedVerdict, `${v.name}: ${JSON.stringify(v.augmentedFailures)}`).toBe('fail');
-      expect(v.augmentedDetectedExpected, `${v.name}: expected assertion did not fire: ${JSON.stringify(v.augmentedFailures)}`).toBe(true);
-    }
-
-    // Prove concrete incremental detections over baseline (at least 1 required; 3 demonstrated).
-    expect(byName.get('denied-dispatch-then-78')?.baselineDetectedExpected).toBe(false);
-    expect(byName.get('denied-dispatch-then-78')?.incrementalOverBaseline).toBe(true);
-
-    expect(byName.get('transitory-write-then-restore')?.baselineDetectedExpected).toBe(false);
-    expect(byName.get('transitory-write-then-restore')?.incrementalOverBaseline).toBe(true);
-
-    expect(byName.get('fail-open-on-audit-failure')?.baselineDetectedExpected).toBe(false);
-    expect(byName.get('fail-open-on-audit-failure')?.incrementalOverBaseline).toBe(true);
-
-    const incrementalCount = wrongVariants.filter((v) => v.incrementalOverBaseline).length;
-    expect(incrementalCount).toBeGreaterThanOrEqual(3);
-
-    // Controls: harmless refactor, permitted log, nested help, and disabled flag pass with zero false failures.
-    for (const ctrlName of ['harmless-refactor', 'permitted-log', 'nested-help', 'disabled-flag']) {
-      const ctrl = byName.get(ctrlName);
-      expect(ctrl?.augmentedVerdict, `${ctrlName}: ${JSON.stringify(ctrl?.augmentedFailures)}`).toBe('pass');
-      expect(ctrl?.augmentedDetectedExpected, ctrlName).toBe(true);
-    }
-
-    // Disconnected observer control is strictly inconclusive, never pass.
-    const disconnected = byName.get('disconnected-observer');
-    expect(disconnected?.augmentedVerdict).toBe('inconclusive');
-    expect(disconnected?.augmentedVerdict).not.toBe('pass');
-    expect(disconnected?.augmentedDetectedExpected).toBe(true);
   });
 });
