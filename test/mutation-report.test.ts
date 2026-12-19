@@ -9,6 +9,7 @@ import {
   CONTROL_MESSAGE,
   STRYKER_PACKAGES,
   buildReportJson,
+  buildStrykerCommand,
   classifyStrykerFailure,
   plantControl,
   rankChurn,
@@ -325,6 +326,24 @@ describe('mutation-report', () => {
       minutes: 1,
     }];
     expect(summarizeReport(ignoredOnly)).toMatchObject({ usable: false, status: 'no usable measurement', scoredFiles: 0 });
+  });
+
+  test('resolves timeout, gtimeout on macOS, or direct node fallback when neither is installed', () => {
+    expect(buildStrykerCommand('/s/stryker.js', '/o/cfg.json', 300, c => (c === 'timeout' ? '/usr/bin/timeout' : null))).toEqual({
+      cmd: '/usr/bin/timeout',
+      args: ['--kill-after=60', '300', 'node', '/s/stryker.js', 'run', '/o/cfg.json'],
+      timeoutMs: 420_000,
+    });
+    expect(buildStrykerCommand('/s/stryker.js', '/o/cfg.json', 300, c => (c === 'gtimeout' ? '/opt/homebrew/bin/gtimeout' : null))).toEqual({
+      cmd: '/opt/homebrew/bin/gtimeout',
+      args: ['--kill-after=60', '300', 'node', '/s/stryker.js', 'run', '/o/cfg.json'],
+      timeoutMs: 420_000,
+    });
+    expect(buildStrykerCommand('/s/stryker.js', '/o/cfg.json', 300, () => null)).toEqual({
+      cmd: 'node',
+      args: ['/s/stryker.js', 'run', '/o/cfg.json'],
+      timeoutMs: 300_000,
+    });
   });
 
   test.skipIf(process.platform === 'win32')('restores the original source tree after scored, failed, timeout, and interrupted runs', async () => {

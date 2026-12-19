@@ -307,6 +307,28 @@ function runCommand(cmd: string, args: string[], timeoutMs: number): Promise<Run
   });
 }
 
+/** Resolve GNU timeout/gtimeout when present, or fall back to running node directly under runCommand's process-group timeout. */
+export function buildStrykerCommand(
+  strykerBin: string,
+  configFile: string,
+  budgetS: number,
+  which: (cmd: string) => string | null = cmd => Bun.which(cmd),
+): { cmd: string; args: string[]; timeoutMs: number } {
+  const timeoutBin = which('timeout') ?? which('gtimeout');
+  if (timeoutBin) {
+    return {
+      cmd: timeoutBin,
+      args: ['--kill-after=60', String(budgetS), 'node', strykerBin, 'run', configFile],
+      timeoutMs: (budgetS + 120) * 1000,
+    };
+  }
+  return {
+    cmd: 'node',
+    args: [strykerBin, 'run', configFile],
+    timeoutMs: budgetS * 1000,
+  };
+}
+
 function runTests(tests: string[], deadline: number): Promise<RunResult> {
   return runCommand(
     process.execPath,
@@ -365,13 +387,14 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
   if (budgetS < 60) {
     return { ...base, outcome: 'unfinished', failureKind: 'runtime_timeout', detail: `runtime timeout: the controls used the ${budgetMin}-minute file budget` };
   }
+  const strykerCmd = buildStrykerCommand(
+    path.join(o.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'),
+    configFile,
+    budgetS,
+  );
   let run: RunResult;
   try {
-    run = await runCommand(
-      'timeout',
-      ['--kill-after=60', String(budgetS), 'node', path.join(o.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'), 'run', configFile],
-      (budgetS + 120) * 1000,
-    );
+    run = await runCommand(strykerCmd.cmd, strykerCmd.args, strykerCmd.timeoutMs);
   } finally {
     restoreTree();
   }
