@@ -8,7 +8,7 @@
  * the paid/free dependency closure.
  */
 import { spawnSync } from './spawn-sync';
-import { baseMovedSince, docsChangeSince, hasDocsClaimSince, isSecurityLockedCarryPath, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince } from './ship-receipt-depth';
+import { baseMovedSince, docsChangeSince, hasDocsClaimSince, isSecurityLockedCarryPath, isSpecialAutoCarryDocOrChangelogPath, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince } from './ship-receipt-depth';
 import { isAgentProse } from './review-depth';
 import { AGENT_SKILL_PROMPT_PATH, DOC_SECRET_LINE } from './review-risk';
 import { readRuledNotes } from './ruled-notes';
@@ -161,6 +161,10 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
       const load = loadPolicyAt(repoRoot, baseSha, baseRef);
       if (isUnavailable(load)) return { ok: false, reason: 'base_policy_unavailable', allowRuledFallback: false };
       if (load.errors.length > 0) return { ok: false, reason: 'base_policy_invalid', allowRuledFallback: false };
+      const policyAbsent = load.source.kind === 'none';
+      if (paths.some(p => isSpecialAutoCarryDocOrChangelogPath(p, load.policy, policyAbsent))) {
+        return { ok: false, reason: 'docs_claim_changed', allowRuledFallback: true };
+      }
       if (load.policy.bookkeeping.length > 0 && paths.some(p => matchesAny(load.policy.bookkeeping, p))) {
         return { ok: false, reason: 'bookkeeping_path_changed', allowRuledFallback: true };
       }

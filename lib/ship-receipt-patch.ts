@@ -200,18 +200,26 @@ export function isSafeChangelogFragmentPath(
   refToCheck: string,
   baseRefs: readonly string[],
   checkWorktreeSiblings = false,
+  allowNested = false,
 ): boolean {
   if (!fragmentsDir) return false;
   const prefix = `${fragmentsDir}/`;
   if (!p.startsWith(prefix)) return false;
   const rest = p.slice(prefix.length);
-  if (!rest || rest.includes('/') || !rest.endsWith('.md') || rest.toLowerCase() === 'readme.md') return false;
+  if (!rest || rest.includes('\\') || rest.includes('\0') || !rest.endsWith('.md')) return false;
+  if (!allowNested && rest.includes('/')) return false;
+  const segs = rest.split('/');
+  if (segs.some(seg => !seg || seg === '.' || seg === '..') || segs.at(-1)!.toLowerCase() === 'readme.md') return false;
   if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
   if (classifyPath(p, repoRoot) !== 'docs' || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) return false;
-  for (const sibling of [`${prefix}SKILL.md`, `${prefix}SKILL.md.tmpl`]) {
-    const sibEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', refToCheck, '--', sibling], repoRoot);
-    if (sibEntry === undefined || sibEntry !== '') return false;
-    if (checkWorktreeSiblings && fs.existsSync(path.join(repoRoot, sibling))) return false;
+  const checkDirs = [fragmentsDir];
+  for (let i = 0; i + 1 < segs.length; i += 1) checkDirs.push(`${checkDirs[i]}/${segs[i]}`);
+  for (const dir of checkDirs) {
+    for (const sibling of [`${dir}/SKILL.md`, `${dir}/SKILL.md.tmpl`]) {
+      const sibEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', refToCheck, '--', sibling], repoRoot);
+      if (sibEntry === undefined || sibEntry !== '') return false;
+      if (checkWorktreeSiblings && fs.existsSync(path.join(repoRoot, sibling))) return false;
+    }
   }
   for (const baseRef of baseRefs) {
     const baseEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', baseRef, '--', p], repoRoot);
@@ -229,7 +237,7 @@ function isSafeAutoCarryChangelogFragment(
   bookkeeping: readonly string[],
   opts: { policyAbsent: boolean; baseRefs: readonly string[] },
 ): boolean {
-  if (!isSafeChangelogFragmentPath(repoRoot, p, fragmentsDir, bookkeeping, to, opts.baseRefs)) return false;
+  if (!isSafeChangelogFragmentPath(repoRoot, p, fragmentsDir, bookkeeping, to, opts.baseRefs, false, opts.policyAbsent)) return false;
   const toEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', to, '--', p], repoRoot);
   if (toEntry === undefined) return false;
   if (toEntry === '') {
@@ -268,8 +276,9 @@ function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: stri
 export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[]; bookkeeping: readonly string[]; policyAbsent?: boolean }
 export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = [], policyAbsent = false): ProductRules {
   const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
-  const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments };
-  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [], bookkeeping: policy?.bookkeeping ?? [], policyAbsent };
+  const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments, ...(policyAbsent ? { fragmentsAllowNested: true } : {}) };
+  const fragGlobs = fragments ? (policyAbsent ? [`${fragments}/*.md`, `${fragments}/**/*.md`] : [`${fragments}/*.md`]) : [];
+  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...fragGlobs, ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [], bookkeeping: policy?.bookkeeping ?? [], policyAbsent };
 }
 export function productRules(repoRoot: string, base: string, outputs: readonly string[]): ProductRules {
   const load = loadPolicyFromBase(repoRoot, base);

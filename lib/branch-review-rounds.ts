@@ -3299,10 +3299,45 @@ export function unresolvedCapStopAt(
     }
     const latestStop = permanentStop ?? sameRevStops.at(-1);
     const latestIsPermanent = Boolean(permanentStop);
-    const cleanAfterStop = !latestIsPermanent && Boolean(latestStop) && summary.records.some(
-      r => isAuthoritativeForChannel(r, env) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
-        && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop!.at),
+    const capVoiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+    const isCapVoiceRound = (r: BranchReviewRound) => Boolean(
+      r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && capVoiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && capVoiceSkillIds.has(r.pass_id)))),
     );
+    const authCompletedAtCap = summary.records.filter(r =>
+      isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
+    );
+    const latestCompletedAtCap = authCompletedAtCap.at(-1);
+    const capTargetTree = tree || summary.revision.tree;
+    const capBranchIdHex = createHash('sha256').update(summary.branch).digest('hex');
+    const capFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
+    const hasSameHeadBlockerAtCap = (h: string, t: string): boolean => {
+      const hl = h.toLowerCase();
+      const tl = t.toLowerCase();
+      return authCompletedAtCap.some(m =>
+        !m.read_only
+        && m.source !== 'stop'
+        && m.head === hl
+        && (!tl || m.tree === tl)
+        && (Boolean(m.unlocated_blocking) || m.blocking_open.length > 0),
+      )
+        || readVoiceOpenBlockersAt(summary.review_log, { head: hl, tree: tl }, c => resolveCommit(cwd, c, ''), capFCtx, env, capBranchIdHex).length > 0
+        || hasUnlocatedVoiceBlockerAt(summary.review_log, { head: hl, tree: tl }, c => resolveCommit(cwd, c, ''), capFCtx, env, capBranchIdHex);
+    };
+    const latestCompletedMs = latestCompletedAtCap ? Date.parse(latestCompletedAtCap.completed_at ?? latestCompletedAtCap.started_at) : Number.NaN;
+    const latestStopMs = latestStop ? Date.parse(latestStop.at) : Number.NaN;
+    const cleanAfterStop = !latestIsPermanent
+      && Boolean(latestStop)
+      && latestStop!.head === head
+      && Boolean(latestCompletedAtCap)
+      && !latestCompletedAtCap!.read_only
+      && latestCompletedAtCap!.source !== 'stop'
+      && latestCompletedAtCap!.round_kind !== 'scoped'
+      && !isCapVoiceRound(latestCompletedAtCap!)
+      && latestCompletedAtCap!.head === head
+      && (!tree || latestCompletedAtCap!.tree === tree)
+      && Number.isFinite(latestCompletedMs) && Number.isFinite(latestStopMs) && latestCompletedMs >= latestStopMs
+      && isCleanWithoutOpen(latestCompletedAtCap!)
+      && !hasSameHeadBlockerAtCap(head, capTargetTree);
     if (latestStop && !cleanAfterStop) {
       const stopRealBlockers = latestStop.unresolved_blockers.filter(b => b && b !== '?::');
       const stopHadLegacyPlaceholder = latestStop.unresolved_blockers.includes('?::');
@@ -3338,6 +3373,31 @@ export function unresolvedCapStopAt(
             blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
           };
         }
+      }
+    }
+    if (summary.unresolved_blockers.length > 0) {
+      const summaryUnresolvedSet = new Set(summary.unresolved_blockers);
+      const unclearedStopBlockers = new Set<string>();
+      for (const s of summary.stops) {
+        if (!isAuthoritativeForChannel(s, env) || isSupersededCapRefusal(s, stopRev, summary, env)) continue;
+        const sHead = s.head.toLowerCase();
+        const relevant = sHead === head
+          || (Boolean(capTargetTree) && s.tree === capTargetTree)
+          || (SHA40.test(sHead) && ancestorCheck(cwd, sHead, head) !== 'no');
+        if (!relevant) continue;
+        for (const b of s.unresolved_blockers) {
+          if (b && b !== '?::' && summaryUnresolvedSet.has(b) && !isFindingClosed(cwd, head, b, getRuled(), getGated())) {
+            unclearedStopBlockers.add(b);
+          }
+        }
+      }
+      if (unclearedStopBlockers.size > 0) {
+        const list = [...unclearedStopBlockers].sort();
+        return {
+          blocked: true,
+          reason: `unresolved stop blockers carried to ${head.slice(0, 12)}/${capTargetTree.slice(0, 12)}: ${list.join(', ')}; fix and re-review on a changed tree or disposition each blocker with gstack-approvals rule/gate`,
+          blockers: list, head, tree: capTargetTree, evidence_paths: summary.preserved_evidence,
+        };
       }
     }
     if (summary.rounds >= summary.cap) {

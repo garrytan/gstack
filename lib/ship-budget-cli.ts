@@ -507,6 +507,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['run', 'record', 'reading', 'credits', 'approved-by', 'words']);
   let checkout: string | undefined;
   let markerToUnlink: string | undefined;
+  let closedRun: string | undefined;
   const out = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     checkout = l.checkout;
     readMeter(l, o, false);
@@ -536,11 +537,16 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
       return { stdout: lines, exit: 3 };
     }
     l.closed_at = new Date().toISOString();
-    if (l.marker && !l.superseded_by) markerToUnlink = l.marker;
+    if (l.marker && !l.superseded_by) { markerToUnlink = l.marker; closedRun = l.run; }
     return { stdout: lines, exit: 0 };
   });
   const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env), ctx.env) : null;
-  if (markerToUnlink) { try { fs.unlinkSync(markerToUnlink); } catch {} }
+  if (markerToUnlink && closedRun) {
+    try {
+      const m = JSON.parse(fs.readFileSync(markerToUnlink, 'utf8'));
+      if (m?.run === closedRun) fs.unlinkSync(markerToUnlink);
+    } catch {}
+  }
   return ended ? { ...out, stdout: [...out.stdout, ended] } : out;
 }
 

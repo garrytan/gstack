@@ -36,7 +36,8 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
-import { canonicalRemote } from '../lib/remote-identity';
+import { sanitizeSlug } from '../lib/bin-context';
+import { canonicalRemote, remoteSlug } from '../lib/remote-identity';
 import { gitPath } from '../lib/git-path';
 import { checkOutsideRepoHoldsAndStops, formatCapEscalation, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
@@ -2606,25 +2607,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   if (!isAuthoritativeForChannel(receiptObj, process.env) && !ex.errors.some(e => e.path === 'ship-receipt.tool_channel')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.tool_channel', message: 'receipt was written by an experimental lab session and is not authoritative in stable mode' });
   }
-  const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
-  if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
-    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
-  }
-  const manifest = receiptObj.run_manifest;
-  const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
-  const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
   const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-  if (liveHead !== undefined) {
-    const matchesLive = rawRecHead === liveHead || (rawRecHead.length >= 12 && liveHead.startsWith(rawRecHead));
-    if (!matchesLive) {
-      liveHeadMismatch.push({
-        field: 'head',
-        expected: liveHead,
-        actual: receiptObj.head,
-        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match PR #${requestedPr} live head (${liveHead.slice(0, 12)})`,
-      });
-    }
-  }
   const cwdRoot = git(['rev-parse', '--show-toplevel']);
   const argRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null;
   const hasRecCommit = (root: string | null): root is string =>
@@ -2657,14 +2640,34 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (!verifyRepoArg) return root === cwdRoot;
     return repoMatchesFlag(root, verifyRepoArg);
   };
+  const argMatchesRepo = !verifyRepoArg || repoMatchesFlag(argRoot, verifyRepoArg);
+  const cwdMatchesRepo = !verifyRepoArg || repoMatchesFlag(cwdRoot, verifyRepoArg);
   const verifyRepoMismatch = Boolean(verifyRepoArg && !repoMatchesFlag(argRoot, verifyRepoArg) && !repoMatchesFlag(cwdRoot, verifyRepoArg));
-  const argOwnsHead = hasRecCommit(argRoot);
-  const cwdOwnsHead = hasRecCommit(cwdRoot);
+  const argOwnsHead = argMatchesRepo && hasRecCommit(argRoot);
+  const cwdOwnsHead = cwdMatchesRepo && hasRecCommit(cwdRoot);
   const argOwnsPr = repoOwnsPr(argRoot);
   const cwdOwnsPr = repoOwnsPr(cwdRoot);
   const treeRoot = verifyRepoMismatch
     ? null
-    : (argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (argOwnsPr ? argRoot : (cwdOwnsPr ? cwdRoot : (cwdRoot ?? argRoot)))));
+    : (argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (argOwnsPr ? argRoot : (cwdOwnsPr ? cwdRoot : (argMatchesRepo && argRoot ? argRoot : (cwdMatchesRepo && cwdRoot ? cwdRoot : null))))));
+  const reviewProblem = receiptReviewProblem(receiptObj, treeRoot ?? undefined, undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
+  if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
+    ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
+  }
+  const manifest = receiptObj.run_manifest;
+  const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
+  const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
+  if (liveHead !== undefined) {
+    const matchesLive = rawRecHead === liveHead || (rawRecHead.length >= 12 && liveHead.startsWith(rawRecHead));
+    if (!matchesLive) {
+      liveHeadMismatch.push({
+        field: 'head',
+        expected: liveHead,
+        actual: receiptObj.head,
+        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match PR #${requestedPr} live head (${liveHead.slice(0, 12)})`,
+      });
+    }
+  }
   const commonDirKey = (root: string): string => {
     const cd = git(['rev-parse', '--git-common-dir'], root);
     const resolved = cd ? path.resolve(root, cd) : root;
@@ -2694,11 +2697,21 @@ function cmdVerify(rest: string[], json: boolean): number {
     : (requestedPr === undefined && !verifyRepoMismatch
       ? dedupRootsByRepo([argRoot, cwdRoot].filter((x): x is string => Boolean(x)))
       : []);
+  const verifyRepoSlug = (() => {
+    const raw = (verifyRepoArg || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!raw) return '';
+    return sanitizeSlug(remoteSlug(
+      raw.includes('://') || raw.includes(':')
+        ? raw
+        : (raw.split('/').length === 2 ? `https://github.com/${raw}` : `https://${raw}`),
+    ));
+  })();
+  const capEnv: NodeJS.ProcessEnv = verifyRepoSlug ? { ...process.env, GSTACK_PROJECT_SLUG: verifyRepoSlug } : process.env;
   const checkCapStopsAtVerifyRoots = () => {
     const capOpts = { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined };
     if (verifyRoots.length > 0 && recHeadStr) {
       for (const root of verifyRoots) {
-        const check = unresolvedCapStopAt(root, process.env, capOpts);
+        const check = unresolvedCapStopAt(root, capEnv, capOpts);
         if (check.blocked) return check;
       }
       return { blocked: false, reason: '', blockers: [] as string[], head: recHeadStr, tree: recTreeStr ?? '', evidence_paths: [] as string[] };
