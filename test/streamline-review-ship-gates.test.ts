@@ -62,6 +62,8 @@ import { withCollectedFindings } from '../lib/review-evidence';
 import { renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { endClosedRun, liveRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
+import { admitReviewStart } from '../lib/ship-budget';
+import { readRuledNotes } from '../lib/ruled-notes';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { promptHash } from '../lib/review-brief-check';
 import { buildManifest } from '../lib/review-pass';
@@ -3606,6 +3608,130 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       // Close custom ledger cleanly via --record and verify custom_ledgers entry is pruned
       const closeCustom = runBin(f4.repo, 'gstack-ship-budget', ['close', '--record', recCustom, '--reading', '1100'], f4.env);
       expect(closeCustom.status, closeCustom.stdout + closeCustom.stderr).toBe(0);
+    }
+  }, 60_000);
+
+  test('Pass 20 regressions: approval locate honors o.env slug, multi-ledger marker preserves custom cap and promotes/unlinks cleanly, superseded-budget honors hasOpenBoundLedger & liveRun holds on unreadableMarker, recordCancelled refuses pre_dispatch_incompatible, detached-HEAD/branch-switch/derived/unconverged rows block auto-close, and interactive --findings gate rows hydrate cleanly', () => {
+    // 1. locate() honors env.GSTACK_PROJECT_SLUG so cross-repo rulings never leak from checkout origin slug
+    {
+      const f1 = makeRepo('feat/pass20-slug-isolate');
+      const c1 = f1.commitFiles({ 'src/s.ts': 'export const s = 1;\n' }, 'feat: s1');
+      const forkSlug = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!.slug;
+      const upstreamSlug = 'upstream-isolated-repo';
+      const ruleRes = runBin(f1.repo, 'gstack-approvals', ['rule', '--finding', 'src/s.ts:1:bug', '--head', c1.head, '--reason', 'fork-only', '--words', 'ok', '--by', 'owner'], f1.env);
+      expect(ruleRes.status, ruleRes.stdout + ruleRes.stderr).toBe(0);
+      expect(readRuledNotes(f1.repo, { ...f1.env, GSTACK_PROJECT_SLUG: forkSlug }).length).toBeGreaterThan(0);
+      expect(readRuledNotes(f1.repo, { ...f1.env, GSTACK_PROJECT_SLUG: upstreamSlug })).toEqual([]);
+    }
+
+    // 2. Multi-ledger marker: open capped custom ledger still enforces admitReviewStart after default observe/uncapped start, and cmdClose promotes/unlinks cleanly
+    {
+      const f2 = makeRepo('feat/pass20-multi-ledger');
+      f2.commitFiles({ 'src/m.ts': 'export const m = 1;\n' }, 'feat: m1');
+      const customPath = path.join(f2.root, 'custom-capped.json');
+      const recCap = path.join(f2.root, 'rec-cap.md');
+      fs.writeFileSync(recCap, '# capped\n');
+      const sCap = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', recCap, '--ledger', customPath, '--token-cap', '50M', '--reading', '1000'], f2.env);
+      expect(sCap.status, sCap.stdout + sCap.stderr).toBe(0);
+      const recObs = path.join(f2.root, 'rec-obs.md');
+      fs.writeFileSync(recObs, '# observe\n');
+      const sObs = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', recObs, '--mode', 'observe', '--reading', '1000'], f2.env);
+      expect(sObs.status, sObs.stdout + sObs.stderr).toBe(0);
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      const marker2 = path.join(path.dirname(sum2.review_log), 'feat-pass20-multi-ledger-ship-budget.json');
+      expect(fs.existsSync(marker2)).toBe(true);
+      // admitReviewStart without --reservation MUST still refuse under the open capped custom ledger
+      expect(() => admitReviewStart(marker2, undefined, () => 'tok', f2.env)).toThrow(/BUDGET_CHECK_SKIPPED/);
+      // Closing the default observe primary promotes the open capped custom ledger to primary
+      expect(runBin(f2.repo, 'gstack-ship-budget', ['close', '--record', recObs, '--reading', '1100'], f2.env).status).toBe(0);
+      expect(fs.existsSync(marker2)).toBe(true);
+      const promoted = JSON.parse(fs.readFileSync(marker2, 'utf8'));
+      expect(promoted.ledger).toBe(customPath);
+      expect(promoted.custom_ledgers).toBeUndefined();
+      // Closing the promoted custom ledger unlinks the marker cleanly
+      expect(runBin(f2.repo, 'gstack-ship-budget', ['close', '--record', recCap, '--reading', '1100'], f2.env).status).toBe(0);
+      expect(fs.existsSync(marker2)).toBe(false);
+    }
+
+    // 3. endClosedRun superseded-budget honors hasOpenBoundLedger (resumed ledger chain) and liveRun holds on unreadableMarker
+    {
+      const f3 = makeRepo('feat/pass20-superseded-open');
+      f3.commitFiles({ 'src/k.ts': 'export const k = 1;\n' }, 'feat: k1');
+      const deadOwner = { ...thisRunOwner()!, pid: 2147483640, start: 1 };
+      expect(changeRunRecord(f3.repo, 'preflight', 'run-chain-p20', { owner: deadOwner }, { env: f3.env }).ok).toBe(true);
+      const dirOld = path.join(f3.stateRoot, 'ship-runs', 'ship-old-p20');
+      const dirNew = path.join(f3.stateRoot, 'ship-runs', 'ship-new-p20');
+      fs.mkdirSync(dirOld, { recursive: true });
+      fs.mkdirSync(dirNew, { recursive: true });
+      fs.writeFileSync(path.join(dirOld, 'budget.json'), JSON.stringify({ kind: 'gstack-ship-budget', checkout: f3.repo, ship_run: 'run-chain-p20', superseded_by: 'ship-new-p20', owner: deadOwner, created_at: new Date().toISOString() }));
+      fs.writeFileSync(path.join(dirNew, 'budget.json'), JSON.stringify({ kind: 'gstack-ship-budget', checkout: f3.repo, ship_run: 'run-chain-p20', owner: deadOwner, created_at: new Date().toISOString() }));
+      expect(endClosedRun(f3.repo, f3.stateRoot, f3.env)).toBeNull();
+      // Corrupt marker causes liveRun to fail closed with an upgrade hold
+      const sum3 = readBranchRoundSummary(f3.repo, f3.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum3.review_log), { recursive: true });
+      fs.writeFileSync(path.join(path.dirname(sum3.review_log), 'feat-pass20-superseded-open-ship-budget.json'), '{bad-json');
+      expect(liveRun(f3.stateRoot, Date.now(), f3.env).live).toContain('unreadable budget marker');
+    }
+
+    // 4. recordCancelled refuses episodes with an active pre_dispatch_incompatible block
+    {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p20-incomp-'));
+      try {
+        const ledger = path.join(tmp, 'review-ledger.jsonl');
+        const sha = 'a'.repeat(64);
+        appendEvent(ledger, { event: 'rendered', reader: 'outside-voice', sha256: sha, tree: 'b'.repeat(40) + ' /tmp' });
+        appendEvent(ledger, { event: 'blocked', reader: 'outside-voice', kind: 'pre_dispatch_incompatible', reason: 'no provider', brief_sha: sha });
+        const c = recordCancelled(ledger, 'outside-voice', 'retry');
+        expect(c.ok).toBe(false);
+        if (!c.ok) expect(c.error).toContain('pre_dispatch_incompatible');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
+    // 5. Detached HEAD, branch switch with row.run match, completed:false/converged:false, and unreadable derived findings_file all block auto-close
+    {
+      const f5 = makeRepo('feat/pass20-detached-block');
+      const c1 = f5.commitFiles({ 'src/d.ts': 'export const d = 1;\n' }, 'feat: d1');
+      const deadOwner = { ...thisRunOwner()!, pid: 2147483640, start: 1 };
+      const sum5 = readBranchRoundSummary(f5.repo, f5.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum5.review_log), { recursive: true });
+      expect(changeRunRecord(f5.repo, 'preflight', 'run-det-p20', { owner: deadOwner }, { env: f5.env }).ok).toBe(true);
+      fs.writeFileSync(sum5.review_log, JSON.stringify({ skill: 'review', via: 'ship', run: 'run-det-p20', status: 'issues_found', timestamp: new Date().toISOString() }) + '\n');
+      // Detached HEAD must NOT miss feat-pass20-detached-block-reviews.jsonl
+      git(f5.repo, ['checkout', '-q', '--detach', c1.head]);
+      expect(endClosedRun(f5.repo, f5.stateRoot, f5.env)).toBeNull();
+      // Switching to another branch must still see row.run === run-det-p20 in the original branch log
+      git(f5.repo, ['checkout', '-q', '-b', 'feat/pass20-other']);
+      expect(endClosedRun(f5.repo, f5.stateRoot, f5.env)).toBeNull();
+      // Unconverged row or unreadable derived findings_file also blocks auto-close
+      fs.writeFileSync(sum5.review_log, JSON.stringify({ skill: 'outside-voice', via: 'ship', run: 'run-det-p20', status: 'unavailable', completed: false, converged: false, timestamp: new Date().toISOString() }) + '\n');
+      expect(endClosedRun(f5.repo, f5.stateRoot, f5.env)).toBeNull();
+      fs.writeFileSync(sum5.review_log, JSON.stringify({ skill: 'review', via: 'ship', run: 'run-det-p20', status: 'clean', status_source: 'derived', findings_total: 1, findings_open: 0, findings_file: path.join(f5.root, 'missing.jsonl'), timestamp: new Date().toISOString() }) + '\n');
+      expect(endClosedRun(f5.repo, f5.stateRoot, f5.env)).toBeNull();
+    }
+
+    // 6. Interactive --findings row with restored gate finding hydrates cleanly in withCollectedFindings without flipping to unattended/findings_unread
+    {
+      const tmpG = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-p20-gate-'));
+      try {
+        const line = JSON.stringify({ id: 'p1/g1', fingerprint: 'src/g.ts:1:gate', severity: 'CRITICAL', gate: 'gate-1', action: 'restored', disposition: 'fixed', path: 'src/g.ts', line: 1, category: 'gate', summary: 'restored' }) + '\n';
+        const fp = path.join(tmpG, 'gate.jsonl');
+        fs.writeFileSync(fp, line);
+        const fSha = createHash('sha256').update(Buffer.from(line)).digest('hex');
+        const row: Record<string, any> = {
+          skill: 'review', via: 'ship', status: 'clean', status_source: 'derived', findings_session_kind: 'interactive',
+          completed: true, converged: true, unresolved: 0, issues_found: 1, critical_gaps: 0,
+          findings_total: 1, findings_open: 0, findings_file: fp, findings_sha256: fSha,
+        };
+        withCollectedFindings([row]);
+        expect(row.findings_unread).toBeUndefined();
+        expect(row.findings_from).toBe(fp);
+        expect(row.findings?.[0]?.action).toBe('restored');
+        expect(row.findings?.[0]?.actor).toBe('interactive');
+      } finally {
+        fs.rmSync(tmpG, { recursive: true, force: true });
+      }
     }
   }, 60_000);
 });

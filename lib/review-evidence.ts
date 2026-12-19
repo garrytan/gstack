@@ -314,7 +314,8 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
   const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
+  const hasInteractiveGate = sessionKind === 'interactive' && read.rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
+  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha, ...(hasInteractiveGate ? { findings_session_kind: 'interactive' } : {}) };
 }
 
 function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
@@ -973,7 +974,7 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     let read;
     try { read = readJsonl(rec.findings_file); }
     catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
-    stampGateFindings(read.rows, 'unattended');
+    stampGateFindings(read.rows, rec.findings_session_kind === 'interactive' ? 'interactive' : 'unattended');
     const derived: Record<string, any> = deriveReviewStatus(read.rows);
     if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
       rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;

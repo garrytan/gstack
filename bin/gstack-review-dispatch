@@ -1057,8 +1057,24 @@ function resumeStage(): number {
   }
   return withFileLock(canonicalPath(m.ledger), () => {
     const freshM = readManifest(file);
-    const freshR = freshM.readers.find(x => x.reader === r.reader);
-    if (!freshR) throw new BriefError(`reader ${r.reader} missing from manifest ${file}`);
+    const freshCheck = validateStageResume({ manifest: freshM, reader: readerName, workdir: checkoutRoot() });
+    if (!freshCheck.ok) {
+      if ('code' in freshCheck && freshCheck.code === 'STAGE_RESUME_STALE_TREE') {
+        process.stderr.write(resultLineWithDocs('gstack-review-dispatch resume', 'STAGE_RESUME_STALE_TREE', freshCheck.message) + '\n');
+        return EXIT.refused;
+      }
+      if ('code' in freshCheck && (freshCheck.code === 'STAGE_RESUME_CAP' || freshCheck.code === 'STAGE_RESUME_USE_RETRY' || freshCheck.code === 'STAGE_RESUME_BLOCKED')) {
+        process.stderr.write(`gstack-review-dispatch resume: ${freshCheck.code}: ${freshCheck.message}\n`);
+        return EXIT.refused;
+      }
+      throw new BriefError(freshCheck.message);
+    }
+    if (freshCheck.alreadyBound) {
+      process.stdout.write(`STAGE_RESUME: already_bound reader=${freshCheck.reader.reader} tree=${freshCheck.tree} preserved=${freshCheck.preserved.join(',') || 'none'}\n`);
+      return EXIT.ok;
+    }
+    const freshR = freshM.readers.find(x => x.reader === freshCheck.reader.reader && !x.quarantined && !x.superseded_by);
+    if (!freshR) throw new BriefError(`reader ${freshCheck.reader.reader} missing from manifest ${file}`);
     const freshEvents = readLedger(freshM.ledger);
     const freshLastRenderIdx = freshEvents.reduce((last, e, i) => (e.event === 'rendered' && e.reader === freshR.reader ? i : last), -1);
     if (freshLastRenderIdx >= 0) {
@@ -1066,7 +1082,7 @@ function resumeStage(): number {
       const hasTerminal = inside.some(e => e.event === 'cancelled' || e.event === 'quarantined')
         || inside.some(e => e.event === 'output' && typeof e.unavailable === 'string' && e.unavailable.trim().length > 0);
       if (!hasTerminal) {
-        const retired = recordCancelled(freshM.ledger, freshR.reader, `stage-resume attempt=${check.attempt} tree=${check.tree}`);
+        const retired = recordCancelled(freshM.ledger, freshR.reader, `stage-resume attempt=${freshCheck.attempt} tree=${freshCheck.tree}`);
         if (!retired.ok) {
           throw new BriefError(`cannot resume ${freshR.reader} without discarding prior episode state: ${retired.error}`);
         }
@@ -1080,13 +1096,13 @@ function resumeStage(): number {
     delete freshR.file; delete freshR.sha256; delete freshR.bytes; delete freshR.chunks; delete freshR.findings_sha256; delete freshR.tree; delete freshR.path; delete freshR.output; delete freshR.error; delete freshR.state_at; delete freshR.sent_tree; delete freshR.sent_brief_sha256;
     if (freshR.docs_only && !outsideDocsScopeAt(checkoutRoot(), freshR.diff_base ?? freshM.diff_base)) delete freshR.docs_only;
     freshR.state = 'planned';
-    freshR.resume_attempts = check.attempt;
-    freshR.title = `${freshR.title.replace(/ r\d+$/, '')} r${check.attempt}`;
-    appendEvent(freshM.ledger, { event: 'stage-resumed', pass: freshM.pass, reader: freshR.reader, stage: freshR.stage, tree: check.tree, attempt: check.attempt, preserved: check.preserved });
+    freshR.resume_attempts = freshCheck.attempt;
+    freshR.title = `${freshR.title.replace(/ r\d+$/, '')} r${freshCheck.attempt}`;
+    appendEvent(freshM.ledger, { event: 'stage-resumed', pass: freshM.pass, reader: freshR.reader, stage: freshR.stage, tree: freshCheck.tree, attempt: freshCheck.attempt, preserved: freshCheck.preserved });
     renderReader(freshM, freshR, sectionTextsAll(ROOT), branchDiff);
     writeManifest(file, freshM);
     process.stdout.write([
-      `STAGE_RESUME: reader=${freshR.reader} stage=${freshR.stage} attempt=${check.attempt} tree=${check.tree} preserved=${check.preserved.join(',') || 'none'}`,
+      `STAGE_RESUME: reader=${freshR.reader} stage=${freshR.stage} attempt=${freshCheck.attempt} tree=${freshCheck.tree} preserved=${freshCheck.preserved.join(',') || 'none'}`,
       readerLine(freshM, freshR),
       `BRIEF: reader=${freshR.reader} sha256=${freshR.sha256} bytes=${freshR.bytes} file=${freshR.file}`,
     ].join('\n') + '\n');

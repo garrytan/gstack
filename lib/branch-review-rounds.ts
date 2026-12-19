@@ -1026,23 +1026,9 @@ export function readActiveRejectedShipHolds(
   }
   const holdBranches = predBound.predecessorBranch && predBound.predecessorBranch !== effectiveBranch ? [predBound.predecessorBranch, effectiveBranch] : [effectiveBranch];
   const allRows: ReturnType<typeof readRecord>['rows'][number][] = [];
-  const needSlugSync = env !== process.env && (env.GSTACK_PROJECT_SLUG ?? '') !== (process.env.GSTACK_PROJECT_SLUG ?? '');
   for (const holdBranch of holdBranches) {
     if (!hasApprovalsSource(stateRoot, slug, holdBranch, env)) continue;
-    let loc: ReturnType<typeof locate>;
-    if (needSlugSync) {
-      const prevSlug = process.env.GSTACK_PROJECT_SLUG;
-      try {
-        if (env.GSTACK_PROJECT_SLUG === undefined) delete process.env.GSTACK_PROJECT_SLUG;
-        else process.env.GSTACK_PROJECT_SLUG = env.GSTACK_PROJECT_SLUG;
-        loc = locate({ cwd, branch: holdBranch, env });
-      } finally {
-        if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG;
-        else process.env.GSTACK_PROJECT_SLUG = prevSlug;
-      }
-    } else {
-      loc = locate({ cwd, branch: holdBranch, env });
-    }
+    const loc = locate({ cwd, branch: holdBranch, env });
     if ('code' in loc) {
       return [{
         id: loc.code,

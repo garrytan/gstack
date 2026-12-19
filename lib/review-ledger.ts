@@ -177,6 +177,7 @@ export function recordCancelled(ledger: string, reader: string, reason: string):
   if (inside.some(({ e }) => e.event === 'output')) return { ok: false, error: `${reader} already has a collected output in this episode; cancelling cannot discard outputs` };
   if (inside.some(({ e }) => e.event === 'quarantined')) return { ok: false, error: `${reader} is already quarantined in this episode` };
   if (inside.some(({ e }) => e.event === 'cancelled')) return { ok: false, error: `${reader} is already cancelled in this episode` };
+  if (activeBlocked(events, reader)) return { ok: false, error: `${reader} has an active pre_dispatch_incompatible block in this episode; cancelling cannot clear an incompatible block` };
   const sent = inside.filter(({ e }) => e.event === 'sent');
   const mismatched = sent.some(s => !isValidSentForRender(s.e, r) && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && isValidSentForRender(e, r)));
   if (mismatched) return { ok: false, error: `${reader} has an unvoided prompt mismatch in this episode; re-send verbatim or start a fresh pass` };

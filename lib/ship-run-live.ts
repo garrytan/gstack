@@ -19,6 +19,7 @@ import { repoBranch, slugFromEnvironment } from './bin-context';
 import { isUnstartedZeroReaderManifest, updateLedgerFileJson, type BranchLedgerFileBase } from './branch-review-starts';
 import { isOpenFinding } from './headless-artifacts';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
+import { withCollectedFindings } from './review-evidence';
 import { ledgerBlockers, verify as verifyReviewLedger } from './review-ledger';
 import { spawnSync } from './spawn-sync';
 import { mutateLedger } from './ship-budget';
@@ -251,12 +252,12 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
   let realCheckout = checkout;
   try { realCheckout = fs.realpathSync(checkout); } catch {}
   const currentBranch = repoBranch(realCheckout, env);
-  const reviewLogs = currentBranch
-    ? [path.join(project, `${currentBranch}-reviews.jsonl`)].filter(p => fs.existsSync(p))
-    : files(project, '-reviews.jsonl');
-  for (const logFile of reviewLogs) {
+  const hasRealBranch = Boolean(currentBranch && currentBranch !== 'HEAD' && currentBranch !== 'unknown');
+  const expectedLogName = hasRealBranch ? `${currentBranch}-reviews.jsonl` : '';
+  for (const logFile of files(project, '-reviews.jsonl')) {
     let raw: string;
     try { raw = fs.readFileSync(logFile, 'utf8'); } catch { return true; }
+    const sameBranchLog = !hasRealBranch || path.basename(logFile) === expectedLogName;
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed) continue;
@@ -270,9 +271,13 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
         : (typeof row.repo === 'string' && row.repo.trim() ? row.repo.trim() : '');
       const sameCheckout = !rowRepo || samePath(rowRepo, checkout);
       const belongsToRun = sameRunId(row.run, run)
-        || (!hasExplicitRun && sameCheckout && recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && row.via === 'ship' && (!Number.isFinite(rowMs) || rowMs >= recordStartedMs));
+        || (!hasExplicitRun && sameBranchLog && sameCheckout && recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && row.via === 'ship' && (!Number.isFinite(rowMs) || rowMs >= recordStartedMs));
       if (!belongsToRun) continue;
-      if (row.status === 'stopped' || row.status === 'issues_found' || row.status === 'issues_open') return true;
+      if (row.status === 'stopped' || row.status === 'issues_found' || row.status === 'issues_open' || row.completed === false || row.converged === false) return true;
+      if (row.status_source === 'derived' && typeof row.findings_file === 'string' && (!Array.isArray(row.findings) || row.findings.length === 0)) {
+        withCollectedFindings([row]);
+        if (row.findings_unread) return true;
+      }
       if (Array.isArray(row.findings) && row.findings.some((f: unknown) => f && typeof f === 'object' && isOpenFinding(f as Record<string, unknown>))) return true;
     }
   }
@@ -408,12 +413,6 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
     return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(closed.file))} closed at ${closed.l.closed_at})` : null;
   }
   const startedMs = Date.parse(read.record.started_at);
-  const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && samePath(x.l.checkout, checkout) && x.l.ship_run === run && x.l.superseded_by);
-  if (superseded && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, env, startedMs)) {
-    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
-    if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
-    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:superseded-budget (its budget ledger ${path.basename(path.dirname(superseded.file))} was superseded by ${superseded.l.superseded_by})` : null;
-  }
   const hasOpenBoundLedger = unreadableMarker || ledgers.some(x =>
     isLabOriginatedRecord(x.l) === inLab
     && samePath(x.l.checkout, checkout)
@@ -421,6 +420,12 @@ export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.Pr
     && !x.l.superseded_by
     && (x.l.ship_run === run || (!x.l.ship_run && (!Number.isFinite(startedMs) || !Number.isFinite(created(x.l)) || created(x.l) <= startedMs))),
   );
+  const superseded = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && samePath(x.l.checkout, checkout) && x.l.ship_run === run && x.l.superseded_by);
+  if (superseded && !hasOpenBoundLedger && ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, env, startedMs)) {
+    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:superseded-budget' }, { env });
+    if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
+    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:superseded-budget (its budget ledger ${path.basename(path.dirname(superseded.file))} was superseded by ${superseded.l.superseded_by})` : null;
+  }
   if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenBoundLedger && !runHasActiveReadersOrBlockers(stateRoot, checkout, run, inLab, env, startedMs)) {
     const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:stale-zero-reader' }, { env });
     if (done.ok) pruneEndedRunZeroReaderRounds(stateRoot, checkout, run, inLab, env);
@@ -434,11 +439,12 @@ export function liveRun(stateRoot: string, now = Date.now(), env: NodeJS.Process
   const inLab = isLabSession(env);
   let live: string | undefined;
   const ended: string[] = [];
-  const { ledgers } = collectMarkerLedgers(
+  const { ledgers, unreadableMarker } = collectMarkerLedgers(
     dirs(path.join(stateRoot, 'projects')),
     inLab ? ['-ship-budget.json', '-ship-budget.lab.json'] : ['-ship-budget.json'],
     shipLedgers(stateRoot),
   );
+  if (unreadableMarker) live ??= '/ship run (unreadable budget marker)';
   for (const { file, l } of ledgers) {
     if (!fresh(file, LEDGER_HOLD_MS, now)) continue;
     if (!l || l.closed_at || l.superseded_by) continue;

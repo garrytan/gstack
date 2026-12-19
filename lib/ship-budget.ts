@@ -381,7 +381,7 @@ export function readLedger(file: string): Ledger {
   return parsed as Ledger;
 }
 
-function writePrivate(file: string, text: string): void {
+export function writePrivate(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text, { mode: 0o600 });
@@ -593,26 +593,33 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
   const stateRoot = path.dirname(path.dirname(path.dirname(marker)));
   const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const isDefault = (f: string) => norm(f) === norm(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(f)), 'budget.json'));
-  const custom: string[] = [], seen = new Set<string>([norm(l.file)]);
-  try {
-    const prev = JSON.parse(fs.readFileSync(marker, 'utf8'));
-    const raw = [prev?.ledger, ...(Array.isArray(prev?.custom_ledgers) ? prev.custom_ledgers : [])];
-    for (const f of raw) {
-      if (typeof f !== 'string' || !f.trim() || isDefault(f)) continue;
-      const k = norm(f);
-      if (seen.has(k)) continue;
-      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); custom.push(f); } } catch {}
-    }
-  } catch {}
-  if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
-  writePrivate(marker, JSON.stringify(custom.length ? { run: l.run, ledger: l.file, custom_ledgers: custom } : { run: l.run, ledger: l.file }) + '\n');
+  if (!fs.existsSync(marker) && (l.cap === null || l.mode === 'observe') && isDefault(l.file)) return;
+  fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
+  withFileLock(marker, () => {
+    const custom: string[] = [], seen = new Set<string>([norm(l.file)]);
+    try {
+      const prev = JSON.parse(fs.readFileSync(marker, 'utf8'));
+      const raw = [prev?.ledger, ...(Array.isArray(prev?.custom_ledgers) ? prev.custom_ledgers : [])];
+      for (const f of raw) {
+        if (typeof f !== 'string' || !f.trim() || isDefault(f)) continue;
+        const k = norm(f);
+        if (seen.has(k)) continue;
+        try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); custom.push(f); } } catch {}
+      }
+    } catch {}
+    if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
+    writePrivate(marker, JSON.stringify(custom.length ? { run: l.run, ledger: l.file, custom_ledgers: custom } : { run: l.run, ledger: l.file }) + '\n');
+  });
 }
 
 function activeLedger(marker: string): Ledger | undefined {
-  let pointer: { ledger?: string };
+  let pointer: { ledger?: string; custom_ledgers?: unknown[] };
   try { pointer = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') return undefined; throw e; }
-  const l = pointer.ledger && fs.existsSync(pointer.ledger) ? readLedger(pointer.ledger) : undefined;
-  return l && l.cap !== null && l.mode !== 'observe' && !l.closed_at ? l : undefined;
+  const isCapped = (f: unknown): Ledger | undefined => {
+    if (typeof f !== 'string' || !f.trim() || !fs.existsSync(f)) return undefined;
+    try { const l = readLedger(f); return l && l.cap !== null && l.mode !== 'observe' && !l.closed_at && !l.superseded_by ? l : undefined; } catch { return undefined; }
+  };
+  return isCapped(pointer.ledger) ?? (Array.isArray(pointer.custom_ledgers) ? pointer.custom_ledgers.map(isCapped).find(Boolean) : undefined);
 }
 
 /**
