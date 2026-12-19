@@ -1,1 +1,1 @@
-- Add offline review-continuity replay suites covering multi-PR supersession chains (#5626-#5637), derived `--findings` contracts (#5630-#5633), multi-pass stop-loop oscillation parity, and the unfinished-obligation main-sync counterexample (#5544).
+- Add offline review-continuity characterization replay suites covering 4-branch rebase continuity (#5626-#5637), CLI `--findings` derivation and voice-row reconciliation (#5630-#5633), multi-pass stop-loop oscillation and isolated 24-cell stop-clearing parity, and the unfinished-obligation main-sync counterexample (#5544).

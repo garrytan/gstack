@@ -1,16 +1,20 @@
 /**
- * Offline review-continuity replay suites.
+ * Offline review-continuity characterization and replay suites.
  *
  * Covers:
- *   (i)   Multi-PR supersession chain (#5626 -> #5632 -> #5635 -> #5637) and
- *         synthetic rebase-onto-new-main proving unresolved findings persist
- *         while approval transfer across a changed HEAD^{tree} is refused.
- *   (ii)  Derived --findings writer/reader contract (#5630 -> #5633) and
- *         historical unavailable voice-row reconciliation.
- *   (iii) Multi-pass stop-loop oscillation regressions (11->6->2->4->5->5,
- *         2->1->4->3) and the 24-cell stop-clearing parity matrix.
- *   (iv)  Unfinished-obligation counterexample (#5544) proving a small 1-file
- *         main-sync conflict resolution never shortcuts unfinished obligations.
+ *   (i)   4-branch supersession chain (#5626 -> #5632 / #5635 / #5637) and
+ *         rebase-onto-new-main proving origin-bound successors retain unresolved
+ *         findings across main advances, illegal non-origin multi-hop transitions
+ *         fail closed, and approval transfer across a changed HEAD^{tree} is refused.
+ *   (ii)  End-to-end CLI `gstack-review-log --findings` derivation, open-row
+ *         hydration, hybrid/tamper fail-closed checks, commit trailer persistence
+ *         (#5630 -> #5633), and unavailable voice-row reconciliation.
+ *   (iii) Multi-pass stop-loop oscillation characterization (11->6->2->4->5->5,
+ *         2->1->4->3), ledger-reconciled stop classifiers, isolated 24-cell
+ *         stop-clearing parity, and zero-blocker permanent stop-lock controls.
+ *   (iv)  Unfinished-obligation main-sync counterexample (#5544) with a real
+ *         main advance, 1-file merge conflict resolution, `AMBIGUOUS_REVIEW_START`
+ *         plan stop assertion, and paired no-open-start control.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -38,7 +42,7 @@ import {
   type ReconcileVoiceLike,
 } from '../lib/review-convergence-approvals';
 import { isStopPermanentWithLedger } from '../lib/review-convergence-voices';
-import { deriveFromFindings, withCollectedFindings } from '../lib/review-evidence';
+import { withCollectedFindings } from '../lib/review-evidence';
 import {
   isHardPermanentStopLock,
   isPermanentStopLock,
@@ -46,11 +50,17 @@ import {
   isReversibleTwoRoundCapReason,
 } from '../lib/review-stop-policy';
 import { evaluateTaskContinuity } from '../lib/review-task-continuity';
+import {
+  FINDINGS_CONTRACT_5630_5633_DATA,
+  PR_CHAIN_5626_5637_DATA,
+  STOP_LOOP_PARITY_MATRIX_DATA,
+  UNFINISHED_OBLIGATION_5544_DATA,
+  type CandidateRelation,
+  type StopKindSpec,
+} from './helpers/review-continuity-replays-data';
 
 const ROOT = path.resolve(import.meta.dir, '..');
-const FIXTURES = path.join(import.meta.dir, 'fixtures', 'review-continuity-replays');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
-const loadFixture = <T>(name: string): T => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), 'utf8')) as T;
 
 const tmpDirs: string[] = [];
 afterEach(() => {
@@ -63,12 +73,39 @@ function mkTmp(prefix: string): string {
   return dir;
 }
 
+/**
+ * Strip ambient GIT_* and GSTACK_* routing variables before spawning git or CLI
+ * subprocesses so inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE can never
+ * redirect fixture writes into the caller's repository or index.
+ */
+function buildIsolatedEnv(
+  state: string,
+  home: string,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(sourceEnv).filter(([k]) => !k.startsWith('GSTACK_') && !k.startsWith('GIT_')),
+  );
+  return {
+    ...cleanEnv,
+    HOME: home,
+    PATH: path.join(ROOT, 'bin') + path.delimiter + (sourceEnv.PATH ?? ''),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GSTACK_STATE_ROOT: state,
+    GSTACK_APPROVALS_MIRROR: '0',
+    GSTACK_CAPY: '',
+  };
+}
+
 interface RepoFixture {
   bare: string;
   dir: string;
   state: string;
+  home: string;
   env: NodeJS.ProcessEnv;
   git: (...args: string[]) => string;
+  gitRaw: (...args: string[]) => ReturnType<typeof spawnSync>;
   runBunBin: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
   runBin: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
   commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
@@ -81,11 +118,16 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
   const bare = mkTmp('rcr-bare-');
   const dir = mkTmp('rcr-repo-');
   const state = mkTmp('rcr-state-');
+  const home = mkTmp('rcr-home-');
+  const env = buildIsolatedEnv(state, home);
+
+  const runGitRaw = (cwd: string, args: string[]) =>
+    spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 15_000 });
 
   const runGit = (cwd: string, args: string[]) => {
-    const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15_000 });
+    const r = runGitRaw(cwd, args);
     if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
-    return (r.stdout ?? '').trim();
+    return String(r.stdout ?? '').trim();
   };
 
   runGit(bare, ['init', '-q', '--bare', '-b', 'main']);
@@ -102,17 +144,6 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
   runGit(dir, ['commit', '-qm', 'chore: initial base']);
   runGit(dir, ['push', '-q', '-u', 'origin', 'main']);
   runGit(dir, ['checkout', '-qb', branch]);
-
-  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_')),
-  );
-  const env: NodeJS.ProcessEnv = {
-    ...cleanEnv,
-    PATH: path.join(ROOT, 'bin') + path.delimiter + (process.env.PATH ?? ''),
-    GSTACK_STATE_ROOT: state,
-    GSTACK_APPROVALS_MIRROR: '0',
-    GSTACK_CAPY: '',
-  };
 
   const runBunBin = (binName: string, args: string[], extraEnv: Record<string, string> = {}) =>
     spawnSync(process.execPath, [...bunIsolationArgs(), BIN(binName), ...args], {
@@ -131,6 +162,7 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
     });
 
   const git = (...args: string[]) => runGit(dir, args);
+  const gitRaw = (...args: string[]) => runGitRaw(dir, args);
   const head = () => git('rev-parse', 'HEAD').toLowerCase();
   const tree = () => git('rev-parse', 'HEAD^{tree}').toLowerCase();
 
@@ -164,7 +196,21 @@ function makeRepoFixture(branch = 'feat/replay-branch'): RepoFixture {
     expect(fin.status, String(fin.stderr)).toBe(0);
   };
 
-  return { bare, dir, state, env, git, runBunBin, runBin, commitFile, logReview, head, tree };
+  return { bare, dir, state, home, env, git, gitRaw, runBunBin, runBin, commitFile, logReview, head, tree };
+}
+
+function findReviewLogPath(stateRoot: string, branchSlugHint: string): string {
+  const projectsDir = path.join(stateRoot, 'projects');
+  for (const slug of fs.readdirSync(projectsDir)) {
+    const pDir = path.join(projectsDir, slug);
+    if (!fs.statSync(pDir).isDirectory()) continue;
+    for (const file of fs.readdirSync(pDir)) {
+      if (file.endsWith('-reviews.jsonl') && file.includes(branchSlugHint)) {
+        return path.join(pDir, file);
+      }
+    }
+  }
+  throw new Error(`No review log matching ${branchSlugHint} found under ${projectsDir}`);
 }
 
 function mkConvergenceFinding(id: string, rc: string, status: Finding['status'], sha: string): Finding {
@@ -291,24 +337,103 @@ function buildOscillationInput(blockingCounts: readonly number[], recurringRootC
   };
 }
 
-describe('Suite (i): multi-PR supersession chain (#5626 -> #5632 -> #5635 -> #5637) and rebase continuity', () => {
-  const fx1 = loadFixture<{
-    rebase_scenario: {
-      task_id: string;
-      origin_branch: string;
-      successor_branch: string;
-      feature_file: string;
-      main_advance_file: string;
-      unresolved_finding: Record<string, unknown>;
+function setupIsolatedParityCell(
+  kind: StopKindSpec,
+  relation: CandidateRelation,
+  unresolvedBlockers: string[],
+): { fx: RepoFixture; head: string; tree: string; r1Head: string; r1Tree: string } {
+  const fx = makeRepoFixture(`feat/parity-${kind.id}-${relation}`);
+  const baseSha = fx.head();
+  const r1 = fx.commitFile('src/mod.ts', `export const v = ${JSON.stringify(kind.id)};\n`, 'feat: initial');
+
+  if (kind.source === 'cap-refusal') {
+    const f = unresolvedBlockers.length
+      ? [{ fingerprint: unresolvedBlockers[0], severity: 'CRITICAL', action: 'open' }]
+      : [];
+    fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: Math.max(1, f.length), critical: Math.max(1, f.length), findings: f });
+    fx.logReview({ pass: 2, status: 'issues_found', converged: false, issues_found: Math.max(1, f.length), critical: Math.max(1, f.length), findings: f });
+    expect(
+      recordCapRefusal(fx.dir, fx.env, {
+        run: `run-${kind.id}-${relation}`,
+        base: 'main',
+        reason: kind.reason,
+        ...(kind.reversible_opt_out ? { reversibleOptOut: true } : {}),
+      }),
+      `${kind.id}::${relation}`,
+    ).not.toBeNull();
+  } else {
+    expect(
+      recordBranchStop(fx.dir, fx.env, {
+        run: `run-${kind.id}-${relation}`,
+        head: r1.head,
+        tree: r1.tree,
+        passes: 2,
+        unresolvedBlockers,
+        reason: kind.reason,
+        ...(kind.explicit_human_stop ? { explicitHumanStop: true } : {}),
+        ...(kind.reversible_opt_out ? { reversibleOptOut: true } : {}),
+      }).ok,
+      `${kind.id}::${relation}`,
+    ).toBe(true);
+  }
+
+  if (relation === 'same_head_same_tree') {
+    return { fx, head: r1.head, tree: r1.tree, r1Head: r1.head, r1Tree: r1.tree };
+  }
+  if (relation === 'new_head_same_tree_amend') {
+    fx.git('commit', '--amend', '--no-edit', '-m', 'feat: amended message only');
+    const amendedHead = fx.head();
+    const amendedTree = fx.tree();
+    expect(amendedHead).not.toBe(r1.head);
+    expect(amendedTree).toBe(r1.tree);
+    return { fx, head: amendedHead, tree: amendedTree, r1Head: r1.head, r1Tree: r1.tree };
+  }
+  if (relation === 'unrelated_non_ancestor_clean') {
+    fx.git('reset', '--hard', baseSha);
+    const revSib = fx.commitFile('src/mod.ts', "export const v = 'sibling';\n", 'feat: unrelated non-ancestor');
+    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    return { fx, head: revSib.head, tree: revSib.tree, r1Head: r1.head, r1Tree: r1.tree };
+  }
+  const desc = fx.commitFile('src/mod.ts', "export const v = 'descendant';\n", 'fix: strict descendant repair');
+  fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+  return { fx, head: desc.head, tree: desc.tree, r1Head: r1.head, r1Tree: r1.tree };
+}
+
+describe('Fixture isolation guard', () => {
+  test('buildIsolatedEnv strips ambient GIT_* and GSTACK_* routing variables', () => {
+    const poisoned: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      GIT_DIR: '/tmp/caller-repo/.git',
+      GIT_WORK_TREE: '/tmp/caller-repo',
+      GIT_INDEX_FILE: '/tmp/caller-repo/.git/index',
+      GIT_COMMON_DIR: '/tmp/caller-repo/.git',
+      GIT_OBJECT_DIRECTORY: '/tmp/caller-repo/.git/objects',
+      GSTACK_STATE_ROOT: '/tmp/caller-state',
+      GSTACK_HOME: '/tmp/caller-home',
     };
-  }>('pr-chain-5626-5637.json');
+    const isolated = buildIsolatedEnv('/tmp/isolated-state', '/tmp/isolated-home', poisoned);
+    expect(isolated.GIT_DIR).toBeUndefined();
+    expect(isolated.GIT_WORK_TREE).toBeUndefined();
+    expect(isolated.GIT_INDEX_FILE).toBeUndefined();
+    expect(isolated.GIT_COMMON_DIR).toBeUndefined();
+    expect(isolated.GIT_OBJECT_DIRECTORY).toBeUndefined();
+    expect(isolated.GSTACK_HOME).toBeUndefined();
+    expect(isolated.GSTACK_STATE_ROOT).toBe('/tmp/isolated-state');
+    expect(isolated.HOME).toBe('/tmp/isolated-home');
+    expect(isolated.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+    expect(isolated.GIT_CONFIG_NOSYSTEM).toBe('1');
+  });
+});
 
+describe('Suite (i): 4-branch supersession chain (#5626 -> #5632 / #5635 / #5637) and rebase continuity', () => {
+  const sc = PR_CHAIN_5626_5637_DATA.rebase_scenario;
 
-  describe.skipIf(process.platform === 'win32')('synthetic rebase-onto-new-main continuity guards', () => {
-    test('unresolved findings persist across rebase onto new main while approval transfer across changed HEAD^{tree} is refused', () => {
-      const sc = fx1.rebase_scenario;
-      const fx = makeRepoFixture(sc.origin_branch);
+  describe.skipIf(process.platform === 'win32')('origin-bound successor and rebase-onto-new-main continuity guards', () => {
+    test('origin-bound successors retain unresolved finding across main advances, illegal non-origin hops fail closed, and approval transfer across changed HEAD^{tree} is refused', () => {
+      const [b5626, b5632, b5635, b5637] = sc.chain_branches;
+      const fx = makeRepoFixture(b5626);
 
+      // Branch #5626: introduce open finding, snapshot, and record exact-head approval
       const h1 = fx.commitFile(
         sc.feature_file,
         'export function loadItem(v: { id: string } | null): string {\n  return v!.id;\n}\n',
@@ -322,51 +447,94 @@ describe('Suite (i): multi-PR supersession chain (#5626 -> #5632 -> #5635 -> #56
         critical: 1,
         findings: [sc.unresolved_finding],
       });
+      expect(fx.runBunBin('gstack-review-continuity', ['snapshot', '--task', sc.task_id, '--base', 'main', '--json']).status).toBe(0);
+      expect(
+        fx.runBunBin('gstack-review-continuity', [
+          'approve-head', '--task', sc.task_id, '--scope', 'ship-main', '--by', 'maintainer-alice', '--json',
+        ]).status,
+      ).toBe(0);
 
-      const snap = fx.runBunBin('gstack-review-continuity', ['snapshot', '--task', sc.task_id, '--base', 'main', '--json']);
-      expect(snap.status, String(snap.stderr)).toBe(0);
-      const appr = fx.runBunBin('gstack-review-continuity', [
-        'approve-head', '--task', sc.task_id, '--scope', 'ship-main', '--by', 'maintainer-alice', '--json',
-      ]);
-      expect(appr.status, String(appr.stderr)).toBe(0);
-
-      // Advance main with a new commit so rebasing changes HEAD^{tree} and merge-base
+      // Hop 1 (#5626 -> #5632): advance main and rebase, changing HEAD^{tree} and merge-base
       fx.git('checkout', 'main');
-      fx.commitFile(sc.main_advance_file, '# Release Notes\n- Added base commit\n', 'docs: advance main');
+      fx.commitFile(sc.main_advance_file, '# Release Notes\n- Base commit 1\n', 'docs: advance main #1');
       fx.git('push', '-q', 'origin', 'main');
 
-      // Create successor branch from origin commit and rebase onto new main
-      fx.git('checkout', '-qb', sc.successor_branch, h1.head);
+      fx.git('checkout', '-qb', b5632, h1.head);
       fx.git('rebase', 'main');
       const h2 = { head: fx.head(), tree: fx.tree() };
       expect(h2.head).not.toBe(h1.head);
       expect(h2.tree).not.toBe(h1.tree);
 
-      const tr = fx.runBunBin('gstack-review-continuity', [
-        'transition', '--task', sc.task_id, '--from', sc.origin_branch, '--to', sc.successor_branch, '--base', 'main', '--json',
-      ]);
-      expect(tr.status, String(tr.stderr)).toBe(0);
+      expect(
+        fx.runBunBin('gstack-review-continuity', [
+          'transition', '--task', sc.task_id, '--from', b5626, '--to', b5632, '--base', 'main', '--json',
+        ]).status,
+      ).toBe(0);
 
-      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
-      expect(ev?.status).toBe('verified_changed');
-      expect(ev?.exact_head_matches).toBe(false);
-      expect(ev?.exact_content_matches).toBe(false);
-      expect(ev?.current_tree).not.toBe(ev?.predecessor_tree);
-      expect(ev?.current_merge_base).not.toBe(ev?.predecessor_merge_base);
-      // Unresolved findings persist across the rebase
-      expect(ev?.carried_history?.unresolved_blockers.length).toBeGreaterThan(0);
-      expect(ev?.active_holds.blocking_ship).toBe(true);
-      // Approval transfer across changed HEAD^{tree} is refused
-      expect(ev?.exact_head_approval.present).toBe(true);
-      expect(ev?.exact_head_approval.valid).toBe(false);
-      expect(ev?.exact_head_approval.requires_refresh).toBe(true);
-      expect(ev?.decision.approval_transferred).toBe(false);
-      expect(ev?.decision.ship_allowed).toBe(false);
-      expect(ev?.decision.review_action).toBe('full_review_required');
+      const ev1 = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+      expect(ev1?.status).toBe('verified_changed');
+      expect(ev1?.exact_head_matches).toBe(false);
+      expect(ev1?.exact_content_matches).toBe(false);
+      expect(ev1?.current_tree).not.toBe(ev1?.predecessor_tree);
+      expect(ev1?.current_merge_base).not.toBe(ev1?.predecessor_merge_base);
+      expect(ev1?.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
+      expect(ev1?.active_holds.blocking_ship).toBe(true);
+      expect(ev1?.exact_head_approval.present).toBe(true);
+      expect(ev1?.exact_head_approval.valid).toBe(false);
+      expect(ev1?.exact_head_approval.requires_refresh).toBe(true);
+      expect(ev1?.decision.approval_transferred).toBe(false);
+      expect(ev1?.decision.ship_allowed).toBe(false);
+      expect(ev1?.decision.review_action).toBe('full_review_required');
+
+      // Fail-closed guard: chaining a transition directly from an already-bound non-origin branch (#5632 -> #5635) is refused
+      fx.git('checkout', '-qb', b5635, h2.head);
+      const h3 = fx.commitFile(sc.secondary_file, 'export const NOTE = "successor-2";\n', 'chore: secondary edit on successor 2');
+      const illegalHop = fx.runBunBin('gstack-review-continuity', [
+        'transition', '--task', sc.task_id, '--from', b5632, '--to', b5635, '--base', 'main', '--json',
+      ]);
+      expect(illegalHop.status).not.toBe(0);
+      expect(String(illegalHop.stdout) + String(illegalHop.stderr)).toContain('multi-hop transition from already-bound branch');
+
+      // Successor 2 (#5626 -> #5635 from canonical origin): unresolved finding persists and approval does not transfer
+      expect(
+        fx.runBunBin('gstack-review-continuity', [
+          'transition', '--task', sc.task_id, '--from', b5626, '--to', b5635, '--base', 'main', '--json',
+        ]).status,
+      ).toBe(0);
+
+      const ev2 = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+      expect(ev2?.status).toBe('verified_changed');
+      expect(ev2?.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
+      expect(ev2?.active_holds.blocking_ship).toBe(true);
+      expect(ev2?.exact_head_approval.valid).toBe(false);
+      expect(ev2?.decision.approval_transferred).toBe(false);
+      expect(ev2?.decision.ship_allowed).toBe(false);
+
+      // Successor 3 (#5626 -> #5637): advance main a second time, rebase onto new main, and verify finding still persists
+      fx.git('checkout', 'main');
+      fx.commitFile(sc.main_advance_file, '# Release Notes\n- Base commit 1\n- Base commit 2\n', 'docs: advance main #2');
+      fx.git('push', '-q', 'origin', 'main');
+
+      fx.git('checkout', '-qb', b5637, h3.head);
+      fx.git('rebase', 'main');
+      expect(fx.tree()).not.toBe(h3.tree);
+      expect(
+        fx.runBunBin('gstack-review-continuity', [
+          'transition', '--task', sc.task_id, '--from', b5626, '--to', b5637, '--base', 'main', '--json',
+        ]).status,
+      ).toBe(0);
+
+      const ev3 = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' });
+      expect(ev3?.status).toBe('verified_changed');
+      expect(ev3?.carried_history?.unresolved_blockers).toContain(sc.unresolved_finding.fingerprint);
+      expect(ev3?.active_holds.blocking_ship).toBe(true);
+      expect(ev3?.exact_head_approval.valid).toBe(false);
+      expect(ev3?.decision.approval_transferred).toBe(false);
+      expect(ev3?.decision.ship_allowed).toBe(false);
+      expect(ev3?.decision.review_action).toBe('full_review_required');
     }, 30_000);
 
     test('clean verified predecessor also refuses approval transfer after rebase onto new main changes HEAD^{tree}', () => {
-      const sc = fx1.rebase_scenario;
       const fx = makeRepoFixture('feat/clean-rebase-origin');
       const h1 = fx.commitFile(sc.feature_file, 'export const safe = (v: string | null) => v ?? "";\n', 'feat: guarded helper');
       fx.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
@@ -400,49 +568,130 @@ describe('Suite (i): multi-PR supersession chain (#5626 -> #5632 -> #5635 -> #56
   });
 });
 
-describe('Suite (ii): #5630 -> #5633 --findings contract replay and unavailable voice-row reconciliation', () => {
-  const fx2 = loadFixture<{
-    findings_rows: Array<Record<string, unknown>>;
-    commit_trailers: string[];
-    voice_reconciliation: { head1: string; tree1: string; head2: string; tree2: string };
-  }>('findings-contract-5630-5633.json');
+describe('Suite (ii): #5630 -> #5633 CLI --findings contract and unavailable voice-row reconciliation', () => {
+  const fx2 = FINDINGS_CONTRACT_5630_5633_DATA;
 
-  test('derives clean status from findings file, hydrates authoritatively, and rejects hybrid or tampered rows fail-closed', () => {
-    const tmp = mkTmp('rcr-findings-');
-    const findingsPath = path.join(tmp, 'findings.jsonl');
-    fs.writeFileSync(findingsPath, fx2.findings_rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  describe.skipIf(process.platform === 'win32')('end-to-end gstack-review-log --findings writer/reader contract', () => {
+    test('persists derived open and clean rows via CLI --findings, hydrates open rows, rejects hybrid/tampered rows, and preserves commit trailers', () => {
+      const fx = makeRepoFixture('feat/findings-cli-contract');
+      fx.commitFile('src/render.ts', 'export const render = () => "v1";\n', 'feat: initial render');
 
-    const derived = deriveFromFindings({ skill: 'review', via: 'ship', pass: 1, completed: true, converged: true }, findingsPath);
-    expect(derived.status).toBe('clean');
-    expect(derived.status_source).toBe('derived');
-    expect(derived.findings_total).toBe(2);
-    expect(derived.findings_open).toBe(0);
-    expect(derived.findings_resolved).toBe(2);
-    expect(typeof derived.findings_sha256).toBe('string');
+      // 1. Open/issues_open pass logged through real CLI: gstack-review-log --finish <tok> --findings <file>
+      const openFindingsPath = path.join(fx.state, 'p1-open-findings.jsonl');
+      fs.writeFileSync(
+        openFindingsPath,
+        fx2.open_findings_rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      );
+      const start1 = fx.runBin('gstack-review-log', ['--start', 'review']);
+      expect(start1.status, String(start1.stderr)).toBe(0);
+      const openPayload = JSON.stringify({
+        skill: 'review',
+        via: 'ship',
+        pass: 1,
+        review_scope: 'frozen',
+        completed: true,
+        converged: false,
+      });
+      const fin1 = fx.runBin('gstack-review-log', [
+        '--finish', String(start1.stdout).trim(),
+        '--findings', openFindingsPath,
+        '--payload', openPayload,
+      ]);
+      expect(fin1.status, String(fin1.stderr)).toBe(0);
 
-    // Clean derived row without inline findings resolves both ledger IDs authoritatively
-    const resolved = resolveAuthoritativeRowFindings(derived, tmp, tmp);
-    expect(resolved.ok).toBe(true);
-    if (resolved.ok) {
-      expect(resolved.findings.map((f) => f.ledger_id)).toEqual(['p1/specialist-batched#1', 'p1/red-team#1']);
-    }
+      const logPath = findReviewLogPath(fx.state, 'feat-findings-cli-contract');
+      const rowsAfterPass1 = fs.readFileSync(logPath, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as Record<string, any>);
+      const persistedOpen = rowsAfterPass1.at(-1)!;
+      expect(persistedOpen.status).toBe('issues_open');
+      expect(persistedOpen.status_source).toBe('derived');
+      expect(persistedOpen.findings_total).toBe(2);
+      expect(persistedOpen.findings_open).toBe(1);
+      expect(persistedOpen.findings_resolved).toBe(1);
+      expect(persistedOpen.findings_file).toBe(openFindingsPath);
+      expect(typeof persistedOpen.findings_sha256).toBe('string');
+      expect(persistedOpen.findings).toBeUndefined();
 
-    // Baseline characterization: withCollectedFindings currently leaves clean derived rows unhydrated
-    const copyRow = { ...derived };
-    withCollectedFindings([copyRow]);
-    expect(copyRow.findings).toBeUndefined();
+      // Authoritative reader resolves both ledger IDs from the persisted row
+      const resolvedOpen = resolveAuthoritativeRowFindings(persistedOpen, fx.state, fx.dir);
+      expect(resolvedOpen.ok).toBe(true);
+      if (resolvedOpen.ok) {
+        expect(resolvedOpen.findings.map((f) => f.ledger_id)).toEqual(['p1/specialist-batched#1', 'p1/red-team#1']);
+      }
 
-    // Hybrid row (both findings_file and non-empty inline findings) is rejected fail-closed
-    const hybrid = resolveAuthoritativeRowFindings({ ...derived, findings: fx2.findings_rows }, tmp, tmp);
-    expect(hybrid).toEqual({ ok: false, reason: 'hybrid_derived_findings_row' });
+      // withCollectedFindings hydrates non-clean derived rows from persisted findings_file
+      const hydratedCopy = structuredClone(persistedOpen);
+      withCollectedFindings([hydratedCopy]);
+      expect(Array.isArray(hydratedCopy.findings)).toBe(true);
+      expect(hydratedCopy.findings).toHaveLength(2);
+      expect(hydratedCopy.findings_from).toBe(openFindingsPath);
+      expect(hydratedCopy.findings_unread).toBeUndefined();
 
-    // Tampering with findings_file after derivation fails closed with digest mismatch
-    fs.appendFileSync(findingsPath, JSON.stringify({ id: 'p1/tamper#1', severity: 'critical', action: 'open' }) + '\n');
-    const tampered = resolveAuthoritativeRowFindings(derived, tmp, tmp);
-    expect(tampered).toEqual({ ok: false, reason: 'findings_file_digest_mismatch' });
+      // Hybrid row (both findings_file and inline findings) is rejected fail-closed
+      const hybrid = resolveAuthoritativeRowFindings({ ...persistedOpen, findings: fx2.open_findings_rows }, fx.state, fx.dir);
+      expect(hybrid).toEqual({ ok: false, reason: 'hybrid_derived_findings_row' });
+
+      // Mutating the persisted findings file fails closed in both resolveAuthoritativeRowFindings and withCollectedFindings
+      fs.appendFileSync(openFindingsPath, JSON.stringify({ id: 'p1/tamper#1', severity: 'critical', action: 'open' }) + '\n');
+      expect(resolveAuthoritativeRowFindings(persistedOpen, fx.state, fx.dir)).toEqual({
+        ok: false,
+        reason: 'findings_file_digest_mismatch',
+      });
+      const tamperedCopy = structuredClone(persistedOpen);
+      withCollectedFindings([tamperedCopy]);
+      expect(tamperedCopy.findings).toBeUndefined();
+      expect(typeof tamperedCopy.findings_unread).toBe('string');
+      expect(String(tamperedCopy.findings_unread)).toContain('no longer holds what the row recorded');
+
+      // 2. Fix commit carrying Review-Finding trailers + clean derived row via CLI --findings
+      const fixMsg = ['fix: resolve review findings', '', ...fx2.commit_trailers].join('\n');
+      fx.commitFile('src/render.ts', 'export const render = () => "v2-safe";\n', fixMsg);
+      const commitBody = fx.git('log', '-1', '--format=%B');
+      for (const trailer of fx2.commit_trailers) {
+        expect(commitBody).toContain(trailer);
+      }
+
+      const resolvedFindingsPath = path.join(fx.state, 'p2-clean-findings.jsonl');
+      fs.writeFileSync(
+        resolvedFindingsPath,
+        fx2.resolved_findings_rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      );
+      const start2 = fx.runBin('gstack-review-log', ['--start', 'review']);
+      expect(start2.status, String(start2.stderr)).toBe(0);
+      const cleanPayload = JSON.stringify({
+        skill: 'review',
+        via: 'ship',
+        pass: 2,
+        review_scope: 'frozen',
+        completed: true,
+        converged: true,
+      });
+      const fin2 = fx.runBin('gstack-review-log', [
+        '--finish', String(start2.stdout).trim(),
+        '--findings', resolvedFindingsPath,
+        '--payload', cleanPayload,
+      ]);
+      expect(fin2.status, String(fin2.stderr)).toBe(0);
+
+      const rowsAfterPass2 = fs.readFileSync(logPath, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as Record<string, any>);
+      const persistedClean = rowsAfterPass2.at(-1)!;
+      expect(persistedClean.status).toBe('clean');
+      expect(persistedClean.status_source).toBe('derived');
+      expect(persistedClean.findings_total).toBe(2);
+      expect(persistedClean.findings_open).toBe(0);
+      expect(persistedClean.findings_resolved).toBe(2);
+
+      const resolvedClean = resolveAuthoritativeRowFindings(persistedClean, fx.state, fx.dir);
+      expect(resolvedClean.ok).toBe(true);
+      if (resolvedClean.ok) {
+        expect(resolvedClean.findings.map((f) => f.ledger_id)).toEqual(['p1/specialist-batched#1', 'p1/red-team#1']);
+      }
+      const cleanCopy = structuredClone(persistedClean);
+      withCollectedFindings([cleanCopy]);
+      expect(cleanCopy.findings).toBeUndefined();
+    }, 30_000);
   });
 
-  test('reconciles same-round superseded voice rows, keeps HEAD unavailability fail-closed, and pins historical ancestor fixture', () => {
+  test('reconciles same-round superseded voice rows, keeps HEAD unavailability fail-closed, and pins historical ancestor behavior', () => {
     const { head1, tree1, head2, tree2 } = fx2.voice_reconciliation;
     const mkRound = (pass: number, head: string, tree: string): ReconcileRoundLike => ({
       pass,
@@ -470,68 +719,45 @@ describe('Suite (ii): #5630 -> #5633 --findings contract replay and unavailable 
     });
 
     // Same-round supersession clears an earlier unavailable attempt on the same pass/head
-    const sameRound = reconcileScannedVoiceRows(
-      [mkRound(1, head1, tree1)],
-      [mkVoice({ idx: 2, pass: 1, head: head1, tree: tree1, outsideStatus: 'completed' })],
-      [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'unavailable', completed: false })],
-    );
-    expect(sameRound).toEqual({ ok: true });
+    expect(
+      reconcileScannedVoiceRows(
+        [mkRound(1, head1, tree1)],
+        [mkVoice({ idx: 2, pass: 1, head: head1, tree: tree1, outsideStatus: 'completed' })],
+        [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'unavailable', completed: false })],
+      ),
+    ).toEqual({ ok: true });
 
     // Unsuperseded unavailability at HEAD (H2) must remain fail-closed
-    const headUnavailable = reconcileScannedVoiceRows(
-      [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
-      [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'completed' })],
-      [mkVoice({ idx: 2, pass: 2, head: head2, tree: tree2, outsideStatus: 'unavailable', completed: false })],
-    );
-    expect(headUnavailable).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+    expect(
+      reconcileScannedVoiceRows(
+        [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
+        [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'completed' })],
+        [mkVoice({ idx: 2, pass: 2, head: head2, tree: tree2, outsideStatus: 'unavailable', completed: false })],
+      ),
+    ).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
 
     // Historical ancestor unavailability (H1 pass 1) followed by completed voice on descendant H2 (pass 2)
-    const historicalAncestor = reconcileScannedVoiceRows(
-      [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
-      [mkVoice({ idx: 2, pass: 2, head: head2, tree: tree2, outsideStatus: 'completed' })],
-      [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'unavailable', completed: false })],
-    );
-    expect(historicalAncestor).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
+    expect(
+      reconcileScannedVoiceRows(
+        [mkRound(1, head1, tree1), mkRound(2, head2, tree2)],
+        [mkVoice({ idx: 2, pass: 2, head: head2, tree: tree2, outsideStatus: 'completed' })],
+        [mkVoice({ idx: 1, pass: 1, head: head1, tree: tree1, outsideStatus: 'unavailable', completed: false })],
+      ),
+    ).toEqual({ ok: false, reason: 'unavailable_authoritative_voice_row' });
   });
 });
 
-describe('Suite (iii): multi-pass stop-loop regressions and 24-cell parity matrix', () => {
-  const fx3 = loadFixture<{
-    oscillating_sequences: { six_pass_oscillation: number[]; four_pass_rebound: number[] };
-    stop_kinds: Array<{
-      id: string;
-      source: string;
-      reason: string;
-      explicit_human_stop: boolean;
-      reversible_opt_out: boolean;
-      expect_hard_permanent_baseline: boolean;
-      expect_hard_permanent_invariant: boolean;
-      expect_permanent_baseline: boolean;
-      expect_reversible_cap: boolean;
-    }>;
-    candidate_relations: string[];
-    parity_cells: Array<{
-      stop_kind: string;
-      candidate_relation: string;
-      expect_hard_permanent_baseline: boolean;
-      expect_hard_permanent_invariant: boolean;
-      expect_permanent_baseline: boolean;
-      expect_reversible_cap: boolean;
-      may_clear_only_if_descendant_new_tree: boolean;
-      expect_unresolved_blocked: boolean;
-    }>;
-  }>('stop-loop-parity-matrix.json');
+describe('Suite (iii): multi-pass stop-loop oscillation characterization and isolated 24-cell parity matrix', () => {
+  const fx3 = STOP_LOOP_PARITY_MATRIX_DATA;
 
-  test('reproduces 11->6->2->4->5->5 oscillation and 2->1->4->3 non-convergence stop triggers', () => {
+  test('characterizes 11->6->2->4->5->5 oscillation and 2->1->4->3 non-convergence stop triggers', () => {
     const seq6 = fx3.oscillating_sequences.six_pass_oscillation;
     expect(seq6).toEqual([11, 6, 2, 4, 5, 5]);
 
-    // Converging prefix [11, 6, 2] allows continuation
     const prefixDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 3)));
     expect(prefixDecision.allow_continue).toBe(true);
     expect(prefixDecision.decision).toBe('allow_converging_continue');
 
-    // Rebound [11, 6, 2, 4] and full [11, 6, 2, 4, 5, 5] stop for rescope
     const reboundDecision = evaluateConvergence(buildOscillationInput(seq6.slice(0, 4)));
     expect(reboundDecision.allow_continue).toBe(false);
     expect(reboundDecision.decision).toBe('stop_captain_rescope');
@@ -540,8 +766,6 @@ describe('Suite (iii): multi-pass stop-loop regressions and 24-cell parity matri
     expect(fullSixDecision.allow_continue).toBe(false);
     expect(fullSixDecision.decision).toBe('stop_captain_rescope');
 
-    // True non-convergence rebound [2, 1, 4, 3]: pass 2 converges, pass 3 rebound (1 -> 4) stops for rescope,
-    // and continuing onto pass 4 with the prior stop locked refuses retroactive unlock while open blockers prevent ship.
     const seq4 = fx3.oscillating_sequences.four_pass_rebound;
     expect(seq4).toEqual([2, 1, 4, 3]);
     expect(evaluateConvergence(buildOscillationInput(seq4.slice(0, 2))).allow_continue).toBe(true);
@@ -550,6 +774,7 @@ describe('Suite (iii): multi-pass stop-loop regressions and 24-cell parity matri
     expect(pass3Rebound.can_ship).toBe(false);
     expect(pass3Rebound.decision).toBe('stop_captain_rescope');
     expect(pass3Rebound.stop_reasons).toContain('closures_not_greater_than_new');
+
     const pass4AfterStop = buildOscillationInput(seq4, true);
     pass4AfterStop.lineage.prior_r171_stop_locked = true;
     const pass4Locked = evaluateConvergence(pass4AfterStop);
@@ -558,15 +783,7 @@ describe('Suite (iii): multi-pass stop-loop regressions and 24-cell parity matri
     expect(pass4Locked.decision).toBe('stop_retroactive_unlock_forbidden');
   });
 
-  test('validates all 24 cells (6 stop kinds x 4 candidate relations) across stop-policy classifiers', () => {
-    expect(fx3.stop_kinds).toHaveLength(6);
-    expect(fx3.candidate_relations).toHaveLength(4);
-    expect(fx3.parity_cells).toHaveLength(24);
-
-    const uniqueCells = new Set(fx3.parity_cells.map((c) => `${c.stop_kind}::${c.candidate_relation}`));
-    expect(uniqueCells.size).toBe(24);
-
-    const kindMap = new Map(fx3.stop_kinds.map((k) => [k.id, k]));
+  test('verifies stop-policy classifiers, negative controls, and ledger-backed legacy cap reconciliation', () => {
     for (const kind of fx3.stop_kinds) {
       const stop = {
         source: kind.source,
@@ -574,87 +791,75 @@ describe('Suite (iii): multi-pass stop-loop regressions and 24-cell parity matri
         ...(kind.explicit_human_stop ? { explicit_human_stop: true as const } : {}),
         ...(kind.reversible_opt_out ? { reversible_opt_out: true as const } : {}),
       };
-      const sample = fx3.parity_cells.find((c) => c.stop_kind === kind.id)!;
-      expect(isHardPermanentStopLock(stop)).toBe(sample.expect_hard_permanent_baseline);
-      expect(isPermanentStopLock(stop)).toBe(sample.expect_permanent_baseline);
-      expect(isStopPermanentWithLedger(stop)).toBe(sample.expect_permanent_baseline);
-      expect(isReversibleTwoRoundCapReason(kind.reason)).toBe(sample.expect_reversible_cap);
-      if (kind.id === 'stop_churning') expect(isPreservedMachineLocalStopReason(kind.reason)).toBe(true);
+      expect(isHardPermanentStopLock(stop), kind.id).toBe(kind.expect_hard_permanent);
+      expect(isPermanentStopLock(stop), kind.id).toBe(kind.expect_permanent);
+      expect(isStopPermanentWithLedger(stop), kind.id).toBe(kind.expect_permanent);
+      expect(isReversibleTwoRoundCapReason(kind.reason), kind.id).toBe(kind.expect_reversible_cap);
+      expect(isPreservedMachineLocalStopReason(kind.reason), kind.id).toBe(kind.expect_preserved_machine_local);
     }
-    for (const cell of fx3.parity_cells) {
-      expect(kindMap.has(cell.stop_kind)).toBe(true);
-      if (cell.candidate_relation !== 'strict_descendant_new_tree_clean') {
-        expect(cell.may_clear_only_if_descendant_new_tree).toBe(false);
-      }
-    }
+
+    // Ledger reconciliation: legacy reasonless PR_ROUND_CAP reconciles against matching reversible local cap-refusal
+    const legacyCap = { source: 'stop', reason: 'PR_ROUND_CAP', rounds: 2, head: 'a'.repeat(40), tree: 'b'.repeat(40) };
+    const localRevCap = {
+      source: 'cap-refusal',
+      reason: 'PR_ROUND_CAP: reached the 2-round review cap (2/2) under review_cap_mode=fixed2',
+      reversible_opt_out: true as const,
+      head: 'a'.repeat(40),
+      tree: 'b'.repeat(40),
+    };
+    const localHardLock = { source: 'stop', reason: 'stop_critical_defect: unresolved blocker', head: 'a'.repeat(40), tree: 'b'.repeat(40) };
+    expect(isStopPermanentWithLedger(legacyCap)).toBe(true);
+    expect(isStopPermanentWithLedger(legacyCap, [localRevCap])).toBe(false);
+    expect(isStopPermanentWithLedger(legacyCap, [localRevCap, localHardLock])).toBe(true);
   });
 
-  describe.skipIf(process.platform === 'win32')('git-backed stop-clearing controls across all 24 parity cells (6 stop kinds x 4 candidate relations)', () => {
-    test('parameterizes unresolvedCapStopAt over all 6 stop_kinds and all 4 candidate_relations on actual candidate heads/trees', () => {
-      const cellMap = new Map(fx3.parity_cells.map((c) => [`${c.stop_kind}::${c.candidate_relation}`, c]));
+  describe.skipIf(process.platform === 'win32')('isolated git-backed 24-cell unresolvedCapStopAt matrix and permanent-lock controls', () => {
+    test('evaluates all 24 cells (6 stop kinds x 4 candidate relations) in isolated repositories', () => {
+      let evaluatedCells = 0;
       for (const kind of fx3.stop_kinds) {
-        const fx = makeRepoFixture(`feat/parity-${kind.id}`);
-        const baseSha = fx.head();
-        const r1 = fx.commitFile('src/mod.ts', `export const v = ${JSON.stringify(kind.id)};\n`, 'feat: initial');
-        if (kind.source === 'cap-refusal') {
-          fx.logReview({ pass: 1, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/mod.ts:1:open-bug', severity: 'CRITICAL', action: 'open' }] });
-          fx.logReview({ pass: 2, status: 'issues_found', converged: false, issues_found: 1, critical: 1, findings: [{ fingerprint: 'src/mod.ts:1:open-bug', severity: 'CRITICAL', action: 'open' }] });
-          expect(recordCapRefusal(fx.dir, fx.env, {
-            run: `run-${kind.id}`, base: 'main', reason: kind.reason,
-            ...(kind.reversible_opt_out ? { reversibleOptOut: true } : {}),
-          }), kind.id).not.toBeNull();
-        } else {
-          expect(recordBranchStop(fx.dir, fx.env, {
-            run: `run-${kind.id}`, head: r1.head, tree: r1.tree, passes: 2, unresolvedBlockers: ['src/mod.ts:1:open-bug'],
-            reason: kind.reason,
-            ...(kind.explicit_human_stop ? { explicitHumanStop: true } : {}),
-            ...(kind.reversible_opt_out ? { reversibleOptOut: true } : {}),
-          }).ok, kind.id).toBe(true);
+        for (const relation of fx3.candidate_relations) {
+          const cell = setupIsolatedParityCell(kind, relation, ['src/mod.ts:1:open-bug']);
+          const result = unresolvedCapStopAt(cell.fx.dir, cell.fx.env, {
+            head: cell.head,
+            tree: cell.tree,
+            base: 'main',
+          });
+          expect(result.blocked, `${kind.id}::${relation}`).toBe(kind.expect_blocked_by_relation[relation]);
+          evaluatedCells += 1;
         }
-
-        // 1. same_head_same_tree
-        expect(unresolvedCapStopAt(fx.dir, fx.env, { head: r1.head, tree: r1.tree, base: 'main' }).blocked, `${kind.id}::same_head_same_tree`)
-          .toBe(cellMap.get(`${kind.id}::same_head_same_tree`)!.expect_unresolved_blocked);
-
-        // 2. new_head_same_tree_amend
-        fx.git('commit', '--amend', '--no-edit', '-m', 'feat: amended message only');
-        expect(fx.tree()).toBe(r1.tree);
-        expect(unresolvedCapStopAt(fx.dir, fx.env, { head: fx.head(), tree: fx.tree(), base: 'main' }).blocked, `${kind.id}::new_head_same_tree_amend`)
-          .toBe(cellMap.get(`${kind.id}::new_head_same_tree_amend`)!.expect_unresolved_blocked);
-
-        // 3. unrelated_non_ancestor_clean (evaluated on revSib.head/revSib.tree directly)
-        fx.git('reset', '--hard', baseSha);
-        const revSib = fx.commitFile('src/mod.ts', `export const v = 'sibling';\n`, 'feat: unrelated non-ancestor');
-        fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-        expect(unresolvedCapStopAt(fx.dir, fx.env, { head: revSib.head, tree: revSib.tree, base: 'main' }).blocked, `${kind.id}::unrelated_non_ancestor_clean`)
-          .toBe(cellMap.get(`${kind.id}::unrelated_non_ancestor_clean`)!.expect_unresolved_blocked);
-
-        // 4. strict_descendant_new_tree_clean
-        fx.git('reset', '--hard', r1.head);
-        const desc = fx.commitFile('src/mod.ts', `export const v = 'descendant';\n`, 'fix: strict descendant repair');
-        fx.logReview({ pass: 4, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
-        expect(unresolvedCapStopAt(fx.dir, fx.env, { head: desc.head, tree: desc.tree, base: 'main' }).blocked, `${kind.id}::strict_descendant_new_tree_clean`)
-          .toBe(cellMap.get(`${kind.id}::strict_descendant_new_tree_clean`)!.expect_unresolved_blocked);
       }
-    }, 30_000);
+      expect(evaluatedCells).toBe(24);
+    }, 60_000);
+
+    test('zero-blocker permanent stops enforce permanent stop lock (stop_retroactive_unlock_forbidden) on both same-head and clean descendant trees', () => {
+      const permanentKinds = fx3.stop_kinds.filter((k) => k.expect_permanent);
+      expect(permanentKinds).toHaveLength(4);
+      for (const kind of permanentKinds) {
+        for (const relation of ['same_head_same_tree', 'strict_descendant_new_tree_clean'] as const) {
+          const cell = setupIsolatedParityCell(kind, relation, []);
+          const result = unresolvedCapStopAt(cell.fx.dir, cell.fx.env, {
+            head: cell.head,
+            tree: cell.tree,
+            base: 'main',
+          });
+          expect(result.blocked, `zero-blocker ${kind.id}::${relation}`).toBe(true);
+          if (result.blocked) {
+            expect(result.reason, `zero-blocker reason ${kind.id}::${relation}`).toContain('stop_retroactive_unlock_forbidden');
+          }
+        }
+      }
+    }, 60_000);
   });
 });
 
-describe('Suite (iv): #5544 unfinished-obligation counterexample', () => {
-  const fx4 = loadFixture<{
-    unfinished_obligation_5544: {
-      branch: string;
-      feature_file: string;
-      sync_conflict_file: string;
-      open_finding: Record<string, unknown>;
-    };
-  }>('unfinished-obligation-5544.json');
+describe('Suite (iv): #5544 unfinished-obligation main-sync counterexample', () => {
+  const cfg = UNFINISHED_OBLIGATION_5544_DATA;
 
-  describe.skipIf(process.platform === 'win32')('#5544 unfinished-obligation counterexample', () => {
-    test('small 1-file main-sync resolution after incomplete prior pass never shortcuts review obligations', () => {
-      const cfg = fx4.unfinished_obligation_5544;
+  describe.skipIf(process.platform === 'win32')('#5544 real main-sync conflict merge vs paired control', () => {
+    test('small 1-file main-sync conflict resolution after incomplete prior pass stops with AMBIGUOUS_REVIEW_START and preserves open blocker', () => {
       const fx = makeRepoFixture(cfg.branch);
-      fx.commitFile(cfg.feature_file, 'export function runAudit() { return 0; }\n', 'feat: add auditor');
+      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["branch-entry"]}\n', 'chore: add ratchet snapshot on branch');
+      const pass1 = fx.commitFile(cfg.feature_file, 'export function runAudit() { return 0; }\n', 'feat: add auditor');
       fx.logReview({
         pass: 1,
         status: 'issues_found',
@@ -663,22 +868,89 @@ describe('Suite (iv): #5544 unfinished-obligation counterexample', () => {
         critical: 1,
         findings: [cfg.open_finding],
       });
+
       // Leave an unfinished review start open (simulating aborted pass before main sync)
       const unfinishedStart = fx.runBin('gstack-review-log', ['--start', 'review']);
       expect(unfinishedStart.status, String(unfinishedStart.stderr)).toBe(0);
 
-      // Small 1-file main-sync conflict resolution commit does NOT clear unfinished obligations
-      fx.commitFile(cfg.sync_conflict_file, '{"newModules": [], "residualFiles": [], "allowlist": []}\n', 'chore: resolve ratchet file after main sync');
+      // Advance main with a conflicting edit to the exact same sync_conflict_file
+      fx.git('checkout', 'main');
+      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["main-entry"]}\n', 'chore: advance ratchet snapshot on main');
+      fx.git('push', '-q', 'origin', 'main');
+
+      // Perform a real merge on cfg.branch, verify conflict occurs, and resolve the single file
+      fx.git('checkout', cfg.branch);
+      const mergeAttempt = fx.gitRaw('merge', '--no-commit', 'origin/main');
+      expect(mergeAttempt.status).not.toBe(0);
+      fs.writeFileSync(
+        path.join(fx.dir, cfg.sync_conflict_file),
+        '{"allowlist": ["branch-entry", "main-entry"]}\n',
+      );
+      fx.git('add', cfg.sync_conflict_file);
+      fx.git('commit', '--no-edit');
+      const parents = fx.git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ');
+      expect(parents).toHaveLength(3); // commit + 2 parents confirms real merge commit
 
       const summary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
       expect(summary?.evidence.valid).toBe(false);
-      expect(summary?.unconsumed_starts.length).toBeGreaterThan(0);
-      expect(summary?.unresolved_blockers.length).toBeGreaterThan(0);
+      expect(summary?.unconsumed_starts).toHaveLength(1);
+      expect(summary?.unresolved_blockers).toContain(cfg.open_finding.fingerprint);
 
-      const planOut = fx.runBunBin('gstack-review-plan', ['--base', 'main', '--json']);
+      const planOut = fx.runBunBin('gstack-review-plan', [
+        '--base', 'main',
+        '--pass', '1',
+        '--last', 'full',
+        '--range-base', pass1.head,
+        '--json',
+      ]);
       expect(planOut.status, String(planOut.stderr)).toBe(0);
       const plan = JSON.parse(String(planOut.stdout));
-      expect(plan.next.step).not.toBe('done');
+      expect(plan.next.step).toBe('stop');
+      expect(String(plan.next.reason ?? '')).toContain('AMBIGUOUS_REVIEW_START');
+    }, 30_000);
+
+    test('paired control without an unfinished start or open blocker does not stop with AMBIGUOUS_REVIEW_START after the same 1-file main merge', () => {
+      const fx = makeRepoFixture(`${cfg.branch}-clean-control`);
+      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["branch-entry"]}\n', 'chore: add ratchet snapshot on branch');
+      const pass1 = fx.commitFile(cfg.feature_file, 'export function runAudit() { return 0; }\n', 'feat: add auditor');
+      fx.logReview({
+        pass: 1,
+        status: 'clean',
+        converged: true,
+        issues_found: 0,
+        critical: 0,
+        findings: [],
+      });
+
+      fx.git('checkout', 'main');
+      fx.commitFile(cfg.sync_conflict_file, '{"allowlist": ["main-entry"]}\n', 'chore: advance ratchet snapshot on main');
+      fx.git('push', '-q', 'origin', 'main');
+
+      fx.git('checkout', `${cfg.branch}-clean-control`);
+      const mergeAttempt = fx.gitRaw('merge', '--no-commit', 'origin/main');
+      expect(mergeAttempt.status).not.toBe(0);
+      fs.writeFileSync(
+        path.join(fx.dir, cfg.sync_conflict_file),
+        '{"allowlist": ["branch-entry", "main-entry"]}\n',
+      );
+      fx.git('add', cfg.sync_conflict_file);
+      fx.git('commit', '--no-edit');
+
+      const summary = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' });
+      expect(summary?.unconsumed_starts).toHaveLength(0);
+      expect(summary?.unresolved_blockers).toHaveLength(0);
+
+      const planOut = fx.runBunBin('gstack-review-plan', [
+        '--base', 'main',
+        '--pass', '1',
+        '--last', 'full',
+        '--range-base', pass1.head,
+        '--json',
+      ]);
+      expect(planOut.status, String(planOut.stderr)).toBe(0);
+      const plan = JSON.parse(String(planOut.stdout));
+      expect(plan.next.step).not.toBe('stop');
+      expect(String(plan.next.reason ?? '')).not.toContain('AMBIGUOUS_REVIEW_START');
     }, 30_000);
   });
 });
