@@ -50,6 +50,7 @@ import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
 import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
 import { classifyPriorArtNeed, formatClassifyPayload } from '../lib/autoplan-prior-art';
+import { runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
@@ -202,10 +203,7 @@ function unknownFlag(cmd: string, args: string[]): string | undefined {
   return undefined;
 }
 
-function flag(args: string[], name: string): string | undefined {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-}
+const flag = (args: string[], name: string): string | undefined => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 function usage(message: string): number {
   process.stderr.write(`gstack-autoplan: ${message}\n${HELP}\n`);
   return EXIT.usage;
@@ -660,7 +658,7 @@ async function main(argv: string[]): Promise<number> {
   const rest = normalizeArgs(rawRest);
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
-  if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
+  if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; } else if (cmd === 'prior-art') return runPriorArtCommand(rawRest, json);
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
     if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }

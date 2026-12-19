@@ -3,9 +3,11 @@
  * research budget enforcement, live-status verification checks, and attribution
  * validation for /autoplan (interactive and unattended).
  *
- * Runs ahead of CEO/Design/DX/Eng choices on substantive new features regardless
- * of UI or DX scope, while skipping bug fixes, trivial reversible changes, and
- * small no-risk mechanical refactors with zero research ceremony.
+ * Operational callers:
+ * - bin/gstack-autoplan (`classify`, `prior-art`)
+ * - lib/autoplan-prior-art-cli.ts (`prior-art init|record|pass|check|status`, Markdown plan inspection)
+ * - lib/autoplan-run.ts (`initRun`, `openPhase`, `nextStep`)
+ * - lib/autoplan-prompts.ts (`writePrompts`)
  */
 import type { CrossfirePlan } from './autoplan-crossfire';
 import { formatCrossfirePlanLine, stripPlanBoilerplate } from './autoplan-crossfire';
@@ -67,14 +69,6 @@ export interface ClassifyPriorArtInput {
   filesCount?: number;
 }
 
-/**
- * Deterministic pre-phase trigger:
- * - Deep: high-risk/irreversible or multi-subsystem (explicitly independent of UI/DX).
- * - Skip: bug fixes, docs-only, mechanical <=5-file no-risk changes (explicitly
- *   fixing small mechanical renames that classifySizeRisk routes to standard),
- *   small_reversible edits, and routine no-risk edits without positive novelty cues.
- * - Standard: substantive new features with positive novelty cues or >5 touched files.
- */
 export function classifyPriorArtNeed(inp: ClassifyPriorArtInput): PriorArtPlan {
   const mk = (tier: PriorArtTier, reason: string, novelty: string[] = [], mechanicalSkip = false): PriorArtPlan => ({
     required: tier !== 'skip',
@@ -127,7 +121,7 @@ export function formatClassifyPayload(
 }
 
 // ---------------------------------------------------------------------------
-// Executable Research Budget Enforcer (dual ceilings: sources, calls, wall-clock)
+// Executable Research Budget Enforcer (persisted via prior-art.json & run.json)
 // ---------------------------------------------------------------------------
 export type ResearchCallKind = 'search' | 'verification' | 'substantive';
 export type PriorArtStopReason =
@@ -167,9 +161,25 @@ export interface PriorArtBudgetSummary {
   gate_forks_d: string[];
 }
 
+export interface PriorArtBudgetSnapshot {
+  schema_version: 1;
+  tier: PriorArtTier;
+  ceilings: PriorArtCeilings;
+  started_at_ms: number;
+  last_at_ms: number;
+  passes: number;
+  calls: { search: number; verification: number; substantive: number; failed: number; total: number };
+  cited_sources: Array<[string, boolean]>;
+  terminated: boolean;
+  stop_reason?: PriorArtStopReason;
+  invariance_log: string[];
+  open_forks: string[];
+}
+
 export class PriorArtBudgetTracker {
   readonly ceilings: PriorArtCeilings;
-  private readonly startedAtMs: number;
+  private startedAtMs: number;
+  private lastAtMs: number;
   private readonly clock: () => number;
   private passes = 0;
   private calls = { search: 0, verification: 0, substantive: 0, failed: 0, total: 0 };
@@ -183,10 +193,42 @@ export class PriorArtBudgetTracker {
     this.ceilings = { ...(opts.ceilings ?? PRIOR_ART_CEILINGS[tier]) };
     this.clock = opts.nowMs ?? (() => Date.now());
     this.startedAtMs = this.clock();
+    this.lastAtMs = this.startedAtMs;
     if (tier === 'skip') {
       this.terminated = true;
       this.stopReason = 'decision_invariant';
     }
+  }
+
+  static fromSnapshot(snap: PriorArtBudgetSnapshot, nowMs?: () => number): PriorArtBudgetTracker {
+    const tracker = new PriorArtBudgetTracker(snap.tier, { nowMs, ceilings: snap.ceilings });
+    tracker.startedAtMs = snap.started_at_ms;
+    tracker.lastAtMs = snap.last_at_ms;
+    tracker.passes = snap.passes;
+    tracker.calls = { ...snap.calls };
+    tracker.citedSources = new Map(snap.cited_sources);
+    tracker.terminated = snap.terminated;
+    tracker.stopReason = snap.stop_reason;
+    tracker.invarianceLog = [...snap.invariance_log];
+    tracker.openForks = new Set(snap.open_forks);
+    return tracker;
+  }
+
+  toSnapshot(nowMs: number = this.lastAtMs): PriorArtBudgetSnapshot {
+    return {
+      schema_version: 1,
+      tier: this.tier,
+      ceilings: { ...this.ceilings },
+      started_at_ms: this.startedAtMs,
+      last_at_ms: Math.max(this.startedAtMs, nowMs),
+      passes: this.passes,
+      calls: { ...this.calls },
+      cited_sources: [...this.citedSources.entries()],
+      terminated: this.terminated,
+      ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
+      invariance_log: [...this.invarianceLog],
+      open_forks: [...this.openForks],
+    };
   }
 
   private checkCeilings(nowMs: number, openFork?: string): PriorArtStopReason | undefined {
@@ -205,6 +247,7 @@ export class PriorArtBudgetTracker {
   }
 
   canRun(kind: ResearchCallKind, nowMs: number = this.clock(), openFork?: string): ResearchCallDecision {
+    this.lastAtMs = Math.max(this.lastAtMs, nowMs);
     if (this.terminated) {
       if (openFork?.trim()) this.openForks.add(openFork.trim());
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
@@ -231,6 +274,7 @@ export class PriorArtBudgetTracker {
     const gate = this.canRun(inp.kind, t, inp.openFork);
     if (!gate.allowed) return gate;
 
+    this.lastAtMs = Math.max(this.lastAtMs, t);
     this.calls.total += 1;
     this.calls[inp.kind] += 1;
     if (!inp.ok) this.calls.failed += 1;
@@ -253,6 +297,7 @@ export class PriorArtBudgetTracker {
   /** Per-pass early invariance check: stops immediately at first wouldFlip === false. */
   recordPassInvariance(inp: { wouldFlip: boolean; rationale: string; openFork?: string; nowMs?: number }): ResearchCallDecision {
     const t = inp.nowMs ?? this.clock();
+    this.lastAtMs = Math.max(this.lastAtMs, t);
     this.passes += 1;
     this.invarianceLog.push(
       `Invariance check: would another pass flip a disposition, license constraint or architectural fork? ${inp.wouldFlip ? 'yes' : 'no'}, because ${inp.rationale.trim()}`,
@@ -274,7 +319,7 @@ export class PriorArtBudgetTracker {
     };
   }
 
-  summary(nowMs: number = this.clock()): PriorArtBudgetSummary {
+  summary(nowMs: number = this.lastAtMs): PriorArtBudgetSummary {
     let decisionChanging = 0;
     let confirmingOnly = 0;
     for (const changed of this.citedSources.values()) {
@@ -304,7 +349,6 @@ export const DECISION_ORIGINS = [
   'engineering judgment',
   'external primary source',
 ] as const;
-export type DecisionOrigin = typeof DECISION_ORIGINS[number];
 
 export interface VerificationRecord {
   candidate: string;
@@ -338,7 +382,17 @@ export interface ValidationIssue {
   detail: string;
 }
 
-/** Ensures verification failures, snippets, closed/draft PRs, and wrong-branch reads never masquerade as verified specs. */
+export interface PriorArtCheckSummary {
+  status: 'ok' | 'invalid' | 'missing';
+  tier: PriorArtTier;
+  verification_records: number;
+  attribution_rows: number;
+  external_shift_count: number;
+  unchanged_count: number;
+  surfaced_unverified: string[];
+  issues: ValidationIssue[];
+}
+
 export function validateVerificationRecords(records: readonly VerificationRecord[]): {
   ok: boolean;
   issues: ValidationIssue[];
@@ -385,7 +439,6 @@ export function validateVerificationRecords(records: readonly VerificationRecord
   return { ok: issues.length === 0, issues, surfacedUnverified };
 }
 
-/** Enforces strict Origin attribution, explicit Unchanged (justified) notes, and headline == table count parity. */
 export function validateAttributionTable(opts: {
   rows: readonly AttributionRow[];
   claimedHeadlineExternalShifts?: number;
@@ -436,16 +489,42 @@ export function validateAttributionTable(opts: {
   return { ok: issues.length === 0, externalShiftCount, unchangedCount, issues };
 }
 
-/** Reviewer prompt block injected for substantive features (advisory on Standard, full on Deep, empty on Skip). */
-export function priorArtReviewPrompt(plan: PriorArtPlan | undefined): string {
+export function priorArtReviewPrompt(
+  plan: PriorArtPlan | undefined,
+  runtime?: PriorArtBudgetSummary,
+  check?: PriorArtCheckSummary,
+): string {
   if (!plan || !plan.required) return '';
   const c = plan.ceilings;
+  const runtimeLines: string[] = [];
+  if (runtime) {
+    runtimeLines.push(
+      `Recorded Phase 0.25 runtime budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${c.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${c.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
+    );
+    if (runtime.gate_forks_d.length) {
+      runtimeLines.push(
+        `CEILING-INTERRUPTED OPEN FORKS (must be surfaced at Phase 4 as d<n> decisions, never silently dropped): ${runtime.gate_forks_d.join('; ')}.`,
+      );
+    }
+  }
+  if (check?.surfaced_unverified.length) {
+    runtimeLines.push(
+      `SURFACED UNVERIFIED / FAILED SOURCES (keep visible, never treat as verified_live): ${check.surfaced_unverified.join('; ')}.`,
+    );
+  }
+  if (check?.status === 'invalid' && check.issues.length) {
+    runtimeLines.push(
+      `PRIOR-ART VALIDATION ISSUES DETECTED: ${check.issues.map(i => `${i.code}(${i.subject})`).join('; ')}.`,
+    );
+  }
+  const suffix = runtimeLines.length ? '\n' + runtimeLines.join('\n') : '';
+
   if (plan.tier === 'standard') {
     return [
       '',
       '',
       `PRIOR-ART GROUNDING CHECK (Standard tier, advisory; ceilings <=${c.max_cited_sources} cited sources, <=${c.max_tool_calls} tool calls, <=${c.max_searches} searches, <=${c.max_wall_clock_min} min):`,
-      'Verify the plan includes a compact prior-art block answering Q1-Q5 (Q2 table required only when >=1 external candidate is seriously considered). Flag missing primary evidence, unverified snippets claimed as verified_live, unmerged proposals cited as specs, or missing Origin attribution as advisory findings (never force heavyweight ceremony on small standard features).',
+      'Verify the plan includes a compact prior-art block answering Q1-Q5 (Q2 table required only when >=1 external candidate is seriously considered). Flag missing primary evidence, unverified snippets claimed as verified_live, unmerged proposals cited as specs, or missing Origin attribution as advisory findings (never force heavyweight ceremony on small standard features).' + suffix,
     ].join('\n');
   }
   return [
@@ -456,6 +535,6 @@ export function priorArtReviewPrompt(plan: PriorArtPlan | undefined): string {
     '2. Verify Q3 contrary evidence targets the plan\'s chosen post-research direction (not only an unrevised baseline).',
     '3. Verify Q4 includes Origin (`brief/baseline`, `internal peer/code audit`, `engineering judgment`, `external primary source`), marks confirming-only rows `Unchanged (justified)`, and matches headline external shift count to the table.',
     '4. Verify Q5 stop-rule report (passes, calls split search/verification/substantive/failed, cited sources split decision-changing vs confirming-only, per-pass invariance check, any ceiling-interrupted fork routed to Phase 4 `d<n>`).',
-    '5. Flag any failed fetch, search snippet, wrong-branch check, or closed/draft/unmerged PR masquerading as `verified_live` or a spec.',
+    '5. Flag any failed fetch, search snippet, wrong-branch check, or closed/draft/unmerged PR masquerading as `verified_live` or a spec.' + suffix,
   ].join('\n');
 }

@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
 import { crossfirePromptBlock, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
-import { priorArtReviewPrompt, type PriorArtPlan } from './autoplan-prior-art';
+import { priorArtReviewPrompt, type PriorArtBudgetSummary, type PriorArtCheckSummary, type PriorArtPlan } from './autoplan-prior-art';
 import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFlags, type UiEvidence } from './autoplan-scope';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { COORDINATOR_CONTRACT } from './coordinator-contract';
@@ -201,7 +201,9 @@ export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; 
   /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
   crossfire?: CrossfirePlan;
   /** Prior-art grounding plan: injects prior-art review check on substantive features (advisory on standard, full on deep, omitted on skip). */
-  priorArt?: PriorArtPlan }
+  priorArt?: PriorArtPlan;
+  priorArtRuntime?: PriorArtBudgetSummary;
+  priorArtCheck?: PriorArtCheckSummary }
 
 /** The native prompt is the snapshot tool's own file plus the result contract; each additional seat gets the role, the same snapshot bytes, Crossfire goal/ambition directives, and the same contract. */
 export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<SeatId, { prompt: string; result: string }>> } {
@@ -225,7 +227,7 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
   const cf = inp.crossfire;
   const totalSeats = cf?.planned_seats ?? 2;
   const cfBlock = (seat: SeatId) => (cf ? crossfirePromptBlock(cf, seat, totalSeats) : '');
-  const priorArtBlock = priorArtReviewPrompt(inp.priorArt);
+  const priorArtBlock = priorArtReviewPrompt(inp.priorArt, inp.priorArtRuntime, inp.priorArtCheck);
   const rawLeanBrief = inp.lean?.brief ?? '';
   const leanBrief = totalSeats >= 2 && rawLeanBrief
     ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)

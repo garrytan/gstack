@@ -204,6 +204,10 @@ Run before Phase 1 (CEO) whenever the work is a substantive new feature, archite
   - If a ceiling terminates research while an architectural fork remains open, do not exceed the cap — route the unresolved fork to Phase 4 as a `d<n>` decision.
   - Report: passes run; total tool calls split by search / verification / substantive / failed; cited sources split by decision-changing vs confirming-only; per-pass invariance answers; and any ceiling-interrupted `d<n>` fork.
 
+**Mechanical vs advisory enforcement:**
+- **Mechanically enforced by `bin/gstack-autoplan`:** `classify` / `next` tier & ceiling selection (`PRIOR_ART:`), persisted budget tracking & hard ceiling refusal (`gstack-autoplan prior-art init|record|pass` exiting `3` on tool-call/search/source/wall-clock/pass caps including failed retries and forwarding unresolved forks into prompts), and `## Prior art & build-vs-reuse` table validation (`gstack-autoplan prior-art check` exiting `3`, plus automatic refusal on Deep `next` for snippet-as-verified, unmerged/draft PR cited as spec, wrong-branch/missing `default_branch` license, failed fetch claimed `verified_live`, invalid `Origin`, missing `Unchanged (justified)`, headline/table mismatch, or undisclosed overlay).
+- **Advisory (skill prose + reviewer prompts):** search query quality, local-first search ordering, skipping license fetches on operational `SKIP`s, Q3 targeting post-research direction, compact Q1–Q5 completeness on Standard tier, and interactive Claude Code sessions that do not invoke `gstack-autoplan prior-art`.
+
 ## Phase 0.5: Outside reviewer preflight
 
 {{OUTSIDE_PREFLIGHT:autoplan}}

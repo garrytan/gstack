@@ -40,6 +40,7 @@ import { annotateConfirm, confirmBlock } from './autoplan-confirm';
 import { ownerWordsLine, parseOwnerWords } from './autoplan-owner-text';
 import { LEAN_SKIPPED, captureDraft, checkDraftReceipt, draftLine, leanLenses, leanLine, leanMode, leanPrompt, type AutoplanKind } from './autoplan-lean';
 import { classifyPriorArtNeed, formatPriorArtLine } from './autoplan-prior-art';
+import { formatPriorArtBudgetLine, formatPriorArtCheckLines, inspectPlanPriorArt, loadPriorArtRuntime } from './autoplan-prior-art-cli';
 
 /** An unreadable run.lock younger than this is a lock some other gstack is still writing, never a stale one. */
 const LOCK_WRITE_GRACE_MS = 30_000;
@@ -162,6 +163,11 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
   }
   const highRisk = crossfire.size_risk === 'high_risk_irreversible';
   const priorArt = classifyPriorArtNeed({ kind: o.kind, scope, crossfire, planText: sourceText, filesCount: initChangedFiles?.length });
+  const priorArtCheck = priorArt.required ? inspectPlanPriorArt(sourceText, priorArt) : undefined;
+  if (priorArtCheck?.status === 'invalid' && priorArt.tier === 'deep') {
+    throw new RunError('PLAN_SECTIONS_INVALID', `Phase 0.25 prior-art check failed (${priorArtCheck.issues.map(i => `${i.code}:${i.subject}`).join(', ')})`, 3, { lines: [formatPriorArtLine(priorArt), ...formatPriorArtCheckLines(priorArtCheck)] });
+  }
+  const priorArtRuntime = loadPriorArtRuntime(out);
   const outsideOn = crossfire.planned_seats >= 2 && (o.outsideEnabled ?? true) && !offline && !consentMissing;
   const phases: Record<string, PhaseState> = {};
   const why = (p: Phase) => scope.docs_only ? 'docs-only plan' : p === 'design' ? 'no UI scope detected' : 'no developer-facing scope detected';
@@ -178,7 +184,7 @@ export function initRun(o: InitOptions, lines: string[] = []): RunState {
     ...(o.ceoOnly ? { ceo_only: true } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), gstack_version: GSTACK_VERSION, plan_input: input, scope_flags: { ...(o.scope ?? {}) },
     ...(o.planHeading ? { plan_heading: o.planHeading } : {}), ...(scaffolded ? { scaffolded: true } : {}),
     ...(o.carryForward === false || lean ? { carry_forward: false } : {}), ...(lean ? { lean } : {}), ...(o.carryCheckCapUsd !== undefined ? { carry_check_cap_usd: o.carryCheckCapUsd } : {}),
-    crossfire, prior_art: priorArt, seat_models: {},
+    crossfire, prior_art: priorArt, ...(priorArtRuntime ? { prior_art_runtime: priorArtRuntime } : {}), ...(priorArtCheck ? { prior_art_check: priorArtCheck } : {}), seat_models: {},
   };
   fs.writeFileSync(path.join(out, 'timing.json'), JSON.stringify({ schema_version: 1, run, phases: [], started_at: now(), session_kind: state.session_kind }, null, 2) + '\n');
   journal(out, { event: 'init', run, plan_source: source, scope, phase_order: order, ...(o.ceoOnly ? { ceo_only: true } : {}), ...(lean ? { lean } : {}), ...(o.shadow ? { shadow: o.shadow } : {}), ...(consentMissing ? { outside: 'not_run', reason: 'consent_missing' } : {}) });
@@ -279,7 +285,9 @@ function openPhase(state: RunState, phase: Phase, cwd: string): void {
     }
   }
   const lean = draft ? leanPrompt(state, draft, path.dirname(snap.snapshotPath)) : undefined;
-  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire, priorArt: state.prior_art });
+  const liveRt = loadPriorArtRuntime(state.out);
+  if (liveRt) state.prior_art_runtime = liveRt;
+  const prompts = writePrompts({ phase, snapshot: { nativePrompt: snap.nativePrompt, snapshotPath: snap.snapshotPath, sha256: snap.sha256 }, outDir: state.out, priorConsensus: prior, sections, decided, confirm: confirm?.text, lean, crossfire: state.crossfire, priorArt: state.prior_art, priorArtRuntime: state.prior_art_runtime, priorArtCheck: state.prior_art_check });
   if (confirm) ps.confirm = confirm.confirm;
   if (draft) ps.draft = draft; else delete ps.draft;
   ps.snapshot = snap.sha256; ps.snapshot_dir = path.dirname(snap.snapshotPath); ps.snapshot_path = snap.snapshotPath; ps.methodology = methodology.methodologyPath; ps.opened_at = now();
@@ -345,7 +353,7 @@ export function nextStep(o: NextOptions): NextResult {
   lines.push(`PHASE: ${phase} snapshot=${ps.snapshot} order=${state.phase_order.join(',')}`);
   const drift = driftLine(state, 'PLAN_CHANGED');
   if (drift) lines.push(drift);
-  if (first) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...(state.prior_art ? [formatPriorArtLine(state.prior_art)] : []), ...(state.lean ? [leanLine(state)] : []), `DRIVER: ${driverFile()}`);
+  if (first) lines.push(...scopeLines(state.scope), ...(state.crossfire ? [formatCrossfirePlanLine(state.crossfire)] : []), ...(state.prior_art ? [formatPriorArtLine(state.prior_art)] : []), ...(state.prior_art_runtime ? [formatPriorArtBudgetLine(state.prior_art_runtime)] : []), ...(state.prior_art_check && state.prior_art_check.status !== 'missing' ? formatPriorArtCheckLines(state.prior_art_check) : []), ...(state.lean ? [leanLine(state)] : []), `DRIVER: ${driverFile()}`);
   if (ps.draft) lines.push(draftLine(ps.draft));
   if (ps.outside?.reason === 'consent_missing') lines.push(`OUTSIDE: ${phase} not_run reason=consent_missing`, String(ps.outside.detail));
   if (ps.outside?.reason === 'offline') lines.push(`OUTSIDE: ${phase} not_run reason=offline`, String(ps.outside.detail));

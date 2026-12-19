@@ -472,3 +472,229 @@ describe('Phase 0.25 prior-art grounding (prospective live proofs)', () => {
     expect(intake).toContain('Unchanged (justified)');
   });
 });
+
+describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan rejection', () => {
+  test('7. Real bin/gstack-autoplan prior-art init|record|pass enforces tool-call/wall-clock ceilings, persists to run.json, and forwards open forks into next prompts', () => {
+    const planFile = writePlan(
+      'cli-budget-feature.md',
+      [
+        '# Telemetry Batch Exporter',
+        '',
+        '## Implementation plan',
+        'Introduce a new exporter worker that batches spans to an OpenTelemetry collector',
+        'endpoint with retry backoff. Touches src/telemetry/exporter.ts and src/telemetry/batch.ts.',
+      ].join('\n'),
+    );
+    const outDir = path.join(TMP, 'cli-budget-run');
+
+    const init = runAutoplan(['prior-art', 'init', '--out', outDir, '--plan', planFile]);
+    expect(init.status, init.stderr).toBe(0);
+    expect(init.stdout).toContain('PRIOR_ART: required=yes tier=standard');
+    expect(init.stdout).toContain('PRIOR_ART_BUDGET: status=active tier=standard calls=0/10');
+
+    // 3 searches succeed; 4th search refused by search ceiling
+    for (let i = 1; i <= 3; i++) {
+      const r = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--ok', '--elapsed-ms', String(i * 5_000)]);
+      expect(r.status, r.stderr).toBe(0);
+    }
+    const blockedSearch = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--ok', '--elapsed-ms', '20000']);
+    expect(blockedSearch.status).toBe(3);
+    expect(blockedSearch.stdout).toContain('PRIOR_ART_STOP: reason=search_ceiling');
+
+    // 4 failed/retried 404/504 fetches + 2 substantive sources = 9 total calls
+    for (let i = 0; i < 4; i++) {
+      const code = i % 2 === 0 ? '404' : '504';
+      const r = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'verification', '--failed', '--http-status', code, '--elapsed-ms', String(25_000 + i * 5_000)]);
+      expect(r.status, r.stderr).toBe(0);
+    }
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'otel-spec', '--decision-changing', '--elapsed-ms', '50000']).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'retry-rfc', '--elapsed-ms', '55000']).status).toBe(0);
+
+    // 10th call (failed 504 retry with open fork) hits call_ceiling -> exits 3 mechanically
+    const hitCap = runAutoplan([
+      'prior-art',
+      'record',
+      '--out',
+      outDir,
+      '--kind',
+      'verification',
+      '--failed',
+      '--http-status',
+      '504',
+      '--open-fork',
+      'd1: adopt upstream OTLP serializer vs retain thin local serializer',
+      '--elapsed-ms',
+      '60000',
+    ]);
+    expect(hitCap.status).toBe(3);
+    expect(hitCap.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(call_ceiling) tier=standard calls=10/10 failed=5');
+    expect(hitCap.stdout).toContain('PRIOR_ART_STOP: reason=call_ceiling escalate_forks=d1: adopt upstream OTLP serializer vs retain thin local serializer');
+
+    // 11th call is mechanically refused too
+    const afterCap = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'extra', '--elapsed-ms', '65000']);
+    expect(afterCap.status).toBe(3);
+    expect(afterCap.stdout).toContain('PRIOR_ART_STOP: reason=call_ceiling');
+
+    // Running real `gstack-autoplan next` on the same outDir loads persisted prior-art.json,
+    // mirrors prior_art_runtime into run.json, prints PRIOR_ART_BUDGET, and injects the open fork into the prompt
+    const nextRes = runAutoplan(['next', '--out', outDir, '--plan', planFile, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    expect(nextRes.status, nextRes.stderr).toBe(0);
+    expect(nextRes.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(call_ceiling) tier=standard calls=10/10 failed=5');
+    const runState = JSON.parse(fs.readFileSync(path.join(outDir, 'run.json'), 'utf8'));
+    expect(runState.prior_art_runtime.terminated).toBe(true);
+    expect(runState.prior_art_runtime.stop_reason).toBe('call_ceiling');
+    expect(runState.prior_art_runtime.calls.failed).toBe(5);
+    expect(runState.prior_art_runtime.gate_forks_d).toEqual(['d1: adopt upstream OTLP serializer vs retain thin local serializer']);
+    const promptText = fs.readFileSync(path.join(outDir, `${runState.phase_order[0]}-native-prompt.md`), 'utf8');
+    expect(promptText).toContain('CEILING-INTERRUPTED OPEN FORKS');
+    expect(promptText).toContain('d1: adopt upstream OTLP serializer vs retain thin local serializer');
+
+    // Wall-clock ceiling via real CLI exits 3 and persists stop_reason=wall_clock_ceiling
+    const wallDir = path.join(TMP, 'cli-wall-run');
+    expect(runAutoplan(['prior-art', 'init', '--out', wallDir, '--plan', planFile]).status).toBe(0);
+    const wallHit = runAutoplan([
+      'prior-art',
+      'record',
+      '--out',
+      wallDir,
+      '--kind',
+      'verification',
+      '--ok',
+      '--open-fork',
+      'd2: retry queue persistence backend',
+      '--elapsed-ms',
+      String(5 * 60_000),
+    ]);
+    expect(wallHit.status).toBe(3);
+    expect(wallHit.stdout).toContain('PRIOR_ART_STOP: reason=wall_clock_ceiling escalate_forks=d2: retry queue persistence backend');
+
+    // Early invariance stop via real CLI exits 0 and halts research cleanly well below ceiling
+    const invDir = path.join(TMP, 'cli-inv-run');
+    expect(runAutoplan(['prior-art', 'init', '--out', invDir, '--plan', planFile]).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', invDir, '--kind', 'search', '--ok', '--elapsed-ms', '5000']).status).toBe(0);
+    const invStop = runAutoplan([
+      'prior-art',
+      'pass',
+      '--out',
+      invDir,
+      '--would-flip',
+      'no',
+      '--rationale',
+      'primary OTLP spec and local retry queue cover all architectural decisions',
+      '--elapsed-ms',
+      '10000',
+    ]);
+    expect(invStop.status, invStop.stderr).toBe(0);
+    expect(invStop.stdout).toContain('PRIOR_ART_INVARIANCE: Invariance check: would another pass flip a disposition, license constraint or architectural fork? no, because primary OTLP spec');
+    expect(invStop.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(decision_invariant)');
+  });
+
+  test('8. Real bin/gstack-autoplan prior-art check AND Deep next mechanically detect and refuse invalid verification & Q4 attribution in real Markdown plans', () => {
+    const badDeepPlan = writePlan(
+      'bad-deep-prior-art-plan.md',
+      [
+        '# Session Revocation Engine',
+        '',
+        '## Implementation plan',
+        'Add a backend session revocation engine that rotates OAuth refresh tokens, enforces',
+        'signing-key expiry across PostgreSQL auth tables, and purges revoked credentials on',
+        'security events. Touches src/auth/revocation-worker.ts and src/db/migrations/042_revocations.sql.',
+        '',
+        '## Prior art & build-vs-reuse',
+        '',
+        'External decision shifts: 3',
+        'Overlay on existing design: yes',
+        'Disclosed overlay: no',
+        '',
+        '### Live verification',
+        '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+        '|---|---|---|---|---|---|---|',
+        '| search-snippet-lead | search_snippet | verified_live | - | - | no | - |',
+        '| closed-otel-pr | pr_or_issue | verified_live | https://api.github.com/repos/example/spec/pulls/5059 | 200 | yes | state=closed merged=false draft=false |',
+        '| stale-branch-lib | repo_license | verified_live | https://api.github.com/repos/example/lib | 200 | no | default_branch=main checked_branch=master license.spdx_id=GPL-2.0 |',
+        '| vendor-timeout-doc | spec_or_doc | verified_live | https://example.org/doc | 504 | no | - |',
+        '',
+        '### Q4 Decision Attribution',
+        '| Decision | Changed | Origin | Unchanged Note | Evidence |',
+        '|---|---|---|---|---|',
+        '| Keep fail-closed token verification | no | prior art research | confirmed | RFC 7009 |',
+        '| Adopt RFC 7009 revocation endpoint status codes | yes | external primary source | - | RFC 7009 |',
+      ].join('\n'),
+    );
+
+    // 8a. Real `bin/gstack-autoplan prior-art check` rejects the Markdown plan with exit 3
+    const checkBad = runAutoplan(['prior-art', 'check', '--plan', badDeepPlan]);
+    expect(checkBad.status).toBe(3);
+    expect(checkBad.stdout).toContain('PRIOR_ART_CHECK: status=invalid tier=deep');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=SNIPPET_NOT_VERIFIED_LIVE');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=UNMERGED_PROPOSAL_CITED_AS_SPEC');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=MISSING_CLOSED_AT');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=NON_DEFAULT_BRANCH_LICENSE');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=INVALID_ORIGIN');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=MISSING_UNCHANGED_JUSTIFIED');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=HEADLINE_COUNT_MISMATCH');
+    expect(checkBad.stdout).toContain('PRIOR_ART_VIOLATION: code=UNDISCLOSED_OVERLAY');
+
+    // 8b. Real `bin/gstack-autoplan next` on Deep tier ALSO mechanically refuses before dispatching reviewers!
+    const badOut = path.join(TMP, 'bad-deep-next-run');
+    const nextBad = runAutoplan(['next', '--out', badOut, '--plan', badDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    expect(nextBad.status).toBe(3);
+    expect(nextBad.stderr).toContain('PLAN_SECTIONS_INVALID');
+    expect(nextBad.stdout).toContain('PRIOR_ART_VIOLATION: code=SNIPPET_NOT_VERIFIED_LIVE');
+    expect(nextBad.stdout).toContain('PRIOR_ART_VIOLATION: code=UNMERGED_PROPOSAL_CITED_AS_SPEC');
+
+    // 8c. Honest, fixed Deep Markdown plan passes both `prior-art check` AND `next`,
+    // while keeping honest `unmerged_proposal` and `failed_fetch` rows visibly surfaced!
+    const goodDeepPlan = writePlan(
+      'good-deep-prior-art-plan.md',
+      [
+        '# Session Revocation Engine',
+        '',
+        '## Implementation plan',
+        'Add a backend session revocation engine that rotates OAuth refresh tokens, enforces',
+        'signing-key expiry across PostgreSQL auth tables, and purges revoked credentials on',
+        'security events. Touches src/auth/revocation-worker.ts and src/db/migrations/042_revocations.sql.',
+        '',
+        '## Prior art & build-vs-reuse',
+        '',
+        'External decision shifts: 1',
+        '',
+        '### Live verification',
+        '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+        '|---|---|---|---|---|---|---|',
+        '| upstream-oauth-lib | repo_license | verified_live | https://api.github.com/repos/example/oauth | 200 | no | default_branch=main checked_branch=main license.spdx_id=Apache-2.0 |',
+        '| closed-otel-pr | pr_or_issue | unmerged_proposal | https://api.github.com/repos/example/spec/pulls/5059 | 200 | no | state=closed merged=false draft=false closed_at=2026-05-28 |',
+        '| vendor-timeout-doc | spec_or_doc | failed_fetch | https://example.org/doc | 504 | no | - |',
+        '',
+        '### Q4 Decision Attribution',
+        '| Decision | Changed | Origin | Unchanged Note | Evidence |',
+        '|---|---|---|---|---|',
+        '| Keep fail-closed token verification | no | brief/baseline | Unchanged (justified): RFC 7009 confirms baseline invariant | RFC 7009 |',
+        '| Adopt RFC 7009 revocation endpoint status codes | yes | external primary source | - | RFC 7009 |',
+      ].join('\n'),
+    );
+
+    const checkGood = runAutoplan(['prior-art', 'check', '--plan', goodDeepPlan]);
+    expect(checkGood.status, checkGood.stderr).toBe(0);
+    expect(checkGood.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep verified_rows=3 attribution_rows=2 external_shifts=1 unchanged=1 issues=0 surfaced_unverified=2');
+    expect(checkGood.stdout).toContain('PRIOR_ART_UNVERIFIED: closed-otel-pr (unmerged_proposal)');
+    expect(checkGood.stdout).toContain('PRIOR_ART_UNVERIFIED: vendor-timeout-doc (failed_fetch)');
+
+    const goodOut = path.join(TMP, 'good-deep-next-run');
+    const nextGood = runAutoplan(['next', '--out', goodOut, '--plan', goodDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    expect(nextGood.status, nextGood.stderr).toBe(0);
+    expect(nextGood.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep');
+    expect(nextGood.stdout).toContain('PRIOR_ART_UNVERIFIED: closed-otel-pr (unmerged_proposal)');
+    expect(nextGood.stdout).toContain('PRIOR_ART_UNVERIFIED: vendor-timeout-doc (failed_fetch)');
+    const runState = JSON.parse(fs.readFileSync(path.join(goodOut, 'run.json'), 'utf8'));
+    expect(runState.prior_art_check.status).toBe('ok');
+    expect(runState.prior_art_check.surfaced_unverified).toEqual([
+      'closed-otel-pr (unmerged_proposal)',
+      'vendor-timeout-doc (failed_fetch)',
+    ]);
+    const promptText = fs.readFileSync(path.join(goodOut, `${runState.phase_order[0]}-native-prompt.md`), 'utf8');
+    expect(promptText).toContain('SURFACED UNVERIFIED / FAILED SOURCES');
+    expect(promptText).toContain('vendor-timeout-doc (failed_fetch)');
+  });
+});
