@@ -327,10 +327,13 @@ function render(): number {
   const name = flag('--name');
   const diffBase = flag('--diff-base');
   if (renderManifest?.continuity_bounded_diff === true && diffBase) {
+    const rKey = readerKey(role, name);
+    const expectedDb = renderManifest.readers.find(x => x.reader === rKey)?.diff_base
+      ?? ((role === 'adversarial-native' || role === 'outside-voice') ? (renderManifest.bound_merge_base ?? renderManifest.diff_base) : renderManifest.diff_base);
     const reqDb = git(['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`])?.trim().toLowerCase();
-    const mfDb = git(['rev-parse', '--verify', '--quiet', `${renderManifest.diff_base}^{commit}`])?.trim().toLowerCase();
+    const mfDb = git(['rev-parse', '--verify', '--quiet', `${expectedDb}^{commit}`])?.trim().toLowerCase();
     if (!reqDb || !mfDb || reqDb !== mfDb) {
-      throw new BriefError(`continuity-bounded manifest diff_base mismatch on render (expected ${renderManifest.diff_base}, got ${diffBase}); start a fresh pass`);
+      throw new BriefError(`continuity-bounded manifest diff_base mismatch on render (expected ${expectedDb}, got ${diffBase}); start a fresh pass`);
     }
   }
   const rawChecklist = flag('--checklist');
@@ -589,17 +592,20 @@ function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: str
   return { head: res.head, tree: res.tree, mergeBase: res.mergeBase };
 }
 
-function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { backupFile?: string; removeNewOutDir?: boolean } = {}) {
+function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { removeNewOutDir?: boolean } = {}) {
   const outExistedBefore = fs.existsSync(outDir);
   const ledgerExistedBefore = fs.existsSync(ledgerPath);
-  const ledgerSizeBefore = ledgerExistedBefore ? fs.statSync(ledgerPath).size : 0;
   const briefsDir = path.join(outDir, 'briefs');
   const briefsExistedBefore = fs.existsSync(briefsDir);
-  const priorBriefEntries = briefsExistedBefore ? new Set(fs.readdirSync(briefsDir)) : null;
-  const backupPath = opts.backupFile && fs.existsSync(opts.backupFile) ? opts.backupFile : null;
-  const backupBytes = backupPath ? fs.readFileSync(backupPath) : null;
+  const priorBriefFiles = new Map<string, Buffer | null>();
+  if (briefsExistedBefore) {
+    for (const ent of fs.readdirSync(briefsDir, { withFileTypes: true })) {
+      const full = path.join(briefsDir, ent.name);
+      priorBriefFiles.set(ent.name, ent.isFile() ? fs.readFileSync(full) : null);
+    }
+  }
   return {
-    rollback() {
+    rollback(abortedReaders: readonly string[] = []) {
       try {
         if (opts.removeNewOutDir && !outExistedBefore) {
           fs.rmSync(outDir, { recursive: true, force: true });
@@ -607,23 +613,22 @@ function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { bac
         }
         if (!ledgerExistedBefore) {
           fs.rmSync(ledgerPath, { force: true });
-        } else if (fs.existsSync(ledgerPath)) {
+        } else if (abortedReaders.length > 0 && fs.existsSync(ledgerPath)) {
           withFileLock(canonicalPath(ledgerPath), () => {
-            if (fs.existsSync(ledgerPath) && fs.statSync(ledgerPath).size > ledgerSizeBefore) {
-              fs.truncateSync(ledgerPath, ledgerSizeBefore);
+            for (const reader of new Set(abortedReaders)) {
+              recordCancelled(ledgerPath, reader, 'render aborted before manifest update');
             }
           });
         }
         if (!briefsExistedBefore) {
           fs.rmSync(briefsDir, { recursive: true, force: true });
-        } else if (priorBriefEntries && fs.existsSync(briefsDir)) {
+        } else if (fs.existsSync(briefsDir)) {
           for (const ent of fs.readdirSync(briefsDir)) {
-            if (!priorBriefEntries.has(ent)) fs.rmSync(path.join(briefsDir, ent), { recursive: true, force: true });
+            if (!priorBriefFiles.has(ent)) fs.rmSync(path.join(briefsDir, ent), { recursive: true, force: true });
           }
-        }
-        if (backupPath && backupBytes !== null) {
-          fs.mkdirSync(path.dirname(backupPath), { recursive: true, mode: 0o700 });
-          fs.writeFileSync(backupPath, backupBytes, { mode: 0o600 });
+          for (const [name, bytes] of priorBriefFiles) {
+            if (bytes !== null) fs.writeFileSync(path.join(briefsDir, name), bytes, { mode: 0o600 });
+          }
         }
       } catch { /* best-effort rollback when an unadmitted or drifted render aborts */ }
     },
@@ -756,7 +761,7 @@ function pass(): number {
     if (m.next === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
     if (own.includes('--audit-only') && m.next !== 'audit') throw new BriefError(`${file} is a ${m.next} pass, not an audit-only pass; drop --audit-only`);
     const resumeRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
-    if (m.continuity_bounded_diff === true && base !== m.base) {
+    if (m.continuity_bounded_diff === true && base.trim().replace(/^origin\//, '') !== m.base.trim().replace(/^origin\//, '')) {
       throw new BriefError(`continuity-bounded manifest base mismatch on pass resume (expected ${m.base}, got ${base}); start a fresh pass`);
     }
     assertContinuityManifestPinned(m, resumeRoot, 'pass resume');
@@ -945,7 +950,7 @@ function pass(): number {
     m.bound_merge_base = continuityPin.plannedMb;
   }
   const renderSnap = snapshotRenderArtifacts(m.out, passLedger, { removeNewOutDir: true });
-  const cleanupUnadmittedOut = () => renderSnap.rollback();
+  const cleanupUnadmittedOut = () => renderSnap.rollback(m.readers.filter(r => r.state === 'rendered').map(r => r.reader));
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   try {
@@ -965,44 +970,44 @@ function pass(): number {
         }
       }
     }
+    if (needsRoundRecord) {
+      const resolveDiffSha = (ref: string) => git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim().toLowerCase() || ref.toLowerCase();
+      const resolvedDiffBase = resolveDiffSha(m.diff_base);
+      const readerDiffBases = [...new Set(m.readers.map(r => resolveDiffSha(r.diff_base ?? m.diff_base)))];
+      const admitted = recordDispatchedRound(root, process.env, {
+        out, passId: id, ledger: passLedger, merged: passMerged, base, diffBase: resolvedDiffBase, readerDiffBases,
+        ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb } : {}),
+        run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
+        hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
+      });
+      if (!admitted.ok) {
+        cleanupUnadmittedOut();
+        emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
+        process.stdout.write(admitted.gate.lines.join('\n') + '\n');
+        process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
+        return EXIT.refused;
+      }
+      admittedMode = admitted.gate.mode;
+      admittedSummary = admitted.gate.summary;
+      for (const l of admitted.gate.lines) {
+        if (!planLines.includes(l)) planLines.push(l);
+        if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
+      }
+      if (admitted.round) {
+        m.round_id = admitted.round.id;
+        m.bound_head = admitted.round.head;
+        m.bound_tree = admitted.round.tree;
+        if (admitted.round.read_only) m.read_only = true;
+        if (admitted.round.convergence_mode) m.convergence_mode = true;
+        if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
+        if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
+      }
+    } else if (continuityPin) {
+      assertContinuityPinned('pre-manifest-write');
+    }
   } catch (e) {
     cleanupUnadmittedOut();
     throw e;
-  }
-  if (needsRoundRecord) {
-    const resolveDiffSha = (ref: string) => git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim().toLowerCase() || ref.toLowerCase();
-    const resolvedDiffBase = resolveDiffSha(m.diff_base);
-    const readerDiffBases = [...new Set(m.readers.map(r => resolveDiffSha(r.diff_base ?? m.diff_base)))];
-    const admitted = recordDispatchedRound(root, process.env, {
-      out, passId: id, ledger: passLedger, merged: passMerged, base, diffBase: resolvedDiffBase, readerDiffBases,
-      ...(continuityPin ? { expectedHead: continuityPin.plannedHead, expectedTree: continuityPin.plannedTree, expectedMergeBase: continuityPin.plannedMb } : {}),
-      run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
-      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
-    });
-    if (!admitted.ok) {
-      cleanupUnadmittedOut();
-      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: admitted.gate.mode, snap: snapshotShadowSafe(admitted.gate.summary, { preserveSummaryStops: true }), hosted: hydratedPass.hosted });
-      process.stdout.write(admitted.gate.lines.join('\n') + '\n');
-      process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
-      return EXIT.refused;
-    }
-    admittedMode = admitted.gate.mode;
-    admittedSummary = admitted.gate.summary;
-    for (const l of admitted.gate.lines) {
-      if (!planLines.includes(l)) planLines.push(l);
-      if (!m.plan_lines.includes(l)) m.plan_lines.push(l);
-    }
-    if (admitted.round) {
-      m.round_id = admitted.round.id;
-      m.bound_head = admitted.round.head;
-      m.bound_tree = admitted.round.tree;
-      if (admitted.round.read_only) m.read_only = true;
-      if (admitted.round.convergence_mode) m.convergence_mode = true;
-      if (admitted.round.convergence_round) m.convergence_round = admitted.round.convergence_round;
-      if (admitted.round.convergence_r4_approval) m.convergence_r4_approval = admitted.round.convergence_r4_approval;
-    }
-  } else if (continuityPin) {
-    try { assertContinuityPinned('pre-manifest-write'); } catch (e) { cleanupUnadmittedOut(); throw e; }
   }
   writeManifest(file, m);
   emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
@@ -1068,7 +1073,7 @@ function passStep(cmd: string): number {
         }
       }
     } catch (e) {
-      stageSnap.rollback();
+      stageSnap.rollback(pending.filter(r => r.state === 'rendered').map(r => r.reader));
       throw e;
     }
     writeManifest(file, m);
@@ -1224,7 +1229,7 @@ function resumeStage(): number {
     process.stdout.write(`STAGE_RESUME: already_rendered reader=${r.reader} tree=${check.tree}\n${readerLine(m, r)}\n`);
     return EXIT.ok;
   }
-  const resumeSnap = snapshotRenderArtifacts(m.out, m.ledger, { backupFile: r.file });
+  const resumeSnap = snapshotRenderArtifacts(m.out, m.ledger);
   try {
     if (lastRenderIdx >= 0) {
       const inside = ledgerEvents.slice(lastRenderIdx + 1).filter(e => e.reader === r.reader);
@@ -1254,7 +1259,7 @@ function resumeStage(): number {
       }
     }
   } catch (e) {
-    resumeSnap.rollback();
+    resumeSnap.rollback(r.state === 'rendered' ? [r.reader] : []);
     throw e;
   }
   writeManifest(file, m);

@@ -3642,13 +3642,13 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, dispRound, resolveMb)).toBe(true);
       fx.logReview({ pass: 2, status: 'issues_found', converged: false, gate: 'fail', base: 'main', diff_base: mb, findings: [] });
       expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, dispRound, resolveMb)).toBe(false);
-      // 2c. Ruled-certifiable issues_found row (converged: false, gate not fail) passes when lastFix.ruled_certifiable === true
+      // 2c. Strict-clean-only narrowing: issues_found row (even with ruled_certifiable: true) fails closed for diff narrowing
       fs.unlinkSync(logAbs);
       fx.logReview({
         pass: 1, status: 'issues_found', converged: false, base: 'main', diff_base: mb,
         findings: [{ fingerprint: 'src/d.ts:1:ruled', severity: 'CRITICAL', blocking: true, action: 'open' }],
       });
-      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, { ...dispRound, ruled_certifiable: true }, resolveMb)).toBe(true);
+      expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, { ...dispRound, status: 'issues_found', ruled_certifiable: true }, resolveMb)).toBe(false);
       expect(predecessorReviewCoversMergeBase(fx.dir, fx.env, fx.state, logAbs, bid, snap, dispRound, resolveMb)).toBe(false);
     }
 
@@ -3762,7 +3762,7 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       expect(stopCount()).toBe(0);
     }
 
-    // 4. Existing ledger rollback: when pass() aborts after rendering into a pre-existing ledger, ledger is truncated back to exact pre-call bytes
+    // 4. Existing ledger rollback: when pass() aborts after rendering into a pre-existing ledger, pre-existing lines are preserved (no truncateSync) and each rendered reader gets a matching cancelled event
     {
       const fx = makeFixture('feat/ledger-trunc-v1');
       fx.commitFile('src/lt.ts', 'export const lt = 1;\n', 'feat: lt1');
@@ -3774,8 +3774,160 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
       fs.writeFileSync(extrasPath, JSON.stringify([{ name: 'missing-extra', prompt_file: path.join(outDir, 'no-such-prompt.md') }]) + '\n');
       const res = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', outDir, '--ledger', preLedger, '--extras', extrasPath, '--', '--base', 'main']);
       expect(res.status).not.toBe(0);
-      expect(fs.readFileSync(preLedger, 'utf8')).toBe(preContent);
+      const rawAfter = fs.readFileSync(preLedger, 'utf8');
+      expect(rawAfter.startsWith(preContent)).toBe(true);
+      const evs = rawAfter.trim().split('\n').map(l => JSON.parse(l));
+      const rendered = evs.filter((e: any) => e.event === 'rendered');
+      const cancelled = evs.filter((e: any) => e.event === 'cancelled');
+      expect(rendered.length).toBeGreaterThan(0);
+      for (const r of rendered) {
+        expect(cancelled.some((c: any) => c.reader === r.reader && c.rendered === r.sha256)).toBe(true);
+      }
       expect(fs.existsSync(path.join(outDir, 'pass-manifest.json'))).toBe(false);
+    }
+  }, 180_000);
+
+  test('Case 10l: derived --findings clean row with noted/fixed items narrows cleanly; ruled_certifiable certifies same-tree but fails closed on changed work; render() checks per-reader r.diff_base for uncovered voices; pass resume normalizes origin/; rollback restores sidecars without truncating shared ledger', () => {
+    // 1. E2E gstack-review-log --finish --findings with 1 INFORMATIONAL noted + 1 fixed item -> targeted_diff_review works (no hybrid-row rejection)
+    {
+      const fx = makeFixture('feat/derived-noted-v1');
+      fx.commitFile('src/dn.ts', 'export const dn = 1;\n', 'feat: dn1');
+      const predOut = path.join(mkTmp('cbc-dn-pred-'), 'p1');
+      expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      const findingsPath = path.join(fx.state, 'derived-noted-findings.jsonl');
+      fs.writeFileSync(findingsPath, [
+        JSON.stringify({ fingerprint: 'src/dn.ts:1:nit', severity: 'INFORMATIONAL', blocking: false, action: 'noted', summary: 'style note' }),
+        JSON.stringify({ fingerprint: 'src/dn.ts:1:fixed', severity: 'CRITICAL', blocking: true, action: 'fixed', summary: 'fixed before log' }),
+      ].join('\n') + '\n');
+      const st = fx.run('gstack-review-log', ['--start', 'review']);
+      expect(st.status, String(st.stderr)).toBe(0);
+      const payload = {
+        skill: 'review',
+        timestamp: new Date().toISOString(),
+        via: 'ship',
+        pass: 1,
+        review_scope: 'frozen',
+        completed: true,
+        converged: true,
+        status: 'clean',
+        base: 'main',
+      };
+      const fin = fx.run('gstack-review-log', [JSON.stringify(payload), '--finish', String(st.stdout).trim(), '--findings', findingsPath]);
+      expect(fin.status, String(fin.stderr)).toBe(0);
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-DERIVED-NOTED', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/derived-noted-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-DERIVED-NOTED', fromBranch: 'feat/derived-noted-v1', toBranch: 'feat/derived-noted-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/dn.ts', 'export const dn = 2;\n', 'fix: dn2');
+      const ev = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(ev.carried_history?.latest_review_covers_merge_base).toBe(true);
+      expect(ev.decision.review_action).toBe('targeted_diff_review');
+      expect(ev.decision.verified_diff_base).toBeTruthy();
+
+      // Tampering findings_file breaks SHA-256 -> fails closed cleanly
+      fs.appendFileSync(findingsPath, JSON.stringify({ fingerprint: 'src/dn.ts:1:tamper', severity: 'CRITICAL', blocking: true, action: 'open' }) + '\n');
+      const evTampered = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evTampered.carried_history?.latest_review_covers_merge_base).toBe(false);
+      expect(evTampered.decision.review_action).toBe('full_review_required');
+    }
+
+    // 2. Real ruled-dispositioned predecessor (gstack-approvals rule):
+    //    - same-tree rename certifies latest_certified=true & reuse_prior_review
+    //    - changed edit fails closed to full_review_required (strict-clean-only narrowing)
+    {
+      const fx = makeFixture('feat/ruled-pred-v1');
+      fx.commitFile('src/rp.ts', 'export const rp = 1;\n', 'feat: rp1');
+      const predOut = path.join(mkTmp('cbc-rp-pred-'), 'p1');
+      expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      fx.logReview({
+        pass: 1, status: 'issues_found', converged: false, base: 'main',
+        findings: [{ fingerprint: 'src/rp.ts:1:ruled-note', severity: 'CRITICAL', blocking: true, action: 'open', summary: 'waived by owner' }],
+      });
+      const ruledHead = fx.head();
+      const ruleRes = fx.run('gstack-approvals', [
+        'rule', '--finding', 'src/rp.ts:1:ruled-note', '--head', ruledHead,
+        '--reason', 'accepted for test', '--words', 'Owner ruled accepted', '--by', 'Test Owner',
+      ]);
+      expect(ruleRes.status, String(ruleRes.stderr)).toBe(0);
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-RULED-PRED', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/ruled-pred-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-RULED-PRED', fromBranch: 'feat/ruled-pred-v1', toBranch: 'feat/ruled-pred-v2', base: 'main' }).ok).toBe(true);
+      // 2a. Same-tree rename: latest_certified=true and reuse_verified_review!
+      const evSame = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evSame.status).toBe('verified_unchanged');
+      expect(evSame.carried_history?.latest_certified).toBe(true);
+      expect(evSame.decision.review_action).toBe('reuse_verified_review');
+      // 2b. Changed edit after ruled issues_found: fails closed to full_review_required!
+      fx.commitFile('src/rp.ts', 'export const rp = 2;\n', 'fix: rp2');
+      const evChanged = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!;
+      expect(evChanged.status).toBe('verified_changed');
+      expect(evChanged.carried_history?.latest_review_covers_merge_base).toBe(false);
+      expect(evChanged.decision.review_action).toBe('full_review_required');
+      expect(evChanged.decision.verified_diff_base).toBeUndefined();
+    }
+
+    // 3. Uncovered Step 11 voices on continuity-bounded manifest (r.diff_base=mergeBase while m.diff_base=snap.head):
+    //    - render --role outside-voice --diff-base <mergeBase> succeeds
+    //    - render --role outside-voice --diff-base <snap.head> refuses (cannot drop mergeBase..snap.head)
+    //    - pass resume with --base origin/main succeeds when manifest was created with --base main
+    //    - stage/resume rollback preserves existing shared ledger lines and restores overwritten briefs/outside-voice.diff
+    {
+      const fx = makeFixture('feat/voice-render-v1');
+      fx.commitFile('src/vr.ts', 'export const vr = 1;\n', 'feat: vr1');
+      const predOut = path.join(mkTmp('cbc-vr-pred-'), 'p1');
+      expect(fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', predOut, '--', '--base', 'main']).status).toBe(0);
+      // Log ONLY Step 9 review (NO Step 11 voices) -> voicesCovered=false -> voice r.diff_base = mergeBase!
+      fx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+      const snapHead = fx.head();
+      const mb = fx.git('merge-base', 'main', 'HEAD');
+      expect(recordTaskSnapshot(fx.dir, fx.env, { taskId: 'TASK-VOICE-RENDER', base: 'main' }).ok).toBe(true);
+      fx.git('checkout', '-qb', 'feat/voice-render-v2');
+      expect(recordTaskBranchTransition(fx.dir, fx.env, { taskId: 'TASK-VOICE-RENDER', fromBranch: 'feat/voice-render-v1', toBranch: 'feat/voice-render-v2', base: 'main' }).ok).toBe(true);
+      fx.commitFile('src/vr.ts', 'export const vr = 2;\n', 'fix: vr2');
+
+      const succOut = path.join(mkTmp('cbc-vr-succ-'), 'p2');
+      const dp = fx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p2', '--out', succOut, '--', '--base', 'main']);
+      expect(dp.status, String(dp.stderr)).toBe(0);
+      const mf = JSON.parse(fs.readFileSync(path.join(succOut, 'pass-manifest.json'), 'utf8'));
+      expect(mf.continuity_bounded_diff).toBe(true);
+      expect(mf.diff_base).toBe(snapHead);
+      const adv = mf.readers.find((r: any) => r.role === 'adversarial-native');
+      expect(adv?.diff_base).toBe(mb);
+
+      // 3a. render --role adversarial-native and --role outside-voice with full mergeBase SUCCEED
+      const rAdvFull = fx.run('gstack-review-dispatch', ['render', '--role', 'adversarial-native', '--diff-base', mb, '--out', succOut, '--base', 'main']);
+      expect(rAdvFull.status, String(rAdvFull.stderr)).toBe(0);
+      const rOvFull = fx.run('gstack-review-dispatch', ['render', '--role', 'outside-voice', '--diff-base', mb, '--out', succOut, '--base', 'main']);
+      expect(rOvFull.status, String(rOvFull.stderr)).toBe(0);
+      // 3b. render --role adversarial-native and --role outside-voice with narrowed snapHead REFUSE
+      const rAdvNarrow = fx.run('gstack-review-dispatch', ['render', '--role', 'adversarial-native', '--diff-base', snapHead, '--out', succOut, '--base', 'main']);
+      expect(rAdvNarrow.status).not.toBe(0);
+      expect(String(rAdvNarrow.stderr)).toContain('continuity-bounded manifest diff_base mismatch on render');
+      const rOvNarrow = fx.run('gstack-review-dispatch', ['render', '--role', 'outside-voice', '--diff-base', snapHead, '--out', succOut, '--base', 'main']);
+      expect(rOvNarrow.status).not.toBe(0);
+      expect(String(rOvNarrow.stderr)).toContain('continuity-bounded manifest diff_base mismatch on render');
+
+      // 3c. pass resume with --base origin/main succeeds when manifest has base='main'
+      const rOriginResume = fx.run('gstack-review-dispatch', ['pass', '--base', 'origin/main', '--pass', 'p2', '--out', succOut, '--', '--base', 'origin/main']);
+      expect(rOriginResume.status, String(rOriginResume.stderr)).toBe(0);
+      expect(String(rOriginResume.stdout)).toContain('resumed');
+
+      // 3d. Existing shared ledger lines & briefs/outside-voice.diff survive an aborted pass/stage (no truncateSync)
+      const briefsDir = path.join(succOut, 'briefs');
+      fs.mkdirSync(briefsDir, { recursive: true });
+      const sidecar = path.join(briefsDir, 'outside-voice.diff');
+      fs.writeFileSync(sidecar, 'ORIGINAL-DIFF-BYTES\n');
+      const ledgerPath = path.join(succOut, 'review-ledger.jsonl');
+      const beforeLedger = fs.readFileSync(ledgerPath, 'utf8');
+      const concurrentMarker = JSON.stringify({ event: 'note', concurrent: 'keep-me' }) + '\n';
+      fs.appendFileSync(ledgerPath, concurrentMarker);
+      // Trigger a post-gate continuity failure on stage (dirty file) and verify concurrent ledger line + sidecar are preserved intact
+      fs.writeFileSync(path.join(fx.dir, 'src/vr.ts'), 'export const vr = 999;\n');
+      const stFail = fx.run('gstack-review-dispatch', ['stage', '--manifest', path.join(succOut, 'pass-manifest.json'), '--stage', 'voices']);
+      expect(stFail.status).not.toBe(0);
+      expect(fs.readFileSync(sidecar, 'utf8')).toBe('ORIGINAL-DIFF-BYTES\n');
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toContain(beforeLedger);
+      expect(fs.readFileSync(ledgerPath, 'utf8')).toContain(concurrentMarker);
+      fx.git('checkout', '--', 'src/vr.ts');
     }
   }, 180_000);
 });

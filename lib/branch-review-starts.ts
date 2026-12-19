@@ -134,11 +134,13 @@ export function hasUnlocatedVoiceBlocker(
   findingsCtx?: { stateRoot: string; cwd: string },
 ): boolean {
   let row = rawRow;
+  let hydratedFromFile = false;
   if (row.findings_file != null || row.findings_sha256 != null) {
     if (!findingsCtx) return true;
     const hydrated = resolveRowFindingsIfDerived(row, findingsCtx);
     if (hydrated.failed) return true;
     row = hydrated.row;
+    hydratedFromFile = true;
   }
   if (rowHasAnonymousOpenBlocker(row, outsideDiff)) return true;
   if (row.findings !== undefined && row.findings !== null && !Array.isArray(row.findings) && typeof row.findings !== 'number') return true;
@@ -171,14 +173,14 @@ export function hasUnlocatedVoiceBlocker(
         if (!(fixed !== undefined && fixed >= row.findings) && !allowedCleanScalar) return true;
       }
     }
-    if (clean || isDerived) {
+    if (!hydratedFromFile && (clean || isDerived)) {
       const cleanRow = stripNullVoiceCounts(row);
       if (clean && !isDerived && rawSt === 'completed' && typeof cleanRow.findings !== 'number') cleanRow.status = 'clean';
       if (!resolveAuthoritativeRowFindings(cleanRow, findingsCtx?.stateRoot ?? '', findingsCtx?.cwd ?? '').ok) return true;
     }
     return false;
   }
-  if (isDerived && row.findings_file == null && row.findings_sha256 == null) {
+  if (!hydratedFromFile && isDerived && row.findings_file == null && row.findings_sha256 == null) {
     if (!resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), '', '').ok) return true;
   }
   let openTotal = 0;
@@ -1006,10 +1008,10 @@ export function predecessorReviewCoversMergeBase(
   logAbs: string,
   branchIdHex: string,
   snap: { head: string; tree: string; merge_base: string },
-  lastFix: { source: string; head: string; tree: string; base?: string; diff_base?: string; reader_diff_bases?: readonly string[]; completed_at?: string; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
+  lastFix: { source: string; status?: string; head: string; tree: string; base?: string; diff_base?: string; reader_diff_bases?: readonly string[]; completed_at?: string; out?: string; round_kind?: string; ruled_certifiable?: true } | undefined,
   resolveBaseMb: (base: string, head: string) => string | null,
 ): boolean {
-  if (!lastFix || lastFix.source !== 'dispatch' || lastFix.round_kind === 'scoped' || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
+  if (!lastFix || lastFix.source !== 'dispatch' || lastFix.round_kind === 'scoped' || (lastFix.status !== undefined && lastFix.status !== 'clean') || lastFix.head !== snap.head || lastFix.tree !== snap.tree) return false;
   if (typeof lastFix.completed_at !== 'string' || !lastFix.completed_at.trim()) return false;
   const snapMb = typeof snap.merge_base === 'string' && SHA40_RE.test(snap.merge_base.trim()) ? snap.merge_base.trim().toLowerCase() : '';
   if (!snapMb) return false;
@@ -1054,22 +1056,22 @@ export function predecessorReviewCoversMergeBase(
     const sw = typeof rb?.start_wtree === 'string' ? rb.start_wtree.toLowerCase() : '';
     const ew = typeof rb?.end_wtree === 'string' ? rb.end_wtree.toLowerCase() : '';
     if (rt !== snap.tree) continue;
-    let effectiveRow = row;
-    let findingsFailed = false;
-    if (row.status_source === 'derived' || (row.findings_file !== undefined && row.findings_file !== null) || (row.findings_sha256 !== undefined && row.findings_sha256 !== null)) {
-      const resolvedFile = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
-      if (resolvedFile.ok && resolvedFile.findings.length > 0) effectiveRow = { ...row, findings: resolvedFile.findings };
-      else if (!resolvedFile.ok) findingsFailed = true;
-    } else if (typeof row.findings === 'number') {
-      const resolvedScalar = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
-      if (!resolvedScalar.ok || resolvedScalar.findings.length > 0) findingsFailed = true;
-    }
+    const hydrated = resolveRowFindingsIfDerived(row, { stateRoot, cwd });
+    const effectiveRow = hydrated.row;
     const st = typeof effectiveRow.status === 'string' ? effectiveRow.status.trim().toLowerCase() : '';
     const gt = typeof effectiveRow.gate === 'string' ? effectiveRow.gate.trim().toLowerCase() : '';
     const rbState = typeof rb?.state === 'string' ? rb.state.trim().toLowerCase() : '';
-    const isRuledIssues = st === 'issues_found' && lastFix.ruled_certifiable === true && (rbState === 'verified' || rbState === 'incomplete');
-    const isCleanRow = (st === 'clean' || st === 'passed') && effectiveRow.converged === true && rbState === 'verified' && !findingsFailed && !hasUnlocatedVoiceBlocker(effectiveRow, undefined, { stateRoot, cwd }) && rowOpenBlockers(effectiveRow).length === 0;
-    const validRow = effectiveRow.completed === true && effectiveRow.dirty !== true && sw === snap.tree && ew === snap.tree && gt !== 'fail' && gt !== 'failed' && (isCleanRow || isRuledIssues);
+    const validRow = !hydrated.failed
+      && effectiveRow.completed === true
+      && effectiveRow.dirty !== true
+      && effectiveRow.converged === true
+      && rbState === 'verified'
+      && sw === snap.tree
+      && ew === snap.tree
+      && (st === 'clean' || st === 'passed')
+      && gt !== 'fail' && gt !== 'failed'
+      && !hasUnlocatedVoiceBlocker(row, undefined, { stateRoot, cwd })
+      && rowOpenBlockers(effectiveRow).length === 0;
     if (!validRow) {
       matched = null;
       continue;
