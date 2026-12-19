@@ -202,7 +202,7 @@ unpushed head is `QUEUE_RECEIPT_STALE` to the queue.
 <a id="push-line"></a>
 ### The push line: `PUSH:`
 
-Step 17's `gstack-ship-release push` (early or final) always ends with exactly
+Step 17's `gstack-ship-release push` (early or final — run by an interactive session or the parent, never inside an unattended `GSTACK_SESSION_KIND=unattended` run, where it refuses with `PUSH_REFUSED`, exit 3, alongside `gstack-post pr-create` and `gstack-greptile-early`) always ends with exactly
 one line saying whether the branch reached the remote, so a parent, a report or
 an outside probe can tell that `/gstack-ship` pushed without looking for a
 `git push` call:
@@ -319,7 +319,7 @@ missing voice never reads as converged or as an unavailable Codex CLI.
 ### The carry across a base merge or a test-only fix
 
 When the parent merges the base in or fixes a test after the receipt was
-written, it pushes that commit with `gstack-ship-release push --branch <branch-name> --early`
+written, it pushes that commit from its own non-unattended shell with `gstack-ship-release push --branch <branch-name> --early`
 (carry refuses an unpushed HEAD, `--dry-run` included), then runs
 `gstack-ship-receipt carry --pr <n> --base <base> --dry-run` instead of another
 /gstack-ship; on `CARRY: would carry` it commits and pushes any fix the same way, waits with
