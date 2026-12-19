@@ -12,8 +12,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from './bun-isolation';
-import { extractImplementationPlan } from '../bin/gstack-autoplan-snapshot';
-import { crossfirePromptBlock, stripPriorArtSection, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
+import { crossfirePromptBlock, nextFence, stripPriorArtSection, type CrossfirePlan, type SeatId } from './autoplan-crossfire';
 import { priorArtReviewPrompt, type PriorArtBudgetSummary, type PriorArtCheckSummary, type PriorArtPlan } from './autoplan-prior-art';
 import { detectDocsOnly, readScopeMarker, scopeMarker, scopeTokens, type ScopeFlags, type UiEvidence } from './autoplan-scope';
 import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
@@ -75,7 +74,11 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   const enables = flags.ui === true || m.ui === true || developerTool || agentPrimary;
   const planText = fs.readFileSync(activePlan, 'utf8');
   const docsOnlySource: ScopeSource = flags.docsOnly ? 'flag' : m.docsOnly ? 'marker' : 'detected';
-  const implText = (() => { try { return extractImplementationPlan(planText); } catch { return extractHeading(planText, 'Implementation plan') ?? planText; } })();
+  const implText = (() => {
+    const ls = planText.split(/\r?\n/); let f: string | null = null, s = -1, e = ls.length;
+    for (let i = 0; i < ls.length; i++) { const p = f; f = nextFence(ls[i]!, f); if (p || f) continue; if (s < 0 && /^## Implementation plan\s*$/i.test(ls[i]!)) s = i + 1; else if (s >= 0 && /^## Review record\b/i.test(ls[i]!)) { e = i; break; } }
+    return s >= 0 ? ls.slice(s, e).join('\n') : (extractHeading(planText, 'Implementation plan') ?? planText);
+  })();
   const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(stripPriorArtSection(implText), cwd).docsOnly);
   return {
     ui: flags.ui ?? m.ui ?? detected.uiRequired, dx: flags.dx ?? m.dx ?? detected.dxRequired,

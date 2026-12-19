@@ -41,7 +41,7 @@ import { resultLine } from './result-codes';
 const PRIOR_ART_FILE = 'prior-art.json';
 const TERMINAL_STATUSES = new Set<RunState['status']>(['complete', 'reviewed', 'gate_pending', 'amend_pending', 'incomplete', 'refused', 'interrupted']);
 const VALID_TIERS = new Set<PriorArtTier>(['skip', 'standard', 'deep']);
-const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|live[\s-]+verification\b|live[\s-]+status\b|contrary[\s-]+evidence\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|prior[\s-]+art[\s-]+(?:budget|sources?|candidates?|licen[cs]es?|reuse)\b|local[\s-]+reuse\b)/i;
+const PRIOR_ART_SUB_RE = /^(?:q[1-5]\b|prior[\s-]+art\b|build[\s-]+vs[\s-]+reuse\b|reuse\b|candidates?\b|live[\s-]+verification\b|verification\b|live[\s-]+status\b|contrary\b|attribution\b|decision[\s-]+attribution\b|decision[\s-]+shifts?\b|stop[\s-]+rule\b|budget\b|sources?\b|licen[cs]es?\b|local[\s-]+reuse\b)/i;
 const ESCAPED_PIPE = '\u0000PIPE\u0000';
 
 function normHeadingTitle(raw: string): string {
