@@ -783,3 +783,251 @@ describe('change-metrics: CLI subcommand and poisoned ambient GIT_DIR isolation'
     expect(dirRes.ok).toBe(false);
   });
 });
+
+describe('change-metrics: Pass 1 review hardening regressions', () => {
+  test('rejects empty-host, dot-host, empty-IPv6, and backslash-host URLs in canonicalRepoIdentity', () => {
+    expect(canonicalRepoIdentity('https:///local/secret')).toBeNull();
+    expect(canonicalRepoIdentity('git@:local/secret')).toBeNull();
+    expect(canonicalRepoIdentity('https://:443/local/secret')).toBeNull();
+    expect(canonicalRepoIdentity('https://../acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('https://./acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('https://[]/acme/widget')).toBeNull();
+    expect(canonicalRepoIdentity('https://a\\b/acme/widget')).toBeNull();
+  });
+
+  test('ignores poisoned GIT_CONFIG, GIT_CONFIG_GLOBAL, and GIT_CONFIG_PARAMETERS when inferring repo origin', () => {
+    const state = mkTmp('gstack-cm-gitcfg-state-');
+    const repoDir = makeGitRepo('https://github.com/acme/widget.git');
+    const cfgDir = mkTmp('gstack-cm-gitcfg-');
+    const poisonCfg = path.join(cfgDir, 'gitconfig');
+    fs.writeFileSync(poisonCfg, '[remote "origin"]\n\turl = https://gitlab.com/evil/hijack.git\n', 'utf8');
+
+    const res = computeChangeMetrics([baseAttempt()], {
+      cwd: repoDir,
+      env: makeEnv(state, {
+        GIT_CONFIG: poisonCfg,
+        GIT_CONFIG_GLOBAL: poisonCfg,
+        GIT_CONFIG_SYSTEM: poisonCfg,
+        GIT_CONFIG_PARAMETERS: "'remote.origin.url=https://gitlab.com/evil/hijack.git'",
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'remote.origin.url',
+        GIT_CONFIG_VALUE_0: 'https://gitlab.com/evil/hijack.git',
+        GIT_TERMINAL_PROMPT: '1',
+      }),
+      nowMs: NOW_MS,
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.report.repo).toBe(REPO);
+  });
+
+  test('handles pr_number:null shadow rows safely: attributes unique branch without foreign PR, ignores when foreign PR exists in file', () => {
+    const state = mkTmp('gstack-cm-nullpr-');
+    const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
+    writeShadowRows(bucket, 'feat/unique-null', [
+      {
+        recorded_at_utc: '2026-12-01T10:20:00.000Z',
+        round_index: 2,
+        lineage: { repo: 'https://github.com/acme/widget.git', pr_number: null, branch: 'feat/unique-null' },
+        cost: { decision_point_cumulative_list_usd: 6.5 },
+      },
+    ]);
+    writeShadowRows(bucket, 'feat/reused-single-query', [
+      {
+        recorded_at_utc: '2026-12-01T10:05:00.000Z',
+        completed_rounds: 8,
+        lineage: { repo: 'acme-widget', pr_number: null, branch: 'feat/reused-single-query' },
+        cost: { decision_point_cumulative_list_usd: 88.0 },
+      },
+      {
+        recorded_at_utc: '2026-12-01T10:10:00.000Z',
+        completed_rounds: 9,
+        lineage: { repo: 'acme-widget', pr_number: 42, branch: 'feat/reused-single-query' },
+        cost: { decision_point_cumulative_list_usd: 92.0 },
+      },
+      {
+        recorded_at_utc: '2026-12-01T10:30:00.000Z',
+        completed_rounds: 1,
+        lineage: { repo: 'acme-widget', pr_number: 99, branch: 'feat/reused-single-query' },
+        cost: { decision_point_cumulative_list_usd: 4.5 },
+      },
+    ]);
+
+    const uniqueRes = computeChangeMetrics([
+      baseAttempt({ pr_number: 50, branch: 'feat/unique-null', review_rounds: null, cost_usd: null }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+    expect(uniqueRes.ok).toBe(true);
+    if (uniqueRes.ok) {
+      expect(uniqueRes.report.objectives[0]!.review_rounds).toBe(2);
+      expect(uniqueRes.report.objectives[0]!.cost_usd).toBe(6.5);
+    }
+
+    const reusedRes = computeChangeMetrics([
+      baseAttempt({ pr_number: 99, branch: 'feat/reused-single-query', review_rounds: null, cost_usd: null }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+    expect(reusedRes.ok).toBe(true);
+    if (reusedRes.ok) {
+      expect(reusedRes.report.objectives[0]!.review_rounds).toBe(1);
+      expect(reusedRes.report.objectives[0]!.cost_usd).toBe(4.5);
+      expect(reusedRes.report.objectives[0]!.shadow_rows_read).toBe(1);
+    }
+  });
+
+  test('fails closed on shadow cost for multi_pr_shared_thread, shared thread_id, parse_errors, and shadow predecessor markers', () => {
+    const state = mkTmp('gstack-cm-cost-guard-');
+    const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
+    writeShadowRows(bucket, 'feat/shared-flag', [
+      { completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 1, branch: 'feat/shared-flag', multi_pr_shared_thread: true }, cost: { decision_point_cumulative_list_usd: 120 } },
+    ]);
+    writeShadowRows(bucket, 'feat/parse-err', [
+      { completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 2, branch: 'feat/parse-err' }, cost: { decision_point_cumulative_list_usd: 15, parse_errors: ['bad_env'] } },
+    ]);
+    writeShadowRows(bucket, 'feat/shadow-pred', [
+      { completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 3, branch: 'feat/shadow-pred', predecessor_count: 1, supersedes_pr: '#0' }, cost: { decision_point_cumulative_list_usd: 40 } },
+    ]);
+    writeShadowRows(bucket, 'feat/tid-a', [
+      { completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 4, branch: 'feat/tid-a', thread_id: 'thr-shared-1' }, cost: { decision_point_cumulative_list_usd: 30 } },
+    ]);
+    writeShadowRows(bucket, 'feat/tid-b', [
+      { completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 5, branch: 'feat/tid-b', thread_id: 'thr-shared-1' }, cost: { decision_point_cumulative_list_usd: 50 } },
+    ]);
+
+    const res = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'feat/shared-flag', review_rounds: null, cost_usd: null }),
+      baseAttempt({ pr_number: 2, branch: 'feat/parse-err', review_rounds: null, cost_usd: null }),
+      baseAttempt({ pr_number: 3, branch: 'feat/shadow-pred', review_rounds: null, cost_usd: null }),
+      baseAttempt({ pr_number: 4, branch: 'feat/tid-a', review_rounds: null, cost_usd: null }),
+      baseAttempt({ pr_number: 5, branch: 'feat/tid-b', review_rounds: null, cost_usd: null }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      for (const o of res.report.objectives) expect(o.cost_usd).toBeNull();
+      expect(res.report.summary.per_objective_cost_usd.observed_count).toBe(0);
+      expect(res.report.summary.per_objective_cost_usd.total_usd).toBeNull();
+    }
+  });
+
+  test('validates non-terminal predecessor state and predecessor close/revert timestamps against terminal endMs', () => {
+    const state = mkTmp('gstack-cm-pred-state-');
+    const env = makeEnv(state);
+
+    expect(computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'open', closed_or_merged_at_utc: null }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'open', closed_or_merged_at_utc: null }),
+    ], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
+
+    expect(computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'open', closed_or_merged_at_utc: null }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged' }),
+    ], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
+
+    expect(computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'merged', reverted_at_utc: null }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'closed' }),
+    ], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
+
+    expect(computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'closed', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: '2026-12-01T12:00:00.000Z' }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged', created_at_utc: '2026-12-01T10:30:00.000Z', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z' }),
+    ], { repo: REPO, env, nowMs: NOW_MS }).ok).toBe(false);
+
+    const revertedChain = computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', state: 'merged', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: '2026-12-01T10:20:00.000Z', reverted_at_utc: '2026-12-01T10:30:00.000Z' }),
+      baseAttempt({ pr_number: 2, branch: 'b2', predecessor_pr: 1, state: 'merged', created_at_utc: '2026-12-01T10:35:00.000Z', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z' }),
+    ], { repo: REPO, env, nowMs: NOW_MS });
+    expect(revertedChain.ok).toBe(true);
+    if (revertedChain.ok) expect(revertedChain.report.objectives[0]!.outcome).toBe('merged');
+  });
+
+  test('enforces nowMs causality on resolved attempts and shadow recorded_at_utc, plus negative validation and overflow guards', () => {
+    const state = mkTmp('gstack-cm-causality-');
+    const bucket = seedBucketIdentity(state, 'acme-widget', REPO);
+    const earlyNow = Date.parse('2026-12-01T10:30:00.000Z');
+    writeShadowRows(bucket, 'feat/causal', [
+      { recorded_at_utc: '2026-12-01T10:20:00.000Z', completed_rounds: 1, lineage: { repo: 'acme-widget', pr_number: 60, branch: 'feat/causal' }, cost: { decision_point_cumulative_list_usd: 5 } },
+      { recorded_at_utc: '2026-12-01T15:00:00.000Z', completed_rounds: 9, lineage: { repo: 'acme-widget', pr_number: 60, branch: 'feat/causal' }, cost: { decision_point_cumulative_list_usd: 99 } },
+      { recorded_at_utc: 'not-a-date', completed_rounds: 7, lineage: { repo: 'acme-widget', pr_number: 60, branch: 'feat/causal' }, cost: { decision_point_cumulative_list_usd: 77 } },
+    ]);
+
+    const causalOpen = computeChangeMetrics([
+      baseAttempt({ pr_number: 60, branch: 'feat/causal', state: 'open', created_at_utc: '2026-12-01T10:00:00.000Z', closed_or_merged_at_utc: null, review_rounds: null, cost_usd: null }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: earlyNow });
+    expect(causalOpen.ok).toBe(true);
+    if (causalOpen.ok) {
+      expect(causalOpen.report.objectives[0]!.review_rounds).toBe(1);
+      expect(causalOpen.report.objectives[0]!.cost_usd).toBe(5);
+      expect(causalOpen.report.objectives[0]!.shadow_rows_read).toBe(1);
+    }
+
+    expect(computeChangeMetrics([baseAttempt({ closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z' })], { repo: REPO, env: makeEnv(state), nowMs: earlyNow }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt({ closed_or_merged_at_utc: '2026-12-01T10:20:00.000Z', reverted_at_utc: '2026-12-01T11:00:00.000Z' })], { repo: REPO, env: makeEnv(state), nowMs: earlyNow }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt()], { repo: REPO, env: makeEnv(state), nowMs: 1e20 }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt({ pr_number: 10 }), baseAttempt({ pr_number: 10, branch: 'b2' })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt({ state: 'open', closed_or_merged_at_utc: '2026-12-01T11:00:00.000Z' })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt({ active_intervals: [{ start_utc: '2026-12-01T10:30:00.000Z', end_utc: '2026-12-01T10:20:00.000Z' }] })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt({ predecessor_branch: 'feat/missing' })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
+    expect(computeChangeMetrics([baseAttempt({ cost_usd: 1e305 })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
+    expect(computeChangeMetrics([
+      baseAttempt({ pr_number: 1, branch: 'b1', cost_usd: 1e302 }),
+      baseAttempt({ pr_number: 2, branch: 'b2', cost_usd: 1e302 }),
+    ], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS }).ok).toBe(false);
+
+    const partial = computeChangeMetrics([baseAttempt({ mechanical_wait_intervals: undefined })], { repo: REPO, env: makeEnv(state), nowMs: NOW_MS });
+    expect(partial.ok).toBe(true);
+    if (partial.ok) {
+      expect(partial.report.objectives[0]!.active_execution_union_s).toBe(1200);
+      expect(partial.report.objectives[0]!.measured_mechanical_wait_s).toBeNull();
+      expect(partial.report.objectives[0]!.unexplained_gap_s).toBeNull();
+      expect(partial.report.objectives[0]!.observation_status).toBe('incomplete');
+    }
+  });
+
+  test('fails closed on duplicate .repo-identity buckets, unsafe active .jsonl beside valid .jsonl.1, relative inputPath, and duplicate CLI flags', () => {
+    const dupState = mkTmp('gstack-cm-dup-bucket-');
+    const b1 = seedBucketIdentity(dupState, 'acme-a', REPO);
+    const b2 = seedBucketIdentity(dupState, 'acme-b', REPO);
+    writeShadowRows(b1, 'feat/alpha', [{ completed_rounds: 3, lineage: { repo: 'acme-a', pr_number: 10, branch: 'feat/alpha' } }]);
+    writeShadowRows(b2, 'feat/alpha', [{ completed_rounds: 3, lineage: { repo: 'acme-b', pr_number: 10, branch: 'feat/alpha' } }]);
+    const dupRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(dupState), nowMs: NOW_MS });
+    expect(dupRes.ok).toBe(true);
+    if (dupRes.ok) expect(dupRes.report.objectives[0]!.shadow_rows_read).toBe(0);
+
+    const bigState = mkTmp('gstack-cm-big-shadow-');
+    const bigBucket = seedBucketIdentity(bigState, 'acme-widget', REPO);
+    writeShadowRows(bigBucket, 'feat/alpha', [{ completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' }, cost: { decision_point_cumulative_list_usd: 10 } }], '.jsonl.1');
+    fs.writeFileSync(path.join(bigBucket, 'convergence-shadow', `${branchKey('feat/alpha')}.jsonl`), Buffer.alloc(4 * 1024 * 1024 + 16, 0x20));
+    const bigRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(bigState), nowMs: NOW_MS });
+    expect(bigRes.ok).toBe(true);
+    if (bigRes.ok) {
+      expect(bigRes.report.objectives[0]!.review_rounds).toBeNull();
+      expect(bigRes.report.objectives[0]!.cost_usd).toBeNull();
+      expect(bigRes.report.objectives[0]!.shadow_rows_read).toBe(0);
+    }
+
+    if (process.platform !== 'win32') {
+      const symState = mkTmp('gstack-cm-sym-active-');
+      const outside = mkTmp('gstack-cm-sym-ext-');
+      const symBucket = seedBucketIdentity(symState, 'acme-widget', REPO);
+      writeShadowRows(symBucket, 'feat/alpha', [{ completed_rounds: 2, lineage: { repo: 'acme-widget', pr_number: 10, branch: 'feat/alpha' }, cost: { decision_point_cumulative_list_usd: 10 } }], '.jsonl.1');
+      const extFile = path.join(outside, 'ext.jsonl');
+      fs.writeFileSync(extFile, '{}\n');
+      fs.symlinkSync(extFile, path.join(symBucket, 'convergence-shadow', `${branchKey('feat/alpha')}.jsonl`));
+      const symRes = computeChangeMetrics([baseAttempt({ review_rounds: null, cost_usd: null })], { repo: REPO, env: makeEnv(symState), nowMs: NOW_MS });
+      expect(symRes.ok).toBe(true);
+      if (symRes.ok) {
+        expect(symRes.report.objectives[0]!.review_rounds).toBeNull();
+        expect(symRes.report.objectives[0]!.shadow_rows_read).toBe(0);
+      }
+    }
+
+    const subDir = mkTmp('gstack-cm-rel-');
+    fs.writeFileSync(path.join(subDir, 'attempts.json'), JSON.stringify([baseAttempt()]), 'utf8');
+    const relRes = computeChangeMetricsFromFile(subDir, makeEnv(dupState), { inputPath: 'attempts.json', repo: REPO, nowMs: NOW_MS });
+    expect(relRes.ok).toBe(true);
+
+    const f = path.join(subDir, 'attempts.json');
+    expect(runCli(['metrics', '--input', '--json', '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.refused);
+    expect(runCli(['metrics', '--input', f, '--input', f, '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.usage);
+    expect(runCli(['metrics', '--input', f, '--repo', REPO, '--repo', REPO], subDir, makeEnv(dupState)).status).toBe(EXIT.usage);
+  });
+});

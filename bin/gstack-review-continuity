@@ -68,18 +68,16 @@ function main(): number {
   };
   const json = has('--json');
   if (cmd === 'metrics') {
-    let input: string | undefined, repo: string | undefined;
+    let input: string | undefined, repo: string | undefined, mJson = false;
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i]!;
-      if (a === '--json') continue;
-      if (a === '--input' && i + 1 < rest.length) input = rest[++i];
-      else if (a === '--repo' && i + 1 < rest.length) repo = rest[++i];
-      else { process.stderr.write(`gstack-review-continuity metrics: unsupported arg '${a}'\n`); return EXIT.usage; }
+      if (a === '--json') mJson = true; else if (a === '--input' && input === undefined && i + 1 < rest.length) input = rest[++i];
+      else if (a === '--repo' && repo === undefined && i + 1 < rest.length) repo = rest[++i]; else { process.stderr.write(`gstack-review-continuity metrics: unsupported arg '${a}'\n`); return EXIT.usage; }
     }
     if (!input) { process.stderr.write('gstack-review-continuity metrics: --input <file> is required\n'); return EXIT.usage; }
     const res = computeChangeMetricsFromFile(process.cwd(), process.env, { inputPath: input, repo });
     if (!res.ok) { process.stderr.write(`gstack-review-continuity metrics: ${res.error}\n`); return EXIT.refused; }
-    process.stdout.write(json ? JSON.stringify(res.report, null, 2) + '\n' : formatChangeMetricsLine(res.report) + '\n'); return EXIT.ok;
+    process.stdout.write((mJson ? JSON.stringify(res.report, null, 2) : formatChangeMetricsLine(res.report)) + '\n'); return EXIT.ok;
   }
   const root = repoRoot();
   if (!root) {
