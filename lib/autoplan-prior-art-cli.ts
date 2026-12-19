@@ -391,7 +391,7 @@ function syncRunState(outDir: string, patch: { runtime?: PriorArtBudgetSummary; 
   writeState(state);
 }
 
-interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan; sessionKind?: string }
+interface ClassifyPlanOpts { kind?: AutoplanKind; planHeading?: string; base?: string; docsOnly?: boolean; existingPriorArt?: PriorArtPlan; sessionKind?: string; outDir?: string }
 
 function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { planText: string; priorArt: PriorArtPlan } {
   const abs = path.resolve(planFile);
@@ -413,8 +413,8 @@ function classifyPlanFile(planFile: string, opts: ClassifyPlanOpts = {}): { plan
     const lean = leanMode({ kind: opts.kind, base: opts.base, sessionKind: opts.sessionKind ?? 'unattended', env: process.env });
     let diffText: string | undefined, changedFiles: string[] | undefined;
     if (opts.base || lean) {
-      const draft = captureDraft(process.cwd(), tmpDir, tmpDir, opts.base ?? lean?.base);
-      if (opts.base && draft.none) throw new RunError('PLAN_SECTIONS_INVALID', `--base ${opts.base}: ${draft.none}`, 3);
+      const draft = captureDraft(process.cwd(), tmpDir, opts.outDir && fs.existsSync(opts.outDir) ? opts.outDir : tmpDir, opts.base ?? lean?.base);
+      if (opts.base && draft.none && !/^no code changes against /i.test(draft.none)) throw new RunError('PLAN_SECTIONS_INVALID', `--base ${opts.base}: ${draft.none}`, 3);
       if (draft.sha256) { diffText = fs.readFileSync(path.join(tmpDir, 'draft.diff'), 'utf8'); changedFiles = draft.files; }
     }
     const crossfire = planCrossfire({
@@ -540,6 +540,7 @@ function handlePriorArtInit(parsed: ParsedPriorArtFlags, outDir: string, json: b
     docsOnly: parsed.bools.has('--docs-only'),
     existingPriorArt: existingState?.prior_art,
     sessionKind,
+    outDir,
   });
   const tracker = new PriorArtBudgetTracker(priorArt.tier, { ceilings: priorArt.ceilings });
   writeSnapshot(outDir, tracker.toSnapshot());
@@ -611,6 +612,7 @@ function handlePriorArtCheck(parsed: ParsedPriorArtFlags, outDir: string | undef
     docsOnly: parsed.bools.has('--docs-only'),
     existingPriorArt: existingState?.prior_art,
     sessionKind,
+    outDir,
   });
   const check = inspectPlanPriorArt(planText, priorArt);
   if (outDir) syncRunState(outDir, { check, checkPlanFile: planFile });

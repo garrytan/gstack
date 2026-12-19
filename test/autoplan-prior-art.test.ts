@@ -1352,5 +1352,20 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
       '## Review record',
     ].join('\n');
     expect(inspectPlanPriorArt(unchangedNoPlan, deepPlan).status).toBe('ok');
+
+    // 8. Step 11 r4 regressions: --base HEAD on clean tree exits 0, ## Review record schema does not truncate detectDocsOnly, canRun post-invariance does not record/escalate forks
+    expect(runAutoplan(['prior-art', 'check', '--plan', freshPlan, '--base', 'HEAD']).status).toBe(0);
+    const revRecSchemaPlan = writePlan('review-record-schema.md', [
+      '## Implementation plan',
+      'Update docs/guide.md.',
+      '## Review record schema',
+      'Edit lib/review-schema.ts.',
+      '## Review record',
+    ].join('\n'));
+    expect(detectScope(revRecSchemaPlan, ROOT, {}).docs_only).toBe(false);
+    const lateCallAfterInv = forkTracker.recordCall({ kind: 'search', ok: true, openFork: 'late fork after invariance', nowMs: 4_000 });
+    expect(lateCallAfterInv.allowed).toBe(false);
+    expect(lateCallAfterInv.escalate_open_forks_to_gate).toBe(false);
+    expect(forkTracker.toSnapshot(4_000).open_forks).toEqual([]);
   });
 });

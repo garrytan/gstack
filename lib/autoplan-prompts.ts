@@ -76,7 +76,7 @@ export function detectScope(activePlan: string, cwd: string, flags: ScopeFlags, 
   const docsOnlySource: ScopeSource = flags.docsOnly ? 'flag' : m.docsOnly ? 'marker' : 'detected';
   const implText = (() => {
     const ls = planText.split(/\r?\n/); let f: string | null = null, s = -1, e = ls.length;
-    for (let i = 0; i < ls.length; i++) { const p = f; f = nextFence(ls[i]!, f); if (p || f) continue; if (s < 0 && /^## Implementation plan\s*$/i.test(ls[i]!)) s = i + 1; else if (s >= 0 && /^## Review record\b/i.test(ls[i]!)) { e = i; break; } }
+    for (let i = 0; i < ls.length; i++) { const p = f; f = nextFence(ls[i]!, f); if (p || f) continue; if (s < 0 && /^ {0,3}##[ \t]+Implementation plan[ \t]*(?:#+[ \t]*)?$/i.test(ls[i]!)) s = i + 1; else if (s >= 0 && /^ {0,3}##[ \t]+Review record[ \t]*(?:#+[ \t]*)?$/i.test(ls[i]!)) { e = i; break; } }
     return s >= 0 ? ls.slice(s, e).join('\n') : (extractHeading(planText, 'Implementation plan') ?? planText);
   })();
   const docsOnly = !!(flags.docsOnly || m.docsOnly) || (!enables && detectDocsOnly(stripPriorArtSection(implText), cwd).docsOnly);

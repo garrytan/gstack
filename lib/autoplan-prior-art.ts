@@ -274,10 +274,11 @@ export class PriorArtBudgetTracker {
   canRun(kind: ResearchCallKind, nowMs: number = this.clock(), openFork?: string): ResearchCallDecision {
     const effNow = this.effectiveNow(nowMs);
     this.lastAtMs = effNow;
-    this.trackFork(openFork);
     if (this.terminated) {
-      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
+      if (this.stopReason !== 'decision_invariant') this.trackFork(openFork);
+      return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.stopReason !== 'decision_invariant' && this.openForks.size > 0 };
     }
+    this.trackFork(openFork);
     const elapsedMs = Math.max(0, effNow - this.startedAtMs);
     if (elapsedMs >= this.ceilings.max_wall_clock_min * 60_000) {
       this.halt('wall_clock_ceiling', openFork);
