@@ -170,13 +170,49 @@ describe('actual setup launch probe diagnostics', () => {
     expect(unsettled.stdout).not.toContain('RC=0\n');
     expect(unsettled.stdout).toContain('STAGE=launch\n');
 
-    // Raw stderr replay redacts $HOME -> ~.
-    const syntheticHome = join(dir, 'fake-home');
+    // End-to-end probe -> classifier with a real ELF under a space-bearing HOME and multi-flag <launching> line:
+    // stderr & recovery hint redact $HOME -> ~, while _PW_PROBE_ERR stays raw so ldd/ELF inspection succeeds!
+    const syntheticHome = join(dir, 'fake home dir');
+    const elfUnderHome = join(syntheticHome, '.cache', 'ms-playwright', 'chromium', 'chrome');
+    mkdirSync(join(syntheticHome, '.cache', 'ms-playwright', 'chromium'), { recursive: true });
+    const interpBuf = Buffer.from('/nonexistent/ld-linux-x86-64.so.2\0', 'utf8');
+    const elfBuf = Buffer.alloc(128 + interpBuf.length);
+    elfBuf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+    elfBuf.writeUInt16LE(2, 16); elfBuf.writeUInt16LE(62, 18); elfBuf.writeUInt32LE(1, 20);
+    elfBuf.writeBigUInt64LE(64n, 32);
+    elfBuf.writeUInt16LE(64, 52); elfBuf.writeUInt16LE(56, 54); elfBuf.writeUInt16LE(1, 56);
+    elfBuf.writeUInt32LE(3, 64);
+    elfBuf.writeBigUInt64LE(128n, 72);
+    elfBuf.writeBigUInt64LE(BigInt(interpBuf.length), 96);
+    interpBuf.copy(elfBuf, 128);
+    writeFileSync(elfUnderHome, elfBuf, { mode: 0o755 });
     const syntheticHomePosix = syntheticHome.replace(/\\/g, '/');
+    const elfUnderHomePosix = elfUnderHome.replace(/\\/g, '/');
+    const fakeOsRoot = join(dir, 'os-root');
+    mkdirSync(join(fakeOsRoot, 'etc'), { recursive: true });
+    writeFileSync(join(fakeOsRoot, 'etc', 'os-release'), 'ID=debian\nVERSION_ID="13"\n');
+    const classifierHelpers = slice('_pw_linux_distro_family() {', '_pw_record_probe_failure() {');
     writeFileSync(join(dir, 'node_modules', 'playwright', 'index.js'),
-      'module.exports = { chromium: { launch: async () => { throw new Error(' + JSON.stringify('launch failed at ' + syntheticHomePosix + '/cache/chromium') + '); } } };\n');
-    const redacted = runProbe({ HOME: syntheticHome });
-    expect(redacted.stderr).toContain('~/cache/chromium');
-    expect(redacted.stderr).not.toContain(syntheticHomePosix);
+      'module.exports = { chromium: { launch: async () => { throw new Error(' + JSON.stringify('<launching> ' + elfUnderHomePosix + ' --disable-field-trial-config --no-sandbox --headless\n[pid=9] <process did exit: exitCode=127>') + '); } } };\n');
+    const probeAndClassify = runBashScript([
+      'set +e',
+      'IS_WINDOWS=0',
+      'uname() { echo Linux; }',
+      'ldd() { return 1; }',
+      'SOURCE_GSTACK_DIR=' + JSON.stringify(dir),
+      fn('_kill_tree'),
+      fn('_wait_with_deadline'),
+      fn('ensure_playwright_browser'),
+      classifierHelpers,
+      'ensure_playwright_browser; rc=$?',
+      'libs="$(_pw_detect_missing_libs "$_PW_PROBE_ERR" || true)"',
+      'SOURCE_GSTACK_DIR="$HOME/gstack-checkout"; hint="$(_pw_missing_libs_hint)"',
+      'printf "RC=%s\nLIBS=%s\nHINT=%s\n" "$rc" "$libs" "$hint"',
+    ].join('\n'), { env: { ...process.env, HOME: syntheticHome, TMPDIR: dir, GSTACK_OS_RELEASE_ROOT: fakeOsRoot.replace(/\\/g, '/') }, timeout: 10_000 });
+    expect(probeAndClassify.stderr).toContain('~/.cache/ms-playwright/chromium/chrome');
+    expect(probeAndClassify.stderr).not.toContain(syntheticHomePosix);
+    expect(probeAndClassify.stdout).toContain('LIBS=missing ELF dynamic linker: /nonexistent/ld-linux-x86-64.so.2 (musl incompatible)');
+    expect(probeAndClassify.stdout).toContain('HINT=Install Linux browser dependencies (Debian/Ubuntu): cd ~/gstack-checkout && bun x playwright install-deps chromium && ./setup');
+    expect(probeAndClassify.stdout).not.toContain(syntheticHomePosix);
   }, 15_000);
 });

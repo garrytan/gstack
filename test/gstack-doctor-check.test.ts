@@ -382,6 +382,18 @@ describe('gstack-doctor --check', () => {
     expect(browserRow?.detail).toContain('~/cache/chrome');
     expect(browserRow?.detail).not.toContain(homePosix + '/cache/chrome');
 
+    // Checkout directly under HOME masks HOME in both text and JSON browser fix fields.
+    const parentOfRoot = path.dirname(f.root);
+    const parentPosix = parentOfRoot.replace(/\\/g, '/');
+    const underHome = row(f, ['--for', 'qa'], { HOME: parentOfRoot });
+    expect(underHome.rows.browser.status).toBe('FAIL');
+    expect(underHome.rows.browser.rest).toContain('fix: ~/gstack/bin/gstack-browser-ensure');
+    expect(underHome.rows.browser.rest).not.toContain(parentPosix);
+    const underHomeJson = JSON.parse(doctor(f, ['--check', '--require', 'browser', '--json'], { HOME: parentOfRoot }).out);
+    const underHomeRow = underHomeJson.rows.find((x: { id: string }) => x.id === 'browser');
+    expect(underHomeRow?.fix).toBe('~/gstack/bin/gstack-browser-ensure');
+    expect(underHomeRow?.fix).not.toContain(parentPosix);
+
     // Portable in-process watchdog bounds hung probe even with a non-POSIX timeout stub.
     write(path.join(f.root, 'node_modules/playwright/index.js'), [
       'module.exports.chromium = { launch: async () => ({',

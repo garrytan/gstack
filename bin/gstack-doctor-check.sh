@@ -239,8 +239,22 @@ _dc_check_browse_bundle() {
 # _dc_check_browser — Chromium launch plus a setContent smoke render, through
 # node when present (Bun cannot launch Chromium on Windows) else bun. Only when
 # required: a planning machine never pays for the launch.
+_dc_mask_home() {
+  local s="${1:-}" tilde="~" h=""
+  if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
+    s="${s//"$HOME"/$tilde}"
+    if command -v cygpath >/dev/null 2>&1; then
+      h=$(cygpath -m "$HOME" 2>/dev/null || true); [ -n "$h" ] && [ "$h" != "/" ] && s="${s//"$h"/$tilde}"
+      h=$(cygpath -w "$HOME" 2>/dev/null || true); [ -n "$h" ] && s="${s//"$h"/$tilde}"
+    fi
+    h="${HOME//\\//}"; [ "$h" != "$HOME" ] && [ "$h" != "/" ] && s="${s//"$h"/$tilde}"
+    h="${HOME//\//\\}"; [ "$h" != "$HOME" ] && s="${s//"$h"/$tilde}"
+  fi
+  printf '%s' "$s"
+}
 _dc_check_browser() {
-  local out rc engine fix="$ROOT/bin/gstack-browser-ensure" script tcmd=""
+  local out rc engine fix script tcmd=""
+  fix=$(_dc_mask_home "$ROOT/bin/gstack-browser-ensure")
   if ! _dc_has "$_dc_required" browser; then
     _dc_row SKIP browser "$GSTACK_BROWSER_LAZY_REASON"
     return
@@ -268,6 +282,7 @@ _dc_check_browser() {
   if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^RENDER_OK'; then
     _dc_row PASS browser "Chromium $(printf '%s\n' "$out" | sed -n 's/^RENDER_OK //p' | clamp '0-9.' 20) launched and rendered ($engine)"
   else
+    out=$(_dc_mask_home "$out")
     _dc_row FAIL browser "Chromium did not launch and render via $engine (exit $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | clamp ' -~' 160))" "$fix" BROWSER_UNAVAILABLE
   fi
 }

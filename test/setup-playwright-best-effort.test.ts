@@ -985,12 +985,12 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
 
   test('Alpine/musl: musl ldd stderr and real ELF PT_INTERP mismatch (even with spaces) classify as post-install-missing-libs; existing-interp ELF & navigate stage do not', () => {
 function makeElfWithInterp(filePath: string, interp: string) {
-  const buf = Buffer.alloc(192);
+  const interpBuf = Buffer.from(interp + '\0', 'utf8');
+  const buf = Buffer.alloc(128 + interpBuf.length);
   buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
   buf.writeUInt16LE(2, 16); buf.writeUInt16LE(62, 18); buf.writeUInt32LE(1, 20);
   buf.writeBigUInt64LE(64n, 32);
   buf.writeUInt16LE(64, 52); buf.writeUInt16LE(56, 54); buf.writeUInt16LE(1, 56);
-  const interpBuf = Buffer.from(interp + '\0', 'utf8');
   buf.writeUInt32LE(3, 64);
   buf.writeBigUInt64LE(128n, 72);
   buf.writeBigUInt64LE(BigInt(interpBuf.length), 96);
@@ -1005,7 +1005,7 @@ function makeElfWithInterp(filePath: string, interp: string) {
     try {
       const muslLdd = runClassified({
         firstProbeErr: "browserType.launch: Executable doesn't exist",
-        secondProbeErr: '<launching> ' + missingInterpElf + ' --headless\n[pid=9] <process did exit: exitCode=127>',
+        secondProbeErr: '<launching> ' + missingInterpElf + ' --disable-field-trial-config --no-sandbox --disable-gpu --headless\n[pid=9] <process did exit: exitCode=127>',
         osRelease: "ID='alpine'\nVERSION_ID='3.21'\n",
         extraPrelude: [
           'uname() { echo Linux; }',

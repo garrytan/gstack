@@ -425,12 +425,12 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
 
   test('Alpine/musl real ELF PT_INTERP ENOENT and musl Error loading shared library classify as missing libs; existing-interp ELF & navigate stage ENOENT do not', () => {
 function makeElfWithInterp(filePath: string, interp: string) {
-  const buf = Buffer.alloc(192);
+  const interpBuf = Buffer.from(interp + '\0', 'utf8');
+  const buf = Buffer.alloc(128 + interpBuf.length);
   buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
   buf.writeUInt16LE(2, 16); buf.writeUInt16LE(62, 18); buf.writeUInt32LE(1, 20);
   buf.writeBigUInt64LE(64n, 32);
   buf.writeUInt16LE(64, 52); buf.writeUInt16LE(56, 54); buf.writeUInt16LE(1, 56);
-  const interpBuf = Buffer.from(interp + '\0', 'utf8');
   buf.writeUInt32LE(3, 64);
   buf.writeBigUInt64LE(128n, 72);
   buf.writeBigUInt64LE(BigInt(interpBuf.length), 96);
@@ -463,6 +463,29 @@ function makeElfWithInterp(filePath: string, interp: string) {
     const okInterpR = okInterp.run(['--check'], { ...okInterp.osEnv, PATH: shimBin + path.delimiter + path.join(okInterp.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
     expect(okInterpR.status).toBe(1);
     expect(lastLine(okInterpR.stdout)).not.toContain('missing Linux shared libraries');
+
+    // Multi-flag <launching> line with spaces and NO loader error text must still resolve executable for ldd.
+    const lddShim = path.join(f.base, 'ldd-shim');
+    write(path.join(lddShim, 'uname'), '#!/usr/bin/env bash\necho Linux\n', 0o755);
+    write(path.join(lddShim, 'ldd'), '#!/usr/bin/env bash\nprintf "\tlibglib-2.0.so.0 => not found\n"\n', 0o755);
+    const multiFlag = failingFixture({ osRelease: 'ID=debian\nVERSION_ID="13"\n' });
+    write(path.join(multiFlag.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('<launching> ' + validBin + ' --disable-field-trial-config --no-sandbox --disable-gpu --headless\n[pid=9] <process did exit: exitCode=127>') + '); } };\n');
+    const mfR = multiFlag.run([], { ...multiFlag.osEnv, PATH: lddShim + path.delimiter + path.join(multiFlag.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
+    expect(mfR.status).toBe(1);
+    expect(lastLine(mfR.stdout)).toContain('missing Linux shared libraries');
+    expect(mfR.stderr).toContain('--with-deps');
+    expect(mfR.stderr).not.toContain(multiFlag.base);
+    expect(multiFlag.calls()).toBe('');
+
+    // Slash-aware HOME redaction masks Windows-style backslash & forward-slash spellings in verdicts and raw stderr.
+    const winHome = failingFixture({ launchErr: 'Error: launch failed under C:\\Users\\demo\\cache and C:/Users/demo/bin', osRelease: 'ID=debian\n' });
+    const whR = winHome.run(['--check'], { ...winHome.osEnv, HOME: 'C:\\Users\\demo' });
+    expect(whR.status).toBe(1);
+    expect(lastLine(whR.stdout)).not.toContain('C:\\Users\\demo');
+    expect(lastLine(whR.stdout)).not.toContain('C:/Users/demo');
+    expect(whR.stderr).not.toContain('C:\\Users\\demo');
+    expect(whR.stderr).not.toContain('C:/Users/demo');
 
     // Negative control 2: navigate stage with spawn ENOENT classifies as navigation failure, NOT missing libs.
     const navEnoent = failingFixture({ navErr: 'Error: spawn ' + fakeBin + ' ENOENT', osRelease: 'ID=debian\n' });

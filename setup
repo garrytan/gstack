@@ -2868,7 +2868,7 @@ ensure_playwright_browser() {
   _PW_PROBE_ERR=""
   _PW_PROBE_RC=0
   local probe_js err_file stage_file stage_env rc=0
-  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { let msg = error && error.message ? error.message : String(error); const h = process.env.HOME; if (h && h !== "/") { msg = msg.split(h).join("~"); const hs = h.replace(/\\/g, "/"); if (hs !== h) msg = msg.split(hs).join("~"); } console.error(msg); process.exit(1); });'
+  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
   err_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-err.XXXXXX" 2>/dev/null || true)"
   stage_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-stage.XXXXXX" 2>/dev/null || true)"
   stage_env="$stage_file"
@@ -2913,9 +2913,15 @@ ensure_playwright_browser() {
   if [ -n "$err_file" ] && [ -f "$err_file" ]; then
     if [ "$rc" -ne 0 ]; then
       _PW_PROBE_ERR="$(head -c 8192 "$err_file" 2>/dev/null || true)"
-      local _pw_redacted_err="$_PW_PROBE_ERR" _pw_tilde="~"
+      local _pw_redacted_err="$_PW_PROBE_ERR" _pw_tilde="~" _pw_h=""
       if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
         _pw_redacted_err="${_pw_redacted_err//"$HOME"/$_pw_tilde}"
+        if command -v cygpath >/dev/null 2>&1; then
+          _pw_h="$(cygpath -m "$HOME" 2>/dev/null || true)"; [ -n "$_pw_h" ] && [ "$_pw_h" != "/" ] && _pw_redacted_err="${_pw_redacted_err//"$_pw_h"/$_pw_tilde}"
+          _pw_h="$(cygpath -w "$HOME" 2>/dev/null || true)"; [ -n "$_pw_h" ] && _pw_redacted_err="${_pw_redacted_err//"$_pw_h"/$_pw_tilde}"
+        fi
+        _pw_h="${HOME//\\//}"; [ "$_pw_h" != "$HOME" ] && [ "$_pw_h" != "/" ] && _pw_redacted_err="${_pw_redacted_err//"$_pw_h"/$_pw_tilde}"
+        _pw_h="${HOME//\//\\}"; [ "$_pw_h" != "$HOME" ] && _pw_redacted_err="${_pw_redacted_err//"$_pw_h"/$_pw_tilde}"
       fi
       [ -n "$_pw_redacted_err" ] && printf '%s\n' "$_pw_redacted_err" >&2 2>/dev/null || true
     fi
@@ -3578,8 +3584,22 @@ _pw_linux_distro_family() {
     *) echo "linux" ;;
   esac
 }
+_pw_mask_home() {
+  local s="${1:-}" tilde="~" h=""
+  if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
+    s="${s//"$HOME"/$tilde}"
+    if command -v cygpath >/dev/null 2>&1; then
+      h="$(cygpath -m "$HOME" 2>/dev/null || true)"; [ -n "$h" ] && [ "$h" != "/" ] && s="${s//"$h"/$tilde}"
+      h="$(cygpath -w "$HOME" 2>/dev/null || true)"; [ -n "$h" ] && s="${s//"$h"/$tilde}"
+    fi
+    h="${HOME//\\//}"; [ "$h" != "$HOME" ] && [ "$h" != "/" ] && s="${s//"$h"/$tilde}"
+    h="${HOME//\//\\}"; [ "$h" != "$HOME" ] && s="${s//"$h"/$tilde}"
+  fi
+  printf '%s' "$s"
+}
 _pw_missing_libs_hint() {
-  local family sudo_p="" dir="${SOURCE_GSTACK_DIR:-.}" ov=""
+  local family sudo_p="" dir="" ov=""
+  dir="$(_pw_mask_home "${SOURCE_GSTACK_DIR:-.}")"
   family="$(_pw_linux_distro_family)"
   [ "$(id -u 2>/dev/null || echo 1)" -ne 0 ] && sudo_p="sudo "
   [ -n "${_PLAYWRIGHT_PLATFORM_OVERRIDE:-}" ] && ov="PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=${_PLAYWRIGHT_PLATFORM_OVERRIDE} "
@@ -3622,10 +3642,7 @@ _pw_sanitize_err_line() {
   if [ -z "$line" ]; then
     line="$(printf '%s\n' "$raw" | tr -cd ' -~\n' | grep -E '[A-Za-z0-9]' | head -1 || true)"
   fi
-  local tilde="~"
-  if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
-    line="${line//"$HOME"/$tilde}"
-  fi
+  line="$(_pw_mask_home "$line")"
   printf '%s' "$line" | tr -cd ' -~' | cut -c1-200
 }
 _pw_elf_missing_interp() {
@@ -3646,7 +3663,9 @@ _pw_elf_missing_interp() {
 _pw_detect_missing_libs() {
   local err="${1:-}" lib="" launch_bin="" spawn_bin="" bin="" ldd_raw="" libs="" glibc_libs="" musl_libs="" interp="" count=0 first=""
   lib="$(printf '%s\n' "$err" | sed -nE 's/.*error while loading shared libraries:[[:space:]]*([^:[:space:]]+).*/\1/p; s/.*Error loading shared library[[:space:]]+([^:[:space:]]+):.*/\1/p; s/.*Missing shared library:[[:space:]]*([^:[:space:]]+).*/\1/p' | head -1 || true)"
-  launch_bin="$(printf '%s\n' "$err" | sed -nE 's/.*<launching>[[:space:]]+(.+)[[:space:]]+--.*/\1/p; t; s/.*<launching>[[:space:]]+([^[:space:]]+).*/\1/p' | head -1 || true)"
+  local launch_line=""
+  launch_line="$(printf '%s\n' "$err" | sed -nE 's/.*<launching>[[:space:]]+//p' | head -1 || true)"
+  launch_bin="${launch_line%% --*}"
   spawn_bin="$(printf '%s\n' "$err" | sed -nE 's/.*spawn[[:space:]]+(.+)[[:space:]]+ENOENT.*/\1/p' | head -1 || true)"
   bin="${launch_bin:-$spawn_bin}"
   if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$bin" ] && [ -f "$bin" ] && command -v ldd >/dev/null 2>&1; then
@@ -3673,8 +3692,8 @@ _pw_detect_missing_libs() {
     printf 'shared libraries'
     return 0
   fi
-  if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$spawn_bin" ] && [ -f "$spawn_bin" ]; then
-    if interp="$(_pw_elf_missing_interp "$spawn_bin" 2>/dev/null)" && [ -n "$interp" ]; then
+  if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$bin" ] && [ -f "$bin" ]; then
+    if interp="$(_pw_elf_missing_interp "$bin" 2>/dev/null)" && [ -n "$interp" ]; then
       printf 'missing ELF dynamic linker: %s (musl incompatible)' "$interp"
       return 0
     fi
