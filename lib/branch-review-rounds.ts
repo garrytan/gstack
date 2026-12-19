@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { branchKey, locate, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
-import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
+import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, withLedgerFileLock, verifyContinuityRevisionPin, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
@@ -1879,9 +1879,16 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && isVoicesCall && cleanUnchangedTree && step9AllowsVoices && !capRefusedVoices
     && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice) && !otherSharedStarted,
   );
-  if (meta.continuity_bounded_diff === true && !cleanUnchangedTree) {
-    const why = `continuity-bounded manifest ${manifestPath} requires a clean pinned working tree (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)})`;
-    return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
+  if (meta.continuity_bounded_diff === true) {
+    const normBase = (b?: string) => (b ?? '').trim().replace(/^origin\//, '');
+    if (opts.base && meta.base && normBase(opts.base) !== normBase(meta.base)) {
+      const why = `continuity-bounded manifest base mismatch in manifest gate (${opts.kind}: expected ${meta.base}, got ${opts.base})`;
+      return { allowed: false, mode: 'blocked', summary, reason: why, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${why}`] };
+    }
+    const pin = verifyContinuityRevisionPin(cwd, { base: meta.base ?? opts.base, head: meta.bound_head, tree: meta.bound_tree, mergeBase: meta.bound_merge_base, diffBase: meta.diff_base, requireDiffBase: true }, `manifest gate (${opts.kind})`);
+    if (!pin.ok) {
+      return { allowed: false, mode: 'blocked', summary, reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] };
+    }
   }
   if (meta.read_only) {
     const readOnlyAdmitted = Boolean(
@@ -2797,7 +2804,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; diffBase?: string; readerDiffBases?: string[]; expectedHead?: string; expectedTree?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; diffBase?: string; readerDiffBases?: string[]; expectedHead?: string; expectedTree?: string; expectedMergeBase?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   let caughtError: string | null = null;
   let held:
@@ -2816,9 +2823,11 @@ export function recordDispatchedRound(
     if (!gate) return null;
     const summary = gate.summary;
     const rev = summary.revision;
-    if (opts.expectedHead && (rev.head !== opts.expectedHead.toLowerCase() || (opts.expectedTree && (rev.tree !== opts.expectedTree.toLowerCase() || rev.wtree !== opts.expectedTree.toLowerCase() || rev.dirty)))) {
-      const driftReason = `continuity-bounded revision moved during dispatch admission (expected ${opts.expectedHead.slice(0, 12)}/${(opts.expectedTree ?? '').slice(0, 12)}, live ${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)})`;
-      return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: driftReason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${driftReason}`] } };
+    if (opts.expectedHead) {
+      const pin = verifyContinuityRevisionPin(cwd, { base: opts.base, head: opts.expectedHead, tree: opts.expectedTree, mergeBase: opts.expectedMergeBase, diffBase: opts.diffBase, requireDiffBase: true }, 'dispatch admission');
+      if (!pin.ok) {
+        return { ok: false as const, gate: { ...gate, allowed: false, mode: 'blocked', reason: pin.reason, transientRefusal: true, lines: [`DISPATCH_REFUSED: ${pin.reason}`] } };
+      }
     }
     const ledger = readBranchRoundLedger(summary.file, rev.branch, rev.slug);
     const run = opts.run ?? activeRunId(cwd, env);
@@ -2836,7 +2845,7 @@ export function recordDispatchedRound(
           && summary.unresolved_blockers.length === 0
           && !rev.dirty);
       const reversibleOptOut = gate.reversibleOptOut === true;
-      const skipClearableContinuityHold = gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? '');
+      const skipClearableContinuityHold = gate.transientRefusal === true && /^(?:TASK_CONTINUITY_HOLD\b|continuity-bounded\b)/i.test(gate.reason ?? '');
       if ((!skipPoisonOnValidHead && !skipClearableContinuityHold && appendCapRefusalStop(ledger, summary, run, gate.reason, reversibleOptOut, gate.softStopOnly === true, gate.transientRefusal === true, env)) || extDirty) {
         writeBranchRoundLedger(summary.file, ledger, env);
       }
