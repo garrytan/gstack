@@ -71,9 +71,50 @@ describe('voice intent: directional feasibility of natural mid-note self-correct
     const sortReplace = parseIntent('Add a CSV export — scratch that, sort the table by created_at');
     expect(sortReplace.action).toBe('sort_view');
 
-    const filterReplace = parseIntent('export filtered rows where status is pending — wait no, where status is active');
+    const filterReplace = parseIntent('export CSV for filtered rows where status is pending — wait no, where status is active');
+    expect(filterReplace.action).toBe('add_export');
+    expect(filterReplace.target).toBe('csv_export');
+    expect(filterReplace.format).toBe('csv');
+    expect(filterReplace.rowScope).toBe('filtered_only');
     expect(filterReplace.filters).toHaveLength(1);
     expect(filterReplace.filters[0]?.value).toBe('active');
+    expect(filterReplace.correctionsApplied.some((c) => c.field === 'filters' && c.resolvedTo === 'status:eq:active')).toBe(true);
+
+    for (const switchText of [
+      'export CSV for filtered rows — actually just filter where status is active',
+      'export CSV — scratch that, filter where status is active',
+      'export CSV — scratch that, show only active rows',
+      'add a dark mode toggle — scratch that, filter by status is active',
+      'add a dark mode toggle — scratch that, filter where status is active',
+      'sort the table by name — scratch that, filter by status = active',
+    ]) {
+      const sw = parseIntent(switchText);
+      expect(sw.action).toBe('filter_view');
+      expect(sw.target).toBe('table_filter');
+      expect(sw.format).toBeNull();
+      expect(sw.filters[0]?.value).toBe('active');
+    }
+
+    const reportScopeKeep = parseIntent('export the report — actually export the filtered rows');
+    expect(reportScopeKeep.action).toBe('add_export');
+    expect(reportScopeKeep.target).toBe('report');
+    expect(reportScopeKeep.rowScope).toBe('filtered_only');
+
+    const sameActionTarget = parseIntent('add a search box — actually add a date picker');
+    expect(sameActionTarget.action).toBe('add_feature');
+    expect(sameActionTarget.target).toBe('date_picker');
+    expect(sameActionTarget.needsClarification).toBe(false);
+    expect(sameActionTarget.correctionsApplied.some((c) => c.field === 'target' && c.superseded === 'search_box' && c.resolvedTo === 'date_picker')).toBe(true);
+
+    const followUpTarget = applyFollowUpIntent(parseIntent('add a search box'), 'actually add a date picker');
+    expect(followUpTarget.action).toBe('add_feature');
+    expect(followUpTarget.target).toBe('date_picker');
+
+    const csvScopePreservesTarget = parseIntent('export CSV for all rows — wait no, export the filtered rows');
+    expect(csvScopePreservesTarget.action).toBe('add_export');
+    expect(csvScopePreservesTarget.format).toBe('csv');
+    expect(csvScopePreservesTarget.target).toBe('csv_export');
+    expect(csvScopePreservesTarget.rowScope).toBe('filtered_only');
   });
 });
 
