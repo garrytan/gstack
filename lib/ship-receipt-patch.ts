@@ -143,9 +143,9 @@ export function hasUnsafeAutoCarryGeneratedDocDiff(repoRoot: string, from: strin
 }
 
 function isSafeTextBlobAt(repoRoot: string, from: string, to: string, p: string, maxBytes: number): boolean {
-  const toEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', p], repoRoot);
+  const toEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', to, '--', p], repoRoot);
   if (!toEntry || !toEntry.startsWith('100644 blob ')) return false;
-  const fromEntry = git(['--literal-pathspecs', 'ls-tree', from, '--', p], repoRoot);
+  const fromEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', from, '--', p], repoRoot);
   if (fromEntry && !fromEntry.startsWith('100644 blob ')) return false;
   const blobSha = toEntry.split(/\s+/)[2];
   if (!blobSha || !/^[0-9a-f]{40,64}$/i.test(blobSha)) return false;
@@ -209,12 +209,12 @@ export function isSafeChangelogFragmentPath(
   if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
   if (classifyPath(p, repoRoot) !== 'docs' || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) return false;
   for (const sibling of [`${prefix}SKILL.md`, `${prefix}SKILL.md.tmpl`]) {
-    const sibEntry = git(['--literal-pathspecs', 'ls-tree', refToCheck, '--', sibling], repoRoot);
+    const sibEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', refToCheck, '--', sibling], repoRoot);
     if (sibEntry === undefined || sibEntry !== '') return false;
     if (checkWorktreeSiblings && fs.existsSync(path.join(repoRoot, sibling))) return false;
   }
   for (const baseRef of baseRefs) {
-    const baseEntry = git(['--literal-pathspecs', 'ls-tree', baseRef, '--', p], repoRoot);
+    const baseEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', baseRef, '--', p], repoRoot);
     if (baseEntry === undefined || baseEntry !== '') return false;
   }
   return true;
@@ -230,10 +230,10 @@ function isSafeAutoCarryChangelogFragment(
   opts: { policyAbsent: boolean; baseRefs: readonly string[] },
 ): boolean {
   if (!isSafeChangelogFragmentPath(repoRoot, p, fragmentsDir, bookkeeping, to, opts.baseRefs)) return false;
-  const toEntry = git(['--literal-pathspecs', 'ls-tree', to, '--', p], repoRoot);
+  const toEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', to, '--', p], repoRoot);
   if (toEntry === undefined) return false;
   if (toEntry === '') {
-    const fromEntry = git(['--literal-pathspecs', 'ls-tree', from, '--', p], repoRoot);
+    const fromEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', from, '--', p], repoRoot);
     return Boolean(fromEntry && fromEntry.startsWith('100644 blob '));
   }
   if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_FRAGMENT_BYTES)) return false;
@@ -253,7 +253,7 @@ function isSafeAutoCarryChangelogFragment(
 function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: string, extra: ProductRules['extra']): boolean {
   const pinned = HARNESS_PIN.exec(p)?.[1];
   if (!pinned || classifyCarryPath(pinned, extra) !== 'product') return false;
-  if (![from, to].every(ref => git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot)?.startsWith('100644 blob '))) return false;
+  if (![from, to].every(ref => git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot)?.startsWith('100644 blob '))) return false;
   const json = (ref: string, rel: string): any => { const r = spawnSync('git', ['show', `${ref}:${rel}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }); try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; } };
   const [ma, mb] = [json(from, HARNESS_MANIFEST), json(to, HARNESS_MANIFEST)];
   if (!ma || !mb || ma.version !== mb.version || JSON.stringify(ma.patterns) !== JSON.stringify(mb.patterns)) return false;
@@ -318,7 +318,7 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   // after a changelog-fragment conversion, or only its version moved) holds none of the branch's product: whatever else
   // differs between the two heads came from the base (GST-1210).
   // The same `ls-tree` entry (mode and object id, empty when absent) is an unchanged side; a failed read never is.
-  const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot);
+  const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot);
   const sameEntry = (a: string, b: string, p: string) => { const x = entryAt(a, p); return x !== undefined && x === entryAt(b, p); };
   const ownStampOnly = (p: string) => !!branch?.touched.has(p) && stamped(p) && branch.sides.every(([a, b]) => sameEntry(a, b, p) || classify(p, a, b) === 'metadata');
   const allowAutoGen = opts?.allowAutoCarryGeneratedDocs === true;
@@ -332,7 +332,7 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   // `from`), a regular file with the reviewed mode at both heads (GST-980): never the whole-text version swap.
   const ownRows = demoted.filter(p => {
     const side = branch?.own(p);
-    const mode = (ref: string) => /^(100644|100755) blob /.exec(git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot) ?? '')?.[1];
+    const mode = (ref: string) => /^(100644|100755) blob /.exec(git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot) ?? '')?.[1];
     const before = blobAt(from, p), after = blobAt(to, p), oldVersion = version(from), newVersion = version(to);
     if (!side || before === null || after === null || !oldVersion || !newVersion || !mode(from) || mode(from) !== mode(to)) return false;
     const was = before.split('\n');

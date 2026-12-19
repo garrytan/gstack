@@ -52,7 +52,7 @@ const SPECIAL_MODES = new Set(['100755', '120000', '160000']);
 
 function hasExecutableOrSpecialPath(workdir: string, rev: string, paths: readonly string[]): boolean {
   if (!paths.length) return false;
-  const r = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-r', '-z', rev, '--', ...paths], { cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+  const r = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '--full-tree', '-r', '-z', rev, '--', ...paths], { cwd: workdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
   if (r.status !== 0) return true;
   for (const rec of (r.stdout ?? '').split('\0').filter(Boolean)) {
     const m = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.*)$/s.exec(rec);
@@ -115,26 +115,29 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   if (expRoot && recRoot !== expRoot) return { ok: false, reason: 'tree_root_mismatch' };
   if (recordedSha === expectedSha) return { ok: true, mode: 'exact' };
 
+  const repoRoot = gitOut(opts.workdir, ['rev-parse', '--show-toplevel']);
+  if (!repoRoot) return { ok: false, reason: 'repo_unreadable' };
+
   const headRef = opts.head?.trim() || 'HEAD';
-  const headSha = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
+  const headSha = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${headRef}^{commit}`]);
   if (!headSha) return { ok: false, reason: 'head_unreadable' };
-  const headTree = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`])?.toLowerCase();
+  const headTree = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${headSha}^{tree}`])?.toLowerCase();
   if (!headTree || headTree !== expectedSha) return { ok: false, reason: 'head_tree_mismatch' };
 
-  const { ref: baseRef, sha: baseSha } = resolveBase(opts.workdir, opts.base);
+  const { ref: baseRef, sha: baseSha } = resolveBase(repoRoot, opts.base);
   if (!baseSha) return { ok: false, reason: 'base_unreadable' };
-  const logOut = gitOut(opts.workdir, ['log', '--first-parent', '--max-count=200', '--format=%H %T', headSha, `^${baseSha}`]);
+  const logOut = gitOut(repoRoot, ['log', '--first-parent', '--max-count=200', '--format=%H %T', headSha, `^${baseSha}`]);
   if (!logOut) return { ok: false, reason: 'unrelated_tree' };
   const matchLine = logOut.split('\n').map(l => l.trim().split(' ')).find(([, t]) => t?.toLowerCase() === recordedSha);
   const fromCommit = matchLine?.[0];
   if (!fromCommit) return { ok: false, reason: 'unrelated_tree' };
 
-  const moved = baseMovedSince(opts.workdir, fromCommit, headSha, opts.base, opts.scoped ?? []);
+  const moved = baseMovedSince(repoRoot, fromCommit, headSha, opts.base, opts.scoped ?? []);
   if (!moved) return { ok: false, reason: 'base_diff_unreadable' };
   if (moved.uncovered.length > 0) return { ok: false, reason: `spliced_hunks_unreviewed:${moved.uncovered.join(',')}` };
 
-  const mbFrom = gitOut(opts.workdir, ['merge-base', baseSha, fromCommit]);
-  const mbHead = gitOut(opts.workdir, ['merge-base', baseSha, headSha]);
+  const mbFrom = gitOut(repoRoot, ['merge-base', baseSha, fromCommit]);
+  const mbHead = gitOut(repoRoot, ['merge-base', baseSha, headSha]);
   const hasBaseMove = Boolean(mbFrom && mbHead && mbFrom !== mbHead);
 
   const checkPlainDocsGuards = (ownCommit: string, paths: readonly string[], stamps: readonly string[]): { ok: true } | { ok: false; reason: string; allowRuledFallback: boolean } => {
@@ -143,19 +146,19 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
     }
     const checkedPaths = [...new Set([...paths, ...stamps])];
     if (
-      hasExecutableOrSpecialPath(opts.workdir, fromCommit, checkedPaths) ||
-      hasExecutableOrSpecialPath(opts.workdir, headSha, checkedPaths)
+      hasExecutableOrSpecialPath(repoRoot, fromCommit, checkedPaths) ||
+      hasExecutableOrSpecialPath(repoRoot, headSha, checkedPaths)
     ) {
       return { ok: false, reason: 'non_docs_changed', allowRuledFallback: true };
     }
-    if (hasDocSecretAddition(opts.workdir, fromCommit, ownCommit, checkedPaths)) {
+    if (hasDocSecretAddition(repoRoot, fromCommit, ownCommit, checkedPaths)) {
       return { ok: false, reason: 'docs_claim_changed', allowRuledFallback: true };
     }
     if (paths.some(p => p === 'VERSION' || p.startsWith('agents-digest/'))) {
       return { ok: false, reason: 'non_docs_release_metadata', allowRuledFallback: true };
     }
     if (paths.length > 0) {
-      const load = loadPolicyAt(opts.workdir, baseSha, baseRef);
+      const load = loadPolicyAt(repoRoot, baseSha, baseRef);
       if (isUnavailable(load)) return { ok: false, reason: 'base_policy_unavailable', allowRuledFallback: false };
       if (load.errors.length > 0) return { ok: false, reason: 'base_policy_invalid', allowRuledFallback: false };
       if (load.policy.bookkeeping.length > 0 && paths.some(p => matchesAny(load.policy.bookkeeping, p))) {
@@ -166,15 +169,15 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   };
 
   const tryRuledEdits = (): StageTreeCarryResult | null => {
-    const editNotes = readRuledNotes(opts.workdir, opts.env).filter(n => n.finding.startsWith('edit:'));
+    const editNotes = readRuledNotes(repoRoot, opts.env).filter(n => n.finding.startsWith('edit:'));
     if (!editNotes.length) return null;
     let excluded: ReadonlySet<string> | undefined;
-    const policyLoad = loadPolicyAt(opts.workdir, baseSha, baseRef);
+    const policyLoad = loadPolicyAt(repoRoot, baseSha, baseRef);
     if (!isUnavailable(policyLoad) && policyLoad.errors.length === 0 && policyLoad.policy.review_exclude_paths.length > 0) {
-      const reviewAt = receiptReviewAtHead(opts.workdir, opts.base, BIN_DIR, headSha, [], { env: opts.env, useCommitGateScan: true });
+      const reviewAt = receiptReviewAtHead(repoRoot, opts.base, BIN_DIR, headSha, [], { env: opts.env, useCommitGateScan: true });
       if (reviewAt.exclude.state === 'active') excluded = reviewAt.exclude.excluded;
     }
-    const ruledRes = ruledEditsSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded, { env: opts.env, allowDocsClaim: true });
+    const ruledRes = ruledEditsSince(repoRoot, fromCommit, headSha, opts.base, moved.carried, excluded, { env: opts.env, allowDocsClaim: true });
     if (!ruledRes || ruledRes.ruled.length === 0) return null;
     const allDeltaPaths = [
       ...ruledRes.ruled.map(n => n.finding.slice('edit:'.length)),
@@ -184,16 +187,16 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
     if (ruledRes.unruled.length > 0) {
       const ruledPaths = ruledRes.ruled.map(n => n.finding.slice('edit:'.length));
       const skipAll = [...moved.carried, ...(excluded ?? []), ...ruledPaths];
-      const unruledChange = docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, skipAll);
+      const unruledChange = docsChangeSince(repoRoot, fromCommit, headSha, opts.base, skipAll);
       if (!unruledChange || unruledChange.verdict !== 'plain') return null;
-      const unruledOwn = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, skipAll);
+      const unruledOwn = ownChangeSince(repoRoot, opts.base, fromCommit, headSha, skipAll);
       if (!unruledOwn) return null;
       if (!checkPlainDocsGuards(unruledOwn, unruledChange.paths, unruledChange.stamps).ok) return null;
     }
     if (opts.readerRole === 'targeted' && !opts.targetedAtHead) {
-      const prClasses = targetedClassesAtHead(opts.workdir, baseRef, headSha, excluded, opts.env);
-      const deltaClasses = targetedClassesSince(opts.workdir, fromCommit, headSha, opts.base, excluded, moved.carried, opts.env);
-      const deltaDocsClaim = hasDocsClaimSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded);
+      const prClasses = targetedClassesAtHead(repoRoot, baseRef, headSha, excluded, opts.env);
+      const deltaClasses = targetedClassesSince(repoRoot, fromCommit, headSha, opts.base, excluded, moved.carried, opts.env);
+      const deltaDocsClaim = hasDocsClaimSince(repoRoot, fromCommit, headSha, opts.base, moved.carried, excluded);
       if (!prClasses || !deltaClasses) return null;
       const neededDelta = deltaClasses.filter(c => prClasses.includes(c));
       if (neededDelta.length > 0 || (deltaDocsClaim && prClasses.length > 0)) return null;
@@ -201,11 +204,11 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
     return { ok: true, mode: 'ruled_edits', fromCommit, docsPaths: [], carriedPaths: moved.carried };
   };
 
-  const change = docsChangeSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried);
-  const own = ownChangeSince(opts.workdir, opts.base, fromCommit, headSha, moved.carried);
+  const change = docsChangeSince(repoRoot, fromCommit, headSha, opts.base, moved.carried);
+  const own = ownChangeSince(repoRoot, opts.base, fromCommit, headSha, moved.carried);
   if (!change) {
     if (!hasBaseMove || !own) return tryRuledEdits() ?? { ok: false, reason: 'delta_unreadable' };
-    const ownTree = gitOut(opts.workdir, ['rev-parse', '--verify', '--quiet', `${own}^{tree}`])?.toLowerCase();
+    const ownTree = gitOut(repoRoot, ['rev-parse', '--verify', '--quiet', `${own}^{tree}`])?.toLowerCase();
     if (!ownTree || ownTree !== recordedSha) return tryRuledEdits() ?? { ok: false, reason: 'non_docs_changed' };
     return { ok: true, mode: 'base_merge', fromCommit, docsPaths: [], carriedPaths: moved.carried };
   }

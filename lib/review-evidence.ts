@@ -609,8 +609,13 @@ function deriveFromVerifiedManifest(
   const CLOSED_CLAIM_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed', 'restored']);
   const CLOSED_NON_GATE_TOKENS = new Set(['fixed', 'auto-fixed', 'closed', 'resolved', 'verified_closed']);
   const normTok = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase() : '');
-  const isInfoNotedOrDeferred = (f: unknown): boolean =>
-    record(f) && (f.action === 'noted' || f.action === 'deferred' || (f.action === 'skipped' && f.advisory === true)) && f.blocking !== true && !isCriticalFinding(f) && !f.gate && !f.gate_id;
+  const isInfoNotedOrDeferred = (f: unknown): boolean => {
+    if (!record(f) || f.blocking === true || isCriticalFinding(f) || f.gate || f.gate_id) return false;
+    if (derivedRows) {
+      return f.blocking === false && (f.action === 'noted' || f.action === 'deferred');
+    }
+    return f.action === 'noted' || f.action === 'deferred' || (f.action === 'skipped' && f.advisory === true);
+  };
   const isRowOpenStrict = (f: Record<string, any>): boolean => {
     const act = normTok(f.action);
     const st = normTok(f.status);

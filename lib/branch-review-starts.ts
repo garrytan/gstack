@@ -121,10 +121,28 @@ export function classifyReviewLogRowStatus(
   outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
+  const isHydratedDerived = row.status_source === 'derived'
+    && Array.isArray(row.findings)
+    && typeof row.findings_total === 'number'
+    && row.findings.length >= row.findings_total;
+  if (
+    isHydratedDerived
+    && open.length === 0
+    && !rowHasOpenBlockingFinding(row, outsideDiff)
+    && row.completed === true
+    && row.converged === true
+    && bindingState === 'verified'
+    && row.findings.every((f: unknown) => Boolean(f && typeof f === 'object') && (!isOpenFinding(f as Record<string, unknown>) || isVerifiedOutsideDeferred(f, outsideDiff)))
+  ) {
+    return 'clean';
+  }
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
     || (typeof row.unresolved === 'number' && row.unresolved > 0);
   if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
-  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
+  if (row.status_source === 'derived' && typeof row.findings_resolved === 'number' && row.findings_resolved > 0 && row.completed === true && row.converged === false && bindingState === 'changed') {
+    return 'issues_found';
+  }
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
   if (row.completed !== true || row.converged !== true || bindingState !== 'verified' || !cleanStatus) return 'stopped';
   return 'clean';
