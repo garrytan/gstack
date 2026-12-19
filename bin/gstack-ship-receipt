@@ -2710,9 +2710,19 @@ function cmdVerify(rest: string[], json: boolean): number {
   const checkCapStopsAtVerifyRoots = () => {
     const capOpts = { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined };
     if (verifyRoots.length > 0 && recHeadStr) {
+      const { GSTACK_PROJECT_SLUG: explicitEnvSlug, ...noSlugEnv } = process.env;
+      const cleanEnvSlug = sanitizeSlug((explicitEnvSlug || '').trim());
       for (const root of verifyRoots) {
         const check = unresolvedCapStopAt(root, capEnv, capOpts);
         if (check.blocked) return check;
+        if (verifyRepoSlug) {
+          const nativeCheck = unresolvedCapStopAt(root, noSlugEnv, capOpts);
+          if (nativeCheck.blocked) return nativeCheck;
+          if (cleanEnvSlug && cleanEnvSlug !== verifyRepoSlug && cwdRoot && root === cwdRoot && !verifyRepoMismatch) {
+            const envCheck = unresolvedCapStopAt(root, process.env, capOpts);
+            if (envCheck.blocked) return envCheck;
+          }
+        }
       }
       return { blocked: false, reason: '', blockers: [] as string[], head: recHeadStr, tree: recTreeStr ?? '', evidence_paths: [] as string[] };
     }

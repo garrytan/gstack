@@ -3962,4 +3962,88 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(fin.status, fin.stdout + fin.stderr).toBe(0);
     }
   }, 60_000);
+
+  test('Pass 24 regressions: Step 9 enforces lead-added CRITICAL blockers, idempotent cmdClose preserves promoted corrupt custom ledger marker, and verify --repo checks checkout native slug bucket on fork remote match', () => {
+    // 1. Step 9 deriveFromVerifiedManifest enforces lead-added CRITICAL blockers in judged.jsonl even when merged.jsonl is empty
+    {
+      const f1 = makeRepo('feat/pass24-lead-added');
+      const c1 = f1.commitFiles({ 'src/auth.ts': 'export const ok = true;\n' }, 'feat: auth');
+      const outDir = path.join(f1.stateRoot, 'ship-runs', 'p24-lead');
+      fs.mkdirSync(outDir, { recursive: true });
+      const ledger = path.join(outDir, 'review-ledger.jsonl');
+      const merged = path.join(outDir, 'merged.jsonl');
+      const tLine = `${c1.tree} ${f1.repo}`;
+      const bText = 'Clean brief\n';
+      const bFile = path.join(outDir, 'sp.brief.md');
+      fs.writeFileSync(bFile, bText);
+      const bSha = promptHash(bText);
+      appendEvent(ledger, { event: 'rendered', reader: 'specialist-batched', file: bFile, sha256: bSha, tree: tLine });
+      expect(recordSent(ledger, 'specialist-batched', bText, { subagent: '1', tree: c1.tree, atomic: true }).ok).toBe(true);
+      const oFile = path.join(outDir, 'sp.out.txt');
+      const oBody = `REVIEWED_TREE: ${tLine}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`;
+      fs.writeFileSync(oFile, oBody);
+      fs.writeFileSync(merged, '');
+      const col = collectLedger(ledger, 'specialist-batched', oBody, merged, oFile);
+      const jFile = path.join(outDir, 'judged.jsonl');
+      const jRows = [{ id: 'lead#1', severity: 'CRITICAL' as const, action: 'keep' as const, reason: 'src/auth.ts:1 missing authz check' }];
+      fs.writeFileSync(jFile, jRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      expect(recordJudgment(ledger, col.lines, jRows, jFile, merged).ok).toBe(true);
+      const mfPath = path.join(outDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', base: 'main', out: outDir, ledger, merged, review_scope: 'frozen',
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', sha256: bSha, tree: tLine }],
+      }, null, 2));
+      const tok = runBin(f1.repo, 'gstack-review-log', ['--start', 'review'], f1.env).stdout.trim();
+      const fin = runBin(f1.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, '--payload', JSON.stringify({ skill: 'review', findings: [] })], f1.env);
+      expect(fin.status).not.toBe(0);
+      expect(fin.stdout + fin.stderr).toContain('REVIEW_STATUS_MISMATCH');
+    }
+
+    // 2. Idempotent second cmdClose preserves promoted corrupt custom ledger marker (never unlinks via reused closedRun)
+    {
+      const f2 = makeRepo('feat/pass24-idempotent-close');
+      f2.commitFiles({ 'src/m.ts': 'export const m = 1;\n' }, 'feat: m1');
+      const customCorrupt = path.join(f2.root, 'custom-corrupt.json');
+      const recB = path.join(f2.root, 'rec-b.md');
+      const recA = path.join(f2.root, 'rec-a.md');
+      fs.writeFileSync(recB, '# B\n');
+      fs.writeFileSync(recA, '# A\n');
+      expect(runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', recB, '--ledger', customCorrupt, '--token-cap', '50M', '--reading', '1000'], f2.env).status).toBe(0);
+      expect(runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', recA, '--token-cap', '50M', '--reading', '1000'], f2.env).status).toBe(0);
+      fs.writeFileSync(customCorrupt, '{corrupt-json');
+      expect(runBin(f2.repo, 'gstack-ship-budget', ['close', '--record', recA, '--reading', '1100'], f2.env).status).toBe(0);
+      expect(runBin(f2.repo, 'gstack-ship-budget', ['close', '--record', recA, '--reading', '1100'], f2.env).status).toBe(0);
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      const marker2 = path.join(path.dirname(sum2.review_log), 'feat-pass24-idempotent-close-ship-budget.json');
+      expect(fs.existsSync(marker2)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(marker2, 'utf8')).ledger).toBe(customCorrupt);
+      expect(() => admitReviewStart(marker2, undefined, () => 'tok', f2.env)).toThrow(/BUDGET_LEDGER_INVALID/);
+    }
+
+    // 3. verify --repo on fork checkout (origin=alice/app, upstream=acme/app) still enforces permanent stop stored under fork's native slug
+    {
+      const f3 = makeRepo('feat/pass24-fork-slug');
+      git(f3.repo, ['remote', 'set-url', 'origin', 'https://github.com/alice/app.git']);
+      git(f3.repo, ['remote', 'add', 'upstream', 'https://github.com/acme/app.git']);
+      const c1 = f3.commitFiles({ 'src/f.ts': 'export const f = 1;\n' }, 'feat: f1');
+      const forkEnv = { ...f3.env };
+      delete forkEnv.GSTACK_PROJECT_SLUG;
+      const sum3 = readBranchRoundSummary(f3.repo, forkEnv, { base: 'main' })!;
+      expect(sum3.slug).toBe('alice-app');
+      fs.mkdirSync(path.dirname(sum3.file), { recursive: true });
+      fs.writeFileSync(sum3.file, JSON.stringify({
+        v: 1, branch: 'feat/pass24-fork-slug', slug: sum3.slug,
+        stops: [{ at: '2026-12-18T10:00:00.000Z', head: c1.head, tree: c1.tree, source: 'stop', reason: 'stop_critical_defect', rounds: 2, cap: 2, unresolved_blockers: ['src/f.ts:1:bug'], evidence_paths: [] }],
+        rounds: [],
+      }, null, 2));
+      const bodyFile = path.join(f3.root, 'pr-body.md');
+      const receipt = renderReceiptBlock({
+        schema_version: 1, pr: 42, head: c1.head, head_tree: c1.tree, base: 'main', skill_version: '1.113.0.0', checks: { tests: 'pass' },
+      } as any);
+      fs.writeFileSync(bodyFile, `Summary.\n\n<!-- gstack:agent-notes -->\n${receipt}\n`);
+      const ver = runBin(f3.repo, 'gstack-ship-receipt', ['verify', '--body', bodyFile, '--repo', 'acme/app', '--head', c1.head, '--branch', 'feat/pass24-fork-slug'], forkEnv);
+      expect(ver.status).not.toBe(0);
+      expect(ver.stdout + ver.stderr).toContain('src/f.ts:1:bug');
+    }
+  }, 60_000);
 });

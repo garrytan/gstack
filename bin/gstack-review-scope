@@ -342,12 +342,17 @@ function readGitBlobStrict(scopeRoot: string, spec: string, cap: number): Buffer
   return raw.status === 0 && raw.stdout ? raw.stdout : null;
 }
 
-function releaseMetadataSets(policyLoad: ReturnType<typeof loadPolicyFromBase>) {
+function releaseMetadataSets(policyLoad: ReturnType<typeof loadPolicyFromBase>, scopeRoot: string) {
   const policyAbsent = !policyLoad.present;
   const policy = policyLoad.policy as Record<string, any>;
   const fragmentsDir = policyLoad.policy.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
   const bookkeeping = policyLoad.policy.bookkeeping ?? [];
-  const baseRefs = policyLoad.source.sha ? [policyLoad.source.sha] : [];
+  let baseRefs: string[] | null = [];
+  if (policyLoad.source.sha) {
+    const mb = git(['merge-base', policyLoad.source.sha, 'HEAD'], scopeRoot);
+    if (!mb.ok || !mb.out.trim()) baseRefs = null;
+    else baseRefs = [...new Set([policyLoad.source.sha, mb.out.trim()])];
+  }
   const normStrings = (v: unknown): string[] =>
     (Array.isArray(v) ? v : []).filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim().replace(/^(\.\/)+/, ''));
   const normSafeList = (v: unknown): string[] =>
@@ -392,7 +397,8 @@ function isReleaseMetadataCommitDeltaSafe(scopeRoot: string, fromTree: string, t
   if (!entries.length) return false;
   const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
   if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
-  const { policyAbsent, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet } = releaseMetadataSets(policyLoad);
+  const { policyAbsent, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet } = releaseMetadataSets(policyLoad, scopeRoot);
+  if (!baseRefs) return false;
   let classifiedStamps: Map<string, string> | null = null;
   const getClassifiedStamps = (): Map<string, string> => {
     if (classifiedStamps) return classifiedStamps;
@@ -493,7 +499,8 @@ function isReleaseMetadataOnlyDirty(
   if (!dirtyPaths.length) return false;
   const policyLoad = loadPolicyFromBase(scopeRoot, resolvedBase);
   if (isUnavailable(policyLoad) || policyLoad.errors.length > 0) return false;
-  const { policyAbsent, policy, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet } = releaseMetadataSets(policyLoad);
+  const { policyAbsent, policy, fragmentsDir, bookkeeping, baseRefs, manifestSet, stampPathsList, stampFilesList, releaseOutputsList, releaseDocSet } = releaseMetadataSets(policyLoad, scopeRoot);
+  if (!baseRefs) return false;
   let verifiedStamped: Set<string> | null = null;
   const getVerifiedStamped = (): Set<string> => {
     if (verifiedStamped) return verifiedStamped;

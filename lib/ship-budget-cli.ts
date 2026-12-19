@@ -550,7 +550,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
         const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
         const closedKey = norm(closedFile!);
         const rawCustom: unknown[] = Array.isArray(m?.custom_ledgers) ? m.custom_ledgers : [];
-        const isPrimary = m?.run === closedRun || (typeof m?.ledger === 'string' && norm(m.ledger) === closedKey);
+        const isPrimary = typeof m?.ledger === 'string' && m.ledger.trim() ? norm(m.ledger) === closedKey : m?.run === closedRun;
         const inCustom = rawCustom.some(c => typeof c === 'string' && c.trim() && norm(c) === closedKey);
         if (!isPrimary && !inCustom) return;
         const openCustom: Ledger[] = [], corruptCustom: string[] = [];
@@ -573,7 +573,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
             const rest = [...openCustom.filter(x => x !== pick).map(x => x.file), ...corruptCustom];
             writePrivate(markerToUnlink!, JSON.stringify(rest.length ? { run: pick.run, ledger: pick.file, custom_ledgers: rest } : { run: pick.run, ledger: pick.file }) + '\n');
           } else {
-            writePrivate(markerToUnlink!, JSON.stringify({ run: m.run, ledger: corruptCustom[0]!, ...(corruptCustom.length > 1 ? { custom_ledgers: corruptCustom.slice(1) } : {}) }) + '\n');
+            writePrivate(markerToUnlink!, JSON.stringify({ run: '', ledger: corruptCustom[0]!, ...(corruptCustom.length > 1 ? { custom_ledgers: corruptCustom.slice(1) } : {}) }) + '\n');
           }
         } else if (Array.isArray(m?.custom_ledgers)) {
           const rest = [...openCustom.map(x => x.file), ...corruptCustom];
