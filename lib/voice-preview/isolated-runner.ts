@@ -827,6 +827,8 @@ function buildBrowseEnv(outDir: string, stateFile: string, browseTmp: string): R
   if (pwCacheDir) {
     env.PLAYWRIGHT_BROWSERS_PATH = pwCacheDir;
   }
+  if (process.env.CI) env.CI = process.env.CI;
+  if (process.env.CONTAINER) env.CONTAINER = process.env.CONTAINER;
   if (process.env.GSTACK_CHROMIUM_NO_SANDBOX) {
     env.GSTACK_CHROMIUM_NO_SANDBOX = process.env.GSTACK_CHROMIUM_NO_SANDBOX;
   }
