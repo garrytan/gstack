@@ -300,38 +300,82 @@ export function saveVoiceLedger(ledgerPath: string, ledger: VoiceSessionLedger):
   atomicWriteSync(ledgerPath, `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
 }
 
+function releaseOwnedLock(lockPath: string, token: string): void {
+  try {
+    const st = fs.lstatSync(lockPath);
+    if (!st.isFile() || st.size > 4096) return;
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as { token?: unknown };
+    if (parsed.token === token) fs.unlinkSync(lockPath);
+  } catch {
+    // Lock already removed or superseded.
+  }
+}
+
+function tryReclaimStaleLock(lockPath: string): boolean {
+  let observedMtimeMs: number;
+  try {
+    const st = fs.lstatSync(lockPath);
+    if (!st.isFile()) throw new Error(`Invalid non-regular lockfile at ${lockPath}`);
+    if (Date.now() - st.mtimeMs <= LOCK_STALE_MS) return false;
+    observedMtimeMs = st.mtimeMs;
+  } catch (statErr) {
+    if ((statErr as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw statErr;
+  }
+
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimToken = crypto.randomBytes(16).toString('hex');
+  try {
+    const rfd = fs.openSync(reclaimPath, 'wx', 0o600);
+    try { fs.writeSync(rfd, JSON.stringify({ pid: process.pid, token: reclaimToken, acquired_at_ms: Date.now() })); } finally { fs.closeSync(rfd); }
+  } catch (reclaimErr) {
+    if ((reclaimErr as NodeJS.ErrnoException).code !== 'EEXIST') throw reclaimErr;
+    try {
+      const rSt = fs.lstatSync(reclaimPath);
+      if (!rSt.isFile()) throw new Error(`Invalid non-regular reclaim lockfile at ${reclaimPath}`);
+      if (Date.now() - rSt.mtimeMs > LOCK_STALE_MS) {
+        try { fs.unlinkSync(reclaimPath); } catch {}
+      }
+    } catch (rStatErr) {
+      if ((rStatErr as NodeJS.ErrnoException).code !== 'ENOENT') throw rStatErr;
+    }
+    return false;
+  }
+
+  try {
+    const st2 = fs.lstatSync(lockPath);
+    if (!st2.isFile()) throw new Error(`Invalid non-regular lockfile at ${lockPath}`);
+    if (Date.now() - st2.mtimeMs > LOCK_STALE_MS && st2.mtimeMs === observedMtimeMs) {
+      fs.unlinkSync(lockPath);
+      return true;
+    }
+    return false;
+  } catch (statErr) {
+    if ((statErr as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw statErr;
+  } finally {
+    releaseOwnedLock(reclaimPath, reclaimToken);
+  }
+}
+
 function withLedgerLock<T>(ledgerPath: string, fn: () => T): T {
   fs.mkdirSync(path.dirname(ledgerPath), { recursive: true, mode: 0o700 });
   const lockPath = `${ledgerPath}.lock`;
+  const token = crypto.randomBytes(16).toString('hex');
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
   let acquired = false;
   while (!acquired) {
     try {
       const fd = fs.openSync(lockPath, 'wx', 0o600);
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, acquired_at_ms: Date.now() }));
-      fs.closeSync(fd);
+      try { fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, acquired_at_ms: Date.now() })); } finally { fs.closeSync(fd); }
       acquired = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
       if (Date.now() >= deadline) throw new Error(`Timed out acquiring voice intake ledger lock at ${lockPath}`);
-      let staleReclaimed = false;
-      try {
-        const st = fs.lstatSync(lockPath);
-        if (!st.isFile()) throw new Error(`Invalid non-regular lockfile at ${lockPath}`);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-          fs.renameSync(lockPath, stalePath);
-          try { fs.unlinkSync(stalePath); } catch {}
-          staleReclaimed = true;
-        }
-      } catch (statErr) {
-        const code = (statErr as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT') throw statErr;
-      }
-      if (!staleReclaimed) Atomics.wait(SLEEP_ARRAY, 0, 0, 10);
+      if (!tryReclaimStaleLock(lockPath)) Atomics.wait(SLEEP_ARRAY, 0, 0, 10);
     }
   }
-  try { return fn(); } finally { try { fs.unlinkSync(lockPath); } catch {} }
+  try { return fn(); } finally { releaseOwnedLock(lockPath, token); }
 }
 
 function validateVoiceNotePayload(

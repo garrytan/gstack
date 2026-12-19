@@ -256,7 +256,24 @@ describe('voice intake: fail-closed admission negative controls', () => {
       fs.symlinkSync('/nonexistent-lock-target', `${ledgerPath}.lock`);
       expect(() => admitVoiceEnvelope(ledgerPath, makeSignedVoice(), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO })).toThrow(/lock/i);
       fs.unlinkSync(`${ledgerPath}.lock`);
+
+      const staleSymDate = new Date(Date.now() - 60_000);
+      fs.writeFileSync(`${ledgerPath}.lock`, JSON.stringify({ pid: 999999, token: 'stale-owner', acquired_at_ms: staleSymDate.getTime() }));
+      fs.utimesSync(`${ledgerPath}.lock`, staleSymDate, staleSymDate);
+      fs.symlinkSync('/nonexistent-reclaim-target', `${ledgerPath}.lock.reclaim`);
+      expect(() => admitVoiceEnvelope(ledgerPath, makeSignedVoice({ update_id: 98, message_id: 98 }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO })).toThrow(/lock/i);
+      expect(fs.existsSync(`${ledgerPath}.lock`)).toBe(true);
+      fs.unlinkSync(`${ledgerPath}.lock.reclaim`);
+      fs.unlinkSync(`${ledgerPath}.lock`);
     }
+
+    const staleDate = new Date(Date.now() - 60_000);
+    fs.writeFileSync(`${ledgerPath}.lock`, JSON.stringify({ pid: 999999, token: 'stale-owner', acquired_at_ms: staleDate.getTime() }));
+    fs.utimesSync(`${ledgerPath}.lock`, staleDate, staleDate);
+    const reclaimed = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ update_id: 99, message_id: 99 }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO });
+    expect(reclaimed.ok).toBe(true);
+    expect(fs.existsSync(`${ledgerPath}.lock`)).toBe(false);
+    expect(fs.existsSync(`${ledgerPath}.lock.reclaim`)).toBe(false);
 
     fs.writeFileSync(ledgerPath, JSON.stringify({ schema_version: 1, min_update_id_watermark: 500, seen_update_ids: [], last_message_id_by_chat: {}, sessions: {} }));
     const rWm = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ update_id: 500 }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO });

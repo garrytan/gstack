@@ -515,7 +515,7 @@ export function applyFollowUpIntent(prior: IntentSpec | null | undefined, transc
 
   const excludedColumns = dedupeStrings([...prior.excludedColumns, ...parsed.excludedColumns]);
   const rowScope = parsed.rowScope !== 'unspecified' ? parsed.rowScope : prior.rowScope;
-  const filters = rowScope === 'all_rows' && parsed.filters.length === 0
+  const filters = parsed.rowScope === 'all_rows' && parsed.filters.length === 0
     ? []
     : mergeFilters(prior.filters, parsed.filters, true);
   const correctionsApplied = [

@@ -119,6 +119,21 @@ describe('voice intent: follow-up column exclusions strictly preserve prior scop
     expect(toAll.rowScope).toBe('all_rows');
     expect(toAll.filters).toEqual([]);
 
+    const allWithFilter = parseIntent('export all records where status is active as csv');
+    expect(allWithFilter.rowScope).toBe('all_rows');
+    expect(allWithFilter.filters).toHaveLength(1);
+    expect(allWithFilter.filters[0]).toMatchObject({ field: 'status', operator: 'eq', value: 'active' });
+    const switchedFmt = applyFollowUpIntent(allWithFilter, 'make it json');
+    expect(switchedFmt.format).toBe('json');
+    expect(switchedFmt.rowScope).toBe('all_rows');
+    expect(switchedFmt.filters).toEqual(allWithFilter.filters);
+    const droppedCol = applyFollowUpIntent(allWithFilter, 'also remove the email column');
+    expect(droppedCol.excludedColumns).toEqual(['email']);
+    expect(droppedCol.filters).toEqual(allWithFilter.filters);
+    const clearedExplicit = applyFollowUpIntent(allWithFilter, 'export all rows instead');
+    expect(clearedExplicit.rowScope).toBe('all_rows');
+    expect(clearedExplicit.filters).toEqual([]);
+
     const featInit = parseIntent('add a dark mode toggle to the settings header');
     const toCsv = applyFollowUpIntent(featInit, 'also export as CSV');
     expect(toCsv.action).toBe('add_export');
