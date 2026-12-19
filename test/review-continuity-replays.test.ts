@@ -2131,6 +2131,13 @@ describe('Suite (iv): #5544 unfinished-obligation fixture, objective linker, com
     ]);
     expect(noDupOffline!.attempts.map((a) => a.review_passes)).toEqual([3, 0]);
     expect(noDupOffline!.retries.total_review_passes).toBe(3);
+    const [hop3Offline] = linkObjectiveLineages([
+      { pr_number: 52, branch: 'a', state: 'closed_superseded', repo: 'r/x', shadow: { lineage: { repo: 'r/x', pr_number: 52, objective_rounds_total: 3, predecessor_count: 0 } } as any },
+      { pr_number: 53, branch: 'b', state: 'closed_superseded', repo: 'r/x', supersedes_pr: 52, continuity: { carried_history: { rounds: 3 } } as any, shadow: { lineage: { repo: 'r/x', pr_number: 53, objective_rounds_total: 5, predecessor_count: 1 } } as any },
+      { pr_number: 54, branch: 'c', state: 'merged', repo: 'r/x', supersedes_pr: 53, continuity: { carried_history: { rounds: 2 } } as any, shadow: { lineage: { repo: 'r/x', pr_number: 54, objective_rounds_total: 6, predecessor_count: 2 } } as any },
+    ]);
+    expect(hop3Offline!.attempts.map((a) => a.review_passes)).toEqual([3, 2, 1]);
+    expect(hop3Offline!.retries.total_review_passes).toBe(6);
     const quantChain = Array.from({ length: 25 }, (_, i) => ({
       pr_number: 900 + i, branch: `q${i}`, state: (i === 24 ? 'merged' : 'closed_superseded') as any, repo: 'r/x',
       ...(i > 0 ? { supersedes_pr: 899 + i } : {}),
