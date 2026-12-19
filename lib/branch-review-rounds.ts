@@ -566,7 +566,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
     const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || row._voice_unlocated_blocking === true;
-    const status = row._voice_stopped === true ? 'stopped' : hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, mergedOpen, outsideDiff);
+    const status = row._voice_stopped === true ? 'stopped' : hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const rowRuledCertifiable = row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
@@ -677,8 +677,6 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           target.unlocated_blocking = true;
         } else if (status === 'stopped') {
           target.status = 'stopped';
-        } else if (mergedOpen.length > 0 && target.status === 'clean') {
-          target.status = 'issues_found';
         }
         if (hasUnlocatedBlocking || row.completed === false || !rowRuledCertifiable) delete target.ruled_certifiable;
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
@@ -1099,7 +1097,7 @@ function buildExactEvidence(
   const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
     r => !isStandaloneVoiceRow(r) && isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
   );
-  const exactClean = !!exactRecord && !laterBadExact && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
+  const exactClean = !!exactRecord && !laterBadExact && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0 && (exactRecord.blocking_open.length === 0 || exactRecord.ruled_certifiable === true);
   const exactRuled = !!exactRecord && !laterBadExact && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
   const lastValid = authCompleted.findLast(r => !isStandaloneVoiceRow(r) && (r.status === 'clean' || isRuledAtHead(r)));
