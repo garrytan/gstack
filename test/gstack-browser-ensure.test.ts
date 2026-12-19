@@ -340,6 +340,8 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     expect(lastLine(r.stdout)).toContain('libglib-2.0.so.0');
     expect(lastLine(r.stdout)).toContain('~/.cache/ms-playwright/chrome-headless-shell');
     expect(lastLine(r.stdout)).not.toContain(f.base);
+    expect(r.stderr).toContain('~/.cache/ms-playwright/chrome-headless-shell');
+    expect(r.stderr).not.toContain(fakeCachePath);
     expect(r.stderr).toContain('--with-deps');
     expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
     expect(r.stderr).not.toContain('AppArmor');
@@ -421,10 +423,27 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     expect(bad.calls()).toBe('');
   });
 
-  test('Alpine/musl spawn ENOENT against existing binary and musl Error loading shared library classify as missing libs; post-launch ENOENT stays sandbox', () => {
+  test('Alpine/musl real ELF PT_INTERP ENOENT and musl Error loading shared library classify as missing libs; existing-interp ELF & navigate stage ENOENT do not', () => {
+function makeElfWithInterp(filePath: string, interp: string) {
+  const buf = Buffer.alloc(192);
+  buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+  buf.writeUInt16LE(2, 16); buf.writeUInt16LE(62, 18); buf.writeUInt32LE(1, 20);
+  buf.writeBigUInt64LE(64n, 32);
+  buf.writeUInt16LE(64, 52); buf.writeUInt16LE(56, 54); buf.writeUInt16LE(1, 56);
+  const interpBuf = Buffer.from(interp + '\0', 'utf8');
+  buf.writeUInt32LE(3, 64);
+  buf.writeBigUInt64LE(128n, 72);
+  buf.writeBigUInt64LE(BigInt(interpBuf.length), 96);
+  interpBuf.copy(buf, 128);
+  fs.writeFileSync(filePath, buf, { mode: 0o755 });
+}
     const f = failingFixture({ osRelease: "ID='alpine'\nVERSION_ID='3.21'\n" });
-    const fakeBin = path.join(f.base, 'chrome-headless-shell');
-    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    const spaceDir = path.join(f.base, 'dir with space');
+    fs.mkdirSync(spaceDir, { recursive: true });
+    const fakeBin = path.join(spaceDir, 'chrome-headless-shell');
+    makeElfWithInterp(fakeBin, '/nonexistent/ld-linux-x86-64.so.2');
+    const validBin = path.join(spaceDir, 'valid-interp-chrome');
+    makeElfWithInterp(validBin, spaceDir);
     const shimBin = path.join(f.base, 'linux-shim');
     write(path.join(shimBin, 'uname'), '#!/usr/bin/env bash\necho Linux\n', 0o755);
     write(path.join(shimBin, 'ldd'), '#!/usr/bin/env bash\nexit 1\n', 0o755);
@@ -436,6 +455,21 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     expect(r.stderr).toContain('apk add --no-cache chromium');
     expect(r.stderr).toContain('GSTACK_CHROMIUM_PATH=/usr/bin/chromium-browser');
     expect(f.calls()).toBe('');
+
+    // Negative control 1: existing PT_INTERP is NOT misclassified as missing Linux shared libraries.
+    const okInterp = failingFixture({ osRelease: 'ID=debian\nVERSION_ID="13"\n' });
+    write(path.join(okInterp.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('Error: spawn ' + validBin + ' ENOENT') + '); } };\n');
+    const okInterpR = okInterp.run(['--check'], { ...okInterp.osEnv, PATH: shimBin + path.delimiter + path.join(okInterp.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
+    expect(okInterpR.status).toBe(1);
+    expect(lastLine(okInterpR.stdout)).not.toContain('missing Linux shared libraries');
+
+    // Negative control 2: navigate stage with spawn ENOENT classifies as navigation failure, NOT missing libs.
+    const navEnoent = failingFixture({ navErr: 'Error: spawn ' + fakeBin + ' ENOENT', osRelease: 'ID=debian\n' });
+    const navEnoentR = navEnoent.run([], { ...navEnoent.osEnv, PATH: shimBin + path.delimiter + path.join(navEnoent.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
+    expect(navEnoentR.status).toBe(1);
+    expect(lastLine(navEnoentR.stdout)).toContain('page navigation failed');
+    expect(lastLine(navEnoentR.stdout)).not.toContain('missing Linux shared libraries');
 
     const muslErr = failingFixture({
       launchErr: 'Error loading shared library libglib-2.0.so.0: No such file or directory',
@@ -474,8 +508,10 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     const failR = failDeps.run(['--with-deps']);
     expect(failR.status).toBe(1);
     expect(lastLine(failR.stdout)).toContain('--with-deps');
-    expect(lastLine(failR.stdout)).not.toContain('Playwright CDN');
+    expect(lastLine(failR.stdout)).toContain('OS dependency install');
+    expect(lastLine(failR.stdout)).toContain('Playwright CDN');
     expect(failR.stderr).toContain('permissions');
+    expect(failR.stderr).toContain('install-deps chromium');
 
     const sandbox = failingFixture({
       launchErr: 'FATAL: No usable sandbox! unprivileged user namespaces disabled',
@@ -518,6 +554,30 @@ describe('gstack-browser-ensure failure classification and OS-specific recovery'
     const wtR = winTimeout.run(['--check', '--quiet'], { PATH: badT + path.delimiter + path.join(winTimeout.base, 'stub') + path.delimiter + (process.env.PATH ?? '') });
     expect(wtR.status).toBe(0);
     expect(wtR.stdout.trim()).toBe('BROWSER_OK node 159.0.8154.6');
+
+    // Portable in-process JS watchdog bounds hung close() even with a non-POSIX System32-style timeout stub.
+    write(path.join(winTimeout.root, 'node_modules/playwright/index.js'), [
+      'module.exports.chromium = { launch: async () => ({',
+      '  version: () => "159.0.8154.6",',
+      '  newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }),',
+      '  close: async () => new Promise(() => { setInterval(() => {}, 10000); }),',
+      '}) };',
+    ].join('\n'));
+    const wdR = winTimeout.run([], {
+      PATH: badT + path.delimiter + path.join(winTimeout.base, 'stub') + path.delimiter + (process.env.PATH ?? ''),
+      GSTACK_BROWSER_PROBE_TIMEOUT_MS: '400',
+    });
+    expect(wdR.status).toBe(1);
+    expect(lastLine(wdR.stdout)).toContain('closing Chromium timed out');
+    expect(winTimeout.calls()).toBe('');
+
+    // Non-timeout SIGKILL (exit 137 without GSTACK_PROBE_TIMEOUT=1) must NOT be mislabeled as a 90s timeout.
+    const sigkillF = fixture();
+    write(path.join(sigkillF.root, 'node_modules/playwright/index.js'),
+      'module.exports.chromium = { launch: async () => { process.kill(process.pid, "SIGKILL"); return {}; } };\n');
+    const skR = sigkillF.run(['--check']);
+    expect(skR.status).toBe(1);
+    expect(lastLine(skR.stdout)).not.toContain('timed out after 90s');
 
     const stdinF = fixture();
     const stdinCapture = path.join(stdinF.base, 'stdin.txt');

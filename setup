@@ -2868,7 +2868,7 @@ ensure_playwright_browser() {
   _PW_PROBE_ERR=""
   _PW_PROBE_RC=0
   local probe_js err_file stage_file stage_env rc=0
-  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { console.error(error && error.message ? error.message : String(error)); process.exit(1); });'
+  probe_js='process.exitCode = 1; const fs = require("fs"); const sf = process.env._GSTACK_PW_STAGE_FILE || ""; const mark = (s) => { if (sf) { try { fs.writeFileSync(sf, s); } catch {} } }; const isRoot = typeof process.getuid === "function" && process.getuid() === 0; const chromiumSandbox = process.platform !== "win32" && process.env.GSTACK_CHROMIUM_NO_SANDBOX !== "1" && !process.env.CI && !process.env.CONTAINER && !isRoot && !fs.existsSync("/.dockerenv"); const launchOpts = { chromiumSandbox, handleSIGTERM: false, ...(process.env.GSTACK_CHROMIUM_PATH ? { executablePath: process.env.GSTACK_CHROMIUM_PATH } : {}) }; let b; process.on("SIGTERM", () => { try { const p = b && typeof b.process === "function" && b.process(); if (p) p.kill("SIGKILL"); } catch {} process.exit(124); }); const { chromium } = require(process.cwd() + "/node_modules/playwright"); (async () => { mark("launch"); b = await chromium.launch(launchOpts); if (typeof b.newPage === "function") { mark("navigate"); try { const p = await b.newPage(); await p.setContent("<title>gstack probe</title><p id=v>ok</p>", { timeout: 15000 }); if (await p.textContent("#v") !== "ok") throw new Error("probe navigation returned unexpected content"); } catch (navErr) { try { await b.close(); } catch {} throw navErr; } } mark("close"); await b.close(); mark("ok"); })().then(() => process.exit(0), (error) => { let msg = error && error.message ? error.message : String(error); const h = process.env.HOME; if (h && h !== "/") { msg = msg.split(h).join("~"); const hs = h.replace(/\\/g, "/"); if (hs !== h) msg = msg.split(hs).join("~"); } console.error(msg); process.exit(1); });'
   err_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-err.XXXXXX" 2>/dev/null || true)"
   stage_file="$(mktemp "${TMPDIR:-/tmp}/gstack-pw-probe-stage.XXXXXX" 2>/dev/null || true)"
   stage_env="$stage_file"
@@ -2912,8 +2912,12 @@ ensure_playwright_browser() {
   fi
   if [ -n "$err_file" ] && [ -f "$err_file" ]; then
     if [ "$rc" -ne 0 ]; then
-      cat "$err_file" >&2 2>/dev/null || true
       _PW_PROBE_ERR="$(head -c 8192 "$err_file" 2>/dev/null || true)"
+      local _pw_redacted_err="$_PW_PROBE_ERR" _pw_tilde="~"
+      if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
+        _pw_redacted_err="${_pw_redacted_err//"$HOME"/$_pw_tilde}"
+      fi
+      [ -n "$_pw_redacted_err" ] && printf '%s\n' "$_pw_redacted_err" >&2 2>/dev/null || true
     fi
     rm -f "$err_file" 2>/dev/null || true
   fi
@@ -3624,11 +3628,26 @@ _pw_sanitize_err_line() {
   fi
   printf '%s' "$line" | tr -cd ' -~' | cut -c1-200
 }
+_pw_elf_missing_interp() {
+  local bin="${1:-}" js="" interp=""
+  [ -n "$bin" ] && [ -f "$bin" ] || return 1
+  js='(()=>{const fs=require("fs");const fd=fs.openSync(process.argv[1],"r");const b=Buffer.alloc(4096);const n=fs.readSync(fd,b,0,4096,0);fs.closeSync(fd);if(n<52||b[0]!==0x7f||b[1]!==0x45||b[2]!==0x4c||b[3]!==0x46)return;const is64=b[4]===2,le=b[5]===1;const u16=(o)=>le?b.readUInt16LE(o):b.readUInt16BE(o);const u32=(o)=>le?b.readUInt32LE(o):b.readUInt32BE(o);const u64=(o)=>Number(le?b.readBigUInt64LE(o):b.readBigUInt64BE(o));const phoff=is64?u64(32):u32(28),phent=is64?u16(54):u16(42),phnum=is64?u16(56):u16(44);for(let i=0;i<phnum;i++){const o=phoff+i*phent;if(o+phent>n)break;if(u32(o)===3){const off=is64?u64(o+8):u32(o+4),sz=is64?u64(o+32):u32(o+16);if(off+sz<=n){const p=b.subarray(off,off+sz).toString("utf8").replace(/\0.*$/,"");if(p&&!fs.existsSync(p)){console.log(p);return;}}}}})();'
+  if command -v node >/dev/null 2>&1; then
+    interp="$(node -e "$js" "$bin" 2>/dev/null || true)"
+  elif command -v bun >/dev/null 2>&1; then
+    interp="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$js" "$bin" 2>/dev/null || true)"
+  fi
+  if [ -n "$interp" ]; then
+    printf '%s' "$interp"
+    return 0
+  fi
+  return 1
+}
 _pw_detect_missing_libs() {
-  local err="${1:-}" lib="" launch_bin="" spawn_bin="" bin="" ldd_raw="" libs="" glibc_libs="" musl_libs="" count=0 first=""
+  local err="${1:-}" lib="" launch_bin="" spawn_bin="" bin="" ldd_raw="" libs="" glibc_libs="" musl_libs="" interp="" count=0 first=""
   lib="$(printf '%s\n' "$err" | sed -nE 's/.*error while loading shared libraries:[[:space:]]*([^:[:space:]]+).*/\1/p; s/.*Error loading shared library[[:space:]]+([^:[:space:]]+):.*/\1/p; s/.*Missing shared library:[[:space:]]*([^:[:space:]]+).*/\1/p' | head -1 || true)"
-  launch_bin="$(printf '%s\n' "$err" | sed -nE 's/.*<launching>[[:space:]]+([^[:space:]]+).*/\1/p' | head -1 || true)"
-  spawn_bin="$(printf '%s\n' "$err" | sed -nE 's/.*spawn[[:space:]]+([^[:space:]]+)[[:space:]]+ENOENT.*/\1/p' | head -1 || true)"
+  launch_bin="$(printf '%s\n' "$err" | sed -nE 's/.*<launching>[[:space:]]+(.+)[[:space:]]+--.*/\1/p; t; s/.*<launching>[[:space:]]+([^[:space:]]+).*/\1/p' | head -1 || true)"
+  spawn_bin="$(printf '%s\n' "$err" | sed -nE 's/.*spawn[[:space:]]+(.+)[[:space:]]+ENOENT.*/\1/p' | head -1 || true)"
   bin="${launch_bin:-$spawn_bin}"
   if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$bin" ] && [ -f "$bin" ] && command -v ldd >/dev/null 2>&1; then
     ldd_raw="$(ldd "$bin" 2>&1 || true)"
@@ -3655,8 +3674,10 @@ _pw_detect_missing_libs() {
     return 0
   fi
   if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && [ -n "$spawn_bin" ] && [ -f "$spawn_bin" ]; then
-    printf 'glibc dynamic linker (musl incompatible)'
-    return 0
+    if interp="$(_pw_elf_missing_interp "$spawn_bin" 2>/dev/null)" && [ -n "$interp" ]; then
+      printf 'missing ELF dynamic linker: %s (musl incompatible)' "$interp"
+      return 0
+    fi
   fi
   return 1
 }
@@ -3708,15 +3729,7 @@ _pw_record_probe_failure() {
     fi
     return 0
   fi
-  if libs="$(_pw_detect_missing_libs "$err" 2>/dev/null)" && [ -n "$libs" ]; then
-    hint="$(_pw_missing_libs_hint)"
-    _PW_RECOVERY_HINT="$hint"
-    _pw_fail post-install-missing-libs "Playwright Chromium installed but is missing Linux shared libraries ($libs). $hint"
-  elif _pw_is_sandbox_err "$err"; then
-    hint="$(_pw_sandbox_hint "$err")"
-    _PW_RECOVERY_HINT="$hint"
-    _pw_fail post-install-sandbox "Playwright Chromium installed but its sandbox was blocked by the host. $hint"
-  elif [ "$stage" = "navigate" ]; then
+  if [ "$stage" = "navigate" ]; then
     if [ "$rc" -eq 124 ]; then
       _pw_fail post-install-navigate "Playwright Chromium launched but page navigation timed out after 90s — re-run ./setup"
     else
@@ -3730,6 +3743,14 @@ _pw_record_probe_failure() {
       detail="$(_pw_sanitize_err_line "$err")"
       _pw_fail post-install-close "Playwright Chromium launched but did not close cleanly${detail:+ ($detail)} — inspect the error above and re-run ./setup"
     fi
+  elif libs="$(_pw_detect_missing_libs "$err" 2>/dev/null)" && [ -n "$libs" ]; then
+    hint="$(_pw_missing_libs_hint)"
+    _PW_RECOVERY_HINT="$hint"
+    _pw_fail post-install-missing-libs "Playwright Chromium installed but is missing Linux shared libraries ($libs). $hint"
+  elif _pw_is_sandbox_err "$err"; then
+    hint="$(_pw_sandbox_hint "$err")"
+    _PW_RECOVERY_HINT="$hint"
+    _pw_fail post-install-sandbox "Playwright Chromium installed but its sandbox was blocked by the host. $hint"
   else
     if [ "$rc" -eq 124 ]; then
       _pw_fail post-install-launch "Playwright Chromium launch probe timed out after 90s — inspect the error above and re-run ./setup"
@@ -3752,7 +3773,7 @@ _PW_INSTALL_TIMEOUT=$((10#$_PW_INSTALL_TIMEOUT))
 
 if [ "${GSTACK_SKIP_PLAYWRIGHT:-0}" = "1" ]; then
   _pw_fail skipped "GSTACK_SKIP_PLAYWRIGHT=1 — Chromium install skipped by request (#913)"
-elif [ -n "${_PLAYWRIGHT_UNSUPPORTED_ARCH:-}" ]; then
+elif [ -n "${_PLAYWRIGHT_UNSUPPORTED_ARCH:-}" ] && [ -z "${GSTACK_CHROMIUM_PATH:-}" ]; then
   _pw_fail unsupported-platform "Ubuntu 26.04 architecture $_PLAYWRIGHT_UNSUPPORTED_ARCH has no supported Playwright Chromium fallback; no browser install attempted"
 elif ! ensure_playwright_browser; then
   if _pw_probe_already_installed_os_block; then

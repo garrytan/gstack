@@ -983,14 +983,29 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
     expect(r.stderr).not.toContain('Ubuntu');
   });
 
-  test('Alpine/musl: musl ldd stderr and spawn ENOENT against existing binary classify as post-install-missing-libs with apk + GSTACK_CHROMIUM_PATH hint', () => {
-    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-alpine-bin-'));
-    const fakeBin = path.join(binDir, 'chrome-headless-shell');
-    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+  test('Alpine/musl: musl ldd stderr and real ELF PT_INTERP mismatch (even with spaces) classify as post-install-missing-libs; existing-interp ELF & navigate stage do not', () => {
+function makeElfWithInterp(filePath: string, interp: string) {
+  const buf = Buffer.alloc(192);
+  buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+  buf.writeUInt16LE(2, 16); buf.writeUInt16LE(62, 18); buf.writeUInt32LE(1, 20);
+  buf.writeBigUInt64LE(64n, 32);
+  buf.writeUInt16LE(64, 52); buf.writeUInt16LE(56, 54); buf.writeUInt16LE(1, 56);
+  const interpBuf = Buffer.from(interp + '\0', 'utf8');
+  buf.writeUInt32LE(3, 64);
+  buf.writeBigUInt64LE(128n, 72);
+  buf.writeBigUInt64LE(BigInt(interpBuf.length), 96);
+  interpBuf.copy(buf, 128);
+  fs.writeFileSync(filePath, buf, { mode: 0o755 });
+}
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack alpine bin '));
+    const missingInterpElf = path.join(binDir, 'chrome-headless-shell');
+    makeElfWithInterp(missingInterpElf, '/nonexistent/ld-linux-x86-64.so.2');
+    const validInterpElf = path.join(binDir, 'valid-interp-chrome');
+    makeElfWithInterp(validInterpElf, binDir);
     try {
       const muslLdd = runClassified({
         firstProbeErr: "browserType.launch: Executable doesn't exist",
-        secondProbeErr: '<launching> ' + fakeBin + ' --headless\n[pid=9] <process did exit: exitCode=127>',
+        secondProbeErr: '<launching> ' + missingInterpElf + ' --headless\n[pid=9] <process did exit: exitCode=127>',
         osRelease: "ID='alpine'\nVERSION_ID='3.21'\n",
         extraPrelude: [
           'uname() { echo Linux; }',
@@ -1004,21 +1019,43 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
       expect(muslLdd.stderr).toContain('GSTACK_CHROMIUM_PATH=/usr/bin/chromium-browser');
 
       const ptInterpEnoent = runClassified({
-        firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn ' + fakeBin + ' ENOENT',
+        firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn ' + missingInterpElf + ' ENOENT',
         osRelease: 'ID=alpine\nVERSION_ID="3.21"\n',
         extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
       });
       expect(ptInterpEnoent.status).toBe(0);
       expect(ptInterpEnoent.stdout).toContain('REASON=post-install-missing-libs\n');
-      expect(ptInterpEnoent.stderr).toContain('musl incompatible');
+      expect(ptInterpEnoent.stderr).toContain('missing ELF dynamic linker');
       expect(ptInterpEnoent.stderr).toContain('apk add --no-cache chromium');
       expect(ptInterpEnoent.mark).toBe('');
+
+      // Negative control 1: existing PT_INTERP at launch is NOT misclassified as musl-incompatible.
+      const validLaunch = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeErr: 'browserType.launch: Failed to launch: Error: spawn ' + validInterpElf + ' ENOENT',
+        osRelease: 'ID=debian\nVERSION_ID="13"\n',
+        extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
+      });
+      expect(validLaunch.status).toBe(0);
+      expect(validLaunch.stdout).toContain('REASON=post-install-launch\n');
+      expect(validLaunch.stderr).not.toContain('musl incompatible');
+
+      // Negative control 2: stage=navigate takes precedence over missing-libs/spawn ENOENT.
+      const navEnoent = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeStage: 'navigate',
+        secondProbeErr: 'Error: spawn ' + missingInterpElf + ' ENOENT',
+        osRelease: 'ID=debian\nVERSION_ID="13"\n',
+        extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
+      });
+      expect(navEnoent.status).toBe(0);
+      expect(navEnoent.stdout).toContain('REASON=post-install-navigate\n');
     } finally {
       fs.rmSync(binDir, { recursive: true, force: true });
     }
   });
 
-  test('GSTACK_CHROMIUM_PATH failure skips Playwright download and reports the failure directly', () => {
+  test('GSTACK_CHROMIUM_PATH skips Playwright download on failure and still probes when _PLAYWRIGHT_UNSUPPORTED_ARCH is set', () => {
     const r = runClassified({
       firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn /custom/missing-chrome ENOENT',
       extraPrelude: 'export GSTACK_CHROMIUM_PATH=/custom/missing-chrome',
@@ -1027,6 +1064,15 @@ describe('setup: post-install failure classification (missing libs, sandbox, nav
     expect(r.stdout).toContain('REASON=post-install-launch\n');
     expect(r.stderr).toContain('ENOENT');
     expect(r.mark).toBe('');
+
+    const customArch = runBlock({
+      probe: 'ok',
+      bunx: 'echo should-not-run >> "$MARK"',
+      prelude: '_PLAYWRIGHT_UNSUPPORTED_ARCH=riscv64\nexport GSTACK_CHROMIUM_PATH=/usr/bin/chromium',
+    });
+    expect(customArch.status).toBe(0);
+    expect(customArch.stdout).toContain('REASON=\n');
+    expect(customArch.stderr).not.toContain('unsupported-platform');
   });
 
   test('HOME="/" does not corrupt slashes, boxed Playwright errors keep diagnostic text, and Windows navigate/close timeouts classify cleanly', () => {

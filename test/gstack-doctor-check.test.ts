@@ -365,13 +365,38 @@ describe('gstack-doctor --check', () => {
     const parsed = JSON.parse(jsonRes.out);
     expect(parsed.rows.find((x: { id: string }) => x.id === 'browser')?.status).toBe('PASS');
 
+    const homePosix = f.home.replace(/\\/g, '/');
     write(path.join(f.root, 'node_modules/playwright/index.js'),
-      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('[ERROR:bus.cc] benign dbus noise\n[pid=9][err] chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file') + '); } };');
+      'module.exports.chromium = { launch: async () => { throw new Error(' + JSON.stringify('[ERROR:bus.cc] benign dbus noise\n[pid=9][err] ' + homePosix + '/cache/chrome: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file') + '); } };');
     const broken = row(f, ['--for', 'qa']);
     expect(broken.status).toBe(1);
     expect(broken.rows.browser.status).toBe('FAIL');
     expect(broken.rows.browser.rest).toContain('libglib-2.0.so.0');
+    expect(broken.rows.browser.rest).toContain('~/cache/chrome');
+    expect(broken.rows.browser.rest).not.toContain(homePosix + '/cache/chrome');
     expect(broken.rows.browser.rest).not.toContain('bus.cc');
+    const brokenJson = doctor(f, ['--check', '--require', 'browser', '--json']);
+    expect(brokenJson.status).toBe(1);
+    const parsedBroken = JSON.parse(brokenJson.out);
+    const browserRow = parsedBroken.rows.find((x: { id: string }) => x.id === 'browser');
+    expect(browserRow?.detail).toContain('~/cache/chrome');
+    expect(browserRow?.detail).not.toContain(homePosix + '/cache/chrome');
+
+    // Portable in-process watchdog bounds hung probe even with a non-POSIX timeout stub.
+    write(path.join(f.root, 'node_modules/playwright/index.js'), [
+      'module.exports.chromium = { launch: async () => ({',
+      '  version: () => "159.0.8154.6",',
+      '  newPage: async () => ({ setContent: async () => {}, title: async () => "gstack smoke test" }),',
+      '  close: async () => new Promise(() => { setInterval(() => {}, 10000); }),',
+      '}) };',
+    ].join('\n'));
+    const hung = doctor(f, ['--check', '--require', 'browser', '--json'], {
+      PATH: badTimeoutDir + path.delimiter + (process.env.PATH ?? ''),
+      GSTACK_BROWSER_PROBE_TIMEOUT_MS: '400',
+    });
+    expect(hung.status).toBe(1);
+    const parsedHung = JSON.parse(hung.out);
+    expect(parsedHung.rows.find((x: { id: string }) => x.id === 'browser')?.detail).toContain('timed out');
   });
 
   test('state root: GSTACK_EPHEMERAL=1 reports durable=no in --check (PASS) and warns in the dashboard', () => {

@@ -169,5 +169,14 @@ describe('actual setup launch probe diagnostics', () => {
     const unsettled = runProbe({});
     expect(unsettled.stdout).not.toContain('RC=0\n');
     expect(unsettled.stdout).toContain('STAGE=launch\n');
+
+    // Raw stderr replay redacts $HOME -> ~.
+    const syntheticHome = join(dir, 'fake-home');
+    const syntheticHomePosix = syntheticHome.replace(/\\/g, '/');
+    writeFileSync(join(dir, 'node_modules', 'playwright', 'index.js'),
+      'module.exports = { chromium: { launch: async () => { throw new Error(' + JSON.stringify('launch failed at ' + syntheticHomePosix + '/cache/chromium') + '); } } };\n');
+    const redacted = runProbe({ HOME: syntheticHome });
+    expect(redacted.stderr).toContain('~/cache/chromium');
+    expect(redacted.stderr).not.toContain(syntheticHomePosix);
   }, 15_000);
 });
