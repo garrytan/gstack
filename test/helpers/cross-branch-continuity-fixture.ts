@@ -198,6 +198,14 @@ export function createContinuityHarness() {
       fs.writeFileSync(judgedPath, '', { mode: 0o600 });
       for (const r of mf.readers as Array<Record<string, any>>) {
         if (!targetFilter(r)) continue;
+        if (typeof r.prompt_file === 'string' && r.prompt_file.trim()) {
+          const safeName = String(r.reader).replace(/[^a-zA-Z0-9._-]/g, '_');
+          const outTxt = path.join(outFilesDir, `${safeName}.txt`);
+          fs.writeFileSync(outTxt, `REVIEWED_TREE: ${String(r.tree)}\nNO FINDINGS\nVERDICT: 0\n`, { mode: 0o600 });
+          r.state = 'collected';
+          r.output = outTxt;
+          continue;
+        }
         const briefText = fs.readFileSync(String(r.file), 'utf8');
         const sentRes = recordSent(String(mf.ledger), String(r.reader), briefText);
         expect(sentRes.ok).toBe(true);

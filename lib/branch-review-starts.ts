@@ -1088,9 +1088,7 @@ function predecessorLedgerVerifiedAtTree(
     }
     if (renderEv?.brief_scope === 'docs') return false;
     if (renderTreeSha(renderEv) !== wantTree) return false;
-    if (renderEv?.diff_base !== undefined && renderEv.diff_base !== null) {
-      if (resolveCommitShaInRepo(cwd, renderEv.diff_base) !== snapMb) return false;
-    }
+    if (resolveCommitShaInRepo(cwd, renderEv?.diff_base) !== snapMb) return false;
     matchedAllReaders.add(ep.reader);
     if (!isVoice) matchedStep9Readers.add(ep.reader);
   }
@@ -1119,11 +1117,15 @@ function predecessorLedgerVerifiedAtTree(
     const requiredReaders = nonVoiceReaders.length > 0 ? nonVoiceReaders : activeReaders;
     const matchedPool = nonVoiceReaders.length > 0 ? matchedStep9Readers : matchedAllReaders;
     if (requiredReaders.length === 0) return false;
+    let checkedLedgerReaders = 0;
     for (const r of requiredReaders) {
       if (r.state !== 'collected') return false;
+      if (typeof r.prompt_file === 'string' && r.prompt_file.trim()) continue;
       if (typeof r.reader !== 'string' || !matchedPool.has(r.reader)) return false;
       if (resolveCommitShaInRepo(cwd, r.diff_base ?? mf.diff_base) !== snapMb) return false;
+      checkedLedgerReaders++;
     }
+    if (checkedLedgerReaders === 0) return false;
   } else if (matchedStep9Readers.size === 0) {
     return false;
   }

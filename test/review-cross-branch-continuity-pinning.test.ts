@@ -9,7 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordDispatchedRound } from '../lib/branch-review-rounds';
 import { predecessorReviewCoversMergeBase } from '../lib/branch-review-starts';
-import { readLedger } from '../lib/review-ledger';
+import { checkReviewedTree } from '../lib/review-brief-check';
+import { collect, readLedger, recordCancelled, recordJudgment, recordSent, verify } from '../lib/review-ledger';
 import {
   continuityPaths,
   evaluateTaskContinuity,
@@ -786,11 +787,134 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!.decision.review_action).toBe('full_review_required');
       fs.writeFileSync(mfPath, mfOrig);
       expect(evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!.decision.review_action).toBe('targeted_diff_review');
+
+      // 1f. Missing renderEv.diff_base in review-ledger.jsonl -> MUST fail closed unconditionally
+      const noDbLedger = origLedger.split('\n').filter(l => l.trim()).map(line => {
+        const obj = JSON.parse(line);
+        if (obj.event === 'rendered') delete obj.diff_base;
+        return JSON.stringify(obj);
+      }).join('\n') + '\n';
+      fs.writeFileSync(ledgerPath, noDbLedger);
+      expect(evaluateTaskContinuity(fx.dir, fx.env, { base: 'main' })!.decision.review_action).toBe('full_review_required');
+      fs.writeFileSync(ledgerPath, origLedger);
+
+      // 1g. Blocker-bearing verified ledger (ledgerBlockers > 0 despite clean review-log) -> MUST fail closed
+      {
+        const fxBlk = makeFixture('feat/p19-blk-ledger-v1');
+        fxBlk.commitFile('src/blk.ts', 'export const blk = 1;\n', 'feat: blk1');
+        const blkOut = path.join(mkTmp('cbc-p19-blk-'), 'p1');
+        expect(fxBlk.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', blkOut, '--', '--base', 'main']).status).toBe(0);
+        const blkMfPath = path.join(blkOut, 'pass-manifest.json');
+        let blkMf = JSON.parse(fs.readFileSync(blkMfPath, 'utf8'));
+        for (const stg of [...new Set((blkMf.readers as any[]).filter(r => !r.quarantined && r.stage !== 'voices' && r.state === 'planned').map(r => String(r.stage)))]) {
+          expect(fxBlk.run('gstack-review-dispatch', ['stage', '--manifest', blkMfPath, '--stage', stg]).status).toBe(0);
+        }
+        blkMf = JSON.parse(fs.readFileSync(blkMfPath, 'utf8'));
+        const outDir = path.join(blkOut, 'out');
+        fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+        const mergedPath = String(blkMf.merged);
+        const judgedPath = path.join(blkOut, 'judged.jsonl');
+        fs.writeFileSync(mergedPath, '', { mode: 0o600 });
+        let allMerged: any[] = [];
+        let firstAssigned = false;
+        for (const r of blkMf.readers as any[]) {
+          if (r.quarantined || r.stage === 'voices') continue;
+          expect(recordSent(String(blkMf.ledger), String(r.reader), fs.readFileSync(String(r.file), 'utf8')).ok).toBe(true);
+          const txtPath = path.join(outDir, `${String(r.reader).replace(/[^a-zA-Z0-9._-]/g, '_')}.txt`);
+          const findingLine = !firstAssigned
+            ? `{"severity":"CRITICAL","confidence":10,"path":"src/blk.ts","line":1,"category":"security","summary":"real blocker"}\nVERDICT: 1\n`
+            : `NO FINDINGS\nVERDICT: 0\n`;
+          firstAssigned = true;
+          const body = `REVIEWED_TREE: ${String(r.tree)}\n${findingLine}`;
+          fs.writeFileSync(txtPath, body, { mode: 0o600 });
+          const col = collect(String(blkMf.ledger), String(r.reader), body, mergedPath, txtPath, undefined, checkReviewedTree(body, String(r.tree)));
+          expect(col.review).toBe(true);
+          allMerged.push(...col.lines);
+          r.state = 'collected';
+          r.output = txtPath;
+        }
+        expect(allMerged.length).toBeGreaterThan(0);
+        const judgedRows = allMerged.map(l => ({ id: l.id, severity: l.label }));
+        fs.writeFileSync(judgedPath, judgedRows.map(j => JSON.stringify(j)).join('\n') + '\n', { mode: 0o600 });
+        expect(recordJudgment(String(blkMf.ledger), allMerged, judgedRows, judgedPath, mergedPath).ok).toBe(true);
+        fs.writeFileSync(blkMfPath, JSON.stringify(blkMf, null, 2) + '\n');
+        expect(verify(String(blkMf.ledger)).clean).toBe(true);
+        fxBlk.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+        expect(recordTaskSnapshot(fxBlk.dir, fxBlk.env, { taskId: 'TASK-P19-BLK', base: 'main' }).ok).toBe(true);
+        fxBlk.git('checkout', '-qb', 'feat/p19-blk-ledger-v2');
+        expect(recordTaskBranchTransition(fxBlk.dir, fxBlk.env, { taskId: 'TASK-P19-BLK', fromBranch: 'feat/p19-blk-ledger-v1', toBranch: 'feat/p19-blk-ledger-v2', base: 'main' }).ok).toBe(true);
+        fxBlk.commitFile('src/blk.ts', 'export const blk = 2;\n', 'fix: blk2');
+        const evBlk = evaluateTaskContinuity(fxBlk.dir, fxBlk.env, { base: 'main' })!;
+        expect(evBlk.carried_history?.latest_review_covers_merge_base).toBe(false);
+        expect(evBlk.decision.review_action).toBe('full_review_required');
+      }
+
+      // 1h. Standalone render --diff-base <C1> bypass after cancelling Pass 1 reader MUST record diff_base and fail closed!
+      {
+        const fxBy = makeFixture('feat/p19-render-bypass-v1');
+        const c1 = fxBy.commitFile('src/unreviewed.ts', 'export const u = 1;\n', 'feat: c1').head;
+        fxBy.commitFile('src/other.ts', 'export const o = 1;\n', 'feat: c2');
+        const byOut = path.join(mkTmp('cbc-p19-bypass-'), 'p1');
+        expect(fxBy.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', byOut, '--', '--base', 'main']).status).toBe(0);
+        const byMfPath = path.join(byOut, 'pass-manifest.json');
+        let byMf = JSON.parse(fs.readFileSync(byMfPath, 'utf8'));
+        for (const stg of [...new Set((byMf.readers as any[]).filter(r => !r.quarantined && r.stage !== 'voices' && r.state === 'planned').map(r => String(r.stage)))]) {
+          expect(fxBy.run('gstack-review-dispatch', ['stage', '--manifest', byMfPath, '--stage', stg]).status).toBe(0);
+        }
+        byMf = JSON.parse(fs.readFileSync(byMfPath, 'utf8'));
+        const spec = (byMf.readers as any[]).find(r => r.role === 'specialist-batched');
+        expect(spec).toBeDefined();
+        expect(recordSent(String(byMf.ledger), String(spec.reader), fs.readFileSync(String(spec.file), 'utf8')).ok).toBe(true);
+        expect(recordCancelled(String(byMf.ledger), String(spec.reader), 'rerender-narrow').ok).toBe(true);
+        const rerender = fxBy.run('gstack-review-dispatch', [
+          'render', '--role', 'specialist-batched', '--checklists', (spec.checklists as string[]).join(','),
+          '--diff-base', c1, '--out', byOut, '--ledger', String(byMf.ledger), '--base', 'main',
+        ]);
+        expect(rerender.status, String(rerender.stderr)).toBe(0);
+        const latestRender = [...readLedger(String(byMf.ledger))].reverse().find(e => e.event === 'rendered' && e.reader === spec.reader);
+        expect(latestRender?.diff_base).toBe(c1);
+        spec.file = String(latestRender!.file);
+        fs.writeFileSync(byMfPath, JSON.stringify(byMf, null, 2) + '\n');
+        fxBy.completeDispatchedPass(byOut);
+        fxBy.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+        expect(recordTaskSnapshot(fxBy.dir, fxBy.env, { taskId: 'TASK-P19-BYPASS', base: 'main' }).ok).toBe(true);
+        fxBy.git('checkout', '-qb', 'feat/p19-render-bypass-v2');
+        expect(recordTaskBranchTransition(fxBy.dir, fxBy.env, { taskId: 'TASK-P19-BYPASS', fromBranch: 'feat/p19-render-bypass-v1', toBranch: 'feat/p19-render-bypass-v2', base: 'main' }).ok).toBe(true);
+        fxBy.commitFile('src/other.ts', 'export const o = 2;\n', 'fix: o2');
+        const evBy = evaluateTaskContinuity(fxBy.dir, fxBy.env, { base: 'main' })!;
+        expect(evBy.carried_history?.latest_review_covers_merge_base).toBe(false);
+        expect(evBy.decision.review_action).toBe('full_review_required');
+      }
+
+      // 1i. Predecessor pass with --extras (r.prompt_file audit reader) completes cleanly and allows bounded narrowing!
+      {
+        const fxEx = makeFixture('feat/p19-extras-v1');
+        fxEx.commitFile('src/ex.ts', 'export const ex = 1;\n', 'feat: ex1');
+        const extraPrompt = path.join(mkTmp('cbc-p19-exprompt-'), 'audit-plan.md');
+        fs.writeFileSync(extraPrompt, '# Audit plan\nReview carefully.\n');
+        const extrasFile = path.join(mkTmp('cbc-p19-extras-'), 'extras.json');
+        fs.writeFileSync(extrasFile, JSON.stringify([{ name: 'plan', stage: 'first', prompt_file: extraPrompt }]));
+        const exOut = path.join(mkTmp('cbc-p19-exout-'), 'p1');
+        const dpEx = fxEx.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', exOut, '--extras', extrasFile, '--', '--base', 'main']);
+        expect(dpEx.status, String(dpEx.stderr)).toBe(0);
+        fxEx.completeDispatchedPass(exOut);
+        fxEx.logReview({ pass: 1, status: 'clean', converged: true, findings: [] });
+        const exSnap = fxEx.head();
+        expect(recordTaskSnapshot(fxEx.dir, fxEx.env, { taskId: 'TASK-P19-EXTRAS', base: 'main' }).ok).toBe(true);
+        fxEx.git('checkout', '-qb', 'feat/p19-extras-v2');
+        expect(recordTaskBranchTransition(fxEx.dir, fxEx.env, { taskId: 'TASK-P19-EXTRAS', fromBranch: 'feat/p19-extras-v1', toBranch: 'feat/p19-extras-v2', base: 'main' }).ok).toBe(true);
+        fxEx.commitFile('src/ex.ts', 'export const ex = 2;\n', 'fix: ex2');
+        const evEx = evaluateTaskContinuity(fxEx.dir, fxEx.env, { base: 'main' })!;
+        expect(evEx.carried_history?.latest_review_covers_merge_base).toBe(true);
+        expect(evEx.decision.review_action).toBe('targeted_diff_review');
+        expect(evEx.decision.verified_diff_base).toBe(exSnap);
+      }
     }
 
-    // 2. Concurrent pass on shared brand-new --out (#2) + monotonic resume ledger timestamps (adversarial-native#1)
+    // 2. Concurrent pass on shared brand-new --out (#2 + locked manifest re-check) + relative gitignored in-repo --out cleanliness + monotonic resume timestamps
     {
       const fx = makeFixture('feat/p18-conc-out-v1');
+      fx.commitFile('.gitignore', '.gstack-rel-out*\n', 'chore: ignore rel out');
       fx.commitFile('src/co.ts', 'export const co = 1;\n', 'feat: co1');
       const sharedOut = path.join(mkTmp('cbc-p18-shared-out-'), 'p1-shared');
       expect(fs.existsSync(sharedOut)).toBe(false);
@@ -801,16 +925,32 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       );
       const [pA, pB] = [spawnPass(), spawnPass()];
       const [codeA, codeB] = await Promise.all([pA.exited, pB.exited]);
-      // Sibling per-outDir lock serializes both writers; at least one commits cleanly and pass-manifest.json + briefs + ledger survive intact!
-      expect(codeA === 0 || codeB === 0).toBe(true);
+      // Locked manifest re-check serializes both writers: both exit 0, round_id/bound_head/bound_tree stay intact, and exactly 1 rendered event exists per reader!
+      expect(codeA).toBe(0);
+      expect(codeB).toBe(0);
       const mfPath = path.join(sharedOut, 'pass-manifest.json');
       expect(fs.existsSync(mfPath)).toBe(true);
       const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
       expect(mf.pass).toBe('p1');
+      expect(mf.round_id).toBeTruthy();
+      expect(mf.bound_head).toBe(fx.head());
+      expect(mf.bound_tree).toBe(fx.tree());
       expect(fs.existsSync(mf.ledger)).toBe(true);
       const targetReader = mf.readers.find((r: any) => r.state === 'rendered' && r.stage !== 'voices');
       expect(targetReader).toBeDefined();
       expect(fs.existsSync(targetReader.file)).toBe(true);
+      const renderedForTarget = readLedger(mf.ledger).filter(e => e.event === 'rendered' && e.reader === targetReader.reader);
+      expect(renderedForTarget).toHaveLength(1);
+
+      // Relative gitignored in-repo --out must NOT dirty working tree during pass() (withOutDirLock lives in stateRoot, not repo)
+      const fxRelOut = makeFixture('feat/p19-rel-out-clean');
+      fxRelOut.commitFile('.gitignore', '.gstack-rel-out*\n', 'chore: ignore rel out');
+      fxRelOut.commitFile('src/ro.ts', 'export const ro = 1;\n', 'feat: ro1');
+      const relRes = fxRelOut.run('gstack-review-dispatch', ['pass', '--base', 'main', '--pass', 'p1', '--out', '.gstack-rel-out-p1', '--', '--base', 'main']);
+      expect(relRes.status, String(relRes.stderr)).toBe(0);
+      expect(fxRelOut.git('status', '--porcelain')).toBe('');
+
+      // Complete sharedOut pass cleanly (after testing monotonic resume below) -> verify(ledger).clean === true
 
       // Monotonic timestamps on resume: rendered.at > stage-resumed.at >= cancelled.at
       const resResume = fx.run('gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', targetReader.reader]);
@@ -827,6 +967,8 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       const renderMs = Date.parse(String(lastRenderEv!.at));
       expect(resumedMs).toBeGreaterThanOrEqual(cancelMs);
       expect(renderMs).toBeGreaterThan(resumedMs);
+      fx.completeDispatchedPass(sharedOut);
+      expect(verify(mf.ledger).clean).toBe(true);
     }
 
     // 3. !gate.allowed evaluated BEFORE opts.expectedHead (adversarial-native#2) + canonical .continuity.lock serialization (#4)

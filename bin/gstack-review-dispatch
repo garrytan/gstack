@@ -30,6 +30,7 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type Slots, type TreeCheck } from '../lib/review-brief';
 import { activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { withFileLock } from '../lib/spend-ledger';
+import { resolveStateRoot } from '../lib/state-root';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
 import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
@@ -448,7 +449,7 @@ function render(): number {
   const ledger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const sha = promptHash(text);
   const targeted = brief === undefined ? {} : { classes: parseClassList(flag('--classes')!), rules: TARGETED_RULES, brief_sha: targetedBriefSha(merged ? path.join(ROOT, 'review/specialists/targeted.md') : checklist), diff_base: diffBase ?? null, ...(diffBase ? targetedRead(process.cwd(), diffBase) : { patch_id: 'none', head: null }) };
-  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
+  appendEvent(ledger, { event: 'rendered', reader: readerKey(role, name), role, name: name ?? null, file, sha256: sha, bytes: Buffer.byteLength(text), workdir, tree, verdict: 1, ...(diffBase ? { diff_base: diffBase } : {}), ...(outsideDocsOnly ? { brief_scope: 'docs' } : {}), ...(own.includes('--light-reliability') ? { brief_profile: 'light-reliability' } : {}), ...targeted, ...(diffFile.diff_file ? { payload: { file: diffFile.diff_file, sha256: diffFile.diff_sha256 } } : {}), ...(disclosureDigest(sel.disclosure) ? { exclude: disclosureDigest(sel.disclosure) } : {}), readers: readers.digest });
   process.stdout.write(`BRIEF: reader=${readerKey(role, name)} sha256=${sha} bytes=${Buffer.byteLength(text)} file=${file}\n`);
   return EXIT.ok;
 }
@@ -637,9 +638,8 @@ function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: str
 
 function withOutDirLock<T>(outDir: string, fn: () => T): T {
   const abs = canonicalPath(outDir);
-  const parent = path.dirname(abs);
-  const base = path.basename(abs) || 'out';
-  return withFileLock(path.join(parent, `.${base}.dispatch`), fn);
+  const lockKey = createHash('sha256').update(abs).digest('hex').slice(0, 32);
+  return withFileLock(path.join(resolveStateRoot(process.env), 'locks', `dispatch-out-${lockKey}`), fn);
 }
 
 function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { removeNewOutDir?: boolean } = {}) {
@@ -822,7 +822,7 @@ function pass(): number {
   if (explicitLedger) assertPassLedgerDir(out, explicitLedger);
   const file = manifestPath(out);
   const planArgs = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
-  if (fs.existsSync(file)) {
+  const resumeExistingManifest = (): number => {
     const m = readManifest(file);
     if (m.citation || planArgs.includes('--citation-ledger')) {
       if (!m.citation || base !== m.base || path.resolve(out) !== citationOut(m.citation) ||
@@ -865,7 +865,8 @@ function pass(): number {
     }
     process.stdout.write([...m.plan_lines, `MANIFEST: file=${file} pass=${m.pass} readers=${m.readers.length} resumed`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
     return EXIT.ok;
-  }
+  };
+  if (fs.existsSync(file)) return resumeExistingManifest();
   if (own.includes('--voices') && flag('--extras')) {
     const parsedExtras = JSON.parse(readFile(flag('--extras'), 'extras')!) as Extra[];
     if (parsedExtras.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${parsedExtras.map(e => e.name).join(', ')}`);
@@ -1026,7 +1027,12 @@ function pass(): number {
   }
   let admittedMode = preGate?.mode ?? 'normal';
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
+  let resumedUnderLock = false;
   const passExit = withOutDirLock(m.out, () => {
+    if (fs.existsSync(file)) {
+      resumedUnderLock = true;
+      return resumeExistingManifest();
+    }
     const renderSnap = snapshotRenderArtifacts(m.out, passLedger, { removeNewOutDir: true });
     const cleanupUnadmittedOut = () => renderSnap.rollback();
     try {
@@ -1064,6 +1070,14 @@ function pass(): number {
           process.stderr.write(`gstack-review-dispatch pass: ${admitted.gate.reason ?? 'PR_ROUND_CAP'}\n`);
           return EXIT.refused;
         }
+        if (admitted.gate.mode === 'resume') {
+          cleanupUnadmittedOut();
+          if (fs.existsSync(file)) {
+            resumedUnderLock = true;
+            return resumeExistingManifest();
+          }
+          throw new BriefError(`round admission returned resume without an existing manifest at ${file}; start a fresh pass`);
+        }
         admittedMode = admitted.gate.mode;
         admittedSummary = admitted.gate.summary;
         for (const l of admitted.gate.lines) {
@@ -1090,7 +1104,7 @@ function pass(): number {
       throw e;
     }
   });
-  if (passExit !== EXIT.ok) return passExit;
+  if (passExit !== EXIT.ok || resumedUnderLock) return passExit;
   emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
   process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
