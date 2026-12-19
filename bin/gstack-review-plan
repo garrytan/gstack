@@ -259,6 +259,7 @@ function main(): number {
   let fixRange: { base: string; runtime_lines: number | null; error?: string; touched_gate?: true; ruled?: string[] } | undefined;
   let continuityBoundedReady = false;
   let continuityBoundedCommit: ReturnType<typeof collectCommit> | undefined;
+  let continuityBoundedScope: Record<string, string> | undefined;
   let routed: ReturnType<typeof ruledEdits> | null = null;
   let ruledAll = false;
   let stamps = new Set<string>();
@@ -348,7 +349,12 @@ function main(): number {
           && commit.paths.every(p => plainModifiedPaths.has(p) && predNonZeroCode.has(p) && classifyPath(p, root) === 'code' && !DOC_EXT_RE.test(p) && !DATA_PATH.test(p) && !isUnsafePrPath(p) && !isRegistryOutput(p))
           && frontendConsistent,
         );
-        if (continuityBoundedReady) continuityBoundedCommit = commit;
+        if (continuityBoundedReady) {
+          continuityBoundedCommit = commit;
+          const mergedScope: Record<string, string> = { ...scope };
+          for (const [k, v] of Object.entries(rangeScope)) if (k.startsWith('SCOPE_') && v === 'true') mergedScope[k] = 'true';
+          continuityBoundedScope = mergedScope;
+        }
       }
     }
     if (continuityRangeBase && !rangeBase && !continuityBoundedReady) fixRange = undefined;
@@ -360,8 +366,8 @@ function main(): number {
   const planBaseInput = {
     ...collected,
     ...(continuityBoundedReady && continuityBoundedCommit ? { ...continuityBoundedCommit, registry } : {}),
-    ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: curNumbers, force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || Boolean(continuityBoundedReady && taskContinuity?.carried_history?.voice_covered), reviewedNumbers: flag('--reviewed-numbers'),
+    ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope: continuityBoundedReady && continuityBoundedScope ? continuityBoundedScope : scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: curNumbers, force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
+    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran'), reviewedNumbers: flag('--reviewed-numbers'),
   };
   const planHistoryInput = continuityBoundedReady
     ? { priorRounds: Math.max(0, effectivePriorRounds - 1), priorFull: Math.max(0, effectivePriorFull - 1), fullPasses: 1, last: 'full' as const, fixedBlocking: false, fixedBelow: true, blockingOpen: false, touchedGate: false, pass1Depth: 'light' as const, rangeRuntimeLines: fixRange?.runtime_lines, postReview: false }

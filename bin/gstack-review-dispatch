@@ -262,13 +262,23 @@ function render(): number {
   if (!role || !BRIEF_ROLES.includes(role) || !out) { process.stderr.write(`gstack-review-dispatch render: needs --role <${BRIEF_ROLES.join('|')}> and --out <dir>\n`); return EXIT.usage; }
   const renderRoot = checkoutRoot();
   const renderDiffBase = flag('--diff-base');
-  const renderBaseFlag = flag('--base');
-  const explicitBase = renderBaseFlag?.trim() || undefined;
+  const ledgerFlag = flag('--ledger');
+  const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
+  const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
+  const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
+  const renderManifest = renderManifestPath ? readManifest(renderManifestPath) : null;
+  const renderPin = renderManifest ? assertContinuityManifestPinned(renderManifest, renderRoot, 'render pre-render') : null;
+  const explicitBase = flag('--base')?.trim() || undefined;
+  const manifestBase = renderManifest?.continuity_bounded_diff === true && typeof renderManifest.base === 'string' && renderManifest.base.trim() ? renderManifest.base.trim() : undefined;
+  if (manifestBase && explicitBase && explicitBase.replace(/^origin\//, '') !== manifestBase.replace(/^origin\//, '')) {
+    throw new BriefError(`continuity-bounded manifest base mismatch on render (expected ${manifestBase}, got ${explicitBase}); start a fresh pass`);
+  }
+  const renderBaseFlag = explicitBase ?? manifestBase;
   let resolvedBaseCache: { branch: string; summaryBase: string | null; untrustedFallback?: boolean } | undefined;
   const getRenderBase = () => {
     if (resolvedBaseCache) return resolvedBaseCache;
-    if (explicitBase) {
-      resolvedBaseCache = { branch: explicitBase.replace(/^origin\//, ''), summaryBase: explicitBase };
+    if (renderBaseFlag) {
+      resolvedBaseCache = { branch: renderBaseFlag.replace(/^origin\//, ''), summaryBase: renderBaseFlag };
       return resolvedBaseCache;
     }
     const found = defaultBaseBranch(renderRoot);
@@ -283,7 +293,7 @@ function render(): number {
   };
   const renderDiffBaseResolvable = !!renderDiffBase && git(['rev-parse', '--verify', '--quiet', `${renderDiffBase}^{commit}`]) !== null;
   let renderPrior: { priorRounds?: number; priorFull?: number; summary?: BranchRoundSummary; hosted?: HostedPrSnapshot; prBody?: string } = {};
-  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!explicitBase) || renderDiffBaseResolvable)) {
+  if (role !== 'targeted' && role !== 'audit' && ((role === 'fix-check' && !!renderBaseFlag) || renderDiffBaseResolvable)) {
     const resolved = getRenderBase();
     const hydrateBase = resolved.summaryBase ?? (resolved.untrustedFallback ? '' : resolved.branch);
     const hydrated = hydrateOrRefuse('render', renderRoot, hydrateBase, { summaryBase: resolved.summaryBase });
@@ -294,21 +304,12 @@ function render(): number {
       ...(hydrated.hosted ? { hosted: hydrated.hosted, prBody: hydrated.hosted.prBody } : {}),
     };
   }
-  const ledgerFlag = flag('--ledger');
-  const ledgerManifest = ledgerFlag ? path.join(path.dirname(path.resolve(ledgerFlag)), 'pass-manifest.json') : undefined;
-  const outManifest = path.join(path.resolve(out), 'pass-manifest.json');
-  const renderManifestPath = fs.existsSync(outManifest) ? outManifest : (ledgerManifest && fs.existsSync(ledgerManifest) ? ledgerManifest : undefined);
-  const renderManifest = renderManifestPath ? readManifest(renderManifestPath) : null;
-  if (renderManifest?.continuity_bounded_diff === true && explicitBase && explicitBase.replace(/^origin\//, '') !== renderManifest.base.replace(/^origin\//, '')) {
-    throw new BriefError(`continuity-bounded manifest base mismatch on render (expected ${renderManifest.base}, got ${explicitBase}); start a fresh pass`);
-  }
-  const renderPin = renderManifest ? assertContinuityManifestPinned(renderManifest, renderRoot, 'render pre-render') : null;
-  if (!resolvedBaseCache && !explicitBase && (role === 'targeted' || (role === 'adversarial-native' && !!flag('--classes')) || (role === 'outside-voice' && !!renderDiffBase))) {
+  if (!resolvedBaseCache && !renderBaseFlag && (role === 'targeted' || (role === 'adversarial-native' && !!flag('--classes')) || (role === 'outside-voice' && !!renderDiffBase))) {
     getRenderBase();
   }
-  let gateBase = resolvedBaseCache ? (resolvedBaseCache.summaryBase ?? undefined) : explicitBase;
+  let gateBase = resolvedBaseCache ? (resolvedBaseCache.summaryBase ?? undefined) : renderBaseFlag;
   let renderGate = evaluateDispatchGate(renderRoot, process.env, { kind: 'render', out, manifestPath: renderManifestPath, role, ...(gateBase ? { base: gateBase } : {}), ...renderPrior });
-  if (!resolvedBaseCache && !explicitBase && renderGate && (!renderGate.allowed || renderGate.summary.rounds > 0 || renderGate.summary.records.length > 0)) {
+  if (!resolvedBaseCache && !renderBaseFlag && renderGate && (!renderGate.allowed || renderGate.summary.rounds > 0 || renderGate.summary.records.length > 0)) {
     const resolved = getRenderBase();
     if (resolved.summaryBase) {
       gateBase = resolved.summaryBase;
@@ -329,9 +330,9 @@ function render(): number {
   if (renderManifest?.continuity_bounded_diff === true && diffBase) {
     const rKey = readerKey(role, name);
     const mfReader = renderManifest.readers.find(x => x.reader === rKey);
-    const expectedDb = mfReader
-      ? (mfReader.diff_base ?? renderManifest.diff_base)
-      : ((role === 'adversarial-native' || role === 'outside-voice') ? (renderManifest.bound_merge_base ?? renderManifest.diff_base) : renderManifest.diff_base);
+    const expectedDb = (role === 'adversarial-native' || role === 'outside-voice')
+      ? (renderManifest.bound_merge_base ?? renderManifest.diff_base)
+      : (mfReader ? (mfReader.diff_base ?? renderManifest.diff_base) : renderManifest.diff_base);
     const reqDb = git(['rev-parse', '--verify', '--quiet', `${diffBase}^{commit}`])?.trim().toLowerCase();
     const mfDb = git(['rev-parse', '--verify', '--quiet', `${expectedDb}^{commit}`])?.trim().toLowerCase();
     if (!reqDb || !mfDb || reqDb !== mfDb) {
@@ -617,7 +618,6 @@ function assertContinuityManifestPinned(m: Manifest, workdir: string, phase: str
 
 function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { removeNewOutDir?: boolean } = {}) {
   const outExistedBefore = fs.existsSync(outDir);
-  const ledgerExistedBefore = fs.existsSync(ledgerPath);
   const briefsDir = path.join(outDir, 'briefs');
   const briefsExistedBefore = fs.existsSync(briefsDir);
   const priorBriefFiles = new Map<string, Buffer | null>();
@@ -630,6 +630,7 @@ function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { rem
   const scratchLedger = path.join(path.resolve(outDir), `.stage-ledger-${process.pid}-${randomUUID()}.jsonl`);
   const cleanScratch = () => { try { fs.rmSync(scratchLedger, { force: true }); } catch {} };
   return {
+    outExistedBefore,
     scratchLedger,
     commitLedger(beforeCommit?: () => void) {
       const staged = fs.existsSync(scratchLedger) ? fs.readFileSync(scratchLedger, 'utf8') : '';
@@ -647,7 +648,6 @@ function snapshotRenderArtifacts(outDir: string, ledgerPath: string, opts: { rem
           fs.rmSync(outDir, { recursive: true, force: true });
           return;
         }
-        if (!ledgerExistedBefore) fs.rmSync(ledgerPath, { force: true });
         if (!briefsExistedBefore) {
           fs.rmSync(briefsDir, { recursive: true, force: true });
         } else if (fs.existsSync(briefsDir)) {
@@ -789,10 +789,10 @@ function pass(): number {
     if (m.next === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
     if (own.includes('--audit-only') && m.next !== 'audit') throw new BriefError(`${file} is a ${m.next} pass, not an audit-only pass; drop --audit-only`);
     const resumeRoot = git(['rev-parse', '--show-toplevel'])?.trim() ?? process.cwd();
+    assertContinuityManifestPinned(m, resumeRoot, 'pass resume');
     if (m.continuity_bounded_diff === true && base.trim().replace(/^origin\//, '') !== m.base.trim().replace(/^origin\//, '')) {
       throw new BriefError(`continuity-bounded manifest base mismatch on pass resume (expected ${m.base}, got ${base}); start a fresh pass`);
     }
-    assertContinuityManifestPinned(m, resumeRoot, 'pass resume');
     const isAudit = m.next === 'audit';
     const hydratedResume = isAudit ? null : hydrateOrRefuse('pass', resumeRoot, m.base);
     if (!isAudit && !hydratedResume) return EXIT.refused;
@@ -956,8 +956,7 @@ function pass(): number {
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
-  const needsOutsideVoice = p.dispatches.some(d => d.role === 'outside-voice');
-  const voicesCovered = planArgs.includes('--adversarial-ran') || Boolean(continuityDiffBase && (needsOutsideVoice ? p.task_continuity?.carried_history?.voice_covered : p.task_continuity?.carried_history?.native_voice_covered));
+  const voicesCovered = planArgs.includes('--adversarial-ran');
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
@@ -999,6 +998,7 @@ function pass(): number {
         }
       }
     }
+    if (!renderSnap.outExistedBefore) renderSnap.commitLedger();
     if (needsRoundRecord) {
       const resolveDiffSha = (ref: string) => git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])?.trim().toLowerCase() || ref.toLowerCase();
       const resolvedDiffBase = resolveDiffSha(m.diff_base);
@@ -1034,12 +1034,12 @@ function pass(): number {
     } else if (continuityPin) {
       assertContinuityPinned('pre-manifest-write');
     }
-    renderSnap.commitLedger();
+    if (renderSnap.outExistedBefore) renderSnap.commitLedger();
+    writeManifest(file, m);
   } catch (e) {
     cleanupUnadmittedOut();
     throw e;
   }
-  writeManifest(file, m);
   emitShadowTelemetrySafe(root, 'pass', { nextStep: step, standingAllowed: true, standingMode: admittedMode, snap: snapshotShadowSafe(admittedSummary), hosted: hydratedPass.hosted });
   const count = (s: string) => m.readers.filter(r => r.stage === s).length;
   process.stdout.write([...planLines, `MANIFEST: file=${file} pass=${id} readers=${m.readers.length} first=${count('first')} specialists=${count('specialists')} red-team=${count('red-team')} voices=${count('voices')}`, ...m.readers.map(r => readerLine(m, r))].join('\n') + '\n');
