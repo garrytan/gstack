@@ -27,12 +27,35 @@ function dxTermsFor(content: string) {
 }
 
 /** Byte-bound scope evidence; semantic product/user triggers can only enable DX. UI evidence (lib/autoplan-scope.ts) loads only here, so every other command still runs from a lone copy of this file. */
+function stripPriorArtSubsection(content: string): string {
+  const out: string[] = [];
+  let fence: { char: string; length: number } | null = null, skipLevel = 0;
+  for (const line of content.split(/\r?\n/)) {
+    const d = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (d) {
+      const r = d[1]!;
+      if (fence) { if (r[0] === fence.char && r.length >= fence.length && !d[2]!.trim()) fence = null; }
+      else if (r[0] !== '`' || !d[2]!.includes('`')) fence = { char: r[0]!, length: r.length };
+    } else if (!fence) {
+      const h = /^ {0,3}(#{2,6})[ \t]+(.+)$/.exec(line);
+      if (h) {
+        const lvl = h[1]!.length;
+        if (skipLevel > 0 && lvl <= skipLevel) skipLevel = 0;
+        if (skipLevel === 0 && (lvl === 2 || lvl === 3) && /^prior\s+art\b/i.test(h[2]!.trim())) { skipLevel = lvl; continue; }
+      }
+    }
+    if (skipLevel === 0) out.push(line);
+  }
+  return out.join('\n');
+}
+
 export function detectDxScope(activePlan: string, developerTool = false, agentPrimary = false) {
   const source = realpathSync(activePlan);
   const content = extractImplementationPlan(readFileSync(source, 'utf8'));
-  const terms = dxTermsFor(content);
+  const scopeContent = stripPriorArtSubsection(content);
+  const terms = dxTermsFor(scopeContent);
   return { activePlan: source, sha256: sha256(content), ...terms, developerTool, agentPrimary,
-    dxRequired: terms.dxRequiredByTerms || developerTool || agentPrimary, ...(require('../lib/autoplan-scope') as typeof import('../lib/autoplan-scope')).detectUiScope(content, process.cwd()) };
+    dxRequired: terms.dxRequiredByTerms || developerTool || agentPrimary, ...(require('../lib/autoplan-scope') as typeof import('../lib/autoplan-scope')).detectUiScope(scopeContent, process.cwd()) };
 }
 
 // The native dispatch payload is assembled from the same immutable bytes as

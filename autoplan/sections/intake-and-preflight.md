@@ -282,6 +282,11 @@ Run before Phase 1 (CEO) whenever the work is a substantive new feature, archite
 - **Repo licenses:** verify `license.spdx_id` from live repo metadata on its actual `default_branch` (never hard-code `main` or `master` raw URLs). Skip license fetches for candidates already marked `SKIP` on operational or architectural grounds.
 - **Snippets & failed fetches:** an unfetched search snippet is a lead only (`snippet_only`), never `verified_live`. Failed or timed-out fetches (404/504/timeout) count toward the tool-call ceiling and stay visible as `failed_fetch` / `unverified` — never silently drop them or relabel them `verified_live`.
 
+**Canonical placement & machine-checked table format:**
+- Place `## Prior art & build-vs-reuse` (or `### Prior art & build-vs-reuse`) **inside `## Implementation plan`** (before `## Review record`), so blind snapshots, `reviewHash`, `revise`, and `export` all include it while scope/risk classifiers strip it to avoid self-escalation.
+- Live verification table columns (checked by `gstack-autoplan prior-art check` and Deep `next`): `| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |` where `Kind` is `pr_or_issue` / `repo_license` / `search_snippet` / `spec_or_doc`, `Claim Status` is `verified_live` / `failed_fetch` / `unmerged_proposal` / `snippet_only` / `unverified`, `URL` is an `https://` URL, `HTTP` is a status code/line (`200`, `HTTP/1.1 200 OK`, `404`, `504`), `Cited As Spec` is `yes` / `no`, and `API Fields` uses `key=value` pairs (`state=open merged=false draft=true closed_at=... default_branch=... checked_branch=... license.spdx_id=...`).
+- Optional metadata lines in the section: `External decision shifts: <N>` and, when running on an existing design, `Overlay on existing design: yes` (or `Disclosed overlay: no` to mark undisclosed).
+
 **Five required questions (Q1–Q5) written to `## Prior art & build-vs-reuse`:**
 - **Q1 (Landscape & local reuse):** What already exists locally and in primary external standards/OSS?
 - **Q2 (Build vs reuse dispositions):** For each serious candidate (always on Deep; on Standard when `>= 1` external candidate is considered), record `reuse` / `adapt` / `build` / `skip`, verified default-branch `license.spdx_id` (omit fetch for operational `skip`), maintenance burden, and security/operational fit.

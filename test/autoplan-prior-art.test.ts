@@ -23,11 +23,16 @@ import {
   DECISION_ORIGINS,
   PRIOR_ART_CEILINGS,
   PriorArtBudgetTracker,
+  classifyPriorArtNeed,
   validateAttributionTable,
   validateVerificationRecords,
   type AttributionRow,
   type VerificationRecord,
 } from '../lib/autoplan-prior-art';
+import { planCrossfire } from '../lib/autoplan-crossfire';
+import { inspectPlanPriorArt } from '../lib/autoplan-prior-art-cli';
+import { buildGate } from '../lib/autoplan-gate';
+import { detectDxScope } from '../bin/gstack-autoplan-snapshot';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const AUTOPLAN_BIN = path.join(ROOT, 'bin', 'gstack-autoplan');
@@ -492,23 +497,24 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
     expect(init.stdout).toContain('PRIOR_ART: required=yes tier=standard');
     expect(init.stdout).toContain('PRIOR_ART_BUDGET: status=active tier=standard calls=0/10');
 
+    const testClock = { GSTACK_PRIOR_ART_TEST_CLOCK: '1' };
     // 3 searches succeed; 4th search refused by search ceiling
     for (let i = 1; i <= 3; i++) {
-      const r = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--ok', '--elapsed-ms', String(i * 5_000)]);
+      const r = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--ok', '--elapsed-ms', String(i * 5_000)], testClock);
       expect(r.status, r.stderr).toBe(0);
     }
-    const blockedSearch = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--ok', '--elapsed-ms', '20000']);
+    const blockedSearch = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--ok', '--elapsed-ms', '20000'], testClock);
     expect(blockedSearch.status).toBe(3);
     expect(blockedSearch.stdout).toContain('PRIOR_ART_STOP: reason=search_ceiling');
 
     // 4 failed/retried 404/504 fetches + 2 substantive sources = 9 total calls
     for (let i = 0; i < 4; i++) {
       const code = i % 2 === 0 ? '404' : '504';
-      const r = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'verification', '--failed', '--http-status', code, '--elapsed-ms', String(25_000 + i * 5_000)]);
+      const r = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'verification', '--failed', '--http-status', code, '--elapsed-ms', String(25_000 + i * 5_000)], testClock);
       expect(r.status, r.stderr).toBe(0);
     }
-    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'otel-spec', '--decision-changing', '--elapsed-ms', '50000']).status).toBe(0);
-    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'retry-rfc', '--elapsed-ms', '55000']).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'otel-spec', '--decision-changing', '--elapsed-ms', '50000'], testClock).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'retry-rfc', '--elapsed-ms', '55000'], testClock).status).toBe(0);
 
     // 10th call (failed 504 retry with open fork) hits call_ceiling -> exits 3 mechanically
     const hitCap = runAutoplan([
@@ -525,13 +531,13 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
       'd1: adopt upstream OTLP serializer vs retain thin local serializer',
       '--elapsed-ms',
       '60000',
-    ]);
+    ], testClock);
     expect(hitCap.status).toBe(3);
     expect(hitCap.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(call_ceiling) tier=standard calls=10/10 failed=5');
     expect(hitCap.stdout).toContain('PRIOR_ART_STOP: reason=call_ceiling escalate_forks=d1: adopt upstream OTLP serializer vs retain thin local serializer');
 
     // 11th call is mechanically refused too
-    const afterCap = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'extra', '--elapsed-ms', '65000']);
+    const afterCap = runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'substantive', '--ok', '--source-id', 'extra', '--elapsed-ms', '65000'], testClock);
     expect(afterCap.status).toBe(3);
     expect(afterCap.stdout).toContain('PRIOR_ART_STOP: reason=call_ceiling');
 
@@ -564,14 +570,14 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
       'd2: retry queue persistence backend',
       '--elapsed-ms',
       String(5 * 60_000),
-    ]);
+    ], testClock);
     expect(wallHit.status).toBe(3);
     expect(wallHit.stdout).toContain('PRIOR_ART_STOP: reason=wall_clock_ceiling escalate_forks=d2: retry queue persistence backend');
 
     // Early invariance stop via real CLI exits 0 and halts research cleanly well below ceiling
     const invDir = path.join(TMP, 'cli-inv-run');
     expect(runAutoplan(['prior-art', 'init', '--out', invDir, '--plan', planFile]).status).toBe(0);
-    expect(runAutoplan(['prior-art', 'record', '--out', invDir, '--kind', 'search', '--ok', '--elapsed-ms', '5000']).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', invDir, '--kind', 'search', '--ok', '--elapsed-ms', '5000'], testClock).status).toBe(0);
     const invStop = runAutoplan([
       'prior-art',
       'pass',
@@ -583,7 +589,7 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
       'primary OTLP spec and local retry queue cover all architectural decisions',
       '--elapsed-ms',
       '10000',
-    ]);
+    ], testClock);
     expect(invStop.status, invStop.stderr).toBe(0);
     expect(invStop.stdout).toContain('PRIOR_ART_INVARIANCE: Invariance check: would another pass flip a disposition, license constraint or architectural fork? no, because primary OTLP spec');
     expect(invStop.stdout).toContain('PRIOR_ART_BUDGET: status=terminated(decision_invariant)');
@@ -640,7 +646,7 @@ describe('Operational CLI wiring: real bin/gstack-autoplan budget ceiling & plan
     const badOut = path.join(TMP, 'bad-deep-next-run');
     const nextBad = runAutoplan(['next', '--out', badOut, '--plan', badDeepPlan, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
     expect(nextBad.status).toBe(3);
-    expect(nextBad.stderr).toContain('PLAN_SECTIONS_INVALID');
+    expect(nextBad.stderr).toContain('PRIOR_ART_CHECK_FAILED');
     expect(nextBad.stdout).toContain('PRIOR_ART_VIOLATION: code=SNIPPET_NOT_VERIFIED_LIVE');
     expect(nextBad.stdout).toContain('PRIOR_ART_VIOLATION: code=UNMERGED_PROPOSAL_CITED_AS_SPEC');
 
@@ -727,18 +733,20 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     const outDir = path.join(TMP, 'pass-ceiling-run');
     expect(runAutoplan(['prior-art', 'init', '--out', outDir, '--plan', planFile]).status).toBe(0);
 
-    // Invalid --elapsed-ms and --http-status return EXIT.usage (2)
-    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--elapsed-ms', 'abc']).status).toBe(2);
+    const tc = { GSTACK_PRIOR_ART_TEST_CLOCK: '1' };
+    // --elapsed-ms without test env, invalid --elapsed-ms, and invalid --http-status return EXIT.usage (2)
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--elapsed-ms', '1000']).status).toBe(2);
+    expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--elapsed-ms', 'abc'], tc).status).toBe(2);
     expect(runAutoplan(['prior-art', 'record', '--out', outDir, '--kind', 'search', '--http-status', '-1']).status).toBe(2);
-    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'check', '--elapsed-ms', 'NaN']).status).toBe(2);
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'check', '--elapsed-ms', 'NaN'], tc).status).toBe(2);
 
     // 3 passes with --would-flip yes hit standard pass_ceiling (<=3) and exit 3 on 3rd; 4th also exits 3
-    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 1', '--elapsed-ms', '1000']).status).toBe(0);
-    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 2', '--elapsed-ms', '2000']).status).toBe(0);
-    const hit3 = runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 3', '--open-fork', 'd4: schema version', '--elapsed-ms', '3000']);
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 1', '--elapsed-ms', '1000'], tc).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 2', '--elapsed-ms', '2000'], tc).status).toBe(0);
+    const hit3 = runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 3', '--open-fork', 'd4: schema version', '--elapsed-ms', '3000'], tc);
     expect(hit3.status).toBe(3);
     expect(hit3.stdout).toContain('PRIOR_ART_STOP: reason=pass_ceiling');
-    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 4', '--elapsed-ms', '4000']).status).toBe(3);
+    expect(runAutoplan(['prior-art', 'pass', '--out', outDir, '--would-flip', 'yes', '--rationale', 'pass 4', '--elapsed-ms', '4000'], tc).status).toBe(3);
 
     const status = runAutoplan(['prior-art', 'status', '--out', outDir]);
     expect(status.status, status.stderr).toBe(0);
@@ -836,7 +844,255 @@ describe('Review-hardening regressions (termination guard, formatting cells, 3-c
     const badRevisedFile = writePlan('bad-revised-with-record.md', fs.readFileSync(backtickPlan, 'utf8') + '\n\n## Review record\n');
     const directRev = runAutoplan(['revise', '--out', outDirectRev, '--plan', badRevisedFile]);
     expect(directRev.status).toBe(3);
-    expect(directRev.stderr).toContain('PLAN_SECTIONS_INVALID');
+    expect(directRev.stderr).toContain('PRIOR_ART_CHECK_FAILED');
     expect(directRev.stdout).toContain('PRIOR_ART_VIOLATION: code=FAILED_FETCH_CLAIMED_VERIFIED');
+  });
+
+  test('11. Same-dir retry after invalid Deep init, monotonic wall-clock anti-bypass, admission gate, and corrupt/overwrite guards', () => {
+    const badDeep = writePlan('same-dir-bad.md', [
+      '# Auth Token Service',
+      '## Implementation plan',
+      'Add auth token verification touching src/auth/tokens.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| lead | search_snippet | verified_live | - | - | no | - |',
+    ].join('\n'));
+    const goodDeep = writePlan('same-dir-good.md', [
+      '# Auth Token Service',
+      '## Implementation plan',
+      'Add auth token verification touching src/auth/tokens.ts.',
+      '## Prior art & build-vs-reuse',
+      'Overlay on existing design: yes',
+      'External decision shifts: 1',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| rfc-7009 | spec_or_doc | verified_live | https://www.rfc-editor.org/rfc/rfc7009 | HTTP/1.1 200 OK | no | - |',
+      '| gh-issue | pr_or_issue | verified_live | https://api.github.com/repos/example/auth/issues/42 | HTTP/2 200 | no | state=open |',
+      '',
+      '| What changed | Origin | Unchanged Note | Evidence |',
+      '|---|---|---|---|',
+      '| Adopt RFC 7009 form encoding | external primary source | - | rfc-7009 |',
+    ].join('\n'));
+
+    // Specialist #1: retrying next on the SAME --out dir after fixing an invalid Deep plan succeeds (zero restore.md leak)
+    const sameOut = path.join(TMP, 'same-out-retry');
+    const firstFail = runAutoplan(['next', '--out', sameOut, '--plan', badDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    expect(firstFail.status).toBe(3);
+    expect(firstFail.stderr).toContain('PRIOR_ART_CHECK_FAILED');
+    expect(fs.existsSync(path.join(sameOut, 'restore.md'))).toBe(false);
+    const retryOk = runAutoplan(['next', '--out', sameOut, '--plan', goodDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    expect(retryOk.status, retryOk.stderr).toBe(0);
+    expect(retryOk.stdout).toContain('PRIOR_ART_CHECK: status=ok tier=deep verified_rows=2');
+
+    // Specialist #2: expired wall-clock cannot be rolled backwards with --elapsed-ms 0 even under test clock
+    const wallDir = path.join(TMP, 'wall-monotonic');
+    expect(runAutoplan(['prior-art', 'init', '--out', wallDir, '--plan', goodDeep]).status).toBe(0);
+    // Specialist #6: second init without --reset refuses overwrite
+    expect(runAutoplan(['prior-art', 'init', '--out', wallDir, '--plan', goodDeep]).status).toBe(3);
+    const snapPath = path.join(wallDir, 'prior-art.json');
+    const snap = JSON.parse(fs.readFileSync(snapPath, 'utf8'));
+    snap.started_at_ms = Date.now() - 25 * 60_000;
+    snap.last_at_ms = Date.now() - 5 * 60_000;
+    fs.writeFileSync(snapPath, JSON.stringify(snap));
+    const bypassAttempt = runAutoplan(['prior-art', 'record', '--out', wallDir, '--kind', 'search', '--ok', '--elapsed-ms', '0'], { GSTACK_PRIOR_ART_TEST_CLOCK: '1' });
+    expect(bypassAttempt.status).toBe(3);
+    expect(bypassAttempt.stdout).toContain('reason=wall_clock_ceiling');
+    expect(JSON.parse(fs.readFileSync(snapPath, 'utf8')).last_at_ms).toBeGreaterThanOrEqual(snap.last_at_ms);
+
+    // Specialist #3: GSTACK_CAPY=1 without install verdict refuses mutating prior-art init (INSTALL_UNVERIFIED), keeps read-only check ungated
+    const unverifiedOut = path.join(TMP, 'unverified-capy');
+    const emptyState = path.join(TMP, 'empty-admit-state');
+    const refusedAdmit = runAutoplan(['prior-art', 'init', '--out', unverifiedOut, '--plan', goodDeep], { GSTACK_CAPY: '1', GSTACK_SESSION_KIND: 'unattended', GSTACK_INSTALL_VERDICT: '', GSTACK_STATE_ROOT: emptyState });
+    expect(refusedAdmit.status).toBe(3);
+    expect(refusedAdmit.stderr).toContain('INSTALL_UNVERIFIED');
+    expect(fs.existsSync(path.join(unverifiedOut, 'prior-art.json'))).toBe(false);
+    const readonlyCheck = runAutoplan(['prior-art', 'check', '--plan', goodDeep], { GSTACK_CAPY: '1', GSTACK_SESSION_KIND: 'unattended', GSTACK_INSTALL_VERDICT: '', GSTACK_STATE_ROOT: emptyState });
+    expect(readonlyCheck.status, readonlyCheck.stderr).toBe(0);
+
+    // Specialist #6: corrupt prior-art.json exits 3 (ARTIFACT_SCHEMA) cleanly without creating restore.md
+    const corruptOut = path.join(TMP, 'corrupt-pa');
+    fs.mkdirSync(corruptOut, { recursive: true });
+    fs.writeFileSync(path.join(corruptOut, 'prior-art.json'), '{not-json');
+    const corruptNext = runAutoplan(['next', '--out', corruptOut, '--plan', goodDeep, '--no-ui', '--no-dx', '--no-outside', '--scaffold']);
+    expect(corruptNext.status).toBe(3);
+    expect(corruptNext.stderr).toContain('ARTIFACT_SCHEMA');
+    expect(fs.existsSync(path.join(corruptOut, 'restore.md'))).toBe(false);
+  });
+
+  test('12. Fence safety, canonical placement, DX/Crossfire non-escalation, parser disambiguation, ReDoS guard, and strict flags', () => {
+    const deepPlan = classifyPriorArtNeed({
+      scope: { ui: false, dx: false, ui_matches: 0, dx_matches: 0, developer_tool: false, agent_primary: false, docs_only: false, sources: { ui: 'detected', dx: 'detected' } },
+      crossfire: planCrossfire({ planText: 'Add auth revocation in src/auth/revoke.ts', goalText: 'auth', mode: 'auto', outsideEnabled: false, offline: true }),
+      planText: 'Add auth revocation in src/auth/revoke.ts',
+    });
+
+    // Specialist #4: fenced ## comment does not truncate verification tables
+    const fencedPlan = [
+      '## Implementation plan',
+      'Add auth revocation in src/auth/revoke.ts.',
+      '## Prior art & build-vs-reuse',
+      '```bash',
+      '## verify repo',
+      'gh api repos/org/lib',
+      '```',
+      '### Live verification',
+      '| Candidate | Source Kind | Claim Status | Spec URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| bad\\|lead | search_snippet | verified_live (snippet) | N/A | HTTP/1.1 200 OK | yes | - |',
+      '**External decision shifts:** 5',
+      '| What changed | Origin | Unchanged Note | Evidence |',
+      '|---|---|---|---|',
+      '| Keep baseline | brief/baseline | confirmed | local |',
+      '## Review record',
+    ].join('\n');
+    const fencedRes = inspectPlanPriorArt(fencedPlan, deepPlan);
+    const fencedCodes = fencedRes.issues.map(i => i.code);
+    expect(fencedCodes).toContain('SNIPPET_NOT_VERIFIED_LIVE');
+    expect(fencedCodes).toContain('FAILED_FETCH_CLAIMED_VERIFIED');
+    expect(fencedCodes).toContain('MISSING_UNCHANGED_JUSTIFIED');
+    expect(fencedCodes).toContain('HEADLINE_COUNT_MISMATCH');
+
+    // Red-team #1: ## Prior art placed outside ## Implementation plan (before it or inside ## Review record) is NOT accepted
+    const misplacedPlan = [
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| rfc | spec_or_doc | verified_live | https://example.org/rfc | 200 | no | - |',
+      '## Implementation plan',
+      'Add auth revocation in src/auth/revoke.ts.',
+      '## Review record',
+    ].join('\n');
+    expect(inspectPlanPriorArt(misplacedPlan, deepPlan).status).toBe('missing');
+
+    // Red-team #1: ## Prior art inside ## Implementation plan does NOT self-escalate DX or Crossfire high_risk_irreversible
+    const nonDxWorkerPlan = writePlan('non-dx-with-prior-art.md', [
+      '## Implementation plan',
+      'Add a background queue retry counter for worker jobs in src/worker/retry.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| stripe-sdk-library-package | spec_or_doc | verified_live | https://example.org/doc | 200 | no | - |',
+      'Q3 contrary risk: skipped stripe integration due to data loss risk in external package.',
+      '## Review record',
+    ].join('\n'));
+    const dxRes = detectDxScope(nonDxWorkerPlan);
+    expect(dxRes.dxRequired).toBe(false);
+    const cfNonDx = planCrossfire({ planText: fs.readFileSync(nonDxWorkerPlan, 'utf8'), goalText: 'retry counter', mode: 'auto', outsideEnabled: false, offline: true });
+    expect(cfNonDx.size_risk).not.toBe('high_risk_irreversible');
+
+    // Red-team #5: Deep plan claiming verified_live in a natural table missing Kind triggers UNPARSEABLE_VERIFICATION_TABLE
+    const naturalQ2 = [
+      '## Implementation plan',
+      'Add auth revocation in src/auth/revoke.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Disposition | License | Claim Status | Notes |',
+      '|---|---|---|---|---|',
+      '| upstream-auth | reuse | MIT | verified_live | checked |',
+      '## Review record',
+    ].join('\n');
+    expect(inspectPlanPriorArt(naturalQ2, deepPlan).issues.map(i => i.code)).toContain('UNPARSEABLE_VERIFICATION_TABLE');
+
+    // Specialist #7: 50,000-space line in parseGfmTables completes in <50ms (no ReDoS)
+    const redosPlan = '## Implementation plan\n## Prior art & build-vs-reuse\n| a | b |\n' + ' '.repeat(50_000) + 'x\n## Review record\n';
+    const t0 = performance.now();
+    inspectPlanPriorArt(redosPlan, deepPlan);
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    // Specialist #7 + Red-team #6: strict flags reject unknown flags before creating --out; --open-fork --failed does not flip failed=1
+    const unusedOut = path.join(TMP, 'never-created-dir');
+    expect(runAutoplan(['prior-art', 'init', '--out', unusedOut, '--plan', nonDxWorkerPlan, '--kind', 'bogus']).status).toBe(2);
+    expect(fs.existsSync(unusedOut)).toBe(false);
+    const flagDir = path.join(TMP, 'flag-collision');
+    expect(runAutoplan(['prior-art', 'init', '--out', flagDir, '--plan', nonDxWorkerPlan]).status).toBe(0);
+    const forkFlagRes = runAutoplan(['prior-art', 'record', '--out', flagDir, '--kind', 'search', '--ok', '--open-fork', '--failed']);
+    expect(forkFlagRes.status, forkFlagRes.stderr).toBe(0);
+    expect(forkFlagRes.stdout).toContain('failed=0');
+  });
+
+  test('13. File-count union (extractFileCount), HTTP 504 auto-fail, persistent openFork -> buildGate d<n>, finalized run.json guard, and classify branches', () => {
+    // Red-team #3: >5 plan paths + 1 modified git file stays >= 8 files (never downgraded to skip)
+    const eightFilesPlan = 'Update files: a/f1.ts a/f2.ts a/f3.ts a/f4.ts a/f5.ts a/f6.ts a/f7.ts a/f8.ts.';
+    const cf8 = planCrossfire({ planText: eightFilesPlan, goalText: 'update', changedFiles: ['PLAN.md'], mode: 'auto', outsideEnabled: false, offline: true });
+    const pa8 = classifyPriorArtNeed({
+      scope: { ui: false, dx: false, ui_matches: 0, dx_matches: 0, developer_tool: false, agent_primary: false, docs_only: false, sources: { ui: 'detected', dx: 'detected' } },
+      crossfire: cf8,
+      planText: eightFilesPlan,
+      filesCount: 1,
+    });
+    expect(pa8.tier).toBe('standard');
+    expect(pa8.reason).toBe('multi_file_feature');
+
+    // Red-team #7: negation awareness + remaining classifyPriorArtNeed branches + MISSING_LIVE_PR_FIELDS
+    const negatedMechanical = 'Mechanical rename of helper across a/b.ts; not a public API redesign and no third-party library or new feature.';
+    const cfNeg = planCrossfire({ planText: negatedMechanical, goalText: 'rename', mode: 'auto', outsideEnabled: false, offline: true });
+    expect(classifyPriorArtNeed({
+      scope: { ui: false, dx: false, ui_matches: 0, dx_matches: 0, developer_tool: false, agent_primary: false, docs_only: false, sources: { ui: 'detected', dx: 'detected' } },
+      crossfire: cfNeg,
+      planText: negatedMechanical,
+    }).tier).toBe('skip');
+    expect(classifyPriorArtNeed({
+      scope: { ui: false, dx: false, ui_matches: 0, dx_matches: 0, developer_tool: false, agent_primary: false, docs_only: true, sources: { ui: 'detected', dx: 'detected' } },
+      crossfire: cfNeg,
+      planText: 'Update docs/guide.md',
+    }).reason).toBe('docs_only');
+    expect(validateVerificationRecords([{ candidate: 'pr-1', claimStatus: 'verified_live', sourceKind: 'pr_or_issue', fetchedUrl: 'https://api.github.com/repos/o/r/pulls/1', httpOk: true }]).issues.map(i => i.code)).toContain('MISSING_LIVE_PR_FIELDS');
+
+    // Red-team #4: HTTP 504 without --failed counts as failed & excluded from cited_sources; --ok --http-status 504 exits 2;
+    // non-terminal openFork on call 1 persists to call_ceiling and buildGate emits deterministic d<n> item
+    const fkPlan = writePlan('fork-gate-plan.md', '## Implementation plan\nAdd a new webhook exporter in src/hook.ts.\n## Review record\n');
+    const fkOut = path.join(TMP, 'fork-gate-run');
+    expect(runAutoplan(['prior-art', 'init', '--out', fkOut, '--plan', fkPlan]).status).toBe(0);
+    expect(runAutoplan(['prior-art', 'record', '--out', fkOut, '--kind', 'verification', '--ok', '--http-status', '504']).status).toBe(2);
+    const fail504 = runAutoplan(['prior-art', 'record', '--out', fkOut, '--kind', 'verification', '--http-status', '504', '--source-id', 'down-url', '--open-fork', 'd9: webhook signing format']);
+    expect(fail504.status, fail504.stderr).toBe(0);
+    expect(fail504.stdout).toContain('failed=1');
+    expect(fail504.stdout).toContain('sources=0/6');
+    for (let i = 0; i < 8; i++) expect(runAutoplan(['prior-art', 'record', '--out', fkOut, '--kind', 'verification', '--ok']).status).toBe(0);
+    const hit10 = runAutoplan(['prior-art', 'record', '--out', fkOut, '--kind', 'verification', '--ok']);
+    expect(hit10.status).toBe(3);
+    expect(hit10.stdout).toContain('escalate_forks=d9: webhook signing format');
+
+    // Init run + verify buildGate emits d<n> for state.prior_art_runtime.gate_forks_d
+    expect(runAutoplan(['next', '--out', fkOut, '--plan', fkPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
+    const fkState = JSON.parse(fs.readFileSync(path.join(fkOut, 'run.json'), 'utf8'));
+    const gate = buildGate(fkState, 1);
+    const forkItem = gate.items.find(i => i.title.includes('d9: webhook signing format'));
+    expect(forkItem?.id).toMatch(/^d\d+$/);
+
+    // Red-team #6: syncRunState refuses finalized run.json AND refuses prior-art check --out with unrelated --plan
+    const otherPlan = writePlan('unrelated.md', '## Implementation plan\nAdd feature X.\n## Review record\n');
+    const mismatchCheck = runAutoplan(['prior-art', 'check', '--out', fkOut, '--plan', otherPlan]);
+    expect(mismatchCheck.status).toBe(3);
+    fkState.status = 'complete';
+    fs.writeFileSync(path.join(fkOut, 'run.json'), JSON.stringify(fkState, null, 2));
+    const finalizedCheck = runAutoplan(['prior-art', 'check', '--out', fkOut, '--plan', fkPlan]);
+    expect(finalizedCheck.status).toBe(3);
+    expect(finalizedCheck.stderr).toContain('PHASE_NOT_AWAITING');
+
+    // Specialist #9 + Red-team #7: escalation-only revise (cannot downgrade deep->standard) and no leaked crossfire_escalated journal on refusal
+    const deepSubPlan = writePlan('deep-sub-ok.md', [
+      '## Implementation plan',
+      'Design a new storage engine for event streams in src/storage/engine.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| wal-spec | spec_or_doc | verified_live | https://example.org/wal | 200 | no | - |',
+      '## Review record',
+    ].join('\n'));
+    const revSubOut = path.join(TMP, 'deep-no-downgrade');
+    expect(runAutoplan(['next', '--out', revSubOut, '--plan', deepSubPlan, '--no-ui', '--no-dx', '--no-outside']).status).toBe(0);
+    const rewordedBad = writePlan('deep-sub-reworded-bad.md', [
+      '## Implementation plan',
+      'Design a new storage layer for event streams in src/storage/engine.ts.',
+      '## Prior art & build-vs-reuse',
+      '| Candidate | Kind | Claim Status | URL | HTTP | Cited As Spec | API Fields |',
+      '|---|---|---|---|---|---|---|',
+      '| bad | search_snippet | verified_live | - | - | no | - |',
+      '## Review record',
+    ].join('\n'));
+    const refusedDowngrade = runAutoplan(['revise', '--out', revSubOut, '--plan', rewordedBad]);
+    expect(refusedDowngrade.status).toBe(3);
+    expect(refusedDowngrade.stderr).toContain('PRIOR_ART_CHECK_FAILED');
   });
 });

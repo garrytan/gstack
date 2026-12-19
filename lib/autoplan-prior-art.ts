@@ -10,7 +10,7 @@
  * - lib/autoplan-prompts.ts (`writePrompts`)
  */
 import type { CrossfirePlan } from './autoplan-crossfire';
-import { formatCrossfirePlanLine, stripPlanBoilerplate } from './autoplan-crossfire';
+import { formatCrossfirePlanLine, hasUnnegatedMatch, stripPlanBoilerplate, stripPriorArtSection } from './autoplan-crossfire';
 import type { AutoplanKind } from './autoplan-lean';
 import type { Scope } from './autoplan-prompts';
 
@@ -53,12 +53,12 @@ const NOVELTY_PATTERNS: ReadonlyArray<[string, RegExp]> = [
 ];
 
 function extractFileCount(crossfire: CrossfirePlan, explicit?: number): number {
-  if (typeof explicit === 'number' && Number.isFinite(explicit)) return explicit;
+  let maxCount = typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 0 ? explicit : 0;
   for (const s of crossfire.scale_signals) {
     const m = /^(?:diff_files|plan_files)=(\d+)$/.exec(s);
-    if (m) return Number(m[1]);
+    if (m) maxCount = Math.max(maxCount, Number(m[1]));
   }
-  return 0;
+  return maxCount;
 }
 
 export interface ClassifyPriorArtInput {
@@ -84,15 +84,15 @@ export function classifyPriorArtNeed(inp: ClassifyPriorArtInput): PriorArtPlan {
   if (inp.kind === 'fix') return mk('skip', 'bug_fix');
   if (inp.scope.docs_only && inp.crossfire.size_risk !== 'high_risk_irreversible') return mk('skip', 'docs_only');
 
-  const clean = stripPlanBoilerplate(inp.planText);
+  const clean = stripPriorArtSection(stripPlanBoilerplate(inp.planText));
   const filesCount = extractFileCount(inp.crossfire, inp.filesCount);
   const noRisk = inp.crossfire.risk_signals.length === 0;
-  const novelty = NOVELTY_PATTERNS.filter(([, re]) => re.test(clean)).map(([id]) => id);
+  const novelty = NOVELTY_PATTERNS.filter(([, re]) => hasUnnegatedMatch(clean, re, true)).map(([id]) => id);
 
   if (inp.crossfire.size_risk === 'high_risk_irreversible') return mk('deep', 'high_risk_irreversible', novelty);
-  if (MULTI_SUBSYSTEM_RE.test(clean)) return mk('deep', 'multi_subsystem', novelty);
+  if (hasUnnegatedMatch(clean, MULTI_SUBSYSTEM_RE, true)) return mk('deep', 'multi_subsystem', novelty);
 
-  const isMechanical = inp.crossfire.scale_signals.includes('mechanical_migration_cue') || MECHANICAL_SMALL_RE.test(clean);
+  const isMechanical = inp.crossfire.scale_signals.includes('mechanical_migration_cue') || hasUnnegatedMatch(clean, MECHANICAL_SMALL_RE, true);
   if (noRisk && isMechanical && filesCount <= 5 && novelty.length === 0) return mk('skip', 'mechanical_small_no_risk', [], true);
   if (noRisk && inp.crossfire.size_risk === 'large_narrow' && inp.crossfire.ambition === 'narrow' && isMechanical && novelty.length === 0) {
     return mk('skip', 'narrow_mechanical', [], true);
@@ -149,8 +149,20 @@ export interface ResearchCallDecision {
   escalate_open_forks_to_gate: boolean;
 }
 
+const TIER_RANK: Record<PriorArtTier, number> = { skip: 0, standard: 1, deep: 2 };
+
+/** Escalation-only tier merge: revisions may promote skip->standard->deep, never silently downgrade. */
+export function escalatePriorArtPlan(existing: PriorArtPlan | undefined, candidate: PriorArtPlan): PriorArtPlan {
+  if (!existing || TIER_RANK[candidate.tier] >= TIER_RANK[existing.tier]) return candidate;
+  return {
+    ...existing,
+    novelty_signals: [...new Set([...existing.novelty_signals, ...candidate.novelty_signals])],
+  };
+}
+
 export interface PriorArtBudgetSummary {
   tier: PriorArtTier;
+  ceilings: PriorArtCeilings;
   passes: number;
   calls: { search: number; verification: number; substantive: number; failed: number; total: number };
   cited_sources: { total: number; decision_changing: number; confirming_only: number };
@@ -214,13 +226,22 @@ export class PriorArtBudgetTracker {
     return tracker;
   }
 
+  private effectiveNow(nowMs: number): number {
+    return Math.max(this.startedAtMs, this.lastAtMs, Number.isFinite(nowMs) ? nowMs : this.lastAtMs);
+  }
+
+  private trackFork(openFork?: string): void {
+    if (openFork?.trim()) this.openForks.add(openFork.trim());
+  }
+
   toSnapshot(nowMs: number = this.lastAtMs): PriorArtBudgetSnapshot {
+    const effNow = this.effectiveNow(nowMs);
     return {
       schema_version: 1,
       tier: this.tier,
       ceilings: { ...this.ceilings },
       started_at_ms: this.startedAtMs,
-      last_at_ms: Math.max(this.startedAtMs, nowMs),
+      last_at_ms: effNow,
       passes: this.passes,
       calls: { ...this.calls },
       cited_sources: [...this.citedSources.entries()],
@@ -232,7 +253,9 @@ export class PriorArtBudgetTracker {
   }
 
   private checkCeilings(nowMs: number, openFork?: string): PriorArtStopReason | undefined {
-    const elapsedMs = Math.max(0, nowMs - this.startedAtMs);
+    const effNow = this.effectiveNow(nowMs);
+    this.lastAtMs = effNow;
+    const elapsedMs = Math.max(0, effNow - this.startedAtMs);
     if (elapsedMs >= this.ceilings.max_wall_clock_min * 60_000) return this.halt('wall_clock_ceiling', openFork);
     if (this.calls.total >= this.ceilings.max_tool_calls) return this.halt('call_ceiling', openFork);
     if (this.citedSources.size >= this.ceilings.max_cited_sources) return this.halt('source_ceiling', openFork);
@@ -242,23 +265,23 @@ export class PriorArtBudgetTracker {
   private halt(reason: PriorArtStopReason, openFork?: string): PriorArtStopReason {
     this.terminated = true;
     this.stopReason ??= reason;
-    if (openFork?.trim()) this.openForks.add(openFork.trim());
+    this.trackFork(openFork);
     return this.stopReason;
   }
 
   canRun(kind: ResearchCallKind, nowMs: number = this.clock(), openFork?: string): ResearchCallDecision {
-    this.lastAtMs = Math.max(this.lastAtMs, nowMs);
+    const effNow = this.effectiveNow(nowMs);
+    this.lastAtMs = effNow;
+    this.trackFork(openFork);
     if (this.terminated) {
-      if (openFork?.trim()) this.openForks.add(openFork.trim());
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
-    const elapsedMs = Math.max(0, nowMs - this.startedAtMs);
+    const elapsedMs = Math.max(0, effNow - this.startedAtMs);
     if (elapsedMs >= this.ceilings.max_wall_clock_min * 60_000) {
       this.halt('wall_clock_ceiling', openFork);
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     if (kind === 'search' && this.calls.search >= this.ceilings.max_searches) {
-      if (openFork?.trim()) this.openForks.add(openFork.trim());
       return { allowed: false, terminated: false, stop_reason: 'search_ceiling', escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     if (this.calls.total >= this.ceilings.max_tool_calls) {
@@ -270,22 +293,25 @@ export class PriorArtBudgetTracker {
 
   /** Record any search or fetch attempt (including failed/retried 404/504 calls). */
   recordCall(inp: ResearchCallInput): ResearchCallDecision {
-    const t = inp.nowMs ?? this.clock();
-    const gate = this.canRun(inp.kind, t, inp.openFork);
+    const effNow = this.effectiveNow(inp.nowMs ?? this.clock());
+    const gate = this.canRun(inp.kind, effNow, inp.openFork);
     if (!gate.allowed) return gate;
 
-    this.lastAtMs = Math.max(this.lastAtMs, t);
+    this.lastAtMs = effNow;
+    this.trackFork(inp.openFork);
+    const httpValid = inp.httpStatus === undefined || (inp.httpStatus >= 200 && inp.httpStatus < 300);
+    const effectiveOk = inp.ok && httpValid;
     this.calls.total += 1;
     this.calls[inp.kind] += 1;
-    if (!inp.ok) this.calls.failed += 1;
+    if (!effectiveOk) this.calls.failed += 1;
 
-    if (inp.ok && inp.sourceId?.trim()) {
+    if (effectiveOk && inp.sourceId?.trim()) {
       const id = inp.sourceId.trim().toLowerCase();
       const prev = this.citedSources.get(id) ?? false;
       this.citedSources.set(id, prev || Boolean(inp.decisionChanging));
     }
 
-    const hit = this.checkCeilings(t, inp.openFork);
+    const hit = this.checkCeilings(effNow, inp.openFork);
     return {
       allowed: !hit,
       terminated: Boolean(hit),
@@ -296,10 +322,10 @@ export class PriorArtBudgetTracker {
 
   /** Per-pass early invariance check: stops immediately at first wouldFlip === false. */
   recordPassInvariance(inp: { wouldFlip: boolean; rationale: string; openFork?: string; nowMs?: number }): ResearchCallDecision {
-    const t = inp.nowMs ?? this.clock();
-    this.lastAtMs = Math.max(this.lastAtMs, t);
+    const effNow = this.effectiveNow(inp.nowMs ?? this.clock());
+    this.lastAtMs = effNow;
+    this.trackFork(inp.openFork);
     if (this.terminated) {
-      if (inp.openFork?.trim()) this.openForks.add(inp.openFork.trim());
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
     this.passes += 1;
@@ -314,7 +340,7 @@ export class PriorArtBudgetTracker {
       this.halt('pass_ceiling', inp.openFork);
       return { allowed: false, terminated: true, stop_reason: this.stopReason, escalate_open_forks_to_gate: this.openForks.size > 0 };
     }
-    const hit = this.checkCeilings(t, inp.openFork);
+    const hit = this.checkCeilings(effNow, inp.openFork);
     return {
       allowed: !hit,
       terminated: Boolean(hit),
@@ -324,6 +350,7 @@ export class PriorArtBudgetTracker {
   }
 
   summary(nowMs: number = this.lastAtMs): PriorArtBudgetSummary {
+    const effNow = this.effectiveNow(nowMs);
     let decisionChanging = 0;
     let confirmingOnly = 0;
     for (const changed of this.citedSources.values()) {
@@ -332,10 +359,11 @@ export class PriorArtBudgetTracker {
     }
     return {
       tier: this.tier,
+      ceilings: { ...this.ceilings },
       passes: this.passes,
       calls: { ...this.calls },
       cited_sources: { total: this.citedSources.size, decision_changing: decisionChanging, confirming_only: confirmingOnly },
-      elapsed_ms: Math.max(0, nowMs - this.startedAtMs),
+      elapsed_ms: Math.max(0, effNow - this.startedAtMs),
       terminated: this.terminated,
       ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
       invariance_log: [...this.invarianceLog],
@@ -415,17 +443,18 @@ export function validateVerificationRecords(records: readonly VerificationRecord
       issues.push({ code: 'FAILED_FETCH_CLAIMED_VERIFIED', subject: r.candidate, detail: 'failed or missing fetch cannot be labeled verified_live; keep it visible as failed_fetch/unverified' });
     }
     if (r.sourceKind === 'pr_or_issue') {
-      const f = r.apiFields;
-      const unmergedClosed = f?.state === 'closed' && f.merged !== true;
+      const f = r.apiFields as (VerificationRecord['apiFields'] & { kind?: string }) | undefined;
+      const isIssue = Boolean((r.fetchedUrl && /\/issues\/\d+(?:[/?#]|$)/i.test(r.fetchedUrl)) || f?.kind === 'issue');
+      const unmergedClosed = f?.state === 'closed' && (isIssue || f.merged !== true);
       const isDraft = f?.draft === true;
-      if (r.citedAsSpec && (unmergedClosed || isDraft || f?.merged !== true)) {
+      if (r.citedAsSpec && (isIssue || unmergedClosed || isDraft || f?.merged !== true)) {
         issues.push({ code: 'UNMERGED_PROPOSAL_CITED_AS_SPEC', subject: r.candidate, detail: 'closed, draft, or unmerged PR/issue cannot be cited as a spec; cite as unmerged_proposal and anchor on a stable spec' });
       }
-      if (r.claimStatus === 'verified_live' && (!f || typeof f.state !== 'string' || typeof f.merged !== 'boolean')) {
-        issues.push({ code: 'MISSING_LIVE_PR_FIELDS', subject: r.candidate, detail: 'verified_live PR/issue requires explicit API fields (state, merged, draft, closed_at)' });
+      if (r.claimStatus === 'verified_live' && (!f || typeof f.state !== 'string' || (!isIssue && typeof f.merged !== 'boolean'))) {
+        issues.push({ code: 'MISSING_LIVE_PR_FIELDS', subject: r.candidate, detail: isIssue ? 'verified_live issue requires explicit API fields (state, and closed_at if closed)' : 'verified_live PR requires explicit API fields (state, merged, draft, closed_at)' });
       }
       if (unmergedClosed && r.claimStatus === 'verified_live' && !f?.closed_at) {
-        issues.push({ code: 'MISSING_CLOSED_AT', subject: r.candidate, detail: 'closed PR must record exact closed_at date (never confuse created_at with closed_at)' });
+        issues.push({ code: 'MISSING_CLOSED_AT', subject: r.candidate, detail: 'closed PR/issue must record exact closed_at date (never confuse created_at with closed_at)' });
       }
     }
     if (r.sourceKind === 'repo_license' && r.claimStatus === 'verified_live') {
@@ -502,8 +531,9 @@ export function priorArtReviewPrompt(
   const c = plan.ceilings;
   const runtimeLines: string[] = [];
   if (runtime) {
+    const rc = runtime.ceilings ?? PRIOR_ART_CEILINGS[runtime.tier];
     runtimeLines.push(
-      `Recorded Phase 0.25 runtime budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${c.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${c.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
+      `Recorded Phase 0.25 runtime budget: status=${runtime.terminated ? `terminated(${runtime.stop_reason ?? 'stopped'})` : 'active'} calls=${runtime.calls.total}/${rc.max_tool_calls} (failed=${runtime.calls.failed}) sources=${runtime.cited_sources.total}/${rc.max_cited_sources} elapsed_ms=${runtime.elapsed_ms}.`,
     );
     if (runtime.gate_forks_d.length) {
       runtimeLines.push(

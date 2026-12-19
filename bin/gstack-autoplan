@@ -50,7 +50,7 @@ import { migrateRun } from '../lib/autoplan-migrate';
 import { reviseRun, ruleUnreviewed } from '../lib/autoplan-revise';
 import { crossfireFamilyConflict, extractOriginalGoal, isOffline, normalizeSeatId, parseAmbitionLevel, parseCrossfireMode, planCrossfire } from '../lib/autoplan-crossfire';
 import { classifyPriorArtNeed, formatClassifyPayload } from '../lib/autoplan-prior-art';
-import { runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
+import { preparePriorArtCommand, runPriorArtCommand } from '../lib/autoplan-prior-art-cli';
 import { readScopeMarker } from '../lib/autoplan-scope';
 import { outsideConsent } from '../lib/outside-consent';
 import { captureDraft, FIX_LINES, KINDS, leanMode, type AutoplanKind } from '../lib/autoplan-lean';
@@ -658,7 +658,8 @@ async function main(argv: string[]): Promise<number> {
   const rest = normalizeArgs(rawRest);
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
-  if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; } else if (cmd === 'prior-art') return runPriorArtCommand(rawRest, json, withRunLock);
+  if (cmd === 'contract') { process.stdout.write(COORDINATOR_CONTRACT + '\n'); return EXIT.ok; }
+  if (cmd === 'prior-art') try { const p = preparePriorArtCommand(rawRest); return p.mutates && p.outDir ? await publish(p.outDir, json, mutating(p.outDir, json, () => runPriorArtCommand(rawRest, json), 15_000)) : runPriorArtCommand(rawRest, json); } catch (e: any) { if (e instanceof RunError) { process.stderr.write(resultLine('gstack-autoplan prior-art', e.code, e.detail) + '\n'); return e.exit; } throw e; }
   const badFlag = unknownFlag(cmd, rest);
   if (badFlag) {
     if (/^--(crossfire|ambition)/.test(badFlag)) { process.stderr.write(resultLine(`gstack-autoplan ${cmd}`, 'CROSSFIRE_FLAG_INVALID', `unknown flag ${badFlag} for ${cmd}`) + '\n'); return EXIT.usage; }
