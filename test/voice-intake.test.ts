@@ -21,6 +21,7 @@ import { applyFollowUpIntent, parseIntent, resolveClarification } from '../lib/v
 import {
   buildLocalOnnxWorkerEnv,
   buildLocalOnnxWorkerScript,
+  buildSubprocessEnv,
   createPcm16MonoWavBuffer,
   detectAudioContainerFormat,
   parsePcm16MonoWavToFloat32,
@@ -236,6 +237,31 @@ describe('voice intake: fail-closed admission negative controls', () => {
     const r2 = admitVoiceEnvelope(ledgerPath, makeSignedVoice(), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO });
     expect(r2.ok).toBe(false);
     if (!r2.ok) expect(r2.code).toBe('VOICE_LEDGER_CORRUPT');
+
+    const missingExp = { schema_version: 1, seen_update_ids: [], last_message_id_by_chat: {}, sessions: { s1: { session_id: 's1', chat_id: 'c1', state: 'awaiting_clarification', created_at_ms: 1, updated_at_ms: 1, last_update_id: 1, last_message_id: 1, clarifications_used: 1, max_clarifications: 1, pending_question_id: 'vq_1', clarification_question: '?', clarification_asked_at_ms: 1, clarification_expires_at_ms: null, consumed_question_ids: [], builds_launched: 0, intent: null } } };
+    fs.writeFileSync(ledgerPath, JSON.stringify(missingExp));
+    const r3 = admitVoiceEnvelope(ledgerPath, makeSignedVoice(), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO });
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) expect(r3.code).toBe('VOICE_LEDGER_CORRUPT');
+
+    fs.rmSync(ledgerPath, { force: true });
+    if (process.platform !== 'win32') {
+      const symAudio = path.join(tmpDir, 'link.ogg');
+      const realAudio = path.join(tmpDir, 'real.ogg');
+      fs.writeFileSync(realAudio, SAMPLE_AUDIO);
+      fs.symlinkSync(realAudio, symAudio);
+      const rSym = admitVoiceEnvelope(ledgerPath, makeSignedVoice(), { hmacKey: signingKey, audioPath: symAudio });
+      expect(rSym.ok).toBe(false);
+      if (!rSym.ok) expect(rSym.code).toBe('VOICE_AUDIO_HASH_MISMATCH');
+      fs.symlinkSync('/nonexistent-lock-target', `${ledgerPath}.lock`);
+      expect(() => admitVoiceEnvelope(ledgerPath, makeSignedVoice(), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO })).toThrow(/lock/i);
+      fs.unlinkSync(`${ledgerPath}.lock`);
+    }
+
+    fs.writeFileSync(ledgerPath, JSON.stringify({ schema_version: 1, min_update_id_watermark: 500, seen_update_ids: [], last_message_id_by_chat: {}, sessions: {} }));
+    const rWm = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ update_id: 500 }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO });
+    expect(rWm.ok).toBe(false);
+    if (!rWm.ok) expect(rWm.code).toBe('VOICE_DUPLICATE_UPDATE_ID');
   });
 });
 
@@ -377,6 +403,87 @@ describe('voice intake: clarification state machine, single-use questions, cance
       expect(rec2.session.intent?.filters).toHaveLength(1);
     }
   });
+
+  test('covers all state-matrix cells for initial/followup pending_intent and awaiting_clarification (cancel, expire, abort, close, sibling isolation)', () => {
+    const t0 = 1_700_700_000_000;
+    const pInit = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-init-cancel' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!pInit.ok) throw new Error('expected admission');
+    const rCancel = recordSessionIntent(ledgerPath, pInit.session.session_id, parseIntent('export all rows — actually wait, cancel'), { nowMs: t0 });
+    expect(rCancel.ok && rCancel.state === 'cancelled' && !rCancel.launchesBuild).toBe(true);
+    expect(loadVoiceLedger(ledgerPath).sessions[pInit.session.session_id].builds_launched).toBe(0);
+
+    const pInitExp = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-init-exp' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!pInitExp.ok) throw new Error('expected admission');
+    const rInitExp = recordSessionIntent(ledgerPath, pInitExp.session.session_id, parseIntent('add CSV export for all rows'), { nowMs: t0 + 400_000 });
+    expect(!rInitExp.ok && rInitExp.code === 'VOICE_CLARIFY_EXPIRED').toBe(true);
+    expect(loadVoiceLedger(ledgerPath).sessions[pInitExp.session.session_id].state).toBe('expired');
+
+    const pFu = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!pFu.ok) throw new Error('expected admission');
+    recordSessionIntent(ledgerPath, pFu.session.session_id, parseIntent('add CSV export for filtered rows only'), { nowMs: t0 });
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 1_000 }).ok).toBe(true);
+    const rFuRec = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu', session_id: pFu.session.session_id }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 400_000 });
+    expect(rFuRec.ok && rFuRec.action === 'follow_up_voice').toBe(true);
+    const rFuAbort = abortPendingIntent(ledgerPath, pFu.session.session_id, { nowMs: t0 + 401_000 });
+    expect(rFuAbort.ok && rFuAbort.session.state === 'ready_for_build').toBe(true);
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 402_000 }).ok).toBe(true);
+    const rFuCancel = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu', media_kind: 'text', text: 'Cancel', voice_provenance: undefined, audio_sha256: undefined }), { hmacKey: signingKey, nowMs: t0 + 403_000 });
+    expect(rFuCancel.ok && rFuCancel.action === 'cancelled' && rFuCancel.session.builds_launched === 1).toBe(true);
+
+    const pFuClose = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu-close' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!pFuClose.ok) throw new Error('expected admission');
+    recordSessionIntent(ledgerPath, pFuClose.session.session_id, parseIntent('add CSV export for all rows'), { nowMs: t0 });
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu-close' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 1_000 }).ok).toBe(true);
+    expect(closeVoiceSession(ledgerPath, pFuClose.session.session_id, { nowMs: t0 + 2_000 }).ok).toBe(true);
+    expect(loadVoiceLedger(ledgerPath).sessions[pFuClose.session.session_id].state).toBe('closed');
+    const afterClose = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-fu-close', session_id: pFuClose.session.session_id }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 3_000 });
+    expect(!afterClose.ok && afterClose.code === 'VOICE_SESSION_CLOSED').toBe(true);
+
+    const pUnc = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-unc' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!pUnc.ok) throw new Error('expected admission');
+    recordSessionIntent(ledgerPath, pUnc.session.session_id, parseIntent('add CSV export for all rows'), { nowMs: t0 });
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-unc' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 1_000 }).ok).toBe(true);
+    const uncClar = recordSessionIntent(ledgerPath, pUnc.session.session_id, parseIntent('make it nicer'), { nowMs: t0 + 1_000, clarificationTtlMs: 60_000 });
+    if (!uncClar.ok || uncClar.state !== 'awaiting_clarification') throw new Error('expected awaiting_clarification');
+    const abClar = abortPendingIntent(ledgerPath, pUnc.session.session_id, { nowMs: t0 + 2_000 });
+    expect(!abClar.ok && abClar.code === 'VOICE_SESSION_NOT_PENDING').toBe(true);
+    expect(loadVoiceLedger(ledgerPath).sessions[pUnc.session.session_id].pending_question_id).toBe(uncClar.questionId);
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-unc', reply_to_question_id: uncClar.questionId }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 3_000 }).ok).toBe(true);
+    const abUnc = abortPendingIntent(ledgerPath, pUnc.session.session_id, { nowMs: t0 + 4_000 });
+    expect(abUnc.ok && abUnc.session.state === 'closed').toBe(true);
+
+    const pUncExp = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-unc-exp' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!pUncExp.ok) throw new Error('expected admission');
+    recordSessionIntent(ledgerPath, pUncExp.session.session_id, parseIntent('add CSV export for all rows'), { nowMs: t0 });
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-unc-exp' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 1_000 }).ok).toBe(true);
+    const uncClar2 = recordSessionIntent(ledgerPath, pUncExp.session.session_id, parseIntent('make it nicer'), { nowMs: t0 + 1_000, clarificationTtlMs: 60_000 });
+    if (!uncClar2.ok || uncClar2.state !== 'awaiting_clarification') throw new Error('expected awaiting_clarification');
+    expect(admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-unc-exp', reply_to_question_id: uncClar2.questionId }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 2_000 }).ok).toBe(true);
+    const expUnc = recordSessionIntent(ledgerPath, pUncExp.session.session_id, parseIntent('add CSV export for all rows'), { nowMs: t0 + 400_000 });
+    expect(!expUnc.ok && expUnc.code === 'VOICE_CLARIFY_EXPIRED').toBe(true);
+    expect(loadVoiceLedger(ledgerPath).sessions[pUncExp.session.session_id].state).toBe('expired');
+
+    const cClose = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-ac-close' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!cClose.ok) throw new Error('expected admission');
+    const cRec = recordSessionIntent(ledgerPath, cClose.session.session_id, parseIntent('export the report'), { nowMs: t0 });
+    if (!cRec.ok || cRec.state !== 'awaiting_clarification') throw new Error('expected awaiting_clarification');
+    expect(closeVoiceSession(ledgerPath, cClose.session.session_id, { nowMs: t0 + 1_000 }).ok).toBe(true);
+    const tapClosed = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-ac-close', media_kind: 'callback_tap', reply_to_question_id: cRec.questionId, text: 'CSV', voice_provenance: undefined, audio_sha256: undefined }), { hmacKey: signingKey, nowMs: t0 + 2_000 });
+    expect(!tapClosed.ok && tapClosed.code === 'VOICE_QUESTION_ALREADY_USED').toBe(true);
+
+    const sib1 = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-sib' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 });
+    if (!sib1.ok) throw new Error('expected sib1');
+    recordSessionIntent(ledgerPath, sib1.session.session_id, parseIntent('add CSV export for all rows'), { nowMs: t0 });
+    const sib2 = admitVoiceEnvelope(ledgerPath, makeSignedVoice({ chat_id: 'c-sib' }), { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 1_000, startNewSession: true });
+    if (!sib2.ok) throw new Error('expected sib2');
+    recordSessionIntent(ledgerPath, sib2.session.session_id, parseIntent('export the report'), { nowMs: t0 + 1_000, clarificationTtlMs: 30_000 });
+    const lateEnv = makeSignedVoice({ chat_id: 'c-sib' });
+    const lateRes = admitVoiceEnvelope(ledgerPath, lateEnv, { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 40_000 });
+    expect(!lateRes.ok && lateRes.code === 'VOICE_CLARIFY_EXPIRED').toBe(true);
+    expect(loadVoiceLedger(ledgerPath).sessions[sib1.session.session_id].state).toBe('ready_for_build');
+    const replayLate = admitVoiceEnvelope(ledgerPath, lateEnv, { hmacKey: signingKey, audioBytes: SAMPLE_AUDIO, nowMs: t0 + 41_000 });
+    expect(!replayLate.ok && replayLate.code === 'VOICE_DUPLICATE_UPDATE_ID').toBe(true);
+  });
 });
 
 describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transcode, local ONNX guard', () => {
@@ -418,6 +525,15 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
     const missing = transcodeTo16kMonoPcm(wavFile, { ffmpegBin: path.join(tmpDir, 'no-such-ffmpeg'), timeoutMs: 5_000 });
     expect(missing.ok).toBe(false);
     if (!missing.ok) expect(missing.code).toBe('STT_FFMPEG_MISSING');
+
+    expect(detectAudioContainerFormat(Buffer.from('OggS000000000000'))).toBe('ogg');
+    expect(detectAudioContainerFormat(Buffer.from('0000ftypisom0000'))).toBe('mov');
+    expect(detectAudioContainerFormat(Buffer.from('caff000000000000'))).toBe('caf');
+    expect(detectAudioContainerFormat(Buffer.from('fLaC000000000000'))).toBe('flac');
+    expect(detectAudioContainerFormat(Buffer.from('#!AMR\n0000000000'))).toBe('amr');
+    expect(detectAudioContainerFormat(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe('matroska');
+    expect(detectAudioContainerFormat(Buffer.from([0xff, 0xf1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe('aac');
+    expect(parsePcm16MonoWavToFloat32(createPcm16MonoWavBuffer(new Float32Array(0), 16000))).toBeNull();
   });
 
   test.skipIf(!FFMPEG_AVAILABLE)('ffmpeg transcodes synthetic 44.1kHz sine and silence WAVs to 16kHz mono PCM', () => {
@@ -450,6 +566,15 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
     let silSqSum = 0;
     for (const s of silenceOut.pcmFloat32) silSqSum += s * s;
     expect(Math.sqrt(silSqSum / silenceOut.pcmFloat32.length)).toBeLessThan(0.001);
+
+    const explicitPcm = path.join(tmpDir, 'out.f32');
+    const f32Out = transcodeTo16kMonoPcm(sinePath, { outputFormat: 'f32le', outputPath: explicitPcm, timeoutMs: 15_000 });
+    expect(f32Out.ok).toBe(true);
+    if (f32Out.ok) {
+      expect(f32Out.outputPath).toBe(path.resolve(explicitPcm));
+      expect(fs.existsSync(explicitPcm)).toBe(true);
+      expect(f32Out.pcmFloat32.length).toBeGreaterThanOrEqual(7900);
+    }
   });
 
   test('local ONNX bridge enforces opt-in, empty-hash rejection, strict env allowlist, chunking, and cwd-independent module URL', () => {
@@ -475,6 +600,12 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
     expect(env.PATH).toBe('/usr/bin');
     expect(env.HF_HUB_OFFLINE).toBe('1');
     expect(env.TRANSFORMERS_OFFLINE).toBe('1');
+    const winInput: NodeJS.ProcessEnv = { Path: 'C:\\Windows', SystemRoot: 'C:\\Windows', ComSpec: 'cmd.exe', OPENAI_API_KEY: 'placeholder' };
+    const winEnv = buildSubprocessEnv(winInput, 'win32');
+    expect(winEnv.Path).toBe('C:\\Windows');
+    expect(winEnv.SystemRoot).toBe('C:\\Windows');
+    expect(winEnv.ComSpec).toBe('cmd.exe');
+    expect(winEnv.OPENAI_API_KEY).toBeUndefined();
 
     const script = buildLocalOnnxWorkerScript();
     expect(script).toContain('chunk_length_s: 30');
@@ -526,5 +657,15 @@ describe('offline-first STT adapter: recorded fixtures, ffmpeg 16kHz PCM transco
     const missingNode = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: path.join(tmpDir, 'no-such-node') });
     expect(missingNode.ok).toBe(false);
     if (!missingNode.ok) expect(missingNode.code).toBe('STT_LOCAL_NODE_MISSING');
+
+    const badJsonNode = path.join(tmpDir, 'bad-json-node.sh');
+    fs.writeFileSync(badJsonNode, '#!/usr/bin/env bash\necho not-json\n', { mode: 0o700 });
+    const badJson = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: badJsonNode });
+    expect(!badJson.ok && badJson.code === 'STT_LOCAL_ONNX_FAILED').toBe(true);
+
+    const failNode = path.join(tmpDir, 'fail-node.sh');
+    fs.writeFileSync(failNode, '#!/usr/bin/env bash\nexit 2\n', { mode: 0o700 });
+    const failed = transcribeVoiceAudio({ mode: 'local_onnx', allowLocalOnnx: true, audioPath: wavFile, nodeBin: failNode });
+    expect(!failed.ok && failed.code === 'STT_LOCAL_ONNX_FAILED').toBe(true);
   });
 });

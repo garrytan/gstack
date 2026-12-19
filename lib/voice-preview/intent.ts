@@ -71,7 +71,7 @@ interface ParsedClause {
 }
 
 const PURE_CANCEL_RE = /^(?:(?:wait|actually|oh\s+wait)[,\s]+)*(?:\/cancel|cancel(?:\s+(?:this|that|it|now|build|request|session|export))?|abort|stop(?:\s+this)?|never\s*mind|forget\s+(?:it|that))[.!?\s]*$/i;
-const TRAILING_CANCEL_RE = /(?:[\u2014\u2013-]+|[,;.])\s*(?:(?:wait|actually|oh\s+wait)[,\s]+)*(?:never\s*mind|cancel(?:\s+(?:this|that|it))?|forget\s+(?:it|that)|abort)[.!?\s]*$/i;
+const TRAILING_CANCEL_RE = /(?:\s+[-\u2013\u2014]+|[\u2013\u2014]+|[,;.])\s*(?:(?:wait|actually|oh\s+wait)[,\s]+)*(?:never\s*mind|cancel(?:\s+(?:this|that|it))?|forget\s+(?:it|that)|abort)[.!?\s]*$/i;
 
 const SELF_CORRECTION_RE = /(?:(?:\s*[\u2014\u2013-]+\s*|\s*[,;.]\s*|\s+)(actually\s+wait|wait\s+actually|wait\s+no|oh\s+wait|scratch\s+that|on\s+second\s+thought|change\s+that\s+to|forget\s+that|never\s*mind|make\s+that|rather(?!\s+than\b)|actually|instead(?!\s+of\b)|correction|not\s+that)(?:\s*[,;:]\s*|\s+)|(?:\s*[\u2014\u2013-]+\s*|\s*[,;.]\s*)(no)(?:\s*,\s*|\s+(?=(?:only|just|wait|make|use|keep|do|export|show|filtered|selected|all)\b)))/gi;
 
@@ -514,13 +514,15 @@ export function applyFollowUpIntent(prior: IntentSpec | null | undefined, transc
   }
 
   const excludedColumns = dedupeStrings([...prior.excludedColumns, ...parsed.excludedColumns]);
-  const filters = mergeFilters(prior.filters, parsed.filters, true);
+  const rowScope = parsed.rowScope !== 'unspecified' ? parsed.rowScope : prior.rowScope;
+  const filters = rowScope === 'all_rows' && parsed.filters.length === 0
+    ? []
+    : mergeFilters(prior.filters, parsed.filters, true);
   const correctionsApplied = [
     ...prior.correctionsApplied.map((c) => ({ ...c })),
     ...parsed.correctionsApplied.map((c) => ({ ...c })),
   ];
 
-  const rowScope = parsed.rowScope !== 'unspecified' ? parsed.rowScope : prior.rowScope;
   if (rowScope !== prior.rowScope) {
     correctionsApplied.push({
       field: 'rowScope',
@@ -546,7 +548,9 @@ export function applyFollowUpIntent(prior: IntentSpec | null | undefined, transc
 
   let action: IntentAction = prior.action;
   let target: string | null = parsed.format ? `${parsed.format}_export` : prior.target;
-  if (prior.action === 'unknown' || prior.action === 'modify_view') {
+  if (parsed.format && prior.action !== 'add_export' && prior.action !== 'update_export') {
+    action = 'add_export';
+  } else if (prior.action === 'unknown' || prior.action === 'modify_view') {
     action = parsed.action;
     target = parsed.target ?? target;
   }

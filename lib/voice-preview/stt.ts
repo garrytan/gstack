@@ -129,10 +129,14 @@ export function defaultLocalModelCacheDir(env: StateRootEnv = process.env, platf
   return path.join(resolveStateRoot(env, platform), 'voice-preview', 'models');
 }
 
-export function buildSubprocessEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function buildSubprocessEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of Object.keys(baseEnv)) {
-    if (ALLOWED_SUBPROCESS_ENV_KEYS.has(key) && baseEnv[key] !== undefined) {
+    const lookup = platform === 'win32' ? key.toUpperCase() : key;
+    if (ALLOWED_SUBPROCESS_ENV_KEYS.has(lookup) && baseEnv[key] !== undefined) {
       env[key] = baseEnv[key];
     }
   }

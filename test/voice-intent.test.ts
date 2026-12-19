@@ -49,6 +49,10 @@ describe('voice intent: directional feasibility of natural mid-note self-correct
     const noBlank = parseIntent('add CSV export for filtered rows with no blank lines');
     expect(noBlank.rowScope).toBe('filtered_only');
     expect(noBlank.correctionsApplied).toEqual([]);
+
+    const hyphenCol = parseIntent('remove auto-cancel');
+    expect(hyphenCol.action).toBe('remove_columns');
+    expect(hyphenCol.excludedColumns).toEqual(['auto_cancel']);
   });
 
   test('handles mid-note cancel, replacement columns without trailing instead, action overrides, and filter replacement', () => {
@@ -109,6 +113,16 @@ describe('voice intent: follow-up column exclusions strictly preserve prior scop
     const fromNull = applyFollowUpIntent(null, 'add CSV export for filtered rows only');
     expect(fromNull.format).toBe('csv');
     expect(fromNull.rowScope).toBe('filtered_only');
+
+    const filteredInit = parseIntent('add CSV export for filtered rows only where status is active');
+    const toAll = applyFollowUpIntent(filteredInit, 'actually make it all rows');
+    expect(toAll.rowScope).toBe('all_rows');
+    expect(toAll.filters).toEqual([]);
+
+    const featInit = parseIntent('add a dark mode toggle to the settings header');
+    const toCsv = applyFollowUpIntent(featInit, 'also export as CSV');
+    expect(toCsv.action).toBe('add_export');
+    expect(toCsv.target).toBe('csv_export');
   });
 });
 

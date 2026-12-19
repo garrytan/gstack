@@ -228,15 +228,25 @@ function emptyLedger(): VoiceSessionLedger {
   };
 }
 
-function isValidSessionEntry(s: unknown): s is VoiceSession {
+function isValidSessionEntry(sid: string, s: unknown): s is VoiceSession {
   if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
   const rec = s as Record<string, unknown>;
+  const state = rec.state as VoiceSessionState;
+  const expOk = state === 'awaiting_clarification'
+    ? (typeof rec.clarification_expires_at_ms === 'number' && Number.isFinite(rec.clarification_expires_at_ms))
+    : (rec.clarification_expires_at_ms === null || (typeof rec.clarification_expires_at_ms === 'number' && Number.isFinite(rec.clarification_expires_at_ms)));
+  const qOk = rec.pending_question_id === null || isSafeKey(rec.pending_question_id);
+  const intentOk = rec.intent === null || (typeof rec.intent === 'object' && !Array.isArray(rec.intent));
   return (
-    isSafeKey(rec.session_id) && isSafeKey(rec.chat_id) &&
-    typeof rec.state === 'string' && VALID_STATES.has(rec.state as VoiceSessionState) &&
-    typeof rec.created_at_ms === 'number' && typeof rec.updated_at_ms === 'number' &&
-    typeof rec.clarifications_used === 'number' && typeof rec.max_clarifications === 'number' &&
-    typeof rec.builds_launched === 'number' && Array.isArray(rec.consumed_question_ids)
+    isSafeKey(rec.session_id) && rec.session_id === sid && isSafeKey(rec.chat_id) &&
+    typeof rec.state === 'string' && VALID_STATES.has(state) &&
+    typeof rec.created_at_ms === 'number' && Number.isFinite(rec.created_at_ms) &&
+    typeof rec.updated_at_ms === 'number' && Number.isFinite(rec.updated_at_ms) &&
+    typeof rec.clarifications_used === 'number' && Number.isSafeInteger(rec.clarifications_used) && rec.clarifications_used >= 0 &&
+    typeof rec.max_clarifications === 'number' && Number.isSafeInteger(rec.max_clarifications) && rec.max_clarifications >= 0 &&
+    typeof rec.builds_launched === 'number' && Number.isSafeInteger(rec.builds_launched) && rec.builds_launched >= 0 &&
+    expOk && qOk && intentOk &&
+    Array.isArray(rec.consumed_question_ids) && rec.consumed_question_ids.every(isSafeKey)
   );
 }
 
@@ -265,7 +275,7 @@ export function loadVoiceLedger(ledgerPath: string): VoiceSessionLedger {
     ledger.last_message_id_by_chat[chatId] = msgId;
   }
   for (const [sid, session] of Object.entries(raw.sessions)) {
-    if (!isSafeKey(sid) || !isValidSessionEntry(session)) throw new Error(`Invalid session entry ${sid} in ledger at ${ledgerPath}`);
+    if (!isSafeKey(sid) || !isValidSessionEntry(sid, session)) throw new Error(`Invalid session entry ${sid} in ledger at ${ledgerPath}`);
     ledger.sessions[sid] = session;
   }
   return ledger;
@@ -303,11 +313,22 @@ function withLedgerLock<T>(ledgerPath: string, fn: () => T): T {
       acquired = true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      try {
-        if (Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lockPath); continue; }
-      } catch { continue; }
       if (Date.now() >= deadline) throw new Error(`Timed out acquiring voice intake ledger lock at ${lockPath}`);
-      Atomics.wait(SLEEP_ARRAY, 0, 0, 10);
+      let staleReclaimed = false;
+      try {
+        const st = fs.lstatSync(lockPath);
+        if (!st.isFile()) throw new Error(`Invalid non-regular lockfile at ${lockPath}`);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+          fs.renameSync(lockPath, stalePath);
+          try { fs.unlinkSync(stalePath); } catch {}
+          staleReclaimed = true;
+        }
+      } catch (statErr) {
+        const code = (statErr as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT') throw statErr;
+      }
+      if (!staleReclaimed) Atomics.wait(SLEEP_ARRAY, 0, 0, 10);
     }
   }
   try { return fn(); } finally { try { fs.unlinkSync(lockPath); } catch {} }
@@ -398,7 +419,8 @@ function expireIfNeeded(session: VoiceSession, nowMs: number, pendingIntentTtlMs
   }
   if (session.state === 'pending_intent' && nowMs - session.updated_at_ms > pendingIntentTtlMs) {
     consumePendingQuestion(session);
-    session.state = session.intent !== null && session.builds_launched > 0 ? 'ready_for_build' : 'expired';
+    const canRecover = session.intent !== null && !session.intent.needsClarification && session.builds_launched > 0;
+    session.state = canRecover ? 'ready_for_build' : 'expired';
     session.updated_at_ms = nowMs;
     return true;
   }
@@ -431,14 +453,12 @@ function resolveTargetSession(
   if (sId) {
     const session = Object.hasOwn(ledger.sessions, sId) ? ledger.sessions[sId] : undefined;
     if (!session || session.chat_id !== envelope.chat_id) return { ok: false, code: 'VOICE_UNKNOWN_SESSION', reason: `Session ${sId} not found for chat ${envelope.chat_id}.` };
-    if (expireIfNeeded(session, nowMs, pendingIntentTtlMs)) {
-      return { ok: false, code: 'VOICE_CLARIFY_EXPIRED', reason: `Session window expired for ${session.session_id}.`, session, dirty: true };
-    }
+    const dirty = expireIfNeeded(session, nowMs, pendingIntentTtlMs);
     if (TERMINAL_STATES.has(session.state)) {
       const code: IntakeRejectCode = session.state === 'expired' ? 'VOICE_CLARIFY_EXPIRED' : 'VOICE_SESSION_CLOSED';
-      return { ok: false, code, reason: `Session ${session.session_id} is closed (${session.state}).`, session };
+      return { ok: false, code, reason: `Session ${session.session_id} is closed (${session.state}).`, session, dirty };
     }
-    return { ok: true, target: session, dirty: false };
+    return { ok: true, target: session, dirty };
   }
   let dirty = false;
   let justExpiredClarify: VoiceSession | null = null;
@@ -454,10 +474,10 @@ function resolveTargetSession(
   if (openInChat.length > 1) {
     return { ok: false, code: 'VOICE_AMBIGUOUS_SESSION', reason: `Chat ${envelope.chat_id} has ${openInChat.length} active sessions; explicit session_id or reply_to_question_id binding is required.`, dirty };
   }
-  if (openInChat.length === 1) return { ok: true, target: openInChat[0], dirty };
   if (justExpiredClarify) {
     return { ok: false, code: 'VOICE_CLARIFY_EXPIRED', reason: `Clarification window expired for session ${justExpiredClarify.session_id}.`, session: justExpiredClarify, dirty: true };
   }
+  if (openInChat.length === 1) return { ok: true, target: openInChat[0], dirty };
   return { ok: true, target: null, dirty };
 }
 
@@ -538,7 +558,10 @@ export function admitVoiceEnvelope(ledgerPath: string, rawEnvelope: Partial<Voic
     const pendingTtl = safePositiveMs(opts.pendingIntentTtlMs, DEFAULT_PENDING_INTENT_TTL_MS);
     const resolved = resolveTargetSession(ledger, envelope, nowMs, opts.startNewSession === true, pendingTtl);
     if (!resolved.ok) {
-      if (resolved.dirty) saveVoiceLedger(ledgerPath, ledger);
+      if (resolved.dirty) {
+        recordLedgerWatermark(ledger, envelope);
+        saveVoiceLedger(ledgerPath, ledger);
+      }
       return { ok: false, code: resolved.code, reason: resolved.reason, launchesBuild: false, session: resolved.session };
     }
     if (resolved.target) {
@@ -660,7 +683,7 @@ export function abortPendingIntent(
     const session = Object.hasOwn(ledger.sessions, sessionId) ? ledger.sessions[sessionId] : undefined;
     if (!session) return { ok: false, code: 'VOICE_UNKNOWN_SESSION', reason: `Session ${sessionId} not found.` };
     if (session.state !== 'pending_intent') return { ok: false, code: 'VOICE_SESSION_NOT_PENDING', reason: `Session ${sessionId} is in state ${session.state}.` };
-    session.state = session.intent !== null && session.builds_launched > 0 ? 'ready_for_build' : 'closed';
+    session.state = session.intent !== null && !session.intent.needsClarification && session.builds_launched > 0 ? 'ready_for_build' : 'closed';
     session.updated_at_ms = safeNowMs(opts.nowMs);
     saveVoiceLedger(ledgerPath, ledger);
     return { ok: true, session };
