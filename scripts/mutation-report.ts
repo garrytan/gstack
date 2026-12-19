@@ -390,8 +390,6 @@ export function buildIsolatedTestEnv(outDir: string, baseEnv: NodeJS.ProcessEnv 
     'GSTACK_STATE_ROOT',
     'GSTACK_STATE_DIR',
     'CLAUDE_PLUGIN_DATA',
-    'GSTACK_SUPABASE_URL',
-    'GSTACK_SUPABASE_API_KEY',
     'GBRAIN_DATABASE_URL',
     'GBRAIN_DIRECT_DATABASE_URL',
     'DATABASE_URL',
@@ -403,6 +401,9 @@ export function buildIsolatedTestEnv(outDir: string, baseEnv: NodeJS.ProcessEnv 
   fs.mkdirSync(isolatedHome, { recursive: true });
   env.GSTACK_HOME = isolatedHome;
   env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY = '1';
+  env.GSTACK_SUPABASE_URL = '';
+  env.GSTACK_SUPABASE_API_KEY = '';
+  env.GSTACK_SUPABASE_ANON_KEY = '';
   return env;
 }
 
@@ -633,7 +634,7 @@ async function mutateFile(c: Churn, sel: Pick<FileResult, 'tests' | 'testsFound'
   fs.writeFileSync(configFile, JSON.stringify({
     appendPlugins: [path.join(o.strykerDir, 'node_modules/@hughescr/stryker-bun-runner/dist/index.js')],
     testRunner: 'bun', mutate: [c.file], inPlace: true, ignoreStatic: true,
-    bun: { testFiles: sel.tests, timeout: 60_000 },
+    bun: { testFiles: sel.tests, timeout: 60_000, bunArgs: ['--no-env-file'] },
     reporters: ['progress-append-only', 'json'], jsonReporter: { fileName: reportFile },
     concurrency: o.concurrency, timeoutMS: 30_000, tempDirName: '.stryker-tmp',
   }, null, 2));

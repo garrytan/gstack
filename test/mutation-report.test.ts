@@ -799,7 +799,7 @@ describe('mutation-report', () => {
       if (opts?.realPreload) {
         fs.writeFileSync(path.join(repo, 'bunfig.toml'), '[test]\npreload = ["./test-setup.ts"]\n');
         fs.writeFileSync(path.join(repo, 'test-setup.ts'), `import ${JSON.stringify(path.join(ROOT, 'test-setup.ts'))};\n`);
-        fs.writeFileSync(path.join(repo, '.env'), 'GSTACK_SUPABASE_URL=http://127.0.0.1:9/forbidden-dotenv\nGSTACK_SUPABASE_API_KEY=forbidden-key\n');
+        fs.writeFileSync(path.join(repo, '.env'), 'GSTACK_SUPABASE_URL=http://127.0.0.1:9/forbidden-dotenv\nGSTACK_SUPABASE_API_KEY=forbidden-key\nGSTACK_SUPABASE_ANON_KEY=forbidden-anon\nDOTENV_PROBE_LEAK=leaked\n');
         fs.writeFileSync(
           path.join(repo, 'test/alpha.test.ts'),
           [
@@ -809,8 +809,10 @@ describe('mutation-report', () => {
             "import { alpha } from '../lib/alpha';",
             "test('real test-setup preload and --no-env-file block live telemetry and isolate state root', () => {",
             "  expect(process.env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');",
-            "  expect(process.env.GSTACK_SUPABASE_URL).toBeUndefined();",
-            "  expect(process.env.GSTACK_SUPABASE_API_KEY).toBeUndefined();",
+            "  expect(process.env.GSTACK_SUPABASE_URL || '').toBe('');",
+            "  expect(process.env.GSTACK_SUPABASE_API_KEY || '').toBe('');",
+            "  expect(process.env.GSTACK_SUPABASE_ANON_KEY || '').toBe('');",
+            "  expect(process.env.DOTENV_PROBE_LEAK).toBeUndefined();",
             "  expect(process.env.GSTACK_STATE_ROOT).toBeUndefined();",
             "  expect(process.env.GSTACK_STATE_DIR).toBeUndefined();",
             "  expect(process.env.CLAUDE_PLUGIN_DATA).toBeUndefined();",
@@ -959,13 +961,22 @@ describe('mutation-report', () => {
     const unmarkedTmp = fs.mkdtempSync(path.join(outerTmpBase, 'mutation-unmarked-tmp-'));
     fs.mkdirSync(fakeUserState, { recursive: true });
     fs.mkdirSync(fakeHome, { recursive: true });
+    const strykerWorkerProofFile = path.join(isoFix.root, 'stryker-worker-proof.json');
     try {
       fs.writeFileSync(
         path.join(isoFix.strykerDir, 'node_modules/@stryker-mutator/core/bin/stryker.js'),
         [
           "const fs = require('node:fs');",
           "const path = require('node:path');",
+          "const { spawnSync } = require('node:child_process');",
           "const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));",
+          "const bunArgs = Array.isArray(cfg.bun?.bunArgs) ? cfg.bun.bunArgs : [];",
+          "if (!bunArgs.includes('--no-env-file')) { console.error('missing --no-env-file in cfg.bun.bunArgs'); process.exit(2); }",
+          "const workerRun = spawnSync(" + JSON.stringify(process.execPath) + ", [...bunArgs, 'test', ...cfg.bun.testFiles.map(t => './' + t)], { encoding: 'utf8', timeout: 20000 });",
+          "if (workerRun.status !== 0) { console.error('Stryker bun worker failed:', workerRun.stdout, workerRun.stderr); process.exit(3); }",
+          "const noFlagProbe = spawnSync(" + JSON.stringify(process.execPath) + ", ['-e', 'process.stdout.write(JSON.stringify({ url: process.env.GSTACK_SUPABASE_URL, key: process.env.GSTACK_SUPABASE_API_KEY, anon: process.env.GSTACK_SUPABASE_ANON_KEY, block: process.env.GSTACK_TEST_BLOCK_LIVE_TELEMETRY }))'], { encoding: 'utf8', timeout: 10000 });",
+          "if (noFlagProbe.status !== 0) { console.error('belt-and-suspenders probe failed'); process.exit(4); }",
+          'fs.writeFileSync(' + JSON.stringify(strykerWorkerProofFile) + ', JSON.stringify({ bunArgs, workerStatus: workerRun.status, noFlagEnv: JSON.parse(noFlagProbe.stdout) }));',
           "const target = cfg.mutate[0];",
           "fs.writeFileSync(target, '// MUTATED_DURING_PRELOAD_PROOF\\n' + fs.readFileSync(target, 'utf8'));",
           "fs.mkdirSync(path.join(cfg.tempDirName, 'backup'), { recursive: true });",
@@ -998,6 +1009,10 @@ describe('mutation-report', () => {
       expect(rep.measurement.status).toBe('measured');
       expect(rep.results[0].outcome).toBe('scored');
       expect(rep.results[0].score).toBe(1);
+      const workerProof = JSON.parse(fs.readFileSync(strykerWorkerProofFile, 'utf-8'));
+      expect(workerProof.bunArgs).toContain('--no-env-file');
+      expect(workerProof.workerStatus).toBe(0);
+      expect(workerProof.noFlagEnv).toEqual({ url: '', key: '', anon: '', block: '1' });
       expect(fs.readdirSync(fakeUserState)).toEqual([]);
       expect(fs.existsSync(path.join(fakeHome, '.gstack'))).toBe(false);
       expect(Buffer.compare(fs.readFileSync(path.join(isoFix.repo, 'lib/alpha.ts')), Buffer.from(ORIGINAL_A))).toBe(0);
