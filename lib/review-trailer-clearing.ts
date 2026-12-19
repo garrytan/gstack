@@ -360,11 +360,13 @@ function derivedFindingsOpenOrUnreadable(
   if (read.errors.length > 0) return true;
   const rows = read.rows.filter((f): f is Row => !!f && typeof f === 'object' && !Array.isArray(f));
   if (rows.length !== read.rows.length) return true;
+  const interactive = r.findings_session_kind === 'interactive';
   const stamped = rows.map(f => {
     if (!isGateFinding(f)) return f;
     if (typeof f.gate === 'string' && f.gate.length > 0) {
-      const copy: Row = { ...f, actor: 'unattended', action: 'open' };
-      delete copy.reason;
+      const keepAction = interactive && (f.action === 'kept' || f.action === 'restored' || f.action === 'open');
+      const copy: Row = { ...f, actor: interactive ? 'interactive' : 'unattended', action: keepAction ? f.action : 'open' };
+      if (copy.action === 'open') delete copy.reason;
       return copy;
     }
     return { ...f, action: 'open' };

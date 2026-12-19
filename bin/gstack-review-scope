@@ -428,7 +428,7 @@ function isReleaseMetadataCommitDeltaSafe(scopeRoot: string, fromTree: string, t
         continue;
       }
       if (status !== 'M' && status !== 'A') return false;
-      if (!isSafeChangelogFragmentPath(scopeRoot, rel, fragmentsDir, bookkeeping, toNorm, baseRefs, false)) return false;
+      if (!isSafeChangelogFragmentPath(scopeRoot, rel, fragmentsDir, bookkeeping, toNorm, baseRefs, false, policyAbsent)) return false;
       const buf = readGitBlobStrict(scopeRoot, newOid, MAX_RELEASE_FRAGMENT_BYTES);
       if (!buf || !isSafeReleaseDocBuffer(rel, buf, MAX_RELEASE_FRAGMENT_BYTES, policyAbsent, fragmentsDir)) return false;
       continue;
@@ -536,7 +536,7 @@ function isReleaseMetadataOnlyDirty(
       continue;
     }
     if (isFragment) {
-      if (!isSafeChangelogFragmentPath(scopeRoot, rel, fragmentsDir, bookkeeping, 'HEAD', baseRefs, true)) return false;
+      if (!isSafeChangelogFragmentPath(scopeRoot, rel, fragmentsDir, bookkeeping, 'HEAD', baseRefs, true, policyAbsent)) return false;
       if (st.size > MAX_RELEASE_FRAGMENT_BYTES) return false;
       if (!isSafeReleaseDocBuffer(rel, fs.readFileSync(abs), MAX_RELEASE_FRAGMENT_BYTES, policyAbsent, fragmentsDir)) return false;
       if (stagedOid) {

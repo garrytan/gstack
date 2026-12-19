@@ -453,11 +453,12 @@ function matchDerivedFindings(
 ): Array<Record<string, unknown>> | null {
   const rawKind = typeof row.session_kind === "string" ? row.session_kind.trim().toLowerCase() : undefined;
   if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return null;
-  const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
+  const interactive = rawKind === undefined && row.findings_session_kind === "interactive";
+  const kind = (interactive ? "interactive" : (rawKind ?? "unattended")) as "interactive" | "unattended" | "spawned" | "headless";
   const stamped = findings.map((r) => {
     const copy = { ...r };
     const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
-    if (hasG) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
+    if (hasG && !interactive) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
     return copy;
   });
   stampGateFindings(stamped, kind);

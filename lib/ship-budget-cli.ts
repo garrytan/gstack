@@ -358,8 +358,8 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     if (meter === 'claude') l.meter.baseline = l.meter.last ?? 0;
     const out = decide(l, '0.9', { kind: 'step', step: '1' }, call, true);
     writeLedger(l, ctx.env);
-    pointMarker(l.marker, l);
     if (newer) { open!.superseded_by = run; writeLedger(open!, ctx.env); }
+    pointMarker(l.marker, l);
     return labelScope(l, { stdout: [...superseded, `BUDGET_RUN: id=${run} ledger=${l.file}`, ...out.stdout], exit: out.exit });
   };
   for (let tries = 0; ; tries++) {
@@ -553,23 +553,30 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
         const isPrimary = m?.run === closedRun || (typeof m?.ledger === 'string' && norm(m.ledger) === closedKey);
         const inCustom = rawCustom.some(c => typeof c === 'string' && c.trim() && norm(c) === closedKey);
         if (!isPrimary && !inCustom) return;
-        const openCustom: Ledger[] = [];
+        const openCustom: Ledger[] = [], corruptCustom: string[] = [];
         const seen = new Set<string>([closedKey]);
         for (const c of rawCustom) {
           if (typeof c !== 'string' || !c.trim()) continue;
           const k = norm(c);
           if (seen.has(k)) continue;
-          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); openCustom.push(ex); } } catch {}
+          try { fs.lstatSync(c); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); openCustom.push(ex); } }
+          catch { seen.add(k); corruptCustom.push(c); }
         }
-        const primaryOpen = !isPrimary && typeof m?.ledger === 'string'
-          && (() => { try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by; } catch { return false; } })();
+        const primaryOpen = !isPrimary && typeof m?.ledger === 'string' && fs.existsSync(m.ledger)
+          && (() => { try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by; } catch { return true; } })();
         if (!primaryOpen) {
-          if (openCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
-          const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe') ?? openCustom[0]!;
-          const rest = openCustom.filter(x => x !== pick).map(x => x.file);
-          writePrivate(markerToUnlink!, JSON.stringify(rest.length ? { run: pick.run, ledger: pick.file, custom_ledgers: rest } : { run: pick.run, ledger: pick.file }) + '\n');
+          if (openCustom.length === 0 && corruptCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
+          const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe' && !x.stopped)
+            ?? openCustom.find(x => x.cap !== null && x.mode !== 'observe') ?? openCustom[0];
+          if (pick) {
+            const rest = [...openCustom.filter(x => x !== pick).map(x => x.file), ...corruptCustom];
+            writePrivate(markerToUnlink!, JSON.stringify(rest.length ? { run: pick.run, ledger: pick.file, custom_ledgers: rest } : { run: pick.run, ledger: pick.file }) + '\n');
+          } else {
+            writePrivate(markerToUnlink!, JSON.stringify({ run: m.run, ledger: corruptCustom[0]!, ...(corruptCustom.length > 1 ? { custom_ledgers: corruptCustom.slice(1) } : {}) }) + '\n');
+          }
         } else if (Array.isArray(m?.custom_ledgers)) {
-          const rest = openCustom.map(x => x.file);
+          const rest = [...openCustom.map(x => x.file), ...corruptCustom];
           writePrivate(markerToUnlink!, JSON.stringify(rest.length ? { run: m.run, ledger: m.ledger, custom_ledgers: rest } : { run: m.run, ledger: m.ledger }) + '\n');
         }
       });

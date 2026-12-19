@@ -604,7 +604,9 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
         if (typeof f !== 'string' || !f.trim() || isDefault(f)) continue;
         const k = norm(f);
         if (seen.has(k)) continue;
-        try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); custom.push(f); } } catch {}
+        try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
+        try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by) { seen.add(k); custom.push(f); } }
+        catch { seen.add(k); custom.push(f); }
       }
     } catch {}
     if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
@@ -612,26 +614,27 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
   });
 }
 
-function activeLedger(marker: string): Ledger | undefined {
+function activeLedgers(marker: string): Ledger[] {
   let pointer: { ledger?: string; custom_ledgers?: unknown[] };
-  try { pointer = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') return undefined; throw e; }
-  const isCapped = (f: unknown): Ledger | undefined => {
-    if (typeof f !== 'string' || !f.trim() || !fs.existsSync(f)) return undefined;
-    try { const l = readLedger(f); return l && l.cap !== null && l.mode !== 'observe' && !l.closed_at && !l.superseded_by ? l : undefined; } catch { return undefined; }
-  };
-  return isCapped(pointer.ledger) ?? (Array.isArray(pointer.custom_ledgers) ? pointer.custom_ledgers.map(isCapped).find(Boolean) : undefined);
+  try { pointer = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') return []; throw e; }
+  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const out: Ledger[] = [], seen = new Set<string>();
+  for (const f of [pointer.ledger, ...(Array.isArray(pointer.custom_ledgers) ? pointer.custom_ledgers : [])]) {
+    if (typeof f !== 'string' || !f.trim()) continue;
+    try { fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw e; }
+    const k = norm(f);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const l = readLedger(f);
+    if (l.cap !== null && l.mode !== 'observe' && !l.closed_at && !l.superseded_by) out.push(l);
+  }
+  return out;
 }
 
-/**
- * gstack-review-log --start under a cap: the dispatch needs a dispatch
- * reservation of the active run with a role left to start (one start per role,
- * so Step 11's native and outside voices share one reservation), consumed
- * atomically with the start capture. No marker (no cap), a marker whose ledger is gone, or a stopped run
- * started without --reservation (a later uncapped review on the branch) runs
- * capture() exactly as before.
- */
+/** gstack-review-log --start under a cap: admits against the matching reservation or active unstopped capped ledger. */
 export function admitReviewStart(marker: string, reservation: string | undefined, capture: () => string, env: NodeJS.ProcessEnv = process.env): string {
-  const active = activeLedger(marker);
+  const list = activeLedgers(marker);
+  const active = (reservation ? list.find(l => l.reservations.some(r => r.id === reservation)) : undefined) ?? list.find(l => !l.stopped) ?? list[0];
   if (!active || (active.stopped && !reservation)) return capture();
   return mutateLedger(active.file, env, l => {
     const fix = `run gstack-ship-budget check --run ${l.run} --step <s> --next dispatch:<roles> and pass --reservation <id>`;
@@ -660,9 +663,9 @@ export function admitReviewStart(marker: string, reservation: string | undefined
  * 9's Red Team or an ADMIT remainder).
  */
 export function settleReviewFinish(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const active = activeLedger(marker);
   const started = (r: Reservation) => (r.state === 'consumed' || r.state === 'settled') && (r.token === token || !!r.starts?.some(s => s.token === token));
-  if (!active || !active.reservations.some(started)) return undefined;
+  const active = activeLedgers(marker).find(l => l.reservations.some(started));
+  if (!active) return undefined;
   return mutateLedger(active.file, env, l => {
     const r = l.reservations.find(started);
     if (!r) return undefined;
@@ -679,13 +682,13 @@ export function settleReviewFinish(marker: string, token: string, env: NodeJS.Pr
  * double-charging reserved tokens.
  */
 export function abortReviewStart(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const active = activeLedger(marker);
   const norm = token.trim().toLowerCase();
-  if (!active || !norm) return undefined;
+  if (!norm) return undefined;
   const hasToken = (r: Reservation) =>
     r.state === 'consumed'
     && ((r.token?.trim().toLowerCase() === norm) || Boolean(r.starts?.some(s => s.token.trim().toLowerCase() === norm)));
-  if (!active.reservations.some(hasToken)) return undefined;
+  const active = activeLedgers(marker).find(l => l.reservations.some(hasToken));
+  if (!active) return undefined;
   return withFileLock(active.file, () => {
     const l = readLedger(active.file);
     const r = l.reservations.find(hasToken);

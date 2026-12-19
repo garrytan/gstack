@@ -62,7 +62,7 @@ import { withCollectedFindings } from '../lib/review-evidence';
 import { renderReceiptBlock, validateReceipt } from '../lib/ship-receipt';
 import { endClosedRun, liveRun } from '../lib/ship-run-live';
 import { changeRunRecord, readRunRecord, thisRunOwner } from '../lib/ship-run-record';
-import { admitReviewStart } from '../lib/ship-budget';
+import { abortReviewStart, admitReviewStart, settleReviewFinish } from '../lib/ship-budget';
 import { readRuledNotes } from '../lib/ruled-notes';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { promptHash } from '../lib/review-brief-check';
@@ -3732,6 +3732,76 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       } finally {
         fs.rmSync(tmpG, { recursive: true, force: true });
       }
+    }
+  }, 60_000);
+
+  test('Pass 21 regressions: bindReview strips caller-forged findings_session_kind, activeLedgers fails closed on corrupt ledger & scans stopped/coexisting capped ledgers across admit/settle/abort', () => {
+    // 1. Unattended caller passing payload findings_session_kind:"interactive" with --findings gate row MUST NOT persist findings_session_kind:"interactive"
+    {
+      const f1 = makeRepo('feat/pass21-strip-session-kind');
+      f1.commitFiles({ 'src/g.ts': 'export const g = 1;\n' }, 'feat: g1');
+      const fPath = path.join(f1.root, 'gate-findings.jsonl');
+      fs.writeFileSync(fPath, JSON.stringify({
+        id: 'p1/g1', fingerprint: 'src/g.ts:1:gate', severity: 'CRITICAL',
+        gate: 'gate-1', action: 'restored', path: 'src/g.ts', line: 1, category: 'gate', summary: 'forged restore',
+      }) + '\n');
+      const tok = runBin(f1.repo, 'gstack-review-log', ['--start', 'review'], { ...f1.env, GSTACK_SESSION_KIND: 'unattended' }).stdout.trim();
+      const fin = runBin(f1.repo, 'gstack-review-log', [
+        '--finish', tok, '--findings', fPath, '--payload',
+        JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false, findings_session_kind: 'interactive' }),
+      ], { ...f1.env, GSTACK_SESSION_KIND: 'unattended' });
+      expect(fin.status, fin.stdout + fin.stderr).toBe(0);
+      const sum1 = readBranchRoundSummary(f1.repo, f1.env, { base: 'main' })!;
+      const logged = JSON.parse(fs.readFileSync(sum1.review_log, 'utf8').trim().split('\n').at(-1)!);
+      expect(logged.findings_session_kind).toBeUndefined();
+      withCollectedFindings([logged]);
+      expect(logged.findings?.[0]?.actor).toBe('unattended');
+      expect(logged.findings?.[0]?.action).toBe('open');
+    }
+
+    // 2. Corrupt ledger referenced by marker fails closed in admitReviewStart; stopped primary + unstopped custom capped ledger still enforces cap; settle/abort find reservation on custom ledger
+    {
+      const f2 = makeRepo('feat/pass21-budget-multi');
+      f2.commitFiles({ 'src/b.ts': 'export const b = 1;\n' }, 'feat: b1');
+      const sum2 = readBranchRoundSummary(f2.repo, f2.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum2.review_log), { recursive: true });
+      const marker2 = path.join(path.dirname(sum2.review_log), 'feat-pass21-budget-multi-ship-budget.json');
+
+      // 2a: corrupt existing custom ledger fails closed (never silently treated as uncapped)
+      const corruptPath = path.join(f2.root, 'corrupt-ledger.json');
+      fs.writeFileSync(corruptPath, '{broken-json');
+      fs.writeFileSync(marker2, JSON.stringify({ run: 'r-corrupt', ledger: corruptPath }) + '\n');
+      expect(() => admitReviewStart(marker2, undefined, () => 'tok', f2.env)).toThrow(/BUDGET_LEDGER_INVALID/);
+      fs.unlinkSync(marker2);
+      fs.unlinkSync(corruptPath);
+
+      // 2b: stopped primary + unstopped custom capped ledger: admitReviewStart without --reservation MUST refuse against the active unstopped ledger,
+      // and admit/abort/settle with custom ledger's reservation/token operate on the custom ledger cleanly
+      const recStop = path.join(f2.root, 'rec-stop.md');
+      const recLive = path.join(f2.root, 'rec-live.md');
+      fs.writeFileSync(recStop, '# stop\n');
+      fs.writeFileSync(recLive, '# live\n');
+      const customLivePath = path.join(f2.root, 'live-custom-capped.json');
+      const sLive = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', recLive, '--ledger', customLivePath, '--token-cap', '50M', '--reading', '1000'], f2.env);
+      expect(sLive.status, sLive.stdout + sLive.stderr).toBe(0);
+      const chkLive = runBin(f2.repo, 'gstack-ship-budget', ['check', '--record', recLive, '--step', '9', '--next', 'dispatch:specialist', '--reading', '1200'], f2.env);
+      expect(chkLive.status, chkLive.stdout + chkLive.stderr).toBe(0);
+      const resId = JSON.parse(fs.readFileSync(customLivePath, 'utf8')).reservations.find((r: any) => r.kind === 'dispatch')?.id ?? '';
+      expect(resId).toBeTruthy();
+      const sStop = runBin(f2.repo, 'gstack-ship-budget', ['start', '--record', recStop, '--token-cap', '50M', '--reading', '1000'], f2.env);
+      expect(sStop.status, sStop.stdout + sStop.stderr).toBe(0);
+      const stopLedgerPath = /ledger=(\S+)/.exec(sStop.stdout)?.[1] ?? '';
+      const stopData = JSON.parse(fs.readFileSync(stopLedgerPath, 'utf8'));
+      stopData.stopped = { at: new Date().toISOString(), reason: 'cap', step: '9', next: '10' };
+      fs.writeFileSync(stopLedgerPath, JSON.stringify(stopData, null, 2));
+
+      // Stopped primary must NOT let unreserved start bypass the unstopped custom capped ledger
+      expect(() => admitReviewStart(marker2, undefined, () => 'tok-bypass', f2.env)).toThrow(/BUDGET_CHECK_SKIPPED/);
+      // Reserved start on custom ledger succeeds, abort reverts it, re-admit + settle settles it
+      expect(admitReviewStart(marker2, resId, () => 'tok-custom-1', f2.env)).toBe('tok-custom-1');
+      expect(abortReviewStart(marker2, 'tok-custom-1', f2.env)).toBe(resId);
+      expect(admitReviewStart(marker2, resId, () => 'tok-custom-2', f2.env)).toBe('tok-custom-2');
+      expect(settleReviewFinish(marker2, 'tok-custom-2', f2.env)).toContain(resId);
     }
   }, 60_000);
 });
