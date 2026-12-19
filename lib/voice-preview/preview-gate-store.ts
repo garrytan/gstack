@@ -54,6 +54,7 @@ export interface PreviewGateState {
   schema_version: 1;
   sessionId: string;
   generation: number;
+  controlGeneration: number;
   activeRev: number | null;
   latestRev: number;
   revisions: Record<string, RevisionRecord>;
@@ -62,19 +63,8 @@ export interface PreviewGateState {
   updatedAt: number;
 }
 
-export interface PublishPortRequest {
-  rev: number;
-  port: number;
-  title: string;
-  accessMode: string;
-}
-
-export interface PublishedPortResult {
-  handle: string;
-  url: string;
-  accessMode: PreviewAccessMode;
-}
-
+export interface PublishPortRequest { rev: number; port: number; title: string; accessMode: string; }
+export interface PublishedPortResult { handle: string; url: string; accessMode: PreviewAccessMode; }
 export interface PortPublisher {
   publish(req: PublishPortRequest): Promise<PublishedPortResult>;
   unpublish(handle: string, rev: number): Promise<void>;
@@ -82,96 +72,38 @@ export interface PortPublisher {
 }
 
 export interface StageRevisionOptions {
-  stateDir?: string;
-  upstreamUrl: string;
-  gatePort?: number;
-  title?: string;
-  accessMode?: string;
-  access_mode?: string;
-  ttlMs?: number;
-  inspectData?: InspectSheetData;
-  expectedGeneration?: number;
-  now?: () => number;
+  stateDir?: string; upstreamUrl: string; gatePort?: number; title?: string;
+  accessMode?: string; access_mode?: string; ttlMs?: number; inspectData?: InspectSheetData;
+  expectedGeneration?: number; now?: () => number;
 }
-
 export interface ConfirmCutoverOptions {
-  stateDir?: string;
-  rev?: number;
-  gatePort?: number;
-  publisher?: PortPublisher;
-  localOnly?: boolean;
-  expectedGeneration?: number;
-  now?: () => number;
+  stateDir?: string; rev?: number; gatePort?: number; publisher?: PortPublisher;
+  localOnly?: boolean; expectedGeneration?: number; now?: () => number;
 }
-
 export interface ConfirmCutoverResult {
-  rev: number;
-  previousRev: number | null;
-  generation: number;
-  accessMode: PreviewAccessMode;
-  publishHandle: string;
-  publishUrl: string;
-  unpublishedPrevious: boolean;
-  state: PreviewGateState;
+  rev: number; previousRev: number | null; generation: number; accessMode: PreviewAccessMode;
+  publishHandle: string; publishUrl: string; unpublishedPrevious: boolean; state: PreviewGateState;
 }
-
-export interface ReconcileOptions {
-  stateDir?: string;
-  publisher?: PortPublisher;
-  localOnly?: boolean;
-  now?: () => number;
-}
-
+export interface ReconcileOptions { stateDir?: string; publisher?: PortPublisher; localOnly?: boolean; now?: () => number; }
 export interface ReconcileResult {
-  reconciled: boolean;
-  actions: string[];
-  activeRev: number | null;
-  generation: number;
-  unpublishedHandles: string[];
-  state: PreviewGateState;
+  reconciled: boolean; actions: string[]; activeRev: number | null; generation: number;
+  unpublishedHandles: string[]; state: PreviewGateState;
 }
-
-export interface TeardownOptions {
-  stateDir?: string;
-  publisher?: PortPublisher;
-  localOnly?: boolean;
-  now?: () => number;
-}
-
+export interface TeardownOptions { stateDir?: string; publisher?: PortPublisher; localOnly?: boolean; now?: () => number; }
 export interface TeardownResult {
-  revokedRevs: number[];
-  unpublishedHandles: string[];
-  generation: number;
-  revocation_notice: string;
-  state: PreviewGateState;
+  revokedRevs: number[]; unpublishedHandles: string[]; generation: number;
+  revocation_notice: string; state: PreviewGateState;
 }
-
-export interface GateStatusSummary {
-  schema_version: 1;
-  session_id: string;
-  generation: number;
-  active_rev: number | null;
-  latest_rev: number;
-  pending_cutover: PendingCutover | null;
-  revisions: Array<{
-    rev: number;
-    status: RevisionRecord['status'];
-    access_mode: PreviewAccessMode;
-    expires_at: number;
-    expired: boolean;
-    published: boolean;
-    revoked_reason?: RevisionRecord['revokedReason'];
-  }>;
-  revocation_notice: string;
-}
-
 export const HMAC_KEY_FILE = 'preview-hmac.key';
 export const STATE_FILE = 'preview-state.json';
 const LOCK_FILE = 'preview-state.lock';
+const LOCAL_HANDLE_PREFIX = 'local-rev-';
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 2_000;
-const SENSITIVE_KEY_RE =
-  /^(?:token|redeem_?token|preview_?token|cookie|set_?cookie|hmac_?key|signing_?key|secret|authorization|session_?cookie|raw_?token)$/i;
+
+export function isExpiredAt(expiresAt: unknown, nowMs: number): boolean {
+  return !(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && nowMs < expiresAt);
+}
 
 export function resolvePreviewStateDir(stateDir?: string): string {
   return stateDir ? path.resolve(stateDir) : path.join(resolveStateRoot(), 'voice-preview');
@@ -191,9 +123,7 @@ export function assertPrivateAccessMode(mode: unknown): PreviewAccessMode {
 
 export function assertLoopbackUpstreamUrl(rawUrl: string): string {
   let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
+  try { parsed = new URL(rawUrl); } catch {
     throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'upstream URL is malformed');
   }
   if (parsed.protocol !== 'http:' || parsed.username || parsed.password) {
@@ -205,62 +135,60 @@ export function assertLoopbackUpstreamUrl(rawUrl: string): string {
   return parsed.origin;
 }
 
-export function redactPreviewText(text: string, extraSecrets: readonly string[] = []): string {
-  let out = text;
-  for (const secret of extraSecrets) {
-    if (!secret || secret.length < 6) continue;
-    out = out.split(secret).join('[REDACTED]');
-    const encoded = encodeURIComponent(secret);
-    if (encoded !== secret) out = out.split(encoded).join('[REDACTED]');
+function assertDistinctGatePort(upstreamUrl: string, gatePort: number | undefined): void {
+  if (gatePort === undefined || gatePort === 0) return;
+  const upPort = Number(new URL(upstreamUrl).port || '80');
+  if (upPort === gatePort) {
+    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'gatePort must not match the upstream app port');
   }
-  out = out.replace(
-    /([?&](?:token|redeem_token|preview_token|sig|signature|key|secret|auth|session)=)([^&\s'"`<>#]+)/gi,
-    '$1[REDACTED]',
-  );
-  out = out.replace(/((?:__gstack_preview|preview_session)=)([^;\s'"`<>]+)/gi, '$1[REDACTED]');
-  out = out.replace(/(authorization\s*[:=]\s*(?:bearer|basic)\s+)([^\s'"`,;]+)/gi, '$1[REDACTED]');
-  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,}\b/g, '[REDACTED_TOKEN]');
-  out = out.replace(/\b[0-9a-fA-F]{48,}\b/g, '[REDACTED_KEY]');
-  return out;
-}
-
-export function redactPreviewSecrets<T>(value: T, extraSecrets: readonly string[] = []): T {
-  const seen = new WeakSet<object>();
-  const walk = (item: unknown): unknown => {
-    if (typeof item === 'string') return redactPreviewText(item, extraSecrets);
-    if (item === null || typeof item !== 'object') return item;
-    if (item instanceof Error) return { name: item.name, message: redactPreviewText(item.message, extraSecrets) };
-    if (seen.has(item)) return '[Circular]';
-    seen.add(item);
-    if (Array.isArray(item)) return item.map(walk);
-    const result: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(item as Record<string, unknown>)) {
-      result[key] = SENSITIVE_KEY_RE.test(key) && typeof val === 'string' ? '[REDACTED]' : walk(val);
-    }
-    return result;
-  };
-  return walk(value) as T;
 }
 
 function ensurePrivateStateDir(stateDir: string): void {
-  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const stat = fs.lstatSync(stateDir);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'preview state directory must be a real non-symlink directory');
+  try {
+    const existing = fs.lstatSync(stateDir);
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'preview state directory must be a real non-symlink directory');
+    }
+    if (process.platform !== 'win32' && (existing.mode & 0o077) !== 0) {
+      fs.chmodSync(stateDir, 0o700);
+    }
+    return;
+  } catch (err) {
+    if (err instanceof VoicePreviewError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'cannot inspect preview state directory');
+    }
+  }
+  try {
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(stateDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'preview state directory must be a real non-symlink directory');
+    }
+  } catch (err) {
+    if (err instanceof VoicePreviewError) throw err;
+    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'failed to create preview state directory');
   }
 }
 
-function assertNotSymlinkIfExists(filePath: string): void {
-  if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
-    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `refusing symlinked state file: ${path.basename(filePath)}`);
+function assertRegularFileOrMissing(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `refusing non-regular or symlinked state file: ${path.basename(filePath)}`);
+    }
+    return true;
+  } catch (err) {
+    if (err instanceof VoicePreviewError) throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `cannot inspect state file: ${path.basename(filePath)}`);
   }
 }
 
 export function loadOrCreateHmacKey(stateDir: string): Buffer {
   ensurePrivateStateDir(stateDir);
   const keyPath = path.join(stateDir, HMAC_KEY_FILE);
-  assertNotSymlinkIfExists(keyPath);
-  if (!fs.existsSync(keyPath)) {
+  if (!assertRegularFileOrMissing(keyPath)) {
     const generated = crypto.randomBytes(32).toString('hex');
     try {
       atomicWriteSync(keyPath, `${generated}\n`, { mode: 0o600, noReplace: true });
@@ -268,7 +196,9 @@ export function loadOrCreateHmacKey(stateDir: string): Buffer {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
   }
-  assertNotSymlinkIfExists(keyPath);
+  if (!assertRegularFileOrMissing(keyPath)) {
+    throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'persisted preview HMAC signing key is missing');
+  }
   const hex = fs.readFileSync(keyPath, 'utf8').trim();
   if (!/^[0-9a-f]{64,}$/i.test(hex)) {
     throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'persisted preview HMAC signing key is malformed');
@@ -281,6 +211,7 @@ function emptyState(nowMs: number): PreviewGateState {
     schema_version: 1,
     sessionId: crypto.randomBytes(12).toString('hex'),
     generation: 0,
+    controlGeneration: 0,
     activeRev: null,
     latestRev: 0,
     revisions: {},
@@ -290,35 +221,62 @@ function emptyState(nowMs: number): PreviewGateState {
   };
 }
 
+function validateRevisions(raw: unknown): Record<string, RevisionRecord> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('revisions must be a record');
+  const out: Record<string, RevisionRecord> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) throw new Error('invalid revision entry');
+    const r = val as Partial<RevisionRecord>;
+    if (
+      typeof r.rev !== 'number' || !Number.isInteger(r.rev) ||
+      typeof r.upstreamUrl !== 'string' ||
+      typeof r.expiresAt !== 'number' || !Number.isFinite(r.expiresAt) ||
+      typeof r.createdAt !== 'number' || !Number.isFinite(r.createdAt) ||
+      !['staged', 'active', 'revoked', 'expired'].includes(String(r.status))
+    ) {
+      throw new Error('malformed revision record');
+    }
+    out[key] = r as RevisionRecord;
+  }
+  return out;
+}
+
 export function readPreviewState(stateDir: string, now: () => number = Date.now): PreviewGateState {
   ensurePrivateStateDir(stateDir);
   const statePath = path.join(stateDir, STATE_FILE);
-  assertNotSymlinkIfExists(statePath);
-  if (!fs.existsSync(statePath)) return emptyState(now());
+  if (!assertRegularFileOrMissing(statePath)) return emptyState(now());
   try {
     const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Partial<PreviewGateState>;
     if (
       parsed.schema_version !== 1 ||
       typeof parsed.sessionId !== 'string' ||
-      typeof parsed.generation !== 'number' ||
-      typeof parsed.latestRev !== 'number' ||
-      !parsed.revisions ||
-      typeof parsed.revisions !== 'object'
+      typeof parsed.generation !== 'number' || !Number.isFinite(parsed.generation) ||
+      typeof parsed.latestRev !== 'number' || !Number.isInteger(parsed.latestRev)
     ) {
       throw new Error('invalid schema');
     }
+    const revisions = validateRevisions(parsed.revisions);
+    const consumed =
+      parsed.consumedTokens && typeof parsed.consumedTokens === 'object' && !Array.isArray(parsed.consumedTokens)
+        ? parsed.consumedTokens
+        : {};
     return {
       schema_version: 1,
       sessionId: parsed.sessionId,
       generation: parsed.generation,
+      controlGeneration:
+        typeof parsed.controlGeneration === 'number' && Number.isFinite(parsed.controlGeneration)
+          ? parsed.controlGeneration
+          : parsed.generation,
       activeRev: parsed.activeRev ?? null,
       latestRev: parsed.latestRev,
-      revisions: parsed.revisions,
-      consumedTokens: parsed.consumedTokens && typeof parsed.consumedTokens === 'object' ? parsed.consumedTokens : {},
+      revisions,
+      consumedTokens: consumed,
       pendingCutover: parsed.pendingCutover ?? null,
-      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : now(),
+      updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : now(),
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof VoicePreviewError) throw err;
     throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'preview-state.json is corrupt or unreadable');
   }
 }
@@ -326,29 +284,50 @@ export function readPreviewState(stateDir: string, now: () => number = Date.now)
 function acquireStateLock(stateDir: string): () => void {
   ensurePrivateStateDir(stateDir);
   const lockPath = path.join(stateDir, LOCK_FILE);
+  const lockToken = `${process.pid}:${crypto.randomBytes(8).toString('hex')}\n`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (true) {
     try {
       const fd = fs.openSync(lockPath, 'wx', 0o600);
-      fs.writeSync(fd, `${process.pid}\n`);
+      fs.writeSync(fd, lockToken);
       fs.closeSync(fd);
       return () => {
-        try { fs.unlinkSync(lockPath); } catch { /* best-effort unlock */ }
+        try {
+          const st = fs.lstatSync(lockPath);
+          if (st.isFile() && !st.isSymbolicLink() && fs.readFileSync(lockPath, 'utf8') === lockToken) {
+            fs.unlinkSync(lockPath);
+          }
+        } catch { /* best-effort owner-checked unlock */ }
       };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') {
+        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `cannot acquire state lock (${code ?? 'error'})`);
+      }
+      let retryWait = true;
       try {
-        if (Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-          fs.unlinkSync(lockPath);
-          continue;
+        const st = fs.lstatSync(lockPath);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'refusing symlinked or non-file preview-state.lock');
         }
-      } catch {
-        continue;
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          const tomb = `${lockPath}.stale.${crypto.randomBytes(4).toString('hex')}`;
+          try {
+            fs.renameSync(lockPath, tomb);
+            try { fs.unlinkSync(tomb); } catch { /* ignore */ }
+            retryWait = false;
+          } catch { /* another waiter raced eviction */ }
+        }
+      } catch (statErr) {
+        if (statErr instanceof VoicePreviewError) throw statErr;
+        if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'cannot inspect preview-state.lock');
+        }
       }
       if (Date.now() >= deadline) {
         throw new VoicePreviewError('VOICE_PREVIEW_CAS_CONFLICT', 'timed out waiting for preview-state.json lock');
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      if (retryWait) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   }
 }
@@ -356,24 +335,32 @@ function acquireStateLock(stateDir: string): () => void {
 export function mutatePreviewStateCas(
   stateDir: string,
   mutator: (draft: PreviewGateState) => void | false,
-  opts: { expectedGeneration?: number; now?: () => number } = {},
+  opts: { expectedGeneration?: number; expectedControlGeneration?: number; bumpControl?: boolean; now?: () => number } = {},
 ): PreviewGateState {
   const now = opts.now ?? Date.now;
   const release = acquireStateLock(stateDir);
   try {
     const current = readPreviewState(stateDir, now);
     if (opts.expectedGeneration !== undefined && current.generation !== opts.expectedGeneration) {
+      throw new VoicePreviewError('VOICE_PREVIEW_CAS_CONFLICT', `expected generation ${opts.expectedGeneration}, found ${current.generation}`);
+    }
+    if (opts.expectedControlGeneration !== undefined && current.controlGeneration !== opts.expectedControlGeneration) {
       throw new VoicePreviewError(
         'VOICE_PREVIEW_CAS_CONFLICT',
-        `expected generation ${opts.expectedGeneration}, found ${current.generation}`,
+        `expected controlGeneration ${opts.expectedControlGeneration}, found ${current.controlGeneration}`,
       );
     }
     const next: PreviewGateState = structuredClone(current);
+    const nowMs = now();
+    for (const [jti, expMs] of Object.entries(next.consumedTokens)) {
+      if (typeof expMs === 'number' && Number.isFinite(expMs) && expMs <= nowMs) delete next.consumedTokens[jti];
+    }
     if (mutator(next) === false) return current;
     next.generation = current.generation + 1;
-    next.updatedAt = now();
+    if (opts.bumpControl !== false) next.controlGeneration = current.controlGeneration + 1;
+    next.updatedAt = nowMs;
     const statePath = path.join(stateDir, STATE_FILE);
-    assertNotSymlinkIfExists(statePath);
+    assertRegularFileOrMissing(statePath);
     atomicWriteSync(statePath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     return next;
   } finally {
@@ -385,11 +372,14 @@ export function createLocalPortPublisher(publishedMap = new Map<string, number>(
   return {
     async publish(req: PublishPortRequest): Promise<PublishedPortResult> {
       const accessMode = assertPrivateAccessMode(req.accessMode);
-      const handle = `local-rev-${req.rev}-port-${req.port}`;
+      const handle = `${LOCAL_HANDLE_PREFIX}${req.rev}-port-${req.port}`;
       publishedMap.set(handle, req.rev);
       return { handle, url: `http://127.0.0.1:${req.port}`, accessMode };
     },
     async unpublish(handle: string): Promise<void> {
+      if (!handle.startsWith(LOCAL_HANDLE_PREFIX)) {
+        throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `cannot unpublish external handle "${handle}" in local-only mode`);
+      }
       publishedMap.delete(handle);
     },
     async listPublished(): Promise<Array<{ handle: string; rev: number }>> {
@@ -398,10 +388,49 @@ export function createLocalPortPublisher(publishedMap = new Map<string, number>(
   };
 }
 
+function resolvePublisher(opts: { publisher?: PortPublisher; localOnly?: boolean }): PortPublisher {
+  if (opts.publisher) return opts.publisher;
+  if (opts.localOnly) return createLocalPortPublisher();
+  throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'no PortPublisher configured; pass a publisher or --local-only');
+}
+
+function assertCleanForCutover(draft: PreviewGateState): void {
+  if (draft.pendingCutover) {
+    throw new VoicePreviewError('VOICE_PREVIEW_RECONCILE_NEEDED', `pending cutover to rev ${draft.pendingCutover.toRev}`);
+  }
+  const stale = Object.values(draft.revisions).filter(
+    (r) => r.rev !== draft.activeRev && Boolean(r.publishHandle && !r.unpublishedAt),
+  );
+  if (stale.length > 0) {
+    throw new VoicePreviewError(
+      'VOICE_PREVIEW_RECONCILE_NEEDED',
+      `stale published handles remain on non-active rev(s): ${stale.map((r) => r.rev).join(',')}`,
+    );
+  }
+}
+
+async function unpublishAllBestEffort(
+  publisher: PortPublisher,
+  handles: Map<string, number>,
+): Promise<{ succeeded: string[]; firstError: unknown }> {
+  const succeeded: string[] = [];
+  let firstError: unknown = null;
+  for (const [handle, rev] of handles) {
+    try {
+      await publisher.unpublish(handle, rev);
+      succeeded.push(handle);
+    } catch (err) {
+      if (firstError === null) firstError = err;
+    }
+  }
+  return { succeeded, firstError };
+}
+
 export function stageRevision(opts: StageRevisionOptions): { rev: number; generation: number; state: PreviewGateState } {
   const stateDir = resolvePreviewStateDir(opts.stateDir);
   const accessMode = assertPrivateAccessMode(opts.access_mode ?? opts.accessMode ?? 'private_only');
   const upstreamUrl = assertLoopbackUpstreamUrl(opts.upstreamUrl);
+  assertDistinctGatePort(upstreamUrl, opts.gatePort);
   const now = opts.now ?? Date.now;
   const ttlMs = opts.ttlMs ?? DEFAULT_SESSION_TTL_MS;
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
@@ -412,9 +441,7 @@ export function stageRevision(opts: StageRevisionOptions): { rev: number; genera
   const state = mutatePreviewStateCas(
     stateDir,
     (draft) => {
-      if (draft.pendingCutover) {
-        throw new VoicePreviewError('VOICE_PREVIEW_RECONCILE_NEEDED', `pending cutover to rev ${draft.pendingCutover.toRev}`);
-      }
+      assertCleanForCutover(draft);
       stagedRev = draft.latestRev + 1;
       draft.latestRev = stagedRev;
       const nowMs = now();
@@ -438,7 +465,7 @@ export function stageRevision(opts: StageRevisionOptions): { rev: number; genera
 export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<ConfirmCutoverResult> {
   const stateDir = resolvePreviewStateDir(opts.stateDir);
   const now = opts.now ?? Date.now;
-  const publisher = opts.publisher ?? createLocalPortPublisher();
+  const publisher = resolvePublisher(opts);
   let targetRev = opts.rev;
   let prevRev: number | null = null;
   let oldPublishHandle: string | undefined;
@@ -447,9 +474,7 @@ export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<Confi
   const promoted = mutatePreviewStateCas(
     stateDir,
     (draft) => {
-      if (draft.pendingCutover) {
-        throw new VoicePreviewError('VOICE_PREVIEW_RECONCILE_NEEDED', `pending cutover to rev ${draft.pendingCutover.toRev}`);
-      }
+      assertCleanForCutover(draft);
       if (targetRev === undefined) {
         const staged = Object.values(draft.revisions).filter((r) => r.status === 'staged').sort((a, b) => b.rev - a.rev);
         if (!staged.length) throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', 'no staged revision to confirm');
@@ -460,10 +485,11 @@ export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<Confi
         throw new VoicePreviewError('VOICE_PREVIEW_UNAVAILABLE', `revision ${targetRev} is not staged`);
       }
       const nowMs = now();
-      if (rec.expiresAt <= nowMs) {
+      if (isExpiredAt(rec.expiresAt, nowMs)) {
         throw new VoicePreviewError('VOICE_PREVIEW_EXPIRED', `staged revision ${targetRev} expired before cutover`);
       }
       assertPrivateAccessMode(rec.accessMode);
+      assertDistinctGatePort(rec.upstreamUrl, opts.gatePort ?? rec.gatePort);
       prevRev = draft.activeRev !== null && draft.activeRev !== targetRev ? draft.activeRev : null;
       if (prevRev !== null) {
         const prev = draft.revisions[String(prevRev)];
@@ -497,22 +523,29 @@ export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<Confi
     accessMode: targetRecord.accessMode,
   });
   const cutoverStartedAt = promoted.pendingCutover?.startedAt;
-  mutatePreviewStateCas(
-    stateDir,
-    (draft) => {
-      if (draft.pendingCutover?.toRev !== targetRecord.rev || draft.pendingCutover.startedAt !== cutoverStartedAt) {
-        throw new VoicePreviewError('VOICE_PREVIEW_CAS_CONFLICT', 'pending cutover changed before port publish completed');
-      }
-      const rec = draft.revisions[String(targetRecord.rev)];
-      if (rec) {
-        rec.publishHandle = published.handle;
-        rec.publishedAt = now();
-      }
-      draft.pendingCutover.phase = 'port_published';
-      draft.pendingCutover.newPublishHandle = published.handle;
-    },
-    { now },
-  );
+  let validatedMode: PreviewAccessMode;
+  try {
+    validatedMode = assertPrivateAccessMode(published.accessMode);
+    mutatePreviewStateCas(
+      stateDir,
+      (draft) => {
+        if (draft.pendingCutover?.toRev !== targetRecord.rev || draft.pendingCutover.startedAt !== cutoverStartedAt) {
+          throw new VoicePreviewError('VOICE_PREVIEW_CAS_CONFLICT', 'pending cutover changed before port publish completed');
+        }
+        const rec = draft.revisions[String(targetRecord.rev)];
+        if (rec) {
+          rec.publishHandle = published.handle;
+          rec.publishedAt = now();
+        }
+        draft.pendingCutover.phase = 'port_published';
+        draft.pendingCutover.newPublishHandle = published.handle;
+      },
+      { now },
+    );
+  } catch (err) {
+    try { await publisher.unpublish(published.handle, targetRecord.rev); } catch { /* rollback best-effort */ }
+    throw err;
+  }
 
   let unpublishedPrevious = false;
   if (oldPublishHandle && oldPublishHandle !== published.handle && prevRev !== null) {
@@ -537,7 +570,7 @@ export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<Confi
     rev: targetRecord.rev,
     previousRev: prevRev,
     generation: finalized.generation,
-    accessMode: published.accessMode,
+    accessMode: validatedMode,
     publishHandle: published.handle,
     publishUrl: published.url,
     unpublishedPrevious,
@@ -548,18 +581,56 @@ export async function confirmCutover(opts: ConfirmCutoverOptions): Promise<Confi
 export async function reconcileGate(opts: ReconcileOptions = {}): Promise<ReconcileResult> {
   const stateDir = resolvePreviewStateDir(opts.stateDir);
   const now = opts.now ?? Date.now;
-  const publisher = opts.publisher ?? createLocalPortPublisher();
+  const publisher = resolvePublisher(opts);
   const initial = readPreviewState(stateDir, now);
   const actions: string[] = [];
-  const unpublishedHandles: string[] = [];
   const nowMs = now();
 
   let activeRec = initial.activeRev !== null ? initial.revisions[String(initial.activeRev)] : undefined;
   let newHandle: string | undefined;
-  if (activeRec && activeRec.expiresAt <= nowMs) {
+  let expectedControlGen = initial.controlGeneration;
+  if (activeRec && isExpiredAt(activeRec.expiresAt, nowMs)) {
     actions.push(`expired-active-rev-${activeRec.rev}`);
     activeRec = undefined;
-  } else if (initial.pendingCutover?.phase === 'manifest_promoted' && activeRec) {
+  }
+
+  // Unpublish superseded/orphaned handles before retrying publish so repeated publish failures never keep old ports live.
+  const preDrop = new Map<string, number>();
+  const existingKeep = activeRec?.publishHandle;
+  for (const rec of Object.values(initial.revisions)) {
+    const isKeep = activeRec !== undefined && rec.rev === activeRec.rev;
+    if (!isKeep && rec.publishHandle && !rec.unpublishedAt && rec.publishHandle !== existingKeep) {
+      preDrop.set(rec.publishHandle, rec.rev);
+    }
+  }
+  if (initial.pendingCutover?.oldPublishHandle && initial.pendingCutover.oldPublishHandle !== existingKeep) {
+    preDrop.set(initial.pendingCutover.oldPublishHandle, initial.pendingCutover.fromRev ?? 0);
+  }
+  if (publisher.listPublished) {
+    for (const item of await publisher.listPublished()) {
+      if (!existingKeep || item.handle !== existingKeep) preDrop.set(item.handle, item.rev);
+    }
+  }
+  const preUnpub = await unpublishAllBestEffort(publisher, preDrop);
+  for (const h of preUnpub.succeeded) actions.push(`unpublished-${h}`);
+
+  if (preUnpub.succeeded.length > 0) {
+    const droppedSet = new Set(preUnpub.succeeded);
+    const afterPre = mutatePreviewStateCas(
+      stateDir,
+      (draft) => {
+        const ts = now();
+        for (const rec of Object.values(draft.revisions)) {
+          if (rec.publishHandle && droppedSet.has(rec.publishHandle)) rec.unpublishedAt = ts;
+        }
+      },
+      { expectedControlGeneration: expectedControlGen, now },
+    );
+    expectedControlGen = afterPre.controlGeneration;
+  }
+  if (preUnpub.firstError) throw preUnpub.firstError;
+
+  if (initial.pendingCutover?.phase === 'manifest_promoted' && activeRec) {
     assertPrivateAccessMode(activeRec.accessMode);
     const published = await publisher.publish({
       rev: activeRec.rev,
@@ -567,33 +638,44 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
       title: activeRec.title,
       accessMode: activeRec.accessMode,
     });
-    newHandle = published.handle;
-    actions.push(`published-rev-${activeRec.rev}`);
+    try {
+      assertPrivateAccessMode(published.accessMode);
+      newHandle = published.handle;
+      const afterPub = mutatePreviewStateCas(
+        stateDir,
+        (draft) => {
+          const rec = draft.revisions[String(activeRec!.rev)];
+          if (rec) {
+            rec.publishHandle = published.handle;
+            rec.publishedAt = now();
+          }
+          if (draft.pendingCutover) {
+            draft.pendingCutover.phase = 'port_published';
+            draft.pendingCutover.newPublishHandle = published.handle;
+          }
+        },
+        { expectedControlGeneration: expectedControlGen, now },
+      );
+      expectedControlGen = afterPub.controlGeneration;
+      actions.push(`published-rev-${activeRec.rev}`);
+    } catch (err) {
+      try { await publisher.unpublish(published.handle, activeRec.rev); } catch { /* rollback best-effort */ }
+      throw err;
+    }
   }
 
-  const handlesToDrop = new Map<string, number>();
+  // Final sweep of any remaining live handles != keepHandle (catches orphaned duplicate handles for activeRec.rev).
   const keepHandle = newHandle ?? activeRec?.publishHandle;
-  for (const rec of Object.values(initial.revisions)) {
-    const isKeep = activeRec !== undefined && rec.rev === activeRec.rev;
-    if (!isKeep && rec.publishHandle && !rec.unpublishedAt && rec.publishHandle !== keepHandle) {
-      handlesToDrop.set(rec.publishHandle, rec.rev);
-    }
-  }
-  if (initial.pendingCutover?.oldPublishHandle && initial.pendingCutover.oldPublishHandle !== keepHandle) {
-    handlesToDrop.set(initial.pendingCutover.oldPublishHandle, initial.pendingCutover.fromRev ?? 0);
-  }
+  const postDrop = new Map<string, number>();
   if (publisher.listPublished) {
     for (const item of await publisher.listPublished()) {
-      if (item.handle !== keepHandle && (activeRec === undefined || item.rev !== activeRec.rev)) {
-        handlesToDrop.set(item.handle, item.rev);
-      }
+      if (keepHandle ? item.handle !== keepHandle : true) postDrop.set(item.handle, item.rev);
     }
   }
-  for (const [handle, rev] of handlesToDrop) {
-    await publisher.unpublish(handle, rev);
-    unpublishedHandles.push(handle);
-    actions.push(`unpublished-${handle}`);
-  }
+  const postUnpub = await unpublishAllBestEffort(publisher, postDrop);
+  for (const h of postUnpub.succeeded) actions.push(`unpublished-${h}`);
+  const allUnpublished = [...preUnpub.succeeded, ...postUnpub.succeeded];
+  const allDroppedSet = new Set(allUnpublished);
 
   const reconciled = mutatePreviewStateCas(
     stateDir,
@@ -602,30 +684,27 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
       for (const rec of Object.values(draft.revisions)) {
         if (activeRec && rec.rev === activeRec.rev) {
           rec.status = 'active';
-          if (newHandle) {
-            rec.publishHandle = newHandle;
-            rec.publishedAt = ts;
-          }
           continue;
         }
         if (rec.status === 'active') {
-          rec.status = rec.expiresAt <= ts ? 'expired' : 'revoked';
+          rec.status = isExpiredAt(rec.expiresAt, ts) ? 'expired' : 'revoked';
           rec.revokedAt = ts;
-          rec.revokedReason = rec.expiresAt <= ts ? 'expired' : 'reconcile';
+          rec.revokedReason = isExpiredAt(rec.expiresAt, ts) ? 'expired' : 'reconcile';
         }
-        if (rec.publishHandle && handlesToDrop.has(rec.publishHandle)) rec.unpublishedAt = ts;
+        if (rec.publishHandle && allDroppedSet.has(rec.publishHandle)) rec.unpublishedAt = ts;
       }
       draft.activeRev = activeRec ? activeRec.rev : null;
-      draft.pendingCutover = null;
+      if (!postUnpub.firstError) draft.pendingCutover = null;
     },
-    { expectedGeneration: initial.generation, now },
+    { expectedControlGeneration: expectedControlGen, now },
   );
+  if (postUnpub.firstError) throw postUnpub.firstError;
   return {
     reconciled: actions.length > 0 || initial.pendingCutover !== null,
     actions,
     activeRev: reconciled.activeRev,
     generation: reconciled.generation,
-    unpublishedHandles,
+    unpublishedHandles: allUnpublished,
     state: reconciled,
   };
 }
@@ -633,7 +712,7 @@ export async function reconcileGate(opts: ReconcileOptions = {}): Promise<Reconc
 export async function teardownGate(opts: TeardownOptions = {}): Promise<TeardownResult> {
   const stateDir = resolvePreviewStateDir(opts.stateDir);
   const now = opts.now ?? Date.now;
-  const publisher = opts.publisher ?? createLocalPortPublisher();
+  const publisher = resolvePublisher(opts);
   const revokedRevs: number[] = [];
   const handlesToDrop = new Map<string, number>();
 
@@ -641,6 +720,14 @@ export async function teardownGate(opts: TeardownOptions = {}): Promise<Teardown
     stateDir,
     (draft) => {
       const ts = now();
+      if (draft.pendingCutover?.oldPublishHandle) {
+        handlesToDrop.set(draft.pendingCutover.oldPublishHandle, draft.pendingCutover.fromRev ?? 0);
+      }
+      if (draft.pendingCutover?.newPublishHandle) {
+        handlesToDrop.set(draft.pendingCutover.newPublishHandle, draft.pendingCutover.toRev);
+        const target = draft.revisions[String(draft.pendingCutover.toRev)];
+        if (target && !target.publishHandle) target.publishHandle = draft.pendingCutover.newPublishHandle;
+      }
       for (const rec of Object.values(draft.revisions)) {
         if (rec.status === 'active' || rec.status === 'staged') {
           rec.status = 'revoked';
@@ -659,56 +746,28 @@ export async function teardownGate(opts: TeardownOptions = {}): Promise<Teardown
   if (publisher.listPublished) {
     for (const item of await publisher.listPublished()) handlesToDrop.set(item.handle, item.rev);
   }
-  const unpublishedHandles: string[] = [];
-  for (const [handle, rev] of handlesToDrop) {
-    await publisher.unpublish(handle, rev);
-    unpublishedHandles.push(handle);
-  }
-  const finalState = unpublishedHandles.length
+  const { succeeded, firstError } = await unpublishAllBestEffort(publisher, handlesToDrop);
+  const droppedSet = new Set(succeeded);
+  const finalState = succeeded.length
     ? mutatePreviewStateCas(
         stateDir,
         (draft) => {
           const ts = now();
           for (const rec of Object.values(draft.revisions)) {
-            if (rec.publishHandle && handlesToDrop.has(rec.publishHandle)) rec.unpublishedAt = ts;
+            if (rec.publishHandle && droppedSet.has(rec.publishHandle)) rec.unpublishedAt = ts;
           }
         },
-        { expectedGeneration: revokedState.generation, now },
+        { now },
       )
     : revokedState;
+  if (firstError) throw firstError;
 
   return {
     revokedRevs,
-    unpublishedHandles,
+    unpublishedHandles: succeeded,
     generation: finalState.generation,
     revocation_notice: REVOCATION_POLICY_NOTICE,
     state: finalState,
   };
 }
 
-export function getGateStatus(opts: { stateDir?: string; now?: () => number } = {}): GateStatusSummary {
-  const stateDir = resolvePreviewStateDir(opts.stateDir);
-  const now = opts.now ?? Date.now;
-  const state = readPreviewState(stateDir, now);
-  const ts = now();
-  return {
-    schema_version: 1,
-    session_id: state.sessionId,
-    generation: state.generation,
-    active_rev: state.activeRev,
-    latest_rev: state.latestRev,
-    pending_cutover: state.pendingCutover,
-    revisions: Object.values(state.revisions)
-      .sort((a, b) => a.rev - b.rev)
-      .map((r) => ({
-        rev: r.rev,
-        status: r.status,
-        access_mode: r.accessMode,
-        expires_at: r.expiresAt,
-        expired: r.expiresAt <= ts,
-        published: Boolean(r.publishHandle && !r.unpublishedAt),
-        ...(r.revokedReason ? { revoked_reason: r.revokedReason } : {}),
-      })),
-    revocation_notice: REVOCATION_POLICY_NOTICE,
-  };
-}

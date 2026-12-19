@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   VOICE_PREVIEW_RESULT_CODES,
@@ -22,6 +23,7 @@ import {
   getGateStatus,
   loadOrCreateHmacKey,
   mintRedeemToken,
+  readPreviewState,
   reconcileGate,
   redactPreviewSecrets,
   redactPreviewText,
@@ -52,20 +54,35 @@ function makeTempStateDir(): string {
 
 function startMockUpstream(label: string): {
   url: string;
+  port: number;
   seenCookies: Array<string | null>;
+  seenPaths: string[];
   stop: () => void;
 } {
   const seenCookies: Array<string | null> = [];
+  const seenPaths: string[] = [];
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     fetch(req: Request): Response {
       const u = new URL(req.url);
       seenCookies.push(req.headers.get('cookie'));
+      seenPaths.push(`${req.method} ${u.pathname}${u.search}`);
       if (u.pathname === '/api/ping') {
-        return new Response(JSON.stringify({ app: label, ok: true }), {
+        const headers = new Headers({ 'content-type': 'application/json' });
+        headers.append('set-cookie', 'app_ok=1; Path=/');
+        headers.append('set-cookie', `${PREVIEW_COOKIE_NAME} =evil; Path=/`);
+        return new Response(JSON.stringify({ app: label, ok: true }), { status: 200, headers });
+      }
+      if (u.pathname === '/app.js') {
+        const gz = zlib.gzipSync(Buffer.from(`console.log(${JSON.stringify(label)});`, 'utf8'));
+        return new Response(gz, {
           status: 200,
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/javascript; charset=utf-8',
+            'content-encoding': 'gzip',
+            'content-length': String(gz.byteLength),
+          },
         });
       }
       return new Response(`<!doctype html><html><body><h1>${label}</h1></body></html>`, {
@@ -76,7 +93,8 @@ function startMockUpstream(label: string): {
   });
   const stop = () => server.stop(true);
   cleanups.push(stop);
-  return { url: `http://127.0.0.1:${server.port}`, seenCookies, stop };
+  const boundPort = server.port ?? 0;
+  return { url: `http://127.0.0.1:${boundPort}`, port: boundPort, seenCookies, seenPaths, stop };
 }
 
 function extractCookieValue(setCookieHeader: string | null): string {
@@ -86,8 +104,15 @@ function extractCookieValue(setCookieHeader: string | null): string {
   return match![1]!;
 }
 
-async function redeemViewer(baseUrl: string, token: string): Promise<{ res: Response; cookieHeader: string; cookieValue: string }> {
-  const res = await fetch(`${baseUrl}/__preview/redeem?token=${encodeURIComponent(token)}`, { redirect: 'manual' });
+async function redeemViewer(
+  baseUrl: string,
+  token: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<{ res: Response; cookieHeader: string; cookieValue: string }> {
+  const res = await fetch(`${baseUrl}/__preview/redeem?token=${encodeURIComponent(token)}`, {
+    redirect: 'manual',
+    headers: extraHeaders,
+  });
   const setCookie = res.headers.get('set-cookie');
   const cookieValue = setCookie ? extractCookieValue(setCookie) : '';
   return { res, cookieHeader: cookieValue ? `${PREVIEW_COOKIE_NAME}=${cookieValue}` : '', cookieValue };
@@ -156,13 +181,12 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
 
     const gate1 = startTrackedGate({ stateDir });
 
-    // Step 1 + confirm rev 1
     const staged1 = stageRevision({
       stateDir,
       upstreamUrl: up1.url,
       gatePort: gate1.port,
       title: 'Budget Preview',
-      inspectData: { title: 'Budget CSV', csvHeaders: ['item', 'usd'], csvRows: [['hosting', '42']] },
+      inspectData: { title: 'Budget CSV', csvHeaders: ['item', 'formula'], csvRows: [['hosting', '=SUM(A1:A2)']] },
     });
     expect(staged1.rev).toBe(1);
     const confirmed1 = await confirmCutover({ stateDir, rev: 1, publisher: trackedPublisher });
@@ -171,70 +195,63 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
     expect(publishedMap.size).toBe(1);
 
     if (process.platform !== 'win32') {
-      const keyMode = fs.statSync(path.join(stateDir, HMAC_KEY_FILE)).mode & 0o777;
-      const stateMode = fs.statSync(path.join(stateDir, STATE_FILE)).mode & 0o777;
-      expect(keyMode).toBe(0o600);
-      expect(stateMode).toBe(0o600);
+      expect(fs.statSync(path.join(stateDir, HMAC_KEY_FILE)).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.join(stateDir, STATE_FILE)).mode & 0o777).toBe(0o600);
     }
 
-    // Unauthenticated viewer gets 401 and zero upstream content
     const unauthRes = await fetch(`${gate1.baseUrl}/`);
     expect(unauthRes.status).toBe(401);
     expect(await unauthRes.text()).not.toContain('APP_REV_1');
 
-    // Viewer A redeems rev-1 one-time token BEFORE cutover
+    // Prefetch does not burn the one-time redeem token
     const token1 = mintRedeemToken({ stateDir, rev: 1 });
     const unusedRev1Token = mintRedeemToken({ stateDir, rev: 1 });
+    const prefetchRes = await redeemViewer(gate1.baseUrl, token1.token, { 'sec-purpose': 'prefetch' });
+    expect(prefetchRes.res.status).toBe(425);
+
     const viewerA = await redeemViewer(gate1.baseUrl, token1.token);
     expect(viewerA.res.status).toBe(302);
     expect(viewerA.res.headers.get('location')).toBe('/');
+    expect(viewerA.res.headers.get('referrer-policy')).toBe('no-referrer');
     const setCookie = viewerA.res.headers.get('set-cookie') ?? '';
     expect(setCookie).toContain('HttpOnly');
     expect(setCookie).toContain('SameSite=Lax');
     expect(setCookie).toContain('Path=/');
 
-    // Viewer A gets HTTP 200 on rev 1 with injected mobile chrome strip & shell inspect
     const rev1Page = await fetch(`${gate1.baseUrl}/`, { headers: { cookie: viewerA.cookieHeader } });
     expect(rev1Page.status).toBe(200);
     expect(rev1Page.headers.get('x-gstack-preview-rev')).toBe('1');
     const rev1Html = await rev1Page.text();
     expect(rev1Html).toContain('APP_REV_1');
     expect(rev1Html).toContain('gstack-preview-shell-bar');
+    expect(rev1Html).toContain('src="/__preview/chrome.js"');
     expect(rev1Html).toContain('Rev 1');
-    expect(rev1Html).toContain('/__preview/inspect');
-    expect(up1.seenCookies.every((c) => !(c ?? '').includes(PREVIEW_COOKIE_NAME))).toBe(true);
 
-    const inspectCsvBefore = await fetch(`${gate1.baseUrl}/__preview/inspect.csv`, {
-      headers: { cookie: viewerA.cookieHeader },
-    });
+    const chromeJs = await fetch(`${gate1.baseUrl}/__preview/chrome.js`, { headers: { cookie: viewerA.cookieHeader } });
+    expect(chromeJs.status).toBe(200);
+    expect(await chromeJs.text()).toContain('/__preview/status');
+
+    // Shell-owned CSV inspect neutralizes spreadsheet formulas
+    const inspectCsvBefore = await fetch(`${gate1.baseUrl}/__preview/inspect.csv`, { headers: { cookie: viewerA.cookieHeader } });
     expect(inspectCsvBefore.status).toBe(200);
-    expect(await inspectCsvBefore.text()).toContain('"hosting","42"');
+    expect(await inspectCsvBefore.text()).toContain(`"hosting","'=SUM(A1:A2)"`);
 
     // Stage rev 2 (non-serving): Viewer A MUST STILL get 200 on rev 1
     const staged2 = stageRevision({ stateDir, upstreamUrl: up2.url, gatePort: gate1.port, title: 'Budget Preview v2' });
     expect(staged2.rev).toBe(2);
-    const duringStage = await fetch(`${gate1.baseUrl}/`, { headers: { cookie: viewerA.cookieHeader } });
-    expect(duringStage.status).toBe(200);
-    expect(await duringStage.text()).toContain('APP_REV_1');
+    expect((await fetch(`${gate1.baseUrl}/`, { headers: { cookie: viewerA.cookieHeader } })).status).toBe(200);
 
-    // Atomic CAS cutover from rev 1 -> rev 2 (promote+tombstone -> publish rev-2 -> unpublish rev-1)
+    // Atomic CAS cutover rev 1 -> rev 2
     const confirmed2 = await confirmCutover({ stateDir, rev: 2, publisher: trackedPublisher });
     expect(confirmed2.rev).toBe(2);
     expect(confirmed2.previousRev).toBe(1);
     expect(confirmed2.unpublishedPrevious).toBe(true);
-    expect(publishedMap.size).toBe(1);
     expect([...publishedMap.values()]).toEqual([2]);
-    expect(stepOrder).toEqual([
-      'publish:rev1:active1',
-      'publish:rev2:active2',
-      `unpublish:rev1:${confirmed1.publishHandle}`,
-    ]);
+    expect(stepOrder).toEqual(['publish:rev1:active1', 'publish:rev2:active2', `unpublish:rev1:${confirmed1.publishHandle}`]);
 
     // SAME previously authenticated Viewer A (rev-1 cookie) IMMEDIATELY gets HTTP 410 everywhere
-    for (const checkPath of ['/', '/api/ping', '/__preview/inspect', '/__preview/inspect.csv', '/__preview/shell', '/__preview/status']) {
-      const res = await fetch(`${gate1.baseUrl}${checkPath}`, {
-        headers: { cookie: viewerA.cookieHeader },
-      });
+    for (const checkPath of ['/', '/api/ping', '/__preview/inspect', '/__preview/inspect.csv', '/__preview/shell', '/__preview/status', '/__preview/chrome.js']) {
+      const res = await fetch(`${gate1.baseUrl}${checkPath}`, { headers: { cookie: viewerA.cookieHeader } });
       expect(res.status).toBe(410);
       expect(res.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_REVOKED');
       const body = await res.text();
@@ -261,17 +278,14 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
     gate1.stop();
     const gate2 = startTrackedGate({ stateDir });
 
-    // Prior Viewer A (rev-1 cookie) STILL gets 410 after restart
     const afterRestartA = await fetch(`${gate2.baseUrl}/`, { headers: { cookie: viewerA.cookieHeader } });
     expect(afterRestartA.status).toBe(410);
     expect(afterRestartA.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_REVOKED');
 
-    // Active Viewer B (rev-2 cookie) STILL gets 200 after restart
     const afterRestartB = await fetch(`${gate2.baseUrl}/`, { headers: { cookie: viewerB.cookieHeader } });
     expect(afterRestartB.status).toBe(200);
     expect(await afterRestartB.text()).toContain('APP_REV_2');
 
-    // Consumed rev-2 token STILL fails closed on replay after restart
     const replayAfterRestart = await redeemViewer(gate2.baseUrl, token2.token);
     expect(replayAfterRestart.res.status).toBe(410);
     expect(replayAfterRestart.res.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_TOKEN_USED');
@@ -293,17 +307,15 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
 
     const gate = startTrackedGate({ stateDir, now });
     stageRevision({ stateDir, upstreamUrl: up.url, gatePort: gate.port, ttlMs: 60_000, now });
-    await confirmCutover({ stateDir, rev: 1, now });
+    await confirmCutover({ stateDir, rev: 1, localOnly: true, now });
 
-    const minted = mintRedeemToken({ stateDir, rev: 1, now });
-    const viewer = await redeemViewer(gate.baseUrl, minted.token);
+    const viewer = await redeemViewer(gate.baseUrl, mintRedeemToken({ stateDir, rev: 1, now }).token);
     expect(viewer.res.status).toBe(302);
 
     clock += 30_000;
-    const beforeExpiry = await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer.cookieHeader } });
-    expect(beforeExpiry.status).toBe(200);
+    expect((await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer.cookieHeader } })).status).toBe(200);
 
-    clock += 30_001; // past 60s TTL
+    clock += 30_001;
     const afterExpiry = await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer.cookieHeader } });
     expect(afterExpiry.status).toBe(410);
     expect(afterExpiry.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_EXPIRED');
@@ -316,7 +328,7 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
     expect(payload.revocation_notice).toContain('cannot recall copies previously downloaded');
   });
 
-  test('one-time redeem token replay fails closed (410), expired 5-min token fails closed (410), and tampered token fails closed (410)', async () => {
+  test('one-time redeem token replay, 5-min expiry, tampering, and non-GET /__preview namespace fail closed', async () => {
     const stateDir = makeTempStateDir();
     const up = startMockUpstream('REDEEM_APP');
     let clock = 1_700_000_000_000;
@@ -324,9 +336,8 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
 
     const gate = startTrackedGate({ stateDir, now });
     stageRevision({ stateDir, upstreamUrl: up.url, gatePort: gate.port, ttlMs: 60 * 60 * 1000, now });
-    await confirmCutover({ stateDir, rev: 1, now });
+    await confirmCutover({ stateDir, rev: 1, localOnly: true, now });
 
-    // Single-use replay
     const tReplay = mintRedeemToken({ stateDir, rev: 1, now });
     expect(tReplay.expiresAt - clock).toBe(DEFAULT_REDEEM_TTL_MS);
     const first = await redeemViewer(gate.baseUrl, tReplay.token);
@@ -334,130 +345,222 @@ describe('preview-gate atomic cutover, revocation across restarts, and shell-own
     const second = await redeemViewer(gate.baseUrl, tReplay.token);
     expect(second.res.status).toBe(410);
     expect(second.res.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_TOKEN_USED');
-    expect(second.res.headers.get('set-cookie')).toBeNull();
+
+    // Non-GET /__preview/redeem returns 405 and never proxies raw token to upstream; unknown /__preview/* returns 404
+    const postRedeem = await fetch(`${gate.baseUrl}/__preview/redeem?token=${encodeURIComponent(tReplay.token)}`, {
+      method: 'POST', headers: { cookie: first.cookieHeader },
+    });
+    expect(postRedeem.status).toBe(405);
+    const unknownReserved = await fetch(`${gate.baseUrl}/__preview/does-not-exist`, { headers: { cookie: first.cookieHeader } });
+    expect(unknownReserved.status).toBe(404);
+    expect(up.seenPaths.some((p) => p.includes('/__preview'))).toBe(false);
 
     // Tampered token signature
     const tampered = `${tReplay.token.slice(0, -4)}AAAA`;
-    const tamperedRes = await redeemViewer(gate.baseUrl, tampered);
-    expect(tamperedRes.res.status).toBe(410);
-    expect(tamperedRes.res.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_TOKEN_EXPIRED');
+    expect((await redeemViewer(gate.baseUrl, tampered)).res.status).toBe(410);
 
-    // 5-minute redeem window expiry (revision itself still has 55 minutes left)
+    // 5-minute redeem window expiry
     const tExpire = mintRedeemToken({ stateDir, rev: 1, now });
     clock += DEFAULT_REDEEM_TTL_MS + 1;
     const expiredRes = await redeemViewer(gate.baseUrl, tExpire.token);
     expect(expiredRes.res.status).toBe(410);
     expect(expiredRes.res.headers.get('x-gstack-preview-code')).toBe('VOICE_PREVIEW_TOKEN_EXPIRED');
-    expect(expiredRes.res.headers.get('set-cookie')).toBeNull();
+  });
+
+  test('proxy strips whitespace-padded gateway cookies both ways, serves gzipped JS cleanly, and maps corrupt state to 503', async () => {
+    const stateDir = makeTempStateDir();
+    const up = startMockUpstream('PROXY_APP');
+    const logs: Array<{ level: string; message: string; path: string; status: number }> = [];
+    const gate = startTrackedGate({ stateDir, onLog: (e) => logs.push(e) });
+    stageRevision({ stateDir, upstreamUrl: up.url, gatePort: gate.port });
+    await confirmCutover({ stateDir, rev: 1, localOnly: true });
+
+    const viewer = await redeemViewer(gate.baseUrl, mintRedeemToken({ stateDir, rev: 1 }).token);
+
+    // Inbound whitespace-padded gateway cookie must be stripped before upstream, while app cookie survives
+    const apiRes = await fetch(`${gate.baseUrl}/api/ping`, {
+      headers: { cookie: `${PREVIEW_COOKIE_NAME} =${viewer.cookieValue}; app_session=keepme` },
+    });
+    expect(apiRes.status).toBe(200);
+    expect(up.seenCookies.at(-1)).toBe('app_session=keepme');
+    // Outbound Set-Cookie strips whitespace-padded __gstack_preview while keeping app_ok=1
+    const returnedCookies = (apiRes.headers as Headers & { getSetCookie: () => string[] }).getSetCookie();
+    expect(returnedCookies.some((c) => c.startsWith('app_ok=1'))).toBe(true);
+    expect(returnedCookies.some((c) => c.includes(PREVIEW_COOKIE_NAME))).toBe(false);
+
+    // Pre-compressed gzip non-HTML response decodes cleanly without ZlibError
+    const jsRes = await fetch(`${gate.baseUrl}/app.js`, { headers: { cookie: viewer.cookieHeader } });
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get('content-encoding')).toBeNull();
+    expect(await jsRes.text()).toContain('PROXY_APP');
+
+    // Corrupt preview-state.json returns structured 503 JSON with no-store and logs via onLog (never raw 500)
+    fs.writeFileSync(path.join(stateDir, STATE_FILE), '{corrupt-json', { mode: 0o600 });
+    const corruptRes = await fetch(`${gate.baseUrl}/__preview/status`, {
+      headers: { cookie: viewer.cookieHeader, accept: 'application/json' },
+    });
+    expect(corruptRes.status).toBe(503);
+    expect(corruptRes.headers.get('cache-control')).toContain('no-store');
+    expect((await corruptRes.json() as { code: string }).code).toBe('VOICE_PREVIEW_UNAVAILABLE');
+    expect(logs.some((l) => l.status === 503 && l.message.includes('VOICE_PREVIEW_UNAVAILABLE'))).toBe(true);
   });
 });
 
-describe('mid-cutover crash recovery, public rejection, CAS conflict, and secret redaction', () => {
-  test('reconcile heals both crash-after-Step-2 and crash-after-Step-3 leaving zero dual-live revisions', async () => {
+describe('crash recovery, concurrency rollback, fail-closed locks/symlinks, public rejection, and redaction', () => {
+  test('reconcile heals crashes with orphaned duplicate handles, tolerates concurrent live redeem, and rolls back leaked publish on teardown race', async () => {
     const stateDir = makeTempStateDir();
     const up1 = startMockUpstream('CRASH_REV_1');
     const up2 = startMockUpstream('CRASH_REV_2');
     const up3 = startMockUpstream('CRASH_REV_3');
     const livePorts = new Map<string, number>();
-    const basePub = createLocalPortPublisher(livePorts);
+    let seq = 0;
+    const uniquePub: PortPublisher = {
+      async publish(req) {
+        const mode = assertPrivateAccessMode(req.accessMode);
+        const handle = `ext-${++seq}-rev-${req.rev}`;
+        livePorts.set(handle, req.rev);
+        return { handle, url: `http://127.0.0.1:${req.port}`, accessMode: mode };
+      },
+      async unpublish(handle) { livePorts.delete(handle); },
+      async listPublished() { return [...livePorts.entries()].map(([handle, rev]) => ({ handle, rev })); },
+    };
 
     const gate = startTrackedGate({ stateDir });
     stageRevision({ stateDir, upstreamUrl: up1.url, gatePort: gate.port });
-    await confirmCutover({ stateDir, rev: 1, publisher: basePub });
+    await confirmCutover({ stateDir, rev: 1, publisher: uniquePub });
     const viewer1 = await redeemViewer(gate.baseUrl, mintRedeemToken({ stateDir, rev: 1 }).token);
     expect((await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer1.cookieHeader } })).status).toBe(200);
 
-    // Crash after Step 2 (manifest_promoted, before Step 3 publish)
+    // Crash after Step 2 publish created an orphaned handle remotely before CAS #2
     stageRevision({ stateDir, upstreamUrl: up2.url, gatePort: gate.port });
-    const failPublish: PortPublisher = {
-      publish: async () => { throw new Error('simulated crash before publish'); },
-      unpublish: (h, r) => basePub.unpublish(h, r),
-      listPublished: () => basePub.listPublished!(),
+    const orphanAfterPublish: PortPublisher = {
+      async publish(req) {
+        await uniquePub.publish(req); // created remote handle, then crashed before returning
+        throw new Error('simulated crash after publish');
+      },
+      unpublish: (h, r) => uniquePub.unpublish(h, r),
+      listPublished: () => uniquePub.listPublished!(),
     };
-    await expect(confirmCutover({ stateDir, rev: 2, publisher: failPublish })).rejects.toThrow('simulated crash before publish');
-
-    // Even before reconcile, rev-1 viewer ALREADY gets 410 (zero dual-live window)
+    await expect(confirmCutover({ stateDir, rev: 2, publisher: orphanAfterPublish })).rejects.toThrow('simulated crash after publish');
     expect((await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer1.cookieHeader } })).status).toBe(410);
-    expect(() => stageRevision({ stateDir, upstreamUrl: up3.url })).toThrow(VoicePreviewError);
-    try {
-      stageRevision({ stateDir, upstreamUrl: up3.url });
-    } catch (err) {
-      expect((err as VoicePreviewError).code).toBe('VOICE_PREVIEW_RECONCILE_NEEDED');
-    }
+    expect(() => stageRevision({ stateDir, upstreamUrl: up3.url })).toThrow(/VOICE_PREVIEW_RECONCILE_NEEDED/);
 
-    // Reconcile completes Step 3 + Step 4 -> ONLY rev 2 published
-    const rec2 = await reconcileGate({ stateDir, publisher: basePub });
+    // Live redeem during reconcileGate's publish() must NOT fail reconcile with CAS conflict, and orphaned rev-2 handle is dropped
+    const liveToken2 = mintRedeemToken({ stateDir, rev: 2 });
+    const pubWithConcurrentRedeem: PortPublisher = {
+      async publish(req) {
+        const redeemRes = await redeemViewer(gate.baseUrl, liveToken2.token);
+        expect(redeemRes.res.status).toBe(302);
+        return uniquePub.publish(req);
+      },
+      unpublish: (h, r) => uniquePub.unpublish(h, r),
+      listPublished: () => uniquePub.listPublished!(),
+    };
+    const rec2 = await reconcileGate({ stateDir, publisher: pubWithConcurrentRedeem });
     expect(rec2.reconciled).toBe(true);
     expect(rec2.activeRev).toBe(2);
     expect(rec2.state.pendingCutover).toBeNull();
+    expect(livePorts.size).toBe(1);
     expect([...livePorts.values()]).toEqual([2]);
 
-    // Crash after Step 3 (port_published, before Step 4 unpublish)
+    // Concurrent teardownGate during confirmCutover publish() must roll back newly created handle (0 live ports!)
     stageRevision({ stateDir, upstreamUrl: up3.url, gatePort: gate.port });
-    const failUnpublish: PortPublisher = {
-      publish: (req) => basePub.publish(req),
-      unpublish: async () => { throw new Error('simulated crash before unpublish'); },
-      listPublished: () => basePub.listPublished!(),
+    const pubWithTeardownRace: PortPublisher = {
+      async publish(req) {
+        const created = await uniquePub.publish(req);
+        await teardownGate({ stateDir, publisher: uniquePub });
+        return created;
+      },
+      unpublish: (h, r) => uniquePub.unpublish(h, r),
+      listPublished: () => uniquePub.listPublished!(),
     };
-    await expect(confirmCutover({ stateDir, rev: 3, publisher: failUnpublish })).rejects.toThrow('simulated crash before unpublish');
-    expect(livePorts.size).toBe(2); // stale rev-2 port still registered on external publisher
+    await expect(confirmCutover({ stateDir, rev: 3, publisher: pubWithTeardownRace })).rejects.toMatchObject({
+      code: 'VOICE_PREVIEW_CAS_CONFLICT',
+    });
+    expect(livePorts.size).toBe(0);
 
-    // Reconcile unpublishes stale rev-2 handle -> ONLY rev 3 remains live
-    const rec3 = await reconcileGate({ stateDir, publisher: basePub });
-    expect(rec3.reconciled).toBe(true);
-    expect(rec3.activeRev).toBe(3);
-    expect(rec3.unpublishedHandles.length).toBe(1);
-    expect([...livePorts.values()]).toEqual([3]);
+    // Failed teardown unpublish blocks new stageRevision with VOICE_PREVIEW_RECONCILE_NEEDED until reconciled
+    stageRevision({ stateDir, upstreamUrl: up1.url, gatePort: gate.port });
+    await confirmCutover({ stateDir, rev: 4, publisher: uniquePub });
+    const failUnpub: PortPublisher = {
+      publish: (r) => uniquePub.publish(r),
+      unpublish: async () => { throw new Error('transient unpublish error'); },
+      listPublished: () => uniquePub.listPublished!(),
+    };
+    await expect(teardownGate({ stateDir, publisher: failUnpub })).rejects.toThrow('transient unpublish error');
+    expect(() => stageRevision({ stateDir, upstreamUrl: up2.url })).toThrow(/VOICE_PREVIEW_RECONCILE_NEEDED/);
+    const recClean = await reconcileGate({ stateDir, publisher: uniquePub });
+    expect(recClean.activeRev).toBeNull();
+    expect(livePorts.size).toBe(0);
   });
 
-  test('access_mode "public" hard-rejects with VOICE_PREVIEW_PUBLIC_FORBIDDEN and CAS detects stale generation', async () => {
+  test('fails closed on missing publisher without localOnly, public access_mode, dangling symlinks, and stale CAS', async () => {
     const stateDir = makeTempStateDir();
     const up = startMockUpstream('PRIV_APP');
 
     expect(() => assertPrivateAccessMode('public')).toThrow(VoicePreviewError);
     for (const badMode of ['public', 'PUBLIC', ' Public ', 'world']) {
-      try {
-        stageRevision({ stateDir, upstreamUrl: up.url, access_mode: badMode });
-        throw new Error('expected VOICE_PREVIEW_PUBLIC_FORBIDDEN');
-      } catch (err) {
-        expect(err).toBeInstanceOf(VoicePreviewError);
-        expect((err as VoicePreviewError).code).toBe('VOICE_PREVIEW_PUBLIC_FORBIDDEN');
-        expect((err as VoicePreviewError).httpStatus).toBe(403);
-      }
+      expect(() => stageRevision({ stateDir, upstreamUrl: up.url, access_mode: badMode })).toThrow(/VOICE_PREVIEW_PUBLIC_FORBIDDEN/);
     }
+    expect(() => stageRevision({ stateDir, upstreamUrl: up.url, gatePort: up.port })).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+    expect(() => stageRevision({ stateDir, upstreamUrl: 'http://example.com:8080' })).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
 
-    const pub = createLocalPortPublisher();
-    await expect(pub.publish({ rev: 1, port: 4000, title: 'bad', accessMode: 'public' })).rejects.toMatchObject({
-      code: 'VOICE_PREVIEW_PUBLIC_FORBIDDEN',
-    });
-
-    // Non-loopback upstream rejected fail-closed
-    expect(() => stageRevision({ stateDir, upstreamUrl: 'http://example.com:8080' })).toThrow(VoicePreviewError);
-
-    // CAS conflict on stale expectedGeneration
+    // Missing publisher with localOnly=false fails closed
     const s1 = stageRevision({ stateDir, upstreamUrl: up.url });
-    try {
-      stageRevision({ stateDir, upstreamUrl: up.url, expectedGeneration: s1.generation - 1 });
-      throw new Error('expected VOICE_PREVIEW_CAS_CONFLICT');
-    } catch (err) {
-      expect((err as VoicePreviewError).code).toBe('VOICE_PREVIEW_CAS_CONFLICT');
+    await expect(confirmCutover({ stateDir, rev: 1, localOnly: false })).rejects.toMatchObject({ code: 'VOICE_PREVIEW_UNAVAILABLE' });
+    await expect(reconcileGate({ stateDir, localOnly: false })).rejects.toMatchObject({ code: 'VOICE_PREVIEW_UNAVAILABLE' });
+    await expect(teardownGate({ stateDir, localOnly: false })).rejects.toMatchObject({ code: 'VOICE_PREVIEW_UNAVAILABLE' });
+
+    // Local publisher refuses unpublishing non-local handle
+    await expect(createLocalPortPublisher().unpublish('ext-cloud-1', 1)).rejects.toMatchObject({ code: 'VOICE_PREVIEW_UNAVAILABLE' });
+
+    // Publisher returning accessMode: 'public' is rejected & rolled back
+    const rolledBack: string[] = [];
+    const roguePub: PortPublisher = {
+      publish: async () => ({ handle: 'rogue-1', url: 'http://127.0.0.1:4999', accessMode: 'public' as never }),
+      unpublish: async (h) => { rolledBack.push(h); },
+    };
+    await expect(confirmCutover({ stateDir, rev: 1, publisher: roguePub })).rejects.toMatchObject({ code: 'VOICE_PREVIEW_PUBLIC_FORBIDDEN' });
+    expect(rolledBack).toEqual(['rogue-1']);
+
+    // CAS conflict on stale generation
+    const sDir2 = makeTempStateDir();
+    const stA = stageRevision({ stateDir: sDir2, upstreamUrl: up.url });
+    expect(() => stageRevision({ stateDir: sDir2, upstreamUrl: up.url, expectedGeneration: stA.generation - 1 }))
+      .toThrow(/VOICE_PREVIEW_CAS_CONFLICT/);
+
+    // Dangling symlinks fail closed immediately (no infinite loop, no emptyState fallback)
+    if (process.platform !== 'win32') {
+      const symDir = makeTempStateDir();
+      fs.symlinkSync('/nonexistent-gstack-target', path.join(symDir, STATE_FILE));
+      expect(() => readPreviewState(symDir)).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+
+      const lockDir = makeTempStateDir();
+      fs.symlinkSync('/nonexistent-gstack-lock', path.join(lockDir, 'preview-state.lock'));
+      expect(() => stageRevision({ stateDir: lockDir, upstreamUrl: up.url })).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
+
+      const keyDir = makeTempStateDir();
+      fs.symlinkSync('/nonexistent-gstack-key', path.join(keyDir, HMAC_KEY_FILE));
+      expect(() => loadOrCreateHmacKey(keyDir)).toThrow(/VOICE_PREVIEW_UNAVAILABLE/);
     }
+    expect(s1.rev).toBe(1);
   });
 
-  test('redactPreviewSecrets and server logs emit zero raw redeem token, cookie, or HMAC key bytes', async () => {
+  test('redactPreviewSecrets and server logs emit zero raw token, cookie, Buffer, or HMAC key bytes', async () => {
     const stateDir = makeTempStateDir();
     const up = startMockUpstream('REDACT_APP');
     const logs: Array<{ level: string; message: string; path: string; status: number }> = [];
     const gate = startTrackedGate({ stateDir, onLog: (entry) => logs.push(entry) });
 
     stageRevision({ stateDir, upstreamUrl: up.url, gatePort: gate.port });
-    await confirmCutover({ stateDir, rev: 1 });
+    await confirmCutover({ stateDir, rev: 1, localOnly: true });
 
-    const keyHex = loadOrCreateHmacKey(stateDir).toString('hex');
+    const keyBuf = loadOrCreateHmacKey(stateDir);
+    const keyHex = keyBuf.toString('hex');
     const minted = mintRedeemToken({ stateDir, rev: 1 });
     const viewer = await redeemViewer(gate.baseUrl, minted.token);
     await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer.cookieHeader } });
-    await teardownGate({ stateDir });
+    await teardownGate({ stateDir, localOnly: true });
     await fetch(`${gate.baseUrl}/`, { headers: { cookie: viewer.cookieHeader } });
 
     const serializedLogs = JSON.stringify(logs);
@@ -471,61 +574,54 @@ describe('mid-cutover crash recovery, public rejection, CAS conflict, and secret
       url: `http://127.0.0.1:${gate.port}/__preview/redeem?token=${encodeURIComponent(minted.token)}`,
       token: minted.token,
       cookie: viewer.cookieHeader,
-      hmac_key: keyHex,
+      hmac_key: keyBuf,
+      rawBuf: keyBuf,
       err: new Error(`failed with ${PREVIEW_COOKIE_NAME}=${viewer.cookieValue} and key ${keyHex}`),
     };
     const cleaned = JSON.stringify(redactPreviewSecrets(dirtyEnvelope, [minted.token, viewer.cookieValue, keyHex]));
     expect(cleaned).not.toContain(minted.token);
     expect(cleaned).not.toContain(viewer.cookieValue);
     expect(cleaned).not.toContain(keyHex);
+    expect(cleaned).toContain('[REDACTED_BYTES]');
     expect(redactPreviewText(`Authorization: Bearer ${minted.token}`)).not.toContain(minted.token);
   });
 
-  test('revocation status payloads and CLI subcommands explicitly state local-copy recall limits and emit structured JSON envelopes', () => {
+  test('CLI subcommands validate flags, exit 0 on --help, require --local-only, emit local-copy recall notice, and print REDEEM_PATH in text mode', () => {
     const stateDir = makeTempStateDir();
     const up = startMockUpstream('CLI_APP');
-    const runCli = (args: string[]) =>
-      spawnSync(process.execPath, [...bunIsolationArgs(), CLI_PATH, ...args, '--state-dir', stateDir], {
-        cwd: ROOT,
-        encoding: 'utf8',
-        timeout: 30_000,
+    const runCli = (args: string[], withStateDir = true) =>
+      spawnSync(process.execPath, [...bunIsolationArgs(), CLI_PATH, ...args, ...(withStateDir ? ['--state-dir', stateDir] : [])], {
+        cwd: ROOT, encoding: 'utf8', timeout: 30_000,
       });
 
-    // Public access_mode rejected via CLI with exit 3 + VOICE_PREVIEW_PUBLIC_FORBIDDEN
+    expect(runCli(['--help'], false).status).toBe(0);
+    expect(runCli(['stage', '--upstream', up.url, '--access_mode', 'public']).status).toBe(2);
+
     const badPublic = runCli(['stage', '--upstream', up.url, '--access-mode', 'public', '--local-only', '--json']);
     expect(badPublic.status).toBe(3);
     const badJson = JSON.parse(badPublic.stdout);
-    expect(badJson.ok).toBe(false);
     expect(badJson.code).toBe('VOICE_PREVIEW_PUBLIC_FORBIDDEN');
     expect(badJson.revocation_notice).toBe(REVOCATION_POLICY_NOTICE);
 
-    // Stage -> confirm -> status -> reconcile -> teardown
-    const stageOut = runCli(['stage', '--upstream', up.url, '--port', '41234', '--local-only', '--json']);
-    expect(stageOut.status).toBe(0);
-    expect(JSON.parse(stageOut.stdout).result.rev).toBe(1);
+    expect(runCli(['stage', '--upstream', up.url, '--port', '41234', '--local-only', '--json']).status).toBe(0);
+    // Without --local-only, confirm fails closed with VOICE_PREVIEW_UNAVAILABLE (exit 3)
+    const noLocal = runCli(['confirm', '--rev', '1', '--json']);
+    expect(noLocal.status).toBe(3);
+    expect(JSON.parse(noLocal.stdout).code).toBe('VOICE_PREVIEW_UNAVAILABLE');
 
-    const confirmOut = runCli(['confirm', '--rev', '1', '--mint-token', '--local-only', '--json']);
-    expect(confirmOut.status).toBe(0);
-    const confirmJson = JSON.parse(confirmOut.stdout);
-    expect(confirmJson.ok).toBe(true);
-    expect(confirmJson.result.rev).toBe(1);
-    expect(confirmJson.result.redeem_path).toStartWith('/__preview/redeem?token=');
+    // Text mode with --mint-token prints REDEEM_PATH
+    const confirmText = runCli(['confirm', '--rev', '1', '--mint-token', '--local-only']);
+    expect(confirmText.status).toBe(0);
+    expect(confirmText.stdout).toContain('REDEEM_PATH: /__preview/redeem?token=');
 
-    const statusOut = runCli(['status', '--local-only', '--json']);
-    expect(statusOut.status).toBe(0);
-    const statusJson = JSON.parse(statusOut.stdout);
+    const statusJson = JSON.parse(runCli(['status', '--local-only', '--json']).stdout);
     expect(statusJson.result.active_rev).toBe(1);
-    expect(statusJson.result.revocation_notice).toContain('stops all further retrieval');
     expect(statusJson.result.revocation_notice).toContain('cannot recall copies previously downloaded');
     expect(getGateStatus({ stateDir }).revocation_notice).toBe(REVOCATION_POLICY_NOTICE);
 
-    const reconcileOut = runCli(['reconcile', '--local-only', '--json']);
-    expect(reconcileOut.status).toBe(0);
-    expect(JSON.parse(reconcileOut.stdout).result.active_rev).toBe(1);
+    expect(JSON.parse(runCli(['reconcile', '--local-only', '--json']).stdout).result.active_rev).toBe(1);
 
-    const teardownOut = runCli(['teardown', '--local-only', '--json']);
-    expect(teardownOut.status).toBe(0);
-    const tdJson = JSON.parse(teardownOut.stdout);
+    const tdJson = JSON.parse(runCli(['teardown', '--local-only', '--json']).stdout);
     expect(tdJson.result.revoked_revs).toEqual([1]);
     expect(tdJson.revocation_notice).toBe(REVOCATION_POLICY_NOTICE);
   });

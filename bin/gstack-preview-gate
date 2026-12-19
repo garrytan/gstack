@@ -34,36 +34,39 @@ const USAGE = [
   '  --expected-generation <n>    Compare-and-swap manifest generation guard',
   '  --mint-token                 Mint a 5-minute one-time redeem token after confirm',
   '  --redeem-ttl-ms <ms>         Redeem token window in milliseconds (default: 300000)',
-  '  --local-only                 Use local-only publisher (no external tunnel calls)',
+  '  --local-only                 Use local-only publisher (required when no external publisher is wired)',
   '  --json                       Emit structured JSON envelope on stdout',
   '  -h, --help                   Show help',
   '',
   'Exit codes: 0 ok, 1 gate/state error, 2 usage, 3 refused/reconcile/unavailable',
 ].join('\n');
 
-interface ParsedArgs {
-  subcommand: string;
-  flags: Map<string, string>;
-  bools: Set<string>;
-}
+const BOOL_FLAGS = new Set(['--local-only', '--json', '--mint-token', '--help', '-h']);
+const VALUE_FLAGS = new Set([
+  '--state-dir', '--upstream', '--port', '--rev', '--access-mode', '--ttl-ms',
+  '--title', '--expected-generation', '--redeem-ttl-ms',
+]);
+
+interface ParsedArgs { subcommand: string; flags: Map<string, string>; bools: Set<string>; }
 
 function parseCliArgs(argv: string[]): ParsedArgs {
   const flags = new Map<string, string>();
   const bools = new Set<string>();
   const positionals: string[] = [];
-  const boolFlags = new Set(['--local-only', '--json', '--mint-token', '--help', '-h']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!;
-    if (boolFlags.has(arg)) { bools.add(arg); continue; }
-    if (arg.startsWith('--')) {
+    if (BOOL_FLAGS.has(arg)) { bools.add(arg); continue; }
+    if (VALUE_FLAGS.has(arg)) {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith('--')) throw new Error(`missing value for ${arg}`);
       flags.set(arg, next);
       i += 1;
       continue;
     }
+    if (arg.startsWith('-')) throw new Error(`unknown option: ${arg}`);
     positionals.push(arg);
   }
+  if (positionals.length > 1) throw new Error(`unexpected argument: ${positionals[1]}`);
   return { subcommand: positionals[0] ?? '', flags, bools };
 }
 
@@ -112,29 +115,23 @@ async function runSubcommand(
           redeemTtlMs: parseOptionalInt(parsed.flags.get('--redeem-ttl-ms'), '--redeem-ttl-ms'),
         })
       : undefined;
+    const summaryBase = `GSTACK_PREVIEW_GATE: command=confirm status=ok rev=${res.rev} previous_rev=${res.previousRev ?? 'none'} generation=${res.generation}`;
     return {
       result: {
-        rev: res.rev,
-        previous_rev: res.previousRev,
-        generation: res.generation,
-        access_mode: res.accessMode,
-        publish_handle: res.publishHandle,
-        publish_url: res.publishUrl,
+        rev: res.rev, previous_rev: res.previousRev, generation: res.generation,
+        access_mode: res.accessMode, publish_handle: res.publishHandle, publish_url: res.publishUrl,
         unpublished_previous: res.unpublishedPrevious,
         ...(minted ? { redeem_path: minted.redeemPath, redeem_expires_at: minted.expiresAt } : {}),
       },
-      summaryLine: `GSTACK_PREVIEW_GATE: command=confirm status=ok rev=${res.rev} previous_rev=${res.previousRev ?? 'none'} generation=${res.generation}`,
+      summaryLine: minted ? `${summaryBase}\nREDEEM_PATH: ${minted.redeemPath}` : summaryBase,
     };
   }
   if (parsed.subcommand === 'reconcile') {
     const res = await reconcileGate({ stateDir, localOnly });
     return {
       result: {
-        reconciled: res.reconciled,
-        actions: res.actions,
-        active_rev: res.activeRev,
-        generation: res.generation,
-        unpublished_handles: res.unpublishedHandles,
+        reconciled: res.reconciled, actions: res.actions, active_rev: res.activeRev,
+        generation: res.generation, unpublished_handles: res.unpublishedHandles,
       },
       summaryLine: `GSTACK_PREVIEW_GATE: command=reconcile status=ok active_rev=${res.activeRev ?? 'none'} actions=${res.actions.length} generation=${res.generation}`,
     };
@@ -161,15 +158,17 @@ async function main(argv: string[]): Promise<number> {
   try {
     parsed = parseCliArgs(argv);
   } catch (err) {
-    process.stderr.write(`gstack-preview-gate: ${redactPreviewText((err as Error).message)}\n${USAGE}\n`);
+    const raw = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`gstack-preview-gate: ${redactPreviewText(raw)}\n${USAGE}\n`);
     return 2;
   }
 
   const json = parsed.bools.has('--json');
   const localOnly = parsed.bools.has('--local-only');
-  if (parsed.bools.has('--help') || parsed.bools.has('-h') || !parsed.subcommand) {
+  const wantsHelp = parsed.bools.has('--help') || parsed.bools.has('-h');
+  if (wantsHelp || !parsed.subcommand) {
     process.stdout.write(`${USAGE}\n`);
-    return parsed.subcommand ? 0 : 2;
+    return wantsHelp ? 0 : 2;
   }
 
   const stateDir = resolvePreviewStateDir(parsed.flags.get('--state-dir'));
@@ -177,13 +176,8 @@ async function main(argv: string[]): Promise<number> {
     const { result, summaryLine } = await runSubcommand(parsed, stateDir, localOnly);
     if (json) {
       const envelope = {
-        schema_version: 1,
-        ok: true,
-        command: parsed.subcommand,
-        local_only: localOnly,
-        state_dir: stateDir,
-        result,
-        revocation_notice: REVOCATION_POLICY_NOTICE,
+        schema_version: 1, ok: true, command: parsed.subcommand, local_only: localOnly,
+        state_dir: stateDir, result, revocation_notice: REVOCATION_POLICY_NOTICE,
       };
       process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);
     } else {
@@ -193,10 +187,7 @@ async function main(argv: string[]): Promise<number> {
   } catch (err) {
     if (err instanceof VoicePreviewError) {
       const safeEnvelope = redactPreviewSecrets({
-        ...err.toEnvelope(),
-        command: parsed.subcommand,
-        local_only: localOnly,
-        revocation_notice: REVOCATION_POLICY_NOTICE,
+        ...err.toEnvelope(), command: parsed.subcommand, local_only: localOnly, revocation_notice: REVOCATION_POLICY_NOTICE,
       });
       if (json) {
         process.stdout.write(`${JSON.stringify(safeEnvelope, null, 2)}\n`);
@@ -205,7 +196,8 @@ async function main(argv: string[]): Promise<number> {
       }
       return err.exitCode;
     }
-    const safeMsg = redactPreviewText((err as Error).message);
+    const raw = err instanceof Error ? err.message : String(err);
+    const safeMsg = redactPreviewText(raw);
     if (json) {
       process.stdout.write(`${JSON.stringify({ schema_version: 1, ok: false, command: parsed.subcommand, error: safeMsg }, null, 2)}\n`);
     } else {
