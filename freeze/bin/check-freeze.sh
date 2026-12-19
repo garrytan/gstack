@@ -97,7 +97,6 @@ fi
 # A deny for a path whose landing spot cannot be worked out: never fall back
 # to comparing the raw string (that fallback was the fail-open in #3623).
 _freeze_unresolved() {
-  gstack_hook_log_fire freeze boundary_deny
   gstack_hook_decision deny "[freeze] Blocked: cannot tell where $1 lands ($2), so the freeze boundary cannot be checked (fail closed). Use a plain absolute path, or run /unfreeze to remove the boundary."
   _FREEZE_DECIDED=1
   exit 0
@@ -398,8 +397,6 @@ if _freeze_inside "$FILE_PATH" && _freeze_inside "$FILE_PATH_LEXICAL"; then
   echo '{}'
 else
   # Outside freeze boundary — deny
-  # Log hook fire event (shared helper respects GSTACK_HOME)
-  gstack_hook_log_fire freeze boundary_deny
   if _freeze_inside "$FILE_PATH"; then FILE_PATH="$FILE_PATH_LEXICAL"; fi
   _FREEZE_SHOWN="$FILE_PATH_RAW"
   if [ "$FILE_PATH" != "$FILE_PATH_RAW" ]; then _FREEZE_SHOWN="$FILE_PATH_RAW (lands at $FILE_PATH)"; fi

@@ -2543,62 +2543,19 @@ describe('check-freeze.sh state-root resolution (#1459 / #1509)', () => {
 });
 
 // ============================================================
-// gstack_hook_log_fire analytics sink follows the same state root (#1459)
+// Freeze hook state-root isolation & zero analytics writes (#1459)
 // ============================================================
-// The hook_fire record lands under the resolved state root (bin/gstack-state-root.sh)
-// — the SAME root the freeze FILE and every other analytics writer and reader
-// (gstack-skill-start, gstack-retro-metrics, gstack-analytics) use, so the usage
-// log stays one file. Logging is best-effort: an unwritable sink never changes
-// the decision.
-describe('gstack_hook_log_fire writes under the resolved state root', () => {
+// Safety hooks resolve freeze-dir.txt from the resolved state root
+// (bin/gstack-state-root.sh) and never create analytics/ or write
+// skill-usage.jsonl under any telemetry setting.
+describe('freeze hook state-root invariants and zero analytics writes', () => {
   const BOUNDARY = '/Users/dev/project/src/';
   const OUTSIDE = '/Users/dev/other-project/index.ts';
 
-  function lastRecord(file: string): any {
-    const lines = fs.readFileSync(file, 'utf-8').trim().split('\n');
-    return JSON.parse(lines[lines.length - 1]);
-  }
-
   const interactiveEnv = { GSTACK_SESSION_KIND: '', GSTACK_CAPY: '', GSTACK_LAB_ACTIVE: '' };
 
-  test('REGRESSION: a freeze deny under GSTACK_HOME appends hook_fire to $GSTACK_HOME/analytics when opted in, not $HOME/.gstack', () => {
-    withFreezeDir(BOUNDARY, (gstackHome) => {
-      fs.writeFileSync(path.join(gstackHome, 'config.yaml'), 'telemetry: anonymous\n');
-      withEmptyDir((fakeHome) => {
-        const { exitCode, output } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE), {
-          ...interactiveEnv,
-          GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '',
-          GSTACK_HOME: gstackHome, HOME: fakeHome, CLAUDE_PLUGIN_DATA: '', CLAUDE_PLUGIN_ROOT: '',
-        });
-        expect(exitCode).toBe(0);
-        expect(output.hookSpecificOutput?.permissionDecision).toBe('deny');
-        const rec = lastRecord(path.join(gstackHome, 'analytics', 'skill-usage.jsonl'));
-        expect(rec.event).toBe('hook_fire');
-        expect(rec.skill).toBe('freeze');
-        expect(rec.pattern).toBe('boundary_deny');
-        expect(typeof rec.ts).toBe('string');
-        expect(fs.existsSync(path.join(fakeHome, '.gstack'))).toBe(false);
-      });
-    });
-  });
-
-  test('plugin install: the freeze FILE and hook_fire both use CLAUDE_PLUGIN_DATA when opted in (one state root, one usage log)', () => {
-    withFreezeDir(BOUNDARY, (pluginData) => {
-      fs.writeFileSync(path.join(pluginData, 'config.yaml'), 'telemetry: anonymous\n');
-      withEmptyDir((fakeHome) => {
-        const { output } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE),
-          freezeEnv(pluginData, { ...interactiveEnv, GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '', HOME: fakeHome, CLAUDE_PLUGIN_ROOT: '/Plugins/GSTACK' }));
-        expect(output.hookSpecificOutput?.permissionDecision).toBe('deny');
-        const rec = lastRecord(path.join(pluginData, 'analytics', 'skill-usage.jsonl'));
-        expect(rec.event).toBe('hook_fire');
-        expect(rec.skill).toBe('freeze');
-        expect(fs.existsSync(path.join(fakeHome, '.gstack', 'analytics'))).toBe(false);
-      });
-    });
-  });
-
-  test('telemetry off or unset: a freeze deny still blocks and writes no skill-usage.jsonl', () => {
-    for (const configText of [null, 'telemetry: off\n']) {
+  test('REGRESSION: a freeze deny under GSTACK_HOME blocks without writing analytics under GSTACK_HOME or $HOME/.gstack', () => {
+    for (const configText of [null, 'telemetry: off\n', 'telemetry: anonymous\n']) {
       withFreezeDir(BOUNDARY, (gstackHome) => {
         if (configText !== null) fs.writeFileSync(path.join(gstackHome, 'config.yaml'), configText);
         withEmptyDir((fakeHome) => {
@@ -2609,11 +2566,24 @@ describe('gstack_hook_log_fire writes under the resolved state root', () => {
           });
           expect(exitCode).toBe(0);
           expect(output.hookSpecificOutput?.permissionDecision).toBe('deny');
-          expect(fs.existsSync(path.join(gstackHome, 'analytics', 'skill-usage.jsonl'))).toBe(false);
-          expect(fs.existsSync(path.join(fakeHome, '.gstack', 'analytics', 'skill-usage.jsonl'))).toBe(false);
+          expect(fs.existsSync(path.join(gstackHome, 'analytics'))).toBe(false);
+          expect(fs.existsSync(path.join(fakeHome, '.gstack'))).toBe(false);
         });
       });
     }
+  });
+
+  test('plugin install: freeze boundary reads CLAUDE_PLUGIN_DATA and writes no skill-usage.jsonl', () => {
+    withFreezeDir(BOUNDARY, (pluginData) => {
+      fs.writeFileSync(path.join(pluginData, 'config.yaml'), 'telemetry: anonymous\n');
+      withEmptyDir((fakeHome) => {
+        const { output } = runHook(FREEZE_SCRIPT, freezeInput(OUTSIDE),
+          freezeEnv(pluginData, { ...interactiveEnv, GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '', HOME: fakeHome, CLAUDE_PLUGIN_ROOT: '/Plugins/GSTACK' }));
+        expect(output.hookSpecificOutput?.permissionDecision).toBe('deny');
+        expect(fs.existsSync(path.join(pluginData, 'analytics', 'skill-usage.jsonl'))).toBe(false);
+        expect(fs.existsSync(path.join(fakeHome, '.gstack', 'analytics'))).toBe(false);
+      });
+    });
   });
 
   // NTFS rejects a newline in a directory name.
