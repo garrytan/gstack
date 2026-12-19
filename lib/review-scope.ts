@@ -307,7 +307,7 @@ export const FIX_CHECK_SKILL = 'review-fix-check';
 /** Step 11's row (one per voice attempt): its findings count like a pass's (GST-3075), but it is never a pass or a round. */
 export const VOICES_SKILL = 'adversarial-review';
 export const EDGE_CASE_AUDIT_SKILL = 'edge-case-audit';
-export const VOICES_SKILLS: readonly string[] = [VOICES_SKILL, EDGE_CASE_AUDIT_SKILL, 'outside-voice'];
+export const VOICES_SKILLS: readonly string[] = [VOICES_SKILL, EDGE_CASE_AUDIT_SKILL];
 const DISPATCH_SKILLS = ['review', LATE_DEFER_SKILL, FIX_CHECK_SKILL, ...VOICES_SKILLS];
 
 /** Dispatch records of one row: its `dispatches` array, else the specialists and Red Team its stats say ran (older rows). */

@@ -16,7 +16,7 @@ import { readRunRecord, thisRunOwner } from './ship-run-record';
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
-const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice', 'design-review-lite', 'ship']);
+const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
 const isEdgeCaseAuditSkill = (skill: unknown): boolean => typeof skill === 'string' && EDGE_CASE_AUDIT_SKILLS.has(skill);
 const sameReviewSkill = (a: unknown, b: unknown): boolean => (typeof a === 'string' && a === b) || (isEdgeCaseAuditSkill(a) && isEdgeCaseAuditSkill(b));
 const SHARED_LIBS_COVERAGE_VERSION = 1;
@@ -301,22 +301,43 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
 export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
-  let read;
-  try { read = readJsonl(findingsPath); }
-  catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
-  if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
-  validateFindingLedgerIds(read.rows, rec);
-  stampGateFindings(read.rows, sessionKind);
-  const derived = deriveReviewStatus(read.rows);
+  if (rec.findings !== undefined && (!Array.isArray(rec.findings) || rec.findings.length > 0)) {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', 'cannot combine inline findings with --findings <file>'));
+  }
+  let rawBuf: Buffer;
+  try {
+    const st = lstatSync(findingsPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `${findingsPath}: findings file must be a regular non-symlink file`));
+    }
+    rawBuf = readFileSync(findingsPath);
+  } catch (e: any) {
+    if (e instanceof ReviewLogError) throw e;
+    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`));
+  }
+  const rows: Record<string, any>[] = [];
+  const lines = rawBuf.toString('utf8').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    let obj: unknown;
+    try { obj = JSON.parse(line); }
+    catch (e: any) { throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${findingsPath}: line ${i + 1}: ${e.message}`)); }
+    if (!record(obj)) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${findingsPath}: line ${i + 1}: expected JSON object`));
+    rows.push(obj);
+  }
+  validateFindingLedgerIds(rows, rec);
+  stampGateFindings(rows, sessionKind);
+  const derived = deriveReviewStatus(rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
     .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
+  const findingsSha = createHash('sha256').update(rawBuf).digest('hex');
   const effectiveActor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
-  const hasInteractiveGate = effectiveActor === 'interactive' && read.rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
-  const { findings_session_kind: _dropSessionKind, ...cleanRec } = rec;
+  const hasInteractiveGate = effectiveActor === 'interactive' && rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
+  const { findings_session_kind: _dropSessionKind, findings: _dropEmptyFindings, ...cleanRec } = rec;
   return { ...cleanRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha, ...(hasInteractiveGate ? { findings_session_kind: 'interactive' } : {}) };
 }
 
@@ -454,10 +475,10 @@ function discoverManifestFromBranchRounds(
   const wantsVoices = skillName !== undefined && skillName !== 'review' && skillName !== 'review-fix-check';
   const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
   const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
-  const claimsOutside = skillName === 'codex-review' || skillName === 'outside-voice' || rec.outside_status === 'completed'
+  const claimsOutside = skillName === 'codex-review' || rec.outside_status === 'completed'
     || (Boolean(rawSource) && !isExplicitNative && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
     || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
-  const wantsOutsideOnly = wantsVoices && (skillName === 'codex-review' || skillName === 'outside-voice' || (Boolean(rawSource) && !isExplicitNative));
+  const wantsOutsideOnly = wantsVoices && (skillName === 'codex-review' || (Boolean(rawSource) && !isExplicitNative));
   const wantsNativeOnly = wantsVoices && isExplicitNative && !claimsOutside;
   const isOutR = (x: any) => String(x.role) === 'outside-voice' || mayBeUnavailable(String(x.reader));
   let fallback: { mfPath: string; boundByToken: false } | null = null;
@@ -565,6 +586,9 @@ function deriveFromVerifiedManifest(
   const latestRendered = new Map<string, Record<string, any>>();
   for (const e of events) if (e.event === 'rendered' && typeof e.reader === 'string') latestRendered.set(e.reader, e);
   const skillName = typeof rec.skill === 'string' && rec.skill.trim() ? rec.skill.trim() : (typeof start?.skill === 'string' && start.skill.trim() ? start.skill.trim() : 'review');
+  if (!DIFF_REVIEWS.has(skillName) || skillName === 'ship') {
+    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: unsupported review skill ${JSON.stringify(skillName)}`), true);
+  }
   const isVoicesSkill = skillName !== 'review' && skillName !== 'review-fix-check';
   if (!isVoicesSkill && mf.voices_only === true) {
     throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `pass-manifest ${mfPath}: voices_only manifest cannot certify ${skillName} row`));
@@ -575,11 +599,10 @@ function deriveFromVerifiedManifest(
   const rawSource = typeof rec.source === 'string' ? rec.source.trim() : '';
   const isExplicitNative = rawSource === 'in-host' || rawSource === 'claude';
   const claimsCompletedOutside = skillName === 'codex-review'
-    || skillName === 'outside-voice'
     || rec.outside_status === 'completed'
     || (Boolean(rawSource) && !isExplicitNative && rec.outside_status !== 'unavailable' && rec.status !== 'unavailable')
     || (Boolean(rec.outside_provider || rec.outside_model) && rec.outside_status !== 'unavailable');
-  const isOutsideOnlyRow = isVoicesSkill && (skillName === 'codex-review' || skillName === 'outside-voice' || (Boolean(rawSource) && !isExplicitNative));
+  const isOutsideOnlyRow = isVoicesSkill && (skillName === 'codex-review' || (Boolean(rawSource) && !isExplicitNative));
   const isNativeOnlyRow = isVoicesSkill && isExplicitNative && !claimsCompletedOutside;
   const allVoiceReaders = activeReaders.filter(r => r.stage === 'voices');
   const requiredReaders = isVoicesSkill
@@ -1038,8 +1061,25 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
   for (const rec of rows) {
     delete rec.findings_from;
     delete rec.findings_unread;
-    const emptyDerivedClean = rec.status === 'clean' && rec.converged !== false && Number(rec.findings_total ?? 0) === 0 && Number(rec.issues_found ?? 0) === 0;
-    if (rec.status_source !== 'derived' || emptyDerivedClean || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
+    const isDerivedRef = rec.status_source === 'derived' || typeof rec.findings_file === 'string';
+    if (!isDerivedRef) continue;
+    if (!listsNone(rec)) {
+      rec.findings_unread = 'hybrid derived row carries inline findings alongside findings_file';
+      if (rec.status === 'clean') delete rec.findings;
+      continue;
+    }
+    if (typeof rec.findings_file !== 'string' || !rec.findings_file.trim()) {
+      rec.findings_unread = 'derived row is missing findings_file';
+      continue;
+    }
+    const emptyDerivedClean = rec.status === 'clean'
+      && rec.converged !== false
+      && Number(rec.findings_total ?? 0) === 0
+      && Number(rec.issues_found ?? 0) === 0
+      && Number(rec.findings_open ?? 0) === 0
+      && Number(rec.unresolved ?? 0) === 0
+      && Number(rec.critical_gaps ?? 0) === 0;
+    const hasExpectedSha = rec.findings_sha256 !== undefined && rec.findings_sha256 !== null;
     let rawBuf: Buffer;
     try {
       const st = lstatSync(rec.findings_file);
@@ -1049,11 +1089,12 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
       }
       rawBuf = readFileSync(rec.findings_file);
     } catch (e: any) {
+      if (emptyDerivedClean && !hasExpectedSha && e?.code === 'ENOENT') continue;
       rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`;
       continue;
     }
     let shaMismatch: string | undefined;
-    if (rec.findings_sha256 !== undefined && rec.findings_sha256 !== null) {
+    if (hasExpectedSha) {
       const expectedSha = typeof rec.findings_sha256 === 'string' ? rec.findings_sha256.trim().toLowerCase() : '';
       const actualSha = createHash('sha256').update(rawBuf).digest('hex');
       if (!/^[0-9a-f]{64}$/.test(expectedSha) || actualSha !== expectedSha) {
@@ -1076,10 +1117,14 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     if (shaMismatch) rec.findings_unread = shaMismatch;
     stampGateFindings(parsedRows, rec.findings_session_kind === 'interactive' ? 'interactive' : 'unattended');
     const derived: Record<string, any> = deriveReviewStatus(parsedRows);
-    if (parsedErrors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
+    const mismatchKeys = emptyDerivedClean
+      ? ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).filter(key => rec[key] !== undefined && rec[key] !== derived[key])
+      : ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).filter(key => rec[key] !== derived[key]);
+    if (parsedErrors.length || mismatchKeys.length || (emptyDerivedClean && parsedRows.length > 0)) {
       rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${parsedErrors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
       continue;
     }
+    if (emptyDerivedClean && parsedRows.length === 0) continue;
     rec.findings = parsedRows;
     rec.findings_from = rec.findings_file;
   }

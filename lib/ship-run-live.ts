@@ -356,7 +356,7 @@ function runHasActiveReadersOrBlockers(stateRoot: string, checkout: string, run:
         || (!hasExplicitRun && sameCheckout && recordStartedMs !== undefined && Number.isFinite(recordStartedMs) && (!Number.isFinite(rowMs) || rowMs >= recordStartedMs));
       if (!belongsToRun) continue;
       if (row.status === 'stopped' || row.status === 'issues_found' || row.status === 'issues_open' || row.completed === false || row.converged === false) return true;
-      if (row.status_source === 'derived' && typeof row.findings_file === 'string' && (!Array.isArray(row.findings) || row.findings.length === 0)) {
+      if (row.status_source === 'derived' || typeof row.findings_file === 'string') {
         withCollectedFindings([row]);
         if (row.findings_unread) return true;
       }

@@ -2362,7 +2362,7 @@ function cmdStop(rest: string[]): number {
   const foundHeadLower = found.head.toLowerCase();
   const foundTreeLower = found.tree.toLowerCase();
   for (const row of stopRows) {
-    if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
+    if (!row || row.via !== 'ship') continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
     const rawRowTree = row.wtree ?? row.review_binding?.start_wtree ?? row.tree;
@@ -2377,12 +2377,19 @@ function cmdStop(rest: string[]): number {
       : (rawRowCommit === foundHeadLower
           ? foundHeadLower
           : (/^[0-9a-f]{7,64}$/i.test(rawRowCommit) ? (git(['rev-parse', '--verify', '--quiet', `${rawRowCommit}^{commit}`], repoRoot)?.toLowerCase() ?? null) : null));
+    if (row.findings_unread) {
+      const unreadKey = `findings_unread:${row.pass ?? (rowTree.slice(0, 12) || 'unknown')}`;
+      stopOpen.set(unreadKey, { tree: rowTree, commit: resolvedRowCommit ?? '' });
+      continue;
+    }
+    if (!Array.isArray(row.findings)) continue;
     const rowCommitTree = resolvedRowCommit
       ? (git(['rev-parse', '--verify', '--quiet', `${resolvedRowCommit}^{tree}`], repoRoot)?.toLowerCase() ?? null)
       : null;
     const rowOnFoundLineage = Boolean(resolvedRowCommit)
       && (resolvedRowCommit === foundHeadLower || git(['merge-base', '--is-ancestor', resolvedRowCommit!, found.head], repoRoot) !== undefined);
-    const rowVerifiedClose = row.completed === true
+    const rowVerifiedClose = !row.findings_unread
+      && row.completed === true
       && row.review_binding?.state === 'verified'
       && Boolean(rowTree)
       && startWtree === rowTree

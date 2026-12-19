@@ -55,7 +55,8 @@ import {
 } from '../lib/ship-receipt-depth';
 import { ciBindingProblem } from '../lib/headless-artifacts';
 import { hasUnsafeAutoCarryGeneratedDocDiff, isSafeChangelogFragmentContent, productPatchAgainstBase, productRulesFromPolicy, productSpec } from '../lib/ship-receipt-patch';
-import { classifyReviewLogRowStatus, isUnstartedZeroReaderManifest } from '../lib/branch-review-starts';
+import { classifyReviewLogRowStatus, isUnstartedZeroReaderManifest, rowOpenBlockers } from '../lib/branch-review-starts';
+import { validateShipRow } from '../lib/review-eligibility';
 import { scan as redactScan } from '../lib/redact-engine';
 import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers, isStrictAncestorStopClearedBy } from '../lib/review-convergence-voices';
 import { reviewFreshness, rulingGap, withCollectedFindings } from '../lib/review-evidence';
@@ -1547,11 +1548,13 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     const mLogRes = runBin(fm.repo, 'gstack-review-log', ['--finish', mTok, '--pass-dir', mOut, '{}'], fm.env);
     expect(mLogRes.status, mLogRes.stdout + mLogRes.stderr).toBe(0);
 
-    // Dirty working tree fails closed even for CHANGELOG.md (dirty bypass removed; committed deltas route through checkStageTreeCarry)
+    // Dirty CHANGELOG.md fails closed without --reviewed-tree, and passes with --reviewed-tree (gstack-ship-release finish metadata edit) while secrets/untracked/README still fail closed
     fs.writeFileSync(path.join(fm.repo, 'CHANGELOG.md'), '# Changelog\n\n## 1.0.1\n- Clean release note.\n');
+    const noFlagDirty = runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--json'], fm.env);
+    expect(noFlagDirty.status).not.toBe(0);
+    expect(noFlagDirty.stdout).toContain('dirty_working_tree');
     const cleanDirty = runBin(fm.repo, 'gstack-review-scope', ['summary', '--since', mSince, '--ledger', mMf.ledger, '--base', 'main', '--reviewed-tree', mc1.tree, '--json'], fm.env);
-    expect(cleanDirty.status).not.toBe(0);
-    expect(cleanDirty.stdout).toContain('dirty_working_tree');
+    expect(cleanDirty.status, cleanDirty.stdout + cleanDirty.stderr).toBe(0);
 
     // Untracked non-metadata file alongside dirty CHANGELOG.md fails closed
     fs.writeFileSync(path.join(fm.repo, 'src/untracked.ts'), 'export const evil = 1;\n');
@@ -5442,26 +5445,68 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(stages?.carried?.pass_from_tree?.startsWith(c1.tree)).toBe(true);
     }
 
-    // 6. skill='outside-voice' binds cleanly in gstack-review-log --start/--finish and blocks clearByReview when open CRITICAL
+    // 6. Pass 36: dangling symlink budget marker rejected; hybrid & tampered zero-count derived rows fail closed; cmdStop records findings_unread; review_scope gates outsideDiff deferral
     {
-      const f5 = makeRepo('feat/p35-ov-skill');
+      const f5 = makeRepo('feat/p36-hardening');
       const c1 = f5.commitFiles({ 'src/o.ts': 'export const o = 1;\n' }, 'feat: o1');
       const c2 = f5.commitFiles({ 'src/o.ts': 'export const o = 2;\n' }, 'fix: o2');
-      const tok = runBin(f5.repo, 'gstack-review-log', ['--start', 'outside-voice'], f5.env);
-      expect(tok.status, tok.stdout + tok.stderr).toBe(0);
-      const fin = runBin(f5.repo, 'gstack-review-log', ['--finish', tok.stdout.trim(), '--payload', JSON.stringify({ skill: 'outside-voice', via: 'ship', status: 'clean', completed: true, converged: true, findings: [] })], f5.env);
-      expect(fin.status, fin.stdout + fin.stderr).toBe(0);
-      const tP1 = new Date(Date.now() - 10_000).toISOString();
-      const tP2 = new Date(Date.now() + 5_000).toISOString();
-      const blockedByOv = clearByReview(f5.repo, {
-        head: c2.head, baseRef: 'main', open: ['src/o.ts:1:bug'],
-        rows: [
-          { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', commit_full: c1.head, tree: c1.tree, wtree: c1.tree, status: 'issues_found', completed: true, converged: false, timestamp: tP1, review_binding: { state: 'incomplete', start_wtree: c1.tree, end_wtree: c1.tree }, findings: [{ fingerprint: 'src/o.ts:1:bug', path: 'src/o.ts', line: 1, severity: 'CRITICAL', action: 'open' }] },
-          { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'clean', completed: true, converged: true, timestamp: tP2, review_binding: { state: 'verified', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [] },
-          { skill: 'outside-voice', via: 'ship', pass: 2, review_scope: 'frozen', commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'issues_found', completed: true, converged: false, timestamp: tP2, review_binding: { state: 'incomplete', start_wtree: c2.tree, end_wtree: c2.tree }, findings: [{ fingerprint: 'src/o.ts:2:ov-bug', path: 'src/o.ts', line: 2, severity: 'CRITICAL', action: 'open' }] },
-        ],
-      });
-      expect(blockedByOv).toEqual([]);
+      const sum5 = readBranchRoundSummary(f5.repo, f5.env, { base: 'main' })!;
+      const proj5 = path.dirname(sum5.review_log);
+      fs.mkdirSync(proj5, { recursive: true });
+
+      // (a) Dangling symlink budget marker must fail closed on gstack-review-log --start
+      const danglingMarker = path.join(proj5, 'feat-p36-hardening-ship-budget.json');
+      fs.symlinkSync(path.join(f5.root, 'missing-target-budget.json'), danglingMarker);
+      const startDangling = runBin(f5.repo, 'gstack-review-log', ['--start', 'review'], f5.env);
+      expect(startDangling.status).not.toBe(0);
+      fs.unlinkSync(danglingMarker);
+
+      // (b) Hybrid derived row (inline findings + findings_file) & tampered zero-count derived clean row fail closed
+      const badJsonl = path.join(f5.root, 'tampered.jsonl');
+      fs.writeFileSync(badJsonl, JSON.stringify({ severity: 'CRITICAL', path: 'src/o.ts', line: 1, action: 'open' }) + '\n');
+      const badSha = createHash('sha256').update('').digest('hex');
+      const hybridRow: Record<string, any> = {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'all', status: 'clean', status_source: 'derived',
+        findings_file: badJsonl, findings_sha256: badSha, findings_total: 0, findings_open: 0, issues_found: 0,
+        findings: [{ severity: 'INFO', path: 'src/o.ts', line: 1, action: 'fixed' }],
+      };
+      withCollectedFindings([hybridRow]);
+      expect(hybridRow.findings_unread).toBeTruthy();
+      expect(() => validateShipRow(hybridRow)).toThrow('REVIEW_EVIDENCE_AMBIGUOUS');
+
+      const emptyTampered: Record<string, any> = {
+        skill: 'edge-case-audit', via: 'ship', pass: 1, status: 'clean', converged: true, status_source: 'derived',
+        findings_file: badJsonl, findings_sha256: badSha, findings_total: 0, findings_open: 0, issues_found: 0,
+      };
+      withCollectedFindings([emptyTampered]);
+      expect(emptyTampered.findings_unread).toBeTruthy();
+      expect(() => validateShipRow(emptyTampered)).toThrow('REVIEW_EVIDENCE_AMBIGUOUS');
+
+      // (c) cmdStop records findings_unread blocker when an in-window ship row has tampered findings_file
+      expect(changeRunRecord(f5.repo, 'preflight', 'p36-stop-unread', { owner: thisRunOwner() ?? undefined }, { env: f5.env }).ok).toBe(true);
+      const stopSince = new Date(Date.now() - 10_000).toISOString();
+      fs.writeFileSync(sum5.review_log, JSON.stringify({
+        timestamp: new Date().toISOString(), skill: 'review', via: 'ship', pass: 1, review_scope: 'all',
+        commit_full: c2.head, tree: c2.tree, wtree: c2.tree, status: 'clean', status_source: 'derived',
+        completed: true, converged: true, findings_file: badJsonl, findings_sha256: badSha,
+        findings_total: 0, findings_open: 0, issues_found: 0,
+        review_binding: { started_at: new Date().toISOString(), start_wtree: c2.tree, end_wtree: c2.tree, state: 'verified' },
+      }) + '\n');
+      const stopUnread = runBin(f5.repo, 'gstack-ship-receipt', ['stop', '--run', 'p36-stop-unread', '--since', stopSince, '--no-pr'], f5.env);
+      expect(stopUnread.status, stopUnread.stdout + stopUnread.stderr).toBe(0);
+      expect(stopUnread.stdout).toContain('findings_unread:1');
+
+      // (d) review_scope='diff-plus-blocking' and 'all' do NOT defer outside-diff CRITICAL findings
+      const outFn = (p: string) => p === 'src/outside.ts';
+      const outFinding = { severity: 'CRITICAL', blocking: true, path: 'src/outside.ts', line: 5, category: 'bug', action: 'deferred', locus: 'outside', scope: 'defer', fingerprint: 'src/outside.ts:5:out' };
+      const frozenRow = { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean', status_source: 'derived', completed: true, converged: true, findings_total: 1, findings_open: 0, review_binding: { state: 'verified' }, findings: [outFinding] };
+      const dpbRow = { ...frozenRow, review_scope: 'diff-plus-blocking' };
+      const allRow = { ...frozenRow, review_scope: 'all' };
+      expect(rowOpenBlockers(frozenRow, outFn)).toEqual([]);
+      expect(rowOpenBlockers(dpbRow, outFn)).toEqual(['src/outside.ts:5:out']);
+      expect(rowOpenBlockers(allRow, outFn)).toEqual(['src/outside.ts:5:out']);
+      expect(classifyReviewLogRowStatus(dpbRow, rowOpenBlockers(dpbRow, outFn), outFn)).toBe('issues_found');
+      expect(classifyReviewLogRowStatus(allRow, rowOpenBlockers(allRow, outFn), outFn)).toBe('issues_found');
     }
 
     // 7. Symlinked review-rounds, *-reviews.jsonl, and .review-starts/*.json fail closed in endClosedRun & liveRun

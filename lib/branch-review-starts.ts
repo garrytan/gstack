@@ -32,8 +32,8 @@ import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
 
 export const START_UUID = /^[0-9a-f-]{36}$/i;
-const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice', 'ship']);
-const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review', 'outside-voice']);
+const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'ship']);
+const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const HEX_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
 const isRank4 = (s: unknown) => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
@@ -99,18 +99,27 @@ export function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: str
   return isOpenFinding(f);
 }
 
+function scopedOutsideDiff(row: Record<string, any> | undefined, outsideDiff?: (p: string) => boolean): ((p: string) => boolean) | undefined {
+  if (!outsideDiff) return undefined;
+  const scope = typeof row?.review_scope === 'string' ? row.review_scope.trim().toLowerCase() : '';
+  if (scope && scope !== 'frozen') return undefined;
+  return outsideDiff;
+}
+
 export function rowHasOpenBlockingFinding(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
+  const effOut = scopedOutsideDiff(row, outsideDiff);
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f, outsideDiff)) return true;
+    if (isFindingOpenLocal(f, effOut)) return true;
   }
   return false;
 }
 
 export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
+  const effOut = scopedOutsideDiff(row, outsideDiff);
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f, outsideDiff) && !findingId(f)) return true;
+    if (isFindingOpenLocal(f, effOut) && !findingId(f)) return true;
   }
   return false;
 }
@@ -120,6 +129,7 @@ export function classifyReviewLogRowStatus(
   open: readonly string[],
   outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
+  const effOut = scopedOutsideDiff(row, outsideDiff);
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const isHydratedDerived = row.status_source === 'derived'
@@ -129,17 +139,17 @@ export function classifyReviewLogRowStatus(
   if (
     isHydratedDerived
     && open.length === 0
-    && !rowHasOpenBlockingFinding(row, outsideDiff)
+    && !rowHasOpenBlockingFinding(row, effOut)
     && row.completed === true
     && row.converged === true
     && bindingState === 'verified'
-    && row.findings.every((f: unknown) => Boolean(f && typeof f === 'object') && (!isOpenFinding(f as Record<string, unknown>) || isVerifiedOutsideDeferred(f, outsideDiff)))
+    && row.findings.every((f: unknown) => Boolean(f && typeof f === 'object') && (!isOpenFinding(f as Record<string, unknown>) || isVerifiedOutsideDeferred(f, effOut)))
   ) {
     return 'clean';
   }
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
     || (typeof row.unresolved === 'number' && row.unresolved > 0);
-  if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
+  if (open.length > 0 || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, effOut)) return 'issues_found';
   const hasResolvedFix = (row.status_source === 'derived' && typeof row.findings_resolved === 'number' && row.findings_resolved > 0)
     || (Array.isArray(row.findings) && row.findings.some((f: unknown) => {
       if (!f || typeof f !== 'object') return false;
@@ -392,10 +402,11 @@ export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: nu
 }
 
 export function rowOpenBlockers(row: Record<string, any>, outsideDiff?: (p: string) => boolean): string[] {
+  const effOut = scopedOutsideDiff(row, outsideDiff);
   const open: string[] = [];
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f, outsideDiff)) {
+    if (isFindingOpenLocal(f, effOut)) {
       const id = findingId(f);
       if (id) open.push(id);
     }
@@ -637,22 +648,23 @@ export function readShipReviewRows(
     if (cov) {
       const rawCov = deduped.get(cov.key)?.row;
       const covEff = rawCov ? resolveRowFindingsIfDerived(rawCov, findingsCtx).row : undefined;
+      const covOut = scopedOutsideDiff(covEff, outsideDiff);
       const closedInReview = new Set<string>();
       for (const f of Array.isArray(covEff?.findings) ? covEff.findings : []) {
         if (!f || typeof f !== 'object') continue;
-        if (!isFindingOpenLocal(f, outsideDiff)) {
+        if (!isFindingOpenLocal(f, covOut)) {
           const fid = findingId(f);
           if (fid) closedInReview.add(fid);
         }
       }
       const vEff = resolveRowFindingsIfDerived(v.row, findingsCtx);
-      const openVoice = rowOpenBlockers(vEff.row, outsideDiff).filter(b => !closedInReview.has(b));
+      const openVoice = rowOpenBlockers(vEff.row, covOut).filter(b => !closedInReview.has(b));
       if (openVoice.length) {
         const set = mergedVoiceBlockers.get(cov.key) ?? new Set<string>();
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row, outsideDiff)) mergedVoiceAnonBlocking.add(cov.key);
+      if (vEff.failed || rowHasAnonymousOpenBlocker(vEff.row, covOut)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;

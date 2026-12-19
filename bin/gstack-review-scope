@@ -38,6 +38,10 @@ import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines, isWorkdirClean } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { releasePaths, shipPolicy } from '../lib/ship-bin-common';
+import { isSecurityLockedCarryPath } from '../lib/ship-receipt-depth';
+import { hasUnsafeAutoCarryGeneratedDocContent, isSafeChangelogFragmentContent } from '../lib/ship-receipt-patch';
+import { scan as redactScan } from '../lib/redact-engine';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -233,17 +237,57 @@ function cmdSummary(rest: string[], json: boolean): number {
   const resolvedBase = resolveBaseBranch(scopeWorkdir, flag(rest, '--base'));
   const rawReviewedTree = flag(rest, '--reviewed-tree');
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const dirtyReleaseMetadataOnly = (): boolean => {
+    const st = spawnSync('git', ['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall'], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+    if (st.status !== 0) return false;
+    const entries = (st.stdout ?? '').split('\0').filter(Boolean);
+    if (!entries.length) return true;
+    const policy = shipPolicy(scopeWorkdir, resolvedBase);
+    const allowed = new Set(releasePaths(policy, scopeWorkdir, 'HEAD', resolvedBase));
+    const fragDir = typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^\/+|\/+$/g, '') : '';
+    for (const entry of entries) {
+      if (entry.length < 4 || entry[2] !== ' ') return false;
+      const xy = entry.slice(0, 2);
+      const rel = entry.slice(3);
+      if (/[RCDUT!]/.test(xy) || (xy[0] !== ' ' && xy[0] !== '?' && xy[1] !== ' ')) return false;
+      if (!allowed.has(rel) || isSecurityLockedCarryPath(rel) || rel === 'agents-digest/gstack-AGENTS.md' || path.basename(rel).toLowerCase() === 'readme.md') return false;
+      const abs = path.join(scopeWorkdir, rel);
+      let lst: fs.Stats;
+      try { lst = fs.lstatSync(abs); } catch { return false; }
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.size > 512 * 1024) return false;
+      let buf: Buffer;
+      try { buf = fs.readFileSync(abs); } catch { return false; }
+      if (buf.includes(0)) return false;
+      const text = buf.toString('utf8');
+      if (xy[0] !== ' ' && xy[0] !== '?') {
+        const idx = spawnSync('git', ['show', `:${rel}`], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 });
+        if (idx.status !== 0 || idx.stdout !== text) return false;
+      }
+      if (redactScan(text, rel).length > 0) return false;
+      if ((fragDir && rel.startsWith(`${fragDir}/`)) || rel.startsWith('changelog.d/')) {
+        if (!isSafeChangelogFragmentContent(rel, text, !fragDir)) return false;
+      } else if (rel === 'CHANGELOG.md' || rel === policy?.changelog) {
+        if (hasUnsafeAutoCarryGeneratedDocContent('gstack/llms.txt', text)) return false;
+      }
+      if (rel === 'VERSION') {
+        if (xy === '??' || xy[0] === 'A') return false;
+        if (!/^\d+(?:\.\d+){1,3}(?:-[A-Za-z0-9.+-]+)?\s*$/.test(text)) return false;
+      }
+    }
+    return true;
+  };
   const liveWorkdirClean = isWorkdirClean(scopeWorkdir);
+  const effectiveWorkdirClean = liveWorkdirClean || (Boolean(rawReviewedTree) && dirtyReleaseMetadataOnly());
   const liveHeadTree = git(['rev-parse', '--verify', 'HEAD^{tree}'], scopeWorkdir).out.trim().toLowerCase();
   const runStages = files.length ? evaluateRunStages({
     ledgers: files,
     workdir: scopeWorkdir,
     base: resolvedBase,
-    workdirClean: liveWorkdirClean,
+    workdirClean: effectiveWorkdirClean,
     carryCheck: checkStageTreeCarry,
   }) : null;
   let reviewedTree: string | undefined;
-  if (rawReviewedTree && liveWorkdirClean && liveHeadTree && (!runStages || runStages.review_complete)) {
+  if (rawReviewedTree && effectiveWorkdirClean && liveHeadTree && (!runStages || runStages.review_complete)) {
     if (liveHeadTree === rawReviewedTree.toLowerCase()) {
       reviewedTree = rawReviewedTree;
     } else {

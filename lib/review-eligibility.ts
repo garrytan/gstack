@@ -39,16 +39,32 @@ function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows:
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
   if (row.findings_unread) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}` };
   const inline = Array.isArray(row.findings) ? row.findings : [];
-  if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
-    return { rows: inline, derived: row.status_source === 'derived' };
+  const isDerivedRef = row.status_source === 'derived' || row.findings_file !== undefined;
+  if (!isDerivedRef) return { rows: inline, derived: false };
+  if (inline.length > 0 && row.findings_from !== row.findings_file) {
+    return { error: 'REVIEW_CRITICAL_WITHOUT_FINDINGS: hybrid derived row carries unverified inline findings alongside findings_file' };
   }
+  if (inline.length > 0 && row.findings_from === row.findings_file) {
+    return { rows: inline, derived: true };
+  }
+  if (typeof row.findings_file !== 'string' || !row.findings_file.trim()) {
+    return { error: 'REVIEW_CRITICAL_WITHOUT_FINDINGS: derived row is missing findings_file' };
+  }
+  const emptyDerivedClean = row.status === 'clean'
+    && row.converged !== false
+    && Number(row.findings_total ?? 0) === 0
+    && Number(row.issues_found ?? 0) === 0
+    && Number(row.findings_open ?? 0) === 0
+    && Number(row.unresolved ?? 0) === 0
+    && Number(row.critical_gaps ?? 0) === 0;
+  const hasExpectedSha = row.findings_sha256 !== undefined && row.findings_sha256 !== null;
   try {
     const st = fs.lstatSync(row.findings_file);
     if (st.isSymbolicLink() || !st.isFile()) {
       return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} must be a regular non-symlink file` };
     }
     const rawBuf = fs.readFileSync(row.findings_file);
-    if (row.findings_sha256 !== undefined && row.findings_sha256 !== null) {
+    if (hasExpectedSha) {
       const exp = typeof row.findings_sha256 === 'string' ? row.findings_sha256.trim().toLowerCase() : '';
       if (!/^[0-9a-f]{64}$/.test(exp) || createHash('sha256').update(rawBuf).digest('hex') !== exp) {
         return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} sha256 mismatch` };
@@ -65,19 +81,31 @@ function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows:
       rows.push(obj);
     }
     return { rows, derived: true };
-  } catch {
+  } catch (e: any) {
+    if (emptyDerivedClean && !hasExpectedSha && e?.code === 'ENOENT') return { rows: [], derived: true };
     return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
   }
 }
 
+const SCALAR_VALIDATED_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review']);
+
 function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {
+  const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
+  if (row.findings_unread) {
+    return claimed
+      ? `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}`
+      : `${ambiguous}: ${String(row.findings_unread)}`;
+  }
   const hasClaim = (row.critical !== undefined && row.critical !== null) || (row.issues_found !== undefined && row.issues_found !== null);
-  if (!hasClaim) return;
+  const isDerivedRef = row.status_source === 'derived' || row.findings_file !== undefined;
+  if (!hasClaim && !isDerivedRef) return;
   const resolved = resolveRowFindings(row, derivedFindings);
   if ('error' in resolved) {
-    const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
-    return claimed ? resolved.error : undefined;
+    return claimed
+      ? resolved.error
+      : `${ambiguous}: ${resolved.error.replace(/^REVIEW_CRITICAL_WITHOUT_FINDINGS:\s*/, '')}`;
   }
+  if (!hasClaim) return;
   const recorded = resolved.rows.filter(f => hasRecordedDisposition(f, resolved.derived));
   const critical = recorded.filter(f => rank(f.severity) === 4);
   for (const [field, count] of [['critical', critical.length], ['issues_found', recorded.length]] as const) {
@@ -90,7 +118,7 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | und
 
 export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): void {
   if (row.via !== 'ship') return;
-  if (row.skill === 'review' || row.skill === 'review-fix-check' || row.skill === 'adversarial-review') {
+  if (typeof row.skill === 'string' && SCALAR_VALIDATED_SKILLS.has(row.skill)) {
     const problem = scalarProblem(row, derivedFindings);
     if (problem) throw new Error(problem);
   }
@@ -457,7 +485,7 @@ function dedupePassRows(rows: Row[], runDirReal?: string): Row[] {
 export function evaluateReviewRun(input: RunInput) {
   const { summary } = input;
   const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
-  const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
+  const loopRows = rows.filter(r => typeof r.skill === 'string' && SCALAR_VALIDATED_SKILLS.has(r.skill));
   const runDirReal = resolveEffectiveRunDir(input.run, input.files);
   const passes = dedupePassRows(rows, runDirReal);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
