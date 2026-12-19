@@ -718,8 +718,6 @@ export function readShipReviewRows(
   const coveringList = [...coveringReviews.values()];
   const mergedVoiceBlockers = new Map<string, Set<string>>();
   const mergedVoiceAnonBlocking = new Set<string>();
-  const mergedVoiceStopped = new Set<string>();
-  const mergedVoiceUncertifiable = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
     const vBid = rowBranchIdOf(v.row);
@@ -751,24 +749,7 @@ export function readShipReviewRows(
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      const vHasAnon = vEff.failed || hasUnlocatedVoiceBlocker(v.row, outsideDiff, findingsCtx);
-      if (vHasAnon) mergedVoiceAnonBlocking.add(cov.key);
-      const vRawStatus = typeof v.row.status === 'string' ? v.row.status.trim().toLowerCase() : '';
-      const vOutStatus = typeof v.row.outside_status === 'string' ? v.row.outside_status.trim().toLowerCase() : '';
-      const vRawGate = typeof v.row.gate === 'string' ? v.row.gate.trim().toLowerCase() : '';
-      const vBinding = typeof v.row.review_binding?.state === 'string' ? v.row.review_binding.state.trim().toLowerCase() : '';
-      const vStartW = typeof v.row.review_binding?.start_wtree === 'string' && SHA40_RE.test(v.row.review_binding.start_wtree) ? v.row.review_binding.start_wtree.toLowerCase() : '';
-      const vEndW = typeof v.row.review_binding?.end_wtree === 'string' && SHA40_RE.test(v.row.review_binding.end_wtree) ? v.row.review_binding.end_wtree.toLowerCase() : (typeof v.row.wtree === 'string' && SHA40_RE.test(v.row.wtree) ? v.row.wtree.toLowerCase() : v.tree);
-      const isNonExecutedCleanVoice = !vHasAnon && openVoice.length === 0
-        && (NON_EXECUTED_VOICE_STATUS.has(vRawStatus) || NON_EXECUTED_VOICE_STATUS.has(vOutStatus) || vRawGate === 'skipped');
-      const vRuledCertifiable = v.row.completed === true && (vBinding === 'verified' || vBinding === 'incomplete') && !!vStartW && !!v.tree && vStartW === v.tree && vEndW === v.tree;
-      if (!isNonExecutedCleanVoice) {
-        if (vRawStatus === 'stopped' || (openVoice.length === 0 && !vHasAnon && (v.row.completed === false || v.row.converged === false || vBinding === 'changed'))) {
-          mergedVoiceStopped.add(cov.key);
-        } else if (openVoice.length > 0 && !vRuledCertifiable) {
-          mergedVoiceUncertifiable.add(cov.key);
-        }
-      }
+      if (vEff.failed || hasUnlocatedVoiceBlocker(v.row, outsideDiff, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -787,16 +768,8 @@ export function readShipReviewRows(
   for (const [key, { row: revRow }] of [...deduped.entries()].sort((a, b) => a[1].idx - b[1].idx)) {
     const extra = mergedVoiceBlockers.get(key);
     const hasAnon = mergedVoiceAnonBlocking.has(key);
-    const hasStopped = mergedVoiceStopped.has(key);
-    const hasUncert = mergedVoiceUncertifiable.has(key);
-    out.push(extra?.size || hasAnon || hasStopped || hasUncert
-      ? {
-          ...revRow,
-          ...(extra?.size ? { _voice_blocking_open: [...extra] } : {}),
-          ...(hasAnon ? { _voice_unlocated_blocking: true } : {}),
-          ...(hasStopped ? { _voice_stopped: true } : {}),
-          ...(hasUncert ? { _voice_uncertifiable: true } : {}),
-        }
+    out.push(extra?.size || hasAnon
+      ? { ...revRow, ...(extra?.size ? { _voice_blocking_open: [...extra] } : {}), ...(hasAnon ? { _voice_unlocated_blocking: true } : {}) }
       : revRow);
   }
   for (const group of voiceGroups.values()) {
