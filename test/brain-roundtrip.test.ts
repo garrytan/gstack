@@ -285,7 +285,7 @@ describe('bin/gstack-brain-roundtrip (subprocess, gbrain absent)', () => {
   test('prints gbrain_unavailable and exits 0', () => {
     const r = spawnSync(process.execPath, [BIN, '--slug', SLUG], { cwd: tmpdir(), env: sandboxEnv(), encoding: 'utf-8', timeout: 60_000 });
     expect(r.status).toBe(0);
-    expect(r.stdout).toMatch(/^gbrain_unavailable: ceo-plans\/zorblaxput-billing-retries is in no source \(memory source: none\)\. Not checked: gbrain sources list failed: .+\. Run gbrain doctor\.\n$/);
+    expect(r.stdout).toMatch(/^gbrain_unavailable: could not check ceo-plans\/zorblaxput-billing-retries\. Not checked: gbrain sources list failed: .+\. Run gbrain doctor\.\n$/);
   }, 60_000);
 
   test('exits 2 with the usage line when --slug is missing', () => {

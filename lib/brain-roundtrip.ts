@@ -114,6 +114,8 @@ export function roundTrip(opts: RoundTripOptions): RoundTripVerdict {
 
 /** One line: the class, where the page lives, the memory source and the repair. */
 export function formatVerdict(v: RoundTripVerdict): string {
+  // Nothing was looked up, so the line must not claim where the page is.
+  if (v.class === 'gbrain_unavailable') return `${v.class}: could not check ${v.slug}. ${v.repair}`;
   const where = v.foundIn.length ? v.foundIn.join(', ') : 'no source';
   return `${v.class}: ${v.slug} is in ${where} (memory source: ${v.memorySource ?? 'none'}). ${v.repair}`;
 }
