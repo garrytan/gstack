@@ -129,6 +129,65 @@ const RETRY_RECEIPT_HANDOFF_DIFF = [
   ' }',
 ].join('\n');
 
+const COMMENT_ONLY_DIFF = [
+  'diff --git a/lib/branch-review-rounds.ts b/lib/branch-review-rounds.ts',
+  '--- a/lib/branch-review-rounds.ts',
+  '+++ b/lib/branch-review-rounds.ts',
+  '@@ -1918,4 +1918,8 @@ export function noteRoundWrite() {',
+  '   const ok = true;',
+  '+  // Clarify writeBranchRoundLedger retry receipt reported_tree refusal mismatch semantics',
+  '+  /* Block comment mentioning writeBranchRoundLedger, retried, readLedger, and mismatch */',
+  '+  * JSDoc continuation referencing writeBranchRoundLedger and refusal',
+  '+  return ok; // trailing comment mentioning retried reported_tree refusal mismatch',
+  ' }',
+].join('\n');
+
+const SINGLE_IDENTIFIER_DIFF = [
+  'diff --git a/lib/branch-review-rounds.ts b/lib/branch-review-rounds.ts',
+  '--- a/lib/branch-review-rounds.ts',
+  '+++ b/lib/branch-review-rounds.ts',
+  '@@ -1920,3 +1920,4 @@ export function persistLedger(file: string, ledger: unknown, env: Env) {',
+  '   if (!file) return;',
+  '+  writeBranchRoundLedger(file, ledger, env);',
+  ' }',
+].join('\n');
+
+const UNRELATED_MULTIFILE_VOCAB_DIFF = [
+  'diff --git a/lib/retry-counter.ts b/lib/retry-counter.ts',
+  '--- a/lib/retry-counter.ts',
+  '+++ b/lib/retry-counter.ts',
+  '@@ -1,2 +1,3 @@',
+  ' export function nextRetry(retry: number): number {',
+  '+  return retry + 1;',
+  ' }',
+  'diff --git a/lib/receipt-format.ts b/lib/receipt-format.ts',
+  '--- a/lib/receipt-format.ts',
+  '+++ b/lib/receipt-format.ts',
+  '@@ -1,2 +1,3 @@',
+  ' export function formatReceipt(receipt: string): string {',
+  '+  return receipt.trim();',
+  ' }',
+  'diff --git a/lib/error-codes.ts b/lib/error-codes.ts',
+  '--- a/lib/error-codes.ts',
+  '+++ b/lib/error-codes.ts',
+  '@@ -1,2 +1,3 @@',
+  ' export const ERR = {',
+  '+  mismatch: "refusal",',
+  ' };',
+].join('\n');
+
+const PLUS_MINUS_PREFIX_HUNK_DIFF = [
+  'diff --git a/lib/review-eligibility.ts b/lib/review-eligibility.ts',
+  '--- a/lib/review-eligibility.ts',
+  '+++ b/lib/review-eligibility.ts',
+  '@@ -10,4 +10,5 @@ export function countRetries(e: { status: string; reported_tree: string; tree: string }, retries: number) {',
+  '--- old note',
+  '+++ retries;',
+  '+  if (e.status === "retried" && e.reported_tree !== e.tree) return { refusal: "mismatch", retries };',
+  '   return { retries };',
+  ' }',
+].join('\n');
+
 describe('FLOW_AUDIT shared resolver contract', () => {
   test('explicit modes resolve cleanly and unknown or prototype-key modes throw', () => {
     const modes: FlowAuditMode[] = ['plan-arch', 'plan-quality', 'plan', 'plan-checklist', 'review-full', 'test-audit'];
@@ -306,6 +365,43 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
     expect(vpSel.activeChecklist.some((i) => i.text.includes('name all three from source'))).toBe(false);
     expect(vpSel.activeChecklist.some((i) => i.id === 'state-machines')).toBe(true); // ordinary inspection stays
 
+    // Comment-only and single-identifier changes mentioning writeBranchRoundLedger -> MUST skip
+    const commentSel = selectDiffTriggeredSpecialists({
+      changedPaths: ['lib/branch-review-rounds.ts'],
+      diffLines: 8,
+      scope: { SCOPE_STATE_MACHINE: 'true' },
+      diffText: COMMENT_ONLY_DIFF,
+    });
+    expect(commentSel.flowAuditTrigger?.trigger).toBe(false);
+    expect(commentSel.flowAuditTrigger?.reason).toBe('missing_required_elements');
+    expect(commentSel.activeChecklist.some((i) => i.text.includes('name all three from source'))).toBe(false);
+
+    const singleIdSel = selectDiffTriggeredSpecialists({
+      changedPaths: ['lib/branch-review-rounds.ts'],
+      diffLines: 4,
+      scope: { SCOPE_STATE_MACHINE: 'true' },
+      diffText: SINGLE_IDENTIFIER_DIFF,
+    });
+    expect(singleIdSel.flowAuditTrigger?.trigger).toBe(false);
+    expect(singleIdSel.flowAuditTrigger?.reason).toBe('missing_required_elements');
+    expect(singleIdSel.activeChecklist.some((i) => i.text.includes('name all three from source'))).toBe(false);
+
+    // Unrelated changes across files collectively containing matching vocabulary -> MUST skip
+    const unrelatedMultiSel = selectDiffTriggeredSpecialists({
+      changedPaths: ['lib/retry-counter.ts', 'lib/receipt-format.ts', 'lib/error-codes.ts'],
+      diffLines: 12,
+      scope: { SCOPE_STATE_MACHINE: 'true' },
+      diffText: UNRELATED_MULTIFILE_VOCAB_DIFF,
+    });
+    expect(unrelatedMultiSel.flowAuditTrigger?.trigger).toBe(false);
+    expect(unrelatedMultiSel.flowAuditTrigger?.reason).toBe('missing_required_elements');
+    expect(unrelatedMultiSel.activeChecklist.some((i) => i.text.includes('name all three from source'))).toBe(false);
+
+    // Hunk lines starting with "-- " or "++ " stay attached to their owning file instead of misfiling
+    const plusMinusDecision = evaluateFlowAuditDiff({ diffText: PLUS_MINUS_PREFIX_HUNK_DIFF });
+    expect(plusMinusDecision.trigger).toBe(true);
+    expect(plusMinusDecision.matchedPaths).toEqual(['lib/review-eligibility.ts']);
+
     const handoffSel = selectDiffTriggeredSpecialists({
       changedPaths: ['lib/review-eligibility.ts'],
       diffLines: 25,
@@ -375,6 +471,38 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
       expect(vpJson.flowAuditTrigger.reason).toBe('local_display_cache_excluded');
       expect(cliViewport.stdout).not.toContain('name all three from source');
 
+      // Case B2: comment-only change mentioning writeBranchRoundLedger -> MUST skip
+      gitIn(tmp, ['checkout', '--', '.']);
+      fs.writeFileSync(
+        path.join(tmp, 'lib', 'review-eligibility.ts'),
+        '// writeBranchRoundLedger retry receipt reported_tree refusal mismatch\nexport function evaluateReviewRun(files: string[]) { return files.length; }\n',
+      );
+      const cliComment = runReviewPrecisionSelect(tmp, baseSha);
+      expect(cliComment.status, cliComment.stderr).toBe(0);
+      const commentJson = JSON.parse(cliComment.stdout.trim().split('\n').at(-1)!);
+      expect(commentJson.flowAuditTrigger.trigger).toBe(false);
+      expect(cliComment.stdout).not.toContain('name all three from source');
+
+      // Case B3: unrelated multi-file changes with matching vocabulary -> MUST skip
+      gitIn(tmp, ['checkout', '--', '.']);
+      fs.writeFileSync(
+        path.join(tmp, 'lib', 'review-convergence-shadow.ts'),
+        'export function appendShadowTelemetry(file: string, retry: number) { return file + String(retry); }\n',
+      );
+      fs.writeFileSync(
+        path.join(tmp, 'lib', 'aside-render.ts'),
+        'export function formatReceipt(receipt: string) { return receipt.trim(); }\n',
+      );
+      fs.writeFileSync(
+        path.join(tmp, 'lib', 'review-eligibility.ts'),
+        'export const ERR_MISMATCH = "refusal";\nexport function evaluateReviewRun(files: string[]) { return files.length; }\n',
+      );
+      const cliMulti = runReviewPrecisionSelect(tmp, baseSha);
+      expect(cliMulti.status, cliMulti.stderr).toBe(0);
+      const multiJson = JSON.parse(cliMulti.stdout.trim().split('\n').at(-1)!);
+      expect(multiJson.flowAuditTrigger.trigger).toBe(false);
+      expect(cliMulti.stdout).not.toContain('name all three from source');
+
       // Case C: true retry/receipt handoff commit -> MUST trigger handoff trace
       gitIn(tmp, ['checkout', '--', '.']);
       fs.writeFileSync(
@@ -413,6 +541,20 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
     expect(vpRole.role).not.toContain('name all three from source');
     expect(vpRole.role).toContain('Architecture and coupling'); // ordinary inspection stays
 
+    // Unattended comment-only, single-identifier, and unrelated multi-file diffs -> MUST skip
+    const commentRole = buildUnattendedEngRole({ diffText: COMMENT_ONLY_DIFF });
+    expect(commentRole.decision?.trigger).toBe(false);
+    expect(commentRole.role).not.toContain('name all three from source');
+    expect(commentRole.role).toContain('Architecture and coupling');
+
+    const singleIdRole = buildUnattendedEngRole({ diffText: SINGLE_IDENTIFIER_DIFF });
+    expect(singleIdRole.decision?.trigger).toBe(false);
+    expect(singleIdRole.role).not.toContain('name all three from source');
+
+    const multiRole = buildUnattendedEngRole({ diffText: UNRELATED_MULTIFILE_VOCAB_DIFF });
+    expect(multiRole.decision?.trigger).toBe(false);
+    expect(multiRole.role).not.toContain('name all three from source');
+
     const handoffRole = buildUnattendedEngRole({ diffText: RETRY_RECEIPT_HANDOFF_DIFF });
     expect(handoffRole.decision?.trigger).toBe(true);
     expect(handoffRole.decision?.reason).toBe('all_three_source_elements_present');
@@ -449,6 +591,21 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
       const vpPrompt = fs.readFileSync(pVp.outside, 'utf8');
       expect(vpPrompt).not.toContain('name all three from source');
       expect(vpPrompt).toContain('Architecture and coupling');
+
+      const outComment = path.join(tmp, 'comment');
+      fs.mkdirSync(outComment, { recursive: true });
+      const pComment = writePrompts({ phase: 'eng', snapshot: baseSnap, outDir: outComment, priorConsensus: [], lean: wrapLean(COMMENT_ONLY_DIFF) });
+      expect(fs.readFileSync(pComment.outside, 'utf8')).not.toContain('name all three from source');
+
+      const outSingle = path.join(tmp, 'single');
+      fs.mkdirSync(outSingle, { recursive: true });
+      const pSingle = writePrompts({ phase: 'eng', snapshot: baseSnap, outDir: outSingle, priorConsensus: [], lean: wrapLean(SINGLE_IDENTIFIER_DIFF) });
+      expect(fs.readFileSync(pSingle.outside, 'utf8')).not.toContain('name all three from source');
+
+      const outMulti = path.join(tmp, 'multi');
+      fs.mkdirSync(outMulti, { recursive: true });
+      const pMulti = writePrompts({ phase: 'eng', snapshot: baseSnap, outDir: outMulti, priorConsensus: [], lean: wrapLean(UNRELATED_MULTIFILE_VOCAB_DIFF) });
+      expect(fs.readFileSync(pMulti.outside, 'utf8')).not.toContain('name all three from source');
 
       const outHandoff = path.join(tmp, 'handoff');
       fs.mkdirSync(outHandoff, { recursive: true });

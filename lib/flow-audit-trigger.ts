@@ -77,43 +77,59 @@ const READ_ONLY_OBSERVATION_RE =
   /(?:shadow[-_ ]?(?:log|telemetry|rows|reads?|convergence|cache)|observational[-_ ]?shadow|telemetry[-_ ]?log|audit[-_ ]?log[-_ ]?rotat|log[-_ ]?rotat|(?:rotate|prune|append|record)[-_ ]?(?:shadow|telemetry|audit|debug)[-_ ]?(?:log|telemetry|row|entry)?|read[-_ ]?only[-_ ]?observ|observability|change[-_ ]?metrics|metrics[-_ ]?snapshot|debug[-_ ]?log)/i;
 
 const LOCAL_DISPLAY_CACHE_RE =
-  /\b(?:viewport|deviceScaleFactor|display[-_ ]?cache|local[-_ ]?display|render[-_ ]?cache|scroll[-_ ]?cache|zoom[-_ ]?cache|layout[-_ ]?cache|lastViewport|cachedViewport|\bvp\s*=|setViewport)\b/i;
+  /\b(?:viewport|deviceScaleFactor|display[-_ ]?cache|local[-_ ]?display|render[-_ ]?cache|scroll[-_ ]?cache|zoom[-_ ]?cache|layout[-_ ]?cache|lastViewport|cachedViewport|vp\s*=|setViewport)\b/i;
 
-const HANDOFF_BOUNDARY_RE =
-  /\b(?:retry|retries|retried|receipt|receipts|ledger|review_binding|start_wtree|reported_tree|eligib(?:le|ility)|supersede[ds]?|voided|lock_release|withGateLock|acquireLock|releaseLock|lease|fenceToken|fence_token|handoff|finalize_queue|unstage|reconcileExternal|writeBranchRoundLedger|pass-manifest|retired_zero_readers|checkpoint|authorize|revoke|permission|WHERE\s+\w+\s*=|trap\s+['"][^'"]*['"]\s+[^\n]*(?:INT|TERM|EXIT))\b/i;
+// Element 1: changed state/control handoff mechanism in executable code.
+const HANDOFF_MECHANISM_RE =
+  /\b(?:retried|superseded|voided|retry|retries|rerun|withGateLock|acquireLock|releaseLock|lock_release|fenceToken|fence_token|finalize_queue|unstage|reconcileExternal|checkpoint|authorize|revoke|permission|WHERE\s+\w+\s*=|trap\s+['"][^'"]*['"]\s+[^\n]*(?:INT|TERM|EXIT))\b/gi;
 
-const CONSEQUENCE_SIGNAL_RE =
-  /\b(?:mismatch|refusal|refuse|lost|duplicat|double[-_ ]?(?:apply|charge|deduct|spend)|orphan|corrupt|unstage|finalize_queue|lock_release|permission|unauthorized|forbidden|wrong[-_ ]?permission|external[-_ ]?effect|selfStubDeducted|writeBranchRoundLedger|retired_zero_readers|deduct|charge|billing|refund|revoke|delete|renameSync|commit|publish|wedge|deadlock|starvation|stale[-_ ]?(?:write|lease|owner|receipt|result))\b/i;
-
-const ACTOR_FAMILY_PATTERNS: ReadonlyArray<{ family: string; re: RegExp }> = [
+// Element 2: strictly disjoint actor/path families (zero shared tokens across families).
+const ACTOR_PATH_FAMILIES: ReadonlyArray<{ family: string; re: RegExp }> = [
   {
     family: 'retry_or_producer',
-    re: /\b(?:retry|retries|retried|attempt|rerun|supersede[ds]?|voided|enqueue|dispatch|stage|producer|writer|writeBranchRoundLedger|reconcileExternal|selfStubDeducted)\b/i,
+    re: /\b(?:retry|retries|retried|attempt|rerun|superseded|voided|enqueue|producer|writer|reconcileExternal)\b/gi,
   },
   {
     family: 'receipt_or_verifier',
-    re: /\b(?:receipt|receipts|ledger|readLedger|eligib(?:le|ility)|verify|evaluateReviewRun|review_binding|start_wtree|reported_tree|pass-manifest|manifest|consumer|reader)\b/i,
+    re: /\b(?:receipt|receipts|readLedger|review_binding|start_wtree|reported_tree|evaluateReviewRun|verify|manifest|consumer|reader)\b/gi,
   },
   {
-    family: 'lock_or_lease_owner',
-    re: /\b(?:lock|lease|fenceToken|fence_token|mutex|withGateLock|gstack_brain_lock|acquire|release)\b/i,
+    family: 'lock_or_lease_holder',
+    re: /\b(?:withGateLock|acquireLock|releaseLock|lock_release|lease|fenceToken|fence_token|mutex|gstack_brain_lock)\b/gi,
   },
   {
-    family: 'signal_or_recovery_path',
-    re: /\b(?:trap\s+['"]|SIGINT|SIGTERM|INT\s+TERM|cleanup|rollback|recover|unstage|finalize_queue|abort|cancel|retireCancelled)\b/i,
+    family: 'signal_or_recovery',
+    re: /\b(?:trap|SIGINT|SIGTERM|rollback|recover|unstage|finalize_queue|abort|cancel|retireCancelled)\b/gi,
   },
   {
-    family: 'permission_or_auth_gate',
-    re: /\b(?:permission|authorize|authz|allow|deny|refusal|policy|trust[-_ ]?boundary|revoke)\b/i,
+    family: 'auth_or_policy_gate',
+    re: /\b(?:authorize|authz|revoke|permission|policy|trust_boundary)\b/gi,
   },
   {
-    family: 'durable_or_external_sink',
-    re: /\b(?:writeBranchRoundLedger|pass-manifest|finalize_queue|unstage|webhook|billing|charge|refund|publish|commit|git\s+rm|git\s+reset|WHERE\s+\w+\s*=)\b/i,
+    family: 'durable_commit_sink',
+    re: /\b(?:writeBranchRoundLedger|git\s+rm|git\s+reset|commit|publish|webhook|billing|charge|refund)\b/gi,
   },
 ];
 
+// Element 3: strictly disjoint concrete disagreement consequence signals (no overlap with Elements 1 or 2).
+const DISAGREEMENT_CONSEQUENCE_RE =
+  /\b(?:mismatch|refusal|refuse|lost|duplicate|duplicated|double_apply|double_deduct|orphan|corrupt|unauthorized|forbidden|wedge|deadlock|starvation|stale|selfStubDeducted)\b/gi;
+
+const NON_EXECUTABLE_DECL_RE = /^(?:import\b|export\s+type\b|type\s+[A-Za-z_$][\w$]*\s*=)/;
+const DOC_ONLY_EXT_RE = /\.(?:md|txt|rst)$/i;
+
 function isNonEmpty(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function collectTokens(text: string, re: RegExp): Set<string> {
+  const out = new Set<string>();
+  const fresh = new RegExp(re.source, re.flags);
+  for (const m of text.matchAll(fresh)) {
+    const tok = m[0]?.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (tok) out.add(tok);
+  }
+  return out;
 }
 
 export function evaluateFlowAuditTrigger(candidate: FlowAuditTriggerCandidate): FlowAuditDecision {
@@ -140,16 +156,17 @@ export function evaluateFlowAuditTrigger(candidate: FlowAuditTriggerCandidate): 
   const detail = isNonEmpty(candidate.disagreementConsequence?.detail)
     ? candidate.disagreementConsequence!.detail!.trim()
     : '';
-  if (!CONSEQUENCE_KIND_SET.has(kind) || !detail) {
+  const identicalToHandoff = Boolean(handoff && detail && handoff.toLowerCase() === detail.toLowerCase());
+  if (!CONSEQUENCE_KIND_SET.has(kind) || !detail || identicalToHandoff) {
     missing.push('disagreement_consequence');
   }
 
   const combined = handoff + ' ' + detail;
-  const hasRealHandoff = HANDOFF_BOUNDARY_RE.test(combined);
-  if (!hasRealHandoff && READ_ONLY_OBSERVATION_RE.test(combined)) {
+  const hasHandoffMechanism = collectTokens(combined, HANDOFF_MECHANISM_RE).size > 0;
+  if (!hasHandoffMechanism && READ_ONLY_OBSERVATION_RE.test(combined)) {
     return { trigger: false, reason: 'read_only_observation_excluded', missing: [] };
   }
-  if (!hasRealHandoff && LOCAL_DISPLAY_CACHE_RE.test(combined)) {
+  if (!hasHandoffMechanism && LOCAL_DISPLAY_CACHE_RE.test(combined)) {
     return { trigger: false, reason: 'local_display_cache_excluded', missing: [] };
   }
 
@@ -159,62 +176,203 @@ export function evaluateFlowAuditTrigger(candidate: FlowAuditTriggerCandidate): 
   return { trigger: true, reason: 'all_three_source_elements_present', missing: [] };
 }
 
-interface FileDiffChunk {
+/** Strip line/block comments and non-executable lines while respecting quoted strings. */
+function extractExecutableCodeLines(rawLines: readonly string[]): string[] {
+  const out: string[] = [];
+  let inBlockComment = false;
+
+  for (const raw of rawLines) {
+    let line = '';
+    let inQuote: string | null = null;
+    let escaped = false;
+    let i = 0;
+
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      const next = i + 1 < raw.length ? raw[i + 1]! : '';
+
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i += 2;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (inQuote) {
+        line += ch;
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === inQuote) inQuote = null;
+        i += 1;
+        continue;
+      }
+
+      if (ch === "'" || ch === '"' || ch === '`') {
+        inQuote = ch;
+        line += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && next === '/') break;
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      if (ch === '<' && raw.slice(i, i + 4) === '<!--') {
+        const end = raw.indexOf('-->', i + 4);
+        if (end >= 0) {
+          i = end + 3;
+          continue;
+        }
+        break;
+      }
+      if (ch === '#' && (line.trim().length === 0 || /\s$/.test(line))) {
+        break;
+      }
+
+      line += ch;
+      i += 1;
+    }
+
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Partial JSDoc / block-comment continuation lines when the opening /* sat above hunk context.
+    if (/^\*(?:\s|$|\*)/.test(trimmed)) continue;
+    if (NON_EXECUTABLE_DECL_RE.test(trimmed)) continue;
+    out.push(trimmed);
+  }
+
+  return out;
+}
+
+interface FileDiffHunk {
   file: string;
   lines: string[];
 }
 
-function splitDiffByFile(diffText: string, fallbackPaths: readonly string[]): FileDiffChunk[] {
-  const chunks = new Map<string, string[]>();
+function splitDiffIntoHunks(diffText: string, fallbackPaths: readonly string[]): FileDiffHunk[] {
+  const hunks: FileDiffHunk[] = [];
   let currentFile = '';
+  let currentHunk: FileDiffHunk | null = null;
   let inHunk = false;
+  let oldRem = 0;
+  let newRem = 0;
   let sawGitHeader = false;
+
+  const flushHunk = () => {
+    if (currentHunk && currentHunk.lines.length > 0) hunks.push(currentHunk);
+    currentHunk = null;
+  };
 
   for (const raw of diffText.split(/\r?\n/)) {
     if (raw.startsWith('diff --git ')) {
+      flushHunk();
       sawGitHeader = true;
       inHunk = false;
+      oldRem = 0;
+      newRem = 0;
       const m = /^diff --git a\/(.*?) b\/(.*)$/.exec(raw);
       currentFile = m ? m[2]! : '';
       continue;
     }
-    if (raw.startsWith('+++ ')) {
-      const p = raw.slice(4).trim();
-      if (p !== '/dev/null') currentFile = p.replace(/^b\//, '');
-      continue;
+
+    if (!inHunk) {
+      if (raw.startsWith('+++ ')) {
+        const p = raw.slice(4).trim();
+        if (p !== '/dev/null') currentFile = p.replace(/^b\//, '');
+        continue;
+      }
+      if (raw.startsWith('--- ')) continue;
     }
-    if (raw.startsWith('--- ')) continue;
-    if (raw.startsWith('@@ ')) {
+
+    const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
+    if (hunkHeader) {
+      flushHunk();
       inHunk = true;
+      oldRem = hunkHeader[2] !== undefined ? Number(hunkHeader[2]) : 1;
+      newRem = hunkHeader[4] !== undefined ? Number(hunkHeader[4]) : 1;
+      currentHunk = { file: currentFile || fallbackPaths[0] || '<diff>', lines: [] };
       continue;
     }
+
     if (sawGitHeader && !inHunk) continue;
+
+    if (inHunk) {
+      if (raw.startsWith('+')) {
+        currentHunk!.lines.push(raw.slice(1));
+        newRem -= 1;
+      } else if (raw.startsWith('-')) {
+        currentHunk!.lines.push(raw.slice(1));
+        oldRem -= 1;
+      } else if (!raw.startsWith('\\')) {
+        oldRem -= 1;
+        newRem -= 1;
+      }
+      if (oldRem <= 0 && newRem <= 0) {
+        flushHunk();
+        inHunk = false;
+      }
+      continue;
+    }
+
+    // Headerless raw diff snippet fallback
     if ((raw.startsWith('+') && !raw.startsWith('+++')) || (raw.startsWith('-') && !raw.startsWith('---'))) {
-      const key = currentFile || fallbackPaths[0] || '<diff>';
-      const list = chunks.get(key) ?? [];
-      list.push(raw.slice(1));
-      chunks.set(key, list);
+      if (!currentHunk) currentHunk = { file: currentFile || fallbackPaths[0] || '<diff>', lines: [] };
+      currentHunk.lines.push(raw.slice(1));
     }
   }
 
-  if (chunks.size === 0 && diffText.trim().length > 0) {
-    const key = fallbackPaths[0] || '<diff>';
-    chunks.set(key, diffText.split(/\r?\n/));
+  flushHunk();
+
+  if (hunks.length === 0 && !sawGitHeader && diffText.trim().length > 0) {
+    hunks.push({ file: fallbackPaths[0] || '<diff>', lines: diffText.split(/\r?\n/) });
   }
 
-  return [...chunks.entries()].map(([file, lines]) => ({ file, lines }));
+  return hunks;
 }
 
-function evaluateChunk(file: string, lines: readonly string[]): FlowAuditDecision {
-  const text = file + '\n' + lines.join('\n');
-  const hasHandoff = HANDOFF_BOUNDARY_RE.test(text);
-  const families = new Set<string>();
-  for (const { family, re } of ACTOR_FAMILY_PATTERNS) {
-    if (re.test(text)) families.add(family);
+function evaluateHunk(file: string, rawLines: readonly string[]): FlowAuditDecision {
+  if (DOC_ONLY_EXT_RE.test(file)) {
+    return {
+      trigger: false,
+      reason: 'missing_required_elements',
+      missing: ['changed_handoff', 'two_relying_actors', 'disagreement_consequence'],
+    };
   }
-  const hasConsequence = CONSEQUENCE_SIGNAL_RE.test(text);
 
-  if (hasHandoff && families.size >= 2 && hasConsequence) {
+  const codeLines = extractExecutableCodeLines(rawLines);
+  if (codeLines.length === 0) {
+    return {
+      trigger: false,
+      reason: 'missing_required_elements',
+      missing: ['changed_handoff', 'two_relying_actors', 'disagreement_consequence'],
+    };
+  }
+
+  const codeText = codeLines.join('\n');
+  const handoffTokens = collectTokens(codeText, HANDOFF_MECHANISM_RE);
+  const familyTokens = new Set<string>();
+  let matchedFamilyCount = 0;
+  for (const { re } of ACTOR_PATH_FAMILIES) {
+    const hits = collectTokens(codeText, re);
+    if (hits.size > 0) {
+      matchedFamilyCount += 1;
+      for (const t of hits) familyTokens.add(t);
+    }
+  }
+  const consequenceTokens = collectTokens(codeText, DISAGREEMENT_CONSEQUENCE_RE);
+  const distinctEvidence = new Set<string>([...handoffTokens, ...familyTokens, ...consequenceTokens]);
+
+  if (
+    handoffTokens.size > 0 &&
+    matchedFamilyCount >= 2 &&
+    consequenceTokens.size > 0 &&
+    distinctEvidence.size >= 3
+  ) {
     return {
       trigger: true,
       reason: 'all_three_source_elements_present',
@@ -223,29 +381,30 @@ function evaluateChunk(file: string, lines: readonly string[]): FlowAuditDecisio
     };
   }
 
-  if (READ_ONLY_OBSERVATION_RE.test(text) && !hasHandoff) {
+  const exclusionScope = file + '\n' + codeText;
+  if (handoffTokens.size === 0 && READ_ONLY_OBSERVATION_RE.test(exclusionScope)) {
     return { trigger: false, reason: 'read_only_observation_excluded', missing: [] };
   }
-  if (LOCAL_DISPLAY_CACHE_RE.test(text) && !hasHandoff) {
+  if (handoffTokens.size === 0 && LOCAL_DISPLAY_CACHE_RE.test(exclusionScope)) {
     return { trigger: false, reason: 'local_display_cache_excluded', missing: [] };
   }
 
   const missing: FlowAuditMissingElement[] = [];
-  if (!hasHandoff) missing.push('changed_handoff');
-  if (families.size < 2) missing.push('two_relying_actors');
-  if (!hasConsequence) missing.push('disagreement_consequence');
+  if (handoffTokens.size === 0) missing.push('changed_handoff');
+  if (matchedFamilyCount < 2) missing.push('two_relying_actors');
+  if (consequenceTokens.size === 0) missing.push('disagreement_consequence');
   return { trigger: false, reason: 'missing_required_elements', missing };
 }
 
 export function evaluateFlowAuditDiff(input: FlowAuditDiffInput): FlowAuditDecision {
   const paths = [...(input.changedPaths ?? [])].filter(Boolean);
-  const chunks: FileDiffChunk[] = input.diffText
-    ? splitDiffByFile(input.diffText, paths)
+  const hunks: FileDiffHunk[] = input.diffText
+    ? splitDiffIntoHunks(input.diffText, paths)
     : input.changedLines?.length
       ? [{ file: paths[0] || '<diff>', lines: [...input.changedLines] }]
-      : paths.map((file) => ({ file, lines: [] }));
+      : [];
 
-  if (chunks.length === 0) {
+  if (hunks.length === 0) {
     return {
       trigger: false,
       reason: 'missing_required_elements',
@@ -253,47 +412,48 @@ export function evaluateFlowAuditDiff(input: FlowAuditDiffInput): FlowAuditDecis
     };
   }
 
-  const matchedPaths: string[] = [];
+  // Evaluate each hunk strictly on its own cohesion — never combine unrelated files into one bag of words.
+  const matchedPaths = new Set<string>();
   let sawReadOnly = false;
   let sawDisplayCache = false;
-  for (const chunk of chunks) {
-    const decision = evaluateChunk(chunk.file, chunk.lines);
-    if (decision.trigger) matchedPaths.push(chunk.file);
-    else if (decision.reason === 'read_only_observation_excluded') sawReadOnly = true;
-    else if (decision.reason === 'local_display_cache_excluded') sawDisplayCache = true;
+  let firstMiss: FlowAuditDecision | null = null;
+
+  for (const hunk of hunks) {
+    const decision = evaluateHunk(hunk.file, hunk.lines);
+    if (decision.trigger) {
+      matchedPaths.add(hunk.file);
+    } else if (decision.reason === 'read_only_observation_excluded') {
+      sawReadOnly = true;
+    } else if (decision.reason === 'local_display_cache_excluded') {
+      sawDisplayCache = true;
+    } else if (!firstMiss) {
+      firstMiss = decision;
+    }
   }
 
-  if (matchedPaths.length > 0) {
+  if (matchedPaths.size > 0) {
     return {
       trigger: true,
       reason: 'all_three_source_elements_present',
       missing: [],
-      matchedPaths,
+      matchedPaths: [...matchedPaths],
     };
   }
 
-  // Also check cross-file handoffs (e.g., producer file + verifier file changed together)
-  if (chunks.length > 1) {
-    const combinedText = chunks.map((c) => c.file + '\n' + c.lines.join('\n')).join('\n');
-    const combined = evaluateChunk(chunks.map((c) => c.file).join(','), [combinedText]);
-    if (combined.trigger) {
-      return {
-        trigger: true,
-        reason: 'all_three_source_elements_present',
-        missing: [],
-        matchedPaths: chunks.map((c) => c.file),
-      };
-    }
-  }
-
-  if (sawReadOnly && !sawDisplayCache) {
+  if (sawReadOnly && !sawDisplayCache && !firstMiss) {
     return { trigger: false, reason: 'read_only_observation_excluded', missing: [] };
   }
-  if (sawDisplayCache && !sawReadOnly) {
+  if (sawDisplayCache && !sawReadOnly && !firstMiss) {
     return { trigger: false, reason: 'local_display_cache_excluded', missing: [] };
   }
 
-  return evaluateChunk(chunks[0]!.file, chunks.flatMap((c) => c.lines));
+  return (
+    firstMiss ?? {
+      trigger: false,
+      reason: 'missing_required_elements',
+      missing: ['changed_handoff', 'two_relying_actors', 'disagreement_consequence'],
+    }
+  );
 }
 
 export function evaluateFlowAuditGate(input: FlowAuditGateInput): FlowAuditDecision {
