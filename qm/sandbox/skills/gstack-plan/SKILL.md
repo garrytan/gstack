@@ -27,16 +27,10 @@ Then read the files the plan touches. Work through Scope Challenge, then Section
 
 Complete these checks before proposing scope changes. Do not write findings into the plan yet.
 
-- **What already solves each sub-problem?** Inspect helpers, libraries, callers and reusable outputs: behavior and dependency/deployment boundaries. Cite authored sources; label proposed callers with their motivating plan requirement and assumptions.
-- **What minimum changes achieve the goal?** Flag work deferrable without blocking it; challenge scope creep.
-- **Complexity check:** Count the selected work, not files read only as evidence:
-  for a plan, its proposed changed files and new classes/services; for a diff,
-  changed files and classes/services introduced by that diff; for a file/directory,
-  files in that selected scope and any explicitly proposed new classes/services.
-  Count each once, label estimates, and seek fewer moving parts. At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
-
-- **Distribution check:** For new artifacts, verify build/publish CI/CD, target
-   OS/architectures and download/install channels. Put deferrals in "NOT in scope".
+- **What already solves each sub-problem?** Inspect helpers, libraries, callers, and boundaries; cite sources and caller requirements.
+- **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work (keep ambition, real requirements, safety, tests, approvals). Prefer one source of truth instead of sync, model valid states instead of flag combinations, remove unnecessary dependency before retry logic, and record events instead of reconstructing history.
+- **Complexity check:** Count selected work, not evidence files: changed/proposed files and new classes/services once (label estimates; fewest moving parts). At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
+- **Distribution check:** Verify build/publish, OS/arch, and install channels for new artifacts; deferrals go in "NOT in scope".
 
 ## Review Sections (after scope is agreed)
 
