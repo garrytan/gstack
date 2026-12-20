@@ -2,7 +2,7 @@
  * Structural regression guard for ETHOS.md Principle 10 (Clear Thinking, Fewer Moving Parts),
  * the harmonized Principle 1 wording, the /autoplan plain-prose thesis, subtraction check,
  * Scope challenge fix, and tiebreakers, the non-blocking /review simplification lens, and
- * capy/skill/gstack/factory.md item 22.
+ * capy/skill/gstack/factory.md.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -128,9 +128,9 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     }
   });
 
-  test('factory.md item 22 carries portable clear-writing and deterministic-checks rule in clean public prose', () => {
+  test('factory.md carries portable clear-writing and deterministic-checks rule in clean public prose', () => {
     const factory = read('capy/skill/gstack/factory.md');
-    expect(factory).toContain('22. **Clear writing, fewer moving parts.**');
+    expect(factory).toContain('**Clear writing, fewer moving parts.**');
     expect(factory).toContain('3-5 sentence plain-prose thesis');
     expect(factory).toContain('deterministic code checks');
     expect(factory).toContain('[ETHOS.md: 10. Clear Thinking, Fewer Moving Parts]');

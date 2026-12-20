@@ -1,0 +1,1 @@
+- Slim `capy/skill/gstack/factory.md` from 6,050 B to 2,866 B (-52.6%) by removing duplicate prose already owned by `docs/model-policy.md`, `docs/ship-policy.md`, `docs/first-use-check.md`, and `capy/skill/gstack/SKILL.md`, removing hardcoded model IDs, and keeping unique public operational invariants inline with canonical policy links.
