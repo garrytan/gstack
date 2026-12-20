@@ -367,20 +367,30 @@ type GroupMode = 'none' | 'bullets' | 'attrs';
 const STANDALONE_ATTR = /^(?:\*\*([A-Za-z][A-Za-z ]{0,24})(?::\*\*|\*\*:)|([A-Za-z][A-Za-z ]{0,24}):)(?:\s+(.*))?$/;
 const STANDALONE_CLASS_KEYS = new Set(['classification', 'category', 'class']);
 const STANDALONE_CLASS_VALUE = /^(?:\*\*|`)?(?:FIXABLE|INVESTIGATE|SUGGESTION|NIT|NOTE)(?:\*\*|`)?(?:\s*\([^()\r\n]{1,40}\))?\.?$/i;
-const STANDALONE_FIELD_BUCKET: Readonly<Record<string, string>> = {
+const STANDALONE_FIELD_BUCKET: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   location: 'location', file: 'location',
   description: 'description', problem: 'description',
   impact: 'impact',
   evidence: 'evidence',
   fix: 'fix', recommendation: 'fix',
-};
+});
 const PATH_LOCUS_ALL = new RegExp(PATH_LOCUS.source, 'g');
-const linePathLoci = (t: string): string[] => [...new Set([...t.matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, '')))];
+const MD_LINK_LOCUS = /\[[^\]\r\n]{1,200}\]\(([^)\s\r\n]{1,300})\)/g;
+const linePathLoci = (t: string): string[] => {
+  const norm = t.replace(MD_LINK_LOCUS, (full, target: string) => {
+    const tLocus = PATH_LOCUS.exec(target)?.[0]?.replace(/^\.\//, '');
+    if (!tLocus) return full;
+    const lLoci = [...full.slice(1, full.indexOf('](')).matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, ''));
+    return lLoci.every(l => l === tLocus || tLocus.endsWith(`/${l}`)) ? tLocus : full;
+  });
+  return [...new Set([...norm.matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, '')))];
+};
 const standaloneAttrOf = (t: string): { key: string; value: string } | null => {
   const m = STANDALONE_ATTR.exec(t);
   if (!m) return null;
   const key = (m[1] ?? m[2]!).trim().toLowerCase().replace(/\s+/g, ' ');
-  return rank(key) === null ? { key, value: (m[3] ?? '').trim() } : null;
+  const value = (m[3] ?? '').trim();
+  return value && rank(key) === null ? { key, value } : null;
 };
 
 function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupMode: GroupMode = 'attrs'): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
@@ -471,7 +481,9 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
         if ((role === 'specialist' || role === 'specialist-batched' || role === 'adversarial-native') && isStateMatrixRecord(o)) { prevStandalone = null; current = null; continue; }
       } catch { /* prose that starts with a brace */ }
     }
-    const detail = listItem && /^[-*+]\s/.test(t) && !locus && !label && !section && !!current && !current.list && !current.standaloneKeys && !current.fields.size;
+    const standaloneActive = !!current?.standaloneKeys && (current.standaloneKeys.size > 1 || !!current.standaloneLocus);
+    const detail = listItem && /^[-*+]\s/.test(t) && !locus && !label && !section && !!current && !current.list && !current.fields.size
+      && !standaloneActive && !(current.standaloneKeys && !!t.match(BLOCKS_FIELD));
     if (detail && !blocks) { prevStandalone = null; current!.raw += ` | ${t}`; continue; }
     const bKey = groupFieldBullets && /^[-*+]\s/.test(t) ? bulletKeyOf(t) : null;
     const knownFieldBullet = bKey !== null && FIELD_BULLET_KEYS.has(bKey) && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
@@ -488,7 +500,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     const sAttr = groupStandaloneAttrs && !indented && !listItem && !HEADING.test(t) ? standaloneAttrOf(t) : null;
     const sBucket = sAttr ? STANDALONE_FIELD_BUCKET[sAttr.key] : undefined;
     const sLoci = sBucket ? linePathLoci(t) : [];
-    const standaloneField = groupStandaloneAttrs && !afterGap && !indented && !listItem && !HEADING.test(t) && !blocks && !section
+    const standaloneField = groupStandaloneAttrs && !afterGap && !indented && !listItem && !HEADING.test(t) && !blocks
       && !!current?.standaloneKeys && !current.list && !current.fields.size
       && sBucket !== undefined && !current.standaloneKeys.has(sBucket)
       && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)
@@ -522,7 +534,16 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
         continue;
       }
     }
-    const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap)) || (!!current?.fields.size && locus) || !!current?.standaloneKeys;
+    const lineLoci = standaloneActive ? linePathLoci(t) : [];
+    const closedFielded = !!current?.fields.size;
+    const standaloneBreak = !!current?.standaloneKeys && (
+      closedFielded
+      || (sBucket !== undefined && current.standaloneKeys.has(sBucket))
+      || (sAttr !== null && STANDALONE_CLASS_KEYS.has(sAttr.key))
+      || field !== undefined || !!t.match(BLOCKS_FIELD)
+      || (standaloneActive && (lineLoci.length > 1 || (lineLoci.length === 1 && !!current.standaloneLocus && current.standaloneLocus !== lineLoci[0])))
+    );
+    const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap)) || (closedFielded && locus) || standaloneBreak;
     if (fresh) { current = null; head = t; }
     const inherited = section && listItem ? section : undefined;
     const found = label && inherited ? stronger(inherited, label) : label ?? inherited;
@@ -561,7 +582,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     } else if (!current) {
       prevBulletKeys = null;
     }
-    if (!current && sBucket !== undefined && sLoci.length <= 1 && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)) {
+    if (!current && !closedFielded && sBucket !== undefined && sLoci.length <= 1 && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)) {
       if (!afterGap && prevStandalone && !prevStandalone.keys.has(sBucket) && (sLoci.length === 0 || !prevStandalone.locus || prevStandalone.locus === sLoci[0])) {
         prevStandalone.keys.add(sBucket);
         if (sLoci.length === 1 && !prevStandalone.locus) prevStandalone.locus = sLoci[0];
@@ -580,7 +601,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     || (loci && (LOCUS.test(t) || PATH_LOCUS.test(t))) || (tag && role === 'adversarial-native' && /(?<![A-Za-z0-9])(?:FIXABLE|INVESTIGATE)(?![A-Za-z0-9])/i.test(t)));
   return out.map((f, i) => {
     const own = relaxed?.length === out.length && relaxed[i]!.raw === f.raw && statesNoBlocks(f.raw) && statesSeverity(f.raw) ? relaxed[i]!.label : undefined;
-    return { label: own ?? (unblocked(f) ? f.label : 'CRITICAL'), raw: f.raw, shaped: shaped(f), fielded: shaped(f, false, false), anchored: f.list || shaped(f, false, false) || (!!f.standaloneKeys && (f.raw.includes(' | ') || !!f.standaloneLocus)) };
+    return { label: own ?? (unblocked(f) ? f.label : 'CRITICAL'), raw: f.raw, shaped: shaped(f), fielded: shaped(f, false, false), anchored: f.list || shaped(f, false, false) };
   });
 }
 
@@ -708,7 +729,8 @@ function matchPriorParseMode(
       const legacyBlockers = legacy.slice(li, end).filter(blockingRow);
       if (!legacyBlockers.length || (!c.summary && legacyBlockers.every(r => r.summary))) return null;
       const cLocus = lineLocus(c.raw);
-      if (cLocus && !legacyBlockers.some(r => lineLocus(r.raw) === cLocus)) return null;
+      const legacyLoci = legacyBlockers.map(r => lineLocus(r.raw)).filter((x): x is string => x !== null);
+      if (cLocus && legacyLoci.length > 0 && !legacyLoci.includes(cLocus)) return null;
     } else {
       for (let k = li; k < end; k++) {
         const row = legacy[k]!;
@@ -922,6 +944,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const events = jsonLines(read(ledger, 'ledger'), 'the ledger') as LedgerEvent[];
   const ranks = new Map<string, number>();
   const unblocking = new Map<string, number>();
+  const ghostIds = new Set<string>();
   const raws = new Map<string, string>();
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
@@ -955,9 +978,11 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
       const ghost = ghosts?.get(id);
       if (ghost) {
+        ghostIds.add(id);
         ranks.set(id, rank(ghost.label) ?? 0);
         unblocking.set(id, ghost.legacyRank);
         raws.set(id, ghost.raw);
+        if (line.summary_candidate === true) candidates.add(id);
         readers.set(id, reader);
         loci.set(id, lineLocus(ghost.raw));
         continue;
@@ -976,8 +1001,13 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
       if (j.duplicate_of) { ranks.delete(j.id); continue; }
-      const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', rank(j.severity) ?? 0));
-      ranks.set(j.id, dismissed ? rank(j.severity) ?? 0 : Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0));
+      const jr = rank(j.severity) ?? 0;
+      const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jr));
+      if (ghostIds.has(j.id) && jr >= 4 && (candidates.has(j.id) || !!j.reason?.trim())) {
+        unblocking.delete(j.id);
+        if (!loci.get(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
+      }
+      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, jr));
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
     }
   }
