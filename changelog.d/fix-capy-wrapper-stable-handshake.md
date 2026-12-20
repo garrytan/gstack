@@ -1,0 +1,3 @@
+### Fixed
+- Default Capy installs and sessions to the published `stable` release channel across `capy/skill/gstack/scripts/install.sh` (wrapper 6), `bin/gstack-capy-session`, and `bin/gstack-update-channel.sh`, while preserving `GSTACK_UPDATE_CHANNEL=main` overrides and round-trippable fix commands.
+- Replace implicit `FETCH_HEAD` coupling with an explicit immutable-SHA target handshake between wrapper 6 and `bin/gstack-capy-session` (with backward-compatible bridges for pre-v6 sessions and wrappers 3–5), clear stale remote versions on transient `origin/stable` fetch failures, avoid persisting `update_channel: main` on fresh-clone fallbacks, and cover all cross-version pairs in `test/capy-skill-wrapper.test.ts`.
