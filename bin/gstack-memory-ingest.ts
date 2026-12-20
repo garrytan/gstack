@@ -97,7 +97,7 @@ import {
   type StateEntry,
 } from "../lib/memory-ingest-landing";
 import { writeReceipt } from "../lib/egress-receipt";
-import { artifactBody } from "../lib/memory-artifact-body";
+import { ARTIFACT_BODY_MAX_CHARS, artifactBody } from "../lib/memory-artifact-body";
 import { computeNonRedacted, type DecisionEvent } from "../lib/gstack-decision";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
@@ -1047,7 +1047,7 @@ export function buildTranscriptPage(path: string, session: ParsedSession): PageR
   };
 }
 
-function renderDecisionLogBody(raw: string): string {
+export function renderDecisionLogBody(raw: string, max = ARTIFACT_BODY_MAX_CHARS): string {
   const events: DecisionEvent[] = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -1063,6 +1063,7 @@ function renderDecisionLogBody(raw: string): string {
   }
   const active = computeNonRedacted(events);
   if (active.length === 0) return "_No non-redacted decisions recorded._\n";
+  const sep = "\n\n---\n\n";
   const blocks = active.map((d) => {
     const header = `## ${d.ts || d.date || "undated"} (${d.scope || "repo"})`;
     const parts = [header, d.decision];
@@ -1070,7 +1071,21 @@ function renderDecisionLogBody(raw: string): string {
     if (d.alternatives_considered) parts.push(`Alternatives: ${d.alternatives_considered}`);
     return parts.join("\n\n");
   });
-  return blocks.join("\n\n---\n\n") + "\n";
+  // Keep newest complete decision blocks within max (chronological oldest→newest).
+  const kept: string[] = [];
+  let used = 1; // trailing newline
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    const extra = b.length + (kept.length > 0 ? sep.length : 0);
+    if (used + extra > max) {
+      if (kept.length === 0) kept.push(b.slice(0, Math.max(0, max - 1)));
+      break;
+    }
+    kept.push(b);
+    used += extra;
+  }
+  kept.reverse();
+  return kept.join(sep) + "\n";
 }
 
 function buildArtifactPage(path: string, type: MemoryType, raw?: string): PageRecord {
@@ -1099,8 +1114,7 @@ function buildArtifactPage(path: string, type: MemoryType, raw?: string): PageRe
 
   const tags = [type, `repo:${slug_repo}`, `date:${date}`];
 
-  const sourceBody = type === "decision" ? renderDecisionLogBody(raw) : raw;
-  const body = artifactBody(type === "decision" ? `${path}.md` : path, sourceBody);
+  const body = type === "decision" ? renderDecisionLogBody(raw) : artifactBody(path, raw);
 
   return {
     slug,

@@ -27,6 +27,7 @@ import {
 } from "../scripts/resolvers/gbrain";
 import { HOST_PATHS, type TemplateContext } from "../scripts/resolvers/types";
 import { semanticRecall } from "../lib/gstack-decision-semantic";
+import { renderDecisionLogBody } from "../bin/gstack-memory-ingest";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -419,4 +420,126 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     );
     expect(r.status).toBe(0);
   });
+
+  it("oversized decision logs retain newest complete non-redacted entries instead of truncating newest decisions", () => {
+    const events: string[] = [];
+    for (let i = 1; i <= 40; i++) {
+      events.push(
+        JSON.stringify({
+          id: "dec-" + i,
+          kind: "decide",
+          ts: "2026-12-20T00:" + String(i).padStart(2, "0") + ":00Z",
+          scope: "repo",
+          decision: "DECISION_ENTRY_" + i + "_" + "x".repeat(120),
+          rationale: "bounded test rationale",
+        }),
+      );
+    }
+    events.push(
+      JSON.stringify({
+        id: "dec-redacted",
+        kind: "decide",
+        ts: "2026-12-20T00:58:00Z",
+        scope: "repo",
+        decision: "SECRET_REDACTED_LATEST",
+      }),
+      JSON.stringify({
+        id: "redact-latest",
+        kind: "redact",
+        ts: "2026-12-20T00:59:00Z",
+        supersedes: "dec-redacted",
+      }),
+    );
+    const rendered = renderDecisionLogBody(events.join("\n") + "\n", 1000);
+    expect(rendered.length).toBeLessThanOrEqual(1000);
+    expect(rendered).toContain("DECISION_ENTRY_40_");
+    expect(rendered).not.toContain("DECISION_ENTRY_1_");
+    expect(rendered).not.toContain("SECRET_REDACTED_LATEST");
+  });
+
+  it.skipIf(IS_WIN)("surfaces failed gbrain sync on a populated artifacts source and retries on the next idle run", () => {
+    const root = makeTempDir("gstack-sync-retry-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const worktree = join(home, ".gstack-brain-worktree");
+    const remoteGit = join(root, "remote.git");
+    const fakeBin = join(root, "fake-bin");
+    const stateFile = join(root, "gbrain-state.json");
+    const failFlag = join(root, "fail-sync.flag");
+
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Alice\n\temail = alice@example.com\n", "utf-8");
+
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      USER: "alice",
+      GSTACK_HOME: gstackHome,
+      GSTACK_BRAIN_WORKTREE: worktree,
+      GBRAIN_HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+      FAKE_GBRAIN_STATE: stateFile,
+      FAKE_GBRAIN_FAIL_SYNC_FILE: failFlag,
+    };
+
+    installStatefulFakeGbrain(fakeBin, stateFile, [{ id: "default", local_path: null, federated: true }]);
+    const shimPath = join(fakeBin, "gbrain");
+    writeFileSync(
+      shimPath,
+      [
+        "#!/usr/bin/env bash",
+        'if [ "${1:-}" = "sync" ] && [ "${2:-}" != "--help" ] && [ -f "${FAKE_GBRAIN_FAIL_SYNC_FILE:-}" ]; then',
+        '  echo "simulated sync failure" >&2',
+        "  exit 1",
+        "fi",
+        'exec node "' + dirname(shimPath) + '/fake-gbrain-impl.mjs" "$@"',
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    chmodSync(shimPath, 0o755);
+
+    expect(spawnSync("git", ["init", "--bare", "-q", "-b", "main", remoteGit], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-artifacts-init"), ["--remote", remoteGit], { env, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-config"), ["set", "artifacts_sync_mode", "full"], { env, timeout: 15_000 }).status).toBe(0);
+
+    const plan1 = join(gstackHome, "projects", "demo", "ceo-plans", "plan-1.md");
+    mkdirSync(dirname(plan1), { recursive: true });
+    writeFileSync(plan1, "# Plan 1\n\nSENTINEL_RETRY_PLAN_1\n", "utf-8");
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/plan-1.md"], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-gbrain-source-wireup"), ["--source-id", "gstack-artifacts-alice"], { env, timeout: 30_000 }).status).toBe(0);
+
+    const afterSeed = JSON.parse(readFileSync(stateFile, "utf-8")).sources.find((s: { id: string }) => s.id === "gstack-artifacts-alice");
+    expect(afterSeed.page_count).toBeGreaterThan(0);
+
+    const plan2 = join(gstackHome, "projects", "demo", "ceo-plans", "plan-2.md");
+    writeFileSync(plan2, "# Plan 2\n\nSENTINEL_RETRY_PLAN_2\n", "utf-8");
+    writeFileSync(failFlag, "fail\n", "utf-8");
+    const failedRun = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+      { env, encoding: "utf-8", timeout: 60_000 },
+    );
+    expect(failedRun.status).toBe(1);
+    const failedState = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8"));
+    const failedStage = failedState.last_stages.find((s: { name: string }) => s.name === "brain-sync");
+    expect(failedStage.ok).toBe(false);
+    expect(failedStage.summary).toContain("gbrain sync --source gstack-artifacts-alice failed");
+
+    rmSync(failFlag, { force: true });
+    const retryRun = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+      { env, encoding: "utf-8", timeout: 60_000 },
+    );
+    expect(retryRun.status).toBe(0);
+    const finalState = JSON.parse(readFileSync(stateFile, "utf-8"));
+    expect(JSON.stringify(finalState.pages["gstack-artifacts-alice"] || {})).toContain("SENTINEL_RETRY_PLAN_2");
+  }, 30_000);
 });

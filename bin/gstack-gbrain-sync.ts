@@ -310,23 +310,79 @@ function isArtifactsSourceRow(r: { local_path?: string | null }, env?: NodeJS.Pr
   return !!r.local_path && owned.has(normalizeSourcePath(r.local_path));
 }
 
+function artifactsRepoHead(env: NodeJS.ProcessEnv): string | null {
+  const root = resolveStateRoot(env);
+  if (!existsSync(join(root, ".git"))) return null;
+  const r = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf-8",
+    timeout: 10_000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return r.status === 0 ? (r.stdout || "").trim() || null : null;
+}
+
+function readIndexedHeadMarker(markerPath: string): string | null {
+  if (!existsSync(markerPath)) return null;
+  try {
+    return readFileSync(markerPath, "utf-8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeIndexedHeadMarker(markerPath: string, value: string): void {
+  try {
+    writeFileSync(markerPath, value + "\n", "utf-8");
+  } catch {
+    // Non-fatal; indexing retry state stays best-effort if state root is read-only.
+  }
+}
+
 function syncArtifactsSourceIfNeeded(
   drain: { status?: unknown } | null,
   env: NodeJS.ProcessEnv = process.env,
-): void {
-  if (env.GSTACK_BRAIN_NO_SYNC === "1") return;
+): { ok: true } | { ok: false; summary: string } {
+  if (env.GSTACK_BRAIN_NO_SYNC === "1") return { ok: true };
   const status = typeof drain?.status === "string" ? drain.status : null;
-  if (status && ["error", "blocked", "push_failed", "unknown"].includes(status)) return;
+  if (status && ["error", "blocked", "push_failed", "unknown"].includes(status)) return { ok: true };
   const raw = execGbrainJson(["sources", "list", "--json"], { baseEnv: env, timeout: 10_000 });
-  if (raw === null) return;
+  if (raw === null) return { ok: true };
   const explicit = env.GSTACK_BRAIN_SOURCE_ID;
   const row = parseSourcesList(raw).find((r) => (explicit ? r.id === explicit : isArtifactsSourceRow(r, env)));
-  if (!row?.id) return;
-  if (row.page_count !== 0 && status !== "ok") return;
-  const r = spawnGbrain(["sync", "--source", row.id], { baseEnv: env, timeout: 120_000, announce: false });
-  if (r.status !== 0 && row.local_path && /unknown.*--source|unrecognized.*--source/i.test((r.stderr || "") + (r.stdout || ""))) {
-    spawnGbrain(["sync", "--repo", row.local_path], { baseEnv: env, timeout: 120_000, announce: false });
+  if (!row?.id) return { ok: true };
+
+  const markerPath = join(resolveStateRoot(env), ".brain-sync-indexed-head");
+  const head = artifactsRepoHead(env);
+  const lastIndexed = readIndexedHeadMarker(markerPath);
+  const retryPending = lastIndexed !== null && (lastIndexed === "pending" || (head !== null && lastIndexed !== head));
+  if (row.page_count !== 0 && status !== "ok" && !retryPending) return { ok: true };
+
+  const help = spawnGbrain(["sync", "--help"], { baseEnv: env, timeout: 10_000, announce: false });
+  if (help.status !== 0) {
+    // Older/stub CLI lacking `gbrain sync --help`: only attempt a best-effort
+    // catch-up when the source is at 0 pages so brainSyncIndexVerdict reports it.
+    if (row.page_count === 0) {
+      spawnGbrain(["sync", "--source", row.id], { baseEnv: env, timeout: 120_000, announce: false });
+    }
+    return { ok: true };
   }
+
+  const supportsSource = /--source/.test((help.stdout || "") + (help.stderr || ""));
+  const syncArgs = supportsSource || !row.local_path ? ["sync", "--source", row.id] : ["sync", "--repo", row.local_path];
+  const r = spawnGbrain(syncArgs, { baseEnv: env, timeout: 120_000, announce: false });
+  if (r.status === 0) {
+    if (head) writeIndexedHeadMarker(markerPath, head);
+    return { ok: true };
+  }
+  writeIndexedHeadMarker(markerPath, "pending");
+  const detail =
+    r.error?.message ||
+    (r.stderr || r.stdout || "").trim().split("\n").pop()?.trim() ||
+    `exit ${r.status ?? "unknown"}`;
+  return {
+    ok: false,
+    summary: `gbrain sync --source ${row.id} failed (${detail.slice(0, 200)}); will retry on next /sync-gbrain`,
+  };
 }
 
 /**
@@ -2233,8 +2289,18 @@ function runBrainSyncPush(args: CliArgs): StageResult {
       drain = { status: "unknown", message: `${statusPath} is unreadable` };
     }
   }
-  syncArtifactsSourceIfNeeded(drain);
-  return { name: "brain-sync", ran: true, duration_ms: Date.now() - t0, ...brainSyncStageVerdict(drain) };
+  const syncOutcome = syncArtifactsSourceIfNeeded(drain);
+  const verdict = brainSyncStageVerdict(drain);
+  if (!syncOutcome.ok) {
+    return {
+      name: "brain-sync",
+      ran: true,
+      duration_ms: Date.now() - t0,
+      ok: false,
+      summary: `${verdict.summary}; ${syncOutcome.summary}`,
+    };
+  }
+  return { name: "brain-sync", ran: true, duration_ms: Date.now() - t0, ...verdict };
 }
 
 export type EmbedGateDecision =
