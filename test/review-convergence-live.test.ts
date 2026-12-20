@@ -4543,7 +4543,7 @@ EOF`);
         findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:bug", severity: "high", blocking: true, action: "open", path: "app.ts", line: 1, evidence: { reproducer_type: "test_case", reference: "test/app.ts", revision_sha: c1.head } }],
       }));
       const c2 = fx.commitFile("app.ts", "export const v = 20;\n", "c2");
-      const start = spawnSync(path.join(ROOT, "bin/gstack-review-log"), ["--start", "review"], { cwd: fx.repoDir, env: { ...fx.env, ...extraEnv }, encoding: "utf8" });
+      const start = spawnSync(path.join(ROOT, "bin/gstack-review-log"), ["--start", "review"], { cwd: fx.repoDir, env: { ...fx.env, ...extraEnv }, encoding: "utf8", timeout: 30_000 });
       expect(start.status, start.stderr).toBe(0);
       const logged = spawnSync(path.join(ROOT, "bin/gstack-review-log"), [
         JSON.stringify({
@@ -4555,7 +4555,7 @@ EOF`);
           ],
         }),
         "--finish", start.stdout.trim(),
-      ], { cwd: fx.repoDir, env: { ...fx.env, ...extraEnv }, encoding: "utf8" });
+      ], { cwd: fx.repoDir, env: { ...fx.env, ...extraEnv }, encoding: "utf8", timeout: 30_000 });
       expect(logged.status, logged.stderr).toBe(0);
       fs.mkdirSync(path.dirname(fx.ledgerPath()), { recursive: true });
       fs.writeFileSync(fx.ledgerPath(), JSON.stringify({
