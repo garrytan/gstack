@@ -1171,7 +1171,9 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const sh = i.shape;
   const platformNow = !!sh && sh.platform === 'on' && sh.platformReview?.head === sh.head && i.history.fullPasses === 0 && !riskClass(c, depth) && platformFits(c.class, i.paths, depth.runtimeLines, i.numbers);
   const panel = !platformNow && (!sh || sh.panel === 'all' || (sh.panel === 'risk' && riskClass(c, depth)));
-  const next = table({ ...i.history, gate: cls === 'gate', adversarialRan: !!i.adversarialRan, lean: !panel }, depth.depth);
+  const hasForce = i.force === 'all' || (Array.isArray(i.force) && i.force.length > 0);
+  const narrowAllowed = !!i.history.narrowRepair && !(i.declared?.length) && i.floor !== 'full' && !hasForce && !i.criticalFound;
+  const next = table({ ...i.history, narrowRepair: narrowAllowed, gate: cls === 'gate', adversarialRan: !!i.adversarialRan, lean: !panel }, depth.depth);
   if (!panel) return leanPlan(i, c, depth, next);
   const h = i.history;
   const raise = depth.depth === 'light' && (h.fixedBlocking || h.blockingOpen || i.criticalFound);
@@ -1241,13 +1243,14 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
     add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, brief_profile: 'light-reliability' });
     skipped.push('specialists beyond testing/reliability (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
     skipped.push('red-team (narrow follow-up repair: scoped recheck carries testing and reliability checklists)');
+    const numbersUncovered = i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint);
     const stepElevenPending = !i.adversarialRan && (cls === 'code' || cls === 'gate');
     if (stepElevenPending) {
       add('adversarial-native', 'adversarial', 'full');
       add('outside-voice', 'outside-voice', 'host');
     } else {
       skipped.push('adversarial-native (narrow follow-up repair: voices already covered)');
-      if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+      if (numbersUncovered) add('outside-voice', 'outside-voice (numbers changed)', 'host');
       else skipped.push('outside-voice (narrow follow-up repair: voices already covered, no numeric claim changes)');
     }
   } else if (next.step === 'scoped') {
@@ -1333,7 +1336,7 @@ function leanPlan(i: PlanInput, c: ClassResult, depth: DepthResult, next: NextSt
     const checklists = (i.history.rangeRuntimeLines ?? 0) > 0 ? ['testing', 'reliability'] : ['testing'];
     add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, brief_profile: 'light-reliability' });
     skipped.push('specialists, red-team and voices as full-panel readers (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
-    if (i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    if (i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint)) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
   } else if (next.step === 'voices') reader();
   else if (next.step === 'fix-check') {
     add('fix-check', 'fix-check', 'full');

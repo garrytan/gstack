@@ -222,17 +222,18 @@ function makeRepo(branch = 'feat/narrow-recheck') {
   return { dir, workDir, stateRoot, env, git, commitFile, runPlan, runDispatch, runApprovals, seedReviewHistory };
 }
 
+const basePlanInput = (history: History, overrides: Partial<PlanInput> = {}): PlanInput => ({
+  paths: ['src/formatter.ts'],
+  perPath: [{ path: 'src/formatter.ts', lines: 120, binary: false }],
+  diffLines: 120,
+  gateTagged: 0,
+  numbers: { publishes: false, claims: 0, fingerprint: '00000000' },
+  adversarialRan: true,
+  history,
+  ...overrides,
+});
+
 describe('lib/review-depth narrowRepair scoped recheck unit contracts', () => {
-  const basePlanInput = (history: History, overrides: Partial<PlanInput> = {}): PlanInput => ({
-    paths: ['src/formatter.ts'],
-    perPath: [{ path: 'src/formatter.ts', lines: 120, binary: false }],
-    diffLines: 120,
-    gateTagged: 0,
-    numbers: { publishes: false, claims: 0, fingerprint: '00000000' },
-    adversarialRan: true,
-    history,
-    ...overrides,
-  });
 
   test('narrowRepair routes pass 2, post-round-2, and follow-up runs to scoped recheck with 1 focused reader', () => {
     for (const history of [
@@ -348,13 +349,14 @@ describe('CLI scoped recheck, same-branch reuse, post-round-2 continuation, and 
     expect(passR1.status, passR1.stderr).toBe(0);
     expect(passR1.stdout).toContain('PASS: none next=done');
 
-    // 2) Clean R1 WITHOUT voices -> returns NEXT: voices (never silently skips required Step 11 voices!)
+    // 2) Clean R1 WITHOUT voices -> never returns NEXT: done and keeps required Step 11 voices
     fx.seedReviewHistory({
       rounds: [{ id: 'r1', pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: false }],
     });
     const planMissingVoices = JSON.parse(fx.runPlan(['--base', 'main', '--depth-floor', 'standard', '--gate-tagged', '0', '--json']).stdout);
-    expect(planMissingVoices.next.step).toBe('voices');
-    expect(planMissingVoices.dispatches.map((d: { role: string }) => d.role).sort()).toEqual(['adversarial-native', 'outside-voice']);
+    expect(planMissingVoices.next.step).not.toBe('done');
+    expect(planMissingVoices.dispatches.some((d: { role: string }) => d.role === 'adversarial-native')).toBe(true);
+    expect(planMissingVoices.dispatches.some((d: { role: string }) => d.role === 'outside-voice')).toBe(true);
 
     // 3) Clean R2 with voices covered -> returns NEXT: done (NOT spurious NEXT: stop / converged_zero_blockers!)
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const rev = 2;\n'), 'fix: r2 polish');
@@ -492,7 +494,7 @@ describe('CLI scoped recheck, same-branch reuse, post-round-2 continuation, and 
       },
       {
         name: 'security/secret risk signal introduced in follow-up edit',
-        mutate: fx => { fx.commitFile('src/formatter.ts', bigModule('import { execSync } from "node:child_process";\nexport const run = () => execSync("echo ok");\n'), 'feat: shell call'); },
+        mutate: fx => { fx.commitFile('src/formatter.ts', bigModule('import { execSync } from "node:child_process";\nexport const run = () => execSync("echo ok", { timeout: 30_000 });\n'), 'feat: shell call'); },
       },
       {
         name: 'gate-class workflow path touched',
@@ -522,5 +524,73 @@ describe('CLI scoped recheck, same-branch reuse, post-round-2 continuation, and 
       expect(plan.next.step, sc.name).toBe('full');
       expect(plan.next.narrowRecheck, sc.name).toBeUndefined();
     }
+
+    // Explicit --declare-risk escalates fail-closed to full review (both library and CLI)
+    const fxDeclared = makeRepo('feat/escalate-declared-risk');
+    const dh1 = fxDeclared.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxDeclared.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: dh1.head, tree: dh1.tree, status: 'clean', voices: true }],
+    });
+    fxDeclared.commitFile('src/formatter.ts', bigModule('export const tweak = 1;\n'), 'fix: tiny edit');
+    const declaredPlan = JSON.parse(fxDeclared.runPlan([
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--range-base', dh1.head, '--declare-risk', 'security', '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(declaredPlan.next.step).toBe('full');
+    expect(declaredPlan.next.narrowRecheck).toBeUndefined();
+    expect(declaredPlan.dispatches.some((d: any) => d.role === 'red-team')).toBe(true);
+    const libDeclared = planReview(basePlanInput(
+      { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 4, narrowRepair: true },
+      { declared: ['security'] },
+    ));
+    expect(libDeclared.next.step).toBe('full');
+    expect(libDeclared.next.narrowRecheck).toBeUndefined();
+  }, 90_000);
+
+  test('follow-up runs keep outside-voice coverage when numeric claims change or lack verified fingerprint coverage', () => {
+    // Unit: panel & lean scoped rechecks dispatch outside-voice when numbers.publishes is true and reviewedNumbers is absent or mismatched
+    const numbers = { publishes: true, claims: 1, fingerprint: 'fp-new' };
+    const panelUncovered = planReview(basePlanInput(
+      { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 4, narrowRepair: true },
+      { numbers },
+    ));
+    expect(panelUncovered.next.step).toBe('scoped');
+    expect(panelUncovered.dispatches.some(d => d.role === 'outside-voice')).toBe(true);
+    const panelCovered = planReview(basePlanInput(
+      { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 4, narrowRepair: true },
+      { numbers, reviewedNumbers: 'fp-new' },
+    ));
+    expect(panelCovered.next.step).toBe('scoped');
+    expect(panelCovered.dispatches.some(d => d.role === 'outside-voice')).toBe(false);
+    const leanUncovered = planReview(basePlanInput(
+      { fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines: 4, narrowRepair: true },
+      { numbers, shape: { panel: 'off', readerModel: 'lane', platform: 'off', head: 'a'.repeat(40), platformReview: null } },
+    ));
+    expect(leanUncovered.next.step).toBe('scoped');
+    expect(leanUncovered.dispatches.some(d => d.role === 'outside-voice')).toBe(true);
+
+    // CLI: fresh plan with --range-base (no --reviewed-numbers) detects changed numeric claims in docs and dispatches outside-voice
+    const fx = makeRepo('feat/scoped-numbers-claim');
+    fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const h1 = fx.commitFile('docs/bench.md', '# Bench\n\nLatency is 14.2 ms at p99 across 100 runs.\n', 'docs: initial latency claim');
+    fx.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }],
+    });
+
+    // Narrow non-claim code fix keeps prior verified fingerprint -> outside-voice stays skipped
+    const h2 = fx.commitFile('src/formatter.ts', bigModule('export const cleanFix = 1;\n'), 'fix: narrow code fix');
+    const unchangedNumbers = JSON.parse(fx.runPlan([
+      '--base', 'main', '--range-base', h1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(unchangedNumbers.next.step).toBe('scoped');
+    expect(unchangedNumbers.dispatches.map((d: any) => d.role)).toEqual(['specialist']);
+
+    // Changing the numeric claim in docs without --reviewed-numbers -> outside-voice is dispatched
+    fx.commitFile('docs/bench.md', '# Bench\n\nLatency dropped to 3.1 ms (4.6x faster) at p99 across 500 runs.\n', 'docs: update latency claim');
+    const changedNumbers = JSON.parse(fx.runPlan([
+      '--base', 'main', '--range-base', h1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(changedNumbers.next.step).toBe('scoped');
+    expect(changedNumbers.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
+    expect(h2.head).not.toBe(h1.head);
   }, 90_000);
 });

@@ -586,15 +586,18 @@ function runPlan(context: string, base: string, tail: string[], json: boolean) {
     const reason = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 'timeout' : r.signal ? 'signal' : 'spawn';
     return `${r.stderr ?? ''}${resultLine(context, 'REVIEW_PLAN_STOPPED', `step="gstack-review-plan --base ${base}${json ? ' --json' : ''}" reason=${reason} timeout_ms=${timeoutMs} signal=${r.signal ?? 'none'}`)}`;
   };
+  const planEnv = context === 'gstack-review-dispatch pass'
+    ? { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1', GSTACK_REVIEW_DISPATCH_PASS: '1' }
+    : { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' };
   if (!json || tail.includes('--json-out')) {
-    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, ...(json ? ['--json'] : [])], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
+    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, ...(json ? ['--json'] : [])], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: planEnv });
     if (r.status !== null || (!r.signal && !r.error)) return { ...r, stopLine: undefined };
     return { ...r, stopLine: stopFor(r) };
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-plan-json-'));
   try {
     const jsonFile = path.join(dir, 'plan.json');
-    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, '--json', '--json-out', jsonFile], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GSTACK_REVIEW_PLAN_BOUNDED: '1' } });
+    const r = runScriptSync(path.join(ROOT, 'bin', 'gstack-review-plan'), ['--base', base, ...tail, '--json', '--json-out', jsonFile], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: planEnv });
     if (r.status !== null || (!r.signal && !r.error)) {
       if (r.status === 0 && fs.existsSync(jsonFile)) return { ...r, stdout: fs.readFileSync(jsonFile, 'utf8'), stopLine: undefined };
       return { ...r, stopLine: undefined };

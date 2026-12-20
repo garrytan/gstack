@@ -51,7 +51,7 @@ import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
 import { evaluateDispatchGate, readBranchRoundSummary, type DispatchGateResult } from '../lib/branch-review-rounds';
-import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
+import { evaluateStatelessContinuationPolicy, resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { evaluateTaskContinuity, formatTaskContinuityLine, scanLogVoicesAndClosed } from '../lib/review-task-continuity';
 import { resolveStateRoot } from '../lib/state-root';
 import { isPersistedRollbackActive } from '../lib/review-convergence-log';
@@ -268,6 +268,7 @@ function main(): number {
   let own: string | null = null;
   let narrowRepair = false;
   let narrowVoicesCovered = false;
+  let recoveredReviewedNumbers: string | undefined;
   if (rangeBase) {
     const unread = (error: string) => ({ base: rangeBase, runtime_lines: null, error });
     const resolved = git(['rev-parse', '--verify', '--quiet', `${rangeBase}^{commit}`])?.trim();
@@ -316,11 +317,14 @@ function main(): number {
           && reviewedAtRangeBase
           && (rangeVoicesDone || priorRoundResolved || postRound2)
           && !postReview
+          && !has('--read-only')
+          && !(resolveReviewCapMode(process.env).mode === 'fixed2' && postRound2)
           && !has('--blocking-open')
           && !has('--touched-gate')
           && !has('--critical-found')
           && !has('--force')
           && floor !== 'full'
+          && declared.length === 0
           && range.class !== 'gate'
           && range.risk.length === 0
           && commit.deleted.length === 0
@@ -333,6 +337,10 @@ function main(): number {
         ) {
           narrowRepair = true;
           narrowVoicesCovered = rangeVoicesDone;
+          if (priorRangeVoices.outsideVoice && !flag('--reviewed-numbers') && resolvedBase) {
+            const priorCommit = collectCommit(root, resolvedBase, resolved);
+            if (!priorCommit.errors.length) recoveredReviewedNumbers = scanNumbers(kept(priorCommit.added)).fingerprint;
+          }
         }
       }
     }
@@ -344,7 +352,7 @@ function main(): number {
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || (narrowRepair && narrowVoicesCovered), reviewedNumbers: flag('--reviewed-numbers'),
+    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || (narrowRepair && narrowVoicesCovered), reviewedNumbers: flag('--reviewed-numbers') ?? recoveredReviewedNumbers,
   };
   const planHistoryInput: History = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, ...(narrowRepair ? { narrowRepair: true } : {}) };
   let plan = planReview({
@@ -421,6 +429,7 @@ function main(): number {
     plan.next = { ...plan.next, reason: `${plan.next.reason} (continuity fail-closed: ${taskContinuity.reason})` };
   } else if (
     branchSummary
+    && !(process.env.GSTACK_REVIEW_DISPATCH_PASS === '1' && branchSummary.rounds >= branchSummary.cap)
     && branchSummary.unresolved_blockers.length === 0
     && !branchSummary.revision.dirty
     && branchSummary.revision.wtree === branchSummary.revision.tree
@@ -434,6 +443,7 @@ function main(): number {
     && !has('--fixed-below')
     && !has('--touched-gate')
     && floor !== 'full'
+    && declared.length === 0
     && (plan.next.step === 'full' || plan.next.step === 'voices')
   ) {
     const headLower = head.toLowerCase();
@@ -522,14 +532,6 @@ function main(): number {
       } else if (!sameNeedsVoices) {
         plan.next = { step: 'targeted', reason: `${verifiedReuse.reason} (targeted reader still required)` };
         plan.dispatches = targetedDispatches;
-      } else {
-        const keptVoices = plan.dispatches.filter(d => (sameNeedsNative && d.role === 'adversarial-native') || (sameNeedsOutside && d.role === 'outside-voice'));
-        const voiceCoversClasses = keptVoices.some(d => (d.classes?.length ?? 0) > 0);
-        plan.next = { step: 'voices', reason: `${verifiedReuse.reason} (Step 11 voices${targetedDispatches.length > 0 ? ' + targeted reader' : ''} still required)` };
-        plan.dispatches = [
-          ...keptVoices,
-          ...(explicitTargeted.length > 0 ? explicitTargeted : (!voiceCoversClasses ? synthTargeted : [])),
-        ];
       }
     }
   }
