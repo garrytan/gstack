@@ -699,8 +699,14 @@ describe('capy skill: vendored text and support file', () => {
     for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report', 'upgrade skipped:', 'pass: {']) {
       expect(text, token).toContain(token);
     }
+    const step1 = text.match(/^1\. .+$/m)?.[0] ?? '';
+    expect(step1).toMatch(/UX\/UI\/design/i);
+    expect(step1).toMatch(/threads, subagents/i);
+    expect(step1).toMatch(/cross-family outside voice/i);
+    expect(step1).toMatch(/eval/i);
     const step2 = text.match(/^2\. .+$/m)?.[0] ?? '';
     expect(step2).toContain('upgrade skipped:');
+    expect(step2).toMatch(/floor=.*report it/i);
     const named = [...text.matchAll(/\b(?:bin\/)?(gstack-[a-z0-9-]+)\b/g)].filter(m => m[0].startsWith('bin/') || text[m.index! - 1] !== '/').map(m => m[1]).filter(n => n !== 'gstack-capy-skill');
     const missing = [...new Set(named)].filter(n => !fs.existsSync(path.join(REPO, 'bin', n)) && n !== 'gstack-pregate');
     expect(missing).toEqual([]);
