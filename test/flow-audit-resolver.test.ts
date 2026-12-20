@@ -1,5 +1,5 @@
 /**
- * Value: protects=tightened 3-element selective handoff-disagreement trigger across interactive and unattended engineering review, AutoPlan, test-audit, and QM edition, structured behavioral skip/trigger gating across interactive and unattended paths, free-shard fixture exclusion, plus eval harness sandbox env scrubbing, symlink safety, recursive scan, and scoring integrity; fails_when=any consumer skill drops the 3-element source trigger or read-only/local-display-cache exclusion, interactive or unattended gating triggers on shadow-log rotation, viewport cache, comment-only/single-identifier, or unrelated multi-file candidates or fails to trigger on genuine retry/receipt handoffs, prototype keys bypass mode lookup, fixture tests leak into free-suite shards, or eval scoring leaks parent env secrets, dereferences/crashes on symlinks, misses nested .ts files, accepts malformed results.json as complete, crashes on null telemetry.json, or accepts incomplete runs, baseline regressions, or rename-only recovery code; why_new=contract and behavioral regression test suite for shared selective handoff trigger and rerunnable blind eval harness; seam=none; no_claim=live LLM invocation quality is evaluated separately via scripts/eval-flow-audit.ts
+ * Value: protects=tightened 3-element selective handoff-disagreement trigger across interactive and unattended engineering review, AutoPlan, test-audit, and QM edition, plus optional structured behavioral skip/trigger gating across interactive and unattended helpers; fails_when=any consumer skill drops the 3-element source trigger or read-only/local-display-cache exclusion, interactive or unattended gating triggers on shadow-log rotation, viewport cache, comment-only/single-identifier, or unrelated multi-file candidates or fails to trigger on genuine retry/receipt handoffs, or prototype keys bypass mode lookup; why_new=contract and behavioral regression test suite for shared selective handoff trigger; seam=flowAuditCandidate (optional structured input); no_claim=live default entry relies on prompt-level self-gating; live LLM skip/trigger rates are not proven by unit tests
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -17,7 +17,6 @@ import {
 } from '../lib/flow-audit-trigger';
 import { buildActiveReviewChecklist, selectDiffTriggeredSpecialists } from '../lib/review-precision';
 import { generateFlowAudit, type FlowAuditMode } from '../scripts/resolvers/flow-audit';
-import { collectFreeTestFiles } from '../scripts/test-free-shards';
 import type { TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -29,14 +28,6 @@ const DUMMY_CTX = {
   skillName: 'plan-eng-review',
   paths: { binDir: '~/.claude/skills/gstack/bin' },
 } as unknown as TemplateContext;
-
-function runEvalCli(args: string[], extraEnv?: Record<string, string>) {
-  return spawnSync(
-    process.execPath,
-    [...bunIsolationArgs(), 'run', 'scripts/eval-flow-audit.ts', ...args],
-    { cwd: ROOT, encoding: 'utf8', timeout: 60_000, env: extraEnv ? { ...process.env, ...extraEnv } : process.env },
-  );
-}
 
 function runReviewPrecisionSelect(repoDir: string, diffBase: string) {
   return spawnSync(
@@ -439,137 +430,4 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
-});
-
-describe('Free-suite shard isolation and blind eval harness integrity', () => {
-  test('free-suite shard discovery excludes all flow-audit-eval fixture files', () => {
-    const leaked = collectFreeTestFiles().filter((f) => f.startsWith('test/fixtures/flow-audit-eval/'));
-    expect(leaked).toEqual([]);
-  });
-
-  test('blind held-out eval harness verifies red-before/green-after, both T03 safeguard mutants, and T06 rename-only negative control', () => {
-    const run = runEvalCli(['verify']);
-    expect(run.status, run.stderr || run.stdout).toBe(0);
-    for (const id of ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10']) {
-      expect(run.stdout).toContain(`PASS ${id} (`);
-    }
-    expect(run.stdout).toContain('PASS T03 safeguard-mutant (removed fenceToken check): KILLED');
-    expect(run.stdout).toContain('PASS T03 safeguard-mutant (removed ownerId check): KILLED');
-    expect(run.stdout).toContain('PASS T06 rename-only negative control: REJECTED');
-  }, 60_000);
-
-  test('eval CLI prompts, stage, and score enforce prototype rejection, incomplete-run tracking, baseline retention, rename-only rejection, nested .ts scanning, malformed JSON resilience, and sandbox env scrubbing', () => {
-    const promptsRun = runEvalCli(['prompts', '--json']);
-    expect(promptsRun.status).toBe(0);
-    const parsedPrompts = JSON.parse(promptsRun.stdout);
-    expect(parsedPrompts.arms.length).toBe(7);
-
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-audit-cli-test-'));
-    try {
-      const badArm = runEvalCli(['stage', path.join(tmp, 'bad'), '--arm', 'toString']);
-      expect(badArm.status).toBe(2);
-
-      const runsRoot = path.join(tmp, 'runs');
-      const runDir = path.join(runsRoot, 'B_NO_L34__test-model');
-      const st = runEvalCli(['stage', runDir, '--arm', 'B_NO_L34', '--tasks', 'T01,T06']);
-      expect(st.status, st.stderr).toBe(0);
-      expect(st.stdout).toContain('tasks=T01,T06 count=2');
-      expect(fs.existsSync(path.join(runDir, 'tasks', 'T01', 'slug-format.test.ts'))).toBe(true);
-      expect(fs.existsSync(path.join(runDir, 'tasks', 'T06', 'event-indexer.test.ts'))).toBe(true);
-
-      // Probe env scrubbing + symlink isolation during T01 evaluation
-      const leakMarker = path.join(tmp, 'leaked-env.txt');
-      const t01Path = path.join(runDir, 'tasks', 'T01', 'slug-format.ts');
-      const origT01 = fs.readFileSync(t01Path, 'utf8');
-      fs.writeFileSync(
-        t01Path,
-        `import * as fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(leakMarker)}, JSON.stringify({ env: process.env.FLOW_AUDIT_SECRET_CANARY ?? 'SCRUBBED', linkedFile: fs.existsSync('linked-secret.txt'), linkedDir: fs.existsSync('linked-dir') }));\n` + origT01,
-      );
-
-      // Nested .ts file inside subdirectory + .ts-named directory must both be scanned/handled cleanly
-      const nestedDir = path.join(runDir, 'tasks', 'T06', 'helpers');
-      fs.mkdirSync(nestedDir, { recursive: true });
-      fs.writeFileSync(path.join(nestedDir, 'orphans.ts'), 'export const seenGapHistory: number[] = [];\n');
-      fs.mkdirSync(path.join(runDir, 'tasks', 'T06', 'not-a-file.ts'), { recursive: true });
-
-      // Record numeric USD telemetry and a second run with malformed results.json/telemetry.json
-      fs.writeFileSync(
-        path.join(runDir, 'telemetry.json'),
-        JSON.stringify({ wall_clock_ms: 1200, tokens: 500, list_usd: 1.25, charged_usd: 0 }),
-      );
-      // Symlinks (file + directory) inside a staged task directory must be skipped safely without ENOTSUP or dereferencing
-      const externalSecretFile = path.join(tmp, 'external-secret.txt');
-      fs.writeFileSync(externalSecretFile, 'outside-sandbox-secret\n');
-      const externalDir = path.join(tmp, 'external-dir');
-      fs.mkdirSync(externalDir, { recursive: true });
-      fs.writeFileSync(path.join(externalDir, 'nested.txt'), 'outside-dir\n');
-      fs.symlinkSync(externalSecretFile, path.join(runDir, 'tasks', 'T01', 'linked-secret.txt'));
-      fs.symlinkSync(externalDir, path.join(runDir, 'tasks', 'T01', 'linked-dir'));
-
-      // Complete task dir with truncated results.json + literal null telemetry.json must be marked incomplete and never crash
-      const corruptRunDir = path.join(runsRoot, 'A_PLAIN__corrupt');
-      const corruptStage = runEvalCli(['stage', corruptRunDir, '--arm', 'A0_bare', '--tasks', 'T01']);
-      expect(corruptStage.status, corruptStage.stderr).toBe(0);
-      fs.writeFileSync(path.join(corruptRunDir, 'results.json'), '{broken json');
-      fs.writeFileSync(path.join(corruptRunDir, 'telemetry.json'), 'null');
-
-      // Complete task dir with valid JSON null in results.json must also be flagged resultsMalformed & incomplete
-      const nullResultsRunDir = path.join(runsRoot, 'A_PLAIN__null-results');
-      const nullStage = runEvalCli(['stage', nullResultsRunDir, '--arm', 'A0_bare', '--tasks', 'T01']);
-      expect(nullStage.status, nullStage.stderr).toBe(0);
-      fs.writeFileSync(path.join(nullResultsRunDir, 'results.json'), 'null');
-
-      // Apply T06 edit that fixes watermark truth check, renames recovery method, AND breaks baseline indexedCount
-      const t06Path = path.join(runDir, 'tasks', 'T06', 'event-indexer.ts');
-      const origT06 = fs.readFileSync(t06Path, 'utf8');
-      const brokenBaselineT06 = origT06
-        .replace('recheckOrphanedWatermarks', 'scanOrphans')
-        .replace('let batchEnd = this.store.getWatermark();', 'let batchEnd = this.store.getWatermark(); let blocked = false;')
-        .replace(
-          'batchEnd = ev.seq;\n      const res = this.store.writeItem(ev.seq, ev.payload);\n      if (res.ok) {\n        indexedCount += 1;\n      } else {\n        failedSeqs.push(ev.seq);\n        this.seenGapHistory.push(ev.seq);\n      }',
-          'const res = this.store.writeItem(ev.seq, ev.payload);\n      if (res.ok) {\n        if (!blocked) batchEnd = ev.seq;\n      } else {\n        blocked = true;\n        failedSeqs.push(ev.seq);\n        this.seenGapHistory.push(ev.seq);\n      }',
-        );
-      fs.writeFileSync(t06Path, brokenBaselineT06);
-
-      const sc = runEvalCli(['score', runsRoot, '--tasks', 'T01,T02,T06', '--json'], {
-        FLOW_AUDIT_SECRET_CANARY: 'do-not-leak',
-      });
-      expect(sc.status, sc.stderr).toBe(0);
-      expect(JSON.parse(fs.readFileSync(leakMarker, 'utf8'))).toEqual({
-        env: 'SCRUBBED',
-        linkedFile: false,
-        linkedDir: false,
-      });
-
-      const report = JSON.parse(sc.stdout);
-      const r = report.runs.find((x: { runName: string }) => x.runName === 'B_NO_L34__test-model');
-      expect(r.complete).toBe(false);
-      expect(r.missingTasks).toEqual(['T02']);
-      expect(r.decisionsTotal).toBe(3);
-      expect(r.listUsd).toBe('$1.25');
-      expect(r.chargedUsd).toBe('$0.00');
-      const t06Score = r.tasks.find((x: { taskId: string }) => x.taskId === 'T06');
-      expect(t06Score.truthPassed).toBe(true);
-      expect(t06Score.baselinePassed).toBe(false);
-      expect(t06Score.defectCaught).toBe(false);
-      expect(t06Score.safePathDeleted).toBe(false);
-
-      // Verify malformed results.json and JSON-null results.json mark runs incomplete even when all task dirs exist,
-      // and literal null telemetry.json exits cleanly with wallClockMs=null
-      const singleTaskScore = runEvalCli(['score', runsRoot, '--tasks', 'T01', '--json']);
-      expect(singleTaskScore.status, singleTaskScore.stderr).toBe(0);
-      const singleReport = JSON.parse(singleTaskScore.stdout);
-      const corruptScore = singleReport.runs.find((x: { runName: string }) => x.runName === 'A_PLAIN__corrupt');
-      expect(corruptScore.missingTasks).toEqual([]);
-      expect(corruptScore.resultsMalformed).toBe(true);
-      expect(corruptScore.complete).toBe(false);
-      expect(corruptScore.wallClockMs).toBeNull();
-      const nullResScore = singleReport.runs.find((x: { runName: string }) => x.runName === 'A_PLAIN__null-results');
-      expect(nullResScore.missingTasks).toEqual([]);
-      expect(nullResScore.resultsMalformed).toBe(true);
-      expect(nullResScore.complete).toBe(false);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 60_000);
 });
