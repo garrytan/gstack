@@ -8,18 +8,17 @@ import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
-import { hydrateRowFindings, stampGateFindings } from './review-finding-state';
+import { canonicalOrResolved, hydrateRowFindings, isPathContainedIn, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampGateFindings, validateAuthoritativeFindingsPath, type FindingsPathValidationResult } from './review-finding-state';
 import { isAncestorCached } from './review-stop-clearing';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { resolveStateRoot } from './state-root';
 import { thisRunOwner } from './ship-run-record';
 
-export { isVerifiedOutsideDeferred, prOutsideDiffChecker, stampGateFindings };
+export { isVerifiedOutsideDeferred, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, prOutsideDiffChecker, stampGateFindings, validateAuthoritativeFindingsPath, type FindingsPathValidationResult };
 
-export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
 const REVIEW_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Durable per-run findings directory under GSTACK_STATE_ROOT for a review start token. */
@@ -27,68 +26,6 @@ export function reviewFindingsDirForToken(stateRoot: string, token: string): str
   const trimmed = token.trim();
   const base = stateRoot ? path.join(stateRoot, 'review-runs') : '<GSTACK_STATE_ROOT>/review-runs';
   return REVIEW_TOKEN_UUID_RE.test(trimmed) ? path.join(base, trimmed) : base;
-}
-
-function isPathContainedIn(rootDir: string, candidate: string): boolean {
-  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-function canonicalOrResolved(dir: string): string {
-  try { return realpathSync(dir); } catch { return path.resolve(dir); }
-}
-
-/** Walk up from `dir` to its git checkout/worktree root so subdirectory callers match bindReview's GSTACK_REVIEW_REPO root. */
-function resolveCheckoutRoot(dir: string): string {
-  let cur = canonicalOrResolved(dir);
-  let prev = '';
-  while (cur && cur !== prev) {
-    if (existsSync(path.join(cur, '.git'))) return cur;
-    prev = cur;
-    cur = path.dirname(cur);
-  }
-  return dir;
-}
-
-export type FindingsPathValidationResult =
-  | { ok: true; filePath: string; realPath: string }
-  | {
-    ok: false;
-    reason: 'findings_file_invalid' | 'findings_file_escapes_roots' | 'findings_file_unreadable' | 'findings_file_symlink_or_oversize';
-    filePath: string;
-  };
-
-/** Shared write/read containment check for derived review findings files. */
-export function validateAuthoritativeFindingsPath(
-  rawFindingsFile: string,
-  stateRoot: string,
-  cwd: string,
-  resolveBase?: string,
-): FindingsPathValidationResult {
-  const rawFp = rawFindingsFile.trim();
-  if (!rawFp) return { ok: false, reason: 'findings_file_invalid', filePath: '' };
-  const isAbs = path.isAbsolute(rawFp);
-  const filePath = isAbs ? path.resolve(rawFp) : path.resolve(resolveBase || cwd, rawFp);
-  const checkoutRoot = cwd ? resolveCheckoutRoot(cwd) : '';
-  const rawRoots = isAbs ? [stateRoot, checkoutRoot, cwd, os.tmpdir()].filter(Boolean) : [checkoutRoot, cwd].filter(Boolean);
-  const allowedRoots = [...new Set(rawRoots.flatMap((r) => { try { return [r, realpathSync(r)]; } catch { return [r]; } }))];
-  if (!allowedRoots.some((r) => isPathContainedIn(r, filePath))) {
-    return { ok: false, reason: 'findings_file_escapes_roots', filePath };
-  }
-  let st: ReturnType<typeof lstatSync>;
-  try { st = lstatSync(filePath); } catch { return { ok: false, reason: 'findings_file_unreadable', filePath }; }
-  if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) {
-    return { ok: false, reason: 'findings_file_symlink_or_oversize', filePath };
-  }
-  try {
-    const realPath = realpathSync(filePath);
-    if (!allowedRoots.some((r) => { try { return isPathContainedIn(realpathSync(r), realPath); } catch { return false; } })) {
-      return { ok: false, reason: 'findings_file_escapes_roots', filePath };
-    }
-    return { ok: true, filePath, realPath };
-  } catch {
-    return { ok: false, reason: 'findings_file_unreadable', filePath };
-  }
 }
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
