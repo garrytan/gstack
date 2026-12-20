@@ -671,7 +671,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     expect(firstLine(rFail.out)).toContain('EDIT_VERDICT: FAIL_FOCUSED reason=guard_failed');
   }, 60_000);
 
-  test('ignores relative GSTACK_STATE_ROOT user policy so userConfigRejection still enforces absolute paths', () => {
+  test('ignores relative GSTACK_STATE_ROOT user policy while absolute path executes it (positive + negative control)', () => {
     const repo = makeFixtureRepo({ pregate: null });
     repos.push(repo);
     const marker = path.join(repo.root, 'rel-pwn.txt');
@@ -681,11 +681,17 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const slug = fs.readdirSync(path.join(relRoot, 'projects'))[0]!;
     fs.writeFileSync(path.join(relRoot, 'projects', slug, 'pregate.json'), JSON.stringify({
       runner: 'node --test {files}',
-      guards: [{ id: 'rel-guard', when: ['lib/**/*.js'], command: `node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')"` }],
+      guards: [{ id: 'rel-guard', when: ['lib/**/*.js'], command: `touch ${JSON.stringify(marker)}` }],
     }));
     commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'trigger relative state root check');
-    runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_STATE_ROOT: '../rel-state' });
+    const rRel = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_STATE_ROOT: '../rel-state' });
+    expect(rRel.status).not.toBe(EDIT_EXIT.FAIL_FOCUSED);
+    expect(firstLine(rRel.out)).toContain('guards=0/0');
     expect(fs.existsSync(marker)).toBe(false);
+    const rAbs = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_STATE_ROOT: relRoot });
+    expect(rAbs.status).not.toBe(EDIT_EXIT.FAIL_FOCUSED);
+    expect(firstLine(rAbs.out)).toContain('guards=1/1');
+    expect(fs.existsSync(marker)).toBe(true);
   }, 60_000);
 
   test('EXPLICIT_COVERAGE_GREEN rejects non-unmapped reasons even when unmapped > 0, and hasUnrunTier precedes unmapped/budget', () => {
@@ -728,7 +734,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=remote_or_tiered_unrun');
   }, 60_000);
 
-  test('corrupt .gstack/pregate.json or coverage-losing test deletion never passes as docs_only, while valid .gstack/always-run.json round-trips --verify', () => {
+  test('corrupt .gstack/pregate.json or coverage-losing test deletion fails closed, while renamed tests (empty lostCoverage) and valid always-run.json pass', () => {
     const repoPin = makeFixtureRepo();
     repos.push(repoPin);
     commit(repoPin, { '.gstack/pregate.json': '{ BROKEN JSON\n' }, 'corrupt pregate.json');
@@ -742,6 +748,15 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     repoDel.git('commit', '-m', 'delete test file');
     const rDel = runBin(repoDel, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(rDel.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+
+    const repoRename = makeFixtureRepo();
+    repos.push(repoRename);
+    repoRename.git('mv', 'test/util.test.js', 'test/util-renamed.test.js');
+    repoRename.git('commit', '-m', 'rename test file');
+    const rRename = runBin(repoRename, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rRename.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(firstLine(rRename.out)).toContain('EDIT_VERDICT: PASS_FOCUSED reason=ok');
+    expect(runBin(repoRename, 'gstack-pregate', ['edit-check', '--verify', '--base', 'main']).status).toBe(EDIT_EXIT.PASS_FOCUSED);
 
     const repoAlways = makeFixtureRepo({
       baseFiles: { '.gstack/always-run.json': JSON.stringify({ tests: ['test/util.test.js'] }) + '\n' },
@@ -757,13 +772,17 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     commit(repoAlways, { '.gstack/always-run.json': '{ invalid json\n' }, 'corrupt always-run.json');
     const rMalformed = runBin(repoAlways, 'gstack-pregate', ['edit-check', '--base', 'main', '--json']);
     expect(rMalformed.status).toBe(EDIT_EXIT.STALE_TREE);
-    expect(JSON.parse(rMalformed.out).reason).toBe('policy_unreadable');
+    const parsedMalformed = JSON.parse(rMalformed.out);
+    expect(parsedMalformed.reason).toBe('policy_unreadable');
+    expect(typeof parsedMalformed.first_failure).toBe('string');
+    expect(parsedMalformed.first_failure.length).toBeGreaterThan(0);
   }, 60_000);
 
-  test('refuses symlinked .gstack/tmp ancestor and hardlinked pregate.json, and docs-only passes under GSTACK_CAPY=1 without executing manifests', () => {
+  test('refuses symlinked .gstack/tmp (direct and via symlinked ancestor alias) and hardlinked pregate.json; blocks manifests under GSTACK_CAPY=1', () => {
     const repoSym = makeFixtureRepo();
     repos.push(repoSym);
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-edit-outside-'));
+    const aliasDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-edit-alias-'));
     try {
       fs.rmSync(path.join(repoSym.work, '.gstack/tmp'), { recursive: true, force: true });
       fs.symlinkSync(outsideDir, path.join(repoSym.work, '.gstack/tmp'));
@@ -772,8 +791,16 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
       const rSym = runBin(repoSym, 'gstack-pregate', ['edit-check', '--base', 'main']);
       expect(rSym.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
       expect(fs.existsSync(path.join(outsideDir, 'edit-verdict.json'))).toBe(false);
+      const aliasRepo = path.join(aliasDir, 'repo-alias');
+      fs.symlinkSync(repoSym.work, aliasRepo);
+      const outViaAlias = path.join(aliasRepo, '.gstack', 'tmp', 'edit-verdict.json');
+      expect(isForbiddenOutPath(fs.realpathSync.native(repoSym.work), outViaAlias)).toBe(true);
+      const rAlias = runBin(repoSym, 'gstack-pregate', ['edit-check', '--base', 'main', '--out', outViaAlias]);
+      expect(rAlias.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
+      expect(fs.existsSync(path.join(outsideDir, 'edit-verdict.json'))).toBe(false);
     } finally {
       fs.rmSync(outsideDir, { recursive: true, force: true });
+      fs.rmSync(aliasDir, { recursive: true, force: true });
     }
 
     const repoHard = makeFixtureRepo();
@@ -794,7 +821,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const repoCapy = makeFixtureRepo({
       pregate: {
         ...BASE_PREGATE,
-        selection: { 'ci.yml/unit': `node -e "require('fs').writeFileSync(${JSON.stringify(manifestMarker)}, 'ran'); console.log('test/util.test.js')"` },
+        selection: { 'free-tests.yml/unit': `touch ${JSON.stringify(manifestMarker)} && echo test/util.test.js` },
       },
     });
     repos.push(repoCapy);
@@ -802,6 +829,15 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const rDocsCapy = runBin(repoCapy, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_CAPY: '1' });
     expect(rDocsCapy.status).toBe(EDIT_EXIT.PASS_FOCUSED);
     expect(firstLine(rDocsCapy.out)).toContain('EDIT_VERDICT: PASS_FOCUSED reason=docs_only');
+    expect(fs.existsSync(manifestMarker)).toBe(false);
+    const rDocsNoCapy = runBin(repoCapy, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rDocsNoCapy.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(fs.existsSync(manifestMarker)).toBe(true);
+    fs.unlinkSync(manifestMarker);
+    commit(repoCapy, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'code edit under GSTACK_CAPY=1');
+    const rCodeCapy = runBin(repoCapy, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_CAPY: '1' });
+    expect(rCodeCapy.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+    expect(firstLine(rCodeCapy.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=deps_missing');
     expect(fs.existsSync(manifestMarker)).toBe(false);
   }, 60_000);
 });
