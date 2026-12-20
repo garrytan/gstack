@@ -897,4 +897,86 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       expect(ledgerBlockers(ledger)).toHaveLength(1);
     }
   });
+
+  test('regression: heading+Classification boundaries, non-bold repeated keys, closing headings, extensionless bin/ loci, and pushed META floors', () => {
+    // 1. Severity-word numbered heading + Classification must split a later post-blank Classification and attach located prose
+    expect(parseFindings('adversarial-native', [
+      '### 1. High-impact auth bypass',
+      '**Classification:** FIXABLE',
+      '**Location:** `src/a.ts:1`',
+      '',
+      '**Classification:** FIXABLE',
+      '**Location:** `src/b.ts:2`',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    expect(parseFindings('adversarial-native', [
+      '### 1. High-frequency cache miss',
+      '**Classification:** FIXABLE',
+      'In `src/c.ts:8`, cache key misses on trailing space. Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['Low', true],
+    ]);
+
+    // 2. Non-bold repeated Location keys and adjacent located prose without blank lines must split
+    for (const sep of ['Location: `src/b.ts:2`', '*Location:* `src/b.ts:2`', '__Location:__ `src/b.ts:2`', 'In `src/b.ts:2`, nit.']) {
+      const found = parseFindings('adversarial-native', [
+        '**Classification:** FIXABLE',
+        '**Location:** `src/a.ts:1`',
+        sep,
+        'Severity: Low, Blocks: no',
+      ].join('\n'), true);
+      expect([sep, found.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([
+        sep,
+        [['CRITICAL', false], ['Low', true]],
+      ]);
+    }
+
+    // 3. Post-blank bold closing headings (Summary/Notes/Verification/Recommendation) must not absorb into an unclosed blocker
+    for (const tail of [
+      '**Summary:**\nNit. Severity: Low, Blocks: no',
+      '**Notes:**\nSeverity: Low, Blocks: no',
+      '**Verification:**\nTests pass. Severity: Low, Blocks: no',
+      '**Recommendation:** Ship. Severity: Low, Blocks: no',
+    ]) {
+      const found = parseFindings('adversarial-native', [
+        '**Classification:** FIXABLE',
+        '**Location:** `src/a.ts:1`',
+        '',
+        tail,
+      ].join('\n'), true);
+      expect([tail, found[0]?.label, statesNoBlocks(found[0]?.raw ?? '')]).toEqual([tail, 'CRITICAL', false]);
+    }
+
+    // 4. Extensionless bin/ paths split across blank lines via PATH_LOCUS
+    expect(parseFindings('adversarial-native', [
+      '**Classification:** FIXABLE',
+      '**Problem:** Bug in `bin/gstack-a:1`.',
+      '',
+      '**Location:** `bin/gstack-b:2`',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    // 5. Pushed Blocks+Severity row keeps its severity floor against trailing Severity, and Blocks: yes rejects inline Blocks: no
+    expect(parseFindings('codex', [
+      '1. Bug `src/a.ts:1`',
+      'Blocks: maybe, Severity: Critical',
+      'Severity: Low',
+    ].join('\n'), true).map(f => f.label)).toEqual(['Critical', 'Low']);
+
+    expect(parseFindings('codex', [
+      'Classification: INVESTIGATE',
+      'Blocks: yes',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+  });
 });
