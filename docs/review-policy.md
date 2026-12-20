@@ -134,6 +134,13 @@ incomplete coverage, which blocks until the reviewer is rerun.
    range, or a commit the gate scan tags there (a `[skip ci]` message), still
    stops. Any other code edit after review costs the next round.
 
+<a id="convergence-and-rethink"></a>
+### Convergence and rethink
+
+This guidance applies to both pre-PR and post-PR review-fix loops and is strictly advisory (it adds no round counter, ledger, form, or hard stop, and never waives the blocking floor or safety checks):
+
+As fixes converge, narrow rechecks to the fix and affected behavior. If the same root cause recurs AND fixes keep adding exceptions (often visible by rounds 4–6), stop patching: trace the failing cases and simplify or replace the design while keeping regression tests. Past ten, challenge the design unless concrete risks are shrinking; a count alone never forces another review, rewrite, or merge.
+
 <a id="rounds-per-pull-request"></a>
 ### Rounds per pull request (R51, GST-2673)
 
