@@ -26,6 +26,7 @@ import { EMPTY_LIST_SHA256, recordedList, reviewExclude, type ActiveExclusion, t
 import { FRAGMENT_README, MAX_FRAGMENT_BYTES, parseFragment } from './changelog-fragments';
 import { scan } from './redact-engine';
 import { SHIP_POLICY_PATH, isUnavailable, matchesAny, type ShipPolicy } from './ship-policy';
+import { isDeniedFragmentFilename } from './ship-policy-docs-only';
 import { loadPolicyAt } from './ship-policy-at';
 import { classifyPath, depthOfCommitInput, gateScanNeeded, isAgentProse, isGatePath, platformFits, scanNumbers, type Depth } from './review-depth';
 import { AGENT_SKILL_PROMPT_PATH, AUTH_PATH_PREFIXES, AUTH_PATH_TOKENS, DOC_SECRET_LINE, MONEY_PATH_TOKENS, NON_MONEY_LEDGER_QUALIFIERS, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, isMoneyPath, matchRisk, tokens, usdMoney, type RiskClass } from './review-risk';
@@ -711,6 +712,7 @@ function lineHasDocsClaim(line: string): boolean {
   return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));
 }
 export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
+  /(^|\/)\.[^/]+\//,
   /(^|\/)\.gitleaks[^/]*$/i,
   /(^|\/)\.trufflehog[^/]*$/i,
   /(^|\/)\.secretlint[^/]*$/i,
@@ -718,13 +720,19 @@ export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
   /(^|\/)\.secrets\.baseline$/i,
   /(^|\/)\.github\/workflows\//i,
   /(^|\/)\.gstack\/(?:ship-policy|pregate|generated|always-run)\.json$/i,
-  /(^|\/)(?:[^/]*-)?(?:SKILL|AGENTS|CLAUDE|DRIVER|ETHOS|CREW)\.md(?:\.tmpl)?$/i,
-  /(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i,
+  /(^|\/)(?:SKILL|AGENTS|CLAUDE|GEMINI|SOUL|DRIVER|ETHOS|CREW)\.md(?:\.tmpl)?$/i,
+  /(^|\/)[^/]+-(?:SKILL|AGENTS|CLAUDE|GEMINI|DRIVER|ETHOS|CREW)\.md(?:\.tmpl)?$/,
+  /(^|\/)(?:sections|specialists|prompts?|templates|references|skills)\//i,
+  /(^|\/)(?:evals|inventory)\//i,
+  /(^|\/|[-_.])prompts?\.md(?:\.tmpl)?$/i,
+  /-policy\.md(?:\.tmpl)?$/i,
+  /prereg/i,
   /^changelog\.d\/README\.md$/i,
 ];
 
 export function isSecurityLockedCarryPath(rel: string): boolean {
   const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  if (/^changelog\.d\/[^/\\]+\.md$/i.test(p)) return isDeniedFragmentFilename(p);
   return SECURITY_LOCKED_CARRY_PATTERNS.some(re => re.test(p));
 }
 
@@ -891,8 +899,8 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
     if (!status || !p) continue;
     if ((status !== 'A' && status !== 'M') || !p.startsWith(prefix)) continue;
     const rest = p.slice(prefix.length);
-    if (!rest || rest.includes('/') || rest.includes('\\') || rest.includes('\0') || rest === '.' || rest === '..' || rest === FRAGMENT_README || !rest.endsWith('.md')) continue;
-    if (classifyPath(p, root) !== 'docs' || isSecurityLockedCarryPath(p) || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) continue;
+    if (!rest || rest.includes('/') || rest.includes('\\') || rest.includes('\0') || rest === '.' || rest === '..' || rest.toLowerCase() === FRAGMENT_README.toLowerCase() || !rest.endsWith('.md')) continue;
+    if (classifyPath(p, root) !== 'docs' || isDeniedFragmentFilename(rest) || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) continue;
     if (policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)) continue;
     candidates.push({ status, path: p });
   }

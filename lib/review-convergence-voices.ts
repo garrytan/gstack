@@ -305,13 +305,18 @@ export function isReceiptStopPermanentWithLedger(
   return r.mark === "stop" && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
 }
 
-const SHA40_RE = /^[0-9a-f]{40}$/i;
+const SHA_HEX_RE = /^[0-9a-f]{40,64}$/i;
 const gitAnc = (cwd: string, env: NodeJS.ProcessEnv, anc: string, desc: string): "yes" | "no" | "unknown" => {
-  if (!SHA40_RE.test(anc) || !SHA40_RE.test(desc)) return "unknown";
+  if (!SHA_HEX_RE.test(anc) || !SHA_HEX_RE.test(desc)) return "unknown";
   if (anc.toLowerCase() === desc.toLowerCase()) return "yes";
   const r = spawnSync("git", ["-C", cwd, "merge-base", "--is-ancestor", anc, desc], { encoding: "utf8", env, timeout: 10_000 });
   if (r.status === 0) return "yes";
   if (r.status === 1) return "no";
+  if (r.status === 128) {
+    const descOk = spawnSync("git", ["-C", cwd, "cat-file", "-e", `${desc}^{commit}`], { encoding: "utf8", env, timeout: 10_000 }).status === 0;
+    const ancOk = descOk ? spawnSync("git", ["-C", cwd, "cat-file", "-e", `${anc}^{commit}`], { encoding: "utf8", env, timeout: 10_000 }).status === 0 : true;
+    if (descOk && !ancOk) return "no";
+  }
   return "unknown";
 };
 const STANDALONE_VOICE_SKILLS = new Set(["adversarial-review", "codex-review", "edge-case-audit", "outside-voice"]);
@@ -333,6 +338,9 @@ export interface UnclearedAncestorBlockerEntry {
   isStrictAncestor: boolean;
   isPreservedLocal: boolean;
   reason: string;
+  explicitHumanStop?: boolean;
+  reversibleOptOut?: boolean;
+  transientRefusal?: boolean;
 }
 
 export function isStrictAncestorStopClearedBy(
@@ -373,12 +381,19 @@ export function collectUnclearedAncestorStopBlockers(
     .filter(r => isAuthoritativeForChannel(r as any, env) && isSubstantiveCleanRow(r));
   let ruledCache: ReturnType<typeof readRuledNotes> | undefined;
   let gatedCache: ReturnType<typeof readGateDispositions> | undefined;
-  const isDisposed = (b: string): boolean => {
+  const isDisposed = (b: string, sHead: string): boolean => {
     ruledCache ??= readRuledNotes(cwd, env, summary.branch);
     gatedCache ??= readGateDispositions(cwd, env, summary.branch);
     const m = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(b);
-    return ruledCache.some(n => gitAnc(cwd, env, n.head, curHead) === "yes" && (n.finding === b || (m && n.finding.startsWith(`${m[1]}:`) && n.finding.endsWith(`:${m[2]}`) && shiftedFinding(cwd, n.finding, n.head, curHead) === b)))
-      || gatedCache.some(d => (d.finding === b || gateKey(d.finding, d.gate_id) === b) && gitAnc(cwd, env, d.head, curHead) === "yes");
+    return ruledCache.some(n => {
+      if (gitAnc(cwd, env, n.head, curHead) !== "yes") return false;
+      const nHead = n.head.toLowerCase();
+      if (nHead === sHead && n.finding === b) return true;
+      if (!m || !n.finding.startsWith(`${m[1]}:`) || !n.finding.endsWith(`:${m[2]}`)) return n.finding === b;
+      if (gitAnc(cwd, env, nHead, sHead) === "yes") return shiftedFinding(cwd, n.finding, nHead, sHead) === b;
+      if (gitAnc(cwd, env, sHead, nHead) === "yes") return shiftedFinding(cwd, b, sHead, nHead) === n.finding;
+      return false;
+    }) || gatedCache.some(d => (d.finding === b || gateKey(d.finding, d.gate_id) === b) && gitAnc(cwd, env, d.head, curHead) === "yes");
   };
   const seen = new Map<string, UnclearedAncestorBlockerEntry>();
   for (const s of allStops) {
@@ -407,22 +422,29 @@ export function collectUnclearedAncestorStopBlockers(
     }
     if (cleared) continue;
     const stopReason = String(s.reason ?? "stop");
+    const explicitHumanStop = s.explicit_human_stop === true;
+    const reversibleOptOut = s.reversible_opt_out === true;
+    const transientRefusal = s.transient_refusal === true;
     const nextPreserved = isPreservedMachineLocalStopReason(stopReason);
-    const nextTransient = isTransientOrReversibleStop({ reason: stopReason }) || isAttemptScopedStopReason(stopReason);
+    const stopLike = (r: string, eh?: boolean, ro?: boolean, tr?: boolean) => ({ reason: r, ...(eh ? { explicit_human_stop: true as const } : {}), ...(ro ? { reversible_opt_out: true as const } : {}), ...(tr ? { transient_refusal: true as const } : {}) });
+    const nextTransient = !explicitHumanStop && (isTransientOrReversibleStop(stopLike(stopReason, explicitHumanStop, reversibleOptOut, transientRefusal)) || isAttemptScopedStopReason(stopReason));
     for (const b of rawBlockers) {
-      if (isDisposed(b)) continue;
+      if (isDisposed(b, sHead)) continue;
       const key = `${b}@${sHead}`;
       const prev = seen.get(key);
       if (!prev) {
-        seen.set(key, { blocker: b, stopHead: sHead, stopTree: sTree, stopAtMs, isStrictAncestor, isPreservedLocal: nextPreserved, reason: stopReason });
+        seen.set(key, { blocker: b, stopHead: sHead, stopTree: sTree, stopAtMs, isStrictAncestor, isPreservedLocal: nextPreserved, reason: stopReason, explicitHumanStop, reversibleOptOut, transientRefusal });
       } else {
-        const prevTransient = isTransientOrReversibleStop({ reason: prev.reason }) || isAttemptScopedStopReason(prev.reason);
-        const keepNextReason = (prevTransient && !nextTransient) || (!prev.isPreservedLocal && nextPreserved);
+        const prevTransient = !prev.explicitHumanStop && (isTransientOrReversibleStop(stopLike(prev.reason, prev.explicitHumanStop, prev.reversibleOptOut, prev.transientRefusal)) || isAttemptScopedStopReason(prev.reason));
+        const keepNextReason = (prevTransient && !nextTransient) || (!prev.isPreservedLocal && nextPreserved) || (!prev.explicitHumanStop && explicitHumanStop);
         seen.set(key, {
           ...prev,
           stopTree: prev.stopTree || sTree,
           stopAtMs: Number.isFinite(prev.stopAtMs) && Number.isFinite(stopAtMs) ? Math.max(prev.stopAtMs, stopAtMs) : (Number.isFinite(stopAtMs) ? stopAtMs : prev.stopAtMs),
           isPreservedLocal: prev.isPreservedLocal || nextPreserved,
+          explicitHumanStop: Boolean(prev.explicitHumanStop || explicitHumanStop),
+          reversibleOptOut: Boolean(prev.reversibleOptOut && reversibleOptOut),
+          transientRefusal: Boolean(prev.transientRefusal && transientRefusal),
           reason: keepNextReason ? stopReason : prev.reason,
         });
       }
@@ -466,13 +488,15 @@ export function findUnaccountedAncestorBlockers(
   const unaccounted: string[] = [];
   for (const e of entries) {
     const bLow = e.blocker.toLowerCase();
-    const isSameHeadRevCap = !e.isStrictAncestor && Boolean(targetHead) && e.stopHead === targetHead
-      && (isReversibleTwoRoundCapReason(e.reason) || /^PR_ROUND_CAP$/i.test(e.reason.trim()));
+    const isSameHeadRevCap = !e.explicitHumanStop && !e.isStrictAncestor && Boolean(targetHead) && e.stopHead === targetHead
+      && (e.reversibleOptOut === true || isReversibleTwoRoundCapReason(e.reason) || /^PR_ROUND_CAP$/i.test(e.reason.trim()));
     if (isSameHeadRevCap || latestOpenIds.has(bLow)) continue;
-    const isTransient = isTransientOrReversibleStop({ reason: e.reason }) || isAttemptScopedStopReason(e.reason);
+    const isTransient = !e.explicitHumanStop && (isTransientOrReversibleStop({ reason: e.reason, ...(e.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...(e.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(e.transientRefusal ? { transient_refusal: true as const } : {}) }) || isAttemptScopedStopReason(e.reason));
+    const isOpenSubstantive = (f: Finding) => f.classification === "substantive_blocker" && (f.status === "open" || f.status === "reopened" || f.status === "new_regression") && matchesId(f, bLow);
     const verifiedClosed = rounds.some((r, idx) => {
       if (!r.findings.some(f => f.classification === "substantive_blocker" && f.status === "verified_closed" && matchesId(f, bLow))) return false;
-      if (rounds.slice(idx + 1).some(later => later.findings.some(f => f.classification === "substantive_blocker" && (f.status === "open" || f.status === "reopened" || f.status === "new_regression") && matchesId(f, bLow)))) return false;
+      if (r.findings.some(isOpenSubstantive)) return false;
+      if (rounds.slice(idx + 1).some(later => later.findings.some(isOpenSubstantive))) return false;
       const rMs = Date.parse(r.evaluated_at_utc);
       const rHead = (r.evaluated_head_sha ?? "").toLowerCase();
       const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();

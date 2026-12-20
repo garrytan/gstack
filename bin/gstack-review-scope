@@ -36,12 +36,12 @@ import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { fragmentHasSecret, isSecurityLockedCarryPath } from '../lib/ship-receipt-depth';
-import { FRAGMENT_README } from '../lib/changelog-fragments';
+import { FRAGMENT_README, MAX_FRAGMENT_BYTES } from '../lib/changelog-fragments';
 import { versionStampOnly } from '../lib/pregate/stamp-only';
 import { isAgentProse } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH } from '../lib/review-risk';
-import { isDeniedDocOrFragmentPath } from '../lib/ship-policy-docs-only';
-import { releasePaths, shipPolicy, VERSIONED_MANIFESTS } from '../lib/ship-bin-common';
+import { isDeniedFragmentFilename } from '../lib/ship-policy-docs-only';
+import { releasePaths, VERSIONED_MANIFESTS } from '../lib/ship-bin-common';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
@@ -242,7 +242,11 @@ function cmdSummary(rest: string[], json: boolean): number {
     const stRes = git(['status', '--porcelain', '-uall', '-z'], root);
     if (!stRes.ok) return { ok: false, clean: false, releaseOnly: false };
     if (!stRes.out) return { ok: true, clean: true, releaseOnly: true };
-    const policy = shipPolicy(root, base);
+    const loadedPol = loadPolicyFromBase(root, base);
+    if (isUnavailable(loadedPol) || loadedPol.errors.length > 0) return { ok: false, clean: false, releaseOnly: false };
+    const policy = loadedPol.policy as Record<string, any>;
+    const rawFragDir = typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') : 'changelog.d';
+    const fragPrefix = rawFragDir ? `${rawFragDir}/` : 'changelog.d/';
     const allowedRelease = new Set(releasePaths(policy, root, 'HEAD', base, true));
     const headBlobCache = new Map<string, { ok: boolean; text: string | null }>();
     const readHeadBlob = (p: string): { ok: boolean; text: string | null } => {
@@ -255,9 +259,9 @@ function cmdSummary(rest: string[], json: boolean): number {
       return val;
     };
     const isPlainReleaseDoc = (p: string) =>
-      p === 'CHANGELOG.md' || p === 'TODOS.md' || p === 'agents-digest/gstack-AGENTS.md'
+      p === 'CHANGELOG.md' || p === 'TODOS.md'
       || (typeof policy?.changelog === 'string' && p === policy.changelog)
-      || p.startsWith('changelog.d/');
+      || p.startsWith(fragPrefix);
     const checkBytes = (p: string, buf: Buffer): boolean => {
       if (buf.includes(0)) return false;
       const text = buf.toString('utf8');
@@ -273,22 +277,27 @@ function cmdSummary(rest: string[], json: boolean): number {
       if (!entry) continue;
       const x = entry[0] ?? ' ', y = entry[1] ?? ' ';
       if ('RCDUT'.includes(x) || 'RCDUT'.includes(y)) return { ok: true, clean: false, releaseOnly: false };
-      const p = entry.slice(3).replace(/\\/g, '/');
-      if (!p || p.includes('\0') || p.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
+      const rawP = entry.slice(3);
+      if (!rawP || rawP.includes('\\') || rawP.includes('\0') || rawP.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
         return { ok: true, clean: false, releaseOnly: false };
       }
-      if (p !== 'agents-digest/gstack-AGENTS.md' && (isSecurityLockedCarryPath(p) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p) || isDeniedDocOrFragmentPath(p))) {
-        return { ok: true, clean: false, releaseOnly: false };
-      }
-      const isSingleFragment = p.startsWith('changelog.d/') && (() => {
-        const restName = p.slice('changelog.d/'.length);
-        return Boolean(restName) && !restName.includes('/') && restName.toLowerCase() !== FRAGMENT_README.toLowerCase() && restName.endsWith('.md');
+      const p = rawP;
+      const isSingleFragment = p.startsWith(fragPrefix) && (() => {
+        const restName = p.slice(fragPrefix.length);
+        return Boolean(restName) && !restName.includes('/') && restName.toLowerCase() !== FRAGMENT_README.toLowerCase() && restName.endsWith('.md') && !isDeniedFragmentFilename(restName);
       })();
+      if (p === 'agents-digest/gstack-AGENTS.md') return { ok: true, clean: false, releaseOnly: false };
+      if (!isSingleFragment && (isSecurityLockedCarryPath(p) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
+        return { ok: true, clean: false, releaseOnly: false };
+      }
+      if (isSingleFragment && (isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
+        return { ok: true, clean: false, releaseOnly: false };
+      }
       if (!allowedRelease.has(p) && !isSingleFragment) return { ok: true, clean: false, releaseOnly: false };
       const abs = path.join(root, p);
       let stat: fs.Stats;
       try { stat = fs.lstatSync(abs); } catch { return { ok: true, clean: false, releaseOnly: false }; }
-      if (stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 0o111) !== 0) {
+      if (stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 0o111) !== 0 || (isSingleFragment && stat.size > MAX_FRAGMENT_BYTES)) {
         return { ok: true, clean: false, releaseOnly: false };
       }
       let wtBuf: Buffer;

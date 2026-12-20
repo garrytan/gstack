@@ -2568,7 +2568,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
   const SHA_RE = /^[0-9a-f]{12,64}$/i;
   const shaMatch = (a: string, b: string) => SHA_RE.test(a) && SHA_RE.test(b) && (a === b || b.startsWith(a) || a.startsWith(b));
-  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
+  const verifyRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : git(['rev-parse', '--show-toplevel']);
   const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.trim().toLowerCase() : '';
   const resolveFullHead = (sha: string | undefined): string | undefined => {
     if (!sha) return undefined;

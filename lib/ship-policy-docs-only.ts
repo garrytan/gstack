@@ -36,7 +36,14 @@ export const DOCS_ONLY_DENY: readonly [RegExp, string][] = [
 ];
 
 /** Directory names that hold code, tests or agent instructions; neither an allow pattern nor a path it admits may pass through one. */
-const DENIED_AGENT_FRAGMENT = /(^|\/)(?:[^/]*-)?(?:SKILL|DRIVER|AGENTS|CLAUDE|ETHOS|CREW)\.md(?:\.tmpl)?$|(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i;
+const DENIED_AGENT_FRAGMENT = /(^|\/)(?:[^/]*-)?(?:SKILL|DRIVER|AGENTS|CLAUDE|GEMINI|SOUL|ETHOS|CREW)\.md(?:\.tmpl)?$|(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i;
+const RESERVED_FRAGMENT_EXACT = /^(?:readme|skill|agents|claude|gemini|ethos|crew|captain|factory|driver|soul|checklist|unattended|pregate|lane-card|digest)\.md(?:\.tmpl)?$/i;
+const RESERVED_FRAGMENT_UPPER_SUFFIX = /-(?:SKILL|AGENTS|CLAUDE|GEMINI|DRIVER|ETHOS|CREW)\.md(?:\.tmpl)?$/;
+
+export function isDeniedFragmentFilename(rel: string): boolean {
+  const base = rel.replace(/\\/g, '/').replace(/^.*\//, '');
+  return RESERVED_FRAGMENT_EXACT.test(base) || RESERVED_FRAGMENT_UPPER_SUFFIX.test(base);
+}
 
 export function isDeniedDocOrFragmentPath(rel: string): boolean {
   const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');

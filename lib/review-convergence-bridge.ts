@@ -312,10 +312,17 @@ function makeVoiceBlockerChecker(
   summary: ShadowBranchSummary,
   base: string | undefined,
 ): (head: string, tree: string) => boolean {
-  const reviewLog = summary.review_log;
-  if (typeof reviewLog !== "string" || !reviewLog) return () => false;
+  const logTargets: Array<{ logPath: string; branchIdHex: string }> = [];
+  if (typeof summary.review_log === "string" && summary.review_log) {
+    logTargets.push({ logPath: summary.review_log, branchIdHex: crypto.createHash("sha256").update(summary.branch).digest("hex") });
+  }
+  for (const pred of summary.carried_lineage_logs ?? []) {
+    if (typeof pred.review_log_path === "string" && pred.review_log_path) {
+      logTargets.push({ logPath: pred.review_log_path, branchIdHex: crypto.createHash("sha256").update(pred.branch).digest("hex") });
+    }
+  }
+  if (logTargets.length === 0) return () => false;
   const fCtx = { stateRoot: resolveStateRoot(env), cwd, base };
-  const branchIdHex = crypto.createHash("sha256").update(summary.branch).digest("hex");
   const commitCache = new Map<string, { head: string; tree: string }>();
   const resolveCommitForSummary = (c: string): { head: string; tree: string } => {
     const k = c.trim();
@@ -336,8 +343,9 @@ function makeVoiceBlockerChecker(
     const key = `${hl}:${tl}`;
     const cached = cache.get(key);
     if (cached !== undefined) return cached;
-    const hit = readVoiceOpenBlockersAt(reviewLog, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex).length > 0
-      || hasUnlocatedVoiceBlockerAt(reviewLog, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex);
+    const hit = logTargets.some(({ logPath, branchIdHex }) =>
+      readVoiceOpenBlockersAt(logPath, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex).length > 0
+      || hasUnlocatedVoiceBlockerAt(logPath, { head: hl, tree: tl }, resolveCommitForSummary, fCtx, env, branchIdHex));
     cache.set(key, hit);
     return hit;
   };
@@ -439,12 +447,12 @@ function finalizeLiveConvergenceDecision(
   auditLines: string[],
   args: { postConvergenceNewHead?: boolean; requireNewCommitForOpenBlockers?: boolean; nowMs?: number },
 ): LiveConvergenceGateResult {
-  const remainingBlockers = [...new Set([...summary.unresolved_blockers.filter((b) => b && b !== "?::"), ...ancestorEntries.map((e) => e.blocker)])].sort();
+  const unaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds, { cwd, env });
+  const remainingBlockers = [...new Set([...summary.unresolved_blockers.filter((b) => b && b !== "?::"), ...unaccounted])].sort();
   if (remainingBlockers.length > 0 && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {
     return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unresolved ancestor blockers remain (${remainingBlockers.join(", ")})`, lines: auditLines };
   }
   if (isConvergenceContinuationDecision(decision)) {
-    const unaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds, { cwd, env });
     if (unaccounted.length > 0) {
       return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unaccounted ancestor unresolved_blockers (${unaccounted.join(", ")})`, lines: auditLines };
     }

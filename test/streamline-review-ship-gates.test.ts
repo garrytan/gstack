@@ -499,18 +499,30 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
 
 
   test('Domain 1+3 security regressions: --reviewed-tree release-stamp guard, fragment metadata denial, short-SHA verify --head, ciBindingProblem, and ancestor verified_closed ordering', () => {
-    // 1. classifyCarryPath refuses agent/skill/prompt Markdown and README.md inside changelog.d/
+    // 1. classifyCarryPath refuses reserved agent/README filenames inside changelog.d/ while keeping real branch-slug fragments metadata
     for (const badFrag of [
       'changelog.d/SKILL.md',
       'changelog.d/AGENTS.md',
       'changelog.d/CLAUDE.md',
+      'changelog.d/GEMINI.md',
+      'changelog.d/SOUL.md',
       'changelog.d/custom-SKILL.md',
-      'changelog.d/review-prompt.md',
       'changelog.d/README.md',
+      'changelog.d/readme.md',
     ]) {
       expect(classifyCarryPath(badFrag, { fragments: 'changelog.d' })).toBe('product');
+      expect(isSecurityLockedCarryPath(badFrag)).toBe(true);
     }
-    expect(classifyCarryPath('changelog.d/fix-scope-carry.md', { fragments: 'changelog.d' })).toBe('metadata');
+    for (const okFrag of [
+      'changelog.d/fix-scope-carry.md',
+      'changelog.d/feat-complexity-killer-skill.md',
+      'changelog.d/fix-shared-stop-policy.md',
+      'changelog.d/fix-crew.md',
+      'changelog.d/fix-review-prompt.md',
+    ]) {
+      expect(classifyCarryPath(okFrag, { fragments: 'changelog.d' })).toBe('metadata');
+      expect(isSecurityLockedCarryPath(okFrag)).toBe(false);
+    }
 
     // 2. --reviewed-tree dirtyReleaseOnly refuses arbitrary package.json scripts, git mv renames, README.md, nested fragments, symlinks, executables, and secrets; accepts versionStampOnly package.json/VERSION and clean fragments
     {
@@ -581,13 +593,29 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(rNested.status).toBe(3);
       fs.rmSync(path.join(f.repo, 'changelog.d/sub'), { recursive: true, force: true });
 
-      // Executable changelog.d/exec.md -> refused
+      // Executable changelog.d/exec.md, symlink fragment, dirty agents-digest/gstack-AGENTS.md, and backslash-named file -> refused
       const execFrag = path.join(f.repo, 'changelog.d/exec.md');
       fs.writeFileSync(execFrag, '- exec\n');
       fs.chmodSync(execFrag, 0o755);
-      const rExec = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rExec.status).toBe(3);
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
       fs.unlinkSync(execFrag);
+
+      const linkFrag = path.join(f.repo, 'changelog.d/link.md');
+      fs.symlinkSync(path.join(f.repo, 'VERSION'), linkFrag);
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      fs.unlinkSync(linkFrag);
+
+      fs.mkdirSync(path.join(f.repo, 'agents-digest'), { recursive: true });
+      fs.writeFileSync(path.join(f.repo, 'agents-digest/gstack-AGENTS.md'), '# unreviewed agent prose\n');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      fs.rmSync(path.join(f.repo, 'agents-digest'), { recursive: true, force: true });
+
+      if (process.platform !== 'win32') {
+        const bsFrag = path.join(f.repo, 'changelog.d\\alias.md');
+        fs.writeFileSync(bsFrag, '#!/bin/sh\necho pwn\n');
+        expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+        fs.unlinkSync(bsFrag);
+      }
 
       // Staged MM attack (malicious script staged in index while worktree looks version-only) -> refused
       fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n');
@@ -618,8 +646,24 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       fs.unlinkSync(path.join(f.repo, 'CHANGELOG.md'));
     }
 
-    // 2b. Security-locked patterns cover .gstack/always-run.json and *.md.tmpl agent templates
-    for (const locked of ['.gstack/always-run.json', 'SKILL.md.tmpl', 'ship/SKILL.md.tmpl', 'AGENTS.md.tmpl', 'CLAUDE.md.tmpl']) {
+    // 2b. Security-locked patterns cover hidden tool dirs, agent/policy/prompt/eval/prereg Markdown, .gstack/always-run.json, and *.md.tmpl templates
+    for (const locked of [
+      '.gstack/always-run.json',
+      'SKILL.md.tmpl',
+      'ship/SKILL.md.tmpl',
+      'AGENTS.md.tmpl',
+      'CLAUDE.md.tmpl',
+      '.github/copilot-instructions.md',
+      '.claude/commands/override.md',
+      '.cursor/rules/default.md',
+      'GEMINI.md',
+      'SOUL.md',
+      'docs/prompts.md',
+      'docs/sub/ship-policy.md',
+      'evals/summary.md',
+      'docs/prereg-v2.md',
+      'agents-digest/gstack-AGENTS.md',
+    ]) {
       expect(isSecurityLockedCarryPath(locked)).toBe(true);
     }
 
@@ -651,6 +695,11 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const vStoppedShort = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
       expect(vStoppedShort.status).not.toBe(0);
 
+      // Cross-repo verify --root <targetRepo> run from another git repo honors --root over process.cwd()
+      const otherRepo = makeRepo('feat/other-cwd');
+      const vCrossRoot = runBin(otherRepo.repo, 'gstack-ship-receipt', ['verify', '--root', f.repo, '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
+      expect(vCrossRoot.status).not.toBe(0);
+
       // Omitted --head still catches spoofed head_tree against local git commit
       const bodySpoofTree = path.join(f.root, 'body-spoof-tree.md');
       fs.writeFileSync(bodySpoofTree, 'Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ ...receipt, head_tree: 'e'.repeat(40), ci: { ...receipt.ci, tree: 'e'.repeat(40) } }) + '\n```\n');
@@ -670,6 +719,9 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(ciBindingProblem({ state: 'passed', head: hA, tree: tA, passed: 10, failed: 0, pending: 0 }, { head: hA, head_tree: tA })).toBeUndefined();
     expect(ciBindingProblem({ state: 'passed', head: hA, tree: tA }, { head: hB, head_tree: tB, carry: { from: hA, trees: [tA] } })).toBeUndefined();
     expect(ciBindingProblem({ state: 'passed', head: 'f'.repeat(40), tree: tA }, { head: hB, head_tree: tB, carry: { from: hA, trees: [tA] } })).toBeDefined();
+    expect(ciBindingProblem({ conclusion: 'success', failures: 2 })).toBeDefined();
+    expect(ciBindingProblem({ state: 'passed', errors: 1 })).toBeDefined();
+    expect(ciBindingProblem({ status: 'completed', state: 'success', head: hA, tree: tA }, { head: hA, head_tree: tA })).toBeUndefined();
     expect(isOpenFinding({ severity: 'CRITICAL', blocking: true, disposition: 'rejected' })).toBe(false);
     expect(isOpenFinding({ severity: 'CRITICAL', blocking: true, disposition: 'deferred' })).toBe(true);
 
@@ -762,6 +814,56 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         expect(collected.entries).toHaveLength(1);
         expect(collected.entries[0]!.reason).toBe('explicit_human_stop');
       }
+
+      // Missing/pruned old stop commit SHA does not deadlock convergence with ancestor_blocker_lineage_unverifiable
+      const prunedStop = collectUnclearedAncestorStopBlockers(
+        f.repo,
+        f.env,
+        {
+          branch: 'feat/sec-ancestor-order',
+          revision: { head: c2.head, tree: c2.tree },
+          records: [],
+          stops: [
+            { at: '2026-12-20T04:00:00Z', head: '9'.repeat(40), tree: '8'.repeat(40), reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/old.ts:1:bug'] },
+          ],
+        },
+        {},
+      );
+      expect(prunedStop.ok).toBe(true);
+      if (prunedStop.ok) expect(prunedStop.entries).toHaveLength(0);
+
+      // explicitHumanStop prevents same-head PR_ROUND_CAP bypass and same-round open voice finding blocks closure
+      const explicitSameHead = {
+        blocker: 'src/a.ts:1:bug',
+        stopHead: c2.head,
+        stopTree: c2.tree,
+        stopAtMs: Date.parse(stopAt),
+        reason: 'PR_ROUND_CAP',
+        isStrictAncestor: false,
+        isPreservedLocal: false,
+        explicitHumanStop: true,
+      };
+      expect(findUnaccountedAncestorBlockers(sum, [explicitSameHead], [], { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+      const sameRoundOpenVoice = [
+        {
+          round: 1,
+          evaluated_at_utc: '2026-12-20T05:05:00Z',
+          evaluated_head_sha: c1.head,
+          evaluated_tree_sha: c1.tree,
+          findings: [
+            { finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'verified_closed' },
+            { finding_id: 'r1-v1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'open' },
+          ],
+        },
+        {
+          round: 2,
+          evaluated_at_utc: '2026-12-20T05:10:00Z',
+          evaluated_head_sha: c2.head,
+          evaluated_tree_sha: c2.tree,
+          findings: [],
+        },
+      ] as any;
+      expect(findUnaccountedAncestorBlockers(sum, [transientEntry], sameRoundOpenVoice, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
     }
   }, 60_000);
 });

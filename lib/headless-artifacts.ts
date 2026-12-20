@@ -656,15 +656,18 @@ export function ciBindingProblem(ci: unknown, binding?: { head?: unknown; head_t
     const ct = rec.tree.trim().toLowerCase(), rt = binding.head_tree.trim().toLowerCase();
     if (ct !== rt && !carryTrees.includes(ct)) return `ci.tree (${ct.slice(0, 12)}) does not match receipt.head_tree (${rt.slice(0, 12)})`;
   }
-  for (const k of ['passed', 'failed', 'fail', 'skipped', 'pending'] as const) {
+  for (const k of ['passed', 'pass', 'failed', 'fail', 'failures', 'errors', 'skipped', 'pending'] as const) {
     if (rec[k] !== undefined && (typeof rec[k] !== 'number' || !Number.isInteger(rec[k]) || (rec[k] as number) < 0)) return `ci.${k} must be a non-negative integer`;
   }
   const passRe = /^(passed|pass|success|green|ok)$/;
-  const rawState = typeof rec.state === 'string' ? rec.state.trim().toLowerCase() : (typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '');
-  if (passRe.test(rawState) && (((rec.failed as number) ?? 0) > 0 || ((rec.fail as number) ?? 0) > 0 || ((rec.pending as number) ?? 0) > 0)) {
-    return `ci state ${rawState} conflicts with non-zero failed/pending counts`;
+  const rawOutcome = typeof rec.state === 'string' ? rec.state.trim().toLowerCase()
+    : typeof rec.conclusion === 'string' ? rec.conclusion.trim().toLowerCase()
+    : typeof rec.verdict === 'string' ? rec.verdict.trim().toLowerCase()
+    : typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
+  if (passRe.test(rawOutcome) && (((rec.failed as number) ?? 0) > 0 || ((rec.fail as number) ?? 0) > 0 || ((rec.failures as number) ?? 0) > 0 || ((rec.errors as number) ?? 0) > 0 || ((rec.pending as number) ?? 0) > 0)) {
+    return `ci state ${rawOutcome} conflicts with non-zero failed/pending counts`;
   }
-  if (typeof rec.state === 'string' && typeof rec.status === 'string' && passRe.test(rec.state.trim().toLowerCase()) !== passRe.test(rec.status.trim().toLowerCase())) {
+  if (typeof rec.state === 'string' && typeof rec.status === 'string' && rec.status.trim().toLowerCase() !== 'completed' && passRe.test(rec.state.trim().toLowerCase()) !== passRe.test(rec.status.trim().toLowerCase())) {
     return `ci.state (${rec.state}) conflicts with ci.status (${rec.status})`;
   }
   return undefined;
