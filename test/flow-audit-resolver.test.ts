@@ -45,7 +45,7 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     expect(() => generateFlowAudit(DUMMY_CTX, ['__proto__'])).toThrow(/Unknown FLOW_AUDIT mode/);
   });
 
-  test('interactive and unattended engineering review skills render Level 0 no-op, shared flow map, 3 red flags, and proof-gated path deletion', () => {
+  test('interactive and unattended engineering review skills render the exact selective handoff-disagreement trigger', () => {
     const renderedConsumers = [
       'plan-eng-review/sections/review-sections.md',
       'plan-eng-review/sections/checklist.md',
@@ -56,13 +56,12 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     ];
     for (const rel of renderedConsumers) {
       const text = readText(rel);
-      expect(text, `${rel}: missing stateless/trivial no-op gate`).toMatch(/stateless(?:\/| or )trivial/i);
-      expect(text, `${rel}: missing normal code inspection pairing`).toMatch(/alongside normal (?:code|test-value) inspection/i);
-      expect(text, `${rel}: missing conflicting owners red flag`).toMatch(/conflicting owners/i);
-      expect(text, `${rel}: missing crash-boundary external effects red flag`).toMatch(/crash[- ]?(?:boundaries|ambiguous external effects)/i);
-      expect(text, `${rel}: missing impossible\/stale states red flag`).toMatch(/impossible\/stale states/i);
-      expect(text, `${rel}: missing proof-gated path deletion requirement`).toMatch(/before\/after/i);
-      expect(text, `${rel}: missing executable check requirement`).toMatch(/executable check/i);
+      expect(text, `${rel}: missing core selective trigger question`).toContain('Can every individual function be correct while the system as a whole is wrong?');
+      expect(text, `${rel}: missing concrete handoff disagreement criterion`).toMatch(/concrete handoff.*disagree on what happened or what's allowed next/i);
+      expect(text, `${rel}: missing explicit skip scope`).toMatch(/skip routine UI\/CRUD, pure helpers, and locally owned state/i);
+      expect(text, `${rel}: missing trace-one-object interrupt check`).toMatch(/trace one object from source.*interrupt at each handoff.*what survives and what resumes/i);
+      expect(text, `${rel}: missing normal local inspection pairing`).toMatch(/alongside normal local/i);
+      expect(text, `${rel}: missing executable evidence deletion bar`).toMatch(/executable evidence/i);
       expect(text, `${rel}: leaked internal code`).not.toMatch(INTERNAL_CODE_LEAK);
     }
   });
@@ -81,7 +80,7 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     expect(simp).toMatch(/full-repo writer check/i);
     expect(simp).toMatch(/safeguard/i);
     expect(simp).toMatch(/executable check/i);
-    expect(simp).toMatch(/WITHOUT proof — NEVER deletion targets/);
+    expect(simp).toMatch(/WITHOUT executable evidence — NEVER deletion targets/);
     expect(simp).not.toMatch(INTERNAL_CODE_LEAK);
   });
 
@@ -93,12 +92,11 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     });
     const smItem = stateful.items.find((i) => i.id === 'state-machines');
     expect(smItem).toBeDefined();
-    expect(smItem!.text).toMatch(/alongside normal code inspection/i);
-    expect(smItem!.text).toMatch(/conflicting owners/i);
-    expect(smItem!.text).toMatch(/crash-ambiguous external effects/i);
-    expect(smItem!.text).toMatch(/impossible\/stale states/i);
-    expect(smItem!.text).toMatch(/before\/after/i);
-    expect(smItem!.text).toMatch(/executable check/i);
+    expect(smItem!.text).toContain('Can every individual function be correct while the system as a whole is wrong?');
+    expect(smItem!.text).toMatch(/concrete handoff.*disagree on what happened or what is allowed next/i);
+    expect(smItem!.text).toMatch(/skip routine UI\/CRUD, pure helpers, and locally owned state/i);
+    expect(smItem!.text).toMatch(/trace one object from source.*interrupt at each handoff.*what survives and what resumes/i);
+    expect(smItem!.text).toMatch(/executable evidence/i);
 
     const statelessDocs = buildActiveReviewChecklist({
       changedPaths: ['docs/README.md'],
@@ -107,10 +105,10 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     });
     expect(statelessDocs.items.find((i) => i.id === 'state-machines')).toBeUndefined();
 
-    expect(OUTSIDE_ROLE.eng).toMatch(/alongside normal code inspection/i);
-    expect(OUTSIDE_ROLE.eng).toMatch(/conflicting owners/i);
-    expect(OUTSIDE_ROLE.eng).toMatch(/crash-ambiguous external effects/i);
-    expect(OUTSIDE_ROLE.eng).toMatch(/impossible\/stale states/i);
+    expect(OUTSIDE_ROLE.eng).toContain('Can every individual function be correct while the system as a whole is wrong?');
+    expect(OUTSIDE_ROLE.eng).toMatch(/concrete handoff.*disagree on what happened or what's allowed next/i);
+    expect(OUTSIDE_ROLE.eng).toMatch(/trace one object from source.*interrupt at each handoff.*what survives and what resumes/i);
+    expect(OUTSIDE_ROLE.eng).toMatch(/executable evidence/i);
   });
 
   test('free-suite shard discovery excludes all flow-audit-eval fixture files', () => {
