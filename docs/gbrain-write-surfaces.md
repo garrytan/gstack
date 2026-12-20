@@ -201,15 +201,15 @@ real planning-skill run (debugging a specific page that the agent
 should have saved):
 
 ```bash
-gbrain get "<prefix>/<slug>"           # expect markdown + frontmatter
-gbrain search "<slug fragment>"        # expect slug in top results
-gbrain sources list                    # confirm gstack-artifacts-<user> source
-gbrain get "entities/<person>"         # expect stub per named person
+gbrain get "<prefix>/<slug>" --all-sources     # expect markdown + frontmatter
+gbrain search "<slug fragment>" --all-sources  # expect slug in top results
+gbrain sources list                            # confirm gstack-artifacts-<user> source
+gbrain get "entities/<person>" --all-sources   # expect stub per named person
 ```
 
 ## Remote / Supabase / thin-client-MCP routing
 
-The resolver emits a single CLI shape — `gbrain put "<slug>" < "<page-file>"`,
+The resolver emits a single CLI shape — `gbrain put "<slug>" --source default < "<page-file>"`,
 the page on stdin — that works against every engine gbrain supports. The CLI
 internally routes to local PGLite, remote Supabase, or a remote MCP
 endpoint depending on the user's `~/.gbrain/config.json`. **gstack
@@ -243,7 +243,7 @@ If you're on Supabase or thin-client MCP and writes aren't landing:
   has fake-CLI E2E coverage (`test/skill-e2e-office-hours-brain-writeback.test.ts`).
   The resolver unit test (`test/resolvers-gbrain-save-results.test.ts`)
   covers wiring for all 5. Per-skill E2E expansion is tracked in TODOS.md.
-- **`.gbrain-source` write semantics**: gstack treats the documented
-  reads-only contract as load-bearing, but doesn't independently verify
-  that gbrain CLI never re-routes writes based on the pin. If you find a
-  case where it does, that's a gbrain bug to file upstream.
+- **`.gbrain-source` write semantics**: gstack passes `--source default`
+  on skill `gbrain put` writes and `--all-sources` on skill recall so a
+  repo's `.gbrain-source` pin does not divert skill memory into the code
+  source or hide federated memory pages during recall.
