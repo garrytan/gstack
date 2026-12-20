@@ -34,7 +34,7 @@ export const securityFingerprints = (text: string): string[] => [...new Set(text
 
 const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/i;
-const OPAQUE_PASS_DIR = /^(?:pd+(?:-voices)?|fc(?:d+)?)$/i;
+export const OPAQUE_PASS_DIR = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
 
 export function isSecurityRaiser(v: unknown): boolean {
   if (typeof v !== 'string' || v.includes(':') || v.includes('.')) return false;
