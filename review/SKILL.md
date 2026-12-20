@@ -116,7 +116,7 @@ Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-sta
 - **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. **Never downgrade a verified bug to `INFORMATIONAL`.**
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err)
-- **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med(drop guesses); simplification (`advisory:true`, ASK-only/no AUTO-FIX: scope creep, moving parts, CC>10).
+- **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med(drop guesses);simplification (`advisory:true`, note-only/no edit/ASK: scope creep, moving parts, CC>10).
 - **One root cause = one finding** (max severity).
 **Before `status: clean` (0 findings):** sentinels(`Ellipsis`/`Symbol`/`None`/falsy),side-effects(`process.env`,default kwargs),call order before throws/returns,widened guards;concrete bugs only.
 **Evidence-Backed Blocker Gate:**`path:line`,quote,trigger+trace

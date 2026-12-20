@@ -2055,8 +2055,10 @@ construction:
    context; `outside`: anything else), a `kind`, `blocking` and a `scope`.
    `blocking` is a CRITICAL defect: a test that would fail, a production break, a
    security or data-loss defect. Everything else (an advisory, an informational
-   item, a test gap, a wording note) is below the floor. Pass 1 fixes findings in
-   the diff (`scope: fix`). A CRITICAL `testing` finding on a test file the diff does
+   item, a test gap, a wording note) is below the floor. Pass 1 fixes actionable
+   defects in the diff (`scope: fix`), while advisories and optional nits stay
+   `scope: note` from pass 1 on (never auto-edited, never an interactive ASK,
+   never a Pass-2 trigger). A CRITICAL `testing` finding on a test file the diff does
    not touch (an unchanged test the diff breaks) is a blocking defect and `scope: fix`,
    since the test passed on the base (HARN-92). Any other blocking finding in code the PR did not change is
    `scope: defer`: `gstack-review-scope defer` records it for the PR, files no
