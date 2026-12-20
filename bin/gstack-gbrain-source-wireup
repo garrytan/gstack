@@ -321,36 +321,12 @@ check_source_state() {
 sync_advanced_worktree() {
   [ "$ADVANCE_SYNC" = "1" ] || return 0
   [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
-  gbrain_version_ok || return 0
-  local id
-  id=$(derive_source_id 2>/dev/null) || return 0
-  [ -n "$id" ] || return 0
-  local sstate=2
-  set +e
-  check_source_state "$id"
-  sstate=$?
-  set -e
-  [ "$sstate" = "0" ] || [ "$sstate" = "1" ] || return 0
-  local sync_out sync_redacted
-  local -a sync_args
-  if _run_gbrain sync --help 2>/dev/null | grep -q -- '--source'; then
-    sync_args=(sync --source "$id")
-  else
-    sync_args=(sync --repo "$WORKTREE")
-  fi
-  local sync_rc=0
-  if command -v gtimeout >/dev/null 2>&1; then
-    sync_out=$(gtimeout 120 bash -c 'cd "$1" && shift && exec gbrain "$@"' _ "$([ -d "$GSTACK_HOME" ] && echo "$GSTACK_HOME" || echo "${TMPDIR:-/tmp}")" "${sync_args[@]}" 2>&1) || sync_rc=$?
-  elif command -v timeout >/dev/null 2>&1; then
-    sync_out=$(timeout 120 bash -c 'cd "$1" && shift && exec gbrain "$@"' _ "$([ -d "$GSTACK_HOME" ] && echo "$GSTACK_HOME" || echo "${TMPDIR:-/tmp}")" "${sync_args[@]}" 2>&1) || sync_rc=$?
-  else
-    sync_out=$(_run_gbrain "${sync_args[@]}" 2>&1) || sync_rc=$?
-  fi
-  if [ "$sync_rc" -eq 0 ]; then
-    echo "$sync_out" | tail -3 | prefix
-  else
-    sync_redacted=$(echo "$sync_out" | tail -5 | sed -E 's#postgres(ql)?://[^[:space:]]+#postgres://***REDACTED***#g')
-    warn "advance-only: gbrain sync failed for $id (continuing): $sync_redacted"
+  command -v bun >/dev/null 2>&1 || return 0
+  local sync_out=""
+  if ! sync_out=$(GSTACK_STATE_ROOT="$GSTACK_HOME" GSTACK_BRAIN_WORKTREE="$WORKTREE" \
+    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+    "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only 2>&1); then
+    warn "advance-only: artifacts sync failed (continuing): $(printf '%s' "$sync_out" | tail -3)"
   fi
 }
 
@@ -466,13 +442,13 @@ do_wireup() {
   # id. `--source` support is probed first (the documented floor is gbrain >=
   # 0.18.0 and nothing proves the flag exists there): an older gbrain keeps the
   # wrong-but-working --repo call with an upgrade warning, never a hard failure.
-  local sync_out sync_redacted
+  local sync_out sync_redacted _help_out=""
   local -a sync_args
-  if _run_gbrain sync --help 2>/dev/null | grep -q -- '--source'; then
-    sync_args=(sync --source "$id")
-  else
+  if _help_out=$(_run_gbrain sync --help 2>&1) && ! printf '%s' "$_help_out" | grep -q -- '--source'; then
     warn "this gbrain's sync lacks --source; falling back to 'sync --repo' (upgrade gbrain so the sync targets source $id directly — #2662)"
     sync_args=(sync --repo "$WORKTREE")
+  else
+    sync_args=(sync --source "$id")
   fi
   sync_out=$(_run_gbrain "${sync_args[@]}" 2>&1) || {
     # Redact any postgres:// URLs from the error message in case gbrain logged

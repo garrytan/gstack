@@ -95,6 +95,8 @@ export interface CliArgs {
   memorySources?: string;
   /** A6: remove gstack code sources whose worktree is provably gone (with --dry-run: report only). */
   pruneGone?: boolean;
+  /** Sync only the registered curated-artifacts source (used by gstack-brain-sync / wireup after worktree advance). */
+  artifactsSyncOnly?: boolean;
 }
 
 interface CodeStageDetail {
@@ -310,10 +312,9 @@ function isArtifactsSourceRow(r: { local_path?: string | null }, env?: NodeJS.Pr
   return !!r.local_path && owned.has(normalizeSourcePath(r.local_path));
 }
 
-function artifactsRepoHead(env: NodeJS.ProcessEnv): string | null {
-  const root = resolveStateRoot(env);
-  if (!existsSync(join(root, ".git"))) return null;
-  const r = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
+function gitHeadOf(dir: string): string | null {
+  if (!existsSync(join(dir, ".git"))) return null;
+  const r = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], {
     encoding: "utf-8",
     timeout: 10_000,
     stdio: ["ignore", "pipe", "ignore"],
@@ -353,15 +354,20 @@ function syncArtifactsSourceIfNeeded(
   if (status && ["error", "blocked", "push_failed", "unknown"].includes(status)) return { ok: true };
   const raw = execGbrainJson(["sources", "list", "--json"], { baseEnv: env, timeout: 10_000 });
   if (raw === null) return { ok: true };
+  const rows = parseSourcesList(raw);
   const explicit = env.GSTACK_BRAIN_SOURCE_ID;
-  const row = parseSourcesList(raw).find((r) => (explicit ? r.id === explicit : isArtifactsSourceRow(r, env)));
+  const row = rows.find((r) => (explicit ? r.id === explicit : isArtifactsSourceRow(r, env)));
   if (!row?.id) return { ok: true };
 
-  const markerPath = join(resolveStateRoot(env), ".brain-sync-indexed-head");
-  const head = artifactsRepoHead(env);
+  const stateRoot = resolveStateRoot(env);
+  const markerPath = join(stateRoot, ".brain-sync-indexed-head");
+  const artifactsHead = gitHeadOf(stateRoot);
+  const syncedHead = (row.local_path ? gitHeadOf(row.local_path) : null) ?? artifactsHead;
   const lastIndexed = readIndexedHeadMarker(markerPath);
-  const retryPending = lastIndexed !== null && (lastIndexed === "pending" || (head !== null && lastIndexed !== head));
-  if (row.page_count !== 0 && status !== "ok" && !retryPending) return { ok: true };
+  const retryPending =
+    lastIndexed !== null && (lastIndexed === "pending" || (artifactsHead !== null && lastIndexed !== artifactsHead));
+  const drainPushed = status === "ok" || status === "held" || status === "collision";
+  if (row.page_count !== 0 && !drainPushed && !retryPending) return { ok: true };
 
   const ap = detectAutopilot(env);
   if (ap.active) {
@@ -371,7 +377,7 @@ function syncArtifactsSourceIfNeeded(
       summary: `refused: gbrain autopilot is active (${sanitizeSyncDetail(ap.signal || "detected") || "detected"}); stop autopilot before syncing source ${row.id}`,
     };
   }
-  const reclone = decideCodeSync(row.id, env, allowReclone);
+  const reclone = decideCodeSync(row.id, env, allowReclone, () => rows);
   if (!reclone.allow) {
     writeIndexedHeadMarker(markerPath, "pending");
     return { ok: false, summary: `refused: ${sanitizeSyncDetail(reclone.reason) || "reclone refused"}` };
@@ -397,7 +403,7 @@ function syncArtifactsSourceIfNeeded(
   const syncArgs = lacksSourceFlag && row.local_path ? ["sync", "--repo", row.local_path] : ["sync", "--source", row.id];
   const r = spawnGbrain(syncArgs, { baseEnv: env, timeout: 120_000, announce: false });
   if (r.status === 0) {
-    if (head) writeIndexedHeadMarker(markerPath, head);
+    if (syncedHead) writeIndexedHeadMarker(markerPath, syncedHead);
     return { ok: true };
   }
   writeIndexedHeadMarker(markerPath, "pending");
@@ -772,6 +778,7 @@ function parseArgs(): CliArgs {
   let allowReclone = false;
   let memorySources: string | undefined;
   let pruneGone = false;
+  let artifactsSyncOnly = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -803,6 +810,7 @@ function parseArgs(): CliArgs {
       case "--dream": dream = true; break;
       case "--no-dream": noDream = true; break;
       case "--prune-gone-worktrees": pruneGone = true; break;
+      case "--artifacts-sync-only": artifactsSyncOnly = true; break;
       case "--help":
       case "-h":
         printUsage();
@@ -814,7 +822,7 @@ function parseArgs(): CliArgs {
     }
   }
 
-  return { mode, quiet, noCode, noMemory, noBrainSync, codeOnly, dream, noDream, embed, allowReclone, memorySources, pruneGone };
+  return { mode, quiet, noCode, noMemory, noBrainSync, codeOnly, dream, noDream, embed, allowReclone, memorySources, pruneGone, artifactsSyncOnly };
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -3138,6 +3146,14 @@ function pruneGoneWorktrees(dryRun: boolean): number {
 async function main(): Promise<void> {
   const args = parseArgs();
   if (args.pruneGone) process.exit(pruneGoneWorktrees(args.mode === "dry-run"));
+  if (args.artifactsSyncOnly) {
+    const out = syncArtifactsSourceIfNeeded({ status: "ok" }, process.env, args.allowReclone);
+    if (!out.ok) {
+      if (!args.quiet) console.error(`[gbrain-sync] ${out.summary}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   // Read once at sync start: a config change made while the sync runs never
   // adds transcripts to this run.
   const consent = args.noMemory ? null : readTranscriptConsent();

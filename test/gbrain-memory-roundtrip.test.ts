@@ -861,5 +861,112 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
         expect(line).toContain("lock=no");
       }
     }
+
+    // Unattended skill-end sync also enforces autopilot lock (no gbrain sync call while autopilot is active).
+    writeFileSync(callLog, "", "utf-8");
+    const lockPath = join(gbrainDir, "autopilot.lock");
+    writeFileSync(lockPath, String(process.pid), "utf-8");
+    writeFileSync(plan, "# P1 with autopilot active\n", "utf-8");
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/p1.md"], { env, timeout: 15_000 }).status).toBe(0);
+    const resAuto = spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], {
+      cwd: appRepo,
+      env,
+      encoding: "utf-8",
+      timeout: 30_000,
+    });
+    expect(resAuto.status).toBe(0);
+    const autoCalls = readFileSync(callLog, "utf-8");
+    expect(autoCalls).not.toContain("cmd=sync --source ");
+    expect(readFileSync(join(gstackHome, ".brain-sync-indexed-head"), "utf-8").trim()).toBe("pending");
+    rmSync(lockPath, { force: true });
+  }, 30_000);
+
+  it.skipIf(IS_WIN)("refuses artifacts sync fail-closed on unwritable egress receipt and stamps synced worktree HEAD (not lagging state-root HEAD)", () => {
+    const root = makeTempDir("gstack-egress-and-head-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const worktree = join(home, ".gstack-brain-worktree");
+    const remoteGit = join(root, "gstack-artifacts-alice.git");
+    const fakeBin = join(root, "fake-bin");
+    const syncCallsLog = join(root, "sync-calls.log");
+
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Alice\n\temail = alice@example.com\n", "utf-8");
+
+    const shim = join(fakeBin, "gbrain");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(
+      shim,
+      [
+        "#!/usr/bin/env bash",
+        'if [ "$1" = "--version" ]; then echo "gbrain 0.18.2"; exit 0; fi',
+        'if [ "$1" = "sources" ] && [ "$2" = "list" ]; then',
+        "  printf '%s\\n' '{\"sources\":[{\"id\":\"gstack-artifacts-alice\",\"local_path\":\"" + worktree + "\",\"page_count\":7}]}'",
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "sync" ]; then',
+        '  echo "gbrain $*" >> "' + syncCallsLog + '"',
+        '  if [ "$2" = "--help" ]; then echo "Usage: gbrain sync [--source <id>]"; exit 0; fi',
+        "  exit 0",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    chmodSync(shim, 0o755);
+
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      USER: "alice",
+      GSTACK_HOME: gstackHome,
+      GSTACK_BRAIN_WORKTREE: worktree,
+      GBRAIN_HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+    };
+
+    expect(spawnSync("git", ["init", "--bare", "-q", "-b", "main", remoteGit], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-artifacts-init"), ["--remote", remoteGit], { env, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-config"), ["set", "artifacts_sync_mode", "full"], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "worktree", "add", "--detach", worktree, "HEAD"], { env, timeout: 15_000 }).status).toBe(0);
+
+    // 1. Unwritable egress receipt path fails closed with EGRESS_RECEIPT_FAILED and zero gbrain sync calls.
+    rmSync(join(gstackHome, "security"), { recursive: true, force: true });
+    writeFileSync(join(gstackHome, "security"), "blocking-file-not-a-dir", "utf-8");
+    writeFileSync(syncCallsLog, "", "utf-8");
+    const rEgress = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--artifacts-sync-only"],
+      { env, encoding: "utf-8", timeout: 30_000 },
+    );
+    expect(rEgress.status).toBe(1);
+    expect(rEgress.stderr).toContain("EGRESS_RECEIPT_FAILED");
+    expect(readFileSync(syncCallsLog, "utf-8").trim()).toBe("");
+    expect(readFileSync(join(gstackHome, ".brain-sync-indexed-head"), "utf-8").trim()).toBe("pending");
+    rmSync(join(gstackHome, "security"), { force: true });
+
+    // 2. When worktree is dirty/lagging behind GSTACK_HOME HEAD, .brain-sync-indexed-head stamps the worktree HEAD.
+    const oldWtHead = spawnSync("git", ["-C", worktree, "rev-parse", "HEAD"], { env, encoding: "utf-8", timeout: 10_000 }).stdout.trim();
+    const plan = join(gstackHome, "projects", "demo", "ceo-plans", "lag.md");
+    mkdirSync(dirname(plan), { recursive: true });
+    writeFileSync(plan, "# Lag test\n", "utf-8");
+    expect(spawnSync("git", ["-C", gstackHome, "add", "-f", "projects/demo/ceo-plans/lag.md"], { env, timeout: 10_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "commit", "-q", "-m", "newer state-root commit"], { env, timeout: 10_000 }).status).toBe(0);
+    const newerStateHead = spawnSync("git", ["-C", gstackHome, "rev-parse", "HEAD"], { env, encoding: "utf-8", timeout: 10_000 }).stdout.trim();
+    expect(newerStateHead).not.toBe(oldWtHead);
+
+    const rLag = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--artifacts-sync-only", "--quiet"],
+      { env, encoding: "utf-8", timeout: 30_000 },
+    );
+    expect(rLag.status).toBe(0);
+    expect(readFileSync(join(gstackHome, ".brain-sync-indexed-head"), "utf-8").trim()).toBe(oldWtHead);
   }, 30_000);
 });
