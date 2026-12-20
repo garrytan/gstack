@@ -695,10 +695,9 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const vStoppedShort = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
       expect(vStoppedShort.status).not.toBe(0);
 
-      // Cross-repo verify --root <targetRepo> run from another git repo honors --root over process.cwd()
-      const otherRepo = makeRepo('feat/other-cwd');
-      const vCrossRoot = runBin(otherRepo.repo, 'gstack-ship-receipt', ['verify', '--root', f.repo, '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
-      expect(vCrossRoot.status).not.toBe(0);
+      // Verify run from outside any git checkout with --root <targetRepo> still catches PR-body stop at short --head
+      const vOutRoot = runBin(os.tmpdir(), 'gstack-ship-receipt', ['verify', '--root', f.repo, '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
+      expect(vOutRoot.status).not.toBe(0);
 
       // Omitted --head still catches spoofed head_tree against local git commit
       const bodySpoofTree = path.join(f.root, 'body-spoof-tree.md');
