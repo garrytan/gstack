@@ -103,7 +103,7 @@ function cutPart(part: QmPart, where: string): string {
 function applyResolvers(text: string, where: string): string {
   return text.replace(/\{\{([A-Z_]+)(?::([^}]*))?\}\}/g, (match, name: string, arg?: string) => {
     if (name === 'FLOW_AUDIT') {
-      return generateFlowAudit({ host: 'claude', skillName: where, paths: { binDir: '' } } as TemplateContext, arg ? [arg] : undefined);
+      return generateFlowAudit({ host: 'claude', skillName: where, paths: { binDir: '' } } as TemplateContext, arg !== undefined ? [arg] : undefined);
     }
     if (!QM_EDITION.dropResolvers.includes(name)) {
       throw new Error(`${where}: unmapped placeholder ${match}; add it to QM_EDITION.dropResolvers or drop its block`);

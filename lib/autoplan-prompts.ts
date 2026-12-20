@@ -19,11 +19,10 @@ import { COORDINATOR_CONTRACT } from './coordinator-contract';
 import { capyBootstrapCommand } from './doctor-components';
 import { DX_ERROR_COMPACT } from './dx-error-contract';
 import {
-  evaluateFlowAuditGate,
-  extractDiffFromLeanBrief,
+  evaluateFlowAuditTrigger,
   FLOW_AUDIT_INLINE_GUIDANCE,
   type FlowAuditDecision,
-  type FlowAuditGateInput,
+  type FlowAuditTriggerCandidate,
 } from './flow-audit-trigger';
 import { resolveSourceRoot } from './source-root';
 
@@ -202,14 +201,14 @@ export function sectionLoadFor(phase: Phase, scope: Scope, mode: 'full' | 'light
 const ENG_ROLE_BASE =
   'You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility.';
 
-export function buildUnattendedEngRole(ctx?: FlowAuditGateInput): {
+export function buildUnattendedEngRole(candidate?: FlowAuditTriggerCandidate): {
   role: string;
   decision: FlowAuditDecision | null;
 } {
-  if (!ctx || (ctx.candidate === undefined && ctx.diffText === undefined && !ctx.changedLines?.length)) {
+  if (!candidate) {
     return { role: OUTSIDE_ROLE.eng, decision: null };
   }
-  const decision = evaluateFlowAuditGate(ctx);
+  const decision = evaluateFlowAuditTrigger(candidate);
   const role = decision.trigger
     ? `${ENG_ROLE_BASE} ${FLOW_AUDIT_INLINE_GUIDANCE} Be adversarial. No compliments.`
     : `${ENG_ROLE_BASE} Be adversarial. No compliments.`;
@@ -223,8 +222,8 @@ export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; 
   lean?: { brief: string; receipt: string };
   /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
   crossfire?: CrossfirePlan;
-  /** Optional diff or structured handoff candidate for unattended eng-phase selective handoff gating. */
-  flowAuditContext?: FlowAuditGateInput }
+  /** Optional structured handoff candidate for unattended eng-phase selective handoff gating. */
+  flowAuditCandidate?: FlowAuditTriggerCandidate }
 
 /** The native prompt is the snapshot tool's own file plus the result contract; each additional seat gets the role, the same snapshot bytes, Crossfire goal/ambition directives, and the same contract. */
 export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<SeatId, { prompt: string; result: string }>> } {
@@ -253,9 +252,8 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
     ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
     : rawLeanBrief;
   const leanReceipt = inp.lean?.receipt ?? '';
-  const leanDiffText = inp.phase === 'eng' ? extractDiffFromLeanBrief(inp.lean?.brief) : null;
   const roleText = inp.phase === 'eng'
-    ? buildUnattendedEngRole(inp.flowAuditContext ?? (leanDiffText ? { diffText: leanDiffText } : undefined)).role
+    ? buildUnattendedEngRole(inp.flowAuditCandidate).role
     : OUTSIDE_ROLE[inp.phase];
   const peerPrompt = (seat: SeatId, resFile: string) =>
     `${BOUNDARY}\n\n${roleText}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;

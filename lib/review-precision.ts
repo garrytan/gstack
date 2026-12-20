@@ -5,7 +5,7 @@ import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } 
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
-  evaluateFlowAuditGate,
+  evaluateFlowAuditTrigger,
   FLOW_AUDIT_INLINE_GUIDANCE,
   type FlowAuditDecision,
   type FlowAuditTriggerCandidate,
@@ -211,7 +211,6 @@ export interface SpecialistSelectionInput {
   army?: boolean;
   gatedOut?: string[];
   hasVerifiedBlocker?: boolean;
-  diffText?: string;
   flowAuditCandidate?: FlowAuditTriggerCandidate;
 }
 
@@ -1663,30 +1662,6 @@ function changedDiffLines(diff: string): Map<string, Array<{ line: number; text:
 
 const MAX_TRACKED_DIFF_BYTES = 64 * 1024 * 1024;
 const TRACKED_PATH_BATCH_SIZE = 200;
-const MAX_FLOW_AUDIT_DIFF_BYTES = 512 * 1024;
-
-export function loadDiffTextForFlowAudit(
-  repoRoot: string,
-  diffBase: string,
-  changedPaths: readonly string[],
-): string | undefined {
-  const nonDocPaths = changedPaths
-    .map((p) => normalizeReviewPath(p))
-    .filter((p) => p && !isDocOnlyPath(p));
-  if (nonDocPaths.length === 0) return undefined;
-  try {
-    const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
-    const diff = spawnSync(
-      'git',
-      ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=1', '--no-color', baseSha, '--', ...nonDocPaths.slice(0, TRACKED_PATH_BATCH_SIZE)],
-      { cwd: topLevel, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_FLOW_AUDIT_DIFF_BYTES },
-    );
-    if (diff.error || diff.status !== 0) return undefined;
-    return diff.stdout;
-  } catch {
-    return undefined;
-  }
-}
 
 export function detectStateMachineInDiff(repoRoot: string, diffBase: string): 'true' | 'false' | 'unknown' {
   const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
@@ -2150,7 +2125,6 @@ export function selectDiffTriggeredSpecialists(
     hasFrontend,
     testDiffLines,
     reviewMode,
-    diffText: input.diffText,
     flowAuditCandidate: input.flowAuditCandidate,
   });
 
@@ -2460,7 +2434,6 @@ export function buildActiveReviewChecklist(input: {
   hasFrontend?: boolean;
   testDiffLines?: number;
   reviewMode?: ReviewExecutionMode;
-  diffText?: string;
   flowAuditCandidate?: FlowAuditTriggerCandidate;
 }): ActiveReviewChecklist {
   const paths = input.changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
@@ -2476,13 +2449,8 @@ export function buildActiveReviewChecklist(input: {
     testDiffLines: input.testDiffLines ?? 0,
   };
 
-  const hasGateInput = input.diffText !== undefined || input.flowAuditCandidate !== undefined;
-  const flowAuditTrigger = hasGateInput
-    ? evaluateFlowAuditGate({
-        changedPaths: paths,
-        diffText: input.diffText,
-        candidate: input.flowAuditCandidate,
-      })
+  const flowAuditTrigger = input.flowAuditCandidate
+    ? evaluateFlowAuditTrigger(input.flowAuditCandidate)
     : undefined;
 
   if (prType === 'application' || prType === 'mixed') {
@@ -2513,6 +2481,8 @@ export function buildActiveReviewChecklist(input: {
         smItem.text = smItem.text + ' ' + FLOW_AUDIT_INLINE_GUIDANCE;
       } else {
         items.push({ id: 'handoff-trace', pass: 'INLINE', text: FLOW_AUDIT_INLINE_GUIDANCE });
+        const naIdx = notApplicable.indexOf('Race Conditions & Concurrency');
+        if (naIdx >= 0) notApplicable.splice(naIdx, 1);
       }
     }
   } else if (smItem) {

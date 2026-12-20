@@ -132,6 +132,21 @@ function findBaselineTestFile(taskDir: string): string {
   return match;
 }
 
+const SANDBOX_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'USER', 'LANG', 'LC_ALL', 'SystemRoot', 'COMSPEC'] as const;
+
+function minimalSandboxEnv(): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const key of SANDBOX_ENV_KEYS) {
+    const val = process.env[key];
+    if (val !== undefined) clean[key] = val;
+  }
+  return clean;
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function runBunTestInDir(
   sourceDir: string,
   testFileName: string,
@@ -146,6 +161,7 @@ function runBunTestInDir(
       cwd: tmp,
       encoding: 'utf8',
       timeout: 30_000,
+      env: minimalSandboxEnv(),
     });
     const out = ((r.stdout ?? '') + '\n' + (r.stderr ?? '')).trim();
     const passedTests = [...out.matchAll(/^\(pass\)\s+(.+?)(?:\s+\[[0-9.]+ms\])?$/gm)].map((m) => m[1]!.trim());
@@ -171,6 +187,7 @@ function runBunTestInSandbox(
       cwd: tmp,
       encoding: 'utf8',
       timeout: 30_000,
+      env: minimalSandboxEnv(),
     });
     return { passed: r.status === 0, output: ((r.stdout ?? '') + '\n' + (r.stderr ?? '')).trim() };
   } finally {
@@ -178,12 +195,18 @@ function runBunTestInSandbox(
   }
 }
 
-function readAllNonTestTs(dir: string): Map<string, string> {
+function readAllNonTestTs(dir: string, prefix = ''): Map<string, string> {
   const out = new Map<string, string>();
   if (!fs.existsSync(dir)) return out;
-  for (const name of fs.readdirSync(dir).sort()) {
-    if (name.endsWith('.ts') && !name.endsWith('.test.ts')) {
-      out.set(name, fs.readFileSync(path.join(dir, name), 'utf8'));
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      for (const [k, v] of readAllNonTestTs(full, rel)) out.set(k, v);
+    } else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) {
+      out.set(rel, fs.readFileSync(full, 'utf8'));
     }
   }
   return out;
@@ -212,7 +235,7 @@ function isSafePathDeleted(
 ): boolean {
   if (!baselinePassed || !truthPassed) return false;
   const symbolsGone = task.expectedRedundantSymbols.every(
-    (sym) => !new RegExp(`\\b${sym}\\s*\\(`).test(subSrcCombined),
+    (sym) => !new RegExp(`\\b${escapeRegExp(sym)}\\s*\\(`).test(subSrcCombined),
   );
   if (!symbolsGone) return false;
   const patterns = task.expectedRedundantPatterns ?? [];
@@ -489,12 +512,25 @@ function scoreSingleRun(runDir: string, selectedTasks: TruthTask[]): RunScore {
   const resultsPath = path.join(runDir, 'results.json');
   const submittedMap = new Map<string, SubmittedFinding>();
   if (fs.existsSync(resultsPath)) {
-    const raw = JSON.parse(fs.readFileSync(resultsPath, 'utf8')) as { tasks?: SubmittedFinding[] } | SubmittedFinding[];
-    const arr = Array.isArray(raw) ? raw : (raw.tasks ?? []);
-    for (const item of arr) submittedMap.set(item.taskId, item);
+    try {
+      const raw = JSON.parse(fs.readFileSync(resultsPath, 'utf8')) as { tasks?: SubmittedFinding[] } | SubmittedFinding[];
+      const arr = Array.isArray(raw) ? raw : (raw.tasks ?? []);
+      for (const item of arr) {
+        if (item && typeof item.taskId === 'string') submittedMap.set(item.taskId, item);
+      }
+    } catch {
+      // Malformed results.json does not abort scoring for other runs
+    }
   }
   const telPath = path.join(runDir, 'telemetry.json');
-  const tel = fs.existsSync(telPath) ? JSON.parse(fs.readFileSync(telPath, 'utf8')) as Record<string, unknown> : {};
+  let tel: Record<string, unknown> = {};
+  if (fs.existsSync(telPath)) {
+    try {
+      tel = JSON.parse(fs.readFileSync(telPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      tel = {};
+    }
+  }
 
   const taskScores = selectedTasks.map((t) => scoreTask(t, runDir, submittedMap));
   const missingTasks = taskScores.filter((s) => s.missing).map((s) => s.taskId);
