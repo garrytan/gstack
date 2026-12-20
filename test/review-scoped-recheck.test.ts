@@ -24,7 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { nextStep, planReview, SCOPED_RANGE_LINES, type History, type PlanInput } from '../lib/review-depth';
-import { readBranchRoundLedger, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary } from '../lib/branch-review-rounds';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
 
@@ -202,7 +202,7 @@ function makeRepo(branch = 'feat/narrow-recheck') {
             action: 'open',
             blocking: true,
           })),
-          ...(r.unlocated ? [{ severity: 'CRITICAL', category: 'reliability', summary: 'unlocated failure', action: 'open', blocking: true }] : []),
+          ...(r.unlocated ? [{ severity: 'CRITICAL', summary: 'unlocated failure', action: 'open', blocking: true }] : []),
         ],
         review_binding: { state: 'verified', started_at: ts, start_wtree: r.tree, end_wtree: r.tree },
       }));
@@ -814,10 +814,10 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(doneAfterHeadVoice.next.step).toBe('done');
     expect(doneAfterHeadVoice.dispatches).toEqual([]);
 
-    // 9. Scoped pass retains open blockers across empty-issues_found (gate:fail) rows.
+    // 9. Scoped pass retains unlocated/anonymous open blockers from prior full passes.
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const scopedRet = 1;'), 'fix: tiny edit');
     fx.seedReviewHistory([
-      { pass: 1, head: h1.head, tree: h1.tree, status: 'issues_found', voices: true, blockers: [] },
+      { pass: 1, head: h1.head, tree: h1.tree, status: 'issues_found', voices: true, unlocated: true },
       { pass: 2, head: h2.head, tree: h2.tree, status: 'clean', roundKind: 'scoped', voices: false },
     ]);
     fx.withEnv(() => {
@@ -1033,4 +1033,79 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const midPlan = JSON.parse(fxMid.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', m1.head, '--gate-tagged', '0', '--json']).stdout);
     expect(midPlan.next.step).not.toBe('scoped');
   }, 180_000);
+
+  test('targeted gate hardening: consumer-introduced unexclusion on base merge, fix-range non-certifiability & anchor merge_base check, and rev.head ruled Round 3 convergence', () => {
+    // A. Base merge introducing a code consumer for a previously excluded generated file fails closed to full review (priorMoveExclusion scans lastReviewed.head, not HEAD).
+    const fxCons = makeRepo('feat/consumer-unexclude');
+    fxCons.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxCons.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fxCons.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fxCons.git(['add', '-A']);
+    fxCons.git(['commit', '-qm', 'chore: exclude generated']);
+    fxCons.git(['push', '-q', 'origin', 'main']);
+    fxCons.git(['checkout', '-q', '-B', 'feat/consumer-unexclude', 'main']);
+    fxCons.commitFile('generated/snapshot.json', '{"rows":[1,2,3]}\n', 'feat: add generated snapshot');
+    const hc1 = fxCons.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const preConsPlan = JSON.parse(fxCons.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(preConsPlan.review_exclude?.state).toBe('active');
+    fxCons.seedReviewHistory([{ pass: 1, head: hc1.head, tree: hc1.tree, status: 'clean', voices: true }]);
+    fxCons.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxCons.dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(fxCons.dir, 'src', 'loader.ts'), 'export const snapPath = "generated/snapshot.json";\n');
+    fxCons.git(['add', 'src/loader.ts']);
+    fxCons.git(['commit', '-qm', 'feat: consume generated snapshot']);
+    fxCons.git(['push', '-q', 'origin', 'main']);
+    fxCons.git(['checkout', '-q', 'feat/consumer-unexclude']);
+    fxCons.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const afterConsPlan = JSON.parse(fxCons.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(afterConsPlan.next.step).toBe('full');
+
+    // B. fix-range review-log row after full pass NEVER certifies evidence, hasAnchoredFullPrior, or verifiedReuse; mismatched anchor merge_base fails closed.
+    const fxFix = makeRepo('feat/fix-range-noncert');
+    const hf1 = fxFix.commitFile('src/formatter.ts', bigModule(), 'feat: f1');
+    const hf2 = fxFix.commitFile('src/formatter.ts', bigModule('export const fxEdit = 1;'), 'fix: f2');
+    fxFix.seedReviewHistory([{ pass: 1, head: hf1.head, tree: hf1.tree, status: 'clean', voices: true }]);
+    const sumFix0 = readBranchRoundSummary(fxFix.dir, fxFix.env, { base: 'main' })!;
+    const mbFix = fxFix.git(['merge-base', 'main', 'HEAD']);
+    fs.appendFileSync(sumFix0.review_log, JSON.stringify({
+      skill: 'review', via: 'ship', scope: 'fix-range', timestamp: new Date().toISOString(), pass: 2, status: 'clean',
+      completed: true, converged: true, commit: hf2.head.slice(0, 7), commit_full: hf2.head, tree: hf2.tree,
+      wtree: hf2.tree, dirty: false, merge_base: mbFix, findings: [],
+      review_binding: { state: 'fix-range', started_at: new Date().toISOString(), range_start_wtree: hf1.tree, range_end_wtree: hf2.tree },
+    }) + '\n');
+    fxFix.withEnv(() => {
+      const sumFix = readBranchRoundSummary(fxFix.dir, fxFix.env, { base: 'main' })!;
+      expect(sumFix.evidence.valid).toBe(false);
+      const frRec = sumFix.records.find(r => r.fix_range === true);
+      expect(frRec).toBeDefined();
+      expect(hasAnchoredFullPrior(fxFix.dir, sumFix.records, frRec!, 'main')).toBe(false);
+      expect(isVerifiedResolvedRound(fxFix.dir, fxFix.env, sumFix.branch, hf2.head, frRec!)).toBe(false);
+      // Anchor merge_base mismatch on a non-fix-range scoped record fails closed.
+      const fakeScoped = { ...frRec!, fix_range: undefined, merge_base: 'a'.repeat(40) };
+      expect(hasAnchoredFullPrior(fxFix.dir, sumFix.records, fakeScoped, 'main')).toBe(false);
+    });
+    const fixRangePlan = JSON.parse(fxFix.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(['full', 'stop']).toContain(fixRangePlan.next.step);
+    expect(fixRangePlan.next.step).not.toBe('done');
+    expect(fixRangePlan.next.step).not.toBe('scoped');
+
+    // C. Owner ruling recorded at rev.head after Round 2 issues_found unlocks Round 3 under convergence.
+    const fxTail = makeRepo('feat/ruled-at-rev-head');
+    const ht1 = fxTail.commitFile('src/formatter.ts', bigModule(), 'feat: t1');
+    const ht2 = fxTail.commitFile('src/formatter.ts', bigModule('export const t2 = 1;'), 'fix: t2');
+    const tailFp = 'src/formatter.ts:3:reliability';
+    fxTail.seedReviewHistory([
+      { pass: 1, head: ht1.head, tree: ht1.tree, status: 'clean', voices: true },
+      { pass: 2, head: ht2.head, tree: ht2.tree, status: 'issues_found', voices: true, blockers: [{ id: 'p2/sp#1', fingerprint: tailFp, path: 'src/formatter.ts', line: 3, category: 'reliability', summary: 'ruled at h3' }] },
+    ]);
+    const ht3 = fxTail.commitFile('src/formatter.ts', bigModule('export const t3 = 2;'), 'fix: t3');
+    expect(fxTail.runApprovals(['rule', '--finding', tailFp, '--head', ht3.head, '--reason', 'accepted at h3', '--by', 'Repo Owner', '--words', 'Accept edge behavior at h3', '--owner-ref', 'TEST-4:1']).status).toBe(0);
+    const tailPlan = JSON.parse(fxTail.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(tailPlan.next.step).toBe('full');
+    expect(tailPlan.branch_round_cap?.blocked).toBe(false);
+    expect(tailPlan.branch_round_cap?.convergence_round).toBe(3);
+  }, 120_000);
 });

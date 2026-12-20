@@ -377,7 +377,7 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree, baseRef) : null;
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
   const snapGateIds = s?.gate_blocker_ids?.length ? new Set(s.gate_blocker_ids) : undefined;
-  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && (lastFix.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, fixRecs, lastFix)) && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, lastFix, snapGateIds) && !lastFix.unlocated_blocking && (s?.unresolved_blockers.length ?? 0) === 0 && !s?.unlocated_blocking);
+  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && (lastFix.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, fixRecs, lastFix, baseRef)) && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, lastFix, snapGateIds) && !lastFix.unlocated_blocking && (s?.unresolved_blockers.length ?? 0) === 0 && !s?.unlocated_blocking);
   const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
   return {

@@ -249,6 +249,12 @@ function main(): number {
   const { added, diffLines, paths, deleted, stampOnly, perPath, registry } = collected;
   const postReview = has('--post-review');
   const authBranchRecords = branchSummary ? branchSummary.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+  const carriedRecordIds = new Set(branchSummary?.carried_record_ids ?? []);
+  const localAuthBranchRecords = authBranchRecords.filter(r => !carriedRecordIds.has(r.id));
+  const continuityBlocksLocalReuse = Boolean(
+    branchSummary?.task_continuity?.status === 'ambiguous_fail_closed'
+    || branchSummary?.task_continuity?.decision?.review_action === 'blocked_by_hold',
+  );
   const summaryGateIds = branchSummary?.gate_blocker_ids?.length ? new Set(branchSummary.gate_blocker_ids) : undefined;
   const hasUnhealthyVoiceAt = (targetHead: string, targetTree: string): boolean => Boolean(branchSummary) && authBranchRecords.some(
     r => isStandaloneVoiceRow(r)
@@ -310,15 +316,15 @@ function main(): number {
         : !commit.paths.length ? unread('the fix range is empty: commit the fix after the range base (a base merge alone is not the PR\'s own change)')
         : ruledAll ? { base: rangeBase, runtime_lines: 0, ruled: [...routed!.ruled.keys()].sort() }
         : { base: rangeBase, runtime_lines: range.runtimeLines, ...(range.class === 'gate' ? { touched_gate: true as const } : {}) };
-      if (!ruledAll && wholePrNonRisk && commit.paths.length > 0 && !range.errors.length && branchSummary && (pass > 0 || effectivePriorFull > 0)) {
+      if (!ruledAll && !continuityBlocksLocalReuse && wholePrNonRisk && commit.paths.length > 0 && !range.errors.length && branchSummary && (pass > 0 || effectivePriorFull > 0)) {
         const headLower = head.toLowerCase();
         const resolvedLower = resolved.toLowerCase();
         const resolvedTree = git(['rev-parse', '--verify', '--quiet', `${resolved}^{tree}`])?.trim().toLowerCase() ?? '';
-        const hasCompletedFullPrior = authBranchRecords.some(
-          r => !isStandaloneVoiceRow(r) && !r.read_only && r.round_kind !== 'scoped' && (!r.wtree || r.wtree === r.tree) && (r.status === 'clean' || r.status === 'issues_found'),
+        const hasCompletedFullPrior = localAuthBranchRecords.some(
+          r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && r.round_kind !== 'scoped' && (!r.wtree || r.wtree === r.tree) && (r.status === 'clean' || r.status === 'issues_found'),
         );
-        const reviewedAtRangeBase = authBranchRecords.findLast(
-          r => !isStandaloneVoiceRow(r) && !r.read_only && r.round_kind !== 'scoped' && (!r.wtree || r.wtree === r.tree) && (r.status === 'clean' || r.status === 'issues_found') && (r.head === resolvedLower || (resolvedTree !== '' && r.tree === resolvedTree)),
+        const reviewedAtRangeBase = localAuthBranchRecords.findLast(
+          r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && r.round_kind !== 'scoped' && (!r.wtree || r.wtree === r.tree) && (r.status === 'clean' || r.status === 'issues_found') && (r.head === resolvedLower || (resolvedTree !== '' && r.tree === resolvedTree)),
         );
         const resolvedBase = git(['merge-base', ref, resolved])?.trim();
         const currentMergeBaseLower = collected.mergeBase?.toLowerCase() ?? '';
@@ -354,10 +360,10 @@ function main(): number {
         );
         const rangeVoicesDone = (!neededNative || has('--adversarial-ran') || priorRangeVoices.nativeVoice)
           && (!neededOutside || priorRangeVoices.outsideVoice);
-        const reviewedRangeIdx = reviewedAtRangeBase ? authBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
-        const postRangeRoundsOk = reviewedRangeIdx >= 0 && authBranchRecords
+        const reviewedRangeIdx = reviewedAtRangeBase ? localAuthBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
+        const postRangeRoundsOk = reviewedRangeIdx >= 0 && localAuthBranchRecords
           .slice(reviewedRangeIdx + 1)
-          .filter(r => !isStandaloneVoiceRow(r) && !r.read_only && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
+          .filter(r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
           .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds));
         const priorRoundResolved = Boolean(
           reviewedAtRangeBase
@@ -506,6 +512,7 @@ function main(): number {
     plan.next = { ...plan.next, reason: `${plan.next.reason} (continuity fail-closed: ${taskContinuity.reason})` };
   } else if (
     branchSummary
+    && !continuityBlocksLocalReuse
     && branchSummary.unresolved_blockers.length === 0
     && !branchSummary.unlocated_blocking
     && !branchSummary.revision.dirty
@@ -538,12 +545,12 @@ function main(): number {
     const CLASS_RANK_LOCAL: Record<string, number> = { docs: 0, tests: 1, code: 2, gate: 3 };
     verifiedReuse = null;
     const exactRec = branchSummary.evidence.valid
-      ? authBranchRecords.findLast(
-          r => !isStandaloneVoiceRow(r) && r.head === headLower && r.tree === headTreeLower
+      ? localAuthBranchRecords.findLast(
+          r => !isStandaloneVoiceRow(r) && !r.fix_range && r.head === headLower && r.tree === headTreeLower
             && (!r.wtree || r.wtree === r.tree)
             && !hasUnhealthyVoiceAt(r.head, r.tree)
             && recordMatchesExactBase(r)
-            && (r.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, r))
+            && (r.round_kind !== 'scoped' || hasAnchoredFullPrior(root, localAuthBranchRecords, r, ref))
             && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds),
         )
       : undefined;
@@ -556,8 +563,8 @@ function main(): number {
         record: exactRec,
       };
     } else if (git(['diff', '--quiet', 'HEAD', '--']) !== null && !collected.untracked.length) {
-      const nonVoiceCompleted = authBranchRecords.filter(
-        r => !isStandaloneVoiceRow(r) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
+      const nonVoiceCompleted = localAuthBranchRecords.filter(
+        r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
       );
       const lastReviewed = nonVoiceCompleted.at(-1);
       const lastReviewedResolved = Boolean(
@@ -567,7 +574,7 @@ function main(): number {
         && recordMatchesAncestorBase(lastReviewed)
         && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed, summaryGateIds)
         && !lastReviewed.unlocated_blocking
-        && (lastReviewed.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, lastReviewed))
+        && (lastReviewed.round_kind !== 'scoped' || hasAnchoredFullPrior(root, localAuthBranchRecords, lastReviewed, ref))
         && lastReviewed.head !== headLower
         && git(['merge-base', '--is-ancestor', lastReviewed.head, 'HEAD']) !== null,
       );
@@ -589,7 +596,7 @@ function main(): number {
           }
         }
         const priorMoveExclusion: Exclusion | null = priorMoveCommit && !priorMoveCommit.errors.length
-          ? reviewExclude({ root, baseSha: priorMoveMb, ref: priorMoveMb, mergeBase: priorMoveMb, perPath: priorMoveCommit.perPath, added: priorMoveCommit.added, removed: priorMoveCommit.removed, executables: priorMoveCommit.executables, classRoot: root, gateTagged: priorMoveTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
+          ? reviewExclude({ root, baseSha: priorMoveMb, ref: priorMoveMb, mergeBase: priorMoveMb, head: lastReviewed.head, perPath: priorMoveCommit.perPath, added: priorMoveCommit.added, removed: priorMoveCommit.removed, executables: priorMoveCommit.executables, classRoot: priorMoveCommit.root ?? [], gateTagged: priorMoveTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
           : null;
         const priorMoveExcluded = priorMoveExclusion?.state === 'active' ? priorMoveExclusion.excluded : null;
         const priorMoveOutputs = new Set(priorMoveCommit?.registry.outputs ?? []);
@@ -664,14 +671,16 @@ function main(): number {
       };
       let numbersAnchorHead = headVc.outsideVoice ? headLower : verifiedReuse.head;
       if (verifiedReuse.record.round_kind === 'scoped' && wholePrNonRisk) {
-        const anchorRec = authBranchRecords.findLast(
+        const anchorRec = localAuthBranchRecords.findLast(
           r => r !== verifiedReuse!.record
             && !isStandaloneVoiceRow(r)
             && !r.read_only
+            && !r.fix_range
             && r.round_kind !== 'scoped'
             && (!r.wtree || r.wtree === r.tree)
             && !hasUnhealthyVoiceAt(r.head, r.tree)
             && recordMatchesAncestorBase(r)
+            && (!verifiedReuse!.record.merge_base || r.merge_base?.toLowerCase() === verifiedReuse!.record.merge_base.toLowerCase())
             && (r.status === 'clean' || r.status === 'issues_found')
             && r.head !== verifiedReuse!.head
             && git(['merge-base', '--is-ancestor', r.head, verifiedReuse!.head]) !== null,

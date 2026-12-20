@@ -848,7 +848,8 @@ function pass(): number {
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
-    voiceBase: mergeBase && diffBase !== mergeBase && p.dispatches.some(d => d.role === 'adversarial-native' || d.role === 'outside-voice') ? mergeBase : undefined,
+    voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
+    outsideVoiceBase: isNarrowRecheck && mergeBase && diffBase !== mergeBase && p.dispatches.some(d => d.role === 'outside-voice') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
     ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p), narrowRecheck: isNarrowRecheck });
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
@@ -1011,6 +1012,7 @@ function passStep(cmd: string): number {
               if (
                 startObj && typeof startObj === 'object'
                 && startObj.skill === 'review'
+                && !startObj.fix_base
                 && startObj.repo === root
                 && startObj.branch === loc.branch
                 && isLabOriginatedRecord(startObj) === inLab
