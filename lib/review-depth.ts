@@ -271,8 +271,11 @@ const preregData = (i: ClassInput, p: string) => !i.executables?.includes(p) && 
 /** A data file whose lines are rows, not runtime lines (DATA_ROWS): a JSON elsewhere, such as a guard's allowlist, can be config and keeps counting. */
 const dataRows = (i: ClassInput, e: PathLines) => !e.binary && !i.executables?.includes(e.path) && dataCandidate(e.path, i.root) && (DATA_ROWS.test(e.path) || (/\.json$/i.test(e.path) && (RESULTS_TREE.test(e.path) || PREREG_PATH.test(e.path))));
 const pathClass = (i: ClassInput, p: string): PathClass => i.executables?.includes(p) && !i.excluded?.has(p) ? 'code' : (i.excluded?.has(p) || (i.stampOnly ?? []).includes(p) || unconsumedData(i, p) || binaryData(i, p) || preregData(i, p) ? 'docs' : classifyPath(p, i.root));
-/** Paths specialist-batched excludes from its diff (docs, unconsumed/binary/prereg data, stamp-only, or registered generated outputs): narrow recheck must escalate these to full. */
-export const isNarrowExcludedPath = (i: ClassInput, p: string): boolean => !i.excluded?.has(p) && (pathClass(i, p) === 'docs' || isOutput(i, p));
+/** Single authoritative predicate for docs/output paths excluded from specialist-batched diffs and disqualified from narrow recheck. */
+export const isDocsOrOutputExcluded = (i: ClassInput, p: string, numbersPublishes = false): boolean =>
+  !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(numbersPublishes && DOC_PATH.test(p))) || isOutput(i, p));
+/** Paths specialist-batched excludes from its diff (or unruled docs/output edits): narrow recheck must escalate these to full. */
+export const isNarrowExcludedPath = (i: ClassInput, p: string): boolean => isDocsOrOutputExcluded(i, p, false);
 
 /** The diff's class, raised to gate by any gate signal; `errors` lists every input that fails the depth closed; `runtimeLines` counts code-class lines outside the base registry's outputs. */
 export function classifyDiff(i: ClassInput): ClassResult {
@@ -1035,9 +1038,9 @@ function loopStep(h: History, depth?: Depth): NextStep {
   if (h.blockingOpen && h.fullPasses >= FULL_PASS_CAP) return { step: 'stop', reason: `a blocking finding is open after ${FULL_PASS_CAP} rounds: name it for the owner` };
   if (h.blockingOpen) return { step: 'stop', reason: 'a blocking finding is still open in fix scope: name it for the owner' };
   if (!fixed) return { step: 'done', reason: 'the step applied no edits' };
+  if (h.fullPasses >= FULL_PASS_CAP && !canNarrowRecheck(h)) return capStep(h, depth);
   if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes without a fix-check' };
   if (canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
-  if (h.fullPasses >= FULL_PASS_CAP) return capStep(h, depth);
   if (h.fixedBlocking || h.touchedGate) {
     if (!h.fixedBlocking) return { step: 'full', reason: 'a fix touched a gate-class path: full pass on the range' };
     const n = h.rangeRuntimeLines;
@@ -1193,7 +1196,7 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const x = i.exclusion;
   const add = (role: Role, name: string, effort: Effort, exclude: string[] = [], extra: Partial<Dispatch> = {}) =>
     dispatches.push({ role, name, effort, exclude: x ? [...exclude, ...x.specs] : exclude, ...extra, ...(x?.keep.length ? { keep: [...x.keep] } : {}) });
-  const docsAndOutputs = i.paths.filter(p => !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(i.numbers.publishes && DOC_PATH.test(p))) || isOutput(i, p))).map(excludeSpec);
+  const docsAndOutputs = i.paths.filter(p => isDocsOrOutputExcluded(i, p, i.numbers.publishes)).map(excludeSpec);
   const numbersChanged = i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint;
   const firstVoices = h.fullPasses === 0 || !i.adversarialRan;
   let finalAdversarial = false;
@@ -1329,7 +1332,7 @@ function leanPlan(i: PlanInput, c: ClassResult, depth: DepthResult, next: NextSt
   const lightRel = !risky && isLightReliabilityScope({ reviewClass: c.class, depth: depth.depth, stepDepth: depth.depth, risk: c.risk, errors: c.errors }) && !forced('security') && !i.targeted?.classes.length;
   const profile = lightRel ? { brief_profile: 'light-reliability' as const } : {};
   const classes = i.targeted?.classes.length && !i.targeted.ran ? { classes: [...i.targeted.classes] } : {};
-  const docsAndOutputs = i.paths.filter(p => !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(i.numbers.publishes && DOC_PATH.test(p))) || isOutput(i, p))).map(excludeSpec);
+  const docsAndOutputs = i.paths.filter(p => isDocsOrOutputExcluded(i, p, i.numbers.publishes)).map(excludeSpec);
   const reader = () => risky
     ? add('adversarial-native', 'merged', 'full', [], { checklists: [...batchChecklists('gate', i, skipped), 'red-team'], model: sh.readerModel, ...classes })
     : add('adversarial-native', 'single', 'full', docsAndOutputs, { checklists: [...batchChecklists('code', i, skipped, { lightReliability: lightRel }), lightRel ? 'reliability' : 'red-team'], model: sh.readerModel, ...classes, ...profile });

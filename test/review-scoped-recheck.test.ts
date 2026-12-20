@@ -1297,4 +1297,114 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(movedMark.stderr).toContain('scoped_recheck');
     expect(JSON.parse(fs.readFileSync(mfPath, 'utf8')).log_starts?.['pass:review']).toBeUndefined();
   }, 60_000);
+
+  test('parity gate-integrity regression 1: narrow dispatch with --adversarial-ran binds adversarial-native diff_base to mergeBase when Pass 1 lacked voices', () => {
+    const fx = makeRepo('feat/narrow-voice-base-flag');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const mb = fx.git(['merge-base', 'main', h1.head]);
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: false }]);
+    fx.commitFile('src/formatter.ts', bigModule('export const vbFix = 1;'), 'fix: narrow edit');
+    const outDir = path.join(fx.workDir, 'p2-voice-base');
+    const planJson = JSON.parse(fx.runPlan([
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--range-base', h1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    const disp = fx.runDispatch([
+      'pass', '--base', 'main', '--out', outDir, '--pass', 'p2', '--',
+      '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--range-base', h1.head, '--gate-tagged', '0',
+    ]);
+    expect(disp.status, disp.stderr).toBe(0);
+    const mf = readManifest(path.join(outDir, 'pass-manifest.json'));
+    const nativeReader = mf.readers.find(r => r.role === 'adversarial-native');
+    expect(nativeReader).toBeDefined();
+    expect(nativeReader!.diff_base).toBe(mb);
+    expect(planJson.scope_decision).toMatchObject({
+      mode: 'narrow-recheck',
+      narrow_recheck: true,
+      merge_base: mb,
+      range_base: h1.head,
+      diff_base: h1.head,
+      native_voice_base: mb,
+      outside_voice_base: mb,
+    });
+  }, 60_000);
+
+  test('parity gate-integrity regression 2: narrowRepair ignores spoofed --reviewed-numbers when Pass 2 changes consumed JSON numeric claim after voices=true Pass 1', () => {
+    const fx = makeRepo('feat/narrow-numbers-spoof');
+    fx.commitFile('src/metrics.json', '{"latency": "14 ms"}\n', 'feat: metrics json');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule('export const metricsRef = "src/metrics.json";'), 'feat: consume metrics');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    fx.commitFile('src/metrics.json', '{"latency": "99 ms"}\n', 'fix: bump latency metric');
+    const headPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    const headFp: string = headPlan.numbers?.fingerprint;
+    expect(headFp).toBeTruthy();
+    const p = JSON.parse(fx.runPlan([
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--reviewed-numbers', headFp, '--range-base', h1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(p.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
+  }, 60_000);
+
+  test('parity gate-integrity regression 3: narrowRepair fails closed when origin/main drops review_exclude_paths while branch mergeBase stays resolvedBase', () => {
+    const fx = makeRepo('feat/narrow-base-drops-excl');
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: exclude generated on main']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', '-B', 'feat/narrow-base-drops-excl', 'main']);
+    fx.commitFile('generated/snapshot.json', '{"rows":[1,2,3]}\n', 'feat: add snapshot');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    // origin/main advances and removes review_exclude_paths without feature branch merging origin/main
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: remove review_exclude_paths on main']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/narrow-base-drops-excl']);
+    fx.commitFile('src/formatter.ts', bigModule('export const narrowAfterDrop = 1;'), 'fix: narrow edit');
+    const p = JSON.parse(fx.runPlan([
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(p.next.step).toBe('full');
+    expect(p.next.narrowRecheck).toBeUndefined();
+  }, 60_000);
+
+  test('parity gate-integrity regression 4: non-narrowRepair fullPasses>2 post-read-only light rangeRuntimeLines===0 still returns stop', () => {
+    const res = nextStep({ last: 'full', fullPasses: 3, fixedBelow: true, rangeRuntimeLines: 0 }, 'light');
+    expect(res.step).toBe('stop');
+  });
+
+  test('parity gate-integrity regression 5: narrowRepair escalates to full when follow-up changes a path excluded under whole-PR collected docsAndOutputs', () => {
+    const fx = makeRepo('feat/narrow-whole-pr-excl');
+    fx.commitFile('data/rules.json', '{"allow":[1,2]}\n', 'feat: data rules');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule('export const rulesRef = "data/rules.json";'), 'feat: consume rules');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    // Pass 2 removes the consumer reference and edits data/rules.json -> unconsumed under whole-PR collected
+    fs.writeFileSync(path.join(fx.dir, 'data', 'rules.json'), '{"allow":[1,2,3]}\n');
+    fx.git(['add', 'data/rules.json']);
+    fx.commitFile('src/formatter.ts', bigModule('export const rulesRef = "none";'), 'fix: drop rules ref and edit data');
+    const p = JSON.parse(fx.runPlan([
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(p.next.step).toBe('full');
+    expect(p.next.narrowRecheck).toBeUndefined();
+  }, 60_000);
+
+  test('moved-HEAD verifiedReuse with ruled edit:<path> still dispatches outside-voice when published numbers change', () => {
+    const fx = makeRepo('feat/moved-ruled-numbers');
+    fx.commitFile('docs/bench.md', '# Bench\nLatency: 14 ms.\n', 'docs: bench');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    const h2 = fx.commitFile('docs/bench.md', '# Bench\nLatency: 99 ms.\n', 'docs: update bench number');
+    expect(fx.runApprovals(['rule', '--finding', 'edit:docs/bench.md', '--head', h2.head, '--reason', 'bench doc edit', '--by', 'Repo Owner', '--words', 'Ruled doc update', '--owner-ref', 'TEST-5:1']).status).toBe(0);
+    const p = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(p.next.step).toBe('voices');
+    expect(p.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
+  }, 60_000);
 });
