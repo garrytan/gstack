@@ -151,16 +151,31 @@ describe('repairRoundTrip: wrong_source is copied into the memory source', () =>
 });
 
 describe('repairRoundTrip refuses what it cannot copy safely', () => {
-  test('a truncated read (chars differs from the content) is refused, with no put', () => {
+  // gbrain's read contract (src/core/ops/get-page-body.ts): a partial shape (outline or
+  // window) never carries `content`, so only a read with `content` is the whole page.
+  // `chars` is not the length of `content` and must not be used to judge it.
+  test('a whole page whose chars count differs from its content length is still copied', () => {
+    const g = fakeGbrain({
+      pages: { [CODE]: { [SLUG]: { content: PAGE, body: BODY } } }, pins: PINNED,
+      override: a => a.includes('--include-content') && a.includes(CODE)
+        ? { status: 0, stdout: JSON.stringify({ slug: SLUG, compiled_truth: BODY, content: PAGE, chars: PAGE.length + 61 }), stderr: '' }
+        : undefined,
+    });
+    const out = repairRoundTrip({ slug: SLUG, cwd: REPO, memorySource: MEM, exec: g.exec, receipt: receipts().write });
+    expect(out.repair.action).toBe('copied');
+    expect(writes(g.calls)).toEqual([{ args: ['put', SLUG, '--source', MEM], cwd: undefined, input: PAGE }]);
+  });
+
+  test('a windowed read (outline, window, next_cursor, no content) is refused, with no put and no receipt', () => {
     const g = fakeGbrain({
       pages: { [CODE]: { [SLUG]: { content: PAGE, body: BODY } } }, pins: PINNED,
       override: a => a.includes('--include-content')
-        ? { status: 0, stdout: JSON.stringify({ slug: SLUG, compiled_truth: BODY, content: PAGE.slice(0, 40), chars: PAGE.length }), stderr: '' }
+        ? { status: 0, stdout: JSON.stringify({ slug: SLUG, size: { total_bytes: 300000 }, window: { text: PAGE.slice(0, 40) }, next_cursor: 'gpw1.abc' }), stderr: '' }
         : undefined,
     });
     const r = receipts();
     const out = repairRoundTrip({ slug: SLUG, cwd: REPO, memorySource: MEM, exec: g.exec, receipt: r.write });
-    expect(out.repair).toEqual({ action: 'refused', from: CODE, to: MEM, reason: `the page read from ${CODE} is not whole (40 of ${PAGE.length} characters)` });
+    expect(out.repair).toEqual({ action: 'refused', from: CODE, to: MEM, reason: `gbrain returned no readable page content from ${CODE}` });
     expect(out.after).toEqual(out.before);
     expect(writes(g.calls)).toEqual([]);
     expect(r.seen).toEqual([]);

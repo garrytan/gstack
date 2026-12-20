@@ -5,8 +5,10 @@
  * gstack memory source. The repair copies it there, whole and unchanged:
  *
  * 1. Read it with `gbrain get <slug> --source <src> --include-content --json`
- *    from every source that holds it. Refuse when the content is missing or
- *    not whole, or when two sources hold different pages (no guessing).
+ *    from every source that holds it. gbrain's read contract: a partial shape
+ *    (outline or window) never carries `content`, so a read with `content`
+ *    is the whole page and one without it is refused. Two sources holding
+ *    different pages are refused too (no guessing).
  * 2. Write a content-free egress receipt (the gbrain DB may be remote), then
  *    `gbrain put <slug> --source <mem>` with the page on stdin. No
  *    --expected-revision, so gbrain only creates: an existing page in the
@@ -58,18 +60,12 @@ export const NOT_AUTO_REPAIRED: Record<Exclude<RoundTripClass, 'found' | 'wrong_
 
 interface WholePage { content: string; body: string }
 
-/** chars is gbrain's count; accept UTF-16 units, code points or bytes. */
-function isWhole(content: string, chars: unknown): boolean {
-  if (typeof chars !== 'number') return true;
-  return chars === content.length || chars === [...content].length || chars === Buffer.byteLength(content);
-}
-
 function readWhole(
   slug: string, source: string, run: (args: string[], input?: string) => ReturnType<typeof spawnGbrainExec>, timeoutMs: number,
 ): { ok: true; page: WholePage } | { ok: false; reason: string } {
   const r = run(['get', slug, '--source', source, '--include-content', '--json']);
   if (r.error || r.status !== 0) return { ok: false, reason: failure(`gbrain get --source ${source}`, r, timeoutMs) };
-  let parsed: { content?: unknown; compiled_truth?: unknown; chars?: unknown };
+  let parsed: { content?: unknown; compiled_truth?: unknown };
   try {
     parsed = JSON.parse(r.stdout);
   } catch {
@@ -77,9 +73,6 @@ function readWhole(
   }
   if (!parsed || typeof parsed.content !== 'string' || parsed.content === '') {
     return { ok: false, reason: `gbrain returned no readable page content from ${source}` };
-  }
-  if (!isWhole(parsed.content, parsed.chars)) {
-    return { ok: false, reason: `the page read from ${source} is not whole (${parsed.content.length} of ${parsed.chars} characters)` };
   }
   const body = typeof parsed.compiled_truth === 'string' ? parsed.compiled_truth : parsed.content;
   return { ok: true, page: { content: parsed.content, body } };
