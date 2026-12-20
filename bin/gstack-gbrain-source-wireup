@@ -372,13 +372,29 @@ do_wireup() {
     exit 0
   fi
 
-  # #2662: `sync --repo <path>` resolves against the brain's DEFAULT source and
-  # can silently repoint that source's local_path anchor at our worktree while
-  # the source registered above gets nothing. Target the registered source by
-  # id. `--source` support is probed first (the documented floor is gbrain >=
-  # 0.18.0 and nothing proves the flag exists there): an older gbrain keeps the
-  # wrong-but-working --repo call with an upgrade warning, never a hard failure.
-  local sync_out sync_redacted
+  run_source_sync "$id" || die "gbrain sync failed (last 10 lines, secrets redacted): $SYNC_REDACTED" 1
+  echo "$SYNC_OUT" | tail -3 | prefix
+
+  echo "source_id=$id"
+  echo "worktree=$WORKTREE"
+  echo "pages_synced=$(echo "$SYNC_OUT" | grep -oE '[0-9]+ pages? imported' | head -1 || echo 'incremental')"
+}
+
+# run_source_sync <id>: index source <id> from the worktree. Sets SYNC_OUT to
+# gbrain's output and, on failure, SYNC_REDACTED to its last 10 lines with any
+# postgres:// URL replaced, so a logged DSN password never reaches stderr or a
+# log. Returns gbrain's status; callers decide whether a failure is fatal.
+#
+# #2662: `sync --repo <path>` resolves against the brain's DEFAULT source and
+# can silently repoint that source's local_path anchor at our worktree while
+# the registered source gets nothing. Target the registered source by id.
+# `--source` support is probed first (the documented floor is gbrain >= 0.18.0
+# and nothing proves the flag exists there): an older gbrain keeps the
+# wrong-but-working --repo call with an upgrade warning, never a hard failure.
+SYNC_OUT=""
+SYNC_REDACTED=""
+run_source_sync() {
+  local id="$1" rc=0
   local -a sync_cmd
   if gbrain sync --help 2>/dev/null | grep -q -- '--source'; then
     sync_cmd=(gbrain sync --source "$id")
@@ -386,18 +402,33 @@ do_wireup() {
     warn "this gbrain's sync lacks --source; falling back to 'sync --repo' (upgrade gbrain so the sync targets source $id directly — #2662)"
     sync_cmd=(gbrain sync --repo "$WORKTREE")
   fi
-  sync_out=$("${sync_cmd[@]}" 2>&1) || {
-    # Redact any postgres:// URLs from the error message in case gbrain logged
-    # a connection error containing the full DSN with password. The user sees
-    # "***REDACTED***" instead of credentials in their stderr or any log.
-    sync_redacted=$(echo "$sync_out" | tail -10 | sed -E 's#postgres(ql)?://[^[:space:]]+#postgres://***REDACTED***#g')
-    die "gbrain sync failed (last 10 lines, secrets redacted): $sync_redacted" 1
-  }
-  echo "$sync_out" | tail -3 | prefix
+  SYNC_OUT=$("${sync_cmd[@]}" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  SYNC_REDACTED=$(echo "$SYNC_OUT" | tail -10 | sed -E 's#postgres(ql)?://[^[:space:]]+#postgres://***REDACTED***#g')
+  return "$rc"
+}
 
-  echo "source_id=$id"
-  echo "worktree=$WORKTREE"
-  echo "pages_synced=$(echo "$sync_out" | grep -oE '[0-9]+ pages? imported' | head -1 || echo 'incremental')"
+# reindex_after_advance: #5671. The advance moves the worktree, but gbrain only
+# sees the new pages after `gbrain sync --source <id>`; without it the pages a
+# drain just published stayed unindexed until a manual /sync-gbrain. Runs only
+# for a source gbrain already has registered (never registers one unattended),
+# and only when HEAD differs from the last HEAD synced successfully, so a failed
+# sync is retried on the next advance. A failure warns and never fails the
+# unattended path.
+reindex_after_advance() {
+  local sha="$1" id marker="$GSTACK_HOME/.brain-worktree-last-synced"
+  [ "${GSTACK_BRAIN_NO_SYNC:-0}" = "1" ] && return 0
+  [ "$(cat "$marker" 2>/dev/null)" = "$sha" ] && return 0
+  gbrain_version_ok || return 0
+  command -v bun >/dev/null 2>&1 || return 0
+  id=$(derive_source_id) || return 0
+  [ -n "$(source_local_path "$id")" ] || return 0
+  if run_source_sync "$id"; then
+    echo "$sha" > "$marker" 2>/dev/null || true
+    echo "advance-only: indexed source $id at $sha"
+  else
+    warn "advance-only: advanced but gbrain sync --source $id failed; pages are not indexed yet. Run gstack-gbrain-source-wireup to repair. Last lines, secrets redacted: $SYNC_REDACTED"
+  fi
 }
 
 do_advance_only() {
@@ -435,14 +466,13 @@ do_advance_only() {
   cur=$(git -C "$WORKTREE" rev-parse HEAD 2>/dev/null || echo "")
   if [ "$cur" = "$sha" ]; then
     echo "advance-only: up-to-date at $sha"
-    return 0
-  fi
-  if ( cd "$WORKTREE" && git checkout --detach "$sha" 2>&1 | prefix; exit "${PIPESTATUS[0]}" ); then
+  elif ( cd "$WORKTREE" && git checkout --detach "$sha" 2>&1 | prefix; exit "${PIPESTATUS[0]}" ); then
     echo "advance-only: advanced $WORKTREE to $sha"
   else
     warn "advance-only: could not advance $WORKTREE to $sha; NOT force-resetting on the unattended path. Run gstack-gbrain-source-wireup to repair."
     exit 1
   fi
+  reindex_after_advance "$sha"
 }
 
 do_uninstall() {

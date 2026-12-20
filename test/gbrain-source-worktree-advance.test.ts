@@ -208,3 +208,120 @@ describe('brain-sync --once advance wiring (#2516, #4179)', () => {
     expect(fs.existsSync(stamp())).toBe(false);
   });
 });
+
+// #5671: the advance moved the worktree but never re-indexed it, so pages the
+// drain just published stayed out of gbrain until a manual /sync-gbrain. The
+// advance now runs `gbrain sync --source <id>` for a registered source, warns
+// (exit 0) when that sync fails, and retries on the next advance until a sync
+// of the current HEAD succeeds.
+describe('--advance-only re-indexes the source it advanced (#5671)', () => {
+  const ID = 'gstack-artifacts-alice-example';
+  const marker = () => path.join(tmpHome, '.brain-worktree-last-synced');
+  let fakeBin: string;
+  let callLog: string;
+
+  function fakeGbrain(opts: { registered?: boolean; syncRc?: number } = {}) {
+    fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'wtree-adv-fakebin-'));
+    callLog = path.join(fakeBin, 'calls.log');
+    const sources = opts.registered === false ? [] : [{ id: ID, local_path: worktreePath() }];
+    fs.writeFileSync(path.join(fakeBin, 'sources.json'), JSON.stringify({ sources }));
+    fs.writeFileSync(path.join(fakeBin, 'gbrain'), `#!/bin/bash
+echo "gbrain $*" >> "${callLog}"
+case "$1 $2" in
+  "--version "*) echo "gbrain 0.60.0" ;;
+  "sources list") cat "${path.join(fakeBin, 'sources.json')}" ;;
+  "sync --help") echo "usage: gbrain sync [--source <id>]" ;;
+  sync*) if [ "${opts.syncRc ?? 0}" != 0 ]; then echo "connect postgres://alice:hunter2@db.example/brain refused" >&2; exit ${opts.syncRc}; fi; echo "1 page imported" ;;
+  *) echo "fake gbrain: unhandled $*" >&2; exit 99 ;;
+esac
+`, { mode: 0o755 });
+  }
+
+  const syncCalls = () => (fs.existsSync(callLog) ? fs.readFileSync(callLog, 'utf-8') : '')
+    .split('\n').filter((l) => l.startsWith('gbrain sync') && !l.includes('--help'));
+
+  function advance(env: Record<string, string> = {}) {
+    return run(['gstack-gbrain-source-wireup', '--advance-only'], {
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+      GSTACK_BRAIN_NO_SYNC: '0',
+      ...env,
+    });
+  }
+
+  function artifactsRepoWithOrigin() {
+    const seeded = makeArtifactsRepoWithWorktree();
+    git(['remote', 'add', 'origin', `https://example.com/acme-example/${ID}.git`], tmpHome);
+    return seeded;
+  }
+
+  afterEach(() => fs.rmSync(fakeBin, { recursive: true, force: true }));
+
+  test('an advance syncs the registered source by id and records the synced HEAD', () => {
+    artifactsRepoWithOrigin();
+    fakeGbrain();
+    const second = commit(tmpHome, 'second');
+    const r = advance();
+    expect(r.status).toBe(0);
+    expect(git(['rev-parse', 'HEAD'], worktreePath()).stdout).toBe(second);
+    expect(syncCalls()).toEqual([`gbrain sync --source ${ID}`]);
+    expect(fs.readFileSync(marker(), 'utf-8').trim()).toBe(second);
+  });
+
+  test('a failed sync warns with exit 0, redacts the URL, records nothing, and the next run retries', () => {
+    artifactsRepoWithOrigin();
+    fakeGbrain({ syncRc: 1 });
+    const second = commit(tmpHome, 'second');
+    const r = advance();
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(`advance-only: advanced but gbrain sync --source ${ID} failed; pages are not indexed yet. Run gstack-gbrain-source-wireup to repair.`);
+    expect(r.stderr).not.toContain('hunter2');
+    expect(fs.existsSync(marker())).toBe(false);
+    expect(git(['rev-parse', 'HEAD'], worktreePath()).stdout).toBe(second);
+
+    fakeGbrain({ syncRc: 0 });
+    const again = advance();
+    expect(again.status).toBe(0);
+    expect(again.stdout + again.stderr).toContain('up-to-date');
+    expect(syncCalls()).toEqual([`gbrain sync --source ${ID}`]);
+    expect(fs.readFileSync(marker(), 'utf-8').trim()).toBe(second);
+  });
+
+  test('an up-to-date worktree whose HEAD is already synced does not sync again', () => {
+    const { head } = artifactsRepoWithOrigin();
+    fakeGbrain();
+    fs.writeFileSync(marker(), `${head}\n`);
+    expect(advance().status).toBe(0);
+    expect(syncCalls()).toEqual([]);
+  });
+
+  test('no sync when sync is switched off, the source is not registered, or no id can be derived', () => {
+    makeArtifactsRepoWithWorktree(); // no origin remote: no derivable id
+    fakeGbrain();
+    const second = commit(tmpHome, 'second');
+    expect(advance().status).toBe(0);
+    expect(git(['rev-parse', 'HEAD'], worktreePath()).stdout).toBe(second);
+    expect(syncCalls()).toEqual([]);
+
+    git(['remote', 'add', 'origin', `https://example.com/acme-example/${ID}.git`], tmpHome);
+    commit(tmpHome, 'third');
+    expect(advance({ GSTACK_BRAIN_NO_SYNC: '1' }).status).toBe(0);
+    expect(syncCalls()).toEqual([]);
+
+    fakeGbrain({ registered: false });
+    commit(tmpHome, 'fourth');
+    expect(advance().status).toBe(0);
+    expect(syncCalls()).toEqual([]);
+    expect(fs.existsSync(marker())).toBe(false);
+  });
+
+  test('a refused dirty worktree is not synced', () => {
+    artifactsRepoWithOrigin();
+    fakeGbrain();
+    commit(tmpHome, 'second');
+    fs.writeFileSync(path.join(worktreePath(), 'artifact.md'), 'local edit\n');
+    const r = advance();
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('local changes');
+    expect(syncCalls()).toEqual([]);
+  });
+});
