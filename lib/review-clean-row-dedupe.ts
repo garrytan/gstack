@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readJsonl } from './headless-artifacts';
-import { hydrateRowFindings, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hydrateRowFindings, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 
@@ -25,7 +25,6 @@ export const SHA = /^[0-9a-f]{40}$/i;
 export const CLEAN_STATUS = new Set(['clean', 'passed', 'clear', 'no_findings']);
 export const ZERO_COUNT_KEYS = ['issues_found', 'critical', 'critical_gaps', 'unresolved', 'findings_open', 'blocking_found', 'unrecorded'] as const;
 const VALID_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
-const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted']);
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const RAW_GATE_OR_REOPENED_RE = /(?:"(?:category|kind)"\s*:\s*"(?:gate|gate-integrity|prereg-with-results)"|(?:^|[\s|,(*_`[-])(?:category|kind)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:gate|gate-integrity|prereg-with-results)\b|"(?:gate|gate_id)"\s*:\s*(?!false\b|null\b|""|0\b)(?:true|"[^"\s][^"]*"|[1-9]\d*)|(?:^|[\s|,(*_`[-])(?:gate|gate_id)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?!false\b|null\b|none\b|0\b)[A-Za-z0-9_.-]+|"(?:reopened|is_regression)"\s*:\s*true|(?:^|[\s|,(*_`[-])(?:reopened|is_regression)[*_`]*\s*[:=][*_`]*\s*[*_`"']*true\b|"(?:action|status|disposition)"\s*:\s*"(?:reopened|new_regression|regression)"|(?:^|[\s|,(*_`[-])(?:action|status|disposition)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:reopened|new_regression|regression)\b|\breopened[*_`]*\s*[:=]|\b(?:gate-integrity|prereg-with-results|new_regression)\b)/i;
@@ -91,30 +90,23 @@ export function resolveSafeFile(file: string, runDirReal?: string): string | nul
 
 export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean {
   if (!f || typeof f !== 'object') return true;
-  if (isReopenedFinding(f) || isGateFinding(f)) return true;
+  if (isGateFinding(f)) return true;
+  const cs = classifyFindingState(f, { mode: 'disposition' });
+  if (cs.isReopened || cs.isReg) return true;
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const fst = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   if (act === 'open') return true;
-  if (f.blocking === false) {
-    if (f.severity !== undefined && f.severity !== null) {
-      const r = rank(f.severity);
-      if (r === null || r >= 4) return true;
-    }
-    if (fromHydratedDerived) return false;
-    return disp === 'open' || fst === 'open';
+  if (f.blocking === false && f.severity !== undefined && f.severity !== null) {
+    const r = rank(f.severity);
+    if (r === null || r >= 4) return true;
   }
-  if (f.blocking === true) {
-    if (fst === 'open' || disp === 'open') return true;
-    return act !== 'fixed' && act !== 'auto-fixed';
+  if (findingBlocks(f) || (f.blocking !== false && (rank(f.severity) === null || (rank(f.severity) ?? 4) >= 4))) {
+    if (!fromHydratedDerived && act !== 'fixed' && act !== 'auto-fixed') return true;
+    return cs.isOpen;
   }
-  const sevRank = rank(f.severity);
-  if (sevRank !== null && sevRank < 4) {
-    if (fromHydratedDerived) return false;
-    return disp === 'open' || fst === 'open';
-  }
-  if (fst === 'open' || disp === 'open') return true;
-  return act !== 'fixed' && act !== 'auto-fixed';
+  if (fromHydratedDerived) return false;
+  return disp === 'open' || fst === 'open';
 }
 
 function canonicalJson(v: unknown, stripDisp = false): string {
@@ -267,7 +259,7 @@ function findingsCompatible(a: Row, b: Row, allowHydratedNote: boolean): boolean
   if (!allowHydratedNote) {
     if (!sameOptField(a.status, b.status) || !sameOptField(a.disposition, b.disposition)) return false;
     if (Boolean(a.action) !== Boolean(b.action)) return false;
-    if (a.action && !CLOSED_ACTIONS.has(String(a.action))) return false;
+    if (a.action && isOpenFindingEntry(a)) return false;
   }
   return true;
 }
@@ -370,7 +362,7 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
     const closedDerived = unmatchedDerived.map(f => {
       const { status: _s, disposition: rawDisp, ...rest } = f;
       const dTok = typeof rawDisp === 'string' ? rawDisp.trim().toLowerCase() : '';
-      const act = typeof f.action === 'string' && f.action !== 'open' ? f.action : (CLOSED_ACTIONS.has(dTok) ? dTok : 'noted');
+      const act = typeof f.action === 'string' && f.action !== 'open' ? f.action : (['fixed', 'auto-fixed', 'deferred', 'noted'].includes(dTok) ? dTok : 'noted');
       return { ...rest, blocking: false, action: act };
     });
     const merged = { ...chosenBase, ...(outsideVoice !== undefined ? { outside_voice: outsideVoice } : {}), findings: [...canonicalFindings, ...closedDerived] };

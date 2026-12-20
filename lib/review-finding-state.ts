@@ -20,7 +20,6 @@ export type FindingsPathValidationResult =
 const DERIVED_CHECK_KEYS = ['status', 'issues_found', 'findings_open', 'unresolved', 'critical_gaps', 'findings_total'] as const;
 const NUMERIC_COUNT_KEYS = ['issues_found', 'issues_open', 'findings_open', 'findings_fixed', 'unresolved', 'critical', 'critical_gaps', 'informational', 'findings_total', 'blocking_count'] as const;
 const GATE_STAMP_KINDS = new Set(['unattended', 'spawned', 'headless']);
-const GATE_ACTIONS = new Set(['kept', 'restored', 'open']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const CLOSED_DISP = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
@@ -86,7 +85,8 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
   for (const f of findings) {
     if (!isPlainObj(f) || !isEnforcedGateFinding(f)) continue;
     f.actor = actor;
-    if (actor !== 'interactive' || !GATE_ACTIONS.has(String(f.action ?? ''))) f.action = 'open';
+    const hasStringGate = typeof f.gate === 'string' && f.gate.trim().length > 0;
+    if (actor !== 'interactive' || !hasStringGate || f.action !== 'restored') f.action = 'open';
     if (f.action === 'open') delete f.reason;
   }
 }

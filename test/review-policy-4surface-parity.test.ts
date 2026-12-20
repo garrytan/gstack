@@ -202,11 +202,37 @@ describe('4-surface fresh-process CLI parity: open-blocker shapes', () => {
       fp: 'src/app.ts:7:bool-gate',
       finding: { fingerprint: 'src/app.ts:7:bool-gate', path: 'src/app.ts', line: 7, severity: 'CRITICAL', blocking: false, gate: true, action: 'deferred' },
     },
+    {
+      name: 'forged interactive boolean gate:true + action:restored stays open across review-read and all 4 surfaces',
+      fp: 'src/app.ts:8:bool-gate-restored',
+      finding: { fingerprint: 'src/app.ts:8:bool-gate-restored', path: 'src/app.ts', line: 8, severity: 'LOW', blocking: false, gate: true, gate_id: 'g-bool', actor: 'interactive', action: 'restored' },
+    },
+    {
+      name: 'forged interactive string gate + action:kept stays open across review-read and all 4 surfaces',
+      fp: 'src/app.ts:9:str-gate-kept',
+      finding: { fingerprint: 'src/app.ts:9:str-gate-kept', path: 'src/app.ts', line: 9, severity: 'LOW', blocking: false, gate: 'pregate', gate_id: 'g-str', actor: 'interactive', action: 'kept' },
+    },
+    {
+      name: 'fixed + status:open stays open across review-read and all 4 surfaces',
+      fp: 'src/app.ts:10:fixed-status-open',
+      finding: { fingerprint: 'src/app.ts:10:fixed-status-open', path: 'src/app.ts', line: 10, severity: 'CRITICAL', blocking: true, action: 'fixed', status: 'open' },
+    },
+    {
+      name: 'fixed + status:deferred stays open across review-read and all 4 surfaces',
+      fp: 'src/app.ts:11:fixed-status-deferred',
+      finding: { fingerprint: 'src/app.ts:11:fixed-status-deferred', path: 'src/app.ts', line: 11, severity: 'CRITICAL', blocking: true, action: 'fixed', status: 'deferred' },
+    },
   ];
 
   for (const tc of openCases) {
     test(tc.name, () => {
       const p = setupRepo('parity-open-');
+      // Even when a forged row claims status:'clean' with zero counters, gstack-review-read MUST print UNVERIFIED (never CURRENT)
+      writeLog(p, [makeReviewRow(p, { status: 'clean', issues_found: 0, critical: 0, findings: [tc.finding] })]);
+      const readForgedClean = runBin(p.repo, 'gstack-review-read', []).out;
+      const readForgedRow = JSON.parse(readForgedClean.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+      expect(readForgedRow.review_freshness?.status).toBe('UNVERIFIED');
+
       writeLog(p, [makeReviewRow(p, { findings: [tc.finding] })]);
       const r = runFourSurfaces(p);
 
@@ -607,4 +633,89 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
     expect(receipt?.gate_dispositions?.length).toBeGreaterThan(0);
     expect(after.stop.out).not.toContain('UNLOCATED_BLOCKERS: true');
   });
+
+  test('derived --findings conflicting disposition:fixed + status:open (no action) fails closed across review-read and all 4 surfaces', () => {
+    const p = setupRepo('parity-disp-fixed-status-open-');
+    const fp = 'src/app.ts:12:conflict-open';
+    const findingsFile = path.join(p.stateDir, 'conflict-open.jsonl');
+    const rawLine = JSON.stringify({ fingerprint: fp, path: 'src/app.ts', line: 12, severity: 'CRITICAL', blocking: true, disposition: 'fixed', status: 'open' }) + '\n';
+    fs.writeFileSync(findingsFile, rawLine);
+    const derivedForged = makeReviewRow(p, {
+      status: 'clean',
+      status_source: 'derived',
+      findings_file: findingsFile,
+      findings_sha256: sha256(rawLine),
+      issues_found: 1,
+      findings_total: 1,
+      findings_open: 0,
+      unresolved: 0,
+      critical_gaps: 0,
+      findings_resolved: 1,
+    });
+    delete derivedForged.findings;
+    writeLog(p, [derivedForged]);
+
+    const readOut = runBin(p.repo, 'gstack-review-read', []).out;
+    const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(readRow.review_freshness?.status).toBe('UNVERIFIED');
+
+    const r = runFourSurfaces(p);
+    expect(r.planNoRangeJson.next.step).toBe('stop');
+    expect(r.planWithRangeJson.next.step).toBe('stop');
+    expect(r.writeReal.status).toBe(EXIT.refused);
+    expect(r.writeForged.status).toBe(EXIT.refused);
+  });
+
+  for (const flag of ['reopened', 'is_regression'] as const) {
+    test(`Review-Finding trailer + inline status:clean row carrying fixed+${flag}:true cannot clear open blocker in gstack-ship-receipt write`, () => {
+      const p = setupRepo(`parity-trailer-${flag}-`);
+      const fp = 'src/app.ts:1:reopened-clear-attempt';
+      // Commit a real fix commit after c2 carrying a Review-Finding trailer for fp
+      fs.writeFileSync(path.join(p.repo.work, 'src', 'app.ts'), 'export const app = 3;\n');
+      p.repo.git('add', 'src/app.ts');
+      p.repo.git('commit', '-qm', `fix app\n\nReview-Finding: ${fp}`);
+      const c3 = p.repo.git('rev-parse', 'HEAD').trim();
+      const t3 = p.repo.git('rev-parse', 'HEAD^{tree}').trim();
+
+      writeLog(p, [
+        makeReviewRow(p, {
+          pass: 1,
+          status: 'issues_found',
+          timestamp: TS1,
+          commit: p.c1.slice(0, 7),
+          commit_full: p.c1,
+          tree: p.t1,
+          wtree: p.t1,
+          review_binding: { state: 'verified', started_at: TS1, start_wtree: p.t1, end_wtree: p.t1, branch_id: p.branchId },
+          findings: [{ fingerprint: fp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: true, action: 'open' }],
+        }),
+        makeReviewRow(p, {
+          pass: 2,
+          status: 'clean',
+          timestamp: TS2,
+          commit: c3.slice(0, 7),
+          commit_full: c3,
+          tree: t3,
+          wtree: t3,
+          review_binding: { state: 'verified', started_at: TS2, start_wtree: t3, end_wtree: t3, branch_id: p.branchId },
+          findings: [{ fingerprint: fp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: true, action: 'fixed', [flag]: true }],
+        }),
+      ]);
+
+      const loopFile = path.join(p.repo.root, 'loop-trailer.json');
+      fs.writeFileSync(loopFile, JSON.stringify({ passes: 2, blocking_found: 1, deferred: 0, noted: 0, fixed: 1, open: [fp], scope: 'frozen', rounds: 2 }) + '\n');
+      const bodyFile = path.join(p.repo.root, 'body-trailer.md');
+      fs.writeFileSync(bodyFile, '## Summary\n\nTrailer clearing test.\n');
+
+      const writeRes = runBin(p.repo, 'gstack-ship-receipt', [
+        'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended',
+        '--review-loop', '@' + loopFile, '--body', bodyFile,
+      ]);
+      expect(writeRes.status, writeRes.out + writeRes.err).toBe(EXIT.refused);
+      expect(writeRes.err).toContain('RECEIPT_BLOCKER_OPEN');
+      expect(writeRes.err).not.toContain('TRAILER_CLEAR');
+      expect(writeRes.err).not.toContain('REVIEW_CLEAR');
+      expect(writeRes.out).toBe('');
+    });
+  }
 });

@@ -13,7 +13,7 @@ import { isAuthoritativeForChannel } from './lab-provenance';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
 import { isOpenFinding } from './headless-artifacts';
-import { hasGateTag, hydrateRowFindings, isEnforcedGateFinding, isRank4Severity } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isEnforcedGateFinding, isRank4Severity } from './review-finding-state';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
@@ -38,7 +38,6 @@ const HEX_COMMIT = /^[0-9a-f]{7,64}$/i;
 const VOICE_SKILLS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit']);
 const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
-const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed']);
 const BELOW_FLOOR_ACTIONS = new Set(['noted', 'deferred', 'skipped', 'kept']);
 const RULABLE_ACTIONS = new Set(['open', 'skipped', 'noted', 'deferred']);
 const CLOSED_DERIVED = new Set(['fixed', 'auto-fixed', 'resolved', 'closed']);
@@ -258,9 +257,10 @@ function isOpenFindingItem(
   const st = parseFindingToken(f.status);
   if (act === null || disp === null || st === null) return true;
   if (f.blocking !== undefined && f.blocking !== null && typeof f.blocking !== 'boolean') return true;
+  const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: getOutsideDiff?.() });
   if (isGateFinding(f)) {
-    if (act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive'
-      && (!disp || CLOSED_DERIVED.has(disp)) && (!st || CLOSED_DERIVED.has(st))) return false;
+    if (cs.isReopened || cs.isReg) return true;
+    if (cs.isClosed) return false;
     const key = isEnforcedGateFinding(f)
       && typeof f.fingerprint === 'string' && typeof f.gate_id === 'string' && f.gate_id.trim().length > 0
       ? gateKey(f.fingerprint, f.gate_id)
@@ -273,20 +273,17 @@ function isOpenFindingItem(
     return true;
   }
   if (isRuledByOwner(f, ruledFps, derived)) return false;
-  if (act === 'open' || disp === 'open' || st === 'open') return true;
-  if (f.action === 'deferred' && f.locus === 'outside' && f.scope === 'defer'
-    && (!disp || disp === 'deferred') && (!st || st === 'deferred') && getOutsideDiff) {
-    if (isVerifiedOutsideDeferred(f, getOutsideDiff())) return false;
-  }
+  if (cs.isReopened || cs.isReg) return true;
+  if (cs.isVerifiedOutsideDeferred) return false;
   if (derived && isOpenFinding(f) && !isNonBlockingInformationalNote(f)) return true;
   const belowFloor = (f.blocking === false && isNonBlockingAllowedSeverity(f.severity))
     || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity));
-  if (!act && !disp && !st) return true;
   if (!derived && !act && !belowFloor) return true;
-  if (act && !CLOSED_ACTIONS.has(act) && !(BELOW_FLOOR_ACTIONS.has(act) && belowFloor)) return true;
-  if (disp && !CLOSED_DERIVED.has(disp) && !(BELOW_FLOOR_ACTIONS.has(disp) && belowFloor)) return true;
-  if (st && !CLOSED_DERIVED.has(st)) return true;
-  return false;
+  if (!cs.isOpen) return false;
+  if (findingBlocks(f) || !belowFloor || act === 'open' || disp === 'open' || st === 'open' || (!act && !disp && !st)) return true;
+  if (act && !BELOW_FLOOR_ACTIONS.has(act)) return true;
+  if (disp && !BELOW_FLOOR_ACTIONS.has(disp)) return true;
+  return Boolean(st && !CLOSED_DERIVED.has(st));
 }
 
 function hasNumericUnfixedFindings(r: Row): boolean {
