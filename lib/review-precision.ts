@@ -3,13 +3,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
 import { sha256Hex, writeReceipt } from './egress-receipt';
+import { FLOW_AUDIT_INLINE_GUIDANCE } from './flow-audit-trigger';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
-import {
-  evaluateFlowAuditTrigger,
-  FLOW_AUDIT_INLINE_GUIDANCE,
-  type FlowAuditDecision,
-  type FlowAuditTriggerCandidate,
-} from './flow-audit-trigger';
 import {
   breaksTest,
   HUNK_CONTEXT_LINES,
@@ -177,7 +172,6 @@ export interface ActiveReviewChecklist {
   prType: ReviewPrType;
   items: ActiveChecklistItem[];
   notApplicable: string[];
-  flowAuditTrigger?: FlowAuditDecision;
 }
 
 export interface SpecialistSelectionResult {
@@ -196,7 +190,6 @@ export interface SpecialistSelectionResult {
   prType: ReviewPrType;
   activeChecklist: ActiveChecklistItem[];
   checklistNotApplicable: string[];
-  flowAuditTrigger?: FlowAuditDecision;
 }
 
 export interface SpecialistSelectionInput {
@@ -211,7 +204,6 @@ export interface SpecialistSelectionInput {
   army?: boolean;
   gatedOut?: string[];
   hasVerifiedBlocker?: boolean;
-  flowAuditCandidate?: FlowAuditTriggerCandidate;
 }
 
 const SAFE_RELATIVE_PATH = /^(?![\\/])(?![A-Za-z]:)[^\x00\r\n]+$/;
@@ -2125,7 +2117,6 @@ export function selectDiffTriggeredSpecialists(
     hasFrontend,
     testDiffLines,
     reviewMode,
-    flowAuditCandidate: input.flowAuditCandidate,
   });
 
   return {
@@ -2144,7 +2135,6 @@ export function selectDiffTriggeredSpecialists(
     prType: checklist.prType,
     activeChecklist: checklist.items,
     checklistNotApplicable: checklist.notApplicable,
-    ...(checklist.flowAuditTrigger ? { flowAuditTrigger: checklist.flowAuditTrigger } : {}),
   };
 }
 
@@ -2335,7 +2325,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
     item: {
       id: 'state-machines',
       pass: 'CRITICAL',
-      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions.',
+      text: `Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions. ${FLOW_AUDIT_INLINE_GUIDANCE}`,
     },
     allowNonApp: true,
     clearsNotApplicable: ['Race Conditions & Concurrency', 'Enum & Value Completeness'],
@@ -2434,7 +2424,6 @@ export function buildActiveReviewChecklist(input: {
   hasFrontend?: boolean;
   testDiffLines?: number;
   reviewMode?: ReviewExecutionMode;
-  flowAuditCandidate?: FlowAuditTriggerCandidate;
 }): ActiveReviewChecklist {
   const paths = input.changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
   const prType = classifyReviewPrType(paths);
@@ -2449,14 +2438,10 @@ export function buildActiveReviewChecklist(input: {
     testDiffLines: input.testDiffLines ?? 0,
   };
 
-  const flowAuditTrigger = input.flowAuditCandidate
-    ? evaluateFlowAuditTrigger(input.flowAuditCandidate)
-    : undefined;
-
   if (prType === 'application' || prType === 'mixed') {
     items.push(...APP_CORE_CHECKLIST);
     for (const rule of APP_SURFACE_CHECKLIST_RULES) {
-      if (rule.matches(ctx)) items.push({ ...rule.item });
+      if (rule.matches(ctx)) items.push(rule.item);
     }
   } else {
     items.push(...NON_APP_CHECKLIST);
@@ -2464,7 +2449,7 @@ export function buildActiveReviewChecklist(input: {
     if (prType === 'CI/infra' || prType === 'scripts/tooling') {
       for (const rule of APP_SURFACE_CHECKLIST_RULES) {
         if (rule.allowNonApp && rule.matches(ctx)) {
-          items.push({ ...rule.item });
+          items.push(rule.item);
           for (const cat of rule.clearsNotApplicable ?? []) cleared.add(cat);
         }
       }
@@ -2474,32 +2459,12 @@ export function buildActiveReviewChecklist(input: {
     }
   }
 
-  const smItem = items.find((item) => item.id === 'state-machines');
-  if (flowAuditTrigger) {
-    if (flowAuditTrigger.trigger) {
-      if (smItem) {
-        smItem.text = smItem.text + ' ' + FLOW_AUDIT_INLINE_GUIDANCE;
-      } else {
-        items.push({ id: 'handoff-trace', pass: 'INLINE', text: FLOW_AUDIT_INLINE_GUIDANCE });
-        const naIdx = notApplicable.indexOf('Race Conditions & Concurrency');
-        if (naIdx >= 0) notApplicable.splice(naIdx, 1);
-      }
-    }
-  } else if (smItem) {
-    smItem.text = smItem.text + ' ' + FLOW_AUDIT_INLINE_GUIDANCE;
-  }
-
   if ((input.reviewMode ?? 'single-pass-inline') === 'single-pass-inline') {
     items.push(INLINE_EDGE_CASE_ITEM);
   }
   items.push(CALIBRATION_RULE_ITEM);
 
-  return {
-    prType,
-    items,
-    notApplicable,
-    ...(flowAuditTrigger ? { flowAuditTrigger } : {}),
-  };
+  return { prType, items, notApplicable };
 }
 
 export function formatActiveChecklistMarkers(checklist: ActiveReviewChecklist): string {

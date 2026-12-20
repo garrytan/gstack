@@ -35,7 +35,11 @@ the pointer. Independent agreement between reviewers is the strongest signal.
 
 Every reviewer prompt gstack dispatches (the core checklist, each specialist,
 the Red Team, the outside voice) carries this definition: CRITICAL means the
-floor above; everything else is INFORMATIONAL. Data loss, a trust-boundary
+floor above; everything else is INFORMATIONAL. Asking for a block or
+discretionary recheck requires explaining concretely (1) what can break for
+whom, (2) how this change causes it, and (3) evidence (test or code path) — or
+what specific unresolved risk the next check settles; speculation, duplicates,
+and preferences do not block or trigger automatic restarts. Data loss, a trust-boundary
 bypass and uncapped spend stay forced CRITICAL (the sideways sweep rule); no
 lane, specialist, dedup or saved decision downgrades them.
 
@@ -76,7 +80,7 @@ incomplete coverage, which blocks until the reviewer is rerun.
 1. **Pass 1 reviews the whole diff** against the merge base. Every finding goes
    through `gstack-review-scope classify`, which stamps it with `locus` (`diff`:
    a hunk the PR changed, with three lines of context; `outside`: anything else),
-   `kind`, `blocking` and `scope`. Findings in the diff are `fix`. A blocking
+   `kind`, `blocking` and `scope`. Actionable defects in the diff are `fix`; advisories and optional nits (`style`, `naming`, `wording`, `simplification`, preference) stay `note` from pass 1 on (never auto-edited, never an interactive ASK, never a Pass-2 trigger). A blocking
    finding in code the PR did not change is `defer`: `gstack-review-scope defer`
    records it for the PR and files no issue, and the PR body lists it under
    `## Deferred findings`. Deferred findings never become issues; work someone

@@ -1,5 +1,5 @@
 /**
- * Value: protects=tightened 3-element selective handoff-disagreement trigger across interactive and unattended engineering review, AutoPlan, test-audit, and QM edition, plus optional structured behavioral skip/trigger gating across interactive and unattended helpers; fails_when=any consumer skill drops the 3-element source trigger or read-only/local-display-cache exclusion, interactive or unattended gating triggers on shadow-log rotation, viewport cache, comment-only/single-identifier, or unrelated multi-file candidates or fails to trigger on genuine retry/receipt handoffs, or prototype keys bypass mode lookup; why_new=contract and behavioral regression test suite for shared selective handoff trigger; seam=flowAuditCandidate (optional structured input); no_claim=live default entry relies on prompt-level self-gating; live LLM skip/trigger rates are not proven by unit tests
+ * Value: protects=tightened 3-element selective handoff-disagreement advisory guidance across interactive and unattended engineering review, AutoPlan, /review, /test-audit, and QM edition; fails_when=any consumer skill drops the 3-element source trigger or read-only/local-display-cache exclusion, prototype keys bypass mode lookup, live gstack-review-precision select omits stateful guidance or leaks it onto non-stateful diffs, or unattended writePrompts drops the advisory guidance; why_new=contract and integration regression test suite for shared selective handoff advisory trigger; seam=none; no_claim=live LLM skip/trigger adherence and behavioral lift are not proven by unit tests
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -7,15 +7,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { buildUnattendedEngRole, OUTSIDE_ROLE, writePrompts } from '../lib/autoplan-prompts';
-import {
-  evaluateFlowAuditTrigger,
-  FLOW_AUDIT_INLINE_GUIDANCE,
-  FLOW_AUDIT_TRIGGER_RULE,
-  type FlowAuditDecisionReason,
-  type FlowAuditTriggerCandidate,
-} from '../lib/flow-audit-trigger';
-import { buildActiveReviewChecklist, selectDiffTriggeredSpecialists } from '../lib/review-precision';
+import { OUTSIDE_ROLE, writePrompts } from '../lib/autoplan-prompts';
+import { FLOW_AUDIT_INLINE_GUIDANCE, FLOW_AUDIT_TRIGGER_RULE } from '../lib/flow-audit-trigger';
+import { buildActiveReviewChecklist } from '../lib/review-precision';
 import { generateFlowAudit, type FlowAuditMode } from '../scripts/resolvers/flow-audit';
 import type { TemplateContext } from '../scripts/resolvers/types';
 
@@ -57,61 +51,6 @@ function gitIn(cwd: string, args: string[]) {
   }
   return res.stdout.trim();
 }
-
-const SHADOW_LOG_CANDIDATE: FlowAuditTriggerCandidate = {
-  changedHandoff: 'shadow-log rotation trims review-convergence-shadow.jsonl to maxLines',
-  relyingActors: ['shadow telemetry writer', 'change-metrics reader'],
-  disagreementConsequence: {
-    kind: 'incorrect_durable_result',
-    detail: 'older observational shadow rows are pruned during log rotation',
-  },
-};
-
-const VIEWPORT_CACHE_CANDIDATE: FlowAuditTriggerCandidate = {
-  changedHandoff: 'local viewport cache vp = args[0] reused across sequential render steps',
-  relyingActors: ['screenshot step', 'eval step'],
-  disagreementConsequence: {
-    kind: 'incorrect_durable_result',
-    detail: 'cached viewport string reused across consecutive render commands',
-  },
-};
-
-const COMMENT_ONLY_CANDIDATE: FlowAuditTriggerCandidate = {
-  changedHandoff: '// Clarify writeBranchRoundLedger retry receipt refusal mismatch semantics',
-  relyingActors: ['retry pass writer', 'receipt verifier'],
-  disagreementConsequence: {
-    kind: 'incorrect_durable_result',
-    detail: 'comment wording clarifies writeBranchRoundLedger behavior',
-  },
-};
-
-const SINGLE_IDENTIFIER_CANDIDATE: FlowAuditTriggerCandidate = {
-  changedHandoff: 'writeBranchRoundLedger',
-  relyingActors: ['branch round writer', 'ledger reader'],
-  disagreementConsequence: {
-    kind: 'incorrect_durable_result',
-    detail: 'writeBranchRoundLedger',
-  },
-};
-
-const UNRELATED_MULTIFILE_CANDIDATE: FlowAuditTriggerCandidate = {
-  changedHandoff: 'retry counter formatting, receipt display string, and error-code constant edited across unrelated files',
-  relyingActors: ['retry formatter', 'receipt formatter'],
-  disagreementConsequence: {
-    kind: 'incorrect_durable_result',
-    detail: 'unrelated modules share vocabulary without one shared handoff outcome',
-  },
-  cohesiveHandoff: false,
-};
-
-const RETRY_RECEIPT_HANDOFF_CANDIDATE: FlowAuditTriggerCandidate = {
-  changedHandoff: 'retried ledger output event handoff into review-eligibility receipt verification',
-  relyingActors: ['retry pass writer', 'ship receipt eligibility verifier'],
-  disagreementConsequence: {
-    kind: 'incorrect_durable_result',
-    detail: 'superseded retry output causes false mismatch refusal on a verified ship receipt',
-  },
-};
 
 describe('FLOW_AUDIT shared resolver contract', () => {
   test('explicit modes resolve cleanly and unknown or prototype-key modes throw', () => {
@@ -156,8 +95,10 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan-quality']));
     expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan']));
   });
+});
 
-  test('default single-pass-inline ACTIVE_CHECKLIST and plan-only OUTSIDE_ROLE.eng carry the tightened 3-element rule', () => {
+describe('Live interactive and unattended engineering review integration', () => {
+  test('buildActiveReviewChecklist and live gstack-review-precision select emit advisory handoff guidance only on stateful diffs', () => {
     const stateful = buildActiveReviewChecklist({
       changedPaths: ['src/release-pipeline.ts'],
       highRiskTriggers: ['state-machine'],
@@ -174,144 +115,6 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     });
     expect(statelessDocs.items.find((i) => i.id === 'state-machines')).toBeUndefined();
 
-    expect(OUTSIDE_ROLE.eng).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
-    expect(OUTSIDE_ROLE.eng).not.toMatch(INTERNAL_CODE_LEAK);
-  });
-});
-
-describe('Tightened 3-element behavioral gating (interactive + unattended)', () => {
-  test('structured candidate gate requires all three source elements and rejects shadow-log rotation, viewport cache, comment-only, single-identifier, and unrelated multi-file changes', () => {
-    // Missing each individual element -> skip silently
-    expect(
-      evaluateFlowAuditTrigger({
-        changedHandoff: '',
-        relyingActors: ['retry worker', 'receipt verifier'],
-        disagreementConsequence: { kind: 'incorrect_durable_result', detail: 'stale receipt accepted after retry' },
-      }),
-    ).toEqual({ trigger: false, reason: 'missing_required_elements', missing: ['changed_handoff'] });
-
-    expect(
-      evaluateFlowAuditTrigger({
-        changedHandoff: 'ledger retry output -> receipt verification',
-        relyingActors: ['receipt verifier', 'Receipt Verifier'],
-        disagreementConsequence: { kind: 'incorrect_durable_result', detail: 'stale receipt accepted after retry' },
-      }),
-    ).toEqual({ trigger: false, reason: 'missing_required_elements', missing: ['two_relying_actors'] });
-
-    expect(
-      evaluateFlowAuditTrigger({
-        changedHandoff: 'ledger retry output -> receipt verification',
-        relyingActors: ['retry worker', 'receipt verifier'],
-        disagreementConsequence: { kind: 'cosmetic', detail: 'log formatting differs between runs' },
-      }),
-    ).toEqual({ trigger: false, reason: 'missing_required_elements', missing: ['disagreement_consequence'] });
-
-    // Negative controls: shadow-log rotation, viewport cache, comment-only, single-identifier, unrelated changes
-    expect(evaluateFlowAuditTrigger(SHADOW_LOG_CANDIDATE)).toEqual({
-      trigger: false,
-      reason: 'read_only_observation_excluded',
-      missing: [],
-    });
-    expect(evaluateFlowAuditTrigger({ ...RETRY_RECEIPT_HANDOFF_CANDIDATE, nature: 'read_only_observation' })).toEqual({
-      trigger: false,
-      reason: 'read_only_observation_excluded',
-      missing: [],
-    });
-    expect(evaluateFlowAuditTrigger(VIEWPORT_CACHE_CANDIDATE)).toEqual({
-      trigger: false,
-      reason: 'local_display_cache_excluded',
-      missing: [],
-    });
-    expect(evaluateFlowAuditTrigger({ ...RETRY_RECEIPT_HANDOFF_CANDIDATE, nature: 'local_display_cache' })).toEqual({
-      trigger: false,
-      reason: 'local_display_cache_excluded',
-      missing: [],
-    });
-    expect(evaluateFlowAuditTrigger(COMMENT_ONLY_CANDIDATE)).toEqual({
-      trigger: false,
-      reason: 'comment_only_excluded',
-      missing: [],
-    });
-    expect(evaluateFlowAuditTrigger({ ...RETRY_RECEIPT_HANDOFF_CANDIDATE, nature: 'comment_only' })).toEqual({
-      trigger: false,
-      reason: 'comment_only_excluded',
-      missing: [],
-    });
-    expect(evaluateFlowAuditTrigger(SINGLE_IDENTIFIER_CANDIDATE)).toEqual({
-      trigger: false,
-      reason: 'missing_required_elements',
-      missing: ['changed_handoff', 'disagreement_consequence'],
-    });
-    expect(evaluateFlowAuditTrigger(UNRELATED_MULTIFILE_CANDIDATE)).toEqual({
-      trigger: false,
-      reason: 'unrelated_changes_excluded',
-      missing: [],
-    });
-
-    // Explicit nature: 'handoff' with all 3 elements is respected even if description mentions shadow/metrics terms
-    expect(
-      evaluateFlowAuditTrigger({
-        nature: 'handoff',
-        changedHandoff: 'billing usage metrics export handoff into invoice settlement worker',
-        relyingActors: ['metrics export job', 'billing invoice settlement worker'],
-        disagreementConsequence: {
-          kind: 'external_effect',
-          detail: 'duplicate invoice charge sent when export checkpoint advances before settlement ack',
-        },
-      }),
-    ).toEqual({ trigger: true, reason: 'all_three_source_elements_present', missing: [] });
-
-    // True retry/receipt handoff with all 3 source elements -> triggers
-    expect(evaluateFlowAuditTrigger(RETRY_RECEIPT_HANDOFF_CANDIDATE)).toEqual({
-      trigger: true,
-      reason: 'all_three_source_elements_present',
-      missing: [],
-    });
-  });
-
-  test('interactive review path (API + live gstack-review-precision select CLI): shadow-log, viewport cache, comment-only, single-identifier, and unrelated changes skip; genuine retry/receipt handoff triggers', () => {
-    const skipCases: Array<{ name: string; path: string; candidate: FlowAuditTriggerCandidate; reason: FlowAuditDecisionReason }> = [
-      { name: 'shadow-log rotation', path: 'lib/review-convergence-shadow.ts', candidate: SHADOW_LOG_CANDIDATE, reason: 'read_only_observation_excluded' },
-      { name: 'viewport cache', path: 'lib/aside-render.ts', candidate: VIEWPORT_CACHE_CANDIDATE, reason: 'local_display_cache_excluded' },
-      { name: 'comment-only change', path: 'lib/branch-review-rounds.ts', candidate: COMMENT_ONLY_CANDIDATE, reason: 'comment_only_excluded' },
-      { name: 'single-identifier change', path: 'lib/branch-review-rounds.ts', candidate: SINGLE_IDENTIFIER_CANDIDATE, reason: 'missing_required_elements' },
-      { name: 'unrelated multi-file changes', path: 'lib/retry-counter.ts', candidate: UNRELATED_MULTIFILE_CANDIDATE, reason: 'unrelated_changes_excluded' },
-    ];
-
-    for (const c of skipCases) {
-      const sel = selectDiffTriggeredSpecialists({
-        changedPaths: [c.path],
-        diffLines: 25,
-        scope: { SCOPE_STATE_MACHINE: 'true' },
-        flowAuditCandidate: c.candidate,
-      });
-      expect(sel.flowAuditTrigger?.trigger, c.name).toBe(false);
-      expect(sel.flowAuditTrigger?.reason, c.name).toBe(c.reason);
-      expect(sel.activeChecklist.some((i) => i.text.includes('name all three from source')), c.name).toBe(false);
-      expect(sel.activeChecklist.some((i) => i.id === 'state-machines'), c.name).toBe(true); // ordinary inspection stays
-    }
-
-    // Genuine retry/receipt handoff triggers on both application and scripts/tooling paths (clearing NOT_APPLICABLE cleanly)
-    const handoffSel = selectDiffTriggeredSpecialists({
-      changedPaths: ['lib/review-eligibility.ts'],
-      diffLines: 25,
-      flowAuditCandidate: RETRY_RECEIPT_HANDOFF_CANDIDATE,
-    });
-    expect(handoffSel.flowAuditTrigger?.trigger).toBe(true);
-    expect(handoffSel.flowAuditTrigger?.reason).toBe('all_three_source_elements_present');
-    expect(handoffSel.activeChecklist.some((i) => i.text.includes(FLOW_AUDIT_INLINE_GUIDANCE))).toBe(true);
-
-    const toolingHandoff = buildActiveReviewChecklist({
-      changedPaths: ['bin/sync-queue.sh'],
-      highRiskTriggers: [],
-      flowAuditCandidate: RETRY_RECEIPT_HANDOFF_CANDIDATE,
-    });
-    expect(toolingHandoff.items.some((i) => i.id === 'handoff-trace')).toBe(true);
-    expect(toolingHandoff.notApplicable).not.toContain('Race Conditions & Concurrency');
-
-    // Live CLI bin/gstack-review-precision select --diff-base --markers on real git repo:
-    // non-stateful shadow-log / viewport cache edits omit state-machine handoff guidance;
-    // untracked stateful handoff files retain self-gating 3-element guidance (never suppressed by diff-loader gaps).
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-audit-interactive-cli-'));
     try {
       gitIn(tmp, ['init', '-b', 'main']);
@@ -322,7 +125,7 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
       gitIn(tmp, ['commit', '-m', 'base']);
       const baseSha = gitIn(tmp, ['rev-parse', 'HEAD']);
 
-      // Shadow-log rotation edit (non-state-machine): no handoff guidance emitted
+      // Non-stateful shadow-log rotation edit omits state-machines and handoff guidance
       fs.writeFileSync(
         path.join(tmp, 'lib', 'shadow.ts'),
         'export function rotateShadowLog(lines: string[], max: number) { return lines.slice(-max); }\n',
@@ -331,7 +134,7 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
       expect(cliShadow.status, cliShadow.stderr).toBe(0);
       expect(cliShadow.stdout).not.toContain('name all three from source');
 
-      // Viewport cache edit (non-state-machine): no handoff guidance emitted
+      // Non-stateful viewport cache edit omits state-machines and handoff guidance
       gitIn(tmp, ['checkout', '--', '.']);
       fs.writeFileSync(
         path.join(tmp, 'lib', 'render.ts'),
@@ -341,91 +144,46 @@ describe('Tightened 3-element behavioral gating (interactive + unattended)', () 
       expect(cliVp.status, cliVp.stderr).toBe(0);
       expect(cliVp.stdout).not.toContain('name all three from source');
 
-      // Untracked stateful retry/receipt file: detectStateMachineInDiff catches it and retains tightened self-gating guidance
+      // Stateful retry/receipt workflow triggers state-machine and includes the self-gating 3-element advisory guidance
       gitIn(tmp, ['checkout', '--', '.']);
       fs.writeFileSync(
         path.join(tmp, 'lib', 'retry-receipt-workflow.ts'),
         'export type ReceiptStatus = "pending" | "retried" | "verified" | "cancelled";\nexport function transitionReceipt(order: { status: ReceiptStatus }) { if (order.status === "pending") { order.status = "retried"; } else if (order.status === "retried") { order.status = "verified"; } return order.status; }\n',
       );
-      const cliUntracked = runReviewPrecisionSelect(tmp, baseSha);
-      expect(cliUntracked.status, cliUntracked.stderr).toBe(0);
-      const untrackedJson = JSON.parse(cliUntracked.stdout.trim().split('\n').at(-1)!);
-      expect(untrackedJson.highRiskTriggers).toContain('state-machine');
-      expect(cliUntracked.stdout).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
+      const cliStateful = runReviewPrecisionSelect(tmp, baseSha);
+      expect(cliStateful.status, cliStateful.stderr).toBe(0);
+      const statefulJson = JSON.parse(cliStateful.stdout.trim().split('\n').at(-1)!);
+      expect(statefulJson.highRiskTriggers).toContain('state-machine');
+      expect(cliStateful.stdout).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }, 60_000);
 
-  test('unattended autoplan path (buildUnattendedEngRole + writePrompts): shadow-log, viewport cache, comment-only, single-identifier, and unrelated changes skip; genuine retry/receipt handoff triggers; large draft.diff never drops self-gating guidance', () => {
-    const skipCases: Array<{ name: string; candidate: FlowAuditTriggerCandidate; reason: FlowAuditDecisionReason }> = [
-      { name: 'shadow-log rotation', candidate: SHADOW_LOG_CANDIDATE, reason: 'read_only_observation_excluded' },
-      { name: 'viewport cache', candidate: VIEWPORT_CACHE_CANDIDATE, reason: 'local_display_cache_excluded' },
-      { name: 'comment-only change', candidate: COMMENT_ONLY_CANDIDATE, reason: 'comment_only_excluded' },
-      { name: 'single-identifier change', candidate: SINGLE_IDENTIFIER_CANDIDATE, reason: 'missing_required_elements' },
-      { name: 'unrelated multi-file changes', candidate: UNRELATED_MULTIFILE_CANDIDATE, reason: 'unrelated_changes_excluded' },
-    ];
+  test('unattended OUTSIDE_ROLE.eng and writePrompts carry the self-gating 3-element advisory guidance alongside ordinary inspection', () => {
+    expect(OUTSIDE_ROLE.eng).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
+    expect(OUTSIDE_ROLE.eng).not.toMatch(INTERNAL_CODE_LEAK);
 
-    for (const c of skipCases) {
-      const roleRes = buildUnattendedEngRole(c.candidate);
-      expect(roleRes.decision?.trigger, c.name).toBe(false);
-      expect(roleRes.decision?.reason, c.name).toBe(c.reason);
-      expect(roleRes.role, c.name).not.toContain('name all three from source');
-      expect(roleRes.role, c.name).toContain('Architecture and coupling'); // ordinary inspection stays
-    }
-
-    const handoffRole = buildUnattendedEngRole(RETRY_RECEIPT_HANDOFF_CANDIDATE);
-    expect(handoffRole.decision?.trigger).toBe(true);
-    expect(handoffRole.decision?.reason).toBe('all_three_source_elements_present');
-    expect(handoffRole.role).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
-
-    // Exercise real unattended writePrompts() end-to-end
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-audit-unattended-'));
     try {
       const snap = path.join(tmp, 'plan.md');
       fs.writeFileSync(snap, '# Implementation Plan\n\nUpdate review tooling.\n');
       const baseSnap = { nativePrompt: 'Native eng prompt\n', snapshotPath: snap, sha256: 'a'.repeat(64) };
-
-      for (const c of skipCases) {
-        const outDir = path.join(tmp, c.name.replace(/\W+/g, '-'));
-        fs.mkdirSync(outDir, { recursive: true });
-        const written = writePrompts({
-          phase: 'eng',
-          snapshot: baseSnap,
-          outDir,
-          priorConsensus: [],
-          flowAuditCandidate: c.candidate,
-        });
-        const outsideText = fs.readFileSync(written.outside, 'utf8');
-        expect(outsideText, c.name).not.toContain('name all three from source');
-        expect(outsideText, c.name).toContain('Architecture and coupling');
-      }
-
-      const outHandoff = path.join(tmp, 'handoff');
-      fs.mkdirSync(outHandoff, { recursive: true });
-      const pHandoff = writePrompts({
+      const outDir = path.join(tmp, 'large-lean');
+      fs.mkdirSync(outDir, { recursive: true });
+      const written = writePrompts({
         phase: 'eng',
         snapshot: baseSnap,
-        outDir: outHandoff,
-        priorConsensus: [],
-        flowAuditCandidate: RETRY_RECEIPT_HANDOFF_CANDIDATE,
-      });
-      expect(fs.readFileSync(pHandoff.outside, 'utf8')).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
-
-      // Default unattended run with truncated >100KB lean draft.diff keeps self-gating 3-element rule (never suppressed by truncation)
-      const outLarge = path.join(tmp, 'large-lean');
-      fs.mkdirSync(outLarge, { recursive: true });
-      const pLarge = writePrompts({
-        phase: 'eng',
-        snapshot: baseSnap,
-        outDir: outLarge,
+        outDir,
         priorConsensus: [],
         lean: {
           brief: '\nDRAFT CODE:\nThe diff below is cut at 100000 of 125000 bytes.\n~~~~diff\n+const x = 1;\n~~~~\n',
           receipt: '4. Lean run: DRAFT: ' + 'b'.repeat(64) + '\n',
         },
       });
-      expect(fs.readFileSync(pLarge.outside, 'utf8')).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
+      const outsideText = fs.readFileSync(written.outside, 'utf8');
+      expect(outsideText).toContain(FLOW_AUDIT_INLINE_GUIDANCE);
+      expect(outsideText).toContain('Architecture and coupling');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
