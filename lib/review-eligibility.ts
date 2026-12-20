@@ -7,7 +7,7 @@ import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { readBranchRoundSummary } from './branch-review-rounds';
+import { resolveStateRoot } from './state-root';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir, resolveNarrowManifestPair, verifyNarrowRecheckManifest } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
@@ -715,15 +715,29 @@ function discoverNarrowProof(root: string, baseName: string, head: string, scope
     } catch { /* ignore */ }
   }
   try {
-    const sum = readBranchRoundSummary(root, process.env, { base: baseName, skipContinuity: true });
-    const scopedRecs = (sum?.records ?? []).filter(
-      r => isAuthoritativeForChannel(r, process.env) && !r.voices_only && r.round_kind === 'scoped'
-        && r.status === 'clean' && r.head === head.toLowerCase() && r.tree === headTree && typeof r.out === 'string' && r.out,
-    );
-    for (let i = scopedRecs.length - 1; i >= 0; i--) {
-      const r = scopedRecs[i]!;
-      const pair = resolveNarrowManifestPair(path.join(r.out!, 'pass-manifest.json'), r.ledger ?? path.join(r.out!, 'review-ledger.jsonl'));
-      if (pair) candidates.push(pair);
+    const slugRes = runScriptSync(path.join(import.meta.dir, '../bin/gstack-slug'), [], { cwd: root, encoding: 'utf8', timeout: 15_000 });
+    const slugLine = slugRes.status === 0 ? (slugRes.stdout ?? '').split('\n').find(l => l.startsWith('SLUG=')) : undefined;
+    const slug = slugLine ? slugLine.slice('SLUG='.length).trim() : '';
+    const roundsDir = slug ? path.join(resolveStateRoot(process.env), 'projects', slug, 'review-rounds') : '';
+    if (roundsDir && fs.existsSync(roundsDir)) {
+      const headLc = head.toLowerCase();
+      for (const file of fs.readdirSync(roundsDir).filter(f => f.endsWith('.json')).sort()) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(roundsDir, file), 'utf8')) as { rounds?: Row[] };
+          const recs = Array.isArray(parsed?.rounds) ? parsed.rounds : [];
+          for (let i = recs.length - 1; i >= 0; i--) {
+            const r = recs[i];
+            if (
+              r && isAuthoritativeForChannel(r, process.env) && !r.voices_only && r.round_kind === 'scoped'
+              && (r.status === 'clean' || r.status === 'in_progress') && typeof r.head === 'string' && r.head.toLowerCase() === headLc
+              && typeof r.tree === 'string' && r.tree.toLowerCase() === headTree && typeof r.out === 'string' && r.out
+            ) {
+              const pair = resolveNarrowManifestPair(path.join(r.out, 'pass-manifest.json'), typeof r.ledger === 'string' ? r.ledger : path.join(r.out, 'review-ledger.jsonl'));
+              if (pair) candidates.push(pair);
+            }
+          }
+        } catch { /* ignore malformed round file */ }
+      }
     }
   } catch { /* ignore */ }
   for (const c of candidates) {

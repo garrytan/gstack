@@ -46,14 +46,17 @@ function makeRepo(branch = 'feat/narrow-recheck') {
   tmps.push(base);
   const dir = path.join(base, 'repo');
   const origin = path.join(base, 'origin.git');
+  const home = path.join(base, 'home');
   const stateRoot = path.join(base, 'state');
   const workDir = path.join(base, 'work');
   fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(stateRoot, { recursive: true });
   fs.mkdirSync(workDir, { recursive: true });
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    HOME: home,
     GSTACK_STATE_ROOT: stateRoot,
     GSTACK_HOME: stateRoot,
     GIT_AUTHOR_NAME: 'Test Dev',
@@ -232,7 +235,19 @@ function makeRepo(branch = 'feat/narrow-recheck') {
     return summary;
   };
 
-  return { dir, workDir, stateRoot, env, git, commitFile, runPlan, runDispatch, runApprovals, seedReviewHistory };
+  const withEnv = <T>(fn: () => T): T => {
+    const prev = { HOME: process.env.HOME, GSTACK_STATE_ROOT: process.env.GSTACK_STATE_ROOT, GSTACK_HOME: process.env.GSTACK_HOME };
+    process.env.HOME = home;
+    process.env.GSTACK_STATE_ROOT = stateRoot;
+    process.env.GSTACK_HOME = stateRoot;
+    try { return fn(); } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  };
+
+  return { dir, home, workDir, stateRoot, env, withEnv, git, commitFile, runPlan, runDispatch, runApprovals, seedReviewHistory };
 }
 
 const basePlanInput = (history: History, overrides: Partial<PlanInput> = {}): PlanInput => ({
@@ -882,117 +897,109 @@ describe('CLI scoped recheck, same-branch reuse, post-round-2 continuation, and 
     })]);
     expect(fin2.status, fin2.stdout + fin2.stderr).toBe(0);
 
-    const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
-    const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    const p2Row = rows.filter((r: any) => r.skill === 'review').at(-1);
-    expect(p2Row.scope).toBe('scoped');
-    const loop = summarizeReviewLoop(rows, sinceIso);
-    expect(loop.scoped).toBe(1);
+    fx.withEnv(() => {
+      const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      const p2Row = rows.filter((r: any) => r.skill === 'review').at(-1);
+      expect(p2Row.scope).toBe('scoped');
+      const loop = summarizeReviewLoop(rows, sinceIso);
+      expect(loop.scoped).toBe(1);
 
-    const resolvedPair = resolveNarrowManifestPair(undefined, ledger2Path);
-    expect(resolvedPair).toEqual({ manifestPath: mf2Path, ledgerPath: ledger2Path });
-    const verified = verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, mf2Path, ledger2Path);
-    expect(verified).not.toBeNull();
-    expect(verified!.anchorHead).toBe(h1.head);
-    expect(verified!.rangeChangedPaths.has('src/formatter.ts')).toBe(true);
+      const resolvedPair = resolveNarrowManifestPair(undefined, ledger2Path);
+      expect(resolvedPair).toEqual({ manifestPath: mf2Path, ledgerPath: ledger2Path });
+      const verified = verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, mf2Path, ledger2Path);
+      expect(verified).not.toBeNull();
+      expect(verified!.anchorHead).toBe(h1.head);
+      expect(verified!.rangeChangedPaths.has('src/formatter.ts')).toBe(true);
 
-    const openList = [{ id: 'p1/specialist-batched#1', fingerprint: blockerFp }];
-    expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows, open: openList })).toEqual([]);
-    expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows, open: openList, verifiedNarrowRecheck: verified! })).toHaveLength(1);
+      const openList = [{ id: 'p1/specialist-batched#1', fingerprint: blockerFp }];
+      expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows, open: openList })).toEqual([]);
+      expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows, open: openList, verifiedNarrowRecheck: verified! })).toHaveLength(1);
 
-    // Verify computeExactHeadClearedPasses clears Pass 1 via Pass 2 narrow recheck on exact HEAD h2
-    const mf2Final = readManifest(mf2Path)!;
-    const p2Stages = evaluateReviewStages({ ledger: ledger2Path, manifest: mf2Final, workdir: fx.dir, workdirClean: true, base: 'main', head: h2.head });
-    expect(p2Stages.review_complete, JSON.stringify(p2Stages)).toBe(true);
-    const exactCleared = computeExactHeadClearedPasses({
-      workdir: fx.dir,
-      head: h2.head,
-      base: 'main',
-      since: sinceIso,
-      run: path.join(fx.workDir, 'run-e2e'),
-      files: [ledger1Path, ledger2Path],
-      rows,
-      ledgers: [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/formatter.ts:1' }], []],
-      ledgerPasses: [{ name: 'p1', started: Date.now() - 2000, judged: true, ids: ['p1/specialist-batched#1'] }, { name: 'p2', started: Date.now() - 1000, judged: true, ids: [] }],
-      runStages: p2Stages,
-      reviewedTree: h2.tree,
-    });
-    expect(exactCleared.clearedFileIndices.has(0)).toBe(true);
-    expect(exactCleared.clearedPassNumbers.has(1)).toBe(true);
-
-    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
-    const prevHome = process.env.GSTACK_HOME;
-    process.env.GSTACK_STATE_ROOT = fx.stateRoot;
-    process.env.GSTACK_HOME = fx.stateRoot;
-    try {
+      // Verify computeExactHeadClearedPasses clears Pass 1 via Pass 2 narrow recheck on exact HEAD h2
+      const mf2Final = readManifest(mf2Path)!;
+      const p2Stages = evaluateReviewStages({ ledger: ledger2Path, manifest: mf2Final, workdir: fx.dir, workdirClean: true, base: 'main', head: h2.head });
+      expect(p2Stages.review_complete, JSON.stringify(p2Stages)).toBe(true);
+      const exactCleared = computeExactHeadClearedPasses({
+        workdir: fx.dir,
+        head: h2.head,
+        base: 'main',
+        since: sinceIso,
+        run: path.join(fx.workDir, 'run-e2e'),
+        files: [ledger1Path, ledger2Path],
+        rows,
+        ledgers: [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/formatter.ts:1' }], []],
+        ledgerPasses: [{ name: 'p1', started: Date.now() - 2000, judged: true, ids: ['p1/specialist-batched#1'] }, { name: 'p2', started: Date.now() - 1000, judged: true, ids: [] }],
+        runStages: p2Stages,
+        reviewedTree: h2.tree,
+      });
+      expect(exactCleared.clearedFileIndices.has(0)).toBe(true);
+      expect(exactCleared.clearedPassNumbers.has(1)).toBe(true);
       expect(checkReviewSummary(fx.dir, ['--base', 'main', '--since', sinceIso, '--no-ledger'])).toBeUndefined();
-    } finally {
-      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
-      if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
-    }
 
-    const secFp = 'src/formatter.ts:1:security';
-    const secRows = [
-      { ...rows[0], findings: [{ ledger_id: 'sf-a1b2c3d4e5f6', severity: 'CRITICAL', path: 'src/formatter.ts', line: 1, category: 'security', fingerprint: secFp, summary: 'Sec issue', action: 'open', blocking: true }] },
-      p2Row,
-    ];
-    expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows: secRows, open: [{ id: 'sf-a1b2c3d4e5f6', fingerprint: secFp }], verifiedNarrowRecheck: verified! })).toEqual([]);
+      const secFp = 'src/formatter.ts:1:security';
+      const secRows = [
+        { ...rows[0], findings: [{ ledger_id: 'sf-a1b2c3d4e5f6', severity: 'CRITICAL', path: 'src/formatter.ts', line: 1, category: 'security', fingerprint: secFp, summary: 'Sec issue', action: 'open', blocking: true }] },
+        p2Row,
+      ];
+      expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows: secRows, open: [{ id: 'sf-a1b2c3d4e5f6', fingerprint: secFp }], verifiedNarrowRecheck: verified! })).toEqual([]);
 
-    const docsFp = 'docs/guide.md:1:accuracy';
-    const docsManifest = { ...mf2, readers: [{ ...spec2, exclude: ':(exclude)docs/guide.md' }] };
-    expect(clearByReview(fx.dir, {
-      head: h2.head, baseRef: 'origin/main',
-      rows: [{ ...rows[0], findings: [{ ledger_id: 'p1/red-team#1', severity: 'CRITICAL', path: 'docs/guide.md', line: 1, category: 'accuracy', fingerprint: docsFp, summary: 'Doc bug', action: 'open', blocking: true }] }, p2Row],
-      open: [{ id: 'p1/red-team#1', fingerprint: docsFp }],
-      verifiedNarrowRecheck: { ...verified!, rangeChangedPaths: new Set(['docs/guide.md']), excludedManifests: [docsManifest] },
-    })).toEqual([]);
+      const docsFp = 'docs/guide.md:1:accuracy';
+      const docsManifest = { ...mf2, readers: [{ ...spec2, exclude: ':(exclude)docs/guide.md' }] };
+      expect(clearByReview(fx.dir, {
+        head: h2.head, baseRef: 'origin/main',
+        rows: [{ ...rows[0], findings: [{ ledger_id: 'p1/red-team#1', severity: 'CRITICAL', path: 'docs/guide.md', line: 1, category: 'accuracy', fingerprint: docsFp, summary: 'Doc bug', action: 'open', blocking: true }] }, p2Row],
+        open: [{ id: 'p1/red-team#1', fingerprint: docsFp }],
+        verifiedNarrowRecheck: { ...verified!, rangeChangedPaths: new Set(['docs/guide.md']), excludedManifests: [docsManifest] },
+      })).toEqual([]);
 
-    const untouchedFp = 'src/other.ts:1:reliability';
-    const trailerCommit = fx.commitFile('src/formatter.ts', bigModule('export const fixedGuard = 2;\n').replace('return x + 0;', 'return x + 101;'), 'fix: touch formatter only\n\nReview-Finding: p1/specialist-batched#2');
-    const scopedAtH3 = { ...p2Row, commit: trailerCommit.head.slice(0, 7), commit_full: trailerCommit.head, tree: trailerCommit.tree, wtree: trailerCommit.tree, review_binding: { ...p2Row.review_binding, start_wtree: trailerCommit.tree, end_wtree: trailerCommit.tree } };
-    const untouchedRows = [
-      { ...rows[0], findings: [{ ledger_id: 'p1/specialist-batched#2', severity: 'CRITICAL', path: 'src/other.ts', line: 1, category: 'reliability', fingerprint: untouchedFp, summary: 'Untouched bug', action: 'open', blocking: true }] },
-      scopedAtH3,
-    ];
-    expect(clearByTrailer(fx.dir, { head: trailerCommit.head, baseRef: 'origin/main', rows: untouchedRows, open: [{ id: 'p1/specialist-batched#2', fingerprint: untouchedFp }] })).toEqual([]);
-    expect(clearByTrailer(fx.dir, { head: trailerCommit.head, baseRef: 'origin/main', rows: untouchedRows, open: [{ id: 'p1/specialist-batched#2', fingerprint: untouchedFp }], verifiedNarrowRecheck: { ...verified!, reviewHead: trailerCommit.head, reviewTree: trailerCommit.tree } })).toEqual([]);
+      const untouchedFp = 'src/other.ts:1:reliability';
+      const trailerCommit = fx.commitFile('src/formatter.ts', bigModule('export const fixedGuard = 2;\n').replace('return x + 0;', 'return x + 101;'), 'fix: touch formatter only\n\nReview-Finding: p1/specialist-batched#2');
+      const scopedAtH3 = { ...p2Row, commit: trailerCommit.head.slice(0, 7), commit_full: trailerCommit.head, tree: trailerCommit.tree, wtree: trailerCommit.tree, review_binding: { ...p2Row.review_binding, start_wtree: trailerCommit.tree, end_wtree: trailerCommit.tree } };
+      const untouchedRows = [
+        { ...rows[0], findings: [{ ledger_id: 'p1/specialist-batched#2', severity: 'CRITICAL', path: 'src/other.ts', line: 1, category: 'reliability', fingerprint: untouchedFp, summary: 'Untouched bug', action: 'open', blocking: true }] },
+        scopedAtH3,
+      ];
+      expect(clearByTrailer(fx.dir, { head: trailerCommit.head, baseRef: 'origin/main', rows: untouchedRows, open: [{ id: 'p1/specialist-batched#2', fingerprint: untouchedFp }] })).toEqual([]);
+      expect(clearByTrailer(fx.dir, { head: trailerCommit.head, baseRef: 'origin/main', rows: untouchedRows, open: [{ id: 'p1/specialist-batched#2', fingerprint: untouchedFp }], verifiedNarrowRecheck: { ...verified!, reviewHead: trailerCommit.head, reviewTree: trailerCommit.tree } })).toEqual([]);
 
-    const badDir = path.join(fx.workDir, 'bad-mf');
-    fs.mkdirSync(badDir, { recursive: true });
-    fs.symlinkSync(mf2Path, path.join(badDir, 'pass-manifest.json'));
-    fs.copyFileSync(ledger2Path, path.join(badDir, 'review-ledger.jsonl'));
-    expect(verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(badDir, 'pass-manifest.json'), path.join(badDir, 'review-ledger.jsonl'))).toBeNull();
+      const badDir = path.join(fx.workDir, 'bad-mf');
+      fs.mkdirSync(badDir, { recursive: true });
+      fs.symlinkSync(mf2Path, path.join(badDir, 'pass-manifest.json'));
+      fs.copyFileSync(ledger2Path, path.join(badDir, 'review-ledger.jsonl'));
+      expect(verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(badDir, 'pass-manifest.json'), path.join(badDir, 'review-ledger.jsonl'))).toBeNull();
 
-    const mfCopyDir = path.join(fx.workDir, 'delegated-test', 'p2');
-    fs.mkdirSync(mfCopyDir, { recursive: true });
-    const mfCopy = JSON.parse(fs.readFileSync(mf2Path, 'utf8'));
-    mfCopy.out = mfCopyDir;
-    mfCopy.ledger = path.join(mfCopyDir, 'review-ledger.jsonl');
-    mfCopy.readers.push({ reader: 'outside-voice', stage: 'voices', state: 'planned', role: 'outside-voice', effort: 'host' });
-    fs.writeFileSync(path.join(mfCopyDir, 'pass-manifest.json'), JSON.stringify(mfCopy, null, 2));
-    fs.copyFileSync(ledger2Path, path.join(mfCopyDir, 'review-ledger.jsonl'));
-    expect(verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(mfCopyDir, 'pass-manifest.json'), path.join(mfCopyDir, 'review-ledger.jsonl'))).toBeNull();
+      const mfCopyDir = path.join(fx.workDir, 'delegated-test', 'p2');
+      fs.mkdirSync(mfCopyDir, { recursive: true });
+      const mfCopy = JSON.parse(fs.readFileSync(mf2Path, 'utf8'));
+      mfCopy.out = mfCopyDir;
+      mfCopy.ledger = path.join(mfCopyDir, 'review-ledger.jsonl');
+      mfCopy.readers.push({ reader: 'outside-voice', stage: 'voices', state: 'planned', role: 'outside-voice', effort: 'host' });
+      fs.writeFileSync(path.join(mfCopyDir, 'pass-manifest.json'), JSON.stringify(mfCopy, null, 2));
+      fs.copyFileSync(ledger2Path, path.join(mfCopyDir, 'review-ledger.jsonl'));
+      expect(verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(mfCopyDir, 'pass-manifest.json'), path.join(mfCopyDir, 'review-ledger.jsonl'))).toBeNull();
 
-    const leanDir = path.join(fx.workDir, 'lean-test', 'p2');
-    fs.mkdirSync(leanDir, { recursive: true });
-    const leanMf = JSON.parse(fs.readFileSync(mf2Path, 'utf8'));
-    leanMf.out = leanDir;
-    leanMf.ledger = path.join(leanDir, 'review-ledger.jsonl');
-    leanMf.readers = [{ ...leanMf.readers[0], reader: 'adversarial-native', role: 'adversarial-native', checklists: ['testing', 'state-machines', 'reliability'] }];
-    fs.writeFileSync(path.join(leanDir, 'pass-manifest.json'), JSON.stringify(leanMf, null, 2));
-    const leanLedgerLines = fs.readFileSync(ledger2Path, 'utf8').trim().split('\n').map(l => {
-      const ev = JSON.parse(l);
-      if (ev.reader === 'specialist-batched') ev.reader = 'adversarial-native';
-      if (ev.role === 'specialist-batched') ev.role = 'adversarial-native';
-      if (ev.merged) ev.merged = path.join(leanDir, 'merged.jsonl');
-      if (ev.judged) ev.judged = path.join(leanDir, 'judged.jsonl');
-      return JSON.stringify(ev);
+      const leanDir = path.join(fx.workDir, 'lean-test', 'p2');
+      fs.mkdirSync(leanDir, { recursive: true });
+      const leanMf = JSON.parse(fs.readFileSync(mf2Path, 'utf8'));
+      leanMf.out = leanDir;
+      leanMf.ledger = path.join(leanDir, 'review-ledger.jsonl');
+      leanMf.readers = [{ ...leanMf.readers[0], reader: 'adversarial-native', role: 'adversarial-native', checklists: ['testing', 'state-machines', 'reliability'] }];
+      fs.writeFileSync(path.join(leanDir, 'pass-manifest.json'), JSON.stringify(leanMf, null, 2));
+      const leanLedgerLines = fs.readFileSync(ledger2Path, 'utf8').trim().split('\n').map(l => {
+        const ev = JSON.parse(l);
+        if (ev.reader === 'specialist-batched') ev.reader = 'adversarial-native';
+        if (ev.role === 'specialist-batched') ev.role = 'adversarial-native';
+        if (ev.merged) ev.merged = path.join(leanDir, 'merged.jsonl');
+        if (ev.judged) ev.judged = path.join(leanDir, 'judged.jsonl');
+        return JSON.stringify(ev);
+      });
+      fs.writeFileSync(path.join(leanDir, 'review-ledger.jsonl'), leanLedgerLines.join('\n') + '\n');
+      fs.copyFileSync(merged2Path, path.join(leanDir, 'merged.jsonl'));
+      fs.copyFileSync(judged2Path, path.join(leanDir, 'judged.jsonl'));
+      const leanVerified = verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(leanDir, 'pass-manifest.json'), path.join(leanDir, 'review-ledger.jsonl'));
+      expect(leanVerified).not.toBeNull();
     });
-    fs.writeFileSync(path.join(leanDir, 'review-ledger.jsonl'), leanLedgerLines.join('\n') + '\n');
-    fs.copyFileSync(merged2Path, path.join(leanDir, 'merged.jsonl'));
-    fs.copyFileSync(judged2Path, path.join(leanDir, 'judged.jsonl'));
-    const leanVerified = verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(leanDir, 'pass-manifest.json'), path.join(leanDir, 'review-ledger.jsonl'));
-    expect(leanVerified).not.toBeNull();
 
   }, 120_000);
 
