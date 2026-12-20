@@ -463,7 +463,7 @@ export function findUnaccountedAncestorBlockers(
   summary: { revision?: { head?: string; tree?: string }; unresolved_blockers?: readonly string[]; records?: ReadonlyArray<Record<string, any>> },
   entries: readonly UnclearedAncestorBlockerEntry[],
   rounds: readonly RoundSnapshot[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; allowSameHeadRevCap?: boolean },
 ): string[] {
   const cwd = opts?.cwd ?? process.cwd();
   const env = opts?.env ?? process.env;
@@ -495,7 +495,10 @@ export function findUnaccountedAncestorBlockers(
   for (const e of entries) {
     const bLow = e.blocker.toLowerCase();
     entryIds.add(bLow);
-    if (latestOpenIds.has(bLow)) continue;
+    const isSameHeadRevCap = opts?.allowSameHeadRevCap === true
+      && !e.explicitHumanStop && !e.isStrictAncestor && Boolean(targetHead) && e.stopHead === targetHead
+      && (isReversibleTwoRoundCapReason(e.reason) || /^PR_ROUND_CAP$/i.test(e.reason.trim()));
+    if (isSameHeadRevCap || latestOpenIds.has(bLow)) continue;
     const isTransient = !e.explicitHumanStop && (isTransientOrReversibleStop({ reason: e.reason, ...(e.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...(e.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(e.transientRefusal ? { transient_refusal: true as const } : {}) }) || isAttemptScopedStopReason(e.reason));
     const isOpenSubstantive = (f: Finding) => f.classification === "substantive_blocker" && (f.status === "open" || f.status === "reopened" || f.status === "new_regression") && matchesId(f, bLow);
     const verifiedClosed = rounds.some((r, idx) => {

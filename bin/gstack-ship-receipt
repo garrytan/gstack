@@ -1336,11 +1336,14 @@ function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: strin
     const headDirect = /^[0-9a-f]{12,64}$/i.test(pgHead) && (pgHead === wantHead || (pgHead.length < wantHead.length && wantHead.startsWith(pgHead)) || (wantHead.length < pgHead.length && pgHead.startsWith(wantHead)));
     let headValidForTree = headDirect;
     if (!headValidForTree && /^[0-9a-f]{12,64}$/i.test(pgHead)) {
-      const resolvedPg = git(['rev-parse', '--verify', '--quiet', `${pgHead}^{commit}`], repoRoot)?.toLowerCase();
+      const headTree = git(['rev-parse', '--verify', '--quiet', `${wantHead}^{tree}`], repoRoot)?.toLowerCase();
+      const resolvedPg = headTree && file.tree.toLowerCase() === headTree
+        ? git(['rev-parse', '--verify', '--quiet', `${pgHead}^{commit}`], repoRoot)?.toLowerCase()
+        : undefined;
       if (resolvedPg) {
         const pgTree = git(['rev-parse', '--verify', '--quiet', `${resolvedPg}^{tree}`], repoRoot)?.toLowerCase();
         const isAnc = spawnSync('git', ['merge-base', '--is-ancestor', resolvedPg, wantHead], { cwd: repoRoot, encoding: 'utf8', timeout: 10_000 }).status === 0;
-        headValidForTree = isAnc || (Boolean(pgTree) && pgTree === file.tree.toLowerCase());
+        headValidForTree = isAnc || (Boolean(pgTree) && pgTree === headTree);
       }
     }
     if (!headValidForTree) {
@@ -2360,6 +2363,8 @@ function cmdStop(rest: string[]): number {
     if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
+    const isFullSubstantiveRow = (!row.skill || row.skill === 'review') && row.completed !== false && row.round_kind !== 'scoped' && !row.voices_only;
+    if (isFullSubstantiveRow) stopOpen.clear();
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';

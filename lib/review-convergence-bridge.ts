@@ -447,14 +447,15 @@ function finalizeLiveConvergenceDecision(
   auditLines: string[],
   args: { postConvergenceNewHead?: boolean; requireNewCommitForOpenBlockers?: boolean; nowMs?: number },
 ): LiveConvergenceGateResult {
-  const unaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds, { cwd, env });
-  const remainingBlockers = [...new Set([...summary.unresolved_blockers.filter((b) => b && b !== "?::"), ...unaccounted])].sort();
+  const strictUnaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds, { cwd, env, allowSameHeadRevCap: false });
+  const remainingBlockers = [...new Set([...summary.unresolved_blockers.filter((b) => b && b !== "?::"), ...strictUnaccounted])].sort();
   if (remainingBlockers.length > 0 && (decision.decision === "converged_zero_blockers" || decision.decision === "advisory_only_no_extra_pass")) {
     return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unresolved ancestor blockers remain (${remainingBlockers.join(", ")})`, lines: auditLines };
   }
   if (isConvergenceContinuationDecision(decision)) {
-    if (unaccounted.length > 0) {
-      return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unaccounted ancestor unresolved_blockers (${unaccounted.join(", ")})`, lines: auditLines };
+    const continuationUnaccounted = findUnaccountedAncestorBlockers(summary, ancestorEntries, input.rounds, { cwd, env, allowSameHeadRevCap: true });
+    if (continuationUnaccounted.length > 0) {
+      return { allowed: false, optedOut: false, capMode, decision, stopReasons: ["unresolved_ancestor_blockers"], advisorySignals: decision.advisory_signals, asyncAuditSignal: decision.async_audit_signal, reason: `convergence fail-closed: unaccounted ancestor unresolved_blockers (${continuationUnaccounted.join(", ")})`, lines: auditLines };
     }
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
       && decision.dedup_summary.previous_deduped_open_count === 0
