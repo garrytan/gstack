@@ -174,8 +174,8 @@ Cite 2-3 reference patterns and 1-2 anti-patterns before Step 0.
 
 ### Landscape Check
 
-Read `~/.claude/skills/gstack/ETHOS.md` at Search Before Building. Before challenging scope, run read-only Aside queries (or WebSearch if Aside is not `READY`; with neither, note: "Search unavailable — proceeding with in-distribution knowledge only."): `[product category] landscape {current year}`, `[key feature] alternatives`, `why [incumbent/conventional approach] [succeeds/fails]` (Aside prompt: `[product category] landscape {current year} and [key feature] alternatives. Reply with up to 8 bullets, each with its source URL.`).
-Synthesize: **[Layer 1]** tried-and-true approach; **[Layer 2]** search findings; **[Layer 3]** first-principles gaps in conventional wisdom.
+Read `~/.claude/skills/gstack/ETHOS.md` at Search Before Building. For internal or incremental changes where established matching repo precedent already provides a proven pattern, library, or convention that fits current requirements, security, and scale, reuse that precedent and skip rote external web searches. For new product spaces, competitive strategy, unfamiliar domains, new external dependencies, or uncertain, risky, or stale-precedent choices, run read-only Aside queries before challenging scope (or WebSearch if Aside is not `READY`; with neither, note: "Search unavailable — proceeding with in-distribution knowledge only."): `[product category] landscape {current year}`, `[key feature] alternatives`, `why [incumbent/conventional approach] [succeeds/fails]` (Aside prompt: `[product category] landscape {current year} and [key feature] alternatives. Reply with up to 8 bullets, each with its source URL.`).
+Synthesize: **[Layer 1]** tried-and-true approach (including matching repo precedent); **[Layer 2]** search findings (when external search ran); **[Layer 3]** first-principles gaps in conventional wisdom.
 
 Use this in 0A and 0C. Surface any eureka as differentiation at Expansion opt-in; log it per the preamble.
 

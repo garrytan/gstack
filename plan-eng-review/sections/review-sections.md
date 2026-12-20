@@ -490,7 +490,7 @@ When Question Tuning is enabled, copying the verified question preserves its
 
 **STOP until the actual answer arrives.** Do not apply a remedy, make another
 call, start the next section or call ExitPlanMode while the choice awaits an
-answer. An obvious fix still needs an answer unless exact prior approval covers it.
+answer. An obvious remedy for an in-scope finding still needs an answer unless exact prior approval covers it (optional extras and speculative follow-ups are not findings — do not ask about them).
 
 ### Record the answer
 
@@ -532,33 +532,15 @@ audit trail, leaving User Challenges for its final gate.
 Complete these checks before the complexity decision in B. Do not apply scope
 changes or write findings into the plan yet.
 
-- **What already solves each sub-problem?** Inspect helpers, libraries, callers and reusable outputs: behavior and dependency/deployment boundaries. Cite authored sources; label proposed callers with their motivating plan requirement and assumptions.
-- **What minimum changes achieve the goal?** Flag work deferrable without blocking it; challenge scope creep.
-- **Complexity check:** Count the selected work, not files read only as evidence:
-  for a plan, its proposed changed files and new classes/services; for a diff,
-  changed files and classes/services introduced by that diff; for a file/directory,
-  files in that selected scope and any explicitly proposed new classes/services.
-  Count each once, label estimates, and seek fewer moving parts. Use these counts in B.
-- **Search check:** For each new architectural pattern, infrastructure component
-   or concurrency approach, research built-ins, current practice and pitfalls
-   through Aside (entrypoint readiness), one read-only request per pattern.
-   Prompt file text (create, write and send it with the "Web research runs in Aside" blocks above):
-   `{framework} {pattern} built-in, {pattern} best practice {current year}, and {framework} {pattern} pitfalls. Reply with up to 8 bullets, each with its source URL.`
-
-   If Aside is unavailable, use host WebSearch for these queries. With neither,
-   skip and note: "Search unavailable — proceeding with in-distribution knowledge only."
-
-   Prefer available built-ins. Label recommendations **[Layer 1]**, **[Layer 2]**,
-   **[Layer 3]** or **[EUREKA]** per Search Before Building; explain departures
-   from standard practice.
-- **TODOS cross-reference:** Read existing `TODOS.md`: what blocks this plan,
-   fits this PR without expanding scope, or needs a new TODO?
-
-- **Completeness check:** Full tests, edges and errors cost 10-100x less with AI.
-   Prefer completeness when a shortcut saves only CC+gstack minutes. Boil the ocean.
-
-- **Distribution check:** For new artifacts, verify build/publish CI/CD, target
-   OS/architectures and download/install channels. Put deferrals in "NOT in scope".
+- **What already solves each sub-problem?** Inspect helpers, libraries, callers, and boundaries; cite sources and caller requirements.
+- **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work (keep ambition, real requirements, safety, tests, approvals). Prefer one source of truth instead of sync, model valid states instead of flag combinations, remove unnecessary dependency before retry logic, and record events instead of reconstructing history.
+- **Complexity check:** Count selected work, not evidence files: changed/proposed files and new classes/services once (label estimates; fewest moving parts). Use these counts in B.
+- **Search check:** Check established matching repo precedent first: when the repo already has a proven matching pattern, library, or convention that fits current requirements, security, and scale, reuse it and skip rote external web searches. For new, uncertain, risky, or stale-precedent choices (unfamiliar domains/protocols, new dependencies, concurrency/infrastructure/security/performance unknowns, or architectural departures), run one read-only Aside request (using the "Web research runs in Aside" blocks above):
+  `{framework} {pattern} built-in, {pattern} best practice {current year}, and {framework} {pattern} pitfalls. Reply with up to 8 bullets, each with its source URL.`
+  Fallback: host WebSearch; with neither, note "Search unavailable — proceeding with in-distribution knowledge only." Prefer built-ins; label **[Layer 1]**/**[Layer 2]**/**[Layer 3]**/**[EUREKA]** (Search Before Building) and justify departures.
+- **TODOS cross-reference:** Read `TODOS.md`: what blocks this plan or fits without expanding scope? Zero new TODOs is valid; do not manufacture follow-ups.
+- **Completeness check:** Full tests, edges, and errors cost minutes with CC+gstack; boil the requirement (full coverage), not the mechanism.
+- **Distribution check:** Verify build/publish, OS/arch, and install channels for new artifacts; deferrals go in "NOT in scope".
 
 **Reality rows (required):** run `~/.claude/skills/gstack/bin/gstack-plan-reality rows --phase eng` and work its
 rows (tier 1 always, never `n/a`: premise-table, already-done, surface-check, binding-decisions, numbers, deferred-asks, pr-count; tier 2 by detected scope, `--scope <csv>`).
@@ -653,7 +635,7 @@ Evaluate Architecture → Code Quality → Tests → Performance. Never condense
 abbreviate or skip a section, including strategy/spec/infra plans.
 
 After each of Sections 1–4, resolve new or reopened choices through Decision
-procedure, report findings and dispositions, then continue. Per section, output
+procedure, report findings and dispositions, then continue. **Ask on consequential delivery semantics:** when the plan leaves behavior undefined for a real case in its stated contract — materially affecting user-visible behavior, delivery guarantees, data contracts, security/trust boundaries, or irreversible tradeoffs — raise it as a Section 1–4 finding and resolve it through that choice transaction (in headless `/autoplan`, route it to the decision ledger / final-gate User Challenges rather than raw `AskUserQuestion`). Do not turn optional extras, speculative dashboards, or unrequested follow-ups into findings or questions; list considered extras briefly under `"NOT in scope"` without blocking or writing unsolicited `TODOS.md` entries. Per section, output
 every main-report finding in the Confidence Calibration format, most severe first
 (or "No issues found"), one question per new or reopened choice, then `Dispositions:` (accepted, rejected,
 deferred or pending, with D-number or answer) for each finding.
@@ -666,6 +648,7 @@ Evaluate:
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.
+* **Selective handoff trace (advisory — no new stage, no mandatory report):** Alongside normal local code inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (exact `file:line`), interrupt at each handoff, check what survives and what resumes, and reuse that single trace in Sections 2 and 3.
 
 <!-- "Design it twice" and the red flags derive from pstack's architect skill (Lauren Tan, MIT), rewritten for gstack. See NOTICE.md. -->
 ### Two shapes before one (design-twice)
@@ -720,6 +703,7 @@ Evaluate:
 * Explicitly flag error handling gaps and missing edge cases.
 * Technical debt, fragility and needless complexity per engineering preferences.
 * Accuracy of touched files' ASCII diagrams.
+* **Executable safeguard/recovery deletion bar (advisory):** Keep normal local inspection; reuse Section 1's handoff trace if triggered. Require executable evidence (before/after handoff trace, disappearing failure path, safeguard-preserving shortest failing trace, and passing behavior check) before deleting safeguards or recovery paths.
 
 ### Shared-code evaluation rubric
 
@@ -758,16 +742,7 @@ For shared-code changes, audit existing/missing shared-contract tests (behavior,
 errors, side effects, boundaries) and each migrated caller's integration/differences.
 Rejected extractions still need coverage for real duplicated-code defects.
 
-**Stateful systems (advisory — no new gate):** When the plan changes stateful
-code (locks, leases, queues, retries, caches, workflows, or persisted state),
-require the plan to define externally observable invariants and a small
-independent code-level reference model before patching, plan deterministic
-virtual-time interleavings covering (a) conflict + expiry, (b) cancellation +
-retries, (c) starvation under continuous traffic, and (d) restart recovery as
-applicable, minimize failing traces into permanent regression tests that fail on
-broken behavior and pass on the fix, and switch from spot fixes to comparing
-against the reference model on the first repeat failure class (the same
-invariant failing again after a fix).
+**Stateful systems (advisory — no new gate):** Alongside normal local inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, reuse Section 1's single trace (one object from source, interrupted at each handoff to check what survives and what resumes) and require executable evidence before deleting safeguards or recovery paths. When handoff interleavings compose, require the plan to define externally observable invariants and a small independent code-level reference model before patching, plan deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable, minimize failing traces into permanent regression tests that fail on broken behavior and pass on the fix, and switch from spot fixes to comparing against the reference model on the first repeat failure class (the same invariant failing again after a fix).
 
 Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal. Identify the tests each planned codepath needs. Add required proof for an exact approved behavior without asking again; take new policies or optional verification depth through the decision gate before treating their tests as accepted work. Review the requirements here; do not build the proposed tests.
 
@@ -1263,18 +1238,12 @@ Finish the Outside Voice branch. Only completed reviews enter Cross-model tensio
 
 ## Final planning decisions
 
-After Sections 1–4 and Outside Voice, resolve the TODO choices, then check Approval readiness before Required outputs.
+After Sections 1–4 and Outside Voice, resolve any genuine TODO choices (zero is valid), then check Approval readiness before Required outputs.
 
 ### TODOS.md updates
-Review every potential TODO. Reuse an exact prior disposition under Decision procedure; ask about each unanswered proposal in its own AskUserQuestion. Never batch TODOs or silently skip them. Use `~/.claude/skills/gstack/review/TODOS-format.md`.
+**Zero TODOs (`None`) is a completely valid outcome.** Do not manufacture optional follow-ups, speculative dashboards, or extra hardening items just to populate `TODOS.md`, and do not ask one `AskUserQuestion` per speculative TODO. Optional extras or dashboards that do not change the stated contract stay out of scope with no `AskUserQuestion` and no `TODOS.md` entry (list considered extras briefly under `"NOT in scope"`, without blocking). Never auto-write unsolicited `TODOS.md` entries.
 
-For each TODO, record **What**, **Why**, **Pros**, **Cons** (cost/complexity/risk),
-**Context** (motivation, current state, where to start in 3 months), and
-**Depends on / blocked by** (prerequisites/order).
-
-Then present options: **A)** Add to TODOS.md **B)** Skip — not valuable enough **C)** Build it now in this PR instead of deferring.
-
-Option C records accepted implementation scope; still do not edit product code.
+Only concrete, evidenced deferrals or prerequisites that merit tracking reach this menu (consequential delivery semantics are resolved in Sections 1–4, not deferred here as speculative TODOs). Reuse an exact prior disposition under Decision procedure; if none remain, record `None` and continue. For each genuine unanswered deferral that merits tracking, follow `~/.claude/skills/gstack/review/TODOS-format.md` (**What**, **Why**, **Pros**, **Cons**, **Context**, **Depends on / blocked by**) and present: **A)** Add to TODOS.md **B)** Skip — not valuable enough **C)** Build it now in this PR instead of deferring (records accepted implementation scope; still do not edit product code).
 
 ## Approval readiness
 
@@ -1415,7 +1384,7 @@ From final decisions/outputs; publish after report Read-back and Review Log:
 - Performance Review: ___ issues found
 - NOT in scope: written
 - What already exists: written
-- TODOS.md updates: ___ items proposed to user
+- TODOS.md updates: ___ items (or None)
 - Failure modes: ___ critical gaps flagged
 - Unresolved decisions: ___ in this review
 - Outside voice: recorded provider, completed / unavailable / disabled / skipped (reason)

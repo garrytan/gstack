@@ -27,6 +27,7 @@ export interface ShipFx {
   setOriginUrl(url: string): void;
   gh(script: string): void;
   glab(script: string): void;
+  markPrompted(): void;
   run(bin: string, args: string[], extraEnv?: Record<string, string>): { status: number | null; stdout: string; stderr: string };
   cleanup(): void;
 }
@@ -101,6 +102,7 @@ export function shipFixture(base: Record<string, string> = {}, feat: Record<stri
     },
     gh: script => writeShim('gh', script),
     glab: script => writeShim('glab', script),
+    markPrompted: () => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, '.redact-prepush-prompted'), ''); },
     run: (bin, args, extraEnv = {}) => {
       const runEnv = { ...env, ...extraEnv };
       const r = runScriptSync(bin, args, { cwd: work, encoding: 'utf8', timeout: 300_000, env: runEnv }, { env: runEnv });

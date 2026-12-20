@@ -29,7 +29,7 @@ const snapshot = (f: ShipFx) => {
   expect(f.run(path.join(BIN, 'gstack-docs-candidate'), ['snapshot', '--out', out, '--audit-id', 'a1', '--mode', 'edit', '--base', 'main', '--docs', 'README.md']).status).toBe(0);
   return out;
 };
-const behaviorStop = (p: string) => `STOP: behavior, tests or build inputs changed since review (${p}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review, which at the round cap plans one read-only full review of the final head (stage 2.1)`;
+const behaviorStop = (p: string) => `STOP: behavior, tests or build inputs changed since review (${p}): insert 5–11.5 → 12–14 → 16 before Step 17; plan that Step 9 with gstack-review-plan --post-review (stage 2.1)`;
 const UID = 'uid://cecaux1sm7mo\n';
 const SIDECAR = 'tests/cutscene_check.gd.uid';
 const CUTSCENE = (extra = '') => `extends Node\nfunc play(): return\n${extra}`;

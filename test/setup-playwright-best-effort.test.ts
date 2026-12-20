@@ -59,7 +59,9 @@ describe('setup: Chromium bootstrap static invariants', () => {
   test('every failure arm records a reason code', () => {
     for (const code of [
       'skipped', 'chromium-install', 'chromium-install-timeout', 'chromium-install-locked',
-      'windows-no-node', 'windows-node-modules', 'post-install-launch',
+      'windows-no-node', 'windows-node-modules',
+      'post-install-missing-libs', 'post-install-sandbox',
+      'post-install-navigate', 'post-install-close', 'post-install-launch',
     ]) {
       expect(codeLines).toContain(`_pw_fail ${code} `);
     }
@@ -352,11 +354,12 @@ describe('setup: Chromium bootstrap block executes best-effort', () => {
     expect(r.stdout).not.toContain('PGREP_PRESENT');
   }, 30_000);
 
-  test('install succeeds but the post-install probe fails: reason post-install-launch with the userns hint', () => {
+  test('install succeeds but the post-install probe fails generically: reason post-install-launch with NO unconditional AppArmor/sandbox hint', () => {
     const r = runBlock({ probe: 'fail', bunx: 'exit 0' });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('REASON=post-install-launch\n');
-    expect(r.stderr).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+    expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+    expect(r.stderr).not.toContain('AppArmor'); expect(r.stderr).not.toContain('Ubuntu');
   });
 
   test('GSTACK_SKIP_PLAYWRIGHT=1: reason skipped, installer never invoked (#913)', () => {
@@ -528,7 +531,7 @@ describe('setup: emoji-font daemon refresh is gated on Chromium availability', (
 });
 
 /** The final summary block, executed with a recording telemetry stub. */
-function runSummary(reason: string, telemetry: 'ok' | 'fail' | 'missing', prelude: string[] = []): { stdout: string; stderr: string; status: number; argv: string } {
+function runSummary(reason: string, telemetry: 'ok' | 'fail' | 'missing', prelude: string[] = [], env: Record<string, string> = {}): { stdout: string; stderr: string; status: number; argv: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-summary-'));
   try {
     const argvFile = path.join(tmp, 'telemetry.argv');
@@ -550,7 +553,7 @@ function runSummary(reason: string, telemetry: 'ok' | 'fail' | 'missing', prelud
       tail,
       'echo "REACHED_END=1"',
     ].join('\n');
-    const r = runBashScript(script, { timeout: 10_000 });
+    const r = runBashScript(script, { timeout: 10_000, env: { ...process.env, ...env } });
     if (/command not found/.test(r.stderr ?? '')) throw new Error(`harness drift (missing extracted helper):\n${r.stderr}`);
     const argv = fs.existsSync(argvFile) ? fs.readFileSync(argvFile, 'utf-8') : '';
     return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status ?? -1, argv };
@@ -574,14 +577,80 @@ describe('setup: Chromium bootstrap summary block executes', () => {
     expect(timeout.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome chromium-install-timeout --no-sweep');
 
     const launch = runSummary('post-install-launch', 'ok');
-    expect(launch.stdout).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+    expect(launch.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(launch.stdout).not.toContain('AppArmor'); expect(launch.stdout).not.toContain('Ubuntu');
     expect(launch.stdout).not.toContain('GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT=1800');
-    expect(launch.argv).toContain('--outcome post-install-launch');
+    expect(launch.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-launch --no-sweep');
+
+    const sandbox = runSummary('post-install-sandbox', 'ok');
+    expect(sandbox.stdout).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+    expect(sandbox.stdout).not.toContain('GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT=1800');
+    expect(sandbox.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-sandbox --no-sweep');
+
+    const missingLibs = runSummary('post-install-missing-libs', 'ok');
+    expect(missingLibs.stdout).toContain('Browser unavailable: Chromium bootstrap did not complete (post-install-missing-libs)');
+    expect(missingLibs.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(missingLibs.stdout).not.toContain('AppArmor');
+    expect(missingLibs.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-missing-libs --no-sweep');
+
+    const nav = runSummary('post-install-navigate', 'ok');
+    expect(nav.stdout).toContain('navigation');
+    expect(nav.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(nav.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-navigate --no-sweep');
+
+    const close = runSummary('post-install-close', 'ok');
+    expect(close.stdout).toContain('close');
+    expect(close.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(close.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-close --no-sweep');
 
     const offline = runSummary('chromium-install', 'ok');
     expect(offline.stdout).toContain('Browser unavailable');
     expect(offline.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
     expect(offline.stdout).not.toContain('GSTACK_PLAYWRIGHT_INSTALL_TIMEOUT=1800');
+  });
+
+  test('post-install-missing-libs and post-install-sandbox summary hints adapt to Linux distro without leaking paths to telemetry', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-os-'));
+    try {
+      const mkOs = (name: string, body: string) => {
+        const root = path.join(tmp, name);
+        fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'etc/os-release'), body);
+        return root;
+      };
+      const debian = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('deb', 'ID=debian\nVERSION_ID="13"\n') });
+      expect(debian.stdout).toContain('playwright install-deps chromium');
+      expect(debian.stdout).not.toContain('AppArmor');
+      expect(debian.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+      expect(debian.argv.trim()).toBe('--event-type onboarding --skill _setup_playwright --outcome post-install-missing-libs --no-sweep');
+
+      const fedora = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('fed', "ID='fedora'\nVERSION_ID='41'\n") });
+      expect(fedora.stdout).toContain('dnf install');
+      expect(fedora.stdout).not.toContain('playwright install-deps');
+      expect(fedora.stdout).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+
+      const arch = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('arch', 'ID=arch\n') });
+      expect(arch.stdout).toContain('pacman -S');
+      expect(arch.stdout).not.toContain('playwright install-deps');
+
+      const alpine = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('alp', 'ID=alpine\nVERSION_ID="3.21"\n') });
+      expect(alpine.stdout).toContain('apk add');
+      expect(alpine.stdout).toContain('GSTACK_CHROMIUM_PATH');
+
+      const suse = runSummary('post-install-missing-libs', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('suse', 'ID=opensuse-tumbleweed\nID_LIKE="opensuse suse"\n') });
+      expect(suse.stdout).toContain('zypper install');
+
+      const ubuntuSandbox = runSummary('post-install-sandbox', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('ubu', 'ID=ubuntu\nVERSION_ID="24.04"\n') });
+      expect(ubuntuSandbox.stdout).toContain('AppArmor');
+      expect(ubuntuSandbox.stdout).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+
+      const debianSandbox = runSummary('post-install-sandbox', 'ok', [], { GSTACK_OS_RELEASE_ROOT: mkOs('deb2', 'ID=debian\nVERSION_ID="13"\n') });
+      expect(debianSandbox.stdout).toContain('user namespaces');
+      expect(debianSandbox.stdout).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+      expect(debianSandbox.stdout).not.toContain('AppArmor'); expect(debianSandbox.stdout).not.toContain('Ubuntu');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test('silent when Chromium is fine; a missing or failing telemetry binary never breaks the tail of setup', () => {
@@ -748,4 +817,322 @@ describe.skipIf(process.platform === 'win32')('setup: .gstack-owned ownership ma
       fs.rmSync(r.tmp, { recursive: true, force: true });
     }
   });
+});
+
+describe('setup: post-install failure classification (missing libs, sandbox, navigate, close, launch)', () => {
+  function runClassified(opts: {
+    firstProbeErr: string;
+    firstProbeStage?: string;
+    firstProbeRc?: number;
+    secondProbeErr?: string;
+    secondProbeStage?: string;
+    secondProbeRc?: number;
+    osRelease?: string;
+    extraPrelude?: string;
+    isWindows?: '0' | '1';
+  }) {
+    const osTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-pw-classify-'));
+    try {
+      if (opts.osRelease) {
+        fs.mkdirSync(path.join(osTmp, 'etc'), { recursive: true });
+        fs.writeFileSync(path.join(osTmp, 'etc/os-release'), opts.osRelease);
+      }
+      const secondErr = opts.secondProbeErr ?? opts.firstProbeErr;
+      const secondStage = opts.secondProbeStage ?? opts.firstProbeStage ?? 'launch';
+      const secondRc = opts.secondProbeRc ?? opts.firstProbeRc ?? 1;
+      const prelude = [
+        'ensure_playwright_browser() {',
+        '  if [ ! -f "$MARK.p1" ]; then',
+        '    : > "$MARK.p1"',
+        '    _PW_PROBE_STAGE=' + JSON.stringify(opts.firstProbeStage ?? 'launch'),
+        '    _PW_PROBE_ERR=' + JSON.stringify(opts.firstProbeErr),
+        '    _PW_PROBE_RC=' + String(opts.firstProbeRc ?? 1),
+        '    return ' + String(opts.firstProbeRc ?? 1),
+        '  fi',
+        '  _PW_PROBE_STAGE=' + JSON.stringify(secondStage),
+        '  _PW_PROBE_ERR=' + JSON.stringify(secondErr),
+        '  _PW_PROBE_RC=' + String(secondRc),
+        '  return ' + String(secondRc),
+        '}',
+        opts.extraPrelude ?? '',
+      ].join('\n');
+      const r = runBlock({
+        probe: 'fail',
+        bunx: 'exit 0',
+        isWindows: opts.isWindows ?? '0',
+        prelude,
+        env: opts.osRelease ? { GSTACK_OS_RELEASE_ROOT: osTmp } : {},
+      });
+      const mark = fs.existsSync(path.join(r.tmp, 'mark')) ? fs.readFileSync(path.join(r.tmp, 'mark'), 'utf-8') : '';
+      return { ...r, mark };
+    } finally {
+      fs.rmSync(osTmp, { recursive: true, force: true });
+    }
+  }
+
+  test('missing shared libraries on Debian classifies as post-install-missing-libs with playwright install-deps hint and NO Ubuntu AppArmor hint', () => {
+    const r = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist at /cache/chrome",
+      secondProbeErr: '[pid=993][err] /root/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell: error while loading shared libraries: libglib-2.0.so.0: cannot open shared object file: No such file or directory',
+      osRelease: 'ID=debian\nVERSION_ID="13"\n',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-missing-libs\n');
+    expect(r.stderr).toContain('libglib-2.0.so.0');
+    expect(r.stderr).toContain('playwright install-deps chromium');
+    expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(r.stderr).not.toContain('AppArmor');
+    expect(r.mark).toContain('bun-x-called');
+  });
+
+  test('already-installed Chromium hitting missing shared libs on first probe skips redundant download', () => {
+    const r = runClassified({
+      firstProbeErr: 'chrome-headless-shell: error while loading shared libraries: libnss3.so: cannot open shared object file: No such file or directory',
+      osRelease: 'ID=debian\nVERSION_ID="13"\n',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-missing-libs\n');
+    expect(r.stderr).toContain('libnss3.so');
+    expect(r.mark).toBe('');
+  });
+
+  test('real file + ldd fallback classifies missing libs cleanly when stderr only reports exitCode=127', () => {
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-ldd-bin-'));
+    const fakeBin = path.join(binDir, 'chrome-headless-shell');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    try {
+      const r = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeErr: '<launching> ' + fakeBin + ' --headless\n[pid=9] <process did exit: exitCode=127, signal=null>',
+        osRelease: 'ID=debian\nVERSION_ID="13"\n',
+        extraPrelude: [
+          'uname() { echo Linux; }',
+          'ldd() { printf "\tlibglib-2.0.so.0 => not found\n\tlibnss3.so => not found\n\tlibc.so.6 => /lib/libc.so.6\n"; }',
+        ].join('\n'),
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('REASON=post-install-missing-libs\n');
+      expect(r.stderr).toContain('libglib-2.0.so.0');
+      expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  test('AppArmor/user-namespace denial classifies as post-install-sandbox with opt-in GSTACK_CHROMIUM_NO_SANDBOX=1', () => {
+    const r = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeErr: '[pid=42][err] FATAL:zygote_host_impl_linux.cc:144 No usable sandbox! Ubuntu 23.10+ AppArmor disabled unprivileged user namespaces',
+      osRelease: 'ID=ubuntu\nVERSION_ID="24.04"\n',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-sandbox\n');
+    expect(r.stderr).toContain('AppArmor');
+    expect(r.stderr).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+  });
+
+  test('page navigation failure classifies as post-install-navigate with NO sandbox hint', () => {
+    const r = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'navigate',
+      secondProbeErr: 'page.setContent: Timeout 15000ms exceeded',
+      osRelease: 'ID=debian\nVERSION_ID="13"\n',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-navigate\n');
+    expect(r.stderr).toContain('Timeout 15000ms exceeded');
+    expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+  });
+
+  test('shutdown/close failure and close timeout classify as post-install-close with NO sandbox hint', () => {
+    const err = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'close',
+      secondProbeErr: 'browser.close: Target closed unexpectedly',
+    });
+    expect(err.status).toBe(0);
+    expect(err.stdout).toContain('REASON=post-install-close\n');
+    expect(err.stderr).toContain('Target closed unexpectedly');
+    expect(err.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+
+    const timedOut = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'close',
+      secondProbeErr: '',
+      secondProbeRc: 124,
+    });
+    expect(timedOut.status).toBe(0);
+    expect(timedOut.stdout).toContain('REASON=post-install-close\n');
+    expect(timedOut.stderr).toContain('timed out');
+    expect(timedOut.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+  });
+
+  test('unknown launch failure retains actionable sanitized diagnostic (masks HOME) with NO sandbox hint', () => {
+    const r = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeErr: 'spawn ' + '$HOME' + '/custom/chrome ENOEXEC: wrong executable architecture',
+      extraPrelude: 'ensure_playwright_browser() { if [ ! -f "$MARK.p1" ]; then : > "$MARK.p1"; _PW_PROBE_STAGE=launch; _PW_PROBE_ERR="Executable missing"; _PW_PROBE_RC=1; return 1; fi; _PW_PROBE_STAGE=launch; _PW_PROBE_ERR="spawn $HOME/custom/chrome ENOEXEC: wrong executable architecture"; _PW_PROBE_RC=1; return 1; }',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-launch\n');
+    expect(r.stderr).toContain('ENOEXEC');
+    expect(r.stderr).toContain('~/custom/chrome');
+    expect(r.stderr).not.toContain(r.tmp + '/custom/chrome');
+    expect(r.stderr).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+    expect(r.stderr).not.toContain('AppArmor');
+    expect(r.stderr).not.toContain('Ubuntu');
+  });
+
+  test('Alpine/musl: musl ldd stderr and real ELF PT_INTERP mismatch (even with spaces) classify as post-install-missing-libs; existing-interp ELF & navigate stage do not', () => {
+function makeElfWithInterp(filePath: string, interp: string) {
+  const interpBuf = Buffer.from(interp + '\0', 'utf8');
+  const buf = Buffer.alloc(128 + interpBuf.length);
+  buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+  buf.writeUInt16LE(2, 16); buf.writeUInt16LE(62, 18); buf.writeUInt32LE(1, 20);
+  buf.writeBigUInt64LE(64n, 32);
+  buf.writeUInt16LE(64, 52); buf.writeUInt16LE(56, 54); buf.writeUInt16LE(1, 56);
+  buf.writeUInt32LE(3, 64);
+  buf.writeBigUInt64LE(128n, 72);
+  buf.writeBigUInt64LE(BigInt(interpBuf.length), 96);
+  interpBuf.copy(buf, 128);
+  fs.writeFileSync(filePath, buf, { mode: 0o755 });
+}
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack alpine bin '));
+    const missingInterpElf = path.join(binDir, 'chrome-headless-shell');
+    makeElfWithInterp(missingInterpElf, '/nonexistent/ld-linux-x86-64.so.2');
+    const validInterpElf = path.join(binDir, 'valid-interp-chrome');
+    makeElfWithInterp(validInterpElf, binDir);
+    try {
+      const muslLdd = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeErr: '<launching> ' + missingInterpElf + ' --disable-field-trial-config --no-sandbox --disable-gpu --headless\n[pid=9] <process did exit: exitCode=127>',
+        osRelease: "ID='alpine'\nVERSION_ID='3.21'\n",
+        extraPrelude: [
+          'uname() { echo Linux; }',
+          'ldd() { printf "Error loading shared library libglib-2.0.so.0: No such file or directory (needed by %s)\nError loading shared library libnss3.so: No such file or directory\n" "$1" >&2; return 1; }',
+        ].join('\n'),
+      });
+      expect(muslLdd.status).toBe(0);
+      expect(muslLdd.stdout).toContain('REASON=post-install-missing-libs\n');
+      expect(muslLdd.stderr).toContain('libglib-2.0.so.0 (+1 more)');
+      expect(muslLdd.stderr).toContain('apk add --no-cache chromium');
+      expect(muslLdd.stderr).toContain('GSTACK_CHROMIUM_PATH=/usr/bin/chromium-browser');
+
+      const ptInterpEnoent = runClassified({
+        firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn ' + missingInterpElf + ' ENOENT',
+        osRelease: 'ID=alpine\nVERSION_ID="3.21"\n',
+        extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
+      });
+      expect(ptInterpEnoent.status).toBe(0);
+      expect(ptInterpEnoent.stdout).toContain('REASON=post-install-missing-libs\n');
+      expect(ptInterpEnoent.stderr).toContain('missing ELF dynamic linker');
+      expect(ptInterpEnoent.stderr).toContain('apk add --no-cache chromium');
+      expect(ptInterpEnoent.mark).toBe('');
+
+      // Negative control 1: existing PT_INTERP at launch is NOT misclassified as musl-incompatible.
+      const validLaunch = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeErr: 'browserType.launch: Failed to launch: Error: spawn ' + validInterpElf + ' ENOENT',
+        osRelease: 'ID=debian\nVERSION_ID="13"\n',
+        extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
+      });
+      expect(validLaunch.status).toBe(0);
+      expect(validLaunch.stdout).toContain('REASON=post-install-launch\n');
+      expect(validLaunch.stderr).not.toContain('musl incompatible');
+
+      // Negative control 2: stage=navigate takes precedence over missing-libs/spawn ENOENT.
+      const navEnoent = runClassified({
+        firstProbeErr: "browserType.launch: Executable doesn't exist",
+        secondProbeStage: 'navigate',
+        secondProbeErr: 'Error: spawn ' + missingInterpElf + ' ENOENT',
+        osRelease: 'ID=debian\nVERSION_ID="13"\n',
+        extraPrelude: ['uname() { echo Linux; }', 'ldd() { return 1; }'].join('\n'),
+      });
+      expect(navEnoent.status).toBe(0);
+      expect(navEnoent.stdout).toContain('REASON=post-install-navigate\n');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  test('GSTACK_CHROMIUM_PATH skips Playwright download on failure and still probes when _PLAYWRIGHT_UNSUPPORTED_ARCH is set', () => {
+    const r = runClassified({
+      firstProbeErr: 'browserType.launch: Failed to launch: Error: spawn /custom/missing-chrome ENOENT',
+      extraPrelude: 'export GSTACK_CHROMIUM_PATH=/custom/missing-chrome',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('REASON=post-install-launch\n');
+    expect(r.stderr).toContain('ENOENT');
+    expect(r.mark).toBe('');
+
+    const customArch = runBlock({
+      probe: 'ok',
+      bunx: 'echo should-not-run >> "$MARK"',
+      prelude: '_PLAYWRIGHT_UNSUPPORTED_ARCH=riscv64\nexport GSTACK_CHROMIUM_PATH=/usr/bin/chromium',
+    });
+    expect(customArch.status).toBe(0);
+    expect(customArch.stdout).toContain('REASON=\n');
+    expect(customArch.stderr).not.toContain('unsupported-platform');
+  });
+
+  test('HOME="/" does not corrupt slashes, boxed Playwright errors keep diagnostic text, and Windows navigate/close timeouts classify cleanly', () => {
+    const rootHome = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeErr: '╔══════════════════════════════════════════════╗\n║ Host system is missing dependencies to run browsers. ║\n╚══════════════════════════════════════════════╝',
+      extraPrelude: 'HOME="/"',
+    });
+    expect(rootHome.status).toBe(0);
+    expect(rootHome.stdout).toContain('REASON=post-install-missing-libs\n');
+
+    const rootHomeLaunch = runClassified({
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeErr: '╔══════════════════════╗\nError: /opt/bin/chrome failed with status 1',
+      extraPrelude: 'HOME="/"',
+    });
+    expect(rootHomeLaunch.status).toBe(0);
+    expect(rootHomeLaunch.stdout).toContain('REASON=post-install-launch\n');
+    expect(rootHomeLaunch.stderr).toContain('/opt/bin/chrome');
+    expect(rootHomeLaunch.stderr).not.toContain('~opt~bin~chrome');
+
+    const winNavTimeout = runClassified({
+      isWindows: '1',
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'navigate',
+      secondProbeErr: '',
+      secondProbeRc: 124,
+      extraPrelude: 'node() { return 0; }\nnpm() { return 99; }',
+    });
+    expect(winNavTimeout.status).toBe(0);
+    expect(winNavTimeout.stdout).toContain('REASON=post-install-navigate\n');
+    expect(winNavTimeout.stderr).toContain('page navigation timed out after 90s');
+    expect(winNavTimeout.stderr).not.toMatch(/—\s*$/m);
+
+    const winCloseErr = runClassified({
+      isWindows: '1',
+      firstProbeErr: "browserType.launch: Executable doesn't exist",
+      secondProbeStage: 'close',
+      secondProbeErr: 'Error: browser process died',
+      extraPrelude: 'node() { return 0; }\nnpm() { return 99; }',
+    });
+    expect(winCloseErr.status).toBe(0);
+    expect(winCloseErr.stdout).toContain('REASON=post-install-close\n');
+    expect(winCloseErr.stderr).toContain('Error: browser process died');
+
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-sb-enoent-'));
+    const fakeBin = path.join(binDir, 'chrome');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    try {
+      const postLaunchEnoentSandbox = runClassified({
+        firstProbeErr: '<launching> ' + fakeBin + ' --headless\n[ERROR:bus.cc] failed ENOENT\n[FATAL:zygote_host_impl_linux.cc] No usable sandbox! unprivileged user namespaces disabled',
+        osRelease: 'ID=ubuntu\nVERSION_ID="24.04"\n',
+        extraPrelude: 'uname() { echo Linux; }\nldd() { return 1; }',
+      });
+      expect(postLaunchEnoentSandbox.status).toBe(0);
+      expect(postLaunchEnoentSandbox.stdout).toContain('REASON=post-install-sandbox\n');
+      expect(postLaunchEnoentSandbox.stderr).toContain('AppArmor');
+      expect(postLaunchEnoentSandbox.stderr).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });
