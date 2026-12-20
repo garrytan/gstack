@@ -523,6 +523,30 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const since = new Date(Date.now() - 5_000).toISOString();
       const summaryArgs = ['summary', '--since', since, '--no-ledger', '--base', 'main', '--reviewed-tree', c1.tree];
 
+      // Policy stamp_paths on origin/main: arbitrary code edit in stamp_paths product file is refused, pure version stamp is accepted
+      {
+        const sp = makeRepo('feat/sec-stamp-paths');
+        git(sp.repo, ['checkout', 'main']);
+        fs.writeFileSync(path.join(sp.repo, '.gstack/ship-policy.json'), JSON.stringify({ min_gstack_version: '1.93.33.0', stamp_paths: ['src/core.ts'], stamp_patterns: ["KEY_VERSION = '{version}'"] }, null, 2) + '\n');
+        fs.writeFileSync(path.join(sp.repo, 'VERSION'), '1.0.0\n');
+        fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.0';\n");
+        git(sp.repo, ['add', '.']);
+        git(sp.repo, ['commit', '-m', 'policy: declare stamp_paths']);
+        git(sp.repo, ['push', 'origin', 'main']);
+        git(sp.repo, ['checkout', 'feat/sec-stamp-paths']);
+        git(sp.repo, ['merge', '--no-edit', 'main']);
+        const spTree = git(sp.repo, ['rev-parse', 'HEAD^{tree}']);
+        const spArgs = ['summary', '--since', since, '--no-ledger', '--base', 'main', '--reviewed-tree', spTree];
+        fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.0';\nexport const pwn = true;\n");
+        const rStampBad = runBin(sp.repo, 'gstack-review-scope', spArgs, sp.env);
+        expect(rStampBad.status).toBe(3);
+        expect(rStampBad.stderr).toContain('REVIEW_SCOPE_RANGE');
+        fs.writeFileSync(path.join(sp.repo, 'VERSION'), '1.0.1\n');
+        fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.1';\n");
+        const rStampOk = runBin(sp.repo, 'gstack-review-scope', spArgs, sp.env);
+        expect(rStampOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      }
+
       // Arbitrary package.json script edit -> refused (EXIT.refused = 3)
       fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n');
       const rPkgBad = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);

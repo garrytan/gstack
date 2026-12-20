@@ -243,7 +243,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     if (!stRes.ok) return { ok: false, clean: false, releaseOnly: false };
     if (!stRes.out) return { ok: true, clean: true, releaseOnly: true };
     const policy = shipPolicy(root, base);
-    const allowedRelease = new Set(releasePaths(policy, root, 'HEAD', base));
+    const allowedRelease = new Set(releasePaths(policy, root, 'HEAD', base, true));
     const headBlobCache = new Map<string, { ok: boolean; text: string | null }>();
     const readHeadBlob = (p: string): { ok: boolean; text: string | null } => {
       const hit = headBlobCache.get(p);
