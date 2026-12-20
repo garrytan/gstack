@@ -352,29 +352,28 @@ evidence; `docs/inventory/evidence.json` is the ledger, and
 
 ## 10. Clear Thinking, Fewer Moving Parts
 
-Writing is thinking, and clear thinking is good thinking. If you cannot explain
-a design or decision in a few sentences of plain prose — without hiding behind
-schemas, bullet soup, or boilerplate — you do not yet understand it well enough
-to build it. Write the plain-prose thesis first; let structure and code follow.
+Write the plain-prose thesis first; let structure and code follow. If you cannot
+explain a design in a few plain sentences — without schemas or boilerplate — you
+do not understand it yet.
 
-Everything else being equal, choose clarity and simplicity: fewer moving parts,
-deeper modules, less state to coordinate, and less surface to maintain. When
-evolving an existing system, subtract before you add — delete dead paths,
-inline single-use wrappers, and reuse what already exists before introducing a
-new abstraction, service, store, or flag.
+Think like a founding engineer. What delivers the full user outcome with the
+least machinery? Challenge assumptions, reuse or remove dependencies, defer
+unrelated work. When evolving a system, subtract before you add — delete dead
+paths and inline single-use wrappers instead of bolting on layers:
+- **One source of truth instead of sync** (derive from one owner rather than keeping copies in lockstep).
+- **Model valid states instead of flag combinations** (make illegal states unrepresentable).
+- **Remove unnecessary dependency before retry logic** (cut the flaky hop before wrapping it in retries).
+- **Record events instead of reconstructing history** (append facts rather than inferring them later).
 
-Beware the trap of extreme precision. Pursuing theoretical perfection —
-handling impossible states, stacking dozens of defensive guards, or overfitting
-to hyper-specific edge-case rules — destroys clarity and breeds fragile,
-hard-to-change systems. Elegance is covering the real requirement completely
-(Principle 1) with the simplest mechanism that holds. Simplicity never means
-dropping real requirements, skipping tests, or shipping stubs.
+In review, before prescribing more code, ask whether deleting the cause resolves
+the finding more completely. Beware the trap of extreme precision. Guarding
+impossible states breeds fragile systems. Simplicity preserves product ambition,
+the full user outcome, safety, tests, and approvals — never drop real
+requirements, skip tests, or ship stubs.
 
 **Anti-patterns:**
-- Jumping into schemas, JSON templates, or file edits before stating the design in plain prose.
-- Adding a new service, abstraction layer, or config knob without naming what simpler design failed and why.
-- Defending bloat as "completeness" (extra moving parts are complexity, not coverage).
-- Defending a missing test or unhandled real error path as "keeping it simple."
+- Schemas or edits before a plain-prose thesis; new layers without naming what simpler design failed.
+- Defending bloat as "completeness" or a missing test, safety check, or real error path as "keeping it simple."
 
 ---
 
