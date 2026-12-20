@@ -409,7 +409,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   let pregate: PregateField | undefined;
   const pregateFile = flag(rest, '--pregate');
   if (pregateFile) {
-    const read = pregateFieldFor(repoRoot, pregateFile, head, flag(rest, '--base'), { requireExactHead: true });
+    const read = pregateFieldFor(repoRoot, pregateFile, headSha ?? head, flag(rest, '--base'), { requireExactHead: true });
     if (!read.ok) { for (const e of read.errors) process.stderr.write(resultLine('gstack-ship-receipt write', e.code, `${e.message}; nothing written`) + '\n'); return EXIT.fail; }
     pregate = read.field;
   }
@@ -2566,7 +2566,19 @@ function cmdVerify(rest: string[], json: boolean): number {
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
-  const shaMatch = (a: string, b: string) => Boolean(a && b) && (a === b || (a.length >= 12 && b.startsWith(a)) || (b.length >= 12 && a.startsWith(b)));
+  const SHA_RE = /^[0-9a-f]{12,64}$/i;
+  const shaMatch = (a: string, b: string) => SHA_RE.test(a) && SHA_RE.test(b) && (a === b || b.startsWith(a) || a.startsWith(b));
+  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
+  const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.trim().toLowerCase() : '';
+  const resolveFullHead = (sha: string | undefined): string | undefined => {
+    if (!sha) return undefined;
+    const low = sha.trim().toLowerCase();
+    if (!SHA_RE.test(low)) return low;
+    if (/^[0-9a-f]{40,64}$/.test(low)) return low;
+    if (/^[0-9a-f]{40,64}$/.test(rawRecHead) && rawRecHead.startsWith(low)) return rawRecHead;
+    const resolved = verifyRoot ? git(['rev-parse', '--verify', '--quiet', `${low}^{commit}`], verifyRoot)?.toLowerCase() : undefined;
+    return resolved && /^[0-9a-f]{40,64}$/.test(resolved) ? resolved : low;
+  };
   if (requestedPr !== undefined && explicitHead !== undefined && liveHead !== undefined && !shaMatch(explicitHead, liveHead)) {
     liveHeadMismatch.push({
       field: 'head',
@@ -2575,28 +2587,30 @@ function cmdVerify(rest: string[], json: boolean): number {
       reason: `PR #${requestedPr} live head (${liveHead.slice(0, 12)}) does not match --head (${explicitHead.slice(0, 12)})`,
     });
   }
+  const resolvedLiveHead = resolveFullHead(liveHead);
   if (liveHead !== undefined) {
-    const recHead = typeof receiptObj.head === 'string' ? receiptObj.head.trim().toLowerCase() : '';
-    const matchesLive = shaMatch(recHead, liveHead);
-    if (!matchesLive) {
+    if (!shaMatch(rawRecHead, liveHead)) {
       liveHeadMismatch.push({
         field: 'head',
         expected: liveHead,
         actual: receiptObj.head,
         reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match ${requestedPr !== undefined ? `PR #${requestedPr} live head` : '--head'} (${liveHead.slice(0, 12)})`,
       });
-    } else if (typeof receiptObj.head_tree === 'string' && receiptObj.head_tree.trim()) {
-      const actualTree = git(['rev-parse', '--verify', '--quiet', `${liveHead}^{tree}`], rootDir ?? process.cwd());
-      if (actualTree && actualTree.toLowerCase() !== receiptObj.head_tree.trim().toLowerCase()) {
-        liveHeadMismatch.push({
-          field: 'head_tree',
-          expected: actualTree.toLowerCase(),
-          actual: receiptObj.head_tree,
-          reason: `receipt.head_tree (${receiptObj.head_tree.trim().slice(0, 12)}) does not match ${liveHead.slice(0, 12)}^{tree} (${actualTree.slice(0, 12)})`,
-        });
-      }
     }
   }
+  const treeCheckHead = liveHeadMismatch.length === 0 ? (resolvedLiveHead ?? resolveFullHead(rawRecHead || undefined)) : undefined;
+  if (treeCheckHead && typeof receiptObj.head_tree === 'string' && receiptObj.head_tree.trim()) {
+    const actualTree = git(['rev-parse', '--verify', '--quiet', `${treeCheckHead}^{tree}`], rootDir ?? verifyRoot ?? process.cwd());
+    if (actualTree && actualTree.toLowerCase() !== receiptObj.head_tree.trim().toLowerCase()) {
+      liveHeadMismatch.push({
+        field: 'head_tree',
+        expected: actualTree.toLowerCase(),
+        actual: receiptObj.head_tree,
+        reason: `receipt.head_tree (${receiptObj.head_tree.trim().slice(0, 12)}) does not match ${treeCheckHead.slice(0, 12)}^{tree} (${actualTree.slice(0, 12)})`,
+      });
+    }
+  }
+  const recHeadStr = (resolvedLiveHead && liveHeadMismatch.length === 0) ? resolvedLiveHead : (resolveFullHead(rawRecHead) ?? rawRecHead);
   if (manifest === undefined) {
     if (nonManifestErrors.length > 0) {
       for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');
@@ -2617,13 +2631,6 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (skillFile !== undefined) {
       legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
     }
-    const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
-    const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-    const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
-      ? liveHead
-      : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
-          ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
-          : rawRecHead);
     const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
     const capStopLegacy = verifyRoot && recHeadStr
       ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
@@ -2641,13 +2648,6 @@ function cmdVerify(rest: string[], json: boolean): number {
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
   const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
-  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
-  const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-  const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
-    ? liveHead
-    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
-        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
-        : rawRecHead);
   const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
   const capStopManifest = verifyRoot && recHeadStr
     ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })

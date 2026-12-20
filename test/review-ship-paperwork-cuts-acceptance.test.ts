@@ -71,7 +71,7 @@ function createFixtureRepo(opts: {
   initialFiles?: Record<string, string>;
   featureFiles?: Record<string, string>;
 } = {}): FixtureRepo {
-  const root = makeTempDir('gstack-pcut-accept-');
+  const root = makeTempDir('gstack-gates-accept-');
   const remoteDir = path.join(root, 'origin.git');
   const repoDir = path.join(root, 'repo');
   const stateRoot = path.join(root, 'state');
@@ -514,7 +514,7 @@ function mkVerifiedReviewLogRow(opts: {
 
 describe('Scope carry: non-security docs/changelog tree-carry and security-locked fail-closed boundary', () => {
   test('auto-derives exact-tree carry across pure non-security docs/changelog/generated-doc paths without invalidating a verified review', async () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut01-docs-carry' });
+    const fx = createFixtureRepo({ branch: 'feat/scope-docs-carry' });
     const pass = await completeCleanPass(fx, 'p1');
 
     // Sanity check: review scope summary passes on exact reviewed tree H1.
@@ -583,7 +583,7 @@ describe('Scope carry: non-security docs/changelog tree-carry and security-locke
   }, 120_000);
 
   test('enforces security-locked fail-closed lock on runtime code, executable agent Markdown, secret-scanner allowlists, and CI/security policy edits', async () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut01-harn494-lock' });
+    const fx = createFixtureRepo({ branch: 'feat/scope-security-lock' });
     const pass = await completeCleanPass(fx, 'p1');
     const reviewedHead = pass.head;
 
@@ -643,7 +643,7 @@ describe('Scope carry: non-security docs/changelog tree-carry and security-locke
   }, 180_000);
 
   test('closes head-advance bypass when --reviewed-tree is passed after advancing HEAD to runtime code or security files', async () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut01-head-advance-bypass' });
+    const fx = createFixtureRepo({ branch: 'feat/scope-head-advance-bypass' });
     const pass = await completeCleanPass(fx, 'p1');
     const reviewedHead = pass.head;
     const reviewedTree = pass.tree;
@@ -684,7 +684,7 @@ describe('Scope carry: non-security docs/changelog tree-carry and security-locke
 
 describe('Receipt bindings: remove --check-prose counter mirroring while preserving fail-closed receipt bindings', () => {
   test('does not fail on body prose counter mismatches via --check-prose while keeping exact-head, exact-tree, CI, and pregate hash bindings fail-closed', async () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut02-no-check-prose' });
+    const fx = createFixtureRepo({ branch: 'feat/receipt-no-check-prose' });
     const pass = await completeCleanPass(fx, 'p1');
 
     // Run real pregate so the receipt binds a genuine pregate sha256.
@@ -693,7 +693,7 @@ describe('Receipt bindings: remove --check-prose counter mirroring while preserv
     const pregatePath = path.join(fx.repoDir, '.gstack', 'tmp', 'pregate.json');
     expect(fs.existsSync(pregatePath)).toBe(true);
 
-    const loopPath = path.join(fx.root, 'pcut02-loop.json');
+    const loopPath = path.join(fx.root, 'receipt-loop.json');
     const sumRes = fx.bin('gstack-review-scope', [
       'summary', '--since', pass.since, '--run', pass.runDir, '--base', 'main', '--out', loopPath, '--json',
     ]);
@@ -701,7 +701,7 @@ describe('Receipt bindings: remove --check-prose counter mirroring while preserv
 
     // Deliberately include body prose with counters that disagree with receipt integers
     // (receipt has passes=1, deferred=0, passed=4; prose quotes passes=5, 3 deferred, 99 passed).
-    const bodyFile = path.join(fx.root, 'pcut02-body.md');
+    const bodyFile = path.join(fx.root, 'receipt-body.md');
     fs.writeFileSync(
       bodyFile,
       [
@@ -749,7 +749,7 @@ describe('Receipt bindings: remove --check-prose counter mirroring while preserv
 
     // 3) Exact-tree binding stays fail-closed (tampering head_tree invalidates verification).
     const rawBody = fs.readFileSync(bodyFile, 'utf8');
-    const tamperedTreeBody = path.join(fx.root, 'pcut02-tampered-tree.md');
+    const tamperedTreeBody = path.join(fx.root, 'receipt-tampered-tree.md');
     fs.writeFileSync(tamperedTreeBody, rawBody.replace(pass.tree, '0'.repeat(40)));
     const verifyTamperedTree = fx.bin('gstack-ship-receipt', ['verify', '--body', tamperedTreeBody, '--head', pass.head]);
     expect(verifyTamperedTree.status, verifyTamperedTree.stdout + verifyTamperedTree.stderr).not.toBe(EXIT.ok);
@@ -772,7 +772,7 @@ describe('Receipt bindings: remove --check-prose counter mirroring while preserv
       '--review-loop', `@${loopPath}`,
       ...(fs.existsSync(pass.outsideVoicePath) ? ['--outside-voice', `@${pass.outsideVoicePath}`] : []),
       '--pregate', tamperedPregate,
-      '--body', path.join(fx.root, 'pcut02-tampered-pg-body.md'),
+      '--body', path.join(fx.root, 'receipt-tampered-pg-body.md'),
     ]);
     expect(writeTamperedPregate.status, writeTamperedPregate.stdout + writeTamperedPregate.stderr).not.toBe(EXIT.ok);
 
@@ -790,7 +790,7 @@ describe('Receipt bindings: remove --check-prose counter mirroring while preserv
       '--review-loop', `@${loopPath}`,
       ...(fs.existsSync(pass.outsideVoicePath) ? ['--outside-voice', `@${pass.outsideVoicePath}`] : []),
       '--ci', JSON.stringify({ state: 'passed', run_id: '123456', passed: 0, failed: 2, skipped: 0 }),
-      '--body', path.join(fx.root, 'pcut02-bad-ci-body.md'),
+      '--body', path.join(fx.root, 'receipt-bad-ci-body.md'),
     ]);
     expect(writeBadCi.status, writeBadCi.stdout + writeBadCi.stderr).not.toBe(EXIT.ok);
   }, 120_000);
@@ -799,14 +799,14 @@ describe('Receipt bindings: remove --check-prose counter mirroring while preserv
 describe('Exclude auto-derive: auto-derive empty --review-exclude when zero changed files match review_exclude_paths', () => {
   test('auto-derives empty --review-exclude in gstack-ship-receipt write when review_exclude_paths excludes zero changed files', async () => {
     const fx = createFixtureRepo({
-      branch: 'feat/pcut10-zero-excluded',
+      branch: 'feat/exclude-zero-excluded',
       shipPolicy: {
         min_gstack_version: '1.93.33.0',
         review_exclude_paths: ['receipts/**'],
       },
     });
     const pass = await completeCleanPass(fx, 'p1');
-    const loopPath = path.join(fx.root, 'pcut10-loop.json');
+    const loopPath = path.join(fx.root, 'exclude-loop.json');
     expect(
       fx.bin('gstack-review-scope', [
         'summary', '--since', pass.since, '--run', pass.runDir, '--base', 'main', '--out', loopPath, '--json',
@@ -814,7 +814,7 @@ describe('Exclude auto-derive: auto-derive empty --review-exclude when zero chan
     ).toBe(EXIT.ok);
 
     // Omit --review-exclude entirely when 0 changed files match receipts/**.
-    const bodyFile = path.join(fx.root, 'pcut10-zero-body.md');
+    const bodyFile = path.join(fx.root, 'exclude-zero-body.md');
     fs.writeFileSync(bodyFile, '## Summary\n\nBranch changes src/app.ts only (zero excluded files).\n');
     const writeRes = fx.bin('gstack-ship-receipt', [
       'write',
@@ -841,7 +841,7 @@ describe('Exclude auto-derive: auto-derive empty --review-exclude when zero chan
 
   test('preserves fail-closed digest verification when >= 1 changed file matches review_exclude_paths', async () => {
     const fx = createFixtureRepo({
-      branch: 'feat/pcut10-one-excluded',
+      branch: 'feat/exclude-one-excluded',
       shipPolicy: {
         min_gstack_version: '1.93.33.0',
         review_exclude_paths: ['receipts/**'],
@@ -852,7 +852,7 @@ describe('Exclude auto-derive: auto-derive empty --review-exclude when zero chan
       },
     });
     const pass = await completeCleanPass(fx, 'p1');
-    const loopPath = path.join(fx.root, 'pcut10-one-loop.json');
+    const loopPath = path.join(fx.root, 'exclude-one-loop.json');
     expect(
       fx.bin('gstack-review-scope', [
         'summary', '--since', pass.since, '--run', pass.runDir, '--base', 'main', '--out', loopPath, '--json',
@@ -881,23 +881,23 @@ describe('Exclude auto-derive: auto-derive empty --review-exclude when zero chan
     ];
 
     // 1) Omitting --review-exclude MUST fail closed when >= 1 file is excluded.
-    const omittedBody = path.join(fx.root, 'pcut10-omit-body.md');
+    const omittedBody = path.join(fx.root, 'exclude-omit-body.md');
     fs.writeFileSync(omittedBody, '## Summary\n\nOmitted review-exclude.\n');
     expect(fx.bin('gstack-ship-receipt', baseArgs(omittedBody)).status).not.toBe(EXIT.ok);
 
     // 2) Passing --review-exclude none MUST fail closed when >= 1 file is excluded.
-    const noneBody = path.join(fx.root, 'pcut10-none-body.md');
+    const noneBody = path.join(fx.root, 'exclude-none-body.md');
     fs.writeFileSync(noneBody, '## Summary\n\nForced none.\n');
     expect(fx.bin('gstack-ship-receipt', [...baseArgs(noneBody), '--review-exclude', 'none']).status).not.toBe(EXIT.ok);
 
     // 3) Passing wrong 64-hex digest MUST fail closed.
-    const wrongBody = path.join(fx.root, 'pcut10-wrong-body.md');
+    const wrongBody = path.join(fx.root, 'exclude-wrong-body.md');
     fs.writeFileSync(wrongBody, '## Summary\n\nWrong digest.\n');
     const wrongDigest = expectedDigest.startsWith('0') ? '1'.repeat(64) : '0'.repeat(64);
     expect(fx.bin('gstack-ship-receipt', [...baseArgs(wrongBody), '--review-exclude', wrongDigest]).status).not.toBe(EXIT.ok);
 
     // 4) Passing exact verified digest succeeds cleanly.
-    const exactBody = path.join(fx.root, 'pcut10-exact-body.md');
+    const exactBody = path.join(fx.root, 'exclude-exact-body.md');
     fs.writeFileSync(exactBody, '## Summary\n\nExact digest.\n');
     const exactRes = fx.bin('gstack-ship-receipt', [...baseArgs(exactBody), '--review-exclude', expectedDigest]);
     expect(exactRes.status, exactRes.stdout + exactRes.stderr).toBe(EXIT.ok);

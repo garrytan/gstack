@@ -314,9 +314,16 @@ const gitAnc = (cwd: string, env: NodeJS.ProcessEnv, anc: string, desc: string):
   if (r.status === 1) return "no";
   return "unknown";
 };
-const isSubstantiveCleanRow = (r: Record<string, any>): boolean =>
-  r.source !== "stop" && !r.read_only && r.round_kind !== "scoped" && !r.voices_only
-  && r.status === "clean" && !(Array.isArray(r.blocking_open) && r.blocking_open.length > 0) && !r.unlocated_blocking;
+const STANDALONE_VOICE_SKILLS = new Set(["adversarial-review", "codex-review", "edge-case-audit", "outside-voice"]);
+const isSubstantiveCleanRow = (r: Record<string, any>): boolean => {
+  if (r.source === "stop" || r.read_only || r.round_kind === "scoped" || r.voices_only) return false;
+  if (r.source === "review-log") {
+    const skill = typeof r.log_skill === "string" ? r.log_skill.trim().toLowerCase() : "";
+    const passId = typeof r.pass_id === "string" ? r.pass_id.trim().toLowerCase() : "";
+    if (STANDALONE_VOICE_SKILLS.has(skill) || STANDALONE_VOICE_SKILLS.has(passId)) return false;
+  }
+  return r.status === "clean" && !(Array.isArray(r.blocking_open) && r.blocking_open.length > 0) && !r.unlocated_blocking;
+};
 
 export interface UnclearedAncestorBlockerEntry {
   blocker: string;
@@ -394,14 +401,31 @@ export function collectUnclearedAncestorStopBlockers(
         if (rHead === curHead && (!curTree || rTree === curTree) && Number.isFinite(stopAtMs) && Number.isFinite(rMs) && rMs > stopAtMs) { cleared = true; break; }
       } else {
         const chk = isStrictAncestorStopClearedBy({ head: sHead, tree: sTree, atMs: stopAtMs }, { head: rHead, tree: rTree, atMs: rMs }, curHead, cwd, env, curTree);
-        if (!chk.ok) return chk;
+        if (!chk.ok) continue;
         if (chk.cleared) { cleared = true; break; }
       }
     }
     if (cleared) continue;
+    const stopReason = String(s.reason ?? "stop");
+    const nextPreserved = isPreservedMachineLocalStopReason(stopReason);
+    const nextTransient = isTransientOrReversibleStop({ reason: stopReason }) || isAttemptScopedStopReason(stopReason);
     for (const b of rawBlockers) {
       if (isDisposed(b)) continue;
-      seen.set(`${b}@${sHead}`, { blocker: b, stopHead: sHead, stopTree: sTree, stopAtMs, isStrictAncestor, isPreservedLocal: isPreservedMachineLocalStopReason(String(s.reason ?? "")), reason: String(s.reason ?? "stop") });
+      const key = `${b}@${sHead}`;
+      const prev = seen.get(key);
+      if (!prev) {
+        seen.set(key, { blocker: b, stopHead: sHead, stopTree: sTree, stopAtMs, isStrictAncestor, isPreservedLocal: nextPreserved, reason: stopReason });
+      } else {
+        const prevTransient = isTransientOrReversibleStop({ reason: prev.reason }) || isAttemptScopedStopReason(prev.reason);
+        const keepNextReason = (prevTransient && !nextTransient) || (!prev.isPreservedLocal && nextPreserved);
+        seen.set(key, {
+          ...prev,
+          stopTree: prev.stopTree || sTree,
+          stopAtMs: Number.isFinite(prev.stopAtMs) && Number.isFinite(stopAtMs) ? Math.max(prev.stopAtMs, stopAtMs) : (Number.isFinite(stopAtMs) ? stopAtMs : prev.stopAtMs),
+          isPreservedLocal: prev.isPreservedLocal || nextPreserved,
+          reason: keepNextReason ? stopReason : prev.reason,
+        });
+      }
     }
   }
   return { ok: true, entries: [...seen.values()] };
@@ -434,7 +458,8 @@ export function findUnaccountedAncestorBlockers(
   const latestRound = rounds.at(-1);
   const latestOpenIds = new Set<string>();
   for (const f of latestRound?.findings ?? []) {
-    if (f?.status !== "open" && f?.status !== "reopened" && f?.status !== "new_regression") continue;
+    if (f?.classification !== "substantive_blocker") continue;
+    if (f.status !== "open" && f.status !== "reopened" && f.status !== "new_regression") continue;
     for (const id of findingIds(f)) latestOpenIds.add(id);
   }
   const matchesId = (f: Finding, bLow: string): boolean => findingIds(f).has(bLow);
@@ -446,21 +471,25 @@ export function findUnaccountedAncestorBlockers(
     if (isSameHeadRevCap || latestOpenIds.has(bLow)) continue;
     const isTransient = isTransientOrReversibleStop({ reason: e.reason }) || isAttemptScopedStopReason(e.reason);
     const verifiedClosed = rounds.some((r, idx) => {
-      if (!r.findings.some(f => f.status === "verified_closed" && matchesId(f, bLow))) return false;
-      if (rounds.slice(idx + 1).some(later => later.findings.some(f => f.status === "open" && matchesId(f, bLow)))) return false;
+      if (!r.findings.some(f => f.classification === "substantive_blocker" && f.status === "verified_closed" && matchesId(f, bLow))) return false;
+      if (rounds.slice(idx + 1).some(later => later.findings.some(f => f.classification === "substantive_blocker" && (f.status === "open" || f.status === "reopened" || f.status === "new_regression") && matchesId(f, bLow)))) return false;
       const rMs = Date.parse(r.evaluated_at_utc);
       const rHead = (r.evaluated_head_sha ?? "").toLowerCase();
       const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();
       if (!e.stopTree || (targetTree && targetTree === e.stopTree)) return false;
       if (e.isStrictAncestor && isTransient && e.stopHead && rHead === e.stopHead && rTree === e.stopTree && targetHead && targetHead !== e.stopHead && targetTree && targetTree !== e.stopTree) {
-        return Number.isFinite(e.stopAtMs) && Number.isFinite(rMs) && rMs > e.stopAtMs;
+        return true;
       }
       if (e.isStrictAncestor) {
         if (!isTransient && (!Number.isFinite(e.stopAtMs) || !Number.isFinite(rMs) || rMs <= e.stopAtMs)) return false;
         if (!rTree || rTree === e.stopTree) return false;
         if (gitAnc(cwd, env, e.stopHead, rHead) !== "yes" || rHead === e.stopHead) return false;
         if (targetHead && rHead !== targetHead && gitAnc(cwd, env, rHead, targetHead) !== "yes") return false;
+        return true;
       }
+      if (!Number.isFinite(e.stopAtMs) || !Number.isFinite(rMs) || rMs <= e.stopAtMs) return false;
+      if (targetHead && rHead !== targetHead) return false;
+      if (!rTree || rTree === e.stopTree) return false;
       return true;
     });
     if (!verifiedClosed && !unaccounted.includes(e.blocker)) unaccounted.push(e.blocker);

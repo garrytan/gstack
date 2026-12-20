@@ -717,8 +717,10 @@ export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
   /(^|\/)\.detect-secrets[^/]*$/i,
   /(^|\/)\.secrets\.baseline$/i,
   /(^|\/)\.github\/workflows\//i,
-  /(^|\/)\.gstack\/(?:ship-policy|pregate|generated)\.json$/i,
-  /(^|\/)(?:SKILL|AGENTS|CLAUDE)\.md$/i,
+  /(^|\/)\.gstack\/(?:ship-policy|pregate|generated|always-run)\.json$/i,
+  /(^|\/)(?:[^/]*-)?(?:SKILL|AGENTS|CLAUDE|DRIVER|ETHOS|CREW)\.md(?:\.tmpl)?$/i,
+  /(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i,
+  /^changelog\.d\/README\.md$/i,
 ];
 
 export function isSecurityLockedCarryPath(rel: string): boolean {
@@ -837,7 +839,7 @@ export function baseMovedSince(root: string, from: string, head: string, base: s
   return { carried, uncovered };
 }
 
-function fragmentHasSecret(rel: string, text: string): boolean {
+export function fragmentHasSecret(rel: string, text: string): boolean {
   const lines = text.split('\n');
   if (lines.some(l => DOC_SECRET_LINE.some(re => re.test(l)) || SECRET_LINE.some(re => re.test(l)))) return true;
   if (TOKEN_SECRET_LINE.some(re => re.test(text))) return true;

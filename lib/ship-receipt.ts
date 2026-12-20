@@ -80,7 +80,7 @@ export function validateReceipt(receipt: unknown): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
   const rec = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>) : undefined;
-  const ciIssue = rec ? ciBindingProblem(rec.ci, { head: rec.head, head_tree: rec.head_tree }) : undefined; if (ciIssue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.ci', message: ciIssue });
+  const ciIssue = rec ? ciBindingProblem(rec.ci, { head: rec.head, head_tree: rec.head_tree, carry: rec.carry }) : undefined; if (ciIssue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.ci', message: ciIssue });
   const issue = rec ? receiptReviewProblem(rec) : undefined; if (issue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: issue });
   const voice = rec?.outside_voice;
   const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice); if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });

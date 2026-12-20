@@ -27,9 +27,9 @@ import {
   isSecurityLockedCarryPath,
   stampPathsSince,
 } from '../lib/ship-receipt-depth';
-import { ciBindingProblem } from '../lib/headless-artifacts';
+import { ciBindingProblem, isOpenFinding } from '../lib/headless-artifacts';
 import { classifyCarryPath } from '../lib/ship-receipt';
-import { findUnaccountedAncestorBlockers } from '../lib/review-convergence-voices';
+import { collectUnclearedAncestorStopBlockers, findUnaccountedAncestorBlockers } from '../lib/review-convergence-voices';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { promptHash } from '../lib/review-brief-check';
 import { buildManifest } from '../lib/review-pass';
@@ -564,9 +564,42 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const rExec = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
       expect(rExec.status).toBe(3);
       fs.unlinkSync(execFrag);
+
+      // Staged MM attack (malicious script staged in index while worktree looks version-only) -> refused
+      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n');
+      spawnSync('git', ['add', 'package.json'], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
+      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n');
+      const rStagedMM = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
+      expect(rStagedMM.status).toBe(3);
+      expect(rStagedMM.stderr).toContain('REVIEW_SCOPE_RANGE');
+      spawnSync('git', ['reset', '--hard', 'HEAD'], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
+
+      // Shebang, NUL byte, and full token secret in changelog.d/ -> refused
+      const badFrag = path.join(f.repo, 'changelog.d/bad.md');
+      fs.writeFileSync(badFrag, '#!/bin/sh\necho hi\n');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      fs.writeFileSync(badFrag, Buffer.from([0x61, 0x00, 0x62]));
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      fs.writeFileSync(badFrag, 'token: ' + ['ghp', '_'.repeat(1), 'A'.repeat(36)].join('') + '\n');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      fs.unlinkSync(badFrag);
+
+      // TODOS.md (a releasePaths() member) passes --reviewed-tree, and dirty CHANGELOG.md passes after a carried plain-docs commit
+      fs.writeFileSync(path.join(f.repo, 'TODOS.md'), '- follow-up item\n');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      fs.unlinkSync(path.join(f.repo, 'TODOS.md'));
+      f.commitFiles({ 'docs/guide.md': '# Guide\n\nUpdated note.\n' }, 'docs: guide note');
+      fs.writeFileSync(path.join(f.repo, 'CHANGELOG.md'), '## Unreleased\n- note\n');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      fs.unlinkSync(path.join(f.repo, 'CHANGELOG.md'));
     }
 
-    // 3. gstack-ship-receipt verify --body --head supports symmetric 12-char short SHA matching against 40-char receipt.head
+    // 2b. Security-locked patterns cover .gstack/always-run.json and *.md.tmpl agent templates
+    for (const locked of ['.gstack/always-run.json', 'SKILL.md.tmpl', 'ship/SKILL.md.tmpl', 'AGENTS.md.tmpl', 'CLAUDE.md.tmpl']) {
+      expect(isSecurityLockedCarryPath(locked)).toBe(true);
+    }
+
+    // 3. gstack-ship-receipt verify --body --head enforces symmetric 12-char short SHA matching, PR_BODY_STOP locks at full SHA, and head_tree binding even when --head is omitted
     {
       const f = makeRepo('feat/sec-short-sha-verify');
       const c1 = f.commitFiles({ 'src/x.ts': 'export const x = 1;\n' }, 'feat: x1');
@@ -586,9 +619,22 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(vMatch.status, vMatch.stderr).toBe(0);
       const vBad = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodyOk, '--head', 'deadbeef1234'], f.env);
       expect(vBad.status).not.toBe(0);
+
+      // 12-char --head must NOT bypass a PR-body hard stop bound to full 40-char head
+      const bodyStopped = path.join(f.root, 'body-stopped.md');
+      const stopRun = JSON.stringify({ head: c1.head, run: 'stop-1', mark: 'stop', tree: c1.tree, at: new Date().toISOString(), reason: 'explicit_human_stop', explicit_human_stop: true, review_loop: { passes: 1, blocking_found: 1, deferred: 0 } });
+      fs.writeFileSync(bodyStopped, 'Summary\n\n```gstack-ship-receipt\n' + JSON.stringify(receipt) + '\n```\n```gstack-receipt-runs\n' + stopRun + '\n```\n');
+      const vStoppedShort = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
+      expect(vStoppedShort.status).not.toBe(0);
+
+      // Omitted --head still catches spoofed head_tree against local git commit
+      const bodySpoofTree = path.join(f.root, 'body-spoof-tree.md');
+      fs.writeFileSync(bodySpoofTree, 'Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ ...receipt, head_tree: 'e'.repeat(40), ci: { ...receipt.ci, tree: 'e'.repeat(40) } }) + '\n```\n');
+      const vSpoofTree = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodySpoofTree], f.env);
+      expect(vSpoofTree.status).not.toBe(0);
     }
 
-    // 4. ciBindingProblem catches pass-state/count contradictions AND ci.head/ci.tree binding mismatches
+    // 4. ciBindingProblem catches contradictions, allows carried carry.from/carry.trees, and isOpenFinding preserves disposition=rejected
     const hA = 'a'.repeat(40), hB = 'b'.repeat(40), tA = 'c'.repeat(40), tB = 'd'.repeat(40);
     expect(ciBindingProblem({ state: 'success', failed: 2 })).toBeDefined();
     expect(ciBindingProblem({ state: 'PASSED', pending: 1 })).toBeDefined();
@@ -598,14 +644,18 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(ciBindingProblem({ state: 'passed', head: hB, tree: tA }, { head: hA, head_tree: tA })).toBeDefined();
     expect(ciBindingProblem({ state: 'passed', head: hA, tree: tB }, { head: hA, head_tree: tA })).toBeDefined();
     expect(ciBindingProblem({ state: 'passed', head: hA, tree: tA, passed: 10, failed: 0, pending: 0 }, { head: hA, head_tree: tA })).toBeUndefined();
+    expect(ciBindingProblem({ state: 'passed', head: hA, tree: tA }, { head: hB, head_tree: tB, carry: { from: hA, trees: [tA] } })).toBeUndefined();
+    expect(ciBindingProblem({ state: 'passed', head: 'f'.repeat(40), tree: tA }, { head: hB, head_tree: tB, carry: { from: hA, trees: [tA] } })).toBeDefined();
+    expect(isOpenFinding({ severity: 'CRITICAL', blocking: true, disposition: 'rejected' })).toBe(false);
+    expect(isOpenFinding({ severity: 'CRITICAL', blocking: true, disposition: 'deferred' })).toBe(true);
 
-    // 5. findUnaccountedAncestorBlockers rejects pre-stop verified_closed on transient ancestor stop and reopened blockers
+    // 5. findUnaccountedAncestorBlockers + collectUnclearedAncestorStopBlockers hardening
     {
       const f = makeRepo('feat/sec-ancestor-order');
       const c1 = f.commitFiles({ 'src/a.ts': 'export const a = 1;\n' }, 'feat: c1');
       const c2 = f.commitFiles({ 'src/a.ts': 'export const a = 2;\n' }, 'feat: c2');
       const stopAt = '2026-12-20T05:00:00Z';
-      const entry = {
+      const transientEntry = {
         blocker: 'src/a.ts:1:bug',
         stopHead: c1.head,
         stopTree: c1.tree,
@@ -614,39 +664,80 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         isStrictAncestor: true,
         isPreservedLocal: false,
       };
+      const hardEntry = { ...transientEntry, reason: 'STALLED_LOOP' };
       const sum = { revision: { head: c2.head, tree: c2.tree } } as any;
-      const preStopRounds = [{
+
+      // cosmetic_advisory verified_closed never satisfies substantive ancestor blocker
+      const advisoryClose = [{
+        round: 1,
+        evaluated_at_utc: '2026-12-20T05:05:00Z',
+        evaluated_head_sha: c2.head,
+        evaluated_tree_sha: c2.tree,
+        findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'cosmetic_advisory', status: 'verified_closed' }],
+      }] as any;
+      expect(findUnaccountedAncestorBlockers(sum, [transientEntry], advisoryClose, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+
+      // Non-transient stop rejects pre-stop verified_closed
+      const preStopHard = [{
         round: 1,
         evaluated_at_utc: '2026-12-20T04:55:00Z',
-        evaluated_head_sha: c1.head,
-        evaluated_tree_sha: c1.tree,
-        findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', status: 'verified_closed' }],
+        evaluated_head_sha: c2.head,
+        evaluated_tree_sha: c2.tree,
+        findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'verified_closed' }],
       }] as any;
-      expect(findUnaccountedAncestorBlockers(sum, [entry], preStopRounds, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
-      const reopenedMidRounds = [
+      expect(findUnaccountedAncestorBlockers(sum, [hardEntry], preStopHard, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+
+      // Reopened or new_regression in a later round invalidates an earlier verified_closed
+      for (const laterStatus of ['open', 'reopened', 'new_regression'] as const) {
+        const laterBad = [
+          {
+            round: 1,
+            evaluated_at_utc: '2026-12-20T05:05:00Z',
+            evaluated_head_sha: c1.head,
+            evaluated_tree_sha: c1.tree,
+            findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'verified_closed' }],
+          },
+          {
+            round: 2,
+            evaluated_at_utc: '2026-12-20T05:10:00Z',
+            evaluated_head_sha: c2.head,
+            evaluated_tree_sha: c2.tree,
+            findings: [{ finding_id: 'r2-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: laterStatus }],
+          },
+          {
+            round: 3,
+            evaluated_at_utc: '2026-12-20T05:15:00Z',
+            evaluated_head_sha: c2.head,
+            evaluated_tree_sha: c2.tree,
+            findings: [],
+          },
+        ] as any;
+        expect(findUnaccountedAncestorBlockers(sum, [transientEntry], laterBad, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+      }
+
+      // collectUnclearedAncestorStopBlockers: standalone voice review-log clean row does NOT clear stop, unreachable clean round does NOT DoS, and duplicate stop preserves stricter metadata
+      const collected = collectUnclearedAncestorStopBlockers(
+        f.repo,
+        f.env,
         {
-          round: 1,
-          evaluated_at_utc: '2026-12-20T05:05:00Z',
-          evaluated_head_sha: c1.head,
-          evaluated_tree_sha: c1.tree,
-          findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', status: 'verified_closed' }],
+          branch: 'feat/sec-ancestor-order',
+          revision: { head: c2.head, tree: c2.tree },
+          records: [
+            { source: 'review-log', log_skill: 'codex-review', status: 'clean', head: c2.head, tree: c2.tree, completed_at: '2026-12-20T05:30:00Z' },
+            { source: 'dispatch', status: 'clean', head: 'f'.repeat(40), tree: 'e'.repeat(40), completed_at: '2026-12-20T05:20:00Z' },
+          ],
+          stops: [
+            { at: '2026-12-20T05:00:00Z', head: c1.head, tree: c1.tree, reason: 'explicit_human_stop', unresolved_blockers: ['src/a.ts:1:bug'] },
+            { at: '2026-12-20T05:05:00Z', head: c1.head, tree: c1.tree, reason: 'PR_ROUND_CAP', unresolved_blockers: ['src/a.ts:1:bug'] },
+          ],
         },
-        {
-          round: 2,
-          evaluated_at_utc: '2026-12-20T05:10:00Z',
-          evaluated_head_sha: c2.head,
-          evaluated_tree_sha: c2.tree,
-          findings: [{ finding_id: 'r2-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', status: 'open' }],
-        },
-        {
-          round: 3,
-          evaluated_at_utc: '2026-12-20T05:15:00Z',
-          evaluated_head_sha: c2.head,
-          evaluated_tree_sha: c2.tree,
-          findings: [],
-        },
-      ] as any;
-      expect(findUnaccountedAncestorBlockers(sum, [entry], reopenedMidRounds, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+        {},
+      );
+      expect(collected.ok).toBe(true);
+      if (collected.ok) {
+        expect(collected.entries).toHaveLength(1);
+        expect(collected.entries[0]!.reason).toBe('explicit_human_stop');
+      }
     }
   }, 60_000);
 });

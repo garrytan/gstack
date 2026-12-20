@@ -634,22 +634,27 @@ export interface DerivedReviewStatus {
   status: 'clean' | 'issues_open'; unresolved: number; issues_found: number; critical_gaps: number;
   findings_total: number; findings_open: number; findings_resolved: number;
 }
-export function ciBindingProblem(ci: unknown, binding?: { head?: unknown; head_tree?: unknown }): string | undefined {
+export function ciBindingProblem(ci: unknown, binding?: { head?: unknown; head_tree?: unknown; carry?: unknown }): string | undefined {
   if (ci === undefined || ci === null) return undefined;
   if (typeof ci !== 'object' || Array.isArray(ci)) return 'ci must be an object';
   const rec = ci as Record<string, unknown>;
   const SHA = /^[0-9a-fA-F]{40,64}$/;
+  const PREFIX = /^[0-9a-fA-F]{12,64}$/;
+  const matchesSha = (a: string, b: string) => PREFIX.test(a) && PREFIX.test(b) && (a === b || b.startsWith(a) || a.startsWith(b));
+  const carryObj = binding?.carry && typeof binding.carry === 'object' && !Array.isArray(binding.carry) ? (binding.carry as Record<string, unknown>) : undefined;
+  const carryFrom = typeof carryObj?.from === 'string' && carryObj.from.trim() ? carryObj.from.trim().toLowerCase() : '';
+  const carryTrees = Array.isArray(carryObj?.trees) ? carryObj.trees.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map(t => t.trim().toLowerCase()) : [];
   if (rec.tree !== undefined && (typeof rec.tree !== 'string' || !SHA.test(rec.tree.trim()))) return 'ci.tree must be a 40-64 hex SHA';
   if (rec.head !== undefined && (typeof rec.head !== 'string' || !SHA.test(rec.head.trim()))) return 'ci.head must be a 40-64 hex SHA';
   if (typeof rec.head === 'string' && typeof binding?.head === 'string' && binding.head.trim()) {
     const ch = rec.head.trim().toLowerCase(), rh = binding.head.trim().toLowerCase();
-    if (!(ch === rh || (rh.length >= 12 && ch.startsWith(rh)) || (ch.length >= 12 && rh.startsWith(ch)))) {
+    if (!matchesSha(ch, rh) && !(carryFrom && matchesSha(ch, carryFrom))) {
       return `ci.head (${ch.slice(0, 12)}) does not match receipt.head (${rh.slice(0, 12)})`;
     }
   }
   if (typeof rec.tree === 'string' && typeof binding?.head_tree === 'string' && binding.head_tree.trim()) {
     const ct = rec.tree.trim().toLowerCase(), rt = binding.head_tree.trim().toLowerCase();
-    if (ct !== rt) return `ci.tree (${ct.slice(0, 12)}) does not match receipt.head_tree (${rt.slice(0, 12)})`;
+    if (ct !== rt && !carryTrees.includes(ct)) return `ci.tree (${ct.slice(0, 12)}) does not match receipt.head_tree (${rt.slice(0, 12)})`;
   }
   for (const k of ['passed', 'failed', 'fail', 'skipped', 'pending'] as const) {
     if (rec[k] !== undefined && (typeof rec[k] !== 'number' || !Number.isInteger(rec[k]) || (rec[k] as number) < 0)) return `ci.${k} must be a non-negative integer`;
@@ -668,7 +673,7 @@ export function isOpenFinding(row: Record<string, unknown>): boolean {
   if (row.action === 'open') return true;
   if ((row.action === 'deferred' || row.action === 'noted') && (row.blocking === true || isCriticalFinding(row))) return true;
   if (typeof row.disposition === 'string') {
-    if ((row.disposition === 'deferred' || row.disposition === 'rejected') && (row.blocking === true || isCriticalFinding(row))) return true;
+    if (row.disposition === 'deferred' && (row.blocking === true || isCriticalFinding(row))) return true;
     return !RESOLVED.includes(row.disposition);
   }
   if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
