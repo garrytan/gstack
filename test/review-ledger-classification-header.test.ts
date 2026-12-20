@@ -483,6 +483,31 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       expect(parsed.findings[0]!.label).toBe('CRITICAL');
       expect(parsed.findings[0]!.summary).toBeUndefined();
     }
+
+    // Standalone **Location:** + **Classification:** FIXABLE after a prior bulleted finding (with or without blank line) keeps its locus anchor and rejects a distinct-locus Fix line
+    for (const sep of ['\n', '\n\n']) {
+      const anchoredAfterBullet = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=0',
+        '',
+        '- CRITICAL: token check skipped in lib/a.ts:3' + sep + '**Location:** lib/b.ts:4',
+        '**Classification:** FIXABLE',
+      ].join('\n');
+      const parsed = parseReply('adversarial-native', anchoredAfterBullet, true, true);
+      expect(parsed.findings).toHaveLength(2);
+      expect(parsed.findings[1]!.label).toBe('CRITICAL');
+      expect(parsed.findings[1]!.summary).toBeUndefined();
+
+      const splitDistinctLocus = [
+        '- CRITICAL: token check skipped in lib/a.ts:3' + sep + '**Location:** lib/b.ts:4',
+        '**Classification:** FIXABLE',
+        'Fix: see lib/c.ts:9',
+        'Severity: Low, Blocks: no',
+      ].join('\n');
+      const splitParsed = parseFindings('adversarial-native', splitDistinctLocus, true);
+      expect(splitParsed[1]!.label).toBe('CRITICAL');
+      expect(statesNoBlocks(splitParsed[1]!.raw)).toBe(false);
+    }
   });
 
   test('negative control 2: never merges across blank lines, headings, bullets, repeated/synonym keys, second path-locus, non-canonical keys, or inline Blocks: no', () => {

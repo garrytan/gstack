@@ -487,7 +487,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     }
     const sAttr = groupStandaloneAttrs && !indented && !listItem && !HEADING.test(t) ? standaloneAttrOf(t) : null;
     const sBucket = sAttr ? STANDALONE_FIELD_BUCKET[sAttr.key] : undefined;
-    const sLoci = sBucket && (current?.standaloneKeys || !current) ? linePathLoci(t) : [];
+    const sLoci = sBucket ? linePathLoci(t) : [];
     const standaloneField = groupStandaloneAttrs && !afterGap && !indented && !listItem && !HEADING.test(t) && !blocks && !section
       && !!current?.standaloneKeys && !current.list && !current.fields.size
       && sBucket !== undefined && !current.standaloneKeys.has(sBucket)
