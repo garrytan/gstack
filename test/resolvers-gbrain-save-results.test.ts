@@ -23,6 +23,7 @@ import {
 } from '../scripts/resolvers/gbrain';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import type { TemplateContext } from '../scripts/resolvers/types';
+import { expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
 function buildCtx(skillName: string): TemplateContext {
   return {
@@ -66,7 +67,15 @@ describe('generateGBrainSaveResults — wiring + compression pin', () => {
 
       // Compact: points to docs/gbrain-write-surfaces.md for full template.
       expect(out).toContain('docs/gbrain-write-surfaces.md');
-      expect(out).toContain('Read the saved page back before claiming persistence.');
+
+      // The save is checked by the real round trip on the same slug, after the put;
+      // the old same-place reread is gone.
+      const check = `${HOST_PATHS.claude.binDir}/gstack-brain-roundtrip --slug "${slugPrefix}<feature-slug>"`;
+      expectTokens(out, [check, '`found`'], skill);
+      expectOrdered(out, [`gbrain put "${slugPrefix}<feature-slug>"`, check], skill);
+      expectAbsent(out, [/read the saved page back/i], skill);
+      // Safety line: anything but found is reported to the user with the repair.
+      expectMentions(out, [['found', 'user', 'repair']], skill);
     },
   );
 

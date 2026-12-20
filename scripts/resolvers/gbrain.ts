@@ -75,6 +75,7 @@ export function generateGBrainSaveResults(ctx: TemplateContext): string {
   // near zero when their host's static suppression is overridden by
   // detection.
   const meta = skillSaveMap[ctx.skillName];
+  const binDir = ctx.paths.binDir;
 
   if (!meta) {
     return `## Save Results to Brain
@@ -98,11 +99,11 @@ then the output in markdown), then:
 
 \`\`\`bash
 gbrain put "${meta.slugPrefix}/<feature-slug>" < "<page-file>" && rm "<page-file>"
+${binDir}/gstack-brain-roundtrip --slug "${meta.slugPrefix}/<feature-slug>"
 \`\`\`
 
-Read the saved page back before claiming persistence. Then create stub pages for
-its person/org entities. Any non-zero exit (throttle included) is transient: don't
-retry inline. Entity stubs, throttling and backlinks: see
+Unless it prints \`found\`, tell the user the next session can't read it, with
+its repair. Entity stubs, throttles (don't retry), backlinks:
 \`docs/gbrain-write-surfaces.md\` §Save Template.`;
 }
 
