@@ -1433,4 +1433,74 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
     expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
   }, 180_000);
+
+  test('Convergence bridge CLI commands (gstack-review-dispatch, gstack-review-plan, gstack-review-scope classify) agree on blocking state across all 4 categories', () => {
+    const dispatchBin = path.join(BIN, 'gstack-review-dispatch');
+    const planBin = path.join(BIN, 'gstack-review-plan');
+    const scopeBin = path.join(BIN, 'gstack-review-scope');
+
+    // Categories 1 & 2 on a converging branch: authorized nonblocking CRITICAL note + ordinary open HIGH finding
+    // (without blocking:true) do not flip round 2 from converging to flat/churning on gstack-review-dispatch pass.
+    const fx12 = setupConvergingBranch('feat/bridge-unified-cat12');
+    const sum12 = branchRounds.readBranchRoundSummary(fx12.repoDir, fx12.env, { base: 'main' })!;
+    const rows12 = fs.readFileSync(sum12.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    // Reduce round 2 to 1 closure + 1 open blocker + Cat 1 authorized note + Cat 2 ordinary open HIGH finding
+    rows12[0].findings = rows12[0].findings.slice(0, 2);
+    rows12[1].findings = [
+      rows12[1].findings[0],
+      { ...rows12[0].findings[1], evidence: { ...rows12[0].findings[1].evidence, revision_sha: fx12.h2 } },
+      { root_cause_id: 'rc-auth-note', fingerprint: 'src-app.ts:1:auth-note', path: 'src-app.ts', line: 1, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, blocking: false, action: 'noted', summary: 'Authorized note' },
+      { root_cause_id: 'rc-open-high', fingerprint: 'src-app.ts:2:open-high', path: 'src-app.ts', line: 2, severity: 'HIGH', category: 'logic', action: 'open', summary: 'Open non-blocking high finding' },
+    ];
+    fs.writeFileSync(sum12.review_log, rows12.map(r => JSON.stringify(r)).join('\n') + '\n');
+    const disp12 = spawnSync(dispatchBin, ['pass', '--base', 'main', '--out', path.join(fx12.root, 'out-p3'), '--pass', 'p3', '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'], {
+      cwd: fx12.repoDir, env: fx12.env, encoding: 'utf8', timeout: 30_000,
+    });
+    expect(disp12.status, disp12.stdout + disp12.stderr).toBe(0);
+    expect(disp12.stdout).toContain('CONVERGENCE_CONTINUE:');
+
+    // Categories 3 & 4: protected one_way data-loss + prose Blocks:no, and contradictory CRITICAL + prose Blocks:no
+    // MUST both block in classify AND block gstack-review-plan (OPEN_BLOCKERS_REMAIN) AND halt convergence when unfixed on round 2.
+    for (const [slug, extraFinding] of [
+      ['cat3-oneway', { root_cause_id: 'rc-oneway', fingerprint: 'src-app.ts:1:oneway', path: 'src-app.ts', line: 1, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' }, action: 'open', summary: 'One-way data loss with prose Blocks:no' }],
+      ['cat4-stated-no', { root_cause_id: 'rc-stated-no', fingerprint: 'src-app.ts:1:stated-no', path: 'src-app.ts', line: 1, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, action: 'open', summary: 'Unilateral prose Blocks:no without authorization' }],
+    ] as const) {
+      const fx = setupConvergingBranch('feat/bridge-unified-' + slug);
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      const findFile = path.join(fx.root, slug + '.json');
+      fs.writeFileSync(findFile, JSON.stringify([extraFinding]));
+      const mainSha = spawnSync('git', ['rev-parse', 'main'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      const cl = spawnSync(scopeBin, ['classify', '--base', mainSha, '--pass', '1', '--policy', 'frozen', '--findings', findFile, '--json'], {
+        cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(cl.status, cl.stderr).toBe(0);
+      expect(JSON.parse(cl.stdout).findings[0], slug + ': classify').toMatchObject({ blocking: true, scope: 'fix' });
+
+      const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      rows[0].findings = rows[0].findings.slice(0, 1);
+      rows[1].findings = [
+        rows[1].findings[0],
+        { ...extraFinding, evidence: { reproducer_type: 'test_case', reference: 'test/extra.ts', revision_sha: fx.h2 } },
+      ];
+      fs.writeFileSync(sum.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const led = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+      led.rounds[0].blocking_open = ['rc-1'];
+      led.rounds[1].blocking_open = [extraFinding.fingerprint];
+      fs.writeFileSync(sum.file, JSON.stringify(led, null, 2) + '\n');
+
+      const plan = spawnSync(planBin, ['--base', 'main', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--json'], {
+        cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(plan.status, plan.stderr).toBe(0);
+      expect(JSON.parse(plan.stdout).next.step, slug + ': plan step').toBe('stop');
+      expect(JSON.parse(plan.stdout).next.reason, slug + ': plan reason').toContain('OPEN_BLOCKERS_REMAIN');
+
+      // 1 closed in round 2, 1 new blocking defect in round 2 -> flat round halts round 3 dispatch instead of continuing
+      const disp = spawnSync(dispatchBin, ['pass', '--base', 'main', '--out', path.join(fx.root, 'out-p3-' + slug), '--pass', 'p3', '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'], {
+        cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(disp.status, slug + ': dispatch should stop').toBe(3);
+      expect(disp.stdout, slug + ': dispatch PR_ROUND_CAP').toContain('PR_ROUND_CAP:');
+    }
+  }, 90_000);
 });

@@ -530,3 +530,87 @@ describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
       'src/auth.ts:10:logic=diff', 'src/auth.ts:25:logic=outside', 'results/trials.jsonl:3:data=diff']);
   }, 120_000);
 });
+
+describe('gstack-review-scope classify unified blocking parity across all 4 disposition categories', () => {
+  test('classify agrees with authoritative blocking state across authorized notes, ordinary open findings, protected blockers with prose Blocks:no, and contradictory evidence', () => {
+    const repo = fixture();
+    const src = path.join(repo.work, 'src');
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, 'app.ts'), Array.from({ length: 20 }, (_, i) => `export const v${i + 1} = ${i + 1};`).join('\n') + '\n');
+    repo.git('add', '.'); repo.git('commit', '-qm', 'seed main'); repo.git('push', '-q', 'origin', 'main');
+    repo.git('checkout', '-qb', 'feat');
+    const lines = fs.readFileSync(path.join(src, 'app.ts'), 'utf8').split('\n');
+    lines[1] = 'export const v2 = 200;';
+    lines[2] = 'export const v3 = 300;';
+    lines[3] = 'export const v4 = 400;';
+    fs.writeFileSync(path.join(src, 'app.ts'), lines.join('\n'));
+    repo.git('add', '.'); repo.git('commit', '-qm', 'pass 1 change');
+    const pass1Head = repo.git('rev-parse', 'HEAD');
+    lines[4] = 'export const v5 = 500;';
+    fs.writeFileSync(path.join(src, 'app.ts'), lines.join('\n'));
+    repo.git('add', '.'); repo.git('commit', '-qm', 'pass 2 change');
+
+    const cases = [
+      // 1. Ordinary explicitly authorized nonblocking notes -> non-blocking note on both pass 1 and pass 2
+      { fingerprint: 'src/app.ts:2:cat1-auth', path: 'src/app.ts', line: 2, severity: 'CRITICAL', category: 'logic', blocking: false, action: 'noted', summary: 'Authorized nonblocking note' },
+      { fingerprint: 'src/app.ts:2:cat1-auth-stated', path: 'src/app.ts', line: 2, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, blocking: false, action: 'noted', summary: 'Authorized nonblocking note with prose Blocks:no' },
+      // 2. Ordinary unresolved findings without blocking:true -> non-blocking (pass 1 in-diff scope=fix, pass 2 scope=note)
+      { fingerprint: 'src/app.ts:3:cat2-med-open', path: 'src/app.ts', line: 3, severity: 'MEDIUM', category: 'logic', action: 'open', summary: 'Ordinary unresolved medium finding' },
+      { fingerprint: 'src/app.ts:3:cat2-high-open', path: 'src/app.ts', line: 3, severity: 'HIGH', category: 'logic', action: 'open', summary: 'Ordinary unresolved high finding' },
+      // 3. Explicit blockers, protected findings (including with prose Blocks:no / advisory / noted), regressions, and reopened findings -> hard-block
+      { fingerprint: 'src/app.ts:4:cat3-oneway-stated-no', path: 'src/app.ts', line: 4, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' }, summary: 'One-way data loss with reviewer prose Blocks:no' },
+      { fingerprint: 'src/app.ts:4:cat3-oneway-noted', path: 'src/app.ts', line: 4, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' }, blocking: false, action: 'noted', summary: 'One-way data loss cannot be noted away' },
+      { fingerprint: 'src/app.ts:4:cat3-oneway-advisory', path: 'src/app.ts', line: 4, severity: 'HIGH', one_way: true, advisory: true, category: 'schema', stated: { blocks: 'no' }, summary: 'One-way schema change marked advisory' },
+      { fingerprint: 'src/app.ts:4:cat3-gate-stated-no', path: 'src/app.ts', line: 4, severity: 'LOW', gate: 'RH-15', gate_id: 'g-1', stated: { blocks: 'no' }, action: 'open', summary: 'Gate finding with prose Blocks:no' },
+      { fingerprint: 'src/app.ts:4:cat3-explicit-blk', path: 'src/app.ts', line: 4, severity: 'MEDIUM', blocking: true, action: 'open', summary: 'Explicit blocking medium finding' },
+      { fingerprint: 'src/app.ts:4:cat3-reopened', path: 'src/app.ts', line: 4, severity: 'LOW', reopened: true, stated: { blocks: 'no' }, summary: 'Reopened low finding' },
+      { fingerprint: 'src/app.ts:4:cat3-regression', path: 'src/app.ts', line: 4, severity: 'MEDIUM', is_regression: true, stated: { blocks: 'no' }, summary: 'Regression medium finding' },
+      // 4. Missing or contradictory disposition evidence -> agrees with canonical findingBlocks
+      { fingerprint: 'src/app.ts:5:cat4-crit-stated-no-bare', path: 'src/app.ts', line: 5, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, summary: 'Bare CRITICAL with unilateral prose Blocks:no' },
+      { fingerprint: 'src/app.ts:5:cat4-crit-stated-no-open', path: 'src/app.ts', line: 5, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, action: 'open', summary: 'Open CRITICAL with unilateral prose Blocks:no' },
+      { fingerprint: 'src/app.ts:5:cat4-bare-kept-gate', path: 'src/app.ts', line: 5, severity: 'LOW', gate: 'RH-15', gate_id: 'g-bare', actor: 'interactive', action: 'kept', summary: 'Bare kept gate without reason' },
+    ];
+    const f = path.join(repo.root, 'unified-findings.json');
+    fs.writeFileSync(f, JSON.stringify(cases));
+
+    const p1 = runBin(repo, 'gstack-review-scope', ['classify', '--base', 'main', '--pass', '1', '--policy', 'frozen', '--findings', f, '--json']);
+    expect(p1.status, p1.err).toBe(EXIT.ok);
+    const byP1 = Object.fromEntries((JSON.parse(p1.out).findings as ScopedFinding[]).map(x => [x.fingerprint, { blocking: x.blocking, scope: x.scope }]));
+    expect(byP1).toEqual({
+      'src/app.ts:2:cat1-auth': { blocking: false, scope: 'note' },
+      'src/app.ts:2:cat1-auth-stated': { blocking: false, scope: 'note' },
+      'src/app.ts:3:cat2-med-open': { blocking: false, scope: 'fix' },
+      'src/app.ts:3:cat2-high-open': { blocking: false, scope: 'fix' },
+      'src/app.ts:4:cat3-oneway-stated-no': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-oneway-noted': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-oneway-advisory': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-gate-stated-no': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-explicit-blk': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-reopened': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-regression': { blocking: true, scope: 'fix' },
+      'src/app.ts:5:cat4-crit-stated-no-bare': { blocking: true, scope: 'fix' },
+      'src/app.ts:5:cat4-crit-stated-no-open': { blocking: true, scope: 'fix' },
+      'src/app.ts:5:cat4-bare-kept-gate': { blocking: true, scope: 'fix' },
+    });
+
+    const p2 = runBin(repo, 'gstack-review-scope', ['classify', '--base', 'main', '--pass', '2', '--range-base', pass1Head, '--policy', 'frozen', '--findings', f, '--json']);
+    expect(p2.status, p2.err).toBe(EXIT.ok);
+    const byP2 = Object.fromEntries((JSON.parse(p2.out).findings as ScopedFinding[]).map(x => [x.fingerprint, { blocking: x.blocking, scope: x.scope }]));
+    expect(byP2).toEqual({
+      'src/app.ts:2:cat1-auth': { blocking: false, scope: 'note' },
+      'src/app.ts:2:cat1-auth-stated': { blocking: false, scope: 'note' },
+      'src/app.ts:3:cat2-med-open': { blocking: false, scope: 'note' },
+      'src/app.ts:3:cat2-high-open': { blocking: false, scope: 'note' },
+      'src/app.ts:4:cat3-oneway-stated-no': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-oneway-noted': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-oneway-advisory': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-gate-stated-no': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-explicit-blk': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-reopened': { blocking: true, scope: 'fix' },
+      'src/app.ts:4:cat3-regression': { blocking: true, scope: 'fix' },
+      'src/app.ts:5:cat4-crit-stated-no-bare': { blocking: true, scope: 'fix' },
+      'src/app.ts:5:cat4-crit-stated-no-open': { blocking: true, scope: 'fix' },
+      'src/app.ts:5:cat4-bare-kept-gate': { blocking: true, scope: 'fix' },
+    });
+  }, 60_000);
+});

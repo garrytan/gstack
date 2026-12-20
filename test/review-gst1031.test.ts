@@ -179,12 +179,15 @@ describe('the blocker count keys on Blocks (GST-1031 case 3)', () => {
     expect(ledgerBlockers(path.join(d, 'l.jsonl')).map(b => b.id)).toEqual(['specialist#1']);
     fs.rmSync(d, { recursive: true, force: true });
   });
-  test('classify and the row count key on Blocks, and a raw holding both Blocks: yes and no blocks', () => {
-    expect(isBlocking({ severity: 'CRITICAL', stated: { severity: 'Critical', blocks: 'no' } })).toBe(false);
+  test('unilateral Blocks: no prose requires explicit nonblocking authorization for classify and row counts, and a raw holding both Blocks: yes and no blocks', () => {
+    expect(isBlocking({ severity: 'CRITICAL', stated: { severity: 'Critical', blocks: 'no' } })).toBe(true);
+    expect(isBlocking({ severity: 'CRITICAL', stated: { severity: 'Critical', blocks: 'no' }, blocking: false, action: 'noted' })).toBe(false);
+    expect(isBlocking({ severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { severity: 'Critical', blocks: 'no' }, blocking: false, action: 'noted' })).toBe(true);
     expect(isBlocking({ severity: 'CRITICAL', stated: { severity: 'Critical', blocks: 'yes' } })).toBe(true);
     expect(isBlocking({ severity: 'CRITICAL' })).toBe(true);
-    const row = (stated?: object) => ({ skill: 'review', via: 'ship', timestamp: '2026-11-02T00:00:00Z', findings: [{ path: 'q.ts', line: 7, severity: 'CRITICAL', ...(stated ? { stated } : {}) }] });
-    expect(summarizeReviewLoop([row({ blocks: 'no' })], '2026-11-01T00:00:00Z').blocking_found).toBe(0);
+    const row = (extra?: Record<string, unknown>) => ({ skill: 'review', via: 'ship', timestamp: '2026-11-02T00:00:00Z', findings: [{ path: 'q.ts', line: 7, severity: 'CRITICAL', ...(extra ?? {}) }] });
+    expect(summarizeReviewLoop([row({ stated: { blocks: 'no' } })], '2026-11-01T00:00:00Z')).toMatchObject({ blocking_found: 1, unrecorded: 1 });
+    expect(summarizeReviewLoop([row({ stated: { blocks: 'no' }, blocking: false, action: 'noted' })], '2026-11-01T00:00:00Z')).toMatchObject({ blocking_found: 0, noted: 1 });
     expect(summarizeReviewLoop([row()], '2026-11-01T00:00:00Z')).toMatchObject({ blocking_found: 1, unrecorded: 1 });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gst1031c-'));
     const both = collect(path.join(dir, 'l.jsonl'), 'outside-voice', 'Leaks a token in log.ts:3. Severity: Critical. Blocks: yes. Retry is fine. Blocks: no.\n', path.join(dir, 'm.jsonl'));
