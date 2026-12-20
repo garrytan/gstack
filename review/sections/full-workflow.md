@@ -224,23 +224,14 @@ QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md
 
 Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
 Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
-`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 
-**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**
-1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?
-2. **Moving parts:** Can a newly added wrapper, abstraction, or redundant state be inlined or deleted without losing behavior or test coverage?
-3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it ASK-only and never auto-applies optional refactors.
+**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, note-only in Fix-First):**
+1. **Scope creep:** Flag files, helpers, fallbacks, or knobs outside the task's requirement.
+2. **Moving parts:** Before prescribing more code, ask whether deleting the cause resolves the finding more completely — inline or delete redundant wrappers, sync layers, flags, or retries without dropping real requirements, safety, or tests.
+3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it note-only (never auto-applied, never an interactive ASK).
 
-**Stateful changes (advisory — no new gate):** When reviewing stateful code
-(locks, leases, queues, retries, caches, workflows, or persisted state), flag
-missing externally observable invariants, a small independent code-level
-reference model (defined before patching), or deterministic virtual-time
-interleavings covering (a) conflict + expiry, (b) cancellation + retries,
-(c) starvation under continuous traffic, and (d) restart recovery as applicable.
-Wait for Step 5d approval before writing tests: minimize failing traces into
-permanent regression tests proven red on broken behavior and green on the fix,
-and on the first repeat failure class (the same invariant failing again after a
-fix), stop spot fixes and switch to comparing against the reference model.
+**Stateful changes (advisory — no new gate):** Alongside normal local inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (`file:line`), interrupt at each handoff, and check what survives and what resumes; require executable evidence (before/after handoff trace, full-repo writer check, disappearing failure path, safeguard-preserving trace, and executable check) before recommending deletion of safeguards or recovery paths. When handoff interleavings compose, flag missing externally observable invariants, a small independent code-level reference model (defined before patching), or deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Wait for Step 5d approval before writing tests: minimize failing traces into permanent regression tests proven red on broken behavior and green on the fix, and on the first repeat failure class (the same invariant failing again after a fix), stop spot fixes and switch to comparing against the reference model.
 
 **Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
@@ -252,14 +243,7 @@ finding. A partial or UNAVAILABLE scan is missing coverage for this category, ne
 a clean result. Gate findings are ASK in Step 5 however mechanical the revert
 looks. A test-only flake fix (timeout, retry, looser assertion, skip) states `P(fail | regression)` before and after, from a forced probe; without both numbers it is RH-15.
 
-**Search-before-recommending:** Research proposed fixes through Aside, especially
-concurrency, caching, auth and framework behavior: current best practice for the
-installed version, built-ins that replace a workaround, and current API signatures.
-
-Prompt file text (write and send it with the Web research runs in the Aside blocks above): `{framework} {version} {pattern} current best practice and whether a built-in replaces it. Reply with up to 5 bullets, each with its source URL.`
-
-Without Aside `READY`, use WebSearch if available; with neither, disclose the gap
-and use existing knowledge. Research runs alongside specialist dispatch.
+**Search-before-recommending:** Research proposed fixes via Aside (concurrency, caching, auth, framework APIs/built-ins) alongside specialist dispatch using the "Web research runs in Aside" blocks above: `{framework} {version} {pattern} current best practice and whether a built-in replaces it. Reply with up to 5 bullets, each with its source URL.` Without Aside `READY`, use WebSearch; with neither, disclose the gap.
 
 ### Shared-code opportunities (core pass)
 Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.
@@ -308,10 +292,7 @@ Flag new TODOs as informational and cite related items; otherwise skip silently.
 
 ### Documentation staleness check
 
-Read root `.md` files. When changed code affects a documented feature or workflow
-but its doc was not updated, flag an INFORMATIONAL finding naming the file and
-affected behavior. Propose `/document-release` for the parent's decision, never a
-critical finding or another writer during collection. Skip silently if no docs exist.
+Read root `.md` files. If changed code makes a doc stale, emit an INFORMATIONAL finding naming the file and affected behavior and propose `/document-release` (never CRITICAL or a writer during collection). Skip if no docs exist.
 
 ---
 
@@ -386,7 +367,7 @@ For QA findings, assign confidence (1–10) from replay/code evidence using Conf
 Calibration; retain Step 4.7's severity, not a severity inferred from confidence.
 Run Step 5.0 severity/prior-skip dedup on all
 findings before Step 5a classification, then action every remaining finding.
-Structured approval does not waive advisory/test_stub ASK gates.
+Structured approval does not waive advisory note-only bounds or `test_stub` ASK gates.
 
 ### Step 5.0: Cross-review finding dedup
 
@@ -458,8 +439,7 @@ or missing-reviewer rules.
 
 ### Step 5a: Classify each finding
 
-For each finding, classify as AUTO-FIX or ASK per the Fix-First Heuristic in
-checklist.md. Critical findings lean toward ASK; informational toward AUTO-FIX.
+Classify each actionable defect as AUTO-FIX or ASK per `checklist.md`'s Fix-First Heuristic (critical leans ASK; mechanical `should` leans AUTO-FIX). Before prescribing more code for a defect, check whether deleting the cause resolves it more completely without weakening behavior, safety, or tests.
 
 **Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
 - **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
@@ -468,7 +448,7 @@ checklist.md. Critical findings lean toward ASK; informational toward AUTO-FIX.
 - **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
 - **In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact; apply reversibility judgment when prioritizing fixes, framing ASK tradeoffs, and avoiding extra ceremony on bounded, recoverable behavior issues.
 
-**Advisory override:** After severity validation, `advisory:true` is ASK-only. Never auto-apply an optional extraction, even when mechanical. Show `[ADVISORY]`, helper, caller migration, tests and estimated total savings for approval or Skip. Handle real defects independently.
+**Advisory & nit override:** After severity validation, `advisory:true` and optional nits are note-only. Never auto-apply or ASK-prompt optional extractions, refactors, or style/naming/wording preferences, and never treat them as blockers or grounds for another pass. Show `[ADVISORY]` (helper, callers, tests, savings for shared-code advice) in review notes only; handle real defects independently.
 
 **Test stub override:** Any finding with a `test_stub` field, from a specialist or exploratory QA,
 is reclassified as ASK whatever its original classification. Show the proposed test
@@ -487,7 +467,7 @@ Retain the completed action in the invocation action list before any re-review.
 
 Present remaining ASK items in ONE AskUserQuestion (3 or fewer: individual calls are fine):
 
-- Number each item with its severity label (or `[ADVISORY]` for optional advice), problem and recommended fix
+- Number each actionable ASK defect with its severity label, problem and recommended fix (keep `[ADVISORY]` and optional nits in the note-only list, not in ASK prompts)
 - Options per item: A) Fix as recommended, B) Skip (describe only as: no code/index change; Skip recorded)
 - Include an overall RECOMMENDATION
 Retain each explicit Skip choice and its finding metadata in the invocation action list. Do not record an unanswered question as skipped or ask again about a decision already revalidated in this invocation.
@@ -623,8 +603,8 @@ and outside `unverified` or `unavailable` is missing coverage, never a pass. Ste
   never supplied/model hashes.
   Actions: `auto-fixed` (Step 5b), `fixed` (approved **and completed** in Step 5d),
   `skipped` (explicit Skip in Step 5c),
-  `open` (any other defect, e.g. unanswered). Advice is never `auto-fixed`; pending
-  advice stays in the response, not the record. Exclude prior Step 5.0
+  `open` (any other defect, e.g. unanswered). Advice is never `auto-fixed` or ASK-prompted;
+  note-only optional nits and `[ADVISORY]` suggestions stay in the review notes without editing code. Exclude prior Step 5.0
   suppressions; include this invocation's revalidated decisions.
 - Gate findings additionally carry `gate` (the RH tag, e.g. `"RH-15"`), `gate_id`
   (the tool's hunk identity), `reason` (for `kept`) and one of the actions

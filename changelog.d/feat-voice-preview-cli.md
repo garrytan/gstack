@@ -1,0 +1,1 @@
+- Added the end-to-end `gstack-voice-preview` CLI (`run`, `clarify`, `followup`, `doctor`) and app-agnostic voice-to-preview orchestrator with mobile CSV-byte verification, atomic prior-viewer revocation, directional handoff comparison, and held-out multi-app generalization tests.

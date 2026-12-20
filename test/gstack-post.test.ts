@@ -24,6 +24,7 @@ function fakeEnv(opts: {
   files?: Record<string, string>;
   visibility?: string;
   email?: string;
+  hostEnv?: NodeJS.ProcessEnv;
   /** The repository root `git rev-parse --show-toplevel` reports; VERSION and CHANGELOG.md are read from `files` under it. */
   root?: string;
   respond?: (c: Call) => { status: number; stdout?: string; stderr?: string } | undefined;
@@ -54,6 +55,7 @@ function fakeEnv(opts: {
       if (!(p in f)) throw new Error("ENOENT");
       return f[p]!;
     },
+    hostEnv: opts.hostEnv ?? {},
     out: t => { out.push(t); },
     err: t => { err.push(t); },
   };
@@ -1314,6 +1316,26 @@ describe("gstack-post refuses a PR body that breaks the plain shape (exit 4)", (
       expect(run(["fold", "--body-file", "/b"], bad)).toBe(EXIT.plainTitle);
       expect(bad.stderr()).toContain("PLAIN_BODY: refused=2");
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe("gstack-post unattended session refusal", () => {
+  test("pr-create refuses when GSTACK_SESSION_KIND=unattended while pr-body and pr-title still post", () => {
+    const create = fakeEnv({
+      hostEnv: { GSTACK_SESSION_KIND: "unattended" },
+      files: { "/t": "Fix unattended push guard\n", "/b": "Body text.\n" },
+    });
+    expect(run(["pr-create", "--base", "main", "--title-file", "/t", "--body-file", "/b"], create)).toBe(EXIT.refused);
+    expect(create.stderr()).toContain("UNATTENDED_SHIP: no push, no new PR");
+    expect(create.calls).toEqual([]);
+
+    const update = fakeEnv({
+      hostEnv: { GSTACK_SESSION_KIND: "unattended" },
+      files: { "/t": "Fix unattended push guard\n", "/b": "Updated body.\n" },
+    });
+    expect(run(["pr-body", "7", "--body-file", "/b"], update)).toBe(EXIT.posted);
+    expect(run(["pr-title", "7", "--title-file", "/t"], update)).toBe(EXIT.posted);
+    expect(update.posts().map(c => c.args[1])).toEqual(["edit", "edit"]);
   });
 });
 

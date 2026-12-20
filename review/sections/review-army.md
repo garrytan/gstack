@@ -128,6 +128,7 @@ Every other specialist, including Testing, reads the full diff with fixtures.
 Required fields: severity, confidence, path, category, summary, specialist.
 Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.
 CRITICAL means a test that would fail, a production break, or a security or data-loss defect; everything else is INFORMATIONAL.
+Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as `path` and names the changed line in `cause`: {\"cause\":{\"path\":\"file\",\"line\":N}}. Without it the finding reads as pre-existing code.
 
 Leave extraction advice to the core shared-code check; report real defects in duplicated code independently, keep advisory metadata on structural advice, and never call a demonstrated defect advisory because a shared helper could fix it.
@@ -208,6 +209,7 @@ parent reads it and drops or downgrades it on these grounds, saying so:
   otherwise is dropped with the pointer.
 - **On record.** A class `docs/review-policy.md` rules below the floor is a note,
   named by its ruling.
+- **Concrete-harm bar.** Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 Independent agreement between reviewers is the strongest signal (the
 `MULTI-SPECIALIST CONFIRMED` boost records it). A reviewer that
 returned `NO FINDINGS` was right until a traced defect says otherwise.
@@ -229,9 +231,9 @@ the header's N is X + Y, so advisory findings never add to it:
 `quality_score = max(0, 10 - (critical_count * 2 + informational_count * 0.5))`
 Cap at 10 and retain for the review-log entry in Step 5.8. These are not final unresolved-defect totals.
 Print only this block: the stage 7 activity object and `test_stub` bodies are log and Fix-First data.
-Validated `"advisory": true` findings from any source are excluded from score,
-header, unresolved-defect totals and clean-status blockers. Show them separately;
-they remain ASK-only, never auto-applied. Real defects follow normal Fix-First.
+Validated `"advisory": true` findings and optional nits from any source are excluded from score,
+header, unresolved-defect totals and clean-status blockers. Show them separately as note-only
+(never auto-applied, never interactive ASK, never a blocker or Pass-2 trigger). Real defects follow normal Fix-First.
 
 ```
 SPECIALIST REVIEW: N findings (X critical, Y informational) from Z specialists
@@ -275,7 +277,7 @@ Send these findings to Step 5 Fix-First alongside the CRITICAL pass findings fro
 Consolidate equivalent shared-code advice under the core proposal, retaining all
 sources and counting overlapping savings once. Keep actual specialist stats;
 core-only advice must not create a specialist dispatch or finding.
-Normal AUTO-FIX/ASK rules apply, with advice ASK-only. Missing coverage still blocks
+Normal AUTO-FIX/ASK rules apply to real defects; advice and optional nits stay note-only (never auto-edited or ASK-prompted). Missing coverage still blocks
 completion. Advice never permits edits while readers are active or replaces a required review.
 
 ---
@@ -294,7 +296,7 @@ The cross-cutting defensive subagent receives:
 Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are an independent cross-cutting defensive code reviewer. The code has already been reviewed by N specialists
 who found the following issues: {merged findings summary}. Your job is to find what they
 MISSED. Read the checklist at {cross-cutting checklist path}, list changed files with `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff --name-status "$DIFF_BASE"`, read them as that fixture handling says, and look for gaps.
-Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Focus on cross-cutting
+Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts. Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."
 

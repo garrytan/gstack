@@ -236,7 +236,7 @@ command in `ship_lanes_from` (gstack maps `bun run test`), that lane is carried 
 at this exact, clean tree instead of running here: `LANE: <label> carried run=<id>/<attempt> tests_ran=<n>`.
 Before the first push that lane runs only targeted tests and the repro (the full suite too when the diff touches
 merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
-`scripts/lib/shard-engine.ts`). Push early so CI runs beside the review: commit, `gstack-ship-release push
+`scripts/lib/shard-engine.ts`). In interactive or parent runs, push early so CI runs beside the review (unattended runs never push or open a new PR): commit, `gstack-ship-release push
 --branch <branch> --early` (sealed, secrets and guards first; no consent: Step 6.5 asks only for Greptile), open a draft PR
 (`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
 the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. A red

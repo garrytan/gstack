@@ -556,6 +556,30 @@ describe('gstack-gate-diff candidate model and output', () => {
     expect(run(dir, ['--commit', 'deadbeef']).stdout).toStartWith('GATE_ERROR=no_base ref=deadbeef ');
   });
 
+  test('--head <sha> scans merge-base..<sha> from commit objects without touching the working tree, refuses --commit together with --head, and rejects unresolvable heads', () => {
+    const dir = repo({ fixture: 'rh1-skip', commit: true });
+    const head = gitIn(dir, ['rev-parse', 'HEAD']).trim();
+    const base = gitIn(dir, ['rev-parse', 'main']).trim();
+    gitIn(dir, ['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(dir, 'test/noise.test.ts'), 'test("wtree", () => {});\n');
+    expect(run(dir, ['main', '--format', 'jsonl']).stdout).toContain('test/noise.test.ts');
+    const r = run(dir, ['main', '--head', head, '--format', 'jsonl']);
+    expect(r.status).toBe(0);
+    const s = summary(r.stdout);
+    expect(s.candidate).toBe(`${base.slice(0, 12)}..${head.slice(0, 12)}`);
+    expect(s.tagged).toBe('RH-1:1');
+    expect(r.stdout).not.toContain('noise.test.ts');
+    expect(gitIn(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('main');
+
+    const both = run(dir, ['--commit', head, '--head', head]);
+    expect(both.status).toBe(2);
+    expect(both.stdout).toMatch(/^GATE_ERROR=internal reason=usage .*cannot be combined/);
+
+    const bad = run(dir, ['main', '--head', '0123456789abcdef0123456789abcdef01234567']);
+    expect(bad.status).toBe(2);
+    expect(bad.stdout).toStartWith('GATE_ERROR=internal reason=head_unresolvable ');
+  });
+
   test('--commit on a shallow boundary is GATE_ERROR=no_base, never the whole tree as added', () => {
     const src = repo({ fixture: 'rh15-timeout', commit: true });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gate-diff-shallow-'));

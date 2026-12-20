@@ -197,12 +197,19 @@ existing-PR path and posts the body (receipt in its Agent notes section) and tit
 the handoff section. When the run committed anything (a CHANGELOG entry,
 generated tests), the parent pushes those commits itself, then reruns the
 receipt write, the body post and `result` at the pushed head: a receipt for an
-unpushed head is `QUEUE_RECEIPT_STALE` to the queue.
+unpushed head is `QUEUE_RECEIPT_STALE` to the queue. On Capy, sourcing
+`GSTACK_LAUNCH_FILE` exports `GSTACK_SESSION_KIND=unattended` only inside that
+shell, so unattended `/gstack-ship` commands stay fail-closed on `push`,
+`pr-create` and `greptile-early` while existing-PR `pr-body`/`pr-title` and
+`carry` still emit `HOST_PUBLISH:`; the parent performs its Step 2 or post-18-H
+push and PR-create handoff in a fresh shell (where `GSTACK_SESSION_KIND` is
+unset) or with `env -u GSTACK_SESSION_KIND` while keeping `PATH`,
+`GSTACK_STATE_ROOT` and `GSTACK_CAPY=1`.
 
 <a id="push-line"></a>
 ### The push line: `PUSH:`
 
-Step 17's `gstack-ship-release push` (early or final) always ends with exactly
+Step 17's `gstack-ship-release push` (early or final — run by an interactive session or the parent, never inside an unattended `GSTACK_SESSION_KIND=unattended` run, where it refuses with `PUSH_REFUSED`, exit 3, alongside `gstack-post pr-create` and `gstack-greptile-early`) always ends with exactly
 one line saying whether the branch reached the remote, so a parent, a report or
 an outside probe can tell that `/gstack-ship` pushed without looking for a
 `git push` call:
@@ -260,13 +267,12 @@ A parent bounds a /gstack-ship run with `--token-cap <n>` (or `GSTACK_SHIP_TOKEN
 It is an admission cap: /gstack-ship meters usage, reserves every step and dispatch
 batch before it starts, and stops `status=incomplete` with a `RECOVER:` line
 instead of starting work that would cross the cap. Long runs hand Steps 9–11.5
-and 12–22 to fresh-context children. Size one total upfront budget covering build,
-review/verification, closeout, and restart rather than fragmented sub-caps. On a cap stop,
+and 12–22 to fresh-context children. There is no default token cap or agent-imposed dollar/token ceiling; pass `--token-cap <n>`
+only when an owner or caller explicitly configures a run cap. On an explicit cap stop,
 audit existing receipts, prior findings (including triaged notes), CI, and remaining work
-first; under a crew, routine in-scope cap adjustments within crew share belong to the
-Captain (share gaps to the workflow/org orchestrator) through the supported `resume
---approved-by --words` command—never an owner picker—while explicit owner-set caps, external
-spend, and other owner-only holds remain with the owner. The flow, the BUDGET line and the
+first; under a crew, explicit non-owner cap adjustments belong to the Captain through the
+supported `resume --approved-by --words` command—never an owner picker—while explicit
+owner-set caps, external spend, and other owner-only holds remain with the owner. The flow, the BUDGET line and the
 result codes are in [ship-budget.md](ship-budget.md).
 
 ### The outside voice on Capy
@@ -319,7 +325,7 @@ missing voice never reads as converged or as an unavailable Codex CLI.
 ### The carry across a base merge or a test-only fix
 
 When the parent merges the base in or fixes a test after the receipt was
-written, it pushes that commit with `gstack-ship-release push --branch <branch-name> --early`
+written, it pushes that commit from its own non-unattended shell with `gstack-ship-release push --branch <branch-name> --early`
 (carry refuses an unpushed HEAD, `--dry-run` included), then runs
 `gstack-ship-receipt carry --pr <n> --base <base> --dry-run` instead of another
 /gstack-ship; on `CARRY: would carry` it commits and pushes any fix the same way, waits with

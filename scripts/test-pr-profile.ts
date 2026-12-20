@@ -287,7 +287,6 @@ export const FREE_ONLY_PR_FILES = [
   '.github/workflows/receipt-count.yml', // Weekly public PR receipt count badge workflow; runs bin/gstack-receipt-count, never runs or feeds a paid case.
   '.github/workflows/scorecard.yml',
   '.github/workflows/skill-docs.yml',
-  '.github/workflows/test-changes.yml',
   '.github/workflows/test-health.yml',
   '.github/workflows/eval-sweep.yml', // The weekly off-ship sweep on main; no PR-gate case reads it, and it never gates a PR.
   '.github/workflows/evals-main-backstop.yml', // The merge-train backstop on main: it dispatches evals.yml after a push to main; no PR-gate case reads it, and it never gates a PR.
