@@ -453,14 +453,11 @@ function matchDerivedFindings(
 ): Array<Record<string, unknown>> | null {
   const rawKind = typeof row.session_kind === "string" ? row.session_kind.trim().toLowerCase() : undefined;
   if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return null;
-  const interactive = rawKind === undefined && row.findings_session_kind === "interactive";
-  const kind = (interactive ? "interactive" : (rawKind ?? "unattended")) as "interactive" | "unattended" | "spawned" | "headless";
+  const kind = (rawKind ?? "unattended") as "unattended" | "spawned" | "headless";
   const stamped = findings.map((r) => {
     const copy = { ...r };
-    const hasGate = typeof copy.gate === "string" && copy.gate.trim().length > 0;
-    const hasGateId = typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0;
-    if (hasGate && !interactive) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
-    else if (!hasGate && hasGateId) { copy.action = "open"; }
+    const hasG = (typeof copy.gate === "string" && copy.gate.trim().length > 0) || (typeof copy.gate_id === "string" && copy.gate_id.trim().length > 0);
+    if (hasG) { copy.actor = kind; copy.action = "open"; delete copy.reason; }
     return copy;
   });
   stampGateFindings(stamped, kind);
@@ -511,9 +508,8 @@ export function reconcileScannedVoiceRows(shipRounds: ReconcileRoundLike[], voic
     if (v.head && r.head && r.bindingState !== "changed") return v.head === r.head;
     return !v.head && !v.tree && !v.startWtree && v.pass !== null && r.pass === v.pass;
   };
-  const normTok = (s?: string | null) => (typeof s === "string" ? s.trim().toLowerCase() : "");
-  const isNativeSrc = (s?: string | null) => { const n = normTok(s); return n === "in-host" || n === "claude"; };
-  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || Boolean(normTok(v.source)) || (normTok(v.outsideStatus) !== "disabled" && normTok(v.outsideStatus) !== "skipped" && (Boolean(normTok(v.outsideProvider)) || Boolean(normTok(v.outsideStatus)))));
+  const isNativeSrc = (s?: string | null) => s === "in-host" || s === "claude";
+  const isOutsideVoice = (v: ReconcileVoiceLike) => !isNativeSrc(v.source) && (v.skill === "codex-review" || Boolean(v.source) || Boolean(v.outsideProvider) || Boolean(v.outsideStatus));
   const sameChannel = (uv: ReconcileVoiceLike, v: ReconcileVoiceLike) => {
     if (v.skill !== uv.skill || v.completed === false || v.bindingState === "uncaptured") return false;
     const uvOut = isOutsideVoice(uv), vOut = isOutsideVoice(v);

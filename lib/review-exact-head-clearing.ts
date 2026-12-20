@@ -722,9 +722,7 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   const { workdir, head, base, since, run, files, rows, ledgers, ledgerPasses, runStages, reviewedTree } = input;
   const runDirReal = resolveEffectiveRunDir(run, files);
   const none = (): ExactHeadClearingResult => ({ clearedFileIndices: new Set(), clearedFindingFiles: new Set(), clearedPassNumbers: new Set(), ...(runDirReal ? { runDirReal } : {}) });
-  const carriedTreeSha = runStages.carried ? parseTreeSha(runStages.carried.pass_from_tree ?? runStages.carried.from_tree) : '';
-  const carryOkForReviewedTree = Boolean(reviewedTree && carriedTreeSha && carriedTreeSha === reviewedTree.toLowerCase());
-  if (!runDirReal || files.length < 2 || !SHA.test(head) || !runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length || runStages.stale.length || (runStages.carried !== undefined && !carryOkForReviewedTree) || !runStages.bound.length) return none();
+  if (!runDirReal || files.length < 2 || !SHA.test(head) || !runStages.review_complete || !runStages.workdir_clean || runStages.incomplete.length || runStages.stale.length || runStages.carried !== undefined || !runStages.bound.length) return none();
 
   const sinceMs = Date.parse(since);
   const inRunRows = rows.filter(r => r && r.via === 'ship' && isAuthoritativeForChannel(r) && Number.isFinite(rowTimeMs(r)) && (!Number.isFinite(sinceMs) || rowTimeMs(r) >= sinceMs));
@@ -757,8 +755,7 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
     if (!SHA.test(expectedTree)) return none();
   }
 
-  const stageBoundTree = carryOkForReviewedTree ? carriedTreeSha : parseTreeSha(runStages.tree);
-  if (stageBoundTree !== expectedTree || latestRow.commit_full.toLowerCase() !== expectedHead || parseTreeSha(latestRow.tree) !== expectedTree || parseTreeSha(latestRow.wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.start_wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.end_wtree) !== expectedTree) return none();
+  if (parseTreeSha(runStages.tree) !== expectedTree || latestRow.commit_full.toLowerCase() !== expectedHead || parseTreeSha(latestRow.tree) !== expectedTree || parseTreeSha(latestRow.wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.start_wtree) !== expectedTree || parseTreeSha(latestRow.review_binding?.end_wtree) !== expectedTree) return none();
 
   const baseName = base.replace(/^origin\//, '');
   const baseRef = resolveBaseRef(workdir, baseName);

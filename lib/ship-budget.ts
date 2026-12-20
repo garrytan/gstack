@@ -1,9 +1,22 @@
 /**
- * ship-budget — /ship token budget admission ledger (GSTA-152, docs/ship-budget.md).
- * One JSON file per run under <state root>/ship-runs/<run>/budget.json (0600), mutated
- * under lib/spend-ledger.ts withFileLock. Meters use versioned epochs; capped runs write
- * a per-branch marker so gstack-review-log --start requires an unspent reservation.
- * Commands: lib/ship-budget-cli.ts; handoffs: lib/ship-handoff.ts.
+ * ship-budget — the /ship token budget (GSTA-152, docs/ship-budget.md): an
+ * ADMISSION cap on a token ledger, never a hard ceiling. A step or dispatch
+ * starts only when used + open reservations + unknown charges + its projection
+ * + the parent's tail reserve + the stop overhead fits under the cap; the
+ * overshoot is bounded by the misprojection of work already admitted.
+ *
+ * The ledger is its own schema (build-spec r2 item 7, the "reuse only
+ * withFileLock" choice): one JSON file per run under
+ * <state root>/ship-runs/<run>/budget.json (mode 0600), mutated only under
+ * lib/spend-ledger.ts's withFileLock, so lib/autoplan-budget.ts's USD ledger is
+ * untouched. Meters are versioned contracts (unit, host field, scope,
+ * descendants, epoch); a reading lower than the last one of its epoch is
+ * rejected; a meter change, or a successor thread's counter (resume --meter-source,
+ * GST-1655), opens a new epoch that keeps prior usage. Under a
+ * cap, start writes a per-branch marker next to the review log so
+ * gstack-review-log --start refuses a dispatch without an unspent reservation;
+ * without a cap no marker exists and review-log behaves as before. Commands:
+ * lib/ship-budget-cli.ts; handoffs: lib/ship-handoff.ts.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -368,7 +381,7 @@ export function readLedger(file: string): Ledger {
   return parsed as Ledger;
 }
 
-export function writePrivate(file: string, text: string): void {
+function writePrivate(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, text, { mode: 0o600 });
@@ -575,70 +588,52 @@ export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: stri
   return { marker: path.join(dir, markerName), reviewLog: path.join(dir, `${branch}-reviews.jsonl`) };
 }
 
-const normPath = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-const invalidMarker = (file: string, why: string) => new BudgetError('BUDGET_LEDGER_INVALID', resultLine('gstack-ship-budget', 'BUDGET_LEDGER_INVALID', `${file}: ${why}`), 1);
-export function parseBudgetMarker(marker: string): { run?: unknown; ledger: string; custom_ledgers: string[] } | null {
-  let st: fs.Stats;
-  try { st = fs.lstatSync(marker); } catch (e: any) { if (e?.code === 'ENOENT') return null; throw invalidMarker(marker, e?.message ?? 'unreadable budget marker'); }
-  if (st.isSymbolicLink() || !st.isFile()) throw invalidMarker(marker, 'budget marker must be a regular file');
-  let p: { run?: unknown; ledger?: unknown; custom_ledgers?: unknown };
-  try { p = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { throw invalidMarker(marker, e?.message ?? 'corrupt budget marker'); }
-  if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.ledger !== 'string' || !p.ledger.trim() || (p.custom_ledgers !== undefined && (!Array.isArray(p.custom_ledgers) || p.custom_ledgers.some(x => typeof x !== 'string' || !x.trim())))) throw invalidMarker(marker, 'malformed budget marker');
-  return { run: p.run, ledger: p.ledger, custom_ledgers: (p.custom_ledgers as string[] | undefined) ?? [] };
-}
-export function isRetiredChildLedger(l: Partial<Pick<Ledger, 'role' | 'parent'>> & { file?: string }): boolean {
-  const seen = new Set<string>(l.file ? [normPath(l.file)] : []);
-  for (let cur = l; cur.role === 'child' && cur.parent?.ledger; ) {
-    const k = normPath(cur.parent.ledger);
-    if (seen.has(k)) return false;
-    seen.add(k);
-    try { const st = fs.lstatSync(cur.parent.ledger); if (st.isSymbolicLink() || !st.isFile()) return false; const p = readLedger(cur.parent.ledger); if (p.closed_at || p.superseded_by || p.handoffs.some(h => h.sha === cur.parent!.handoff_sha && h.reconciled_at)) return true; cur = p; } catch { return false; }
-  }
-  return false;
-}
 export function pointMarker(marker: string | undefined, l: Ledger): void {
   if (!marker) return;
-  const stateRoot = path.dirname(path.dirname(path.dirname(marker)));
-  const isDefault = (f: string) => normPath(f) === normPath(path.join(stateRoot, 'ship-runs', path.basename(path.dirname(f)), 'budget.json'));
-  if (!fs.existsSync(path.dirname(marker)) && (l.cap === null || l.mode === 'observe') && isDefault(l.file)) return;
-  fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
-  withFileLock(marker, () => {
-    const prev = parseBudgetMarker(marker);
-    const custom: string[] = [], seen = new Set<string>([normPath(l.file)]);
-    for (const f of (prev ? [prev.ledger, ...prev.custom_ledgers] : [])) {
-      let st: fs.Stats | undefined;
-      try { st = fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; }
-      if (!st || st.isSymbolicLink() || !st.isFile()) { if (!custom.includes(f)) custom.push(f); continue; }
-      const k = normPath(f);
-      if (seen.has(k)) continue;
-      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex) && (!isDefault(f) || (!(isDefault(l.file) && l.cap !== null && l.mode !== 'observe' && !ex.parent) && ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
-      catch { seen.add(k); custom.push(f); }
+  const retained: string[] = [];
+  try {
+    const st = fs.lstatSync(marker);
+    if (st.isSymbolicLink() || !st.isFile()) throw budgetError('BUDGET_LEDGER_INVALID', `${marker}: budget marker must be a regular file`);
+    const p = JSON.parse(fs.readFileSync(marker, 'utf8')) as { ledger?: unknown; retained?: unknown };
+    if (!p || typeof p !== 'object' || typeof p.ledger !== 'string') throw budgetError('BUDGET_LEDGER_INVALID', `${marker}: malformed budget marker`);
+    const candidates = [p.ledger, ...(Array.isArray(p.retained) ? p.retained.filter((x): x is string => typeof x === 'string') : [])];
+    for (const c of candidates) {
+      if (path.resolve(c) === path.resolve(l.file) || retained.some(r => path.resolve(r) === path.resolve(c))) continue;
+      try {
+        const ex = readLedger(c);
+        if (!ex.closed_at && !ex.superseded_by && ex.cap !== null && ex.mode !== 'observe' && !ex.stopped) retained.push(c);
+      } catch {}
     }
-    if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }
-    writePrivate(marker, JSON.stringify(custom.length ? { run: l.run, ledger: l.file, custom_ledgers: custom } : { run: l.run, ledger: l.file }) + '\n');
-  });
-}
-function activeLedgers(marker: string): Ledger[] {
-  const pointer = parseBudgetMarker(marker);
-  if (!pointer) return [];
-  const out: Ledger[] = [], seen = new Set<string>();
-  for (const f of [pointer.ledger, ...pointer.custom_ledgers]) {
-    let st: fs.Stats;
-    try { st = fs.lstatSync(f); } catch (e: any) { if (e?.code === 'ENOENT') continue; throw invalidMarker(f, e?.message ?? 'unreadable budget ledger'); }
-    if (st.isSymbolicLink() || !st.isFile()) throw invalidMarker(f, 'budget ledger must be a regular file');
-    const k = normPath(f);
-    if (seen.has(k)) continue;
-    seen.add(k);
-    const l = readLedger(f);
-    if (l.cap !== null && l.mode !== 'observe' && !l.closed_at && !l.superseded_by && !isRetiredChildLedger(l)) out.push(l);
+  } catch (e: any) { if (e?.code !== 'ENOENT') { if (e instanceof BudgetError) throw e; } }
+  if (l.cap === null || l.mode === 'observe') {
+    if (retained.length > 0) {
+      const next = readLedger(retained[0]!);
+      writePrivate(marker, JSON.stringify({ run: next.run, ledger: next.file, ...(retained.length > 1 ? { retained: retained.slice(1) } : {}) }) + '\n');
+    } else {
+      try { fs.unlinkSync(marker); } catch {}
+    }
+    return;
   }
-  return out;
+  writePrivate(marker, JSON.stringify({ run: l.run, ledger: l.file, ...(retained.length ? { retained } : {}) }) + '\n');
 }
 
-/** gstack-review-log --start under a cap: admits against the matching reservation or active unstopped capped ledger. */
+function activeLedger(marker: string): Ledger | undefined {
+  let pointer: { ledger?: string };
+  try { pointer = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') return undefined; throw e; }
+  const l = pointer.ledger && fs.existsSync(pointer.ledger) ? readLedger(pointer.ledger) : undefined;
+  return l && l.cap !== null && l.mode !== 'observe' && !l.closed_at ? l : undefined;
+}
+
+/**
+ * gstack-review-log --start under a cap: the dispatch needs a dispatch
+ * reservation of the active run with a role left to start (one start per role,
+ * so Step 11's native and outside voices share one reservation), consumed
+ * atomically with the start capture. No marker (no cap), a marker whose ledger is gone, or a stopped run
+ * started without --reservation (a later uncapped review on the branch) runs
+ * capture() exactly as before.
+ */
 export function admitReviewStart(marker: string, reservation: string | undefined, capture: () => string, env: NodeJS.ProcessEnv = process.env): string {
-  const list = activeLedgers(marker);
-  const active = (reservation ? list.find(l => l.reservations.some(r => r.id === reservation)) : undefined) ?? list.find(l => !l.stopped) ?? list[0];
+  const active = activeLedger(marker);
   if (!active || (active.stopped && !reservation)) return capture();
   return mutateLedger(active.file, env, l => {
     const fix = `run gstack-ship-budget check --run ${l.run} --step <s> --next dispatch:<roles> and pass --reservation <id>`;
@@ -659,11 +654,17 @@ export function admitReviewStart(marker: string, reservation: string | undefined
   });
 }
 
-/** gstack-review-log --finish TOKEN: settle the consumed dispatch reservation and sibling pass reservations. */
+/**
+ * gstack-review-log --finish TOKEN: the pass is over, so settle the reservation
+ * that start consumed, every other dispatch reservation started in the same
+ * step (a pass logs one row even when its reviewers were admitted one by one),
+ * and every later batch of the pass reserved after it that took no start (Step
+ * 9's Red Team or an ADMIT remainder).
+ */
 export function settleReviewFinish(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const active = activeLedger(marker);
   const started = (r: Reservation) => (r.state === 'consumed' || r.state === 'settled') && (r.token === token || !!r.starts?.some(s => s.token === token));
-  const active = activeLedgers(marker).find(l => l.reservations.some(started));
-  if (!active) return undefined;
+  if (!active || !active.reservations.some(started)) return undefined;
   return mutateLedger(active.file, env, l => {
     const r = l.reservations.find(started);
     if (!r) return undefined;
@@ -680,13 +681,13 @@ export function settleReviewFinish(marker: string, token: string, env: NodeJS.Pr
  * double-charging reserved tokens.
  */
 export function abortReviewStart(marker: string, token: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const active = activeLedger(marker);
   const norm = token.trim().toLowerCase();
-  if (!norm) return undefined;
+  if (!active || !norm) return undefined;
   const hasToken = (r: Reservation) =>
     r.state === 'consumed'
     && ((r.token?.trim().toLowerCase() === norm) || Boolean(r.starts?.some(s => s.token.trim().toLowerCase() === norm)));
-  const active = activeLedgers(marker).find(l => l.reservations.some(hasToken));
-  if (!active) return undefined;
+  if (!active.reservations.some(hasToken)) return undefined;
   return withFileLock(active.file, () => {
     const l = readLedger(active.file);
     const r = l.reservations.find(hasToken);

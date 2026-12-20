@@ -36,15 +36,13 @@
  */
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
-import { sanitizeSlug } from '../lib/bin-context';
-import { canonicalRemote, remoteSlug } from '../lib/remote-identity';
 import { gitPath } from '../lib/git-path';
 import { checkOutsideRepoHoldsAndStops, formatCapEscalation, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
-import { countRunLocalVoicesForWrite, findingId, isFindingOpenLocal, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
+import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -61,7 +59,6 @@ import { versionAtRef } from '../lib/restamp';
 import { branchSides } from '../lib/stamp-only';
 import { runScriptSync } from '../lib/script-invocation';
 import { mirrorGap, mirrorPregateFile, parsePregateJson, PREGATE_OUT_REL, pregateMirrorPath, readPregateFile, verifyPregate, writePregateFile } from '../lib/pregate/index';
-import { baseBranchOf } from '../lib/pregate/remote-receipt';
 const PREGATE_LAB_OUT_REL = '.gstack/tmp/pregate.lab.json';
 import { exceptionConsumerProblem } from '../lib/pregate/flaky-exception';
 import { installedGstackVersion, isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch, stampFilesInTree, validatePolicy, type ShipPolicy } from '../lib/ship-policy';
@@ -412,7 +409,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   let pregate: PregateField | undefined;
   const pregateFile = flag(rest, '--pregate');
   if (pregateFile) {
-    const read = pregateFieldFor(repoRoot, pregateFile, head, flag(rest, '--base'));
+    const read = pregateFieldFor(repoRoot, pregateFile, head, flag(rest, '--base'), { requireExactHead: true });
     if (!read.ok) { for (const e of read.errors) process.stderr.write(resultLine('gstack-ship-receipt write', e.code, `${e.message}; nothing written`) + '\n'); return EXIT.fail; }
     pregate = read.field;
   }
@@ -647,6 +644,8 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         }
       }
     }
+    const writeRunArg = flag(rest, '--run');
+    const allowLegacyNewRunAncestorStop = writeRunArg && reviewLoop && reviewLoop.passes >= 1 && reviewLoop.blocking_found === 0 && !(reviewLoop.open?.length) && flag(rest, '--review-stages') === undefined && flag(rest, '--review-ledger') === undefined && flag(rest, '--review-manifest') === undefined ? { run: writeRunArg } : undefined;
     const stopCheckBase = {
       ...(liveBranchForStop ? { branch: liveBranchForStop } : {}),
       requireBranch: liveHasHeadRefName,
@@ -659,6 +658,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       productPatchId: product.product_patch_id ?? 'none',
       excluded: review.exclude.state === 'active' ? review.exclude.excluded : undefined,
       scoped: scoped?.ok ? scoped.review.paths : undefined,
+      ...(allowLegacyNewRunAncestorStop ? { allowLegacyNewRunAncestorStop } : {}),
     };
     const capStop = unresolvedCapStopAt(repoRoot, process.env, { ...stopCheckBase, body: bodyText });
     if (capStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${capStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
@@ -1335,13 +1335,9 @@ function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: strin
   if (!v.ok) return { ok: false, errors: [{ code: v.code!, message: v.message ?? 'pregate is not current' }] };
   if (opts?.requireExactHead) {
     const pgHead = typeof file.head === 'string' ? file.head.trim().toLowerCase() : '';
-    if (!/^[0-9a-f]{12,64}$/i.test(pgHead)) {
-      return { ok: false, errors: [{ code: 'PREGATE_STALE', message: 'pregate.json is missing a valid head commit' }] };
-    }
     const wantHead = head.toLowerCase();
-    const matches = pgHead === wantHead || (wantHead.length >= 12 && (wantHead.startsWith(pgHead) || pgHead.startsWith(wantHead)));
-    if (!matches) {
-      return { ok: false, errors: [{ code: 'PREGATE_STALE', message: `pregate.json head (${pgHead.slice(0, 12)}) does not match receipt head (${wantHead.slice(0, 12)})` }] };
+    if (!/^[0-9a-f]{12,64}$/i.test(pgHead) || !(pgHead === wantHead || (pgHead.length < wantHead.length && wantHead.startsWith(pgHead)) || (wantHead.length < pgHead.length && pgHead.startsWith(wantHead)))) {
+      return { ok: false, errors: [{ code: 'PREGATE_STALE', message: `pregate head ${pgHead.slice(0, 12) || 'missing'} does not match ${wantHead.slice(0, 12)}` }] };
     }
   }
   const foreign = exceptionConsumerProblem(file, head);
@@ -1351,10 +1347,10 @@ function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: strin
   return { ok: true, field: { pregate: `${file.verdict ?? 'pass'} @${file.tree.slice(0, 12)} (${file.checks.length} checks, current for ${head.slice(0, 12)})`, requires_remote: remote.length ? remote.map(r => `${r.lane}: ${sanitizePregateReceipt(String(r.receipt ?? ''))}`) : undefined, flaky_exception: exceptions.length ? exceptions.map(e => ({ lane: e.lane, runs: e.runs, cases: e.cases, grant: e.grant, by: e.by })) : undefined } };
 }
 /** A pregate result file → the receipt's pregate field, verified current for this checkout's tree (shared by write and carry). */
-function pregateFieldFor(repoRoot: string, file: string, head: string, base?: string): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
+function pregateFieldFor(repoRoot: string, file: string, head: string, base?: string, opts?: { requireExactHead?: boolean }): { ok: true; field: PregateField } | { ok: false; errors: Array<{ code: string; message: string }> } {
   const read = readPregateFile(file);
   if (!read.file) return { ok: false, errors: read.errors.map(e => ({ code: e.code, message: `${e.message} at ${e.path}` })) };
-  return pregateFieldFromRecord(repoRoot, read.file, head, base, { requireExactHead: true });
+  return pregateFieldFromRecord(repoRoot, read.file, head, base, opts);
 }
 
 /**
@@ -1571,10 +1567,6 @@ function cmdCarry(rest: string[], json: boolean): number {
     const baseContext: string[] = [];
     const stampOnly: string[] = [];
     const absorbed: string[] = [];
-    const retargetDemoted = retarget ? spec.changed.filter(c => c.class === 'product' && spec.demoted.includes(c.path) && !spec.ownRows.includes(c.path)).map(c => c.path) : [];
-    if (retargetDemoted.length > 0) {
-      return refused('RECEIPT_CARRY_PRODUCT_CHANGED', `product diff changed between ${from.slice(0, 12)} and ${head.slice(0, 12)}: ${retargetDemoted.slice(0, CARRY_NAMED_PATHS).join(', ')}${retargetDemoted.length > CARRY_NAMED_PATHS ? ` (+${retargetDemoted.length - CARRY_NAMED_PATHS} more)` : ''}`);
-    }
     if (retarget && reviewed !== current) changedProduct.push(`HEAD's product diff against ${base} is not the one reviewed against ${reviewedBase} (the parent has not fully landed on ${base}, or the branch changed since)`);
     else if (productFrom !== productHead && !retarget) {
       // planCarry names at most CARRY_NAMED_PATHS differing paths, so the walk stops there, and it reads only the paths the
@@ -1898,14 +1890,13 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     try { rawLocal = fs.readFileSync(defaultOut); } catch { rawLocal = null; }
     const parsedLocal = rawLocal ? parsePregateJson(rawLocal.toString('utf8'), defaultOut) : null;
     if (parsedLocal?.file && isAuthoritativeForChannel(parsedLocal.file, process.env)) {
-      const existing = pregateFieldFromRecord(repoRoot, parsedLocal.file, head, baseBranch, { requireExactHead: true });
+      const existing = pregateFieldFromRecord(repoRoot, parsedLocal.file, head, baseBranch);
       if (existing.ok && (!headTree || parsedLocal.file.tree === headTree)) {
         return { ok: true, field: existing.field, file: defaultOut };
       }
       const isLocalFailure = !existing.ok && existing.errors.some(e => MIRROR_SHADOW_CODES.has(e.code));
-      const isStaleHead = !existing.ok && baseBranchOf(parsedLocal.file.base) === baseBranch && parsedLocal.file.head?.trim().toLowerCase() !== head.toLowerCase() && existing.errors.some(e => e.code === 'PREGATE_STALE');
       useMirror = !labSession && !isLocalFailure;
-      if ((isLocalFailure || isStaleHead) && headTree && parsedLocal.file.tree === headTree) {
+      if (isLocalFailure && headTree && parsedLocal.file.tree === headTree) {
         staleLocalBytes = rawLocal;
         fallbackReplaceBytes = rawLocal;
       } else if (headTree && parsedLocal.file.tree !== headTree) {
@@ -1918,7 +1909,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     try { rawMirror = fs.readFileSync(mirrorOut); } catch { rawMirror = null; }
     const parsedMirror = rawMirror ? parsePregateJson(rawMirror.toString('utf8'), mirrorOut) : null;
     if (parsedMirror?.file && isAuthoritativeForChannel(parsedMirror.file, process.env) && (!headTree || parsedMirror.file.tree === headTree) && !mirrorGap(parsedMirror.file, baseBranch)) {
-      const existing = pregateFieldFromRecord(repoRoot, parsedMirror.file, head, baseBranch, { requireExactHead: true });
+      const existing = pregateFieldFromRecord(repoRoot, parsedMirror.file, head, baseBranch);
       if (existing.ok) {
         fs.mkdirSync(tmpBase, { recursive: true });
         const cleanupDir = fs.mkdtempSync(path.join(tmpBase, 'pregate-carry-'));
@@ -1975,7 +1966,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     fs.rmSync(cleanupDir, { recursive: true, force: true });
     return { ok: false, message: `gstack-pregate run --allow-repo-commands verified tree ${parsedOut.file.tree.slice(0, 12)}, not carried HEAD tree ${headTree.slice(0, 12)}; rerun carry` };
   }
-  const read = pregateFieldFromRecord(repoRoot, parsedOut.file, head, baseBranch, { requireExactHead: true });
+  const read = pregateFieldFromRecord(repoRoot, parsedOut.file, head, baseBranch);
   if (!read.ok) {
     fs.rmSync(cleanupDir, { recursive: true, force: true });
     return { ok: false, message: `gstack-pregate run --allow-repo-commands wrote ${out} that did not verify: ${read.errors[0]?.code ?? 'invalid'} ${read.errors[0]?.message ?? ''}`.trim() };
@@ -1986,7 +1977,7 @@ function resolveCarryPregate(repoRoot: string, rest: string[], receipt: ShipRece
     if (mirrorOut && fs.existsSync(mirrorOut)) {
       try {
         const parsedExisting = parsePregateJson(fs.readFileSync(mirrorOut, 'utf8'), mirrorOut).file;
-        mirrorAlreadyGreen = !!(parsedExisting && isAuthoritativeForChannel(parsedExisting, process.env) && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch, { requireExactHead: true }).ok);
+        mirrorAlreadyGreen = !!(parsedExisting && isAuthoritativeForChannel(parsedExisting, process.env) && parsedExisting.tree === headTree && !mirrorGap(parsedExisting, baseBranch) && pregateFieldFromRecord(repoRoot, parsedExisting, head, baseBranch).ok);
       } catch { mirrorAlreadyGreen = false; }
     }
     mirrorPublished = mirrorAlreadyGreen || mirrorPregateFile(headTree, outRaw);
@@ -2357,68 +2348,16 @@ function cmdStop(rest: string[]): number {
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
   const stopSinceMs = Date.parse(since);
-  const stopOpen = new Map<string, { tree: string; commit: string }>();
-  const foundHeadLower = found.head.toLowerCase();
-  const foundTreeLower = found.tree.toLowerCase();
+  const stopOpen = new Set<string>();
   for (const row of stopRows) {
-    if (!row || row.via !== 'ship') continue;
+    if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
-    const rawRowTree = row.wtree ?? row.review_binding?.start_wtree ?? row.tree;
-    const rowTree = typeof rawRowTree === 'string' && rawRowTree.trim() ? rawRowTree.trim().toLowerCase() : '';
-    const startWtree = typeof row.review_binding?.start_wtree === 'string' ? row.review_binding.start_wtree.trim().toLowerCase() : '';
-    const endWtree = typeof row.review_binding?.end_wtree === 'string' ? row.review_binding.end_wtree.trim().toLowerCase() : '';
-    const rawRowCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
-      ? row.commit_full.trim().toLowerCase()
-      : (typeof row.commit === 'string' && row.commit.trim() ? row.commit.trim().toLowerCase() : '');
-    const resolvedRowCommit = !rawRowCommit
-      ? null
-      : (rawRowCommit === foundHeadLower
-          ? foundHeadLower
-          : (/^[0-9a-f]{7,64}$/i.test(rawRowCommit) ? (git(['rev-parse', '--verify', '--quiet', `${rawRowCommit}^{commit}`], repoRoot)?.toLowerCase() ?? null) : null));
-    if (row.findings_unread) {
-      const unreadKey = `findings_unread:${row.pass ?? (rowTree.slice(0, 12) || 'unknown')}`;
-      stopOpen.set(unreadKey, { tree: rowTree, commit: resolvedRowCommit ?? '' });
-      continue;
-    }
-    if (!Array.isArray(row.findings)) continue;
-    const rowCommitTree = resolvedRowCommit
-      ? (git(['rev-parse', '--verify', '--quiet', `${resolvedRowCommit}^{tree}`], repoRoot)?.toLowerCase() ?? null)
-      : null;
-    const rowOnFoundLineage = Boolean(resolvedRowCommit)
-      && (resolvedRowCommit === foundHeadLower || git(['merge-base', '--is-ancestor', resolvedRowCommit!, found.head], repoRoot) !== undefined);
-    const rowVerifiedClose = !row.findings_unread
-      && row.completed === true
-      && row.review_binding?.state === 'verified'
-      && Boolean(rowTree)
-      && startWtree === rowTree
-      && endWtree === rowTree
-      && rowCommitTree === rowTree
-      && rowOnFoundLineage;
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
+      const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
-      const fid = findingId(f);
-      if (!fid) continue;
-      const openNow = isFindingOpenLocal(f as Record<string, any>);
-      if (!openNow) {
-        const opened = stopOpen.get(fid);
-        if (
-          rowVerifiedClose
-          && resolvedRowCommit
-          && opened
-          && opened.tree
-          && opened.commit
-          && rowTree !== opened.tree
-          && foundTreeLower !== opened.tree
-          && resolvedRowCommit !== opened.commit
-          && git(['merge-base', '--is-ancestor', opened.commit, resolvedRowCommit], repoRoot) !== undefined
-        ) {
-          stopOpen.delete(fid);
-        }
-      } else if (blocks) {
-        stopOpen.set(fid, { tree: rowTree, commit: resolvedRowCommit ?? '' });
-      }
+      if (blocks && (!act || act === 'open')) { const fid = findingId(f); if (fid) stopOpen.add(fid); }
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {
@@ -2430,7 +2369,7 @@ function cmdStop(rest: string[]): number {
   }
   const stopPersisted = recordBranchStop(repoRoot, process.env, {
     run, head: found.head, tree: found.tree, passes: runLocalStopRounds,
-    unresolvedBlockers: [...stopOpen.keys()], reason: stopMarkerReason ?? 'PR_ROUND_CAP',
+    unresolvedBlockers: [...stopOpen], reason: stopMarkerReason ?? 'PR_ROUND_CAP',
     ...(isReversibleOptOutStop ? { reversibleOptOut: true } : {}),
     ...(isTransientRefusalStop ? { transientRefusal: true } : {}),
     ...(isExplicitHumanStop ? { explicitHumanStop: true } : {}),
@@ -2540,7 +2479,7 @@ function cmdManifestHash(rest: string[], json: boolean): number {
 }
 
 function cmdVerify(rest: string[], json: boolean): number {
-  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--head', '--skill-file', '--overlay', '--root']);
+  const missing = findMissingFlagOperands(rest, ['--body', '--pr', '--repo', '--skill-file', '--overlay', '--root', '--head']);
   if (missing.length > 0) {
     process.stderr.write(`gstack-ship-receipt verify: ${missing.join(', ')} requires a value\n`);
     return EXIT.usage;
@@ -2551,15 +2490,10 @@ function cmdVerify(rest: string[], json: boolean): number {
     process.stderr.write('gstack-ship-receipt verify: --overlay requires --skill-file\n');
     return EXIT.usage;
   }
-  const headArg = flag(rest, '--head');
-  if (headArg !== undefined && !/^[0-9a-f]{7,64}$/i.test(headArg)) {
-    process.stderr.write(`gstack-ship-receipt verify: --head must be a 7-64 hex commit sha (got ${JSON.stringify(headArg)})\n`);
-    return EXIT.usage;
-  }
   const rootDir = flag(rest, '--root');
   const bodyFile = flag(rest, '--body');
   const prArg = flag(rest, '--pr');
-  const verifyRepoArg = flag(rest, '--repo');
+  const headArg = flag(rest, '--head');
   if (bodyFile !== undefined && prArg !== undefined) {
     process.stderr.write('gstack-ship-receipt verify: pass --pr <n> or --body <file>, not both\n');
     return EXIT.usage;
@@ -2574,9 +2508,17 @@ function cmdVerify(rest: string[], json: boolean): number {
       process.stderr.write(`gstack-ship-receipt verify: ${bodyFile} is unreadable (${e?.message?.split('\n')[0] ?? String(e)}); fix: pass a readable --body file\n`);
       return EXIT.fail;
     }
+    if (headArg !== undefined) {
+      if (!/^[0-9a-f]{12,64}$/i.test(headArg.trim())) {
+        process.stderr.write(`gstack-ship-receipt verify: --head must be a 12-64 hex commit SHA\n`);
+        return EXIT.usage;
+      }
+      liveHead = headArg.trim().toLowerCase();
+    }
   } else if (prArg !== undefined && /^[1-9]\d*$/.test(prArg)) {
     requestedPr = Number(prArg);
-    const r = gh(['pr', 'view', prArg, ...(verifyRepoArg ? ['--repo', verifyRepoArg] : []), '--json', 'body,headRefOid,headRefName']);
+    const repo = flag(rest, '--repo');
+    const r = gh(['pr', 'view', prArg, ...(repo ? ['--repo', repo] : []), '--json', 'body,headRefOid,headRefName']);
     if (!r.ok) {
       process.stderr.write(`gstack-ship-receipt verify: gh pr view ${prArg} failed: ${r.err.split('\n')[0]}\n`);
       return EXIT.fail;
@@ -2618,53 +2560,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   if (!isAuthoritativeForChannel(receiptObj, process.env) && !ex.errors.some(e => e.path === 'ship-receipt.tool_channel')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.tool_channel', message: 'receipt was written by an experimental lab session and is not authoritative in stable mode' });
   }
-  const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-  const cwdRoot = git(['rev-parse', '--show-toplevel']);
-  const argRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null;
-  const hasRecCommit = (root: string | null): root is string =>
-    Boolean(root && rawRecHead && git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], root));
-  const repoMatchesFlag = (root: string | null, rawFlag: string): boolean => {
-    if (!root) return false;
-    const trimmed = rawFlag.trim().replace(/^\/+|\/+$/g, '');
-    if (!trimmed) return false;
-    const isHostlessPair = !trimmed.includes('://') && !trimmed.includes(':') && trimmed.split('/').length === 2;
-    const targetCanonical = canonicalRemote(
-      trimmed.includes('://') || trimmed.includes(':')
-        ? trimmed
-        : (isHostlessPair ? `https://github.com/${trimmed}` : `https://${trimmed}`),
-    ).canonical.toLowerCase();
-    const pairParts = isHostlessPair ? trimmed.replace(/\.git$/i, '').toLowerCase().split('/') : null;
-    const remotesOut = git(['remote'], root);
-    if (!remotesOut) return false;
-    for (const remoteName of remotesOut.split('\n').map(s => s.trim()).filter(Boolean)) {
-      const url = git(['remote', 'get-url', remoteName], root);
-      if (!url) continue;
-      const parsed = canonicalRemote(url);
-      const can = parsed.canonical.toLowerCase();
-      if (!can) continue;
-      if (targetCanonical && can === targetCanonical) return true;
-      if (pairParts && parsed.hosted && parsed.segments.length === 2
-        && parsed.segments[0]!.toLowerCase() === pairParts[0]
-        && parsed.segments[1]!.toLowerCase() === pairParts[1]) return true;
-    }
-    return false;
-  };
-  const repoOwnsPr = (root: string | null): boolean => {
-    if (requestedPr === undefined || !root) return false;
-    if (!verifyRepoArg) return root === cwdRoot;
-    return repoMatchesFlag(root, verifyRepoArg);
-  };
-  const argMatchesRepo = !verifyRepoArg || repoMatchesFlag(argRoot, verifyRepoArg);
-  const cwdMatchesRepo = !verifyRepoArg || repoMatchesFlag(cwdRoot, verifyRepoArg);
-  const verifyRepoMismatch = Boolean(verifyRepoArg && !repoMatchesFlag(argRoot, verifyRepoArg) && !repoMatchesFlag(cwdRoot, verifyRepoArg));
-  const argOwnsHead = argMatchesRepo && hasRecCommit(argRoot);
-  const cwdOwnsHead = cwdMatchesRepo && hasRecCommit(cwdRoot);
-  const argOwnsPr = repoOwnsPr(argRoot);
-  const cwdOwnsPr = repoOwnsPr(cwdRoot);
-  const treeRoot = verifyRepoMismatch
-    ? null
-    : (argOwnsHead ? argRoot : (cwdOwnsHead ? cwdRoot : (argOwnsPr ? argRoot : (cwdOwnsPr ? cwdRoot : (argMatchesRepo && argRoot ? argRoot : (cwdMatchesRepo && cwdRoot ? cwdRoot : null))))));
-  const reviewProblem = receiptReviewProblem(receiptObj, treeRoot ?? undefined, undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
+  const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
   if (reviewProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: reviewProblem });
   }
@@ -2672,122 +2568,25 @@ function cmdVerify(rest: string[], json: boolean): number {
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
   if (liveHead !== undefined) {
-    const matchesLive = rawRecHead === liveHead || (rawRecHead.length >= 12 && liveHead.startsWith(rawRecHead));
+    const recHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
+    const matchesLive = recHead === liveHead || (recHead.length >= 12 && liveHead.startsWith(recHead));
     if (!matchesLive) {
       liveHeadMismatch.push({
         field: 'head',
         expected: liveHead,
         actual: receiptObj.head,
-        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match PR #${requestedPr} live head (${liveHead.slice(0, 12)})`,
+        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match ${requestedPr !== undefined ? `PR #${requestedPr} live head` : '--head'} (${liveHead.slice(0, 12)})`,
       });
-    }
-  }
-  const commonDirKey = (root: string): string => {
-    const cd = git(['rev-parse', '--git-common-dir'], root);
-    const resolved = cd ? path.resolve(root, cd) : root;
-    try { return fs.realpathSync(resolved); } catch { return resolved; }
-  };
-  const dedupRootsByRepo = (roots: string[]): string[] => {
-    const byRepo = new Map<string, string>();
-    for (const root of roots) {
-      const key = commonDirKey(root);
-      const prev = byRepo.get(key);
-      if (!prev) {
-        byRepo.set(key, root);
-      } else {
-        const prevBranch = git(['branch', '--show-current'], prev);
-        const curBranch = git(['branch', '--show-current'], root);
-        if (!prevBranch && curBranch) byRepo.set(key, root);
+    } else if (typeof receiptObj.head_tree === 'string' && receiptObj.head_tree.trim()) {
+      const actualTree = git(['rev-parse', '--verify', '--quiet', `${liveHead}^{tree}`], rootDir ?? process.cwd());
+      if (actualTree && actualTree.toLowerCase() !== receiptObj.head_tree.trim().toLowerCase()) {
+        liveHeadMismatch.push({
+          field: 'head_tree',
+          expected: actualTree.toLowerCase(),
+          actual: receiptObj.head_tree,
+          reason: `receipt.head_tree (${receiptObj.head_tree.trim().slice(0, 12)}) does not match ${liveHead.slice(0, 12)}^{tree} (${actualTree.slice(0, 12)})`,
+        });
       }
-    }
-    return [...byRepo.values()];
-  };
-  const owningRoots = dedupRootsByRepo([
-    ...((argOwnsHead || argOwnsPr) && argRoot ? [argRoot] : []),
-    ...((cwdOwnsHead || cwdOwnsPr) && cwdRoot ? [cwdRoot] : []),
-  ]);
-  const verifyRoots = owningRoots.length > 0
-    ? owningRoots
-    : (requestedPr === undefined && !verifyRepoMismatch
-      ? dedupRootsByRepo([argMatchesRepo ? argRoot : null, cwdMatchesRepo ? cwdRoot : null].filter((x): x is string => Boolean(x)))
-      : []);
-  const verifyRepoSlug = (() => {
-    const raw = (verifyRepoArg || '').trim().replace(/^\/+|\/+$/g, '');
-    if (!raw) return '';
-    return sanitizeSlug(remoteSlug(
-      raw.includes('://') || raw.includes(':')
-        ? raw
-        : (raw.split('/').length === 2 ? `https://github.com/${raw}` : `https://${raw}`),
-    ));
-  })();
-  const capEnv: NodeJS.ProcessEnv = verifyRepoSlug ? { ...process.env, GSTACK_PROJECT_SLUG: verifyRepoSlug } : process.env;
-  const checkCapStopsAtVerifyRoots = () => {
-    const capOpts = { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined };
-    if (verifyRoots.length > 0 && recHeadStr) {
-      const { GSTACK_PROJECT_SLUG: explicitEnvSlug, ...noSlugEnv } = process.env;
-      const cleanEnvSlug = sanitizeSlug((explicitEnvSlug || '').trim());
-      for (const root of verifyRoots) {
-        const check = unresolvedCapStopAt(root, capEnv, capOpts);
-        if (check.blocked) return check;
-        if (verifyRepoSlug) {
-          const nativeCheck = unresolvedCapStopAt(root, noSlugEnv, capOpts);
-          if (nativeCheck.blocked) return nativeCheck;
-          if (cleanEnvSlug && cleanEnvSlug !== verifyRepoSlug && cwdRoot && root === cwdRoot && !verifyRepoMismatch) {
-            const envCheck = unresolvedCapStopAt(root, process.env, capOpts);
-            if (envCheck.blocked) return envCheck;
-          }
-        }
-      }
-      return { blocked: false, reason: '', blockers: [] as string[], head: recHeadStr, tree: recTreeStr ?? '', evidence_paths: [] as string[] };
-    }
-    const outsideCwd = verifyRepoMismatch ? os.tmpdir() : (treeRoot ?? process.cwd());
-    return checkOutsideRepoHoldsAndStops(outsideCwd, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body, ...(verifyRepoArg ? { repo: verifyRepoArg } : {}) });
-  };
-  if (headArg !== undefined) {
-    const resolvedArg = (treeRoot && headArg.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${headArg}^{commit}`], treeRoot)?.toLowerCase() : null) ?? headArg.toLowerCase();
-    const resolvedRec = (treeRoot && rawRecHead && rawRecHead.length < 40 ? git(['rev-parse', '--verify', '--quiet', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() : null) ?? rawRecHead;
-    const matchesArg = resolvedRec === resolvedArg
-      || (resolvedRec.length >= 12 && resolvedArg.length >= 12 && (resolvedArg.startsWith(resolvedRec) || resolvedRec.startsWith(resolvedArg)));
-    if (!matchesArg) {
-      liveHeadMismatch.push({
-        field: 'head',
-        expected: resolvedArg,
-        actual: receiptObj.head,
-        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match expected --head (${resolvedArg.slice(0, 12)})`,
-      });
-    }
-  }
-  const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
-    ? liveHead
-    : (treeRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
-        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], treeRoot)?.toLowerCase() ?? rawRecHead)
-        : rawRecHead);
-  const recTreeStr = typeof receiptObj.head_tree === 'string' && /^[0-9a-f]{40,64}$/i.test(receiptObj.head_tree)
-    ? receiptObj.head_tree.toLowerCase()
-    : undefined;
-  const requireHeadTree = Boolean(headArg)
-    || receiptObj.head_tree !== undefined
-    || receiptObj.review_loop !== undefined
-    || receiptObj.review_depth !== undefined
-    || receiptObj.pregate !== undefined;
-  if (requireHeadTree && !recTreeStr) {
-    liveHeadMismatch.push({
-      field: 'head_tree',
-      expected: '40-64 hex tree sha',
-      actual: receiptObj.head_tree,
-      reason: receiptObj.head_tree === undefined
-        ? `receipt is missing head_tree for commit ${(recHeadStr || 'unknown').slice(0, 12)}`
-        : `receipt.head_tree (${JSON.stringify(receiptObj.head_tree)}) is not a valid 40-64 hex tree sha for commit ${(recHeadStr || 'unknown').slice(0, 12)}`,
-    });
-  } else if (treeRoot && recHeadStr && /^[0-9a-f]{12,64}$/i.test(recHeadStr)) {
-    const actualTree = git(['rev-parse', '--verify', '--quiet', `${recHeadStr}^{tree}`], treeRoot)?.toLowerCase() ?? null;
-    if (actualTree && recTreeStr && recTreeStr !== actualTree) {
-      liveHeadMismatch.push({
-        field: 'head_tree',
-        expected: actualTree,
-        actual: receiptObj.head_tree,
-        reason: `receipt.head_tree (${String(receiptObj.head_tree ?? 'none')}) does not match commit ${recHeadStr.slice(0, 12)} tree (${actualTree.slice(0, 12)})`,
-      });
     }
   }
   if (manifest === undefined) {
@@ -2810,7 +2609,17 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (skillFile !== undefined) {
       legacyMismatches.push({ field: 'run_manifest', expected: 'present', actual: undefined, reason: 'receipt has no run_manifest to verify against --skill-file' });
     }
-    const capStopLegacy = checkCapStopsAtVerifyRoots();
+    const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
+    const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
+    const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
+      ? liveHead
+      : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
+          ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
+          : rawRecHead);
+    const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
+    const capStopLegacy = verifyRoot && recHeadStr
+      ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
+      : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
     if (capStopLegacy.blocked) {
       legacyMismatches.push({ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopLegacy.blockers, reason: capStopLegacy.reason });
     }
@@ -2824,7 +2633,17 @@ function cmdVerify(rest: string[], json: boolean): number {
   }
   const verified = verifyRunManifest(manifest, { skillPath: skillFile, overlayPaths: overlays, rootDir });
   const bindingMismatches = verifyReceiptManifestBinding(receiptObj, { pr: requestedPr });
-  const capStopManifest = checkCapStopsAtVerifyRoots();
+  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
+  const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
+  const recHeadStr = (liveHead && liveHeadMismatch.length === 0)
+    ? liveHead
+    : (verifyRoot && rawRecHead && !/^[0-9a-f]{40}$/.test(rawRecHead)
+        ? (git(['rev-parse', '--verify', `${rawRecHead}^{commit}`], verifyRoot)?.toLowerCase() ?? rawRecHead)
+        : rawRecHead);
+  const recTreeStr = typeof receiptObj.head_tree === 'string' ? receiptObj.head_tree.toLowerCase() : undefined;
+  const capStopManifest = verifyRoot && recHeadStr
+    ? unresolvedCapStopAt(verifyRoot, process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: true, head: recHeadStr, tree: recTreeStr, body, base: typeof receiptObj.base === 'string' ? receiptObj.base : undefined })
+    : checkOutsideRepoHoldsAndStops(process.cwd(), process.env, { ...(liveBranch ? { branch: liveBranch } : {}), requireBranch: verifyHeadRefNameFieldPresent, requireResolvedBranch: Boolean(requestedPr), head: recHeadStr, tree: recTreeStr, body });
   const capMismatches = capStopManifest.blocked ? [{ field: 'review_loop', expected: 'all blockers dispositioned', actual: capStopManifest.blockers, reason: capStopManifest.reason }] : [];
   const allMismatches = [...verified.mismatches, ...bindingMismatches, ...liveHeadMismatch, ...capMismatches];
   const ok = allMismatches.length === 0 && nonManifestErrors.length === 0;

@@ -20,8 +20,8 @@ import { withFileLock } from './spend-ledger';
 import {
   BudgetError, DEFAULT_TAIL, DELEGATE_SEGMENT_CALL, DELEGATE_START_CALL, MAX_CHAIN_DEPTH, METER_CONTRACTS, SEGMENTS, SHIP_STEPS,
   aboveFloor, admits, applyCredits, applyReading, budgetError, canonicalStep, creditsUsed, nextShipStep, parseCredits, budgetLine, keepsSmallRun, labelScope, ledgerFileFor, loadCalibration, measureSettled, mintRunId, mutateLedger, newEpoch,
-  isRetiredChildLedger, parseBudgetMarker, parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
-  runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger, writePrivate, writeRecordBlock,
+  parseNext, parseRecordBlock, parseStep, parseTokens, pointMarker, projector, readLedger, reserveIn, restoreRun, reviewPaths,
+  runDirFor, settleIn, stepProjection, tally, unitConstants, unreservedDispatches, usageError, writeLedger, writeRecordBlock,
   type Ledger, type MeterKind, type Next, type Note,
 } from './ship-budget';
 import { callLogFile, countLoggedCalls, loggedCallsLine, readCallLog } from './ship-call-log';
@@ -357,10 +357,9 @@ export function cmdStart(argv: string[], ctx: Ctx): Outcome {
     const call = readMeter(l, o, true);
     if (meter === 'claude') l.meter.baseline = l.meter.last ?? 0;
     const out = decide(l, '0.9', { kind: 'step', step: '1' }, call, true);
-    if (l.marker) parseBudgetMarker(l.marker);
     writeLedger(l, ctx.env);
-    if (newer) { open!.superseded_by = run; writeLedger(open!, ctx.env); }
     pointMarker(l.marker, l);
+    if (newer) { open!.superseded_by = run; writeLedger(open!, ctx.env); }
     return labelScope(l, { stdout: [...superseded, `BUDGET_RUN: id=${run} ledger=${l.file}`, ...out.stdout], exit: out.exit });
   };
   for (let tries = 0; ; tries++) {
@@ -387,10 +386,9 @@ const sameFile = (a: string, b: string) => {
  * applies before that check; raising or removing a cap is resume's, with the owner's words.
  */
 function reattach(l: Ledger, o: Opts, ctx: Ctx, asked: number | null | undefined, tree: boolean): Outcome {
-  const stricter = asked !== undefined && asked !== null && (l.cap === null || asked < l.cap);
-  if (stricter && l.marker) parseBudgetMarker(l.marker);
   if (tree) l.meter_scope = 'tree';
   const head = [`BUDGET_RUN: id=${l.run} ledger=${l.file}`];
+  const stricter = asked !== undefined && asked !== null && (l.cap === null || asked < l.cap);
   const kept = stricter ? [`CAP: lowered admission_cap=${asked} (from ${l.cap ?? 'none'}: this start re-attached run ${l.run}, and a lower cap needs no owner's words)`]
     : asked !== undefined && asked !== l.cap ? [`CAP: kept admission_cap=${l.cap ?? 'none'} (this start re-attached run ${l.run}, so --token-cap ${asked ?? 'none'} does not apply; raising or removing a cap is gstack-ship-budget resume --record ${l.record} --token-cap <n> --approved-by <who> --words <their words>)`] : [];
   if (stricter) l.cap = asked;
@@ -508,9 +506,6 @@ export function cmdSettle(argv: string[], ctx: Ctx, release = false): Outcome {
 export function cmdClose(argv: string[], ctx: Ctx): Outcome {
   const o = parseArgs(argv, ['run', 'record', 'reading', 'credits', 'approved-by', 'words']);
   let checkout: string | undefined;
-  let markerToUnlink: string | undefined;
-  let closedRun: string | undefined;
-  let closedFile: string | undefined;
   const out = mutateLedger(ledgerFileFor({ run: str(o, 'run'), record: str(o, 'record') }, ctx.env), ctx.env, l => {
     checkout = l.checkout;
     readMeter(l, o, false);
@@ -540,48 +535,26 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
       return { stdout: lines, exit: 3 };
     }
     l.closed_at = new Date().toISOString();
-    if (l.marker && !l.superseded_by) { markerToUnlink = l.marker; closedRun = l.run; closedFile = l.file; }
+    if (l.marker && !l.superseded_by) {
+      let exists = false;
+      try { const st = fs.lstatSync(l.marker); exists = true; if (st.isSymbolicLink() || !st.isFile()) throw budgetError('BUDGET_LEDGER_INVALID', `${l.marker}: budget marker must be a regular file`); }
+      catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+      if (exists) {
+        const ptr = JSON.parse(fs.readFileSync(l.marker, 'utf8')) as { run?: unknown; ledger?: unknown; retained?: unknown };
+        if (!ptr || typeof ptr !== 'object' || typeof ptr.ledger !== 'string') throw budgetError('BUDGET_LEDGER_INVALID', `${l.marker}: malformed budget marker`);
+        if (ptr.run === l.run && path.resolve(ptr.ledger) === path.resolve(l.file)) {
+          const rest = (Array.isArray(ptr.retained) ? ptr.retained.filter((x): x is string => typeof x === 'string') : [])
+            .filter(c => { try { const ex = readLedger(c); return !ex.closed_at && !ex.superseded_by && ex.cap !== null && ex.mode !== 'observe' && !ex.stopped; } catch { return false; } });
+          if (rest.length > 0) {
+            const next = readLedger(rest[0]!);
+            fs.writeFileSync(l.marker, JSON.stringify({ run: next.run, ledger: next.file, ...(rest.length > 1 ? { retained: rest.slice(1) } : {}) }) + '\n', { mode: 0o600 });
+          } else fs.unlinkSync(l.marker);
+        }
+      }
+    }
     return { stdout: lines, exit: 0 };
   });
   const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env), ctx.env) : null;
-  if (markerToUnlink && closedRun && closedFile && fs.existsSync(markerToUnlink)) {
-    try {
-      withFileLock(markerToUnlink, () => {
-        const m = parseBudgetMarker(markerToUnlink!);
-        if (!m) return;
-        const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-        const closedKey = norm(closedFile!);
-        const regSt = (p: string) => { try { return fs.lstatSync(p); } catch (e: any) { return e?.code === 'ENOENT' ? null : 'err'; } };
-        const pSt = regSt(m.ledger), pBad = pSt === 'err' || (pSt !== null && (pSt.isSymbolicLink() || !pSt.isFile()));
-        const isPrimary = !pBad && norm(m.ledger) === closedKey;
-        const inCustom = m.custom_ledgers.some(c => { const s = regSt(c); return s !== null && s !== 'err' && !s.isSymbolicLink() && s.isFile() && norm(c) === closedKey; });
-        if (!isPrimary && !inCustom) return;
-        const openCustom: Ledger[] = [], corruptCustom: string[] = [], seen = new Set<string>([closedKey]);
-        for (const c of m.custom_ledgers) {
-          const st = regSt(c);
-          if (st === null) continue;
-          if (st === 'err' || st.isSymbolicLink() || !st.isFile()) { if (!corruptCustom.includes(c)) corruptCustom.push(c); continue; }
-          const k = norm(c); if (seen.has(k)) continue;
-          try { const ex = readLedger(c); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex)) { seen.add(k); openCustom.push(ex); } } catch { seen.add(k); corruptCustom.push(c); }
-        }
-        const primaryOpen = !isPrimary && (pBad || (pSt !== null && (() => { try { const ex = readLedger(m.ledger); return !ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex); } catch { return true; } })()));
-        if (!primaryOpen) {
-          if (openCustom.length === 0 && corruptCustom.length === 0) { fs.unlinkSync(markerToUnlink!); return; }
-          const pick = openCustom.find(x => x.cap !== null && x.mode !== 'observe' && !x.stopped)
-            ?? openCustom.find(x => x.cap !== null && x.mode !== 'observe') ?? openCustom[0];
-          if (pick) {
-            const rest = [...openCustom.filter(x => x !== pick).map(x => x.file), ...corruptCustom];
-            writePrivate(markerToUnlink!, JSON.stringify(rest.length ? { run: pick.run, ledger: pick.file, custom_ledgers: rest } : { run: pick.run, ledger: pick.file }) + '\n');
-          } else {
-            writePrivate(markerToUnlink!, JSON.stringify({ run: '', ledger: corruptCustom[0]!, ...(corruptCustom.length > 1 ? { custom_ledgers: corruptCustom.slice(1) } : {}) }) + '\n');
-          }
-        } else if (Array.isArray(m?.custom_ledgers)) {
-          const rest = [...openCustom.map(x => x.file), ...corruptCustom];
-          writePrivate(markerToUnlink!, JSON.stringify(rest.length ? { run: m.run, ledger: m.ledger, custom_ledgers: rest } : { run: m.run, ledger: m.ledger }) + '\n');
-        }
-      });
-    } catch {}
-  }
   return ended ? { ...out, stdout: [...out.stdout, ended] } : out;
 }
 
@@ -669,7 +642,6 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
   if (o['rebuild-from-record'] === true) {
     try { readLedger(file); } catch { rebuildLedger(file, record, ctx, o); lines.push(`REBUILT: ledger=${file} from=${record}`); }
   }
-  let resumedLedger: Ledger | undefined;
   const out = mutateLedger(file, ctx.env, l => {
     const meter = pickMeter(o) ?? l.meter.contract.meter;
     const successor = source !== undefined && source !== l.meter.source;
@@ -699,15 +671,13 @@ export function cmdResume(argv: string[], ctx: Ctx): Outcome {
       l.cap = to;
     }
     const was = l.stopped;
-    if (l.marker) parseBudgetMarker(l.marker);
     delete l.stopped;
     const taken = l.superseded_by ? supersedeSuccessor(l, ctx.env) : [];
     delete l.superseded_by;
     if (was?.reason === 'past_100_minutes') l.clock_from = new Date().toISOString();
-    resumedLedger = { ...l };
+    pointMarker(l.marker, l);
     return [...taken, `BUDGET_RUN: id=${l.run} ledger=${l.file}`, `RESUMED: from=${was ? `Step ${was.step} (${was.reason})` : 'running'}`, ...(was?.reason === 'past_100_minutes' ? [`CLOCK: restarted at ${l.clock_from} (observational elapsed clock restarted)`] : []), budgetLine(l, { call: null, next: was?.next ?? '-', projected: 0, verdict: 'continue' })];
   });
-  if (resumedLedger) pointMarker(resumedLedger.marker, resumedLedger);
   return { stdout: [...lines, ...out], exit: 0 };
 }
 

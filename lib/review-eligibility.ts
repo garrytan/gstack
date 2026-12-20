@@ -37,75 +37,27 @@ const hasRecordedDisposition = (f: Row, derived: boolean): boolean => {
 
 function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows: readonly Row[]; derived: boolean } | { error: string } {
   if (derivedFindings !== undefined) return { rows: derivedFindings, derived: true };
-  if (row.findings_unread) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}` };
   const inline = Array.isArray(row.findings) ? row.findings : [];
-  const isDerivedRef = row.status_source === 'derived' || row.findings_file !== undefined;
-  if (!isDerivedRef) return { rows: inline, derived: false };
-  if (inline.length > 0 && row.findings_from !== row.findings_file) {
-    return { error: 'REVIEW_CRITICAL_WITHOUT_FINDINGS: hybrid derived row carries unverified inline findings alongside findings_file' };
+  if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
+    return { rows: inline, derived: row.status_source === 'derived' };
   }
-  if (inline.length > 0 && row.findings_from === row.findings_file) {
-    return { rows: inline, derived: true };
-  }
-  if (typeof row.findings_file !== 'string' || !row.findings_file.trim()) {
-    return { error: 'REVIEW_CRITICAL_WITHOUT_FINDINGS: derived row is missing findings_file' };
-  }
-  const emptyDerivedClean = row.status === 'clean'
-    && row.converged !== false
-    && Number(row.findings_total ?? 0) === 0
-    && Number(row.issues_found ?? 0) === 0
-    && Number(row.findings_open ?? 0) === 0
-    && Number(row.unresolved ?? 0) === 0
-    && Number(row.critical_gaps ?? 0) === 0;
-  const hasExpectedSha = row.findings_sha256 !== undefined && row.findings_sha256 !== null;
   try {
-    const st = fs.lstatSync(row.findings_file);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} must be a regular non-symlink file` };
-    }
-    const rawBuf = fs.readFileSync(row.findings_file);
-    if (hasExpectedSha) {
-      const exp = typeof row.findings_sha256 === 'string' ? row.findings_sha256.trim().toLowerCase() : '';
-      if (!/^[0-9a-f]{64}$/.test(exp) || createHash('sha256').update(rawBuf).digest('hex') !== exp) {
-        return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} sha256 mismatch` };
-      }
-    }
-    const rows: Row[] = [];
-    for (const rawLine of rawBuf.toString('utf8').split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      const obj = JSON.parse(line);
-      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-        return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
-      }
-      rows.push(obj);
-    }
-    return { rows, derived: true };
-  } catch (e: any) {
-    if (emptyDerivedClean && !hasExpectedSha && e?.code === 'ENOENT') return { rows: [], derived: true };
+    const read = readJsonl(row.findings_file);
+    if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
+    return { rows: read.rows, derived: true };
+  } catch {
     return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
   }
 }
 
-const SCALAR_VALIDATED_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review']);
-
 function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {
-  const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
-  if (row.findings_unread) {
-    return claimed
-      ? `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}`
-      : `${ambiguous}: ${String(row.findings_unread)}`;
-  }
   const hasClaim = (row.critical !== undefined && row.critical !== null) || (row.issues_found !== undefined && row.issues_found !== null);
-  const isDerivedRef = row.status_source === 'derived' || row.findings_file !== undefined;
-  if (!hasClaim && !isDerivedRef) return;
+  if (!hasClaim) return;
   const resolved = resolveRowFindings(row, derivedFindings);
   if ('error' in resolved) {
-    return claimed
-      ? resolved.error
-      : `${ambiguous}: ${resolved.error.replace(/^REVIEW_CRITICAL_WITHOUT_FINDINGS:\s*/, '')}`;
+    const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
+    return claimed ? resolved.error : undefined;
   }
-  if (!hasClaim) return;
   const recorded = resolved.rows.filter(f => hasRecordedDisposition(f, resolved.derived));
   const critical = recorded.filter(f => rank(f.severity) === 4);
   for (const [field, count] of [['critical', critical.length], ['issues_found', recorded.length]] as const) {
@@ -118,12 +70,6 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | und
 
 export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): void {
   if (row.via !== 'ship') return;
-  if (row.findings_unread) {
-    const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
-    throw new Error(claimed
-      ? `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}`
-      : `${ambiguous}: ${String(row.findings_unread)}`);
-  }
   if (row.skill === 'review' || row.skill === 'review-fix-check' || row.skill === 'adversarial-review') {
     const problem = scalarProblem(row, derivedFindings);
     if (problem) throw new Error(problem);
@@ -446,7 +392,7 @@ function proveLegacy(input: RunInput, row: Row) {
   const expected = [primary, path.join(dir, `${pass}-voices`)].filter(p => fs.existsSync(p));
   const fileReals = files.map(f => fs.realpathSync(f));
   if (files.length !== expected.length || !expected.every(p => fileReals.includes(fs.realpathSync(path.join(p, 'review-ledger.jsonl'))))) return ambiguous;
-  const root = git(process.cwd(), ['rev-parse', '--show-toplevel']) || process.cwd();
+  const root = process.cwd();
   const targetHead = input.reviewedTree
     ? (typeof row.commit_full === 'string' && /^[0-9a-f]{40,64}$/.test(row.commit_full) && spawnSync('git', ['merge-base', '--is-ancestor', row.commit_full, 'HEAD'], { cwd: root, timeout: 30_000 }).status === 0 ? row.commit_full : '')
     : git(root, ['rev-parse', 'HEAD']);
@@ -455,7 +401,7 @@ function proveLegacy(input: RunInput, row: Row) {
   const binding = bindingProblem(row, tree);
   if (binding) return binding;
   const expectedCheckoutTree = `${tree} ${fs.realpathSync(root)}`;
-  if (summary.review_tree !== expectedCheckoutTree && !(input.reviewedTree && input.carriedFromTree === tree)) return mismatch;
+  if (summary.review_tree !== expectedCheckoutTree) return mismatch;
   const sinceMs = Date.parse(since);
   const start = Date.parse(row.review_binding.started_at);
   const hasTs = typeof row.timestamp === 'string' && row.timestamp.length > 0;
@@ -491,7 +437,7 @@ function dedupePassRows(rows: Row[], runDirReal?: string): Row[] {
 export function evaluateReviewRun(input: RunInput) {
   const { summary } = input;
   const rows = input.rows.filter(r => isAuthoritativeForChannel(r));
-  const loopRows = rows.filter(r => typeof r.skill === 'string' && SCALAR_VALIDATED_SKILLS.has(r.skill));
+  const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const runDirReal = resolveEffectiveRunDir(input.run, input.files);
   const passes = dedupePassRows(rows, runDirReal);
   const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);

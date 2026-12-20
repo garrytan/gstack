@@ -339,38 +339,6 @@ export function jsonSchema(name: ArtifactName): Record<string, unknown> {
 
 export interface ValidationError { code: ResultCodeName; path: string; message: string }
 
-const CI_PASS_STATES = new Set(['passed', 'pass', 'success', 'green', 'ok']);
-
-export function ciBindingProblem(ci: unknown): string | undefined {
-  if (!ci || typeof ci !== 'object' || Array.isArray(ci)) return undefined;
-  const obj = ci as Record<string, unknown>;
-  const checks = obj.checks && typeof obj.checks === 'object' && !Array.isArray(obj.checks)
-    ? obj.checks as Record<string, unknown> : undefined;
-  for (const [src, keys] of [[obj, ['passed', 'failed', 'skipped', 'pending', 'pass', 'fail']], ...(checks ? [[checks, ['pass', 'passed', 'fail', 'failed', 'pending', 'skipped']] as const] : [])] as const) {
-    for (const k of keys) {
-      const v = src[k];
-      if (v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) return `ci.${k} must be a non-negative integer`;
-    }
-  }
-  const rawStateField = typeof obj.state === 'string' && obj.state.trim() ? obj.state.trim() : undefined;
-  const rawStatusField = typeof obj.status === 'string' && obj.status.trim() ? obj.status.trim() : undefined;
-  if (rawStateField && rawStatusField && CI_PASS_STATES.has(rawStateField.toLowerCase()) !== CI_PASS_STATES.has(rawStatusField.toLowerCase())) {
-    return `ci reports contradictory state=${rawStateField} and status=${rawStatusField}`;
-  }
-  const rawState = rawStateField ?? rawStatusField;
-  const state = rawState?.toLowerCase();
-  if (state && CI_PASS_STATES.has(state)) {
-    const failed = (typeof obj.failed === 'number' ? obj.failed : 0)
-      + (typeof obj.fail === 'number' ? obj.fail : 0)
-      + (checks && typeof checks.fail === 'number' ? checks.fail : 0)
-      + (checks && typeof checks.failed === 'number' ? checks.failed : 0);
-    const pending = (typeof obj.pending === 'number' ? obj.pending : 0) + (checks && typeof checks.pending === 'number' ? checks.pending : 0);
-    if (failed > 0) return `ci reports state=${rawState} with failed=${failed}`;
-    if (pending > 0) return `ci reports state=${rawState} with pending=${pending}`;
-  }
-  return undefined;
-}
-
 function typeOf(v: unknown): string {
   if (v === null) return 'null';
   if (Array.isArray(v)) return 'array';
@@ -666,9 +634,23 @@ export interface DerivedReviewStatus {
   status: 'clean' | 'issues_open'; unresolved: number; issues_found: number; critical_gaps: number;
   findings_total: number; findings_open: number; findings_resolved: number;
 }
+export function ciBindingProblem(ci: unknown): string | undefined {
+  if (ci === undefined || ci === null) return undefined;
+  if (typeof ci !== 'object' || Array.isArray(ci)) return 'ci must be an object';
+  const rec = ci as Record<string, unknown>;
+  const SHA = /^[0-9a-fA-F]{40,64}$/;
+  if (rec.tree !== undefined && (typeof rec.tree !== 'string' || !SHA.test(rec.tree.trim()))) return 'ci.tree must be a 40-64 hex SHA';
+  if (rec.head !== undefined && (typeof rec.head !== 'string' || !SHA.test(rec.head.trim()))) return 'ci.head must be a 40-64 hex SHA';
+  if (rec.state === 'passed' && typeof rec.failed === 'number' && rec.failed > 0) return 'ci.state=passed conflicts with ci.failed > 0';
+  return undefined;
+}
 export function isOpenFinding(row: Record<string, unknown>): boolean {
   if (row.action === 'open') return true;
-  if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
+  if ((row.action === 'deferred' || row.action === 'noted') && (row.blocking === true || isCriticalFinding(row))) return true;
+  if (typeof row.disposition === 'string') {
+    if ((row.disposition === 'deferred' || row.disposition === 'rejected') && (row.blocking === true || isCriticalFinding(row))) return true;
+    return !RESOLVED.includes(row.disposition);
+  }
   if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
   return isOpenByAction(row);
 }

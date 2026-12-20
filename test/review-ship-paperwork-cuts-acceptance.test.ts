@@ -531,16 +531,14 @@ describe('PCUT-01: non-security docs/changelog tree-carry and HARN-494 F3 fail-c
     ]);
     expect(sumH1.status, sumH1.stdout + sumH1.stderr).toBe(EXIT.ok);
 
-    // Advance HEAD touching all four allowed non-security docs/changelog/generated-doc paths
-    // (including realistic generated token/percentage tables matching gstack's context-bill and inventory).
+    // Advance HEAD touching unambiguous non-security plain docs and changelog fragment paths.
     const rev2 = fx.commitFiles(
       {
-        'changelog.d/fix-paperwork-note.md': '---\nsection: Fixed\n---\n- Streamlined 4 review/ship steps (cutting passive load by 12%).\n',
-        'docs/context-bill.md': '# Per-skill context bill\n\nOffline estimate (7.4% mean per-file error, cutting passive frontmatter by 75%).\n\n| Pack | Skills | Passive | Invoked |\n|---|---:|---:|---:|\n| Core | 10 | 8.6 KB (~2,207 tok) | 89.3 KB (~21,908 tok) |\n',
-        'docs/inventory.md': '# gstack inventory\n\nToken counts are offline estimates (±40%): 67 parts tracked, top load 26,848 tokens.\n\n| Rank | Part | Load (tokens) |\n|---:|---|---:|\n| 1 | ship-review-panel | 26,848 |\n',
-        'gstack/llms.txt': '# Fixture Index\n\n- /review: 3 passes (99.5% coverage)\n- /ship: automated carry\n',
+        'changelog.d/fix-paperwork-note.md': '---\nsection: Fixed\n---\n- Streamlined review and ship gates without re-running clean passes on doc-only edits.\n',
+        'docs/guide.md': '# Workflow guide\n\nClarify how plain documentation updates carry a verified review tree forward.\n',
+        'docs/notes.md': '# Release notes overview\n\nChangelog fragments live under changelog.d/ and merge cleanly at release time.\n',
       },
-      'docs: update generated docs and changelog fragment',
+      'docs: update plain docs and changelog fragment',
     );
 
     const loopH2 = path.join(fx.root, 'loop-h2.json');
@@ -817,10 +815,12 @@ describe('PCUT-03: auto-capture review-log metadata at source', () => {
     const manifest = JSON.parse(fs.readFileSync(pass.manifestPath, 'utf8')) as { log_starts?: Record<string, string> };
     const reviewToken = manifest.log_starts?.review ?? fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
 
-    // Finish the review log row OMITTING manual via, pass, review_scope, completed, and converged.
+    // Finish the review log row via explicit verified --manifest, OMITTING manual via, pass, review_scope, completed, and converged.
     const finishRes = fx.bin('gstack-review-log', [
       '--finish',
       reviewToken,
+      '--manifest',
+      pass.manifestPath,
       JSON.stringify({ skill: 'review', status: 'clean', findings: [] }),
     ]);
     expect(finishRes.status, `expected auto-derived finish to succeed:\n${finishRes.stdout}\n${finishRes.stderr}`).toBe(EXIT.ok);
@@ -870,6 +870,8 @@ describe('PCUT-03: auto-capture review-log metadata at source', () => {
       const finishRes = fx.bin('gstack-review-log', [
         '--finish',
         token,
+        '--manifest',
+        path.join(passDir, 'pass-manifest.json'),
         JSON.stringify({ skill: 'review', status: 'clean', findings: [] }),
       ]);
       const rows = readReviewLogRows(fx).filter((r) => r.skill === 'review');
@@ -924,6 +926,8 @@ describe('PCUT-03: auto-capture review-log metadata at source', () => {
       const finishRes = fx.bin('gstack-review-log', [
         '--finish',
         token,
+        '--manifest',
+        mfPath,
         JSON.stringify({ skill: 'review', status: 'clean', findings: [] }),
       ]);
       const rows = readReviewLogRows(fx).filter((r) => r.skill === 'review');

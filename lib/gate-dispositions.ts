@@ -207,9 +207,8 @@ export const gateDispositionText = (disposition: GateDisposition) => disposition
  * row's own commit when the row has no range_base (a first pass). The approval row decides; nothing on the review row counts.
  */
 export function dispositionedOn(cwd: string, row: Record<string, any>, dispositions: readonly GateDisposition[]): GateDisposition[] {
-  const interactiveRow = row?.findings_session_kind === 'interactive';
   const open = new Set((Array.isArray(row?.findings) ? row.findings : [])
-    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && (f.actor !== 'interactive' || interactiveRow))))
+    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
     .map((f: any) => gateKey(f.fingerprint, f.gate_id)));
   const mine = dispositions.filter(d => open.has(gateKey(d.finding, d.gate_id)));
   const holds = mine.length ? rowRange(cwd, row) : null;

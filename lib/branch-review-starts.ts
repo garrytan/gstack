@@ -15,8 +15,6 @@ import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { isOpenFinding } from './headless-artifacts';
-import { extractPassNumber } from './review-ledger-id';
-export { extractPassNumber };
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { resolveAuthoritativeRowFindings } from './review-convergence-approvals';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -109,7 +107,7 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env, targ
 }
 
 const CLOSED_BLOCKER_TOKENS = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
-export function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
+function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
@@ -122,27 +120,18 @@ export function isFindingOpenLocal(f: Record<string, any>, outsideDiff?: (p: str
   return isOpenFinding(f);
 }
 
-function scopedOutsideDiff(row: Record<string, any> | undefined, outsideDiff?: (p: string) => boolean): ((p: string) => boolean) | undefined {
-  if (!outsideDiff) return undefined;
-  const scope = typeof row?.review_scope === 'string' ? row.review_scope.trim().toLowerCase() : '';
-  if (scope && scope !== 'frozen') return undefined;
-  return outsideDiff;
-}
-
 export function rowHasOpenBlockingFinding(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
-  const effOut = scopedOutsideDiff(row, outsideDiff);
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f, effOut)) return true;
+    if (isFindingOpenLocal(f, outsideDiff)) return true;
   }
   return false;
 }
 
 export function rowHasAnonymousOpenBlocker(row: Record<string, any>, outsideDiff?: (p: string) => boolean): boolean {
-  const effOut = scopedOutsideDiff(row, outsideDiff);
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f, effOut) && !findingId(f)) return true;
+    if (isFindingOpenLocal(f, outsideDiff) && !findingId(f)) return true;
   }
   return false;
 }
@@ -285,33 +274,13 @@ export function classifyReviewLogRowStatus(
   open: readonly string[],
   outsideDiff?: (p: string) => boolean,
 ): 'clean' | 'issues_found' | 'stopped' {
-  const effOut = scopedOutsideDiff(row, outsideDiff);
   const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
   const rawGate = typeof row.gate === 'string' ? row.gate.trim().toLowerCase() : '';
   const failedGate = rawGate === 'fail' || rawGate === 'failed';
-  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
-  const isHydratedDerived = row.status_source === 'derived'
-    && Array.isArray(row.findings)
-    && typeof row.findings_total === 'number'
-    && row.findings.length >= row.findings_total;
-  if (
-    isHydratedDerived
-    && !failedGate
-    && open.length === 0
-    && !rowHasOpenBlockingFinding(row, effOut)
-    && row.completed === true
-    && row.converged === true
-    && bindingState === 'verified'
-    && row.findings.every((f: unknown) => Boolean(f && typeof f === 'object') && (!isOpenFinding(f as Record<string, unknown>) || isVerifiedOutsideDeferred(f, effOut)))
-  ) {
-    return 'clean';
-  }
   const hasDerivedOpen = (typeof row.findings_open === 'number' && row.findings_open > 0)
     || (typeof row.unresolved === 'number' && row.unresolved > 0);
-  if (open.length > 0 || failedGate || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, effOut)) return 'issues_found';
-  if (row.status_source === 'derived' && typeof row.findings_resolved === 'number' && row.findings_resolved > 0 && row.completed === true && row.converged === false && bindingState === 'changed') {
-    return 'issues_found';
-  }
+  if (open.length > 0 || failedGate || rawStatus === 'issues_found' || rawStatus === 'issues_open' || hasDerivedOpen || rowHasOpenBlockingFinding(row, outsideDiff)) return 'issues_found';
+  const bindingState = typeof row.review_binding?.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
   const cleanStatus = rawStatus === 'clean' || rawStatus === 'passed';
   if (row.completed !== true || row.converged !== true || bindingState !== 'verified' || !cleanStatus) return 'stopped';
   return 'clean';
@@ -553,11 +522,10 @@ export function parsePlanHistoryArgs(args: readonly string[]): { priorRounds: nu
 }
 
 export function rowOpenBlockers(row: Record<string, any>, outsideDiff?: (p: string) => boolean): string[] {
-  const effOut = scopedOutsideDiff(row, outsideDiff);
   const open: string[] = [];
   for (const f of Array.isArray(row.findings) ? row.findings : []) {
     if (!f || typeof f !== 'object' || !findingBlocks(f)) continue;
-    if (isFindingOpenLocal(f, effOut)) {
+    if (isFindingOpenLocal(f, outsideDiff)) {
       const id = findingId(f);
       if (id) open.push(id);
     }
@@ -804,23 +772,22 @@ export function readShipReviewRows(
     if (cov) {
       const rawCov = deduped.get(cov.key)?.row;
       const covEff = rawCov ? resolveRowFindingsIfDerived(rawCov, findingsCtx).row : undefined;
-      const covOut = scopedOutsideDiff(covEff, outsideDiff);
       const closedInReview = new Set<string>();
       for (const f of Array.isArray(covEff?.findings) ? covEff.findings : []) {
         if (!f || typeof f !== 'object') continue;
-        if (!isFindingOpenLocal(f, covOut)) {
+        if (!isFindingOpenLocal(f, outsideDiff)) {
           const fid = findingId(f);
           if (fid) closedInReview.add(fid);
         }
       }
       const vEff = resolveRowFindingsIfDerived(v.row, findingsCtx);
-      const openVoice = rowOpenBlockers(vEff.row, covOut).filter(b => !closedInReview.has(b));
+      const openVoice = rowOpenBlockers(vEff.row, outsideDiff).filter(b => !closedInReview.has(b));
       if (openVoice.length) {
         const set = mergedVoiceBlockers.get(cov.key) ?? new Set<string>();
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
-      if (vEff.failed || hasUnlocatedVoiceBlocker(v.row, covOut, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
+      if (vEff.failed || hasUnlocatedVoiceBlocker(v.row, outsideDiff, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
     if (!v.standaloneEligible) continue;
@@ -935,10 +902,7 @@ export function readVoiceOpenBlockersAt(
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    const matchesRev = matchMode === 'exact'
-      ? (head === rev.head && (!rev.tree || rowTree === rev.tree))
-      : (Boolean(rev.tree) && rowTree === rev.tree && (matchMode !== 'amended-tree' || head !== rev.head));
-    if (!matchesRev) continue;
+    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
   }
@@ -970,10 +934,7 @@ export function hasUnlocatedVoiceBlockerAt(
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    const matchesRev = matchMode === 'exact'
-      ? (head === rev.head && (!rev.tree || rowTree === rev.tree))
-      : (Boolean(rev.tree) && rowTree === rev.tree && (matchMode !== 'amended-tree' || head !== rev.head));
-    if (!matchesRev) continue;
+    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     if (eff.failed || hasUnlocatedVoiceBlocker(r, outsideDiff, findingsCtx)) return true;
   }
@@ -1023,6 +984,18 @@ export function normalizePassId(passId: string): string {
   const norm = passId.trim().toLowerCase();
   if (/^[1-9]\d*$/.test(norm)) return `p${norm}`;
   return norm.replace(/(^|[-_])pass[-_]?([1-9]\d*)(?=$|[-_])/g, '$1p$2');
+}
+
+/** Extract the pass number from pass IDs like "1", "p1", "pass-1", "pass_2", "p2r", "p2-cur", or "<run>-p1". */
+export function extractPassNumber(passId: string | undefined): number | null {
+  if (!passId) return null;
+  const norm = passId.trim().toLowerCase();
+  if (/^[1-9]\d*$/.test(norm)) return Number(norm);
+  let last: number | null = null;
+  const re = /(?:^|[-_])(?:p|pass[-_]?)([1-9]\d*)r?(?=$|[-_])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(norm)) !== null) last = Number(m[1]);
+  return last;
 }
 
 /** Match a dispatch pass_id against a numeric review-log pass (including "<run>-pN" and external priors). */
@@ -1771,121 +1744,4 @@ export function isZeroReaderCancelledLedger(
     && !hasSweeps
     && renderedReaders.size > 0
     && [...renderedReaders].every(reader => latestByReader.get(reader) === 'cancelled');
-}
-
-const DISPATCHED_LEDGER_EVENTS = new Set(['sent', 'output', 'judge', 'stage-resumed', 'quarantined', 'blocked']);
-
-function readRegularUtf8Strict(filePath: string): { ok: true; text: string } | { ok: false; missing: boolean } {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) return { ok: false, missing: false };
-    return { ok: true, text: fs.readFileSync(filePath, 'utf8') };
-  } catch (e: unknown) {
-    const code = (e as NodeJS.ErrnoException)?.code;
-    return { ok: false, missing: code === 'ENOENT' };
-  }
-}
-
-function uniqueResolvedFilePaths(candidates: Array<string | undefined>): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const c of candidates) {
-    if (typeof c !== 'string' || !c.trim()) continue;
-    const resolved = path.resolve(c.trim());
-    if (seen.has(resolved)) continue;
-    seen.add(resolved);
-    out.push(resolved);
-  }
-  return out;
-}
-
-export function isUnstartedZeroReaderManifest(
-  outDir: string | undefined,
-  manifest: Record<string, any> | null | undefined,
-  explicitLedgerPath?: string,
-  explicitMergedPath?: string,
-  preloadedEvents?: readonly Record<string, any>[],
-): boolean {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || !Array.isArray(manifest.readers)) return false;
-  if (manifest.log_starts !== undefined && manifest.log_starts !== null) {
-    if (typeof manifest.log_starts !== 'object' || Array.isArray(manifest.log_starts) || Object.keys(manifest.log_starts).length > 0) return false;
-  }
-  if (manifest.sweeps !== undefined && manifest.sweeps !== null) {
-    if (typeof manifest.sweeps !== 'object' || Array.isArray(manifest.sweeps)) return false;
-    for (const s of Object.values(manifest.sweeps as Record<string, any>)) {
-      if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
-      if (Boolean(s.start) || Boolean(s.end) || (Array.isArray(s.history) && s.history.length > 0) || (typeof s.attempt === 'number' && s.attempt > 1)) return false;
-    }
-  }
-  let anyRendered = false;
-  const renderedNonAuditReaders: string[] = [];
-  for (const x of manifest.readers) {
-    if (!x || typeof x !== 'object' || Array.isArray(x)) return false;
-    if (
-      Boolean(x.quarantined)
-      || Boolean(x.superseded_by)
-      || Boolean(x.path)
-      || Boolean(x.output)
-      || Boolean(x.error)
-      || Boolean(x.findings_sha256)
-      || Boolean(x.retry_of)
-      || Boolean(x.resume_attempts)
-      || Boolean(x.fetch_audit)
-      || (typeof x.attempt === 'number' && x.attempt > 1)
-    ) return false;
-    if (x.state && x.state !== 'planned' && x.state !== 'rendered') return false;
-    if (x.state === 'rendered' || Boolean(x.file) || Boolean(x.sha256)) {
-      anyRendered = true;
-      if (!x.prompt_file && x.role !== 'audit') {
-        if (typeof x.reader !== 'string' || !x.reader.trim()) return false;
-        renderedNonAuditReaders.push(x.reader);
-      }
-    }
-  }
-  const mergedCandidates = uniqueResolvedFilePaths([
-    explicitMergedPath,
-    typeof manifest.merged === 'string' ? manifest.merged : undefined,
-    outDir ? path.join(outDir, 'merged.jsonl') : undefined,
-  ]);
-  for (const mp of mergedCandidates) {
-    const mr = readRegularUtf8Strict(mp);
-    if (!mr.ok) { if (mr.missing) continue; return false; }
-    if (mr.text.trim().length > 0) return false;
-  }
-  const ledgerCandidates = uniqueResolvedFilePaths([
-    explicitLedgerPath,
-    typeof manifest.ledger === 'string' ? manifest.ledger : undefined,
-    outDir ? path.join(outDir, 'review-ledger.jsonl') : undefined,
-  ]);
-  const events: Record<string, any>[] = [];
-  let readAnyLedger = false;
-  for (const lp of ledgerCandidates) {
-    const lr = readRegularUtf8Strict(lp);
-    if (!lr.ok) { if (lr.missing) continue; return false; }
-    readAnyLedger = true;
-    for (const line of lr.text.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const obj = JSON.parse(line);
-        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-        events.push(obj as Record<string, any>);
-      } catch {
-        return false;
-      }
-    }
-  }
-  const effectiveEvents: readonly Record<string, any>[] = readAnyLedger ? events : (preloadedEvents ?? []);
-  const renderedInLedger = new Set<string>();
-  for (const e of effectiveEvents) {
-    const ev = String(e.event ?? '');
-    if (DISPATCHED_LEDGER_EVENTS.has(ev)) return false;
-    if (ev === 'rendered' && typeof e.reader === 'string') renderedInLedger.add(e.reader);
-  }
-  if (anyRendered) {
-    if (effectiveEvents.length === 0) return false;
-    for (const name of renderedNonAuditReaders) {
-      if (!renderedInLedger.has(name)) return false;
-    }
-  }
-  return true;
 }

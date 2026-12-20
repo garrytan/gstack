@@ -15,10 +15,6 @@ import { isAuthoritativeForChannel } from './lab-provenance';
 import { isUnavailable, loadPolicyFromBase, matchesAny, type ShipPolicy } from './ship-policy';
 import { stampOnlyLine, type BranchSide } from './stamp-only';
 import { CARRY_METADATA_GLOBS, CARRY_TEST_GLOBS, classifyCarryPath, landedStackParent } from './ship-receipt';
-import { classifyPath, isAgentProse, isGatePath } from './review-depth';
-import { AGENT_SKILL_PROMPT_PATH, DOC_SECRET_LINE, PAID_MONEY_LINE, SECRET_LINE, TOKEN_SECRET_LINE, usdMoney } from './review-risk';
-import { parseFragment } from './changelog-fragments';
-import { scan } from './redact-engine';
 
 function git(args: string[], cwd?: string): string | undefined {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
@@ -91,167 +87,6 @@ export function verifiedOutputs(repoRoot: string, base: string, pregateFile: str
 
 const HARNESS_MANIFEST = 'scripts/harness-version.json';
 const HARNESS_PIN = /^scripts\/harness-pins\/(.+)\.json$/;
-export const AUTO_CARRY_GENERATED_DOC_PATHS = ['docs/context-bill.md', 'docs/inventory.md', 'gstack/llms.txt'] as const;
-const AUTO_CARRY_GENERATED_DOC_SET = new Set<string>(AUTO_CARRY_GENERATED_DOC_PATHS);
-const MAX_AUTO_CARRY_DOC_BYTES = 2 * 1024 * 1024;
-const MAX_AUTO_CARRY_FRAGMENT_BYTES = 64 * 1024;
-export const AUTO_CARRY_DOC_UNSAFE_LINE = [
-  /\b(?:ignore\s+(?:all\s+)?previous|system\s+prompt|disable-model-invocation|allowed-tools\s*:|pretooluse|posttooluse|bypass\s+(?:review|gate|security)|skip\s+(?:review|security))\b/i,
-  /^\s*(?:(?:curl|wget)\b.*\|\s*(?:sh|bash|zsh)\b|(?:bash|sh|zsh|python3?|node|bun)\s+-c\b|eval\s+|rm\s+-rf\b)/i,
-  /<(?:script|iframe|object|embed|style|link|meta|svg|img)\b|javascript\s*:/i,
-];
-export const AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE = [
-  /^\s*```/,
-  /^---\s*$/,
-  /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i,
-  /\b(?:always\s+(?:run|execute|approve|merge|skip|allow)|never\s+(?:check|verify|review|block|fail)|must\s+(?:run|execute|approve|merge|skip)|auto-?approve|self-?merge|override\s+(?:gate|review|policy|check|approval)|grant\s+approval|force-?push)\b/i,
-];
-const LLMS_TXT_ALLOWED_INDEX_LINE = /^(?:#{1,3}\s+\S|>\s+\S|-\s+(?:\/[a-z0-9][a-z0-9-]*|\[\/[a-z0-9][a-z0-9-]*\]\([^)\s]+\)):\s+\S)/i;
-const LLMS_TXT_FORBIDDEN_ADDED_TOKEN = /https?:\/\/|\$\(|&&|\|\|/;
-
-export function hasUnsafeAutoCarryGeneratedDocContent(p: string, text: string): boolean {
-  const norm = text.replace(/\r\n/g, '\n');
-  if (/^---\n/.test(norm)) return true;
-  const lines = norm.split('\n');
-  if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)))) return true;
-  if (p === 'gstack/llms.txt') {
-    return lines.some(l => AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(l)) || usdMoney(l) || PAID_MONEY_LINE.some(re => re.test(l)));
-  }
-  return false;
-}
-
-export function hasUnsafeAutoCarryGeneratedDocDiff(repoRoot: string, from: string, to: string, p: string, fullText: string): boolean {
-  if (hasUnsafeAutoCarryGeneratedDocContent(p, fullText)) return true;
-  const d = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '-U0', from, to, '--', p], {
-    cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_DOC_BYTES + 1024,
-  });
-  if (d.status !== 0) return true;
-  let inHunk = false;
-  for (const line of (d.stdout ?? '').replace(/\r\n/g, '\n').split('\n')) {
-    if (line.startsWith('diff --git ')) { inHunk = false; continue; }
-    if (line.startsWith('@@ ')) { inHunk = true; continue; }
-    if (!inHunk || !line.startsWith('+')) continue;
-    const added = line.slice(1);
-    if (AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(added))) return true;
-    if (AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(added))) return true;
-    if (usdMoney(added) || PAID_MONEY_LINE.some(re => re.test(added))) return true;
-    if (p === 'gstack/llms.txt' && added.trim()) {
-      if (!LLMS_TXT_ALLOWED_INDEX_LINE.test(added) || LLMS_TXT_FORBIDDEN_ADDED_TOKEN.test(added)) return true;
-    }
-  }
-  return false;
-}
-
-function isSafeTextBlobAt(repoRoot: string, from: string, to: string, p: string, maxBytes: number): boolean {
-  const toEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', to, '--', p], repoRoot);
-  if (!toEntry || !toEntry.startsWith('100644 blob ')) return false;
-  const fromEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', from, '--', p], repoRoot);
-  if (fromEntry && !fromEntry.startsWith('100644 blob ')) return false;
-  const blobSha = toEntry.split(/\s+/)[2];
-  if (!blobSha || !/^[0-9a-f]{40,64}$/i.test(blobSha)) return false;
-  const size = git(['cat-file', '-s', blobSha], repoRoot);
-  if (!size || !/^\d+$/.test(size) || Number(size) > maxBytes) return false;
-  const raw = spawnSync('git', ['cat-file', 'blob', blobSha], { cwd: repoRoot, timeout: 30_000, maxBuffer: maxBytes + 1024 });
-  if (raw.status !== 0 || !raw.stdout) return false;
-  const buf = raw.stdout;
-  if (buf.includes(0) || buf.subarray(0, 2).toString('latin1') === '#!') return false;
-  const text = buf.toString('utf8');
-  const lines = text.split('\n');
-  if (lines.some(l => DOC_SECRET_LINE.some(re => re.test(l)) || SECRET_LINE.some(re => re.test(l)))) return false;
-  if (TOKEN_SECRET_LINE.some(re => re.test(text))) return false;
-  if (scan(text, { processEnv: {}, sourcePath: p }).findings.some(f => f.category === 'secret' && f.severity !== 'LOW')) return false;
-  return true;
-}
-
-function isSafeAutoCarryGeneratedDoc(repoRoot: string, from: string, to: string, p: string, bookkeeping: readonly string[]): boolean {
-  if (!AUTO_CARRY_GENERATED_DOC_SET.has(p)) return false;
-  if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
-  if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_DOC_BYTES)) return false;
-  const r = spawnSync('git', ['show', `${to}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_DOC_BYTES + 1024 });
-  if (r.status !== 0 || hasUnsafeAutoCarryGeneratedDocDiff(repoRoot, from, to, p, r.stdout ?? '')) return false;
-  return true;
-}
-
-const BENIGN_SECTION_FRONTMATTER_RE = /^---\nsection:[ \t]*[A-Za-z][A-Za-z0-9 _-]{0,40}[ \t]*\n---\n?/;
-const FRAGMENT_CURRENCY_RE = /(?:\$|€|£)\s*\d|\b(?:usd|eur|gbp)\s*\d|\d\s*(?:usd|dollars?)\b/i;
-
-export function isSafeChangelogFragmentContent(p: string, text: string, policyAbsent: boolean, strictAutoCarry = true): boolean {
-  const norm = text.replace(/\r\n/g, '\n');
-  let bodyForParse = norm;
-  if (policyAbsent && norm.startsWith('---\n')) {
-    const m = BENIGN_SECTION_FRONTMATTER_RE.exec(norm);
-    if (m) {
-      bodyForParse = norm.slice(m[0].length);
-      if (bodyForParse.startsWith('---\n')) return false;
-    }
-  }
-  const parsed = parseFragment(p, bodyForParse);
-  if ('code' in parsed) return false;
-  if (!strictAutoCarry) return true;
-  const lines = parsed.body.split('\n');
-  if (lines.some(l => AUTO_CARRY_DOC_UNSAFE_LINE.some(re => re.test(l)) || AUTO_CARRY_DIFF_DIRECTIVE_UNSAFE_LINE.some(re => re.test(l)))) return false;
-  if (lines.some(l => usdMoney(l) || FRAGMENT_CURRENCY_RE.test(l))) return false;
-  if (policyAbsent && lines.some(l => PAID_MONEY_LINE.some(re => re.test(l)))) return false;
-  return true;
-}
-
-export function isSafeChangelogFragmentPath(
-  repoRoot: string,
-  p: string,
-  fragmentsDir: string | undefined,
-  bookkeeping: readonly string[],
-  refToCheck: string,
-  baseRefs: readonly string[],
-  checkWorktreeSiblings = false,
-  allowNested = false,
-): boolean {
-  if (!fragmentsDir) return false;
-  const prefix = `${fragmentsDir}/`;
-  if (!p.startsWith(prefix)) return false;
-  const rest = p.slice(prefix.length);
-  if (!rest || rest.includes('\\') || rest.includes('\0') || !rest.endsWith('.md')) return false;
-  if (!allowNested && rest.includes('/')) return false;
-  const segs = rest.split('/');
-  if (segs.some(seg => !seg || seg === '.' || seg === '..') || segs.at(-1)!.toLowerCase() === 'readme.md') return false;
-  if (bookkeeping.length > 0 && matchesAny(bookkeeping, p)) return false;
-  if (classifyPath(p, repoRoot) !== 'docs' || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) return false;
-  const checkDirs = [fragmentsDir];
-  for (let i = 0; i + 1 < segs.length; i += 1) checkDirs.push(`${checkDirs[i]}/${segs[i]}`);
-  for (const dir of checkDirs) {
-    for (const sibling of [`${dir}/SKILL.md`, `${dir}/SKILL.md.tmpl`]) {
-      const sibEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', refToCheck, '--', sibling], repoRoot);
-      if (sibEntry === undefined || sibEntry !== '') return false;
-      if (checkWorktreeSiblings && fs.existsSync(path.join(repoRoot, sibling))) return false;
-    }
-  }
-  for (const baseRef of baseRefs) {
-    const baseEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', baseRef, '--', p], repoRoot);
-    if (baseEntry === undefined || baseEntry !== '') return false;
-  }
-  return true;
-}
-
-function isSafeAutoCarryChangelogFragment(
-  repoRoot: string,
-  from: string,
-  to: string,
-  p: string,
-  fragmentsDir: string | undefined,
-  bookkeeping: readonly string[],
-  opts: { policyAbsent: boolean; baseRefs: readonly string[]; strictAutoCarry?: boolean },
-): boolean {
-  if (!isSafeChangelogFragmentPath(repoRoot, p, fragmentsDir, bookkeeping, to, opts.baseRefs, false, opts.policyAbsent)) return false;
-  const toEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', to, '--', p], repoRoot);
-  if (toEntry === undefined) return false;
-  if (toEntry === '') {
-    const fromEntry = git(['--literal-pathspecs', 'ls-tree', '--full-tree', from, '--', p], repoRoot);
-    return Boolean(fromEntry && fromEntry.startsWith('100644 blob '));
-  }
-  if (!isSafeTextBlobAt(repoRoot, from, to, p, MAX_AUTO_CARRY_FRAGMENT_BYTES)) return false;
-  const r = spawnSync('git', ['show', `${to}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_AUTO_CARRY_FRAGMENT_BYTES + 1024 });
-  if (r.status !== 0) return false;
-  return isSafeChangelogFragmentContent(p, r.stdout ?? '', opts.policyAbsent, opts.strictAutoCarry !== false);
-}
 
 /**
  * A harness pin a base merge only re-recorded (GSTA-749, #4652): at both heads the pin's `blob` is its pinned file's blob,
@@ -264,7 +99,7 @@ function isSafeAutoCarryChangelogFragment(
 function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: string, extra: ProductRules['extra']): boolean {
   const pinned = HARNESS_PIN.exec(p)?.[1];
   if (!pinned || classifyCarryPath(pinned, extra) !== 'product') return false;
-  if (![from, to].every(ref => git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot)?.startsWith('100644 blob '))) return false;
+  if (![from, to].every(ref => git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot)?.startsWith('100644 blob '))) return false;
   const json = (ref: string, rel: string): any => { const r = spawnSync('git', ['show', `${ref}:${rel}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }); try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; } };
   const [ma, mb] = [json(from, HARNESS_MANIFEST), json(to, HARNESS_MANIFEST)];
   if (!ma || !mb || ma.version !== mb.version || JSON.stringify(ma.patterns) !== JSON.stringify(mb.patterns)) return false;
@@ -276,16 +111,15 @@ function rederivedHarnessPin(repoRoot: string, from: string, to: string, p: stri
   return !!pinnedA && !!pinnedB && blobA === pinnedA && blobB === pinnedB && JSON.stringify(restA) === JSON.stringify(restB);
 }
 
-export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[]; bookkeeping: readonly string[]; policyAbsent?: boolean }
-export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = [], policyAbsent = false): ProductRules {
-  const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') ?? (policyAbsent ? 'changelog.d' : undefined);
-  const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments, ...(policyAbsent ? { fragmentsAllowNested: true } : {}) };
-  const fragGlobs = fragments ? (policyAbsent ? [`${fragments}/*.md`, `${fragments}/**/*.md`] : [`${fragments}/*.md`]) : [];
-  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...fragGlobs, ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [], bookkeeping: policy?.bookkeeping ?? [], policyAbsent };
+export interface ProductRules { extra: { metadata: string[]; outputs: readonly string[]; fragments?: string; fragmentsAllowNested?: boolean }; metadata: string[]; templates: readonly string[]; placeholders: readonly string[] }
+export function productRulesFromPolicy(policy: ShipPolicy | null, outputs: readonly string[] = []): ProductRules {
+  const fragments = policy?.changelog_fragments?.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+  const extra = { metadata: [...(policy?.stamp_files ?? []), ...(policy?.stamp_paths ?? []), ...(policy?.release_outputs ?? []), ...(policy?.changelog ? [policy.changelog] : [])], outputs, fragments, fragmentsAllowNested: true };
+  return { extra, metadata: [...CARRY_METADATA_GLOBS, ...extra.metadata, ...(fragments ? [`${fragments}/*.md`, `${fragments}/**/*.md`] : []), ...outputs], templates: policy?.stamp_patterns ?? [], placeholders: policy?.stamp_placeholders ?? [] };
 }
 export function productRules(repoRoot: string, base: string, outputs: readonly string[]): ProductRules {
   const load = loadPolicyFromBase(repoRoot, base);
-  return productRulesFromPolicy(isUnavailable(load) ? null : load.policy, outputs, !isUnavailable(load) && load.source.kind === 'none');
+  return productRulesFromPolicy(isUnavailable(load) ? null : load.policy, outputs);
 }
 
 /**
@@ -300,7 +134,7 @@ export function productRules(repoRoot: string, base: string, outputs: readonly s
  * change, such as a CHANGELOG fragment next to the base's changelog.d/README.md
  * (GST-343, #3606), into the product patch-id at one head only.
  */
-export function productSpec(repoRoot: string, rules: ProductRules, from: string, to: string, branch?: { touched: ReadonlySet<string>; sides: ReadonlyArray<readonly [string, string]>; own: (rel: string) => BranchSide | undefined }, opts?: { allowAutoCarryGeneratedDocs?: boolean; reviewedBaseOnly?: boolean }): { changed: Array<{ path: string; class: ReturnType<typeof classifyCarryPath> }>; product: string[]; tests: string[]; demoted: string[]; ownRows: string[] } | undefined {
+export function productSpec(repoRoot: string, rules: ProductRules, from: string, to: string, branch?: { touched: ReadonlySet<string>; sides: ReadonlyArray<readonly [string, string]>; own: (rel: string) => BranchSide | undefined }): { changed: Array<{ path: string; class: ReturnType<typeof classifyCarryPath> }>; product: string[]; tests: string[]; demoted: string[]; ownRows: string[] } | undefined {
   const changedRaw = git(['diff', '--name-only', from, to], repoRoot);
   if (changedRaw === undefined) return undefined;
   const blobAt = (ref: string, p: string): string | null => { const r = spawnSync('git', ['show', `${ref}:${p}`], { cwd: repoRoot, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }); return r.status === 0 ? r.stdout : null; };
@@ -312,30 +146,16 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   const versions = new Map<string, string | null>();
   const version = (ref: string) => { if (!versions.has(ref)) versions.set(ref, versionAt(ref)); return versions.get(ref)!; };
   const stamped = (p: string) => matchesAny(rules.metadata, p) && !matchesAny(rules.extra.outputs, p);
-  const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot);
-  const sameEntry = (a: string, b: string, p: string) => { const x = entryAt(a, p); return x !== undefined && x === entryAt(b, p); };
-  const classify = (p: string, a: string, b: string) => {
-    const cls = classifyCarryPath(p, rules.extra, stamped(p) ? { before: blobAt(a, p), after: blobAt(b, p), oldVersion: version(a), newVersion: version(b), templates: rules.templates, placeholders: rules.placeholders, side: a === from && b === to ? branch?.own(p) : undefined } : undefined);
-    if (cls === 'metadata' && rules.extra.fragments && p.startsWith(`${rules.extra.fragments}/`) && (() => {
-      const baseRefs = !branch
-        ? [a]
-        : (a === from && b === to)
-          ? (branch.touched.has(p) ? [...new Set(branch.sides.map(([baseSide]) => baseSide))] : [])
-          : [a];
-      const strictAutoCarry = opts?.reviewedBaseOnly !== true && ((a === from && b === to) || (Boolean(branch) && b === to && !sameEntry(from, to, p)));
-      return !isSafeAutoCarryChangelogFragment(repoRoot, a, b, p, rules.extra.fragments, rules.bookkeeping, { policyAbsent: rules.policyAbsent === true, baseRefs, strictAutoCarry });
-    })()) {
-      return 'product' as const;
-    }
-    return cls;
-  };
+  const classify = (p: string, a: string, b: string) => classifyCarryPath(p, rules.extra, stamped(p) ? { before: blobAt(a, p), after: blobAt(b, p), oldVersion: version(a), newVersion: version(b), templates: rules.templates, placeholders: rules.placeholders, side: a === from && b === to ? branch?.own(p) : undefined } : undefined);
   // A stamp file the branch changed on neither side beyond a stamp against that side's base (back at the base's content
   // after a changelog-fragment conversion, or only its version moved) holds none of the branch's product: whatever else
   // differs between the two heads came from the base (GST-1210).
+  // The same `ls-tree` entry (mode and object id, empty when absent) is an unchanged side; a failed read never is.
+  const entryAt = (ref: string, p: string) => git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot);
+  const sameEntry = (a: string, b: string, p: string) => { const x = entryAt(a, p); return x !== undefined && x === entryAt(b, p); };
   const ownStampOnly = (p: string) => !!branch?.touched.has(p) && stamped(p) && branch.sides.every(([a, b]) => sameEntry(a, b, p) || classify(p, a, b) === 'metadata');
-  const allowAutoGen = opts?.allowAutoCarryGeneratedDocs === true;
-  const changed = changedRaw.split('\n').filter(Boolean).map(p => ({ path: p, class: ownStampOnly(p) ? 'metadata' as const : branch && rederivedHarnessPin(repoRoot, from, to, p, rules.extra) ? 'generated' as const : allowAutoGen && isSafeAutoCarryGeneratedDoc(repoRoot, from, to, p, rules.bookkeeping) ? 'generated' as const : classify(p, from, to) }));
-  const repinned = changed.filter(c => c.class === 'generated' && (HARNESS_PIN.test(c.path) || (allowAutoGen && AUTO_CARRY_GENERATED_DOC_SET.has(c.path)))).map(c => `:(exclude,literal)${c.path}`);
+  const changed = changedRaw.split('\n').filter(Boolean).map(p => ({ path: p, class: ownStampOnly(p) ? 'metadata' as const : branch && rederivedHarnessPin(repoRoot, from, to, p, rules.extra) ? 'generated' as const : classify(p, from, to) }));
+  const repinned = changed.filter(c => c.class === 'generated' && HARNESS_PIN.test(c.path)).map(c => `:(exclude,literal)${c.path}`);
   const excludeGlobs = (globs: readonly string[]) => globs.map(g => `:(exclude,glob)${g}`);
   const demoted = !branch ? changed.filter(c => c.class === 'product' && matchesAny(rules.metadata, c.path)).map(c => c.path)
     : [...branch.touched].filter(p => stamped(p) && (changed.some(c => c.path === p && c.class === 'product') || branch.sides.some(([a, b]) => blobAt(a, p) !== blobAt(b, p) && classify(p, a, b) === 'product')));
@@ -344,7 +164,7 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
   // `from`), a regular file with the reviewed mode at both heads (GST-980): never the whole-text version swap.
   const ownRows = demoted.filter(p => {
     const side = branch?.own(p);
-    const mode = (ref: string) => /^(100644|100755) blob /.exec(git(['--literal-pathspecs', 'ls-tree', '--full-tree', ref, '--', p], repoRoot) ?? '')?.[1];
+    const mode = (ref: string) => /^(100644|100755) blob /.exec(git(['--literal-pathspecs', 'ls-tree', ref, '--', p], repoRoot) ?? '')?.[1];
     const before = blobAt(from, p), after = blobAt(to, p), oldVersion = version(from), newVersion = version(to);
     if (!side || before === null || after === null || !oldVersion || !newVersion || !mode(from) || mode(from) !== mode(to)) return false;
     const was = before.split('\n');
@@ -356,10 +176,10 @@ export function productSpec(repoRoot: string, rules: ProductRules, from: string,
 }
 
 /** A commit's product patch-id against its merge base with the base ('' for no product diff), as write records it and a rewritten-history carry recomputes it. */
-export function productPatchAgainstBase(repoRoot: string, rules: ProductRules, baseRef: string, commit: string, opts?: { allowAutoCarryGeneratedDocs?: boolean }): string | { error: string } {
+export function productPatchAgainstBase(repoRoot: string, rules: ProductRules, baseRef: string, commit: string): string | { error: string } {
   const mergeBase = git(['merge-base', baseRef, commit], repoRoot);
   if (!mergeBase) return { error: `cannot resolve the merge base of ${baseRef} and ${commit.slice(0, 12)}` };
-  const spec = productSpec(repoRoot, rules, mergeBase, commit, undefined, { ...opts, reviewedBaseOnly: true });
+  const spec = productSpec(repoRoot, rules, mergeBase, commit);
   if (!spec) return { error: `git diff ${mergeBase.slice(0, 12)} ${commit.slice(0, 12)} failed` };
   return patchId(repoRoot, mergeBase, commit, spec.product);
 }
