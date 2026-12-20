@@ -110,14 +110,7 @@ Retirement card, complete before any edit: `test`, `detects`, `non_test_callers`
 
 ## Stateful test guidance (advisory — no new gate)
 
-For stateful code (locks, leases, queues, retries, caches, persistence), define
-externally observable invariants and a small independent code-level reference
-model before patching or rewriting tests. Run deterministic virtual-time
-interleavings for (a) conflict + expiry, (b) cancellation + retries, (c)
-starvation under continuous traffic, and (d) restart recovery as applicable.
-Minimize failing traces into permanent regression tests (red on broken, green on
-fix). On the first repeat failure class (same invariant failing after a fix),
-stop spot fixes and switch to reference-model comparison.
+Skip stateless or trivial code (`Flow map: n/a`). Alongside normal test-value inspection, for stateful code (locks, leases, queues, retries, caches, persistence), ground checks in ONE source-grounded flow map (`state | owner | transitions | external effects | recovery`, `file:line`), flag conflicting owners, crash-ambiguous external effects, and impossible/stale states, and retire or delete a recovery path or its tests only with before/after proof, a safeguard-preserving shortest failing trace, and an executable check. Scale depth proportionally (no-op -> executable check -> stateful sequence tests -> bounded model check only for risky concurrency -> formal proof only with explicit assumptions): define externally observable invariants and a small independent code-level reference model before patching or rewriting tests. Run deterministic virtual-time interleavings for (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Minimize failing traces into permanent regression tests (red on broken, green on fix). On the first repeat failure class (same invariant failing after a fix), stop spot fixes and switch to reference-model comparison.
 
 ## Step 1: Scope and seeds
 

@@ -87,12 +87,28 @@ describe('rendered consumer-path stateful testing guidance', () => {
   });
 
   test('plan-eng-review, review, test-audit, and QM edition render all clauses inside the stateful section itself', () => {
-    const consumerPaths: Array<{ label: string; file: string; marker: string }> = [
+    const templateRefs: Array<{ label: string; file: string; placeholder: string }> = [
       {
         label: 'plan-eng-review template',
         file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md.tmpl'),
-        marker: '**Stateful systems (advisory — no new gate):**',
+        placeholder: '{{FLOW_AUDIT:plan}}',
       },
+      {
+        label: 'review template',
+        file: path.join(ROOT, 'review/sections/full-workflow.md.tmpl'),
+        placeholder: '{{FLOW_AUDIT:review-full}}',
+      },
+      {
+        label: 'test-audit template',
+        file: path.join(ROOT, 'test-audit/SKILL.md.tmpl'),
+        placeholder: '{{FLOW_AUDIT:test-audit}}',
+      },
+    ];
+    for (const { label, file, placeholder } of templateRefs) {
+      expect(readText(file), `${label}: missing shared resolver placeholder ${placeholder}`).toContain(placeholder);
+    }
+
+    const consumerPaths: Array<{ label: string; file: string; marker: string }> = [
       {
         label: 'plan-eng-review Claude',
         file: path.join(ROOT, 'plan-eng-review/sections/review-sections.md'),
@@ -109,11 +125,6 @@ describe('rendered consumer-path stateful testing guidance', () => {
         marker: '**Stateful systems (advisory — no new gate):**',
       },
       {
-        label: 'review template',
-        file: path.join(ROOT, 'review/sections/full-workflow.md.tmpl'),
-        marker: '**Stateful changes (advisory — no new gate):**',
-      },
-      {
         label: 'review Claude',
         file: path.join(ROOT, 'review/sections/full-workflow.md'),
         marker: '**Stateful changes (advisory — no new gate):**',
@@ -122,11 +133,6 @@ describe('rendered consumer-path stateful testing guidance', () => {
         label: 'review Codex',
         file: path.join(renderedCodexDir, '.agents/skills/gstack-review/sections/full-workflow.md'),
         marker: '**Stateful changes (advisory — no new gate):**',
-      },
-      {
-        label: 'test-audit template',
-        file: path.join(ROOT, 'test-audit/SKILL.md.tmpl'),
-        marker: '## Stateful test guidance (advisory — no new gate)',
       },
       {
         label: 'test-audit Claude',

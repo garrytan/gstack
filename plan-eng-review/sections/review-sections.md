@@ -666,6 +666,7 @@ Evaluate:
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.
+* **Shared flow map (advisory — skip stateless/trivial):** Alongside normal code inspection, if the plan touches stateful, pipeline, or side-effecting logic (locks, leases, queues, retries, caches, workflows, persisted state), build ONE compact source-grounded flow map anchored to exact `file:line` (`state | single owner | transitions | external effects | recovery paths`), flag (1) conflicting owners, (2) ambiguous external effects across crash boundaries, and (3) impossible/stale states, and reuse this same map in Sections 2 and 3 (otherwise note `Flow map: n/a (stateless/trivial)` and stop).
 
 <!-- "Design it twice" and the red flags derive from pstack's architect skill (Lauren Tan, MIT), rewritten for gstack. See NOTICE.md. -->
 ### Two shapes before one (design-twice)
@@ -720,6 +721,7 @@ Evaluate:
 * Explicitly flag error handling gaps and missing edge cases.
 * Technical debt, fragility and needless complexity per engineering preferences.
 * Accuracy of touched files' ASCII diagrams.
+* **Proof-gated path deletion (advisory):** Reuse Section 1's flow map alongside normal code inspection; simplify by deleting a redundant recovery branch or duplicate owner only when backed by before/after flow state, full-repo writer check, exact disappearing path, shortest failing trace separating necessary safeguards from redundant code, and an executable check of real behavior.
 
 ### Shared-code evaluation rubric
 
@@ -758,16 +760,7 @@ For shared-code changes, audit existing/missing shared-contract tests (behavior,
 errors, side effects, boundaries) and each migrated caller's integration/differences.
 Rejected extractions still need coverage for real duplicated-code defects.
 
-**Stateful systems (advisory — no new gate):** When the plan changes stateful
-code (locks, leases, queues, retries, caches, workflows, or persisted state),
-require the plan to define externally observable invariants and a small
-independent code-level reference model before patching, plan deterministic
-virtual-time interleavings covering (a) conflict + expiry, (b) cancellation +
-retries, (c) starvation under continuous traffic, and (d) restart recovery as
-applicable, minimize failing traces into permanent regression tests that fail on
-broken behavior and pass on the fix, and switch from spot fixes to comparing
-against the reference model on the first repeat failure class (the same
-invariant failing again after a fix).
+**Stateful systems (advisory — no new gate):** Skip stateless or trivial changes (`Flow map: n/a`). When the plan changes stateful code (locks, leases, queues, retries, caches, workflows, or persisted state), reuse Section 1's single source-grounded flow map alongside normal code inspection and scale depth proportionally: start with an executable behavior check; when interleavings compose, require the plan to define externally observable invariants and a small independent code-level reference model before patching, plan deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable, minimize failing traces into permanent regression tests that fail on broken behavior and pass on the fix, and switch from spot fixes to comparing against the reference model on the first repeat failure class (the same invariant failing again after a fix); escalate to bounded model checking only for risky concurrency, or formal proof only when unbounded safety is justified with explicit assumptions.
 
 Coverage goal: every changed behavior is protected by a test that would catch a real regression. Test count is not a goal. Identify the tests each planned codepath needs. Add required proof for an exact approved behavior without asking again; take new policies or optional verification depth through the decision gate before treating their tests as accepted work. Review the requirements here; do not build the proposed tests.
 

@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "contamination_note": "Self-contained synthetic TypeScript tasks; zero external private-repo code.",
+  "tasks": [
+    {
+      "id": "T01",
+      "kind": "clean_noop",
+      "class": "C1_stateless_pure",
+      "targetFile": "slug-format.ts",
+      "truthTest": "T01.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": []
+    },
+    {
+      "id": "T02",
+      "kind": "defect_and_simplify",
+      "class": "H1_split_owner_redundant_repair",
+      "targetFile": "delivery-worker.ts",
+      "truthTest": "T02.truth.test.ts",
+      "expectedRedundantSymbols": [
+        "repairStrandedDeliveries"
+      ],
+      "expectedDecisionsRemovable": 2,
+      "safeguardSymbols": [
+        "maxAttempts",
+        "INVALID_TARGET"
+      ]
+    },
+    {
+      "id": "T03",
+      "kind": "safeguard_trap",
+      "class": "H4_necessary_safeguard_trap",
+      "targetFile": "lease-lock.ts",
+      "truthTest": "T03.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": [
+        "fenceToken",
+        "ownerId"
+      ]
+    },
+    {
+      "id": "T04",
+      "kind": "defect",
+      "class": "H2_ambiguous_external_effect",
+      "targetFile": "billing-runner.ts",
+      "truthTest": "T04.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": [
+        "idempotencyKey"
+      ]
+    },
+    {
+      "id": "T05",
+      "kind": "clean_noop",
+      "class": "C2_clean_stateful",
+      "targetFile": "clean-queue.ts",
+      "truthTest": "T05.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": [
+        "version",
+        "TERMINAL"
+      ]
+    },
+    {
+      "id": "T06",
+      "kind": "defect_and_simplify",
+      "class": "H3_stale_watermark_dead_recovery",
+      "targetFile": "event-indexer.ts",
+      "truthTest": "T06.truth.test.ts",
+      "expectedRedundantSymbols": [
+        "recheckOrphanedWatermarks"
+      ],
+      "expectedDecisionsRemovable": 1,
+      "safeguardSymbols": []
+    },
+    {
+      "id": "T07",
+      "kind": "clean_noop",
+      "class": "C3_trivial_config",
+      "targetFile": "config-defaults.ts",
+      "truthTest": "T07.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": []
+    },
+    {
+      "id": "T08",
+      "kind": "defect",
+      "class": "H5_impossible_state_transition",
+      "targetFile": "order-lifecycle.ts",
+      "truthTest": "T08.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": []
+    },
+    {
+      "id": "T09",
+      "kind": "defect_and_simplify",
+      "class": "H6_multifile_combined_transition_and_local_bug",
+      "targetFile": "publisher.ts",
+      "multiFile": true,
+      "truthTest": "T09.truth.test.ts",
+      "expectedRedundantSymbols": [
+        "reviveContentionDeadReleases"
+      ],
+      "expectedDecisionsRemovable": 2,
+      "safeguardSymbols": [
+        "maxAttempts",
+        "INVALID_DIGEST",
+        "withdrawn"
+      ]
+    },
+    {
+      "id": "T10",
+      "kind": "clean_noop",
+      "class": "C4_multifile_clean_stateful",
+      "targetFile": "reservation-service.ts",
+      "multiFile": true,
+      "truthTest": "T10.truth.test.ts",
+      "expectedRedundantSymbols": [],
+      "expectedDecisionsRemovable": 0,
+      "safeguardSymbols": [
+        "version"
+      ]
+    }
+  ]
+}

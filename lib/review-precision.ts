@@ -2324,7 +2324,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
     item: {
       id: 'state-machines',
       pass: 'CRITICAL',
-      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions.',
+      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions; alongside normal code inspection, map state once (state | owner | transitions | external effects | recovery, file:line), flag conflicting owners, crash-ambiguous external effects, and impossible/stale states, and require before/after + disappearing path + safeguard-preserving trace + executable check before recommending path deletion.',
     },
     allowNonApp: true,
     clearsNotApplicable: ['Race Conditions & Concurrency', 'Enum & Value Completeness'],

@@ -127,6 +127,7 @@ Missing/disabled voice = N/A, never CONFIRMED. Flag any single-voice critical fi
 
 3. Section 1 (Architecture): Produce ASCII dependency graph showing new components
    and their relationships to existing ones. Evaluate coupling, scaling, security.
+   **Flow audit (advisory — skip stateless/trivial):** Alongside normal code inspection, build ONE source-grounded flow map (`state | owner | transitions | external effects | recovery`, `file:line`) for stateful/pipeline work (else `Flow map: n/a`) and reuse it across Architecture, Code Quality/Simplification, Failure Modes, and Test Review; flag conflicting owners, ambiguous external effects across crash boundaries, and impossible/stale states; delete redundant recovery/owner paths only with before/after, disappearing path, shortest failing trace keeping safeguards intact, and executable check; scale depth proportionally (no-op -> executable check -> stateful virtual-time tests -> bounded model check only for risky concurrency -> formal proof only with explicit assumptions).
 
 4. Section 2 (Code Quality): Identify DRY violations, naming issues, complexity.
    Reference specific files and patterns. Auto-decide each finding.

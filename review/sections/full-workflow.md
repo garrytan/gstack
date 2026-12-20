@@ -231,16 +231,7 @@ Any verified concrete behavioral defect with an on-disk `path:line`, concrete re
 2. **Moving parts:** Can a newly added wrapper, abstraction, or redundant state be inlined or deleted without losing behavior or test coverage?
 3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it ASK-only and never auto-applies optional refactors.
 
-**Stateful changes (advisory — no new gate):** When reviewing stateful code
-(locks, leases, queues, retries, caches, workflows, or persisted state), flag
-missing externally observable invariants, a small independent code-level
-reference model (defined before patching), or deterministic virtual-time
-interleavings covering (a) conflict + expiry, (b) cancellation + retries,
-(c) starvation under continuous traffic, and (d) restart recovery as applicable.
-Wait for Step 5d approval before writing tests: minimize failing traces into
-permanent regression tests proven red on broken behavior and green on the fix,
-and on the first repeat failure class (the same invariant failing again after a
-fix), stop spot fixes and switch to comparing against the reference model.
+**Stateful changes (advisory — no new gate):** Skip stateless or trivial diffs (`Flow map: n/a`). Alongside normal code inspection, when reviewing stateful code (locks, leases, queues, retries, caches, workflows, or persisted state), build ONE compact source-grounded flow map (`state | owner | transitions | external effects | recovery`, `file:line`) and reuse it across critical pass and simplification: flag conflicting owners, ambiguous external effects across crash boundaries, and impossible/stale states; allow advisory deletion of redundant recovery/owner paths only with before/after, full-repo writer check, disappearing path, shortest failing trace preserving necessary safeguards, and an executable check. Scale verification depth proportionally (no-op -> executable check -> stateful tests -> bounded model check only for risky concurrency -> formal proof only with explicit assumptions): flag missing externally observable invariants, a small independent code-level reference model (defined before patching), or deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Wait for Step 5d approval before writing tests: minimize failing traces into permanent regression tests proven red on broken behavior and green on the fix, and on the first repeat failure class (the same invariant failing again after a fix), stop spot fixes and switch to comparing against the reference model.
 
 **Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 

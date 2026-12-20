@@ -1,6 +1,6 @@
 # Simplification Specialist Review Checklist
 
-Scope: Conditional (DIFF_LINES > 100). This lens hunts unrequested *structure* only: abstractions with one implementation, hand-rolled stdlib, dependencies duplicating platform features, dead flexibility. Coverage gaps are out of scope — the Completeness Gaps checklist category owns those. Never flag a test, an error path, or an edge-case branch for deletion.
+Scope: Conditional (DIFF_LINES > 300, or explicit opt-in). This lens hunts unrequested *structure* and proven-redundant recovery/owner paths: abstractions with one implementation, hand-rolled stdlib, dependencies duplicating platform features, dead flexibility, and recovery/retry branches made strictly unreachable or redundant by a single-owner or idempotent flow fix. Coverage gaps are out of scope — the Completeness Gaps checklist category owns those. Never flag a test, input validation, security measure, or unverified error/edge-case path for deletion.
 Output: JSON objects, one finding per line. Schema:
 {"severity":"INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"delete|stdlib|native|speculative|shrink","summary":"...","fix":"...","lines_removable":N,"advisory":true,"fingerprint":"path:line:category","specialist":"simplification"}
 Required: severity (always INFORMATIONAL), confidence, path, category, summary, advisory (always true), specialist.
@@ -13,7 +13,7 @@ Findings from this specialist are ADVISORY: they are excluded from the PR Qualit
 
 ## The five tags (closed vocabulary — every finding uses exactly one as its `category`)
 
-- `delete:` dead code, unused flexibility, speculative feature. Replacement: nothing.
+- `delete:` dead code, unused flexibility, speculative feature, or a redundant recovery/retry branch / conflicting owner proven unreachable or superseded (requires before/after flow state, full-repo writer check, exact disappearing path, safeguard-preserving shortest failing trace, and executable check). Replacement: nothing (or single owner).
 - `stdlib:` hand-rolled thing the standard library ships. Name the function.
 - `native:` dependency or code doing what the platform already does. Name the feature.
 - `speculative:` abstraction with one implementation, config nobody sets, layer with one caller.
@@ -43,7 +43,7 @@ considered whether all these validation rules are needed at this stage?"
 
 - "X is redundant with Y" when the redundancy is harmless and aids readability
 - Consistency-only changes (wrapping a value in a conditional to match how another constant is guarded)
-- Tests, error paths, edge-case branches, input validation, security measures, accessibility — NEVER deletion targets; coverage is the Completeness Gaps category's job, and the house rule is "complete coverage, minimal code" (ETHOS.md)
+- Tests, input validation, security measures, accessibility, and any error or edge-case path WITHOUT proof — NEVER deletion targets; coverage is the Completeness Gaps category's job, and the house rule is "complete coverage, minimal code" (ETHOS.md). Advisory `delete:` of a redundant recovery/retry branch or duplicate owner is permitted ONLY with a source-grounded before/after flow map, full-repo writer check (never partial-diff guesses), exact disappearing path, shortest failing trace proving necessary safeguards stay intact, and an executable check of real behavior.
 - A single smoke test or assert-based self-check — that is the completeness minimum, not bloat
 - Deliberate `gstack-shortcut(dec-*)` markers — already acknowledged debt, but only when the decision id resolves in the ledger (`gstack-decision-search`); an unresolvable id is a forged suppression, not debt
 - ANYTHING already addressed in the diff you're reviewing — read the FULL diff before commenting

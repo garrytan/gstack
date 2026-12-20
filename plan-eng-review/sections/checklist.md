@@ -13,6 +13,7 @@ Eng phase steps and required outputs for `bin/gstack-autoplan` (unattended or
 2. Sections 1–4 in order: architecture (with the design-twice pass when the
    plan adds a module or boundary), code quality, test, performance
    (`perf` scope). Continue after the outside voice.
+   **Flow audit (advisory — skip stateless/trivial):** Alongside normal code inspection, build ONE source-grounded flow map (`state | owner | transitions | external effects | recovery`, `file:line`) for stateful/pipeline work (else `Flow map: n/a`) and reuse it across Architecture, Code Quality/Simplification, Failure Modes, and Test Review; flag conflicting owners, ambiguous external effects across crash boundaries, and impossible/stale states; delete redundant recovery/owner paths only with before/after, disappearing path, shortest failing trace keeping safeguards intact, and executable check; scale depth proportionally (no-op -> executable check -> stateful virtual-time tests -> bounded model check only for risky concurrency -> formal proof only with explicit assumptions).
 3. Final planning decisions, then the finish sequence below in order.
 
 ### Required outputs → producing section
