@@ -99,12 +99,12 @@ the core review.
 
 Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
 Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
-`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 
-**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**
+**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, note-only in Fix-First):**
 1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?
 2. **Moving parts:** Can a newly added wrapper, abstraction, or redundant state be inlined or deleted without losing behavior or test coverage?
-3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it ASK-only and never auto-applies optional refactors.
+3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it note-only (never auto-applied, never an interactive ASK).
 
 **Stateful changes (advisory — no new gate):** When reviewing stateful code
 (locks, leases, queues, retries, caches, workflows, or persisted state), flag
@@ -179,7 +179,7 @@ For QA findings, assign confidence (1–10) from replay/code evidence using Conf
 Calibration; retain Step 4.7's severity, not a severity inferred from confidence.
 Run Step 5.0 severity/prior-skip dedup on all
 findings before Step 5a classification, then action every remaining finding.
-Structured approval does not waive advisory/test_stub ASK gates.
+Structured approval does not waive advisory note-only bounds or `test_stub` ASK gates.
 
 {{CROSS_REVIEW_DEDUP}}
 
@@ -197,12 +197,12 @@ Structured approval does not waive advisory/test_stub ASK gates.
 
 ### Step 5a: Classify each finding
 
-For each finding, classify as AUTO-FIX or ASK per the Fix-First Heuristic in
-checklist.md. Critical findings lean toward ASK; informational toward AUTO-FIX.
+For each actionable defect, classify as AUTO-FIX or ASK per the Fix-First Heuristic in
+checklist.md. Critical defects lean toward ASK; mechanical real informational defects (`should`) lean toward AUTO-FIX. Optional nits (`style`, `naming`, `wording`, preference) and validated `advisory:true` items are note-only — never AUTO-FIX, never an interactive ASK, never a blocker, and never a reason for another pass.
 
 {{RECOVERABLE_SPEED:review}}
 
-**Advisory override:** After severity validation, `advisory:true` is ASK-only. Never auto-apply an optional extraction, even when mechanical. Show `[ADVISORY]`, helper, caller migration, tests and estimated total savings for approval or Skip. Handle real defects independently.
+**Advisory & nit override:** After severity validation, `advisory:true` and optional nits are note-only. Never auto-apply an optional extraction, refactor, or style preference, even when mechanical, and never open an interactive ASK prompt for them. Show `[ADVISORY]` (with helper, caller migration, tests, and estimated total savings for shared-code advice) in the review notes without editing code unless the user explicitly asks to apply it. Handle real defects independently.
 
 **Test stub override:** Any finding with a `test_stub` field, from a specialist or exploratory QA,
 is reclassified as ASK whatever its original classification. Show the proposed test
@@ -221,7 +221,7 @@ Retain the completed action in the invocation action list before any re-review.
 
 Present remaining ASK items in ONE AskUserQuestion (3 or fewer: individual calls are fine):
 
-- Number each item with its severity label (or `[ADVISORY]` for optional advice), problem and recommended fix
+- Number each actionable ASK defect with its severity label, problem and recommended fix (keep `[ADVISORY]` and optional nits in the note-only list, not in ASK prompts)
 - Options per item: A) Fix as recommended, B) Skip (describe only as: no code/index change; Skip recorded)
 - Include an overall RECOMMENDATION
 Retain each explicit Skip choice and its finding metadata in the invocation action list. Do not record an unanswered question as skipped or ask again about a decision already revalidated in this invocation.
@@ -357,8 +357,8 @@ and outside `unverified` or `unavailable` is missing coverage, never a pass. Ste
   never supplied/model hashes.
   Actions: `auto-fixed` (Step 5b), `fixed` (approved **and completed** in Step 5d),
   `skipped` (explicit Skip in Step 5c),
-  `open` (any other defect, e.g. unanswered). Advice is never `auto-fixed`; pending
-  advice stays in the response, not the record. Exclude prior Step 5.0
+  `open` (any other defect, e.g. unanswered). Advice is never `auto-fixed` or ASK-prompted;
+  note-only optional nits and `[ADVISORY]` suggestions stay in the review notes without editing code. Exclude prior Step 5.0
   suppressions; include this invocation's revalidated decisions.
 - Gate findings additionally carry `gate` (the RH tag, e.g. `"RH-15"`), `gate_id`
   (the tool's hunk identity), `reason` (for `kept`) and one of the actions

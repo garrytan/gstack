@@ -277,7 +277,7 @@ test('review finalization ownership: late findings use Fix-First before the boun
   const flat = skill.replace(/\s+/g, ' ');
   const markers = [
     '## Step 5: Fix-First Review',
-    'Structured approval does not waive advisory/test_stub ASK gates',
+    'Structured approval does not waive advisory note-only bounds or `test_stub` ASK gates',
     '## Step 5.8: Persist Eng Review result',
     'Edited: increment CYCLES once',
     'No edits: after a full pass, fill the record below',
@@ -554,7 +554,7 @@ for (const skillName of ['review', 'ship']) {
     expect(flat).toMatch(/advisory findings count in the stats `findings` field/i);
     expectMentions(flat, [['only', 'specialist', 'findings']], 'flat');
     expectMentions(flat, [['not', 'specialist', 'core-only']], 'flat');
-    expect(flat).toContain('ASK-only');
+    expect(flat).toContain('note-only');
   });
 
   test(`${skillName} clarity: shared-code reuse gives executable decisions and retains checker safeguards`, () => {

@@ -13,6 +13,7 @@ import type { TemplateContext } from './types';
 import { CC_BACKGROUND_DEFAULT_SINCE, FOREGROUND_IF_AVAILABLE, BACKGROUND_RECOVERY } from './constants';
 import { learningsCapture, LEARNINGS_VERDICT } from './learnings';
 import { DEFENSIVE_REVIEW_FRAMING, fixtureSummaryMode } from './defensive-review';
+import { CONCRETE_HARM_BAR } from '../../lib/review-scope';
 
 const LIGHT_RELIABILITY_SPECIALIST_BLOCK = [
   '',
@@ -27,6 +28,7 @@ const LIGHT_RELIABILITY_SPECIALIST_BLOCK = [
   'Required fields: severity, confidence, path, category, summary, specialist.',
   'Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.',
   'CRITICAL means a test that would fail, a production break, wrong behavior, or silent data corruption or loss; everything else is INFORMATIONAL.',
+  CONCRETE_HARM_BAR,
   'A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as `path` and names the changed line in `cause`: {\\"cause\\":{\\"path\\":\\"file\\",\\"line\\":N}}. Without it the finding reads as pre-existing code.',
   '',
   'Leave extraction advice to the core shared-code check; report real defects in duplicated code independently, keep advisory metadata on structural advice, and never call a demonstrated defect advisory because a shared helper could fix it.',
@@ -193,6 +195,7 @@ Every other specialist, including Testing, reads the full diff with fixtures.${c
 Required fields: severity, confidence, path, category, summary, specialist.
 Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.
 CRITICAL means a test that would fail, a production break, or a security or data-loss defect; everything else is INFORMATIONAL.
+${CONCRETE_HARM_BAR}
 A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as \`path\` and names the changed line in \`cause\`: {\\"cause\\":{\\"path\\":\\"file\\",\\"line\\":N}}. Without it the finding reads as pre-existing code.
 
 Leave extraction advice to the core shared-code check; report real defects in duplicated code independently, keep advisory metadata on structural advice, and never call a demonstrated defect advisory because a shared helper could fix it.
@@ -283,6 +286,7 @@ parent reads it and drops or downgrades it on these grounds, saying so:
   otherwise is dropped with the pointer.
 - **On record.** A class \`docs/review-policy.md\` rules below the floor is a note,
   named by its ruling.
+- **Concrete-harm bar.** ${CONCRETE_HARM_BAR}
 Independent agreement between reviewers is the strongest signal (the
 \`MULTI-SPECIALIST CONFIRMED\` boost records it). A reviewer that
 returned \`NO FINDINGS\` was right until a traced defect says otherwise.
@@ -304,9 +308,9 @@ the header's N is X + Y, so advisory findings never add to it:
 \`quality_score = max(0, 10 - (critical_count * 2 + informational_count * 0.5))\`
 Cap at 10 and retain for ${persistRef}. These are not final unresolved-defect totals.
 Print only this block: the stage 7 activity object and \`test_stub\` bodies are log and Fix-First data.
-Validated \`"advisory": true\` findings from any source are excluded from score,
-header, unresolved-defect totals and clean-status blockers. Show them separately;
-they remain ASK-only, never auto-applied. Real defects follow normal Fix-First.
+Validated \`"advisory": true\` findings and optional nits from any source are excluded from score,
+header, unresolved-defect totals and clean-status blockers. Show them separately as note-only
+(never auto-applied, never interactive ASK, never a blocker or Pass-2 trigger). Real defects follow normal Fix-First.
 
 \`\`\`
 SPECIALIST REVIEW: N findings (X critical, Y informational) from Z specialists
@@ -350,7 +354,7 @@ Send these findings to ${fixFirstRef} alongside ${critPassRef}.
 Consolidate equivalent shared-code advice under the core proposal, retaining all
 sources and counting overlapping savings once. Keep actual specialist stats;
 core-only advice must not create a specialist dispatch or finding.
-Normal AUTO-FIX/ASK rules apply, with advice ASK-only. Missing coverage still blocks
+Normal AUTO-FIX/ASK rules apply to real defects; advice and optional nits stay note-only (never auto-edited or ASK-prompted). Missing coverage still blocks
 completion. Advice never permits edits while readers are active or replaces a required review.`;
 }
 
@@ -372,7 +376,7 @@ The ${isShip ? 'Red Team' : 'cross-cutting defensive'} subagent receives:
 Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are an independent cross-cutting defensive code reviewer. The code has already been reviewed by N specialists
 who found the following issues: {merged findings summary}. Your job is to find what they
 MISSED. Read the checklist at ${isShip ? '{red-team checklist path}' : '{cross-cutting checklist path}'}, list changed files with \`${diffBase(ctx)} && git diff --name-status "$DIFF_BASE"${ctx.skillName === 'ship' ? '<list-exclude>' : ''}\`, read them as that fixture handling says, and look for gaps.
-Output findings as JSON objects (same schema as the specialists), or \`NO FINDINGS\` alone, the expected result when they missed nothing. Focus on cross-cutting
+Output findings as JSON objects (same schema as the specialists), or \`NO FINDINGS\` alone, the expected result when they missed nothing. ${CONCRETE_HARM_BAR} Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."
 
