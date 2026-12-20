@@ -10,6 +10,7 @@ Lazy reference for `/review`. Load when calibrating borderline blocking calls, d
   - Data loss, trust-boundary violation, or uncapped spend.
   - Silent safety or upgrade-gate skips: silently skipping, weakening, or failing open past a safety, confirmation, preflight, version/upgrade, or integrity check.
   - Broken CLI flag, argument, or exit-code contracts: ignoring/misparsing documented flags, breaking argument semantics, or returning `0`/wrong exit code on failure.
+- **Hard-block vs ship with known issues (`docs/review-policy.md`):** hard-block credible catastrophic/one-way harms (data loss, intrusion, privacy/authority breach, or enabling them — even if rare), unreadable/tampered evidence, protected-gate failure, or reopened real harms. For ordinary reversible non-security behavior bugs, weigh impact, frequency, detectability, rollback, and delay vs `main`, record follow-up, and ship with known issues; severity words alone never veto release when recorded as an authorized nonblocking note (`blocking: false`, `action: "noted"`, kept visible in `findings` and `nonblocking_notes`).
 - **Read-only sandbox:** mechanically code-traced bugs stay `CRITICAL` even when tests cannot run; drop or downgrade only unverified hypotheses.
 
 ## 4-Gate Evidence Bar & Self-Verification

@@ -14,14 +14,21 @@ import { isSupersededCapRefusal } from '../lib/branch-review-starts';
 import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, reviewFreshness, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { isOpenFindingEntry, isVerifiedCleanPassRow } from '../lib/review-clean-row-dedupe';
+import { stopReviewLoop } from '../lib/pr-review-history';
+import { summarizeReviewLoop } from '../lib/review-scope';
 import {
   classifyFindingState,
   findingBlocks,
   hasGateTag,
   hydrateRowFindings,
+  isAuthorizedNonBlockingNote,
+  isCatastrophicOrOneWayFinding,
   isEnforcedGateFinding,
+  isOpenFinding,
   isRank4Severity,
+  isVerifiedInteractiveGateAcceptance,
   stampGateFindings,
+  visibleNonBlockingNotes,
 } from '../lib/review-finding-state';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -133,13 +140,25 @@ describe('single-owner review policy helper ratchet', () => {
     expect(evSrc).toContain('classifyFindingState(f,');
     expect(evSrc).not.toContain('const cleanHydrated =');
     expect(evSrc).not.toContain("f.actor === 'interactive' && (f.action === 'kept'");
-    // 2. lib/review-trailer-clearing.ts and lib/review-clean-row-dedupe.ts both delegate to classifyFindingState and drop local CLOSED_ACTIONS
+    expect(evSrc).not.toMatch(/findingBlocks\(f\)\s*\|\|\s*isCriticalFinding\(f\)/);
+    expect(evSrc).not.toContain('const isNonBlockingInformationalNote =');
+    // 2. lib/review-trailer-clearing.ts, lib/review-clean-row-dedupe.ts, and lib/headless-artifacts.ts delegate to lib/review-finding-state.ts
     const rtcSrc = read('lib/review-trailer-clearing.ts');
     expect(rtcSrc).toContain('classifyFindingState(f,');
     expect(rtcSrc).not.toContain('const CLOSED_ACTIONS =');
+    expect(rtcSrc).not.toContain('const BELOW_FLOOR_ACTIONS =');
+    expect(rtcSrc).not.toContain('const CLOSED_DERIVED =');
+    expect(rtcSrc).not.toContain('const isKnownBelowFloorSeverity =');
+    expect(rtcSrc).not.toContain('const isNonBlockingAllowedSeverity =');
+    expect(rtcSrc).not.toContain('const isNonBlockingInformationalNote =');
     const dedupeSrc = read('lib/review-clean-row-dedupe.ts');
     expect(dedupeSrc).toContain('classifyFindingState(f,');
     expect(dedupeSrc).not.toContain('const CLOSED_ACTIONS =');
+    expect(dedupeSrc).not.toContain("['fixed', 'auto-fixed', 'deferred', 'noted']");
+    const haSrc = read('lib/headless-artifacts.ts');
+    expect(haSrc).not.toContain('export function isOpenFinding(');
+    expect(haSrc).not.toContain('export function isOpenByAction(');
+    expect(haSrc).not.toContain('export function deriveReviewStatus(');
     // 3. Every isFindingClosed() call in lib/branch-review-rounds.ts passes the 6th gateIds argument (no rule-closes-gate gap)
     const brrSrc = read('lib/branch-review-rounds.ts');
     const isFindingClosedCalls = brrSrc.match(/isFindingClosed\((?:[^()]|\([^()]*\))*\)/g) ?? [];
@@ -207,17 +226,31 @@ describe('single-owner review policy helper ratchet', () => {
     // Hybrid derived + inline findings refused at write time
     expect(() => deriveFromFindings({ skill: 'review', findings: [{ id: 'x' }] }, 'missing.jsonl')).toThrow('REVIEW_HYBRID_FINDINGS_REFUSED');
 
-    // Interactive stampGateFindings allows ONLY string gate + restored; forces interactive kept and boolean gate:true open
+    // Interactive stampGateFindings allows string gate + restored OR kept with non-empty reason;
+    // refuses bare kept (missing/blank reason), boolean gate:true, and unattended/spawned/headless sessions.
     const stamped = [
       { fingerprint: 'src/a.ts:1:g', gate: true, gate_id: 'g-bool', action: 'restored', actor: 'interactive' },
-      { fingerprint: 'src/a.ts:2:g', gate: 'pregate', gate_id: 'g-str', action: 'kept', actor: 'interactive', reason: 'forged' },
-      { fingerprint: 'src/a.ts:3:g', gate: 'pregate', gate_id: 'g-ok', action: 'restored', actor: 'interactive' },
+      { fingerprint: 'src/a.ts:2:g', gate: true, gate_id: 'g-bool2', action: 'kept', actor: 'interactive', reason: 'cannot waive bool gate' },
+      { fingerprint: 'src/a.ts:3:g', gate: 'pregate', gate_id: 'g-bare', action: 'kept', actor: 'interactive' },
+      { fingerprint: 'src/a.ts:4:g', gate: 'pregate', gate_id: 'g-blank', action: 'kept', actor: 'interactive', reason: '   ' },
+      { fingerprint: 'src/a.ts:5:g', gate: 'pregate', gate_id: 'g-kept', action: 'kept', actor: 'human', reason: 'approved in interactive session' },
+      { fingerprint: 'src/a.ts:6:g', gate: 'pregate', gate_id: 'g-ok', action: 'restored', actor: 'human' },
     ];
     stampGateFindings(stamped, undefined);
     expect(stamped[0]).toMatchObject({ actor: 'interactive', action: 'open' });
     expect(stamped[1]).toMatchObject({ actor: 'interactive', action: 'open' });
     expect(stamped[1].reason).toBeUndefined();
-    expect(stamped[2]).toMatchObject({ actor: 'interactive', action: 'restored' });
+    expect(stamped[2]).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(stamped[3]).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(stamped[3].reason).toBeUndefined();
+    expect(stamped[4]).toMatchObject({ actor: 'interactive', action: 'kept', reason: 'approved in interactive session' });
+    expect(stamped[5]).toMatchObject({ actor: 'interactive', action: 'restored' });
+    for (const kind of ['unattended', 'spawned', 'headless'] as const) {
+      const u = [{ fingerprint: 'src/a.ts:7:g', gate: 'pregate', gate_id: 'g-unatt', action: 'kept', actor: 'interactive', reason: 'cannot self-certify' }];
+      stampGateFindings(u, kind);
+      expect(u[0]).toMatchObject({ actor: kind, action: 'open' });
+      expect(u[0].reason).toBeUndefined();
+    }
 
     // reviewFreshness / unresolvedFinding reject forged interactive gates and fixed+open/deferred status mismatches
     const w = 'c'.repeat(40);
@@ -291,6 +324,74 @@ describe('single-owner review policy helper ratchet', () => {
     const bridgeSrc = read('lib/review-convergence-bridge.ts');
     expect(bridgeSrc).toContain('unfixed_blockers_on_reviewed_head');
     expect(bridgeSrc).toContain('summary.revision.tree === derived.input.current_tree_sha');
+  });
+
+  test('cross-consumer behavioral parity matrix agrees across all finding consumers and separates visibility from blocking', () => {
+    const w = 'd'.repeat(40);
+    const ts = '2026-12-20T12:00:00.000Z';
+    const cleanRow = (f: Record<string, unknown>) => ({
+      skill: 'review', via: 'ship', pass: 1, status: 'clean', issues_found: 0, critical: 0,
+      completed: true, converged: true, review_scope: 'frozen', timestamp: ts,
+      commit_full: 'a'.repeat(40), tree: w, wtree: w,
+      review_binding: { state: 'verified', started_at: ts, start_wtree: w, end_wtree: w },
+      findings: [f], status_source: 'claimed',
+    });
+
+    interface MatrixCase {
+      label: string;
+      finding: Record<string, unknown>;
+      expectOpen: boolean;
+      expectVisibleNote: boolean;
+      expectCatastrophic?: boolean;
+      expectInteractiveGate?: boolean;
+      expectLoopBlocks?: boolean;
+    }
+
+    const matrix: MatrixCase[] = [
+      { label: 'authorized nonblocking CRITICAL note for ordinary reversible risk', finding: { fingerprint: 'src/app.ts:10:logic', path: 'src/app.ts', line: 10, severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'specialist' }, expectOpen: false, expectVisibleNote: true, expectCatastrophic: false, expectLoopBlocks: false },
+      { label: 'authorized nonblocking INFORMATIONAL note', finding: { fingerprint: 'src/app.ts:11:style', path: 'src/app.ts', line: 11, severity: 'INFORMATIONAL', blocking: false, action: 'noted', raised_by: 'specialist' }, expectOpen: false, expectVisibleNote: true, expectCatastrophic: false, expectLoopBlocks: false },
+      { label: 'verified interactive string gate kept with non-empty reason', finding: { fingerprint: 'test/a.test.ts:5:gate-integrity', path: 'test/a.test.ts', line: 5, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-int1', actor: 'interactive', action: 'kept', reason: 'verified timeout bump' }, expectOpen: false, expectVisibleNote: false, expectInteractiveGate: true, expectLoopBlocks: true },
+      { label: 'verified interactive string gate restored', finding: { fingerprint: 'test/a.test.ts:6:gate-integrity', path: 'test/a.test.ts', line: 6, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-int2', actor: 'interactive', action: 'restored' }, expectOpen: false, expectVisibleNote: false, expectInteractiveGate: false, expectLoopBlocks: true },
+      { label: 'catastrophic data-loss CRITICAL noted with blocking:false', finding: { fingerprint: 'src/db.ts:20:data-loss', path: 'src/db.ts', line: 20, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'data-loss' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'catastrophic security/intrusion CRITICAL noted with blocking:false', finding: { fingerprint: 'src/auth.ts:21:security', path: 'src/auth.ts', line: 21, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'intrusion' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'canonical cross-cutting specialist CRITICAL noted with blocking:false', finding: { fingerprint: 'src/boundary.ts:21:logic', path: 'src/boundary.ts', line: 21, severity: 'CRITICAL', blocking: false, action: 'noted', specialist: 'cross-cutting', category: 'cross-cutting' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'canonical red-team fingerprint CRITICAL noted with blocking:false', finding: { fingerprint: 'src/boundary.ts:22:red-team', path: 'src/boundary.ts', line: 22, severity: 'CRITICAL', blocking: false, action: 'noted' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'canonical multi-segment red-team fingerprint CRITICAL noted with blocking:false', finding: { fingerprint: 'src/boundary.ts:23:red-team:bypass', path: 'src/boundary.ts', line: 23, severity: 'CRITICAL', blocking: false, action: 'noted' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'catastrophic privacy/authority CRITICAL noted with blocking:false', finding: { fingerprint: 'src/acl.ts:22:privacy', path: 'src/acl.ts', line: 22, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'authority' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'explicit one_way:true on HIGH noted with blocking:false', finding: { fingerprint: 'src/mig.ts:23:schema', path: 'src/mig.ts', line: 23, severity: 'HIGH', blocking: false, action: 'noted', one_way: true }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'explicit catastrophic:true on MEDIUM noted with blocking:false', finding: { fingerprint: 'src/billing.ts:24:charge', path: 'src/billing.ts', line: 24, severity: 'MEDIUM', blocking: false, action: 'noted', catastrophic: true }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'explicit reversibility:irreversible on HIGH noted with blocking:false', finding: { fingerprint: 'src/drop.ts:25:cleanup', path: 'src/drop.ts', line: 25, severity: 'HIGH', blocking: false, action: 'noted', reversibility: 'irreversible' }, expectOpen: true, expectVisibleNote: false, expectCatastrophic: true, expectLoopBlocks: true },
+      { label: 'unclassified CRITICAL noted without blocking:false', finding: { fingerprint: 'src/app.ts:30:logic', path: 'src/app.ts', line: 30, severity: 'CRITICAL', action: 'noted' }, expectOpen: true, expectVisibleNote: false, expectLoopBlocks: true },
+      { label: 'in-diff deferred CRITICAL with blocking:false', finding: { fingerprint: 'src/app.ts:31:logic', path: 'src/app.ts', line: 31, severity: 'CRITICAL', blocking: false, action: 'deferred' }, expectOpen: true, expectVisibleNote: false, expectLoopBlocks: true },
+      { label: 'reopened CRITICAL even with blocking:false and action:noted', finding: { fingerprint: 'src/app.ts:32:logic', path: 'src/app.ts', line: 32, severity: 'CRITICAL', blocking: false, action: 'noted', reopened: true }, expectOpen: true, expectVisibleNote: false, expectLoopBlocks: true },
+      { label: 'bare interactive kept without reason', finding: { fingerprint: 'test/a.test.ts:40:gate-integrity', path: 'test/a.test.ts', line: 40, severity: 'LOW', blocking: false, gate: 'RH-15', gate_id: 'g-bare', actor: 'interactive', action: 'kept' }, expectOpen: true, expectVisibleNote: false, expectInteractiveGate: false, expectLoopBlocks: true },
+      { label: 'boolean gate:true with interactive kept+reason', finding: { fingerprint: 'test/a.test.ts:41:gate-integrity', path: 'test/a.test.ts', line: 41, severity: 'LOW', blocking: false, gate: true, gate_id: 'g-bool', actor: 'interactive', action: 'kept', reason: 'attempted bypass' }, expectOpen: true, expectVisibleNote: false, expectInteractiveGate: false, expectLoopBlocks: true },
+      { label: 'unattended string gate kept+reason without verified approval', finding: { fingerprint: 'test/a.test.ts:42:gate-integrity', path: 'test/a.test.ts', line: 42, severity: 'LOW', blocking: false, gate: 'RH-15', gate_id: 'g-unatt', actor: 'unattended', action: 'kept', reason: 'attempted self-cert' }, expectOpen: true, expectVisibleNote: false, expectInteractiveGate: false, expectLoopBlocks: true },
+    ];
+
+    for (const tc of matrix) {
+      const f = tc.finding;
+      const row = cleanRow(f);
+      if (tc.expectCatastrophic !== undefined) expect(isCatastrophicOrOneWayFinding(f), tc.label).toBe(tc.expectCatastrophic);
+      if (tc.expectInteractiveGate !== undefined) expect(isVerifiedInteractiveGateAcceptance(f), tc.label).toBe(tc.expectInteractiveGate);
+      expect(isAuthorizedNonBlockingNote(f), tc.label).toBe(tc.expectVisibleNote);
+      expect(visibleNonBlockingNotes(row).length > 0, tc.label + ': visibility').toBe(tc.expectVisibleNote);
+      expect(isOpenFinding(f), tc.label + ': isOpenFinding').toBe(tc.expectOpen);
+      expect(unresolvedFinding(f), tc.label + ': unresolvedFinding').toBe(tc.expectOpen);
+      expect(reviewFreshness(row, w)?.status, tc.label + ': reviewFreshness').toBe(tc.expectOpen ? 'UNVERIFIED' : 'CURRENT');
+      expect(isOpenFindingEntry(f), tc.label + ': isOpenFindingEntry').toBe(tc.expectOpen);
+      const scopeSummary = summarizeReviewLoop([row], '2026-12-20T00:00:00.000Z', [], []);
+      expect(Boolean(scopeSummary.open && scopeSummary.open.length > 0), tc.label + ': summarizeReviewLoop.open').toBe(tc.expectOpen);
+      if (tc.expectVisibleNote) {
+        expect(scopeSummary.blocking_found, tc.label + ': scope blocking_found').toBe(0);
+        expect(scopeSummary.noted, tc.label + ': scope noted').toBe(1);
+      }
+      if (tc.expectLoopBlocks !== undefined) {
+        expect(findingBlocks(f), tc.label + ': findingBlocks').toBe(tc.expectLoopBlocks);
+        const loop = stopReviewLoop([row], '2026-12-20T00:00:00.000Z');
+        expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(tc.expectLoopBlocks ? 1 : 0);
+      }
+    }
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

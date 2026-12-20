@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readJsonl } from './headless-artifacts';
-import { classifyFindingState, findingBlocks, hydrateRowFindings, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 
@@ -90,13 +90,14 @@ export function resolveSafeFile(file: string, runDirReal?: string): string | nul
 
 export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean {
   if (!f || typeof f !== 'object') return true;
-  if (isGateFinding(f)) return true;
   const cs = classifyFindingState(f, { mode: 'disposition' });
+  if (isGateFinding(f)) return !hasGateTag(f) || fromHydratedDerived || cs.isOpen;
   if (cs.isReopened || cs.isReg) return true;
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
   const fst = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   if (act === 'open') return true;
+  if (isAuthorizedNonBlockingNote(f)) return false;
   if (f.blocking === false && f.severity !== undefined && f.severity !== null) {
     const r = rank(f.severity);
     if (r === null || r >= 4) return true;
@@ -120,6 +121,8 @@ function isZeroBlockerDiskRow(f: unknown): f is Row {
   if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
   const rec = f as Row, fAct = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : '';
   if (isReopenedFinding(rec) || isGateFinding(rec) || rec.blocking === true || fAct === 'open') return false;
+  if (isAuthorizedNonBlockingNote(rec)) return true;
+  if (isCatastrophicOrOneWayFinding(rec)) return false;
   const r = rank(rec.severity);
   return r !== null && r < 4;
 }
@@ -361,9 +364,7 @@ function mergeConsistentVerifiedCleanGroup(group: readonly Row[], runDirReal?: s
     if (!chosenBase || (unmatchedDerived.length > 0 && canonicalFindings.length === 0)) return null;
     const closedDerived = unmatchedDerived.map(f => {
       const { status: _s, disposition: rawDisp, ...rest } = f;
-      const dTok = typeof rawDisp === 'string' ? rawDisp.trim().toLowerCase() : '';
-      const act = typeof f.action === 'string' && f.action !== 'open' ? f.action : (['fixed', 'auto-fixed', 'deferred', 'noted'].includes(dTok) ? dTok : 'noted');
-      return { ...rest, blocking: false, action: act };
+      return { ...rest, blocking: false, action: normalizeDerivedClosedAction(f.action, rawDisp) };
     });
     const merged = { ...chosenBase, ...(outsideVoice !== undefined ? { outside_voice: outsideVoice } : {}), findings: [...canonicalFindings, ...closedDerived] };
     return isVerifiedCleanPassRow(merged, runDirReal) ? merged : null;

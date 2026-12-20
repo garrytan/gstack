@@ -11,7 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
-import { findingBlocks, isEnforcedGateFinding } from './review-finding-state';
+import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
@@ -596,7 +596,7 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const blocksNow = findingBlocks(f);
       const blocks = classified
         ? blocksNow
-        : (prior?.classified && !isEnforcedGateFinding(f) ? prior.blocks : (!!prior?.blocks || blocksNow));
+        : (prior?.classified && !isEnforcedGateFinding(f) && !isCatastrophicOrOneWayFinding(f) && !isReopenedFinding(f) ? prior.blocks : (!!prior?.blocks || blocksNow));
       seen.set(id, { classified: classified || !!prior?.classified, blocks });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);
