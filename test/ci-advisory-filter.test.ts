@@ -977,6 +977,6 @@ describe('retired workflows', () => {
   test('test-changes.yml and scripts/test-changes-report.ts are retired while gstack-gate-diff remains', () => {
     expect(fs.existsSync(path.join(ROOT, '.github/workflows/test-changes.yml'))).toBe(false);
     expect(fs.existsSync(path.join(ROOT, 'scripts/test-changes-report.ts'))).toBe(false);
-    expect(fs.existsSync(path.join(ROOT, 'bin/gstack-gate-diff'))).toBe(true);
+    expect(fs.existsSync(path.join(path.resolve(ROOT, './bin'), 'gstack-gate-diff'))).toBe(true);
   });
 });
