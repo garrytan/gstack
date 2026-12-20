@@ -532,24 +532,15 @@ audit trail, leaving User Challenges for its final gate.
 Complete these checks before the complexity decision in B. Do not apply scope
 changes or write findings into the plan yet.
 
-- **What already solves each sub-problem?** Inspect helpers, libraries, callers and reusable outputs: behavior and dependency/deployment boundaries. Cite authored sources; label proposed callers with their motivating plan requirement and assumptions.
-- **What minimum changes achieve the goal?** Flag work deferrable without blocking it; challenge scope creep.
-- **Complexity check:** Count the selected work, not files read only as evidence:
-  for a plan, its proposed changed files and new classes/services; for a diff,
-  changed files and classes/services introduced by that diff; for a file/directory,
-  files in that selected scope and any explicitly proposed new classes/services.
-  Count each once, label estimates, and seek fewer moving parts. Use these counts in B.
+- **What already solves each sub-problem?** Inspect helpers, libraries, callers, and boundaries; cite sources and caller requirements.
+- **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work (keep ambition, real requirements, safety, tests, approvals). Prefer one source of truth instead of sync, model valid states instead of flag combinations, remove unnecessary dependency before retry logic, and record events instead of reconstructing history.
+- **Complexity check:** Count selected work, not evidence files: changed/proposed files and new classes/services once (label estimates; fewest moving parts). Use these counts in B.
 - **Search check:** Check established matching repo precedent first: when the repo already has a proven matching pattern, library, or convention that fits current requirements, security, and scale, reuse it and skip rote external web searches. For new, uncertain, risky, or stale-precedent choices (unfamiliar domains/protocols, new dependencies, concurrency/infrastructure/security/performance unknowns, or architectural departures), run one read-only Aside request (using the "Web research runs in Aside" blocks above):
-   `{framework} {pattern} built-in, {pattern} best practice {current year}, and {framework} {pattern} pitfalls. Reply with up to 8 bullets, each with its source URL.`
-   If Aside is unavailable, use host WebSearch; with neither, skip and note: "Search unavailable — proceeding with in-distribution knowledge only." Prefer available built-ins; label recommendations **[Layer 1]**, **[Layer 2]**, **[Layer 3]** or **[EUREKA]** per Search Before Building and justify departures.
-- **TODOS cross-reference:** Read existing `TODOS.md`: what blocks this plan,
-   fits this PR without expanding scope, or needs a new TODO?
-
-- **Completeness check:** Full tests, edges and errors cost 10-100x less with AI.
-   Prefer completeness when a shortcut saves only CC+gstack minutes. Boil the ocean.
-
-- **Distribution check:** For new artifacts, verify build/publish CI/CD, target
-   OS/architectures and download/install channels. Put deferrals in "NOT in scope".
+  `{framework} {pattern} built-in, {pattern} best practice {current year}, and {framework} {pattern} pitfalls. Reply with up to 8 bullets, each with its source URL.`
+  Fallback: host WebSearch; with neither, note "Search unavailable — proceeding with in-distribution knowledge only." Prefer built-ins; label **[Layer 1]**/**[Layer 2]**/**[Layer 3]**/**[EUREKA]** (Search Before Building) and justify departures.
+- **TODOS cross-reference:** Read `TODOS.md`: what blocks this plan or fits without expanding scope? Zero new TODOs is valid; do not manufacture follow-ups.
+- **Completeness check:** Full tests, edges, and errors cost minutes with CC+gstack; boil the requirement (full coverage), not the mechanism.
+- **Distribution check:** Verify build/publish, OS/arch, and install channels for new artifacts; deferrals go in "NOT in scope".
 
 **Reality rows (required):** run `~/.claude/skills/gstack/bin/gstack-plan-reality rows --phase eng` and work its
 rows (tier 1 always, never `n/a`: premise-table, already-done, surface-check, binding-decisions, numbers, deferred-asks, pr-count; tier 2 by detected scope, `--scope <csv>`).
