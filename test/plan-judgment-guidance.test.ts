@@ -175,13 +175,21 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
     const eng = read('plan-eng-review/sections/review-sections.md');
     const ceo = read('plan-ceo-review/sections/review-sections.md');
 
-    // Control 1: restoring legacy per-TODO mandate fails
+    // Control 1a: dropping explicit zero-TODO validity clause fails its own guard
     expect(() =>
       validateEngReviewJudgmentContract(
-        eng.replace('Zero TODOs (`None`) is a completely valid outcome.', 'Never batch TODOs or silently skip them.'),
+        eng.replace('Zero TODOs (`None`) is a completely valid outcome.', 'Propose every possible follow-up.'),
+        'mutated-no-zero-todo',
+      ),
+    ).toThrow(/missing explicit zero-TODO/);
+
+    // Control 1b: restoring legacy per-TODO mandate fails without touching zero-TODO validity
+    expect(() =>
+      validateEngReviewJudgmentContract(
+        eng + '\nNever batch TODOs or silently skip them.',
         'mutated-legacy-todo',
       ),
-    ).toThrow();
+    ).toThrow(/legacy one-question-per-TODO mandate/);
 
     // Control 2: dropping consequential delivery semantics escalation fails
     expect(() =>
@@ -189,7 +197,7 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
         eng.replace('**Ask on consequential delivery semantics:**', ''),
         'mutated-no-delivery-semantics',
       ),
-    ).toThrow();
+    ).toThrow(/consequential delivery semantics escalation missing from Sections 1-4/);
 
     // Control 3: dropping headless /autoplan decision-ledger routing fails
     expect(() =>
@@ -200,15 +208,15 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
         ),
         'mutated-autoplan-auq-leak',
       ),
-    ).toThrow();
+    ).toThrow(/missing headless \/autoplan decision-ledger routing/);
 
-    // Control 4: dropping precedent-first rule in eng Search check fails
+    // Control 4: dropping precedent-first sentence only in eng Search check fails its own guard
     expect(() =>
       validateEngReviewJudgmentContract(
-        eng.replace(/Check established matching repo precedent first:[^\n]+/, 'Always run external web search first.'),
+        eng.replace(/Check established matching repo precedent first:[^.]+\./, 'Always run external web search first.'),
         'mutated-eng-no-precedent',
       ),
-    ).toThrow();
+    ).toThrow(/missing precedent-first rule in Scope Challenge Search check/);
 
     // Control 5: dropping external research retention in eng Search check fails
     expect(() =>
@@ -216,15 +224,15 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
         eng.replace('For new, uncertain, risky, or stale-precedent choices', 'Never run external research'),
         'mutated-eng-no-external',
       ),
-    ).toThrow();
+    ).toThrow(/missing external research retention for new\/uncertain\/risky choices/);
 
-    // Control 6: dropping precedent-first rule in CEO Landscape Check fails
+    // Control 6: dropping precedent-first sentence only in CEO Landscape Check fails
     expect(() =>
       validateCeoLandscapeContract(
         ceo.replace(/For internal or incremental changes[^.]+\./, ''),
         'mutated-ceo-no-precedent',
       ),
-    ).toThrow();
+    ).toThrow(/missing precedent-first rule in Landscape Check/);
 
     // Control 7: dropping external research retention in CEO Landscape Check fails
     expect(() =>
@@ -232,7 +240,7 @@ describe('Plan judgment guidance: speculative TODO cuts & precedent-first resear
         ceo.replace('For new product spaces, competitive strategy, unfamiliar domains, new external dependencies, or uncertain, risky, or stale-precedent choices, run read-only Aside queries', ''),
         'mutated-ceo-no-external',
       ),
-    ).toThrow();
+    ).toThrow(/missing external research retention in Landscape Check/);
   });
 
   test('scope guard: plan-eng-review SKILL.md skeleton stays untouched and within Core-10 body budget', () => {
