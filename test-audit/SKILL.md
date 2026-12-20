@@ -110,14 +110,7 @@ Retirement card, complete before any edit: `test`, `detects`, `non_test_callers`
 
 ## Stateful test guidance (advisory — no new gate)
 
-For stateful code (locks, leases, queues, retries, caches, persistence), define
-externally observable invariants and a small independent code-level reference
-model before patching or rewriting tests. Run deterministic virtual-time
-interleavings for (a) conflict + expiry, (b) cancellation + retries, (c)
-starvation under continuous traffic, and (d) restart recovery as applicable.
-Minimize failing traces into permanent regression tests (red on broken, green on
-fix). On the first repeat failure class (same invariant failing after a fix),
-stop spot fixes and switch to reference-model comparison.
+Alongside normal local test-value inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (`file:line`), interrupt at each handoff to check what survives and what resumes, and require executable evidence before deleting safeguards, recovery paths, or their tests. When handoff interleavings compose, define externally observable invariants and a small independent code-level reference model before patching or rewriting tests. Run deterministic virtual-time interleavings for (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Minimize failing traces into permanent regression tests (red on broken, green on fix). On the first repeat failure class (same invariant failing after a fix), stop spot fixes and switch to reference-model comparison.
 
 ## Step 1: Scope and seeds
 
