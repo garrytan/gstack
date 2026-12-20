@@ -27,8 +27,7 @@ Which channel an install gets:
   `~/.gstack/.last-setup-version` or `~/.gstack/config.yaml`) records `update_channel: stable` and prints
   `Update channel: stable (new install)` with the command that switches. When
   `GSTACK_UPDATE_CHANNEL` is set during that first setup, its value is
-  recorded instead, and a Capy machine (`CAPY_MACHINE_CONFIG` or
-  `~/.capy/system`) records `main`. The clone starts at main's latest
+  recorded instead. The clone starts at main's latest
   commit; since nothing moves a checkout backwards, a new stable install runs
   that build until the next cut passes it, then follows releases.
 - **A contributor checkout follows `main`.** That first setup records nothing,
@@ -45,12 +44,13 @@ Which channel an install gets:
   install that has lived at main's head and switched to stable would sit
   still until the next cut passes its version; switching is one command for
   anyone who wants it, never a silent change.
-- **Capy crew machines follow `main`.** `bin/gstack-capy-session` sets
-  `GSTACK_UPDATE_CHANNEL=main` for everything a session start runs (the
+- **Capy machines default to `stable`.** `capy/skill/gstack/scripts/install.sh`
+  (from wrapper revision 6) and `bin/gstack-capy-session` default
+  `GSTACK_UPDATE_CHANNEL=stable` for everything a session start runs (the
   self-upgrade, `./setup`, the installer) unless the variable already names a
-  channel, so a fresh Capy machine records `main` and an existing one follows
-  main whatever its own config says. `GSTACK_UPDATE_CHANNEL=stable` in the
-  session's environment follows the release instead.
+  channel, falling back to `main` when `origin/stable` does not exist or sits
+  below the supported minimum. Pass `GSTACK_UPDATE_CHANNEL=main` in the
+  session's environment to follow every merge on `main` instead.
 
 `GSTACK_UPDATE_CHANNEL=stable|main` overrides the key for one command. The resolution lives in one helper,
 `bin/gstack-update-channel.sh`, used by:
@@ -66,10 +66,12 @@ Which channel an install gets:
   ref (`UPSTREAM_REF=origin/stable` in the skill's output) and say which channel
   they followed.
 - `capy/skill/gstack/scripts/install.sh`, the Capy skill's installer: from
-  wrapper revision 5 a fresh clone or a floor upgrade follows `stable` only when
-  `GSTACK_UPDATE_CHANNEL=stable` and `stable` meets the support floor, and
-  follows main otherwise (revision 4 also followed the machine's own channel).
-  `--revision` still pins an exact commit.
+  wrapper revision 6 a fresh clone, existing checkout, or floor upgrade
+  defaults to published `stable` whenever `origin/stable` exists and meets the
+  support floor (falling back to `main` otherwise), and honors
+  `GSTACK_UPDATE_CHANNEL=main` to follow every merge (revision 5 defaulted to
+  `main`; revision 4 also followed the machine's own channel). `--revision`
+  still pins an exact commit.
 
 Two edge cases are handled on purpose:
 

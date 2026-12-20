@@ -1,6 +1,3 @@
-### Changed
-- Slim `capy/skill/gstack/SKILL.md` from 26,548 B to 15,539 B (-41.5%) by removing hardcoded model IDs, internal ticket references, and duplicated approval/brief prose already owned by `capy/skill/gstack/captain.md`, `bin/gstack-skill-start`, and `docs/model-policy.md`.
-- Align `capy/skill/gstack/scripts/install.sh` to default `GSTACK_UPDATE_CHANNEL` to published `stable` (falling back to `main` when `stable` is absent or below the supported minimum from `origin`'s default branch; pass `GSTACK_UPDATE_CHANNEL=main` to follow every merge).
-
-### Fixed
-- Remove retired crew-share routing and stale external-intake wording from `captain/SKILL.md.tmpl` (regenerating `captain/SKILL.md` and `docs/context-bill.md`), `crew/docs/captain.md`, `docs/unattended.md`, and `crew/docs/troubleshooting.md`, and narrow the `capy-asks` runtime assertion in `test/budget-prompting-guidance.test.ts` to the emitted `capy-asks` block.
+- Slim `capy/skill/gstack/SKILL.md` from 26,216 B to 15,610 B (-40.5%), removing hardcoded model IDs and prose duplicated from `capy/skill/gstack/captain.md` and `bin/gstack-skill-start`.
+- Align `capy/skill/gstack/scripts/install.sh` (wrapper 6), `bin/gstack-capy-session`, and `bin/gstack-update-channel.sh` to default Capy installs to published `stable` (falling back to `main` when `origin/stable` is absent or below `GSTACK_MIN_REVISION`, with `GSTACK_UPDATE_CHANNEL=main` to follow every merge) and fix shallow-head, `--check`, fallback, and staleness edge cases.
+- Clean stale Capy cap/routing wording in `captain/SKILL.md.tmpl` (regenerated `captain/SKILL.md` and `docs/context-bill.md`), `crew/docs/captain.md`, `docs/unattended.md`, and `crew/docs/troubleshooting.md`, plus align channel docs (`docs/capy-install.md`, `docs/releases.md`, `docs/install.md`).

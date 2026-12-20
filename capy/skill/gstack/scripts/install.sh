@@ -23,7 +23,9 @@
 #   else main. On stable, a fresh clone checks out origin's stable branch and
 #   the floor fast-forward goes to stable, each only when stable exists and
 #   meets the supported minimum; otherwise main, as before. --revision wins.
-#   From revision 5, GSTACK_UPDATE_CHANNEL defaults to stable so fresh clones
+#   From revision 5, the checkout's channel was dropped from the choice so a
+#   Capy machine followed main unless GSTACK_UPDATE_CHANNEL=stable.
+#   From revision 6, GSTACK_UPDATE_CHANNEL defaults to stable so fresh clones
 #   and existing checkouts follow the published stable branch when it exists and
 #   meets the supported minimum (falling back to main otherwise); pass
 #   GSTACK_UPDATE_CHANNEL=main to follow every merge on main regardless of the
@@ -43,14 +45,14 @@
 # GSTACK_UPDATE_CHANNEL=stable|main (default stable, following the published release; pass main to follow every merge).
 set -u
 export GSTACK_UPDATE_CHANNEL="${GSTACK_UPDATE_CHANNEL:-stable}"
-GSTACK_CAPY_WRAPPER=5
+GSTACK_CAPY_WRAPPER=6
 
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 root="${GSTACK_CAPY_ROOT:-$HOME/.local/share/gstack}"
 repo="${GSTACK_CAPY_REPO:-https://github.com/garrytan/gstack.git}"
 echo "gstack-capy-skill: wrapper $GSTACK_CAPY_WRAPPER ($self)"
 
-check=0 skill="" revision="" min_note="" remote_min="" remote_version=""
+check=0 skill="" revision="" default="" min_note="" remote_min="" remote_version=""
 unset GSTACK_CAPY_CLONED
 args=()
 while [ $# -gt 0 ]; do
@@ -101,6 +103,7 @@ support_get() { printf '%s\n' "$1" | sed -n "s/^$2=\([0-9][0-9.]*\)[[:space:]]*\
 # FETCH_FLAG is --depth=1 for a fresh clone only (never --depth into an existing checkout).
 channel_stable() {
   local ver
+  stable_below_min=""
   [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] || return 1
   if ! bounded git -C "$1" fetch --quiet ${3:+"$3"} origin stable 2>/dev/null; then
     echo "gstack-capy-skill: channel stable, but origin has no stable branch yet (or the fetch failed); following main"
@@ -109,6 +112,7 @@ channel_stable() {
   stable_sha=$(git -C "$1" rev-parse FETCH_HEAD) ver=$(git -C "$1" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
   if [ -n "$2" ] && below "${ver:-0}" "$2"; then
     echo "gstack-capy-skill: channel stable is at ${ver:-unknown}, below the supported minimum $2; following main"
+    stable_below_min=1
     return 1
   fi
   echo "gstack-capy-skill: channel stable ${ver:-unknown} (GSTACK_UPDATE_CHANNEL=main follows every merge)"
@@ -139,17 +143,25 @@ if [ ! -f "$root/setup" ]; then
   fi
   remote_min=$(support_get "$(cat "$root/capy/support.env" 2>/dev/null)" GSTACK_MIN_REVISION)
   remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
-  if [ -z "$revision" ] && channel_stable "$root" "$remote_min" --depth=1; then
-    git -C "$root" reset --quiet --hard "$stable_sha" \
-      || { echo "gstack: fail installer — could not check out origin/stable in $root; fix: GSTACK_UPDATE_CHANNEL=main $fix_cmd"; exit 1; }
-    remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
+  default=$(git -C "$root" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  if [ -z "$revision" ] && [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ]; then
+    if channel_stable "$root" "$remote_min" --depth=1; then
+      git -C "$root" reset --quiet --hard "$stable_sha" \
+        || { echo "gstack: fail installer — could not check out origin/stable in $root; fix: GSTACK_UPDATE_CHANNEL=main $fix_cmd"; exit 1; }
+      remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
+    else
+      rm -f "$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)/FETCH_HEAD" 2>/dev/null || true
+      [ -n "${stable_below_min:-}" ] && export GSTACK_UPDATE_CHANNEL=main
+    fi
   fi
   export GSTACK_CAPY_CLONED="$repo"
 else
   # The remote's rules: fetch the default branch into FETCH_HEAD (never --depth
   # into an existing checkout) to read the authoritative supported minimum from
   # capy/support.env. When following the stable channel, switch FETCH_HEAD to
-  # origin/stable if it exists and meets that minimum.
+  # origin/stable if it exists and meets that minimum; otherwise restore the
+  # default-branch FETCH_HEAD atomically and follow main when stable < minimum.
+  git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
   ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
   default=$(printf '%s\n' "$ls_out" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
   has_stable=$(printf '%s\n' "$ls_out" | awk '$2 == "refs/heads/stable" { print $1; exit }')
@@ -159,15 +171,21 @@ else
     remote_min=$(support_get "$support" GSTACK_MIN_REVISION)
     remote_version=$(git -C "$root" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
     if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ -n "$has_stable" ]; then
+      saved_fh=""
+      if [ -n "$git_dir" ] && [ -f "$git_dir/FETCH_HEAD" ]; then
+        saved_fh=$(cat "$git_dir/FETCH_HEAD" 2>/dev/null || true)
+      fi
       if bounded git -C "$root" fetch --quiet origin stable 2>/dev/null; then
         stable_ver=$(git -C "$root" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
         if [ -z "$remote_min" ] || ! below "${stable_ver:-0}" "$remote_min"; then
           remote_version="$stable_ver"
         else
-          bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null || true
+          echo "gstack-capy-skill: channel stable is at ${stable_ver:-unknown}, below the supported minimum $remote_min; following main"
+          [ -n "$saved_fh" ] && printf '%s\n' "$saved_fh" > "$git_dir/FETCH_HEAD"
+          export GSTACK_UPDATE_CHANNEL=main
         fi
       else
-        bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null || true
+        [ -n "$saved_fh" ] && printf '%s\n' "$saved_fh" > "$git_dir/FETCH_HEAD"
       fi
     fi
   else
@@ -218,6 +236,7 @@ if [ ! -x "$session" ]; then
   exit 1
 fi
 export GSTACK_CAPY_WRAPPER_REV="$GSTACK_CAPY_WRAPPER" GSTACK_CAPY_WRAPPER_PATH="$self" GSTACK_CAPY_REMOTE_MIN="${remote_min:-unknown}"
+if [ -n "$default" ]; then export GSTACK_CAPY_DEFAULT_BRANCH="$default"; else unset GSTACK_CAPY_DEFAULT_BRANCH; fi
 if [ -n "$remote_version" ]; then export GSTACK_CAPY_REMOTE_VERSION="$remote_version"; else unset GSTACK_CAPY_REMOTE_VERSION; fi
 [ "$check" -eq 0 ] && export GSTACK_CAPY_LOCK_HELD=1
 if [ "$check" -eq 1 ]; then
