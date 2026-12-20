@@ -1,7 +1,8 @@
 /**
  * Contract test for advisory-only review convergence and rethink guidance across
- * pre-PR and post-PR review docs (review/SKILL.md, ship/SKILL.md,
- * capy/skill/gstack/factory.md, and docs/review-policy.md).
+ * pre-PR and post-PR review docs (docs/review-policy.md,
+ * review/references/blocker-gate.md, review/SKILL.md, ship/SKILL.md, and
+ * capy/skill/gstack/factory.md).
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -26,12 +27,12 @@ function readFlat(rel: string): string {
   return fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\s+/g, ' ');
 }
 
-function validateAdvisoryContract(doc: string): string[] {
+function validateAdvisoryContract(doc: string, opts: { requirePrePr?: boolean } = {}): string[] {
   const errors: string[] = [];
   if (!/advisory/i.test(doc)) errors.push('missing-advisory-marker');
-  if (!/pre-PR/i.test(doc)) errors.push('missing-pre-pr-scope');
+  if (opts.requirePrePr !== false && !/pre-PR/i.test(doc)) errors.push('missing-pre-pr-scope');
   if (!/narrow (?:converging )?rechecks/i.test(doc)) errors.push('missing-narrow-rechecks');
-  if (!/same root cause/i.test(doc) || !/exceptions/i.test(doc) || !/4[–-]6/.test(doc)) {
+  if (!/(?:same|recurring) root cause/i.test(doc) || !/exceptions/i.test(doc) || !/4[–-]6/.test(doc)) {
     errors.push('missing-early-multiplying-exceptions-signal');
   }
   if (!/(?:simplify|rethink)[^.;]*tests/i.test(doc)) errors.push('missing-rethink-keep-tests');
@@ -41,8 +42,8 @@ function validateAdvisoryContract(doc: string): string[] {
 }
 
 describe('advisory review-convergence and rethink guidance contract', () => {
-  test('canonical wording appears verbatim in docs/review-policy.md and generated ship/SKILL.md', () => {
-    for (const rel of ['docs/review-policy.md', 'ship/SKILL.md']) {
+  test('canonical wording appears verbatim in docs/review-policy.md and review/references/blocker-gate.md', () => {
+    for (const rel of ['docs/review-policy.md', 'review/references/blocker-gate.md']) {
       const text = readFlat(rel);
       expect(text, `${rel} missing canonical advisory wording`).toContain(CANONICAL_WORDING);
       expect(validateAdvisoryContract(text), `${rel} contract errors`).toEqual([]);
@@ -56,15 +57,24 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     expect(section).toContain('no round counter, ledger, form, or hard stop');
     expect(section).toContain('never waives the blocking floor or safety checks');
     expect(section).toContain(CANONICAL_WORDING);
+
+    const blocker = readFlat('review/references/blocker-gate.md');
+    expect(blocker).toContain('### Advisory Convergence & Rethink Guidance');
+    expect(blocker).toContain('without adding any round counter, ledger, form, hard stop, or safety waiver');
   });
 
-  test('generated review/SKILL.md and capy/skill/gstack/factory.md carry the pre-PR/PR advisory rule, non-forcing count guard, and canonical pointer within size budgets', () => {
+  test('generated review/SKILL.md, ship/SKILL.md, and capy/skill/gstack/factory.md carry advisory pointers within existing byte budgets', () => {
     const reviewRaw = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
     expect(Buffer.byteLength(reviewRaw, 'utf8')).toBeLessThanOrEqual(10_020);
     const reviewFlat = reviewRaw.replace(/\s+/g, ' ');
-    expect(validateAdvisoryContract(reviewFlat)).toEqual([]);
-    expect(reviewFlat).toContain('past 10 unless risks shrink');
-    expect(reviewFlat).toContain('docs/review-policy.md');
+    expect(reviewFlat).toContain('`references/blocker-gate.md`(advisory converge/rethink)');
+    expect(reviewFlat).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
+
+    const shipRaw = fs.readFileSync(path.join(ROOT, 'ship/SKILL.md'), 'utf8');
+    const shipFlat = shipRaw.replace(/\s+/g, ' ');
+    expect(validateAdvisoryContract(shipFlat, { requirePrePr: false })).toEqual([]);
+    expect(shipFlat).toContain('docs/review-policy.md');
+    expect(shipFlat).toContain('>10 challenge unless risks shrink');
 
     const factoryRaw = fs.readFileSync(path.join(ROOT, 'capy/skill/gstack/factory.md'), 'utf8');
     expect(Buffer.byteLength(factoryRaw, 'utf8')).toBeLessThanOrEqual(3000);
@@ -73,7 +83,7 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     expect(factoryFlat).toContain('[docs/review-policy.md]');
   });
 
-  test('Codex generated review and ship skills carry the advisory guidance and non-forcing count guard', () => {
+  test('Codex generated review and ship skills carry the advisory guidance and bundled blocker-gate reference', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-conv-codex-'));
     try {
       const gen = spawnSync(
@@ -83,12 +93,14 @@ describe('advisory review-convergence and rethink guidance contract', () => {
       );
       expect(gen.status, gen.stderr || gen.stdout).toBe(0);
       const shipCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-ship/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-      expect(shipCodex).toContain(CANONICAL_WORDING);
-      expect(validateAdvisoryContract(shipCodex)).toEqual([]);
+      expect(validateAdvisoryContract(shipCodex, { requirePrePr: false })).toEqual([]);
+      expect(shipCodex).toContain('docs/review-policy.md');
 
       const reviewCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-      expect(validateAdvisoryContract(reviewCodex)).toEqual([]);
-      expect(reviewCodex).toContain('docs/review-policy.md');
+      expect(reviewCodex).toContain('`references/blocker-gate.md`(advisory converge/rethink)');
+      const blockerCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-review/references/blocker-gate.md'), 'utf8').replace(/\s+/g, ' ');
+      expect(blockerCodex).toContain(CANONICAL_WORDING);
+      expect(validateAdvisoryContract(blockerCodex)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -35,6 +35,12 @@ Structured JSON output fields (emit in the advisory/continuation summary only â€
 
 **Strictly advisory:** This structured judgment carries **NO autonomous ship authority** and **NO autonomous stop authority**. Independent exact-head checks, CI, review-plan stop gates, and explicit human holds remain binding.
 
+### Advisory Convergence & Rethink Guidance
+
+As fixes converge, narrow rechecks to the fix and affected behavior. If the same root cause recurs AND fixes keep adding exceptions (often visible by rounds 4â€“6), stop patching: trace the failing cases and simplify or replace the design while keeping regression tests. Past ten, challenge the design unless concrete risks are shrinking; a count alone never forces another review, rewrite, or merge.
+
+Applies across pre-PR and PR review passes without adding any round counter, ledger, form, hard stop, or safety waiver; required coverage, CI, genuine safety blockers, and ship authority stay intact.
+
 ## Executable helper
 
 Required whenever `CRITICAL >= 1`: pipe candidate JSONL into `~/.claude/skills/gstack/bin/gstack-review-precision gate --repo . [--read-only] --format text` (skip when `CRITICAL == 0` / `NO FINDINGS` or in stripped bundles).
