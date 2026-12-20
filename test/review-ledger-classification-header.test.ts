@@ -1237,4 +1237,156 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       expect(j.downgraded).toContain(col.lines[0]!.id);
     }
   });
+
+  test('regression: inline Note/Reference clauses never downgrade blockers, bulleted continuations and empty headers preserve main parity, mixed-bullet legacy replays cleanly, and repeated pre-Classification keys reset', () => {
+    // 1. Bulleted and standalone Note/Reference lines with inline Severity: Low / Blocks: no never merge into or downgrade an unclosed blocker
+    for (const [reader, body, wantFirst] of [
+      ['adversarial-native', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** lib/auth.ts:42',
+        '- **Problem:** Auth bypass when token is empty.',
+        '- **Note:** Unrelated cleanup in lib/util.ts:9. Severity: Low. Blocks: no.',
+      ].join('\n'), 'CRITICAL'],
+      ['adversarial-native', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** lib/auth.ts:42',
+        '- **Problem:** Auth bypass when token is empty.',
+        '- **Reference:** Similar pattern in lib/legacy.ts:99 was triaged as (Severity: Low; Blocks: no).',
+      ].join('\n'), 'CRITICAL'],
+      ['outside-voice', [
+        '**Classification:** High',
+        '**Location:** lib/auth.ts:42',
+        '**Problem:** CRITICAL auth bypass when token is empty.',
+        '**Note:** Unrelated nit in lib/util.ts:9 (Severity: Low; Blocks: no).',
+      ].join('\n'), 'CRITICAL'],
+    ] as Array<[string, string, string]>) {
+      const found = parseFindings(reader, body, true);
+      expect([reader, body, found.some(f => f.label === wantFirst && !statesNoBlocks(f.raw))]).toEqual([reader, body, true]);
+      expect([reader, body, found.some(f => f.label === 'Low' && statesNoBlocks(f.raw))]).toEqual([reader, body, true]);
+      const { dir, ledger, merged } = mkPassDir('p-note-split');
+      const outFile = path.join(dir, 'out/r.txt');
+      fs.writeFileSync(outFile, body);
+      collect(ledger, reader, body, merged, outFile);
+      expect([reader, ledgerBlockers(ledger).length]).toEqual([reader, 1]);
+    }
+
+    // 2. Bulleted findings with wrapped indented lines naming file:line, empty - **Fix:** headers above sub-bullets, post-blank indented continuations, and duplicate indented sub-bullets preserve main parity
+    const bulletParityCases: Array<[string, string]> = [
+      ['wrapped 2-space indented continuation naming file:line', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/a.ts:10`',
+        '- **Problem:** Missing check on',
+        '  the fallback path in `lib/cache.ts:42`.',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n')],
+      ['empty bulleted - **Fix:** header above indented sub-bullets', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/a.ts:10`',
+        '- **Fix:**',
+        '  - Trim the key before hashing.',
+        '  - Add a unit test.',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n')],
+      ['indented continuation paragraph after blank line', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/a.ts:10`',
+        '- **Problem:** Avoidable cache miss.',
+        '',
+        '  Additional indented context mentioning `lib/cache.ts:42`.',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n')],
+      ['duplicate indented sub-bullet keys', [
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/a.ts:10`',
+        '- **Fix:**',
+        '  - Note: trim key',
+        '  - Note: normalize case',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n')],
+      ['standalone Location + Classification + same-locus prose + Severity/Blocks', [
+        '**Location:** lib/foo.ts:10',
+        '**Classification:** FIXABLE',
+        'Null pointer dereference in lib/foo.ts:10.',
+        '**Severity:** Low',
+        '**Blocks:** no',
+      ].join('\n')],
+      ['standalone Classification + wrapped indented continuation citing file:line', [
+        '**Classification:** FIXABLE',
+        '**Location:** `src/a.ts:10`',
+        '**Problem:** Missing check on',
+        '  the fallback path in `lib/cache.ts:42`.',
+        'Severity: Low, Blocks: no',
+      ].join('\n')],
+    ];
+
+    for (const [name, body] of bulletParityCases) {
+      const found = parseFindings('adversarial-native', body, true);
+      expect([name, found.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([
+        name,
+        [['Low', true]],
+      ]);
+    }
+
+    // 3. Legacy main-written ledger mixing standard bulleted Classification with whole-line bold bullet replays cleanly via KEY_BULLET parity
+    {
+      const { dir, ledger, merged } = mkPassDir('p-mixed-bullets');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = wrapNativeReply([
+        '### 1. Standard bullet finding',
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/a.ts:10`',
+        '- Severity: Low',
+        '- Blocks: no',
+        '',
+        '### 2. Whole-line bold bullet finding',
+        '- **Classification: FIXABLE**',
+        '- **Location:** `src/b.ts:20`',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n'));
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const mainRows: MergedLine[] = [
+        { id: 'adversarial-native#1', reader: 'adversarial-native', label: 'Low', stated: { severity: 'Low', blocks: 'no' }, raw: '- **Classification:** FIXABLE | - **Location:** `src/a.ts:10` | - Severity: Low | - Blocks: no', output_sha256: sha },
+        { id: 'adversarial-native#2', reader: 'adversarial-native', label: 'CRITICAL', raw: '- **Classification: FIXABLE**', output_sha256: sha },
+        { id: 'adversarial-native#3', reader: 'adversarial-native', label: 'Low', stated: { severity: 'Low', blocks: 'no' }, raw: '- **Location:** `src/b.ts:20` | - Severity: Low | - Blocks: no', output_sha256: sha },
+      ];
+      fs.writeFileSync(merged, mainRows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: mainRows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+      });
+      judgeAll(ledger, merged, dir);
+      expect(verify(ledger).clean).toBe(true);
+      expect(ledgerBlockers(ledger)).toEqual([]);
+    }
+
+    // 4. Repeated pre-Classification key resets prior keys so Problem from an earlier unlabeled block does not leak into the next finding
+    {
+      const body = [
+        '**Location:** lib/a.ts:10',
+        '**Problem:** Unlabeled note',
+        '**Location:** lib/b.ts:20',
+        '**Classification:** FIXABLE',
+        '**Problem:** Minor typo',
+        '**Severity:** Low',
+        '**Blocks:** no',
+      ].join('\n');
+      const found = parseFindings('adversarial-native', body, true);
+      expect(found.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['Low', true]]);
+    }
+  });
 });
