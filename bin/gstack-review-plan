@@ -313,8 +313,36 @@ function main(): number {
         const reviewedAtRangeBase = authBranchRecords.findLast(
           r => !r.voices_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found') && (r.head === resolvedLower || (resolvedTree !== '' && r.tree === resolvedTree)),
         );
+        const resolvedBase = git(['merge-base', ref, resolved])?.trim();
+        const currentMergeBaseLower = collected.mergeBase?.toLowerCase() ?? '';
+        const reviewedMergeBaseLower = reviewedAtRangeBase?.merge_base?.toLowerCase() ?? '';
+        const sameMergeBase = Boolean(
+          resolvedBase
+          && currentMergeBaseLower !== ''
+          && resolvedBase.toLowerCase() === currentMergeBaseLower
+          && reviewedMergeBaseLower === currentMergeBaseLower,
+        );
+        const priorCommit = resolvedBase ? collectCommit(root, resolvedBase, resolved) : null;
+        const priorDepth = priorCommit && !priorCommit.errors.length
+          ? depthOfCommitInput({ ...priorCommit, registry, scope: scopeOf([resolvedBase!, '--head', resolved]), gateTagged: gateTagsOf([resolvedBase!, '--head', resolved, '--format', 'summary']), ...riskPaths, ...(active ? { excluded: active.excluded } : {}), floor })
+          : null;
+        const priorNumbers = priorCommit && !priorCommit.errors.length ? scanNumbers(kept(priorCommit.added)) : null;
         const priorRangeVoices = resolvedTree ? voicesCoveredAt(resolvedLower, resolvedTree) : { nativeVoice: false, outsideVoice: false };
-        const rangeVoicesDone = has('--adversarial-ran') || (priorRangeVoices.nativeVoice && priorRangeVoices.outsideVoice);
+        const priorNeededNative = Boolean(
+          !priorDepth
+          || priorDepth.class === 'gate'
+          || (priorDepth.class === 'code' && (priorDepth.depth !== 'light' || priorDepth.runtimeLines > 0)),
+        );
+        const priorNeededOutside = Boolean(
+          !priorDepth
+          || priorDepth.class === 'gate'
+          || (priorDepth.depth !== 'light' && priorDepth.class === 'code')
+          || priorNumbers?.publishes,
+        );
+        const rangeVoicesDone = has('--adversarial-ran') || (
+          (!priorNeededNative || priorRangeVoices.nativeVoice)
+          && (!priorNeededOutside || priorRangeVoices.outsideVoice)
+        );
         const priorRoundResolved = Boolean(
           reviewedAtRangeBase
           && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, reviewedAtRangeBase)
@@ -322,12 +350,6 @@ function main(): number {
           && !branchSummary.has_unlocated_open,
         );
         const postRound2 = branchSummary.full >= 2 || pass >= 2 || effectivePriorFull >= 2;
-        const resolvedBase = git(['merge-base', ref, resolved])?.trim();
-        const sameMergeBase = Boolean(resolvedBase && collected.mergeBase && resolvedBase.toLowerCase() === collected.mergeBase.toLowerCase());
-        const priorCommit = resolvedBase ? collectCommit(root, resolvedBase, resolved) : null;
-        const priorDepth = priorCommit && !priorCommit.errors.length
-          ? depthOfCommitInput({ ...priorCommit, registry, scope: scopeOf([resolvedBase!, '--head', resolved]), gateTagged: gateTagsOf([resolvedBase!, '--head', resolved, '--format', 'summary']), ...riskPaths, ...(active ? { excluded: active.excluded } : {}), floor })
-          : null;
         const explicitPass1Full = flag('--pass1-depth') === 'full';
         const priorNonRisk = Boolean(
           !explicitPass1Full
@@ -487,10 +509,21 @@ function main(): number {
   ) {
     const headLower = head.toLowerCase();
     const headTreeLower = branchSummary.revision.tree;
+    const currentMergeBaseLower = collected.mergeBase?.toLowerCase() ?? '';
+    const recordMatchesExactBase = (r: BranchReviewRound): boolean =>
+      currentMergeBaseLower !== '' && typeof r.merge_base === 'string' && r.merge_base.toLowerCase() === currentMergeBaseLower;
+    const recordMatchesAncestorBase = (r: BranchReviewRound): boolean => {
+      if (currentMergeBaseLower === '' || typeof r.merge_base !== 'string' || !/^[0-9a-f]{40}$/i.test(r.merge_base)) return false;
+      const mb = r.merge_base.toLowerCase();
+      const refMb = git(['merge-base', ref, r.head])?.trim().toLowerCase() ?? '';
+      return refMb === mb && git(['merge-base', '--is-ancestor', mb, currentMergeBaseLower]) !== null;
+    };
     let verifiedReuse: { head: string; tree: string; reason: string; carriedTargeted: boolean; record: BranchReviewRound } | null = null;
     const exactRec = branchSummary.evidence.valid
       ? authBranchRecords.findLast(
           r => !r.voices_only && r.head === headLower && r.tree === headTreeLower
+            && recordMatchesExactBase(r)
+            && (r.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, r))
             && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r),
         )
       : undefined;
@@ -509,6 +542,7 @@ function main(): number {
       const lastReviewed = nonVoiceCompleted.at(-1);
       const lastReviewedResolved = Boolean(
         lastReviewed
+        && recordMatchesAncestorBase(lastReviewed)
         && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed)
         && !lastReviewed.unlocated_blocking
         && (lastReviewed.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, lastReviewed))
@@ -568,6 +602,7 @@ function main(): number {
             && !r.voices_only
             && !r.read_only
             && r.round_kind !== 'scoped'
+            && recordMatchesAncestorBase(r)
             && (r.status === 'clean' || r.status === 'issues_found')
             && r.head !== verifiedReuse!.head
             && git(['merge-base', '--is-ancestor', r.head, verifiedReuse!.head]) !== null,

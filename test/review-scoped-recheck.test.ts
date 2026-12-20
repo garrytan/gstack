@@ -137,9 +137,10 @@ function makeRepo(branch = 'feat/narrow-recheck') {
     tree: string;
     status: 'clean' | 'issues_found';
     roundKind?: 'full' | 'scoped';
+    mergeBase?: string | null;
     blockers?: Array<{ id: string; fingerprint: string; path: string; line: number; category: string; summary: string }>;
     unlocated?: boolean;
-    voices?: boolean;
+    voices?: boolean | 'native-only';
   }>) => {
     const summary = readBranchRoundSummary(dir, env, { base: 'main' })!;
     fs.mkdirSync(path.dirname(summary.file), { recursive: true });
@@ -164,6 +165,7 @@ function makeRepo(branch = 'feat/narrow-recheck') {
         tree: r.tree,
         wtree: r.tree,
         base: 'main',
+        ...(r.mergeBase === null ? {} : { merge_base: r.mergeBase ?? git(['merge-base', 'main', r.head]) }),
         started_at: ts,
         completed_at: ts,
         status: r.status,
@@ -221,25 +223,27 @@ function makeRepo(branch = 'feat/narrow-recheck') {
           findings: [],
           review_binding: { state: 'verified', started_at: ts, start_wtree: r.tree, end_wtree: r.tree },
         }));
-        logLines.push(JSON.stringify({
-          skill: 'codex-review',
-          via: 'ship',
-          source: 'outside',
-          outside_provider: 'anthropic',
-          outside_status: 'completed',
-          timestamp: ts,
-          pass: r.pass,
-          status: 'clean',
-          completed: true,
-          converged: true,
-          commit: r.head.slice(0, 7),
-          commit_full: r.head,
-          tree: r.tree,
-          wtree: r.tree,
-          dirty: false,
-          findings: [],
-          review_binding: { state: 'verified', started_at: ts, start_wtree: r.tree, end_wtree: r.tree },
-        }));
+        if (r.voices !== 'native-only') {
+          logLines.push(JSON.stringify({
+            skill: 'codex-review',
+            via: 'ship',
+            source: 'outside',
+            outside_provider: 'anthropic',
+            outside_status: 'completed',
+            timestamp: ts,
+            pass: r.pass,
+            status: 'clean',
+            completed: true,
+            converged: true,
+            commit: r.head.slice(0, 7),
+            commit_full: r.head,
+            tree: r.tree,
+            wtree: r.tree,
+            dirty: false,
+            findings: [],
+            review_binding: { state: 'verified', started_at: ts, start_wtree: r.tree, end_wtree: r.tree },
+          }));
+        }
       }
     }
     fs.writeFileSync(summary.file, JSON.stringify(ledger, null, 2) + '\n');
@@ -576,5 +580,78 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     fx.git(['commit', '-qm', 'refactor: delete base']);
     const delPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
     expect(delPlan.next.step).toBe('full');
+  }, 120_000);
+
+  test('non-numeric light Pass 1 (native voice only, no outside voice) routes narrow follow-up to 1 reader and reuses exact HEAD', () => {
+    const fx = makeRepo('feat/light-native-only');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+
+    // Genuine non-numeric light first pass intentionally skips outside-voice and logs only adversarial-native.
+    const pass1Plan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(pass1Plan.depth).toBe('light');
+    expect(pass1Plan.numbers.publishes).toBe(false);
+    expect(pass1Plan.dispatches.map((d: any) => d.role)).toEqual(['specialist', 'adversarial-native']);
+
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+
+    // Exact HEAD reuse returns done with 0 dispatches (no outside-voice needed).
+    const exactDone = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(exactDone.next.step).toBe('done');
+    expect(exactDone.dispatches).toEqual([]);
+
+    // Narrow follow-up on same non-numeric light PR routes to 1-reader scoped recheck without rerunning voices.
+    fx.commitFile('src/formatter.ts', bigModule('export const tinyFollowup = 1;'), 'fix: tiny light follow-up');
+    const scoped = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(scoped.next.step).toBe('scoped');
+    expect(scoped.next.narrowRecheck).toBe(true);
+    expect(scoped.dispatches).toHaveLength(1);
+    expect(scoped.dispatches[0].role).toBe('specialist');
+    expect(scoped.dispatches[0].checklists).toEqual(['testing', 'reliability']);
+
+    // Negative control: if adversarial-native was NOT run on Pass 1, voices still run fail-closed.
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: false }]);
+    const missingNative = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(missingNative.next.step).toBe('scoped');
+    expect(missingNative.dispatches.some((d: any) => d.role === 'adversarial-native')).toBe(true);
+  }, 120_000);
+
+  test('retargeting --base to an older branch or lacking merge_base identity fails closed on exact-HEAD reuse and narrow recheck', () => {
+    const fx = makeRepo('feat/retarget-base');
+    // Create an older release base before main advances.
+    fx.git(['checkout', '-q', 'main']);
+    fx.git(['branch', 'release-old']);
+    fx.git(['push', '-q', 'origin', 'release-old']);
+    fs.writeFileSync(path.join(fx.dir, 'src', 'between.ts'), 'export const between = 42;\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'feat: main commit after release-old']);
+    fx.git(['push', '-q', 'origin', 'main']);
+
+    // Branch from current main and review cleanly against main.
+    fx.git(['checkout', '-q', '-B', 'feat/retarget-base', 'main']);
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+
+    // Against main (matching merge_base): exact-HEAD reuse succeeds -> NEXT: done.
+    const sameBase = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(sameBase.next.step).toBe('done');
+    expect(sameBase.dispatches).toEqual([]);
+
+    // Retargeted to release-old on the exact same unchanged HEAD: MUST fail closed (full review, not done).
+    const olderBase = JSON.parse(fx.runPlan(['--base', 'release-old', '--gate-tagged', '0', '--json']).stdout);
+    expect(olderBase.next.step).toBe('full');
+    expect(olderBase.dispatches.length).toBeGreaterThan(0);
+
+    // Narrow follow-up while retargeted to release-old: MUST fail closed (full review, not narrow scoped).
+    fx.commitFile('src/formatter.ts', bigModule('export const retargetFollow = 1;'), 'fix: tiny edit');
+    const retargetNarrow = JSON.parse(fx.runPlan(['--base', 'release-old', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(retargetNarrow.next.step).toBe('full');
+    expect(retargetNarrow.next.narrowRecheck).toBeUndefined();
+
+    // Missing merge_base identity on an exact-HEAD record: MUST fail closed even on main.
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only', mergeBase: null }]);
+    const missingMb = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(missingMb.next.step).toBe('full');
+    expect(missingMb.dispatches.length).toBeGreaterThan(0);
   }, 120_000);
 });

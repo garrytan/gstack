@@ -53,7 +53,7 @@ export interface BranchReviewRound {
   run?: string; pass_id?: string; log_skill?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string;
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
-  head: string; tree: string; wtree?: string; base?: string; started_at: string; completed_at?: string;
+  head: string; tree: string; wtree?: string; base?: string; merge_base?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
   tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
@@ -698,6 +698,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           head: commitFull,
           tree,
           wtree,
+          ...(typeof row.merge_base === 'string' && SHA40.test(row.merge_base) ? { merge_base: row.merge_base.toLowerCase() } : {}),
           started_at: typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : rowAt,
           completed_at: rowAt,
           status,
@@ -716,6 +717,18 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const retryable: BranchReviewRound[] = [];
   for (const r of baseRecords) {
     if (r.source === 'dispatch') {
+      if (!r.merge_base && r.out) {
+        const mfPath = path.join(r.out, 'pass-manifest.json');
+        if (fs.existsSync(mfPath)) {
+          try {
+            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { merge_base?: unknown; diff_base?: unknown };
+            const mb = typeof mf.merge_base === 'string' && SHA40.test(mf.merge_base)
+              ? mf.merge_base.toLowerCase()
+              : (r.round_kind !== 'scoped' && typeof mf.diff_base === 'string' && SHA40.test(mf.diff_base) ? mf.diff_base.toLowerCase() : undefined);
+            if (mb) r.merge_base = mb;
+          } catch {}
+        }
+      }
       const inspected = inspectDispatchRound(r);
       if (inspected.state === 'cancelled_zero_readers') continue;
       if (inspected.state === 'incomplete_retryable' && canRetryIncompleteRound(r, rev)) { retryable.push(r); continue; }
@@ -2985,7 +2998,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; mergeBase?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   let caughtError: string | null = null;
   let held:
@@ -3060,6 +3073,8 @@ export function recordDispatchedRound(
         existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, ...(existing.ledger ? { ledger: existing.ledger } : {}), started_at: existing.started_at, at: now, reason: 'incomplete_retry' });
         existing.pass_id = opts.passId; existing.out = outCanon; existing.ledger = ledgerCanon;
         existing.merged = mergedCanon; existing.run = run ?? existing.run;
+        const retryMb = (opts.mergeBase && SHA40.test(opts.mergeBase) ? opts.mergeBase.toLowerCase() : null) ?? (opts.base ? git(cwd, ['merge-base', opts.base, rev.head])?.toLowerCase() : null);
+        if (retryMb && SHA40.test(retryMb)) existing.merge_base = retryMb;
         existing.started_at = now; existing.status = 'in_progress';
         for (const k of PROVENANCE_SPOOF_KEYS) delete (existing as unknown as Record<string, unknown>)[k];
         Object.assign(existing, stampToolProvenance(env));
@@ -3083,6 +3098,10 @@ export function recordDispatchedRound(
       ...(gate.mode === 'convergence-continue' && gate.convergenceRound ? { convergence_mode: true as const, convergence_round: gate.convergenceRound, ...(gate.convergenceApprovalId ? { convergence_r4_approval: gate.convergenceApprovalId } : {}) } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,
       head: rev.head, tree: rev.tree, wtree: rev.wtree, base: opts.base,
+      ...(() => {
+        const mb = (opts.mergeBase && SHA40.test(opts.mergeBase) ? opts.mergeBase.toLowerCase() : null) ?? (opts.base ? git(cwd, ['merge-base', opts.base, rev.head])?.toLowerCase() : null);
+        return mb && SHA40.test(mb) ? { merge_base: mb } : {};
+      })(),
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,
       ...stampToolProvenance(env),
     };

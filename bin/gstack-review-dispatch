@@ -856,7 +856,7 @@ function pass(): number {
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
-      out, passId: id, ledger: passLedger, merged: passMerged, base,
+      out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined,
       run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
     });
