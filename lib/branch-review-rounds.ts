@@ -814,9 +814,11 @@ export function hasAnchoredFullPrior(
   base?: string,
 ): boolean {
   if (scopedRec.round_kind !== 'scoped' || scopedRec.fix_range) return false;
+  const effBase = resolveBaseBranch(cwd, base);
   const scopedMb = scopedRec.merge_base && SHA40.test(scopedRec.merge_base)
     ? scopedRec.merge_base.toLowerCase()
-    : (base ? resolveBaseMergeBase(cwd, base, scopedRec.head) : null);
+    : resolveBaseMergeBase(cwd, effBase, scopedRec.head);
+  if (!scopedMb) return false;
   return records.some(r => {
     if (
       r === scopedRec
@@ -829,13 +831,10 @@ export function hasAnchoredFullPrior(
       || r.head === scopedRec.head
       || !isAncestor(cwd, r.head, scopedRec.head)
     ) return false;
-    if (scopedMb) {
-      const anchorMb = r.merge_base && SHA40.test(r.merge_base)
-        ? r.merge_base.toLowerCase()
-        : (!scopedRec.merge_base && base ? resolveBaseMergeBase(cwd, base, r.head) : null);
-      if (!anchorMb || anchorMb !== scopedMb) return false;
-    }
-    return true;
+    const anchorMb = r.merge_base && SHA40.test(r.merge_base)
+      ? r.merge_base.toLowerCase()
+      : (!scopedRec.merge_base ? resolveBaseMergeBase(cwd, effBase, r.head) : null);
+    return Boolean(anchorMb && anchorMb === scopedMb);
   });
 }
 
@@ -1175,6 +1174,7 @@ function resolveBaseMergeBase(cwd: string, base: string | undefined, targetHead:
 }
 
 function buildExactEvidence(
+  cwd: string,
   rev: ExactRevision,
   completed: readonly BranchReviewRound[],
   unresolved: readonly string[],
@@ -1196,18 +1196,20 @@ function buildExactEvidence(
     }
     return true;
   };
+  const isAnchored = (r: BranchReviewRound, pool: readonly BranchReviewRound[]): boolean =>
+    r.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, pool, r, baseCheck?.base);
   const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
   const exactIdx = authCompleted.findLastIndex(
-    r => !isStandaloneVoiceRow(r) && !r.fix_range && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree) && matchesBase(r),
+    r => !isStandaloneVoiceRow(r) && !r.fix_range && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree) && matchesBase(r) && isAnchored(r, authCompleted),
   );
   const exactRecord = exactIdx >= 0 ? authCompleted[exactIdx]! : undefined;
   const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
-    r => !isStandaloneVoiceRow(r) && !r.fix_range && isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree) && matchesBase(r),
+    r => !isStandaloneVoiceRow(r) && !r.fix_range && isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree) && matchesBase(r) && isAnchored(r, completed),
   );
   const exactClean = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
   const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
-  const lastValid = authCompleted.findLast(r => !isStandaloneVoiceRow(r) && !r.fix_range && (r.status === 'clean' || isRuledAtHead(r)));
+  const lastValid = authCompleted.findLast(r => !isStandaloneVoiceRow(r) && !r.fix_range && isAnchored(r, authCompleted) && (r.status === 'clean' || isRuledAtHead(r)));
   const invalidated = !valid && !!lastValid && (
     lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree) || !matchesBase(lastValid)
   );
@@ -1377,6 +1379,7 @@ export function readBranchRoundSummary(
     : { ...rev, head: targetHead, tree: targetTree, wtree: targetTree, dirty: false };
   const currentMergeBase = resolveBaseMergeBase(cwd, opts.base, targetHead);
   const evidence = buildExactEvidence(
+    cwd,
     evidenceRev,
     completed,
     unresolved_blockers,
@@ -1621,10 +1624,15 @@ function evaluateRuledEditsAt(
   if (head === summary.revision.head && (summary.revision.dirty || summary.revision.wtree !== summary.revision.tree)) {
     return { ok: false, reason: 'working tree has uncommitted edits' };
   }
-  const completedNonVoice = summary.records.filter(
-    r => isAuthoritativeForChannel(r, env) && !r.voices_only && r.pass_id !== 'codex-review'
+  const carriedIds = new Set(summary.carried_record_ids ?? []);
+  const localCompletedNonVoice = summary.records.filter(
+    r => isAuthoritativeForChannel(r, env) && !carriedIds.has(r.id) && !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range
+      && (!r.wtree || r.wtree === r.tree)
       && (r.status === 'clean' || r.status === 'issues_found')
       && SHA40.test(r.head) && isAncestor(cwd, r.head, head),
+  );
+  const completedNonVoice = localCompletedNonVoice.filter(
+    r => r.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, localCompletedNonVoice, r, opts.base),
   );
   if (completedNonVoice.length === 0) {
     return { ok: false, reason: 'no prior completed review round on branch history' };
@@ -1901,6 +1909,7 @@ function hasMovedHeadVerifiedStep9(
   opts: DispatchGateOptions,
 ): boolean {
   const rev = summary.revision;
+  if (opts.nextStep === 'full') return false;
   if (rev.dirty || rev.wtree !== rev.tree || summary.unresolved_blockers.length > 0 || summary.unlocated_blocking) return false;
   if (summary.task_continuity?.status === 'ambiguous_fail_closed' || summary.task_continuity?.decision?.review_action === 'blocked_by_hold') return false;
   if (evaluateRuledEditsAt(cwd, env, summary, rev.head, { base: opts.base, excluded: opts.excluded, scoped: opts.scoped }).ok) {
@@ -3244,6 +3253,7 @@ export function recordDispatchedRound(
       if (existing) {
         existing.superseded_attempts ??= [];
         existing.superseded_attempts.push({ pass_id: existing.pass_id, out: existing.out, ...(existing.ledger ? { ledger: existing.ledger } : {}), started_at: existing.started_at, at: now, reason: 'incomplete_retry' });
+        existing.round_kind = opts.nextStep === 'scoped' ? 'scoped' : 'full';
         existing.pass_id = opts.passId; existing.out = outCanon; existing.ledger = ledgerCanon;
         existing.merged = mergedCanon; existing.run = run ?? existing.run;
         const retryMb = (opts.mergeBase && SHA40.test(opts.mergeBase) ? opts.mergeBase.toLowerCase() : null) ?? (opts.base ? git(cwd, ['merge-base', opts.base, rev.head])?.toLowerCase() : null);

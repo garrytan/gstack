@@ -989,6 +989,7 @@ function passStep(cmd: string): number {
       writeManifest(file, m);
       const isReviewLogStart = logStart === 'review' || /^pass:review(?:#\d+)?$/.test(logStart);
       if (isReviewLogStart && /^[0-9a-f-]{36}$/i.test(token)) {
+        const mustStampNarrow = m.next === 'scoped' && m.narrow_recheck === true;
         try {
           const root = checkoutRoot();
           if (root) {
@@ -1021,7 +1022,7 @@ function passStep(cmd: string): number {
                 && headMatches
               ) {
                 let changed = false;
-                if (m.next === 'scoped' && m.narrow_recheck === true && startObj.scoped_recheck !== true) {
+                if (mustStampNarrow && startObj.scoped_recheck !== true) {
                   startObj.scoped_recheck = true;
                   changed = true;
                 }
@@ -1037,7 +1038,12 @@ function passStep(cmd: string): number {
               }
             }
           }
-        } catch { /* best-effort start-token metadata stamp */ }
+        } catch (err) {
+          if (mustStampNarrow) {
+            process.stderr.write(`gstack-review-dispatch mark: failed to stamp scoped_recheck/merge_base onto review-start token ${token}: ${err instanceof Error ? err.message : String(err)}\n`);
+            return EXIT.fail;
+          }
+        }
       }
       process.stdout.write(`LOG_START: ${logStart} token=${m.log_starts[logStart]}\n`);
       return EXIT.ok;

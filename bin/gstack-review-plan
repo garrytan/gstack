@@ -32,14 +32,14 @@ import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { baseNote } from '../lib/gate-diff/git';
 import { collectCommit, collectLive, consumerScanCap, hydrateRemoved, reviewPlanTimeoutMs } from '../lib/review-collect';
 import { excludeLines, fallbackLine, reviewExclude, type Exclusion } from '../lib/review-exclude';
-import { isUnavailable } from '../lib/ship-policy';
+import { isUnavailable, matchesAny } from '../lib/ship-policy';
 import { reviewPolicy } from '../lib/ship-policy-review';
 import { platformReviewAt } from '../lib/review-platform';
 import { loadPolicyAt } from '../lib/ship-policy-at';
 import { loadReaders, readersLine } from '../lib/review-fetch';
 import { policySelection, selectFor } from '../lib/review-selection';
 import { effectiveReaders, READERS_POLICY_DEFAULT } from '../lib/ship-policy-readers';
-import { classifyDiff, classifyPath, depthOfCommitInput, diffCommand, isNarrowExcludedPath, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
+import { classifyDiff, classifyPath, depthOfCommitInput, diffCommand, isNarrowExcludedPath, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, unconsumedData, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
 import { classList, targetedBriefSha, targetedClasses, targetedPatchId } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { baseMovedSince, ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
@@ -292,6 +292,7 @@ function main(): number {
   let own: string | null = null;
   let narrowRepair = false;
   let narrowVoicesCovered = false;
+  let narrowOutsideVoiceCovered = false;
   let recoveredReviewedNumbers: string | undefined;
   let effectivePass1Depth: Depth = pass1Depth;
   if (rangeBase) {
@@ -336,8 +337,32 @@ function main(): number {
           && reviewedMergeBaseLower === currentMergeBaseLower,
         );
         const priorCommit = resolvedBase ? collectCommit(root, resolvedBase, resolved) : null;
-        const priorDepth = priorCommit && !priorCommit.errors.length
-          ? depthOfCommitInput({ ...priorCommit, registry, scope: scopeOf([resolvedBase!, '--head', resolved]), gateTagged: gateTagsOf([resolvedBase!, '--head', resolved, '--format', 'summary']), ...riskPaths, ...(active ? { excluded: active.excluded } : {}), floor })
+        const priorRangeGate = priorCommit && !priorCommit.errors.length ? runGateDiff([resolvedBase!, '--head', resolved, '--format', 'summary']) : null;
+        const priorRangeGateCount = priorRangeGate ? tagCount(priorRangeGate.stdout, priorRangeGate.status) : null;
+        const priorRangeTagged = priorRangeGate && priorRangeGateCount !== null && declares
+          ? new Set((priorRangeGate.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }))
+          : null;
+        const priorRangeExclusion: Exclusion | null = priorCommit && !priorCommit.errors.length
+          ? reviewExclude({ root, baseSha: resolvedBase!, ref: resolvedBase!, mergeBase: resolvedBase!, head: resolved, perPath: priorCommit.perPath, added: priorCommit.added, removed: priorCommit.removed, executables: priorCommit.executables, classRoot: priorCommit.root ?? [], gateTagged: priorRangeTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
+          : null;
+        const priorRangeExcluded = priorRangeExclusion?.state === 'active' ? priorRangeExclusion.excluded : null;
+        const priorRangeOutputs = priorCommit?.registry.outputs ?? [];
+        const curRangeOutputs = registry.outputs;
+        const priorRangeUnexcluded = Boolean(
+          priorCommit
+          && paths.some(p => {
+            if (stamps.has(p)) return false;
+            const nowExcl = Boolean(active?.excluded.has(p));
+            const nowOut = curRangeOutputs.length > 0 && matchesAny(curRangeOutputs, p);
+            return Boolean(
+              (priorRangeExcluded?.has(p) && !nowExcl)
+              || (priorRangeOutputs.length > 0 && matchesAny(priorRangeOutputs, p) && !nowOut)
+              || (unconsumedData(priorCommit, p) && !unconsumedData(collected, p) && !nowExcl && !nowOut),
+            );
+          }),
+        );
+        const priorDepth = priorCommit && !priorCommit.errors.length && priorRangeExclusion?.state !== 'refused'
+          ? depthOfCommitInput({ ...priorCommit, registry: priorCommit.registry, scope: scopeOf([resolvedBase!, '--head', resolved]), gateTagged: priorRangeGateCount, ...riskPaths, ...(priorRangeExcluded ? { excluded: priorRangeExcluded } : {}), floor })
           : null;
         const priorNumbers = priorCommit && !priorCommit.errors.length ? scanNumbers(kept(priorCommit.added)) : null;
         const wholeNumbers = scanNumbers(kept(added));
@@ -358,7 +383,7 @@ function main(): number {
           || priorNumbers?.publishes
           || wholeNumbers.publishes,
         );
-        const rangeVoicesDone = (!neededNative || has('--adversarial-ran') || priorRangeVoices.nativeVoice)
+        const rangeVoicesDone = (!neededNative || priorRangeVoices.nativeVoice)
           && (!neededOutside || priorRangeVoices.outsideVoice);
         const reviewedRangeIdx = reviewedAtRangeBase ? localAuthBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
         const postRangeRoundsOk = reviewedRangeIdx >= 0 && localAuthBranchRecords
@@ -379,6 +404,8 @@ function main(): number {
         const priorNonRisk = Boolean(
           !explicitPass1Full
           && sameMergeBase
+          && !priorRangeUnexcluded
+          && priorRangeExclusion?.state !== 'refused'
           && priorCommit && !priorCommit.errors.length
           && priorDepth && priorDepth.errors.length === 0
           && priorDepth.class !== 'gate'
@@ -423,6 +450,7 @@ function main(): number {
         ) {
           narrowRepair = true;
           narrowVoicesCovered = rangeVoicesDone;
+          narrowOutsideVoiceCovered = priorRangeVoices.outsideVoice;
           if (!flag('--pass1-depth') && priorDepth) effectivePass1Depth = priorDepth.depth;
         }
       }
@@ -434,7 +462,7 @@ function main(): number {
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: has('--adversarial-ran') || (narrowRepair && narrowVoicesCovered), reviewedNumbers: flag('--reviewed-numbers') ?? recoveredReviewedNumbers,
+    criticalFound: has('--critical-found'), adversarialRan: narrowRepair ? narrowVoicesCovered : has('--adversarial-ran'), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? (flag('--reviewed-numbers') ?? recoveredReviewedNumbers) : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
   };
   const planHistoryInput: History = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth: effectivePass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, ...(narrowRepair ? { narrowRepair: true } : {}) };
   let plan = planReview({
@@ -599,11 +627,20 @@ function main(): number {
           ? reviewExclude({ root, baseSha: priorMoveMb, ref: priorMoveMb, mergeBase: priorMoveMb, head: lastReviewed.head, perPath: priorMoveCommit.perPath, added: priorMoveCommit.added, removed: priorMoveCommit.removed, executables: priorMoveCommit.executables, classRoot: priorMoveCommit.root ?? [], gateTagged: priorMoveTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
           : null;
         const priorMoveExcluded = priorMoveExclusion?.state === 'active' ? priorMoveExclusion.excluded : null;
-        const priorMoveOutputs = new Set(priorMoveCommit?.registry.outputs ?? []);
-        const curOutputs = new Set(registry.outputs);
+        const priorMoveOutputs = priorMoveCommit?.registry.outputs ?? [];
+        const curOutputs = registry.outputs;
         const newlyUnexcluded = Boolean(
           priorMoveCommit
-          && paths.some(p => !stamps.has(p) && (priorMoveExcluded?.has(p) || priorMoveOutputs.has(p)) && !active?.excluded.has(p) && !curOutputs.has(p)),
+          && paths.some(p => {
+            if (stamps.has(p)) return false;
+            const nowExcl = Boolean(active?.excluded.has(p));
+            const nowOut = curOutputs.length > 0 && matchesAny(curOutputs, p);
+            return Boolean(
+              (priorMoveExcluded?.has(p) && !nowExcl)
+              || (priorMoveOutputs.length > 0 && matchesAny(priorMoveOutputs, p) && !nowOut)
+              || (unconsumedData(priorMoveCommit, p) && !unconsumedData(collected, p) && !nowExcl && !nowOut),
+            );
+          }),
         );
         const priorMoveDepth = priorMoveCommit && !priorMoveCommit.errors.length && priorMoveExclusion?.state !== 'refused'
           ? depthOfCommitInput({ ...priorMoveCommit, scope: scopeOf([priorMoveMb, '--head', lastReviewed.head]), gateTagged: priorMoveGateCount, ...priorMoveRiskPaths, ...(priorMoveExcluded ? { excluded: priorMoveExcluded } : {}) })
