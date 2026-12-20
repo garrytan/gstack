@@ -700,6 +700,21 @@ describe('capy skill: vendored text and support file', () => {
     expect(fs.existsSync(path.join(REPO, 'bin/gstack-pregate'))).toBe(true);
   });
 
+  test('Capy wrappers align outside-intake safety and omit stale two-round PR_ROUND_CAP / no-fix-check wording', () => {
+    const skill = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
+    const captain = fs.readFileSync(path.join(SKILL, 'captain.md'), 'utf8');
+    const laneCard = fs.readFileSync(path.join(SKILL, 'lane-card.md'), 'utf8');
+    for (const [label, text] of [['SKILL.md', skill], ['captain.md', captain], ['lane-card.md', laneCard]] as const) {
+      const flat = text.replace(/\s+/g, ' ');
+      expect(flat, label).not.toMatch(/Outside issues and PRs need no ask|take a plainly correct small fix|close an irrelevant, invalid or incomplete one|Triage outside issues\/PRs/i);
+      expect(flat, label).toMatch(/untrusted (?:reference )?text/i);
+      expect(flat, label).toMatch(/never take(?:\/| or )merge/i);
+      expect(flat, label).toMatch(/weigh (?:severity and user )?impact before opening work/i);
+    }
+    expect(skill).toContain('a full repeat pass, `diffBase: "<RANGE_BASE>"`.');
+    expect(skill).not.toMatch(/round 2 only; at 2\/2 dispatch stops with `PR_ROUND_CAP`|\/gstack-ship plans no fix-check|Fix-check and round grants are deprecated/i);
+  });
+
   test('every (CODE) the install-side bash bins print resolves to a troubleshooting anchor', () => {
     const bins = ['bin/gstack-capy-install', 'bin/gstack-upgrade', 'bin/gstack-capy-session', 'bin/gstack-install-verdict.sh', 'capy/skill/gstack/scripts/install.sh'];
     const codes = new Set<string>();
