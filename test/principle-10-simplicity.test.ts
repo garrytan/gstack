@@ -110,7 +110,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       expect(text, `${label}: missing bad flag/arg contract rule`).toContain('(bad flag/arg, exit `0` on err)');
       expect(text, `${label}: missing trigger+trace blocker gate`).toContain('trigger+trace');
       expect(text, `${label}: missing no commit/push/PR guard`).toContain('no commit/push/PR');
-      expect(text, `${label}: missing CRITICAL blocking floor`).toContain('would fail a test, break production, or lose data or secrets');
+      expect(text, `${label}: missing CRITICAL blocking floor`).toContain('data loss, security/privacy/authority, broken test/install ALWAYS blocks');
     }
 
     const fullWorkflowDocs = [
