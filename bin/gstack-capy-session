@@ -179,21 +179,30 @@ if [ -z "${GSTACK_CAPY_DEFAULT_BRANCH:-}" ] && [ "$DEFAULT_BRANCH" = stable ]; t
 fi
 TARGET_REF="${GSTACK_CAPY_TARGET_SHA:-}"
 TARGET_BRANCH="${GSTACK_CAPY_TARGET_BRANCH:-$FETCH_BRANCH}"
-if [ -z "$TARGET_REF" ] && [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ]; then
+if [ -z "$TARGET_REF" ] && [ "${GSTACK_CAPY_WRAPPER_REV:-0}" -lt 6 ] 2>/dev/null && [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ]; then
   _fh_sha=$(git -C "$ROOT" rev-parse -q --verify FETCH_HEAD 2>/dev/null || true)
   if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ "$FETCH_BRANCH" != stable ]; then
     # Older Drive wrappers (3-5) fetched origin/main into FETCH_HEAD and left
     # GSTACK_CAPY_TARGET_SHA unset. Reconcile against origin/stable here so a
     # checkout at published stable never looks behind main.
-    _bounded() { if command -v timeout >/dev/null 2>&1; then timeout "${GSTACK_CAPY_FETCH_TIMEOUT:-60}" "$@"; else "$@"; fi; }
+    # Egress receipts for the reconciliation git ops below (fail-open like bin/gstack-update-channel.sh).
+    . "$ROOT/bin/gstack-egress-lib.sh" 2>/dev/null || _receipted_git() { shift 5; "$@"; }
+    _st_host=$(git -C "$ROOT" remote get-url origin 2>/dev/null); _st_host=${_st_host#*://}; _st_host=${_st_host#*@}; _st_host=${_st_host%%[/:]*}
+    _rgit() {
+      if command -v timeout >/dev/null 2>&1; then
+        _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" timeout "${GSTACK_CAPY_FETCH_TIMEOUT:-60}" "$@"
+      else
+        _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" "$@"
+      fi
+    }
     _saved_fh=""
     [ -n "$GIT_DIR_ABS" ] && [ -f "$GIT_DIR_ABS/FETCH_HEAD" ] && _saved_fh=$(cat "$GIT_DIR_ABS/FETCH_HEAD" 2>/dev/null || true)
-    _st_ls=$(_bounded git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null); _st_rc=$?
+    _st_ls=$(_rgit git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null); _st_rc=$?
     _st_sha=$(printf '%s\n' "$_st_ls" | awk '$2 == "refs/heads/stable" { print $1; exit }')
     if [ "$_st_rc" -ne 0 ]; then
       TARGET_REF=""
     elif [ -n "$_st_sha" ]; then
-      if _bounded git -C "$ROOT" fetch --quiet origin stable 2>/dev/null && git -C "$ROOT" cat-file -e "$_st_sha^{commit}" 2>/dev/null; then
+      if _rgit git -C "$ROOT" fetch --quiet origin stable 2>/dev/null && git -C "$ROOT" cat-file -e "$_st_sha^{commit}" 2>/dev/null; then
         _st_ver=$(git -C "$ROOT" show "$_st_sha:VERSION" 2>/dev/null | head -1)
         if [ -z "$_st_ver" ] || ver_le "$GSTACK_CAPY_REMOTE_MIN" "$_st_ver"; then
           TARGET_REF="$_st_sha"

@@ -169,31 +169,28 @@ if [ ! -f "$root/setup" ]; then
   fi
   export GSTACK_CAPY_CLONED="$repo"
 else
-  # The remote's rules: fetch the default branch (and origin/stable when
-  # following stable) in one call, then read capy/support.env and VERSION from
-  # immutable commit SHAs so concurrent --check/install runs never race on
-  # FETCH_HEAD. Write FETCH_HEAD atomically for callers that inspect it.
+  # The remote's rules: fetch the default branch first so the authoritative
+  # supported minimum from capy/support.env is never lost if fetching
+  # origin/stable fails transiently, then fetch origin/stable separately.
+  # Read capy/support.env and VERSION directly from immutable commit SHAs so
+  # concurrent --check/install runs never race on FETCH_HEAD, and write
+  # FETCH_HEAD atomically for callers that inspect it.
   git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
   ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
   default=$(printf '%s\n' "$ls_out" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
   default_sha=$(printf '%s\n' "$ls_out" | awk '$2 == "HEAD" { print $1; exit }')
   has_stable=$(printf '%s\n' "$ls_out" | awk '$2 == "refs/heads/stable" { print $1; exit }')
-  remote_min="" min_note="" fetch_ok=0
-  if [ -n "$default" ] && [ -n "$default_sha" ]; then
-    if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ -n "$has_stable" ]; then
-      bounded git -C "$root" fetch --quiet origin "$default" stable 2>/dev/null && fetch_ok=1
-    else
-      bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null && fetch_ok=1
-    fi
-  fi
-  if [ "$fetch_ok" -eq 1 ] && git -C "$root" cat-file -e "$default_sha^{commit}" 2>/dev/null; then
+  remote_min="" min_note=""
+  if [ -n "$default" ] && [ -n "$default_sha" ] && bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null \
+     && git -C "$root" cat-file -e "$default_sha^{commit}" 2>/dev/null; then
     support=$(git -C "$root" show "$default_sha:capy/support.env" 2>/dev/null)
     remote_min=$(support_get "$support" GSTACK_MIN_REVISION)
     remote_version=$(git -C "$root" show "$default_sha:VERSION" 2>/dev/null | head -1)
     target_sha="$default_sha"
     target_branch="$default"
     if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ -n "$has_stable" ]; then
-      if git -C "$root" cat-file -e "$has_stable^{commit}" 2>/dev/null; then
+      if bounded git -C "$root" fetch --quiet origin stable 2>/dev/null \
+         && git -C "$root" cat-file -e "$has_stable^{commit}" 2>/dev/null; then
         stable_ver=$(git -C "$root" show "$has_stable:VERSION" 2>/dev/null | head -1)
         if [ -z "$remote_min" ] || ! below "${stable_ver:-0}" "$remote_min"; then
           remote_version="$stable_ver"
@@ -203,6 +200,11 @@ else
           echo "gstack-capy-skill: channel stable is at ${stable_ver:-unknown}, below the supported minimum $remote_min; following main"
           export GSTACK_UPDATE_CHANNEL=main
         fi
+      else
+        echo "gstack-capy-skill: fetching origin/stable failed; checking the local install against the minimum only"
+        target_sha=""
+        target_branch=""
+        remote_version=""
       fi
     fi
     if [ -n "$git_dir" ] && [ -n "$target_sha" ]; then
@@ -227,7 +229,7 @@ else
   if [ -n "$remote_min" ] && below "${installed:-0}" "$remote_min"; then
     branch=$(git -C "$root" symbolic-ref -q --short HEAD || true)
     dirty=$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | tr '\n' ' ' | sed 's/ $//')
-    floor_ref="${target_sha:-FETCH_HEAD}"
+    floor_ref="${target_sha:-${default_sha:-FETCH_HEAD}}"
     cause="" fix=""
     if [ -n "$revision" ]; then cause="pinned by --revision $revision"; fix="drop --revision, or pin a revision at or above $remote_min, then $fix_cmd"
     elif [ -z "$branch" ]; then cause="pinned: HEAD is detached at $(git -C "$root" rev-parse --short HEAD)"; fix="git -C $root checkout $default && $fix_cmd"
