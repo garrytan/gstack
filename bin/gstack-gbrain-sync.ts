@@ -95,6 +95,8 @@ export interface CliArgs {
   memorySources?: string;
   /** A6: remove gstack code sources whose worktree is provably gone (with --dry-run: report only). */
   pruneGone?: boolean;
+  /** Sync only the registered curated-artifacts source (used by gstack-brain-sync / wireup after worktree advance). */
+  artifactsSyncOnly?: boolean;
 }
 
 interface CodeStageDetail {
@@ -216,6 +218,8 @@ export const MEMORY_INGEST_TYPES = [
   "transcript",
   "eureka",
   "learning",
+  "decision",
+  "checkpoint",
   "timeline",
   "ceo-plan",
   "design-doc",
@@ -283,20 +287,135 @@ export function federatedCuratedSourceId(env?: NodeJS.ProcessEnv): string | null
 }
 
 /** A source this installation maintains for its curated artifacts (the worktree or the state root). */
+function normalizeSourcePath(p: string): string {
+  let resolved = p;
+  try {
+    resolved = realpathSync(p);
+  } catch {
+    resolved = p;
+  }
+  resolved = resolved.replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = resolved.match(/^([A-Za-z]):(\/.*)?$/);
+  if (m) resolved = "/" + m[1].toLowerCase() + (m[2] ?? "");
+  return resolved;
+}
+
 function isArtifactsSourceRow(r: { local_path?: string | null }, env?: NodeJS.ProcessEnv): boolean {
-  const realOrSelf = (p: string): string => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  const home = (env ?? process.env).HOME || HOME;
+  const effectiveEnv = env ?? process.env;
+  const home = effectiveEnv.HOME || effectiveEnv.USERPROFILE || HOME;
+  const stateRoot = resolveStateRoot(effectiveEnv);
   const owned = new Set([
-    realOrSelf((env ?? process.env).GSTACK_BRAIN_WORKTREE || join(home, ".gstack-brain-worktree")),
-    realOrSelf(GSTACK_HOME),
+    normalizeSourcePath(effectiveEnv.GSTACK_BRAIN_WORKTREE || join(home, ".gstack-brain-worktree")),
+    normalizeSourcePath(stateRoot),
+    normalizeSourcePath(GSTACK_HOME),
   ]);
-  return !!r.local_path && owned.has(realOrSelf(r.local_path));
+  return !!r.local_path && owned.has(normalizeSourcePath(r.local_path));
+}
+
+function gitHeadOf(dir: string): string | null {
+  if (!existsSync(join(dir, ".git"))) return null;
+  const r = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], {
+    encoding: "utf-8",
+    timeout: 10_000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return r.status === 0 ? (r.stdout || "").trim() || null : null;
+}
+
+function readIndexedHeadMarker(markerPath: string): string | null {
+  if (!existsSync(markerPath)) return null;
+  try {
+    return readFileSync(markerPath, "utf-8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeIndexedHeadMarker(markerPath: string, value: string): void {
+  try {
+    writeFileSync(markerPath, value + "\n", "utf-8");
+  } catch {
+    // Non-fatal; indexing retry state stays best-effort if state root is read-only.
+  }
+}
+
+function sanitizeSyncDetail(raw: string): string {
+  const scrubbedDsn = raw.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgres://***REDACTED***");
+  return sanitizeEmbedReason(scrubbedDsn);
+}
+
+function syncArtifactsSourceIfNeeded(
+  drain: { status?: unknown } | null,
+  env: NodeJS.ProcessEnv = process.env,
+  allowReclone = false,
+): { ok: true } | { ok: false; summary: string } {
+  if (env.GSTACK_BRAIN_NO_SYNC === "1") return { ok: true };
+  const status = typeof drain?.status === "string" ? drain.status : null;
+  if (status && ["error", "blocked", "push_failed", "unknown"].includes(status)) return { ok: true };
+  const raw = execGbrainJson(["sources", "list", "--json"], { baseEnv: env, timeout: 10_000 });
+  if (raw === null) return { ok: true };
+  const rows = parseSourcesList(raw);
+  const explicit = env.GSTACK_BRAIN_SOURCE_ID;
+  const row = rows.find((r) => (explicit ? r.id === explicit : isArtifactsSourceRow(r, env)));
+  if (!row?.id) return { ok: true };
+
+  const stateRoot = resolveStateRoot(env);
+  const markerPath = join(stateRoot, ".brain-sync-indexed-head");
+  const artifactsHead = gitHeadOf(stateRoot);
+  const syncedHead = (row.local_path ? gitHeadOf(row.local_path) : null) ?? artifactsHead;
+  const lastIndexed = readIndexedHeadMarker(markerPath);
+  const retryPending =
+    lastIndexed !== null && (lastIndexed === "pending" || (artifactsHead !== null && lastIndexed !== artifactsHead));
+  const drainPushed = status === "ok" || status === "held" || status === "collision";
+  if (row.page_count !== 0 && !drainPushed && !retryPending) return { ok: true };
+
+  const ap = detectAutopilot(env);
+  if (ap.active) {
+    writeIndexedHeadMarker(markerPath, "pending");
+    return {
+      ok: false,
+      summary: `refused: gbrain autopilot is active (${sanitizeSyncDetail(ap.signal || "detected") || "detected"}); stop autopilot before syncing source ${row.id}`,
+    };
+  }
+  const reclone = decideCodeSync(row.id, env, allowReclone, () => rows);
+  if (!reclone.allow) {
+    writeIndexedHeadMarker(markerPath, "pending");
+    return { ok: false, summary: `refused: ${sanitizeSyncDetail(reclone.reason) || "reclone refused"}` };
+  }
+  try {
+    writeReceipt({
+      sink: "gbrain-sync",
+      host: "gbrain-db (user-configured DATABASE_URL)",
+      payloadClass: `curated-artifacts-sync source=${row.id} (sent by gbrain subprocess)`,
+      bytes: 0,
+      sha256: null,
+      consent: "gbrain setup consent + curated artifacts sync",
+      env,
+    });
+  } catch (err) {
+    writeIndexedHeadMarker(markerPath, "pending");
+    const msg = sanitizeSyncDetail(err instanceof Error ? err.message : String(err)) || "receipt write failed";
+    return { ok: false, summary: `EGRESS_RECEIPT_FAILED: ${msg} — artifacts sync refused` };
+  }
+
+  const help = spawnGbrain(["sync", "--help"], { baseEnv: env, timeout: 10_000, announce: false });
+  const lacksSourceFlag = help.status === 0 && !/--source/.test((help.stdout || "") + (help.stderr || ""));
+  const syncArgs = lacksSourceFlag && row.local_path ? ["sync", "--repo", row.local_path] : ["sync", "--source", row.id];
+  const r = spawnGbrain(syncArgs, { baseEnv: env, timeout: 120_000, announce: false });
+  if (r.status === 0) {
+    if (syncedHead) writeIndexedHeadMarker(markerPath, syncedHead);
+    return { ok: true };
+  }
+  writeIndexedHeadMarker(markerPath, "pending");
+  const rawDetail =
+    r.error?.message ||
+    (r.stderr || r.stdout || "").trim().split("\n").pop()?.trim() ||
+    `exit ${r.status ?? "unknown"}`;
+  const detail = sanitizeSyncDetail(rawDetail) || `exit ${r.status ?? "unknown"}`;
+  return {
+    ok: false,
+    summary: `gbrain sync --source ${row.id} failed (${detail.slice(0, 200)}); will retry on next /sync-gbrain`,
+  };
 }
 
 /**
@@ -659,6 +778,7 @@ function parseArgs(): CliArgs {
   let allowReclone = false;
   let memorySources: string | undefined;
   let pruneGone = false;
+  let artifactsSyncOnly = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -690,6 +810,7 @@ function parseArgs(): CliArgs {
       case "--dream": dream = true; break;
       case "--no-dream": noDream = true; break;
       case "--prune-gone-worktrees": pruneGone = true; break;
+      case "--artifacts-sync-only": artifactsSyncOnly = true; break;
       case "--help":
       case "-h":
         printUsage();
@@ -701,7 +822,7 @@ function parseArgs(): CliArgs {
     }
   }
 
-  return { mode, quiet, noCode, noMemory, noBrainSync, codeOnly, dream, noDream, embed, allowReclone, memorySources, pruneGone };
+  return { mode, quiet, noCode, noMemory, noBrainSync, codeOnly, dream, noDream, embed, allowReclone, memorySources, pruneGone, artifactsSyncOnly };
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -2184,11 +2305,12 @@ function runBrainSyncPush(args: CliArgs): StageResult {
     ? ["ignore", "ignore", "ignore"]
     : ["ignore", "inherit", "inherit"];
 
-  spawnSync(discover.cmd, discover.argv, { stdio, timeout: 60 * 1000, shell: discover.shell });
+  const syncEnv = { ...buildGbrainEnv({ announce: false }), GSTACK_BRAIN_NO_SYNC: "1" };
+  spawnSync(discover.cmd, discover.argv, { stdio, timeout: 60 * 1000, shell: discover.shell, env: syncEnv });
   const statusPath = join(GSTACK_HOME, ".brain-sync-status.json");
   const statusStamp = () => (existsSync(statusPath) ? `${statSync(statusPath).mtimeMs}:${readFileSync(statusPath, "utf-8")}` : null);
   const before = statusStamp();
-  const result = spawnSync(once.cmd, once.argv, { stdio, timeout: 60 * 1000, shell: once.shell });
+  const result = spawnSync(once.cmd, once.argv, { stdio, timeout: 60 * 1000, shell: once.shell, env: syncEnv });
 
   if (result.status !== 0) {
     return { name: "brain-sync", ran: true, ok: false, duration_ms: Date.now() - t0, summary: `gstack-brain-sync exited ${result.status}` };
@@ -2202,7 +2324,18 @@ function runBrainSyncPush(args: CliArgs): StageResult {
       drain = { status: "unknown", message: `${statusPath} is unreadable` };
     }
   }
-  return { name: "brain-sync", ran: true, duration_ms: Date.now() - t0, ...brainSyncStageVerdict(drain) };
+  const syncOutcome = syncArtifactsSourceIfNeeded(drain, process.env, args.allowReclone);
+  const verdict = brainSyncStageVerdict(drain);
+  if (!syncOutcome.ok) {
+    return {
+      name: "brain-sync",
+      ran: true,
+      duration_ms: Date.now() - t0,
+      ok: false,
+      summary: `${verdict.summary}; ${syncOutcome.summary}`,
+    };
+  }
+  return { name: "brain-sync", ran: true, duration_ms: Date.now() - t0, ...verdict };
 }
 
 export type EmbedGateDecision =
@@ -3013,6 +3146,14 @@ function pruneGoneWorktrees(dryRun: boolean): number {
 async function main(): Promise<void> {
   const args = parseArgs();
   if (args.pruneGone) process.exit(pruneGoneWorktrees(args.mode === "dry-run"));
+  if (args.artifactsSyncOnly) {
+    const out = syncArtifactsSourceIfNeeded({ status: "ok" }, process.env, args.allowReclone);
+    if (!out.ok) {
+      if (!args.quiet) console.error(`[gbrain-sync] ${out.summary}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   // Read once at sync start: a config change made while the sync runs never
   // adds transcripts to this run.
   const consent = args.noMemory ? null : readTranscriptConsent();

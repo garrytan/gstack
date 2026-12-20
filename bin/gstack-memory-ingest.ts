@@ -57,7 +57,7 @@ import {
   rmSync,
   realpathSync,
 } from "fs";
-import { join, basename, dirname, delimiter, relative } from "path";
+import { join, basename, dirname, delimiter, relative, isAbsolute } from "path";
 import { execFileSync, spawn, type ChildProcess } from "child_process";
 import { spawnSync } from "../lib/spawn-sync";
 import { homedir } from "os";
@@ -97,7 +97,8 @@ import {
   type StateEntry,
 } from "../lib/memory-ingest-landing";
 import { writeReceipt } from "../lib/egress-receipt";
-import { artifactBody } from "../lib/memory-artifact-body";
+import { ARTIFACT_BODY_MAX_CHARS, artifactBody } from "../lib/memory-artifact-body";
+import { computeNonRedacted, type DecisionEvent } from "../lib/gstack-decision";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
@@ -150,6 +151,8 @@ type MemoryType =
   | "transcript"
   | "eureka"
   | "learning"
+  | "decision"
+  | "checkpoint"
   | "timeline"
   | "ceo-plan"
   | "design-doc"
@@ -250,6 +253,8 @@ const ALL_TYPES: MemoryType[] = [
   "transcript",
   "eureka",
   "learning",
+  "decision",
+  "checkpoint",
   "timeline",
   "ceo-plan",
   "design-doc",
@@ -611,6 +616,24 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
     yield { path: builderProfile, type: "builder-profile-entry" };
   }
 
+  // Global retros: ~/.gstack/retros/*.{md,json}
+  if (ctx.args.sources.has("retro")) {
+    const globalRetros = join(GSTACK_HOME, "retros");
+    if (existsSync(globalRetros)) {
+      let ge: string[];
+      try {
+        ge = readdirSync(globalRetros);
+      } catch {
+        ge = [];
+      }
+      for (const e of ge) {
+        if (!e.startsWith(".") && (e.endsWith(".md") || e.endsWith(".json"))) {
+          yield { path: join(globalRetros, e), type: "retro" };
+        }
+      }
+    }
+  }
+
   if (!existsSync(projectsRoot)) return;
   let slugs: string[];
   try {
@@ -632,6 +655,30 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
     const learnings = join(projDir, "learnings.jsonl");
     if (existsSync(learnings) && ctx.args.sources.has("learning")) {
       yield { path: learnings, type: "learning" };
+    }
+
+    // decisions.jsonl
+    const decisions = join(projDir, "decisions.jsonl");
+    if (existsSync(decisions) && ctx.args.sources.has("decision")) {
+      yield { path: decisions, type: "decision" };
+    }
+
+    // checkpoints/*.md (/context-save)
+    if (ctx.args.sources.has("checkpoint")) {
+      const checkpointsDir = join(projDir, "checkpoints");
+      if (existsSync(checkpointsDir)) {
+        let ce: string[];
+        try {
+          ce = readdirSync(checkpointsDir);
+        } catch {
+          ce = [];
+        }
+        for (const e of ce) {
+          if (!e.startsWith(".") && e.endsWith(".md")) {
+            yield { path: join(checkpointsDir, e), type: "checkpoint" };
+          }
+        }
+      }
     }
 
     // timeline.jsonl
@@ -684,7 +731,7 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
           pe = [];
         }
         for (const e of pe) {
-          if (e.endsWith(".md")) {
+          if (!e.startsWith(".") && (e.endsWith(".md") || e.endsWith(".json"))) {
             yield { path: join(retroDir, e), type: "retro" };
           }
         }
@@ -1000,25 +1047,80 @@ export function buildTranscriptPage(path: string, session: ParsedSession): PageR
   };
 }
 
+export function renderDecisionLogBody(raw: string, max = ARTIFACT_BODY_MAX_CHARS): string {
+  const events: DecisionEvent[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && typeof parsed.kind === "string") {
+        events.push(parsed as DecisionEvent);
+      }
+    } catch {
+      // Tolerate partial or malformed JSONL tail lines.
+    }
+  }
+  const active = computeNonRedacted(events);
+  if (active.length === 0) return "_No non-redacted decisions recorded._\n";
+  const sep = "\n\n---\n\n";
+  const blocks = active.map((d) => {
+    const header = `## ${d.ts || d.date || "undated"} (${d.scope || "repo"})`;
+    const parts = [header, d.decision];
+    if (d.rationale) parts.push(`Rationale: ${d.rationale}`);
+    if (d.alternatives_considered) parts.push(`Alternatives: ${d.alternatives_considered}`);
+    return parts.join("\n\n");
+  });
+  // Keep newest complete decision blocks within max (chronological oldest→newest).
+  const kept: string[] = [];
+  let used = 1; // trailing newline
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    const extra = b.length + (kept.length > 0 ? sep.length : 0);
+    if (used + extra > max) {
+      if (kept.length === 0) kept.push(b.slice(0, Math.max(0, max - 1)));
+      break;
+    }
+    kept.push(b);
+    used += extra;
+  }
+  kept.reverse();
+  return kept.join(sep) + "\n";
+}
+
 function buildArtifactPage(path: string, type: MemoryType, raw?: string): PageRecord {
   const stats = statSync(path);
   const sha = fileSha256(path);
   raw ??= readFileSync(path, "utf-8");
 
-  // Extract repo slug from path: ~/.gstack/projects/<slug>/...
+  // Extract repo slug from <state-root>/projects/<slug>/... (handles custom
+  // GSTACK_STATE_ROOT/GSTACK_HOME and Windows path separators).
   let slug_repo = "_unattributed";
-  const m = path.match(/\/\.gstack\/projects\/([^/]+)\//);
-  if (m) slug_repo = m[1];
+  const rel = relative(join(GSTACK_HOME, "projects"), path).split("\\").join("/");
+  if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+    const first = rel.split("/")[0];
+    if (first) slug_repo = first;
+  } else {
+    const m = path.replace(/\\/g, "/").match(/\/\.gstack\/projects\/([^/]+)\//);
+    if (m) slug_repo = m[1];
+  }
 
   const date = new Date(stats.mtimeMs).toISOString().slice(0, 10);
-  const baseName = basename(path, path.endsWith(".jsonl") ? ".jsonl" : ".md");
+  const ext = path.endsWith(".jsonl") ? ".jsonl" : path.endsWith(".json") ? ".json" : ".md";
+  const baseName = basename(path, ext);
 
-  const slug = safeSlug(`${type}s/${slug_repo}/${date}-${baseName}`);
-  const title = `${type} — ${slug_repo} — ${date} — ${baseName}`;
+  const slug =
+    type === "decision"
+      ? safeSlug(`${type}s/${slug_repo}/${baseName}`)
+      : safeSlug(`${type}s/${slug_repo}/${date}-${baseName}`);
+  const title =
+    type === "decision"
+      ? `${type} — ${slug_repo} — ${baseName}`
+      : `${type} — ${slug_repo} — ${date} — ${baseName}`;
 
   const tags = [type, `repo:${slug_repo}`, `date:${date}`];
 
-  const body = artifactBody(path, raw);
+  const body = type === "decision" ? renderDecisionLogBody(raw) : artifactBody(path, raw);
 
   return {
     slug,
@@ -1089,17 +1191,20 @@ function gbrainAvailable(): boolean {
  * source of truth and gbrain rejects mismatches.
  */
 export function renderPageBody(page: PageRecord): string {
-  let body = page.body;
+  let body = page.body.startsWith("---\r\n") ? page.body.replace(/\r\n/g, "\n") : page.body;
   if (body.startsWith("---\n")) {
     const end = body.indexOf("\n---", 4);
     if (end > 0) {
-      const inject = [
-        `title: ${JSON.stringify(page.title)}`,
-        `type: ${page.type}`,
-        `tags:`,
-        ...page.tags.map((t) => `  - ${t}`),
-      ].join("\n");
-      body = body.slice(0, end) + "\n" + inject + body.slice(end);
+      const existingFm = body.slice(4, end);
+      const injectLines: string[] = [];
+      if (!/^title\s*:/m.test(existingFm)) injectLines.push(`title: ${JSON.stringify(page.title)}`);
+      if (!/^type\s*:/m.test(existingFm)) injectLines.push(`type: ${page.type}`);
+      if (!/^tags\s*:/m.test(existingFm)) {
+        injectLines.push("tags:", ...page.tags.map((t) => `  - ${t}`));
+      }
+      if (injectLines.length > 0) {
+        body = body.slice(0, end) + "\n" + injectLines.join("\n") + body.slice(end);
+      }
     }
   } else {
     body = [
@@ -1402,6 +1507,8 @@ async function probeMode(args: CliArgs): Promise<ProbeReport> {
     transcript: { count: 0, bytes: 0 },
     eureka: { count: 0, bytes: 0 },
     learning: { count: 0, bytes: 0 },
+    decision: { count: 0, bytes: 0 },
+    checkpoint: { count: 0, bytes: 0 },
     timeline: { count: 0, bytes: 0 },
     "ceo-plan": { count: 0, bytes: 0 },
     "design-doc": { count: 0, bytes: 0 },

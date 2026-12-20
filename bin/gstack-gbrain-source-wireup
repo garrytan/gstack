@@ -12,7 +12,7 @@
 #   gstack-gbrain-source-wireup --uninstall [--source-id <id>]
 #                               [--database-url <url>]
 #   gstack-gbrain-source-wireup --probe
-#   gstack-gbrain-source-wireup --advance-only   # daily unattended worktree advance (#2516)
+#   gstack-gbrain-source-wireup --advance-only [--sync]  # daily unattended worktree advance (#2516)
 #   gstack-gbrain-source-wireup --check-target   # read-only: could an earlier run have hit the wrong brain? (#4325)
 #   gstack-gbrain-source-wireup --help
 #
@@ -76,6 +76,7 @@ take_drain_lock() {
 MODE="wireup"
 STRICT=0
 NO_PULL=0
+ADVANCE_SYNC=0
 SOURCE_ID=""
 DATABASE_URL_ARG=""
 
@@ -84,6 +85,7 @@ while [ $# -gt 0 ]; do
     --uninstall)     MODE="uninstall"; shift ;;
     --probe)         MODE="probe"; shift ;;
     --advance-only)  MODE="advance-only"; shift ;;
+    --sync)          ADVANCE_SYNC=1; shift ;;
     --check-target)  MODE="check-target"; shift ;;
     --strict)        STRICT=1; shift ;;
     --no-pull)       NO_PULL=1; shift ;;
@@ -112,22 +114,30 @@ fi
 # --check-target reports the caller's URL env, before the lock below sets it.
 _URL_ENV="GBRAIN_DATABASE_URL $([ -n "${GBRAIN_DATABASE_URL:-}" ] && echo set || echo unset), DATABASE_URL $([ -n "${DATABASE_URL:-}" ] && echo set || echo unset)"
 _locked_url=""
+_pglite_lock=0
 if [ -n "$DATABASE_URL_ARG" ]; then
   _locked_url="$DATABASE_URL_ARG"
 elif [ -n "${GBRAIN_DATABASE_URL:-}" ]; then
   _locked_url="$GBRAIN_DATABASE_URL"
-elif [ -n "${DATABASE_URL:-}" ]; then
-  _locked_url="$DATABASE_URL"
-elif [ -n "$GBRAIN_CONFIG" ] && [ -f "$GBRAIN_CONFIG" ]; then
+elif [ "$MODE" != "advance-only" ] || [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" = "1" ]; then
+  if [ -n "${DATABASE_URL:-}" ]; then
+    _locked_url="$DATABASE_URL"
+  fi
+fi
+if [ -z "$_locked_url" ] && [ -n "$GBRAIN_CONFIG" ] && [ -f "$GBRAIN_CONFIG" ]; then
   # Python heredoc reads config.json. On JSON parse failure or any IO error,
   # we WARN (not silently swallow) so the user knows the URL lock fell back
   # to gbrain's own loadConfig (which would still read this same file).
   _py_err=$(mktemp "${TMPDIR:-/tmp}/wireup-pyerr.XXXXXX")
-  _locked_url=$(GBRAIN_CONFIG_PATH="$GBRAIN_CONFIG" python3 -c '
+  _cfg_info=$(GBRAIN_CONFIG_PATH="$GBRAIN_CONFIG" python3 -c '
 import json, os, sys
 try:
     c = json.load(open(os.environ["GBRAIN_CONFIG_PATH"]))
-    print(c.get("database_url",""))
+    url = c.get("database_url","") or ""
+    if url:
+        print("URL:" + url)
+    elif c.get("engine") == "pglite" or c.get("database_path"):
+        print("PGLITE")
 except FileNotFoundError:
     sys.exit(0)
 except Exception as e:
@@ -135,10 +145,25 @@ except Exception as e:
     sys.exit(1)
 ' </dev/null 2>"$_py_err") || warn "could not read $GBRAIN_CONFIG ($(cat "$_py_err" 2>/dev/null)); URL not locked"
   rm -f "$_py_err" 2>/dev/null
+  case "${_cfg_info:-}" in
+    URL:*) _locked_url="${_cfg_info#URL:}" ;;
+    PGLITE) _pglite_lock=1 ;;
+  esac
 fi
 if [ -n "$_locked_url" ]; then
   export GBRAIN_DATABASE_URL="$_locked_url"
+elif [ "$_pglite_lock" = "1" ] && [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" != "1" ]; then
+  export DATABASE_URL=""
+  export GBRAIN_DATABASE_URL=""
+elif [ "$MODE" = "advance-only" ] && [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" != "1" ]; then
+  export DATABASE_URL=""
 fi
+
+_run_gbrain() {
+  local gbrain_cwd="$GSTACK_HOME"
+  [ -d "$gbrain_cwd" ] || gbrain_cwd="${TMPDIR:-/tmp}"
+  ( cd "$gbrain_cwd" && gbrain "$@" )
+}
 
 
 # Refuse to rm anything outside $HOME/. Defends against GSTACK_BRAIN_WORKTREE=/
@@ -183,7 +208,7 @@ gbrain_version_ok() {
     return 1
   fi
   local v
-  v=$(gbrain --version 2>/dev/null | awk '{print $2}')
+  v=$(_run_gbrain --version 2>/dev/null | awk '{print $2}')
   [ -z "$v" ] && return 1
   # 0.18.0 minimum (gbrain sources shipped here). Put the floor first in stdin
   # so equal or greater $v sorts to position 2 — head -1 == "0.18.0" iff $v >= floor.
@@ -235,7 +260,7 @@ ensure_worktree() {
 # (#2369). Prints the path, or nothing when the id is absent or the payload
 # is not JSON.
 source_local_path() {
-  gbrain sources list --json 2>/dev/null \
+  _run_gbrain sources list --json 2>/dev/null \
     | GB_SOURCE_ID="$1" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
         const raw = await Bun.stdin.text();
         try {
@@ -244,6 +269,33 @@ source_local_path() {
         } catch {}
       ' 2>/dev/null \
     | tr -d '[:space:]'
+}
+
+# Normalize paths across symlinks (macOS /var -> /private/var) and Windows
+# native (C:\... or C:/...) vs MSYS (/c/...) formats for equality/prefix checks.
+normalize_path_for_compare() {
+  local p="$1"
+  [ -n "$p" ] || { printf '\n'; return 0; }
+  if [ -d "$p" ]; then
+    p=$(cd "$p" 2>/dev/null && pwd -P || echo "$p")
+  fi
+  p="${p//\\//}"
+  case "$p" in
+    [A-Za-z]:/*)
+      local drv="${p%%:*}"
+      drv=$(printf '%s' "$drv" | tr '[:upper:]' '[:lower:]')
+      p="/${drv}${p#?:}"
+      ;;
+    [A-Za-z]:)
+      local drv="${p%%:*}"
+      drv=$(printf '%s' "$drv" | tr '[:upper:]' '[:lower:]')
+      p="/${drv}"
+      ;;
+  esac
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s\n' "$p"
 }
 
 # Returns 0 if source with id exists at expected path. 1 if exists but path differs. 2 if absent.
@@ -260,10 +312,38 @@ check_source_state() {
   if [ -z "$existing_path" ]; then
     return 2
   fi
-  if [ "$existing_path" = "$WORKTREE" ]; then
+  if [ "$(normalize_path_for_compare "$existing_path")" = "$(normalize_path_for_compare "$WORKTREE")" ]; then
     return 0
   fi
   return 1
+}
+
+sync_advanced_worktree() {
+  [ "$ADVANCE_SYNC" = "1" ] || return 0
+  [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
+  command -v bun >/dev/null 2>&1 || return 0
+  local sync_out=""
+  if ! sync_out=$(
+    (
+      export GSTACK_STATE_ROOT="$GSTACK_HOME"
+      export GSTACK_BRAIN_WORKTREE="$WORKTREE"
+      export GSTACK_RESPECT_ENV_DATABASE_URL="1"
+      if [ -n "$SOURCE_ID" ]; then
+        export GSTACK_BRAIN_SOURCE_ID="$SOURCE_ID"
+      fi
+      if [ -n "$_locked_url" ]; then
+        export DATABASE_URL="$_locked_url"
+        export GBRAIN_DATABASE_URL="$_locked_url"
+      else
+        export DATABASE_URL=""
+        export GBRAIN_DATABASE_URL=""
+      fi
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+        "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only
+    ) 2>&1
+  ); then
+    warn "advance-only: artifacts sync failed (continuing): $(printf '%s' "$sync_out" | tail -3)"
+  fi
 }
 
 # ---- modes ----
@@ -276,7 +356,7 @@ do_probe() {
     worktree_status="present"
   fi
   if gbrain_version_ok; then
-    gbrain_status="ok ($(gbrain --version 2>/dev/null | awk '{print $2}'))"
+    gbrain_status="ok ($(_run_gbrain --version 2>/dev/null | awk '{print $2}'))"
     # Capture check_source_state's return code explicitly. Relying on $? after
     # an `if`-elif chain is fragile under set -e and undefined under some shells.
     set +e
@@ -345,13 +425,13 @@ do_wireup() {
         warn "source $id is registered at $existing_path (likely another machine's local copy of the same brain repo). Skipping re-registration; will sync from local worktree."
       else
         warn "source $id registered with different path; recreating (gbrain has no 'sources update')"
-        gbrain sources remove "$id" --yes 2>&1 | prefix || die "gbrain sources remove failed" 1
-        gbrain sources add "$id" --path "$WORKTREE" --federated 2>&1 | prefix \
+        _run_gbrain sources remove "$id" --yes 2>&1 | prefix || die "gbrain sources remove failed" 1
+        _run_gbrain sources add "$id" --path "$WORKTREE" --federated 2>&1 | prefix \
           || die "gbrain sources add failed" 1
       fi
       ;;
     2)
-      gbrain sources add "$id" --path "$WORKTREE" --federated 2>&1 | prefix \
+      _run_gbrain sources add "$id" --path "$WORKTREE" --federated 2>&1 | prefix \
         || die "gbrain sources add failed" 1
       ;;
   esac
@@ -378,15 +458,15 @@ do_wireup() {
   # id. `--source` support is probed first (the documented floor is gbrain >=
   # 0.18.0 and nothing proves the flag exists there): an older gbrain keeps the
   # wrong-but-working --repo call with an upgrade warning, never a hard failure.
-  local sync_out sync_redacted
-  local -a sync_cmd
-  if gbrain sync --help 2>/dev/null | grep -q -- '--source'; then
-    sync_cmd=(gbrain sync --source "$id")
-  else
+  local sync_out sync_redacted _help_out=""
+  local -a sync_args
+  if _help_out=$(_run_gbrain sync --help 2>&1) && ! printf '%s' "$_help_out" | grep -q -- '--source'; then
     warn "this gbrain's sync lacks --source; falling back to 'sync --repo' (upgrade gbrain so the sync targets source $id directly — #2662)"
-    sync_cmd=(gbrain sync --repo "$WORKTREE")
+    sync_args=(sync --repo "$WORKTREE")
+  else
+    sync_args=(sync --source "$id")
   fi
-  sync_out=$("${sync_cmd[@]}" 2>&1) || {
+  sync_out=$(_run_gbrain "${sync_args[@]}" 2>&1) || {
     # Redact any postgres:// URLs from the error message in case gbrain logged
     # a connection error containing the full DSN with password. The user sees
     # "***REDACTED***" instead of credentials in their stderr or any log.
@@ -418,9 +498,8 @@ do_advance_only() {
   # repo must never be advanced/detached.
   local gitdir home_git
   gitdir=$(git -C "$WORKTREE" rev-parse --absolute-git-dir 2>/dev/null || echo "")
-  # Physical path for the comparison: rev-parse returns resolved paths, while
-  # $GSTACK_HOME may reach the same place through a symlink (macOS /var/folders).
-  home_git=$(cd "$GSTACK_HOME/.git" 2>/dev/null && pwd -P || echo "$GSTACK_HOME/.git")
+  gitdir=$(normalize_path_for_compare "$gitdir")
+  home_git=$(normalize_path_for_compare "$GSTACK_HOME/.git")
   case "$gitdir" in
     "$home_git/worktrees/"*) : ;;
     *) warn "advance-only: $WORKTREE is not a worktree of $GSTACK_HOME (gitdir: ${gitdir:-unreadable}); refusing"; exit 0 ;;
@@ -434,11 +513,14 @@ do_advance_only() {
   sha=$(git -C "$GSTACK_HOME" rev-parse HEAD 2>/dev/null) || { warn "advance-only: cannot read parent HEAD"; exit 0; }
   cur=$(git -C "$WORKTREE" rev-parse HEAD 2>/dev/null || echo "")
   if [ "$cur" = "$sha" ]; then
+    gstack_brain_lock_release
     echo "advance-only: up-to-date at $sha"
     return 0
   fi
   if ( cd "$WORKTREE" && git checkout --detach "$sha" 2>&1 | prefix; exit "${PIPESTATUS[0]}" ); then
+    gstack_brain_lock_release
     echo "advance-only: advanced $WORKTREE to $sha"
+    sync_advanced_worktree
   else
     warn "advance-only: could not advance $WORKTREE to $sha; NOT force-resetting on the unattended path. Run gstack-gbrain-source-wireup to repair."
     exit 1
@@ -450,7 +532,7 @@ do_uninstall() {
   id=$(derive_source_id) || die "cannot derive source id; pass --source-id <id> explicitly" 3
 
   if command -v gbrain >/dev/null 2>&1; then
-    gbrain sources remove "$id" --yes 2>&1 | prefix || warn "gbrain sources remove failed (continuing)"
+    _run_gbrain sources remove "$id" --yes 2>&1 | prefix || warn "gbrain sources remove failed (continuing)"
   fi
 
   if [ -d "$WORKTREE/.git" ] || [ -f "$WORKTREE/.git" ]; then

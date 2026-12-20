@@ -43,6 +43,6 @@ describe("artifactBody (#4362)", () => {
   test("buildArtifactPage builds its body with artifactBody", () => {
     const src = readFileSync(join(import.meta.dir, "..", "bin", "gstack-memory-ingest.ts"), "utf-8");
     const fn = src.slice(src.indexOf("function buildArtifactPage("), src.indexOf("// ── Writer"));
-    expect(fn).toContain("const body = artifactBody(path, raw);");
+    expect(fn).toContain("artifactBody(path, raw)");
   });
 });

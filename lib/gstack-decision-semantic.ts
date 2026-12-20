@@ -36,7 +36,7 @@ export interface SemanticHit {
  * not registered, or no worktree-backed source is registered; the caller then shows
  * the file results only, never an unscoped search.
  */
-export function resolveMemorySourceId(env?: NodeJS.ProcessEnv): string | null {
+function listMemorySourceIds(env?: NodeJS.ProcessEnv): string[] | null {
   const r = spawnGbrain(["sources", "list", "--json"], { baseEnv: env, timeout: TIMEOUT_MS });
   if (r.status !== 0) return null;
   let rows;
@@ -46,12 +46,26 @@ export function resolveMemorySourceId(env?: NodeJS.ProcessEnv): string | null {
     return null;
   }
   const explicit = (env ?? process.env).GSTACK_BRAIN_SOURCE_ID;
-  if (explicit) return rows.some((s) => s.id === explicit) ? explicit : null;
+  if (explicit) {
+    return rows.some((s) => s.id === explicit) ? [explicit] : null;
+  }
   const atWorktree = rows.filter(
-    (s) => typeof s.local_path === "string" && s.local_path.endsWith(BRAIN_WORKTREE_SUFFIX),
+    (s) =>
+      typeof s.local_path === "string" &&
+      s.local_path.replace(/\\/g, "/").replace(/\/+$/, "").endsWith(BRAIN_WORKTREE_SUFFIX),
   );
   const pick = atWorktree.find((s) => s.id === "default") ?? atWorktree[0];
-  return pick?.id ?? null;
+  if (!pick?.id) return null;
+  const ids = [pick.id];
+  if (pick.id !== "default" && rows.some((s) => s.id === "default")) {
+    ids.push("default");
+  }
+  return ids;
+}
+
+export function resolveMemorySourceId(env?: NodeJS.ProcessEnv): string | null {
+  const ids = listMemorySourceIds(env);
+  return ids?.[0] ?? null;
 }
 
 /**
@@ -89,9 +103,19 @@ export function semanticRecall(
   // Require the curated-memory source. If it's absent (gbrain down OR no worktree-backed
   // source), degrade to null rather than searching UNSCOPED — an unscoped search pulls
   // code/doc corpora that would be mislabeled as "related decisions" (Codex finding).
-  const sourceId = resolveMemorySourceId(env);
-  if (!sourceId) return null;
-  const r = spawnGbrain(["search", query, "--source", sourceId], { baseEnv: env, timeout: TIMEOUT_MS });
-  if (r.status !== 0) return null; // gbrain down / not on PATH / errored → degrade
-  return parseSearchHits(r.stdout || "", minScore, limit);
+  const sourceIds = listMemorySourceIds(env);
+  if (!sourceIds) return null;
+  const bySlug = new Map<string, SemanticHit>();
+  let anyOk = false;
+  for (const sourceId of sourceIds) {
+    const r = spawnGbrain(["search", query, "--source", sourceId], { baseEnv: env, timeout: TIMEOUT_MS });
+    if (r.status !== 0) continue;
+    anyOk = true;
+    for (const hit of parseSearchHits(r.stdout || "", minScore, limit * 2)) {
+      const prev = bySlug.get(hit.slug);
+      if (!prev || hit.score > prev.score) bySlug.set(hit.slug, hit);
+    }
+  }
+  if (!anyOk) return null; // gbrain down / not on PATH / errored → degrade
+  return [...bySlug.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }

@@ -39,11 +39,13 @@ Before starting, search the brain for relevant context:
    names, file paths, technical terms — NOT verbs or adjectives.
    Example: for "the login page is broken after deploy", search for
    `login broken deploy`.
-2. **Search**: `gbrain search "<keyword1 keyword2>"`. Returns lines like
+2. **Search**: `gbrain search "<keyword1 keyword2>" --all-sources`.
+   (`--all-sources` prevents a repo's `.gbrain-source` pin from hiding memory
+   sources.) Returns lines like
    `[slug] Title (score: 0.85) - first line of content...`.
 3. **If few results** (under 3): broaden to the single most specific
    keyword and search again. If still few, proceed without brain context.
-4. **Read top 3 results**: `gbrain get "<slug>"` for each. Stop
+4. **Read top 3 results**: `gbrain get "<slug>" --all-sources` for each. Stop
    after 3 — diminishing returns past that.
 5. **Use the context** to inform your analysis. Cite specific slugs in
    your output when a brain page changed your thinking.
@@ -78,17 +80,21 @@ tags: [<tag>, <feature-slug>]
 Then save it, substituting the printed path for `<page-file>`:
 
 ```bash
-gbrain put "<slug-prefix>/<feature-slug>" < "<page-file>" && rm -f "<page-file>"
+gbrain put "<slug-prefix>/<feature-slug>" --source default < "<page-file>" && rm -f "<page-file>"
 ```
+
+`--source default` keeps skill output in the federated memory source rather than
+a repository's `.gbrain-source` code corpus (and never dirties the managed
+artifacts worktree).
 
 If the file write fails or is refused, do not save: report the cause and keep
 the output for the user.
 
-Read the page back from the **same working directory and account** before
-reporting it as saved:
+Read the page back from the **same source and account** before reporting it as
+saved:
 
 ```bash
-gbrain get "<slug-prefix>/<feature-slug>"
+gbrain get "<slug-prefix>/<feature-slug>" --source default
 ```
 
 Confirm that the returned page contains the intended title and substantive
@@ -115,12 +121,12 @@ mentioned in the output. For each one:
 
 ```bash
 # Check if a page exists first
-gbrain search "<entity name>"
+gbrain search "<entity name>" --all-sources
 
 # If no match, create a stub from a private file you write with your
 # file-write tool (same pattern as the page above)
 mktemp .gstack/tmp/entity.XXXXXX
-gbrain put "entities/<entity-slug>" < "<entity-file>" && rm -f "<entity-file>"
+gbrain put "entities/<entity-slug>" --source default < "<entity-file>" && rm -f "<entity-file>"
 ```
 
 The stub file holds:
@@ -195,15 +201,15 @@ real planning-skill run (debugging a specific page that the agent
 should have saved):
 
 ```bash
-gbrain get "<prefix>/<slug>"           # expect markdown + frontmatter
-gbrain search "<slug fragment>"        # expect slug in top results
-gbrain sources list                    # confirm gstack-artifacts-<user> source
-gbrain get "entities/<person>"         # expect stub per named person
+gbrain get "<prefix>/<slug>" --all-sources     # expect markdown + frontmatter
+gbrain search "<slug fragment>" --all-sources  # expect slug in top results
+gbrain sources list                            # confirm gstack-artifacts-<user> source
+gbrain get "entities/<person>" --all-sources   # expect stub per named person
 ```
 
 ## Remote / Supabase / thin-client-MCP routing
 
-The resolver emits a single CLI shape — `gbrain put "<slug>" < "<page-file>"`,
+The resolver emits a single CLI shape — `gbrain put "<slug>" --source default < "<page-file>"`,
 the page on stdin — that works against every engine gbrain supports. The CLI
 internally routes to local PGLite, remote Supabase, or a remote MCP
 endpoint depending on the user's `~/.gbrain/config.json`. **gstack
@@ -237,7 +243,7 @@ If you're on Supabase or thin-client MCP and writes aren't landing:
   has fake-CLI E2E coverage (`test/skill-e2e-office-hours-brain-writeback.test.ts`).
   The resolver unit test (`test/resolvers-gbrain-save-results.test.ts`)
   covers wiring for all 5. Per-skill E2E expansion is tracked in TODOS.md.
-- **`.gbrain-source` write semantics**: gstack treats the documented
-  reads-only contract as load-bearing, but doesn't independently verify
-  that gbrain CLI never re-routes writes based on the pin. If you find a
-  case where it does, that's a gbrain bug to file upstream.
+- **`.gbrain-source` write semantics**: gstack passes `--source default`
+  on skill `gbrain put` writes and `--all-sources` on skill recall so a
+  repo's `.gbrain-source` pin does not divert skill memory into the code
+  source or hide federated memory pages during recall.
