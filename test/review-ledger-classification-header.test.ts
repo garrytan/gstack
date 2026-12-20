@@ -1084,4 +1084,73 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       ['Low', true],
     ]);
   });
+
+  test('regression: post-blank closing keys under bare Classification, prior Location locus, bin/ Classification line, and Classification CRITICAL anchoring against judge()', () => {
+    // 1. Bare Classification under an unlabelled heading never absorbs post-blank Summary/Notes/Recommendation
+    for (const closing of ['**Summary:** Notes.', '**Notes:** Follow-up.', '**Recommendation:** Ship.']) {
+      expect([closing, parseFindings('adversarial-native', [
+        '### 1. Incomplete check',
+        '**Classification:** FIXABLE',
+        '',
+        closing,
+        'Severity: Low, Blocks: no',
+      ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([
+        closing,
+        [['CRITICAL', false], ['Low', true]],
+      ]);
+    }
+
+    // 2. Prior Location locus before Classification and unabsorbed located prose both split cleanly
+    expect(parseFindings('adversarial-native', [
+      '**Location:** `src/auth.ts:74`',
+      '**Classification:** FIXABLE',
+      '',
+      '**Problem:** Nit in `src/log.ts:19`.',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    expect(parseFindings('adversarial-native', [
+      '**Classification:** FIXABLE',
+      '**Problem:** Bypass.',
+      'In `src/log.ts:19`, nit.',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    // 3. Extensionless bin/ path on a Classification line rejects attr mode (parity with .ts:line)
+    expect(parseFindings('adversarial-native', [
+      '**Classification:** FIXABLE — bypass in `bin/gstack-ship:42`',
+      '**Location:** `bin/gstack-other:10`',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    // 4. Standalone **Classification:** CRITICAL and multi-line unclosed FIXABLE stay anchored against REVIEW_VERDICT: blocking=0 and judge() refuses downgrade
+    for (const body of [
+      ['**Classification:** CRITICAL', '**Location:** `src/auth.ts:74`', '**Problem:** Bypass.'].join('\n'),
+      ['**Classification:** FIXABLE', '**Location:** `src/auth.ts:74`', '**Problem:** Bypass.'].join('\n'),
+    ]) {
+      const raw = [`REVIEWED_TREE: ${TREE_A}`, 'REVIEW_VERDICT: blocking=0', '', body].join('\n');
+      const parsed = parseReply('adversarial-native', raw, true, true);
+      expect(parsed.findings).toHaveLength(1);
+      expect(parsed.findings[0]!.label).toBe('CRITICAL');
+      expect(parsed.findings[0]!.summary).toBeUndefined();
+
+      const { dir, ledger, merged } = mkPassDir('p-anchor');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const col = collect(ledger, 'adversarial-native', raw, merged, outFile);
+      const j = judge(col.lines, [{ id: col.lines[0]!.id, severity: 'Low', reason: 'attempted dismissal' }]);
+      expect(j.ok).toBe(false);
+      expect(j.downgraded).toContain(col.lines[0]!.id);
+    }
+  });
 });

@@ -371,7 +371,7 @@ const attrKeyOf = (t: string, bulletsOnly = false): { key: string; value: string
 type GroupMode = 'none' | 'bullets' | 'attrs';
 
 function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupMode: GroupMode = 'attrs'): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
-  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; attrKeys?: Set<string>; headerOnly?: boolean };
+  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; attrKeys?: Set<string>; headerOnly?: boolean; hasLocus?: boolean };
   const out: Finding[] = [];
   let section: string | null = null;
   let sound = false;
@@ -381,6 +381,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   let prev = '';
   let treeSeen = false;
   let prevAttrKeys: string[] | null = null;
+  let prevAttrHasLocus = false;
   const groupBullets = groupMode !== 'none';
   const groupAttrs = groupMode === 'attrs';
   const role = roleOf(reader);
@@ -405,14 +406,14 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   const push = (label: string, raw: string, fields: string[] = [], lead?: string): Finding => { const f = { label, raw, fields: new Set(fields), list: LIST_ITEM.test(raw), lead }; out.push(f); return f; };
   for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
     const t = line.trim();
-    if (!t) { gap = true; prev = ''; prevAttrKeys = null; continue; }
+    if (!t) { gap = true; prev = ''; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
     if (!treeSeen && isReviewedTreeLine(t)) { treeSeen = true; continue; }
     const afterGap = gap;
     const continued = !!prev && !HEADING.test(prev) && (EXCEPTION.test(prev) || !/[.!?…}]["'”’)\]*_`]*$/.test(prev));
     const before = prev;
     prev = t;
     gap = false;
-    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevAttrKeys = null; continue; }
+    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
     const indented = line !== line.trimStart();
     const label = labelOf(t, continued);
     const blocks = BLOCKS_YES.test(t);
@@ -421,7 +422,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     const meta = listItem && locus ? null : META.exec(t);
     if (meta) {
       const field = meta[1]!.toLowerCase();
-      prevAttrKeys = null;
+      prevAttrKeys = null; prevAttrHasLocus = false;
       const hasInlineSeverity = groupAttrs && field === 'blocks' && fieldOf(t) !== undefined;
       const hasInlineBlocks = field === 'severity' && (blocks || !!t.match(BLOCKS_FIELD));
       if (current && !current.fields.has(field) && !(hasInlineSeverity && current.fields.has('severity')) && !(groupAttrs && hasInlineBlocks && current.fields.has('blocks') && (BLOCKS_YES.test(current.raw) || blocks)) && !(groupAttrs && current.attrKeys && critHead(current) && statesNoBlocks(t))) {
@@ -442,18 +443,18 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       continue;
     }
     const heading = LABEL_HEADING.exec(t);
-    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevAttrKeys = null; continue; }
-    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevAttrKeys = null; continue; }
+    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
+    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
     if (sound && !indented && !/^[-*+]\s/.test(t)) sound = false;
     if (sound && !(LEAD_LABEL.test(t) || SEVERITY_TAG.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t) || t.startsWith('{'))) { current = null; head = t; continue; }
     const field = fieldOf(t);
     const attr = groupBullets ? attrKeyOf(t, !groupAttrs) : null;
     const aKey = attr?.key ?? null;
     const hasCritWord = [...t.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
-    const isClassAttr = aKey !== null && CLASSIFICATION_ATTR_KEYS.has(aKey) && !blocks && !locus && field === undefined && !t.match(BLOCKS_FIELD);
-    const isBareClassHeader = groupAttrs && isClassAttr && !hasCritWord && attr!.value.length <= 80 && BARE_CLASS_VALUE.test(attr!.value);
     const hasPathLocus = locus || PATH_LOCUS.test(t);
-    const currentHasLocus = !!current && (LOCUS.test(current.raw) || PATH_LOCUS.test(current.raw));
+    const isClassAttr = aKey !== null && CLASSIFICATION_ATTR_KEYS.has(aKey) && !blocks && !(groupAttrs ? hasPathLocus : locus) && field === undefined && !t.match(BLOCKS_FIELD);
+    const isBareClassHeader = groupAttrs && isClassAttr && !hasCritWord && attr!.value.length <= 80 && BARE_CLASS_VALUE.test(attr!.value);
+    const currentHasLocus = !!current && (!!current.hasLocus || LOCUS.test(current.raw) || PATH_LOCUS.test(current.raw));
     if (!afterGap && current?.heading && !current.fields.size && (field !== undefined || t.match(BLOCKS_FIELD)) && !ANY_LABEL.test(t.replace(severityFieldRe, ' '))
       && !LIST_ITEM.test(t) && !LOCUS.test(t) && !HEADING.test(t) && !NUMBERED_HEAD.test(t) && !t.startsWith('{')
       && !critHead(current)) {
@@ -480,7 +481,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       && !(critHead(current) && statesNoBlocks(t))
       && !/^#{1,6}\s/.test(t) && !NUMBERED_HEAD.test(t) && !/^\d+[.)]\s/.test(t) && !t.startsWith('{') && !LEAD_LABEL.test(t);
     const knownFieldAttr = openAttr && aKey !== null && FIELD_ATTR_KEYS.has(aKey) && !current!.attrKeys!.has(aKey)
-      && !(afterGap && ((HEADING.test(t) && !attr!.value) || ((!current!.headerOnly || current!.heading) && CLOSING_ATTR_KEYS.has(aKey))))
+      && !(afterGap && ((HEADING.test(t) && !attr!.value) || CLOSING_ATTR_KEYS.has(aKey)))
       && (!afterGap || !(hasPathLocus && currentHasLocus));
     const detailAttr = openAttr && !afterGap && !blocks && !HEADING.test(t)
       && (aKey !== null ? !current!.attrKeys!.has(aKey) && !label && !hasPathLocus : !label && !hasPathLocus && !t.startsWith('**'));
@@ -543,7 +544,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       }
     }
     const attrBoundary = groupAttrs && !!current?.attrKeys && !current.fields.size
-      && ((aKey !== null && current.attrKeys.has(aKey)) || (hasPathLocus && currentHasLocus));
+      && ((aKey !== null && current.attrKeys.has(aKey)) || hasPathLocus);
     const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap)) || (!!current?.fields.size && locus) || attrBoundary;
     if (fresh) { current = null; head = t; }
     const inherited = section && listItem ? section : undefined;
@@ -558,32 +559,35 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       if (isClassAttr && (groupAttrs || !hasCritWord)) {
         const prior = !afterGap && prevAttrKeys ? prevAttrKeys : [];
         current.attrKeys = new Set([aKey!, ...prior]);
+        if (groupAttrs && !afterGap && prevAttrHasLocus) current.hasLocus = true;
         if (groupAttrs && hasCritWord) current.lead = 'CRITICAL';
         if (isBareClassHeader && !prior.length) current.headerOnly = true;
       }
-      prevAttrKeys = null;
+      prevAttrKeys = null; prevAttrHasLocus = false;
       if (!indented) head = t;
       continue;
     }
     if (blocks && !t.startsWith('{')) {
-      prevAttrKeys = null;
+      prevAttrKeys = null; prevAttrHasLocus = false;
       if (current) { current.label = 'CRITICAL'; current.raw += ` | ${t}`; continue; }
       current = push('CRITICAL', head && head !== t ? `${head} | ${t}` : t);
       continue;
     }
     if (!current && aKey !== null && !afterGap) {
       (prevAttrKeys ??= []).push(aKey);
+      if (hasPathLocus) prevAttrHasLocus = true;
     } else if (!current && aKey !== null) {
       prevAttrKeys = [aKey];
+      prevAttrHasLocus = hasPathLocus;
     } else if (!current) {
-      prevAttrKeys = null;
+      prevAttrKeys = null; prevAttrHasLocus = false;
     }
     if (!fresh && !current && (!LIST_ITEM.test(head) || locus)) head = t;
   }
   const unblocked = (f: Finding) => fixableRaises || role !== 'adversarial-native' || !(f.fixable || f.label.toUpperCase() === 'FIXABLE' || /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(f.raw)) || statesNoBlocks(f.raw);
   const relaxed = fixableRaises && role === 'adversarial-native' ? parseLabelled(reader, output, false, groupMode) : undefined;
   const statesSeverity = (raw: string) => { const ls = [...raw.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && !!rank(ls[0]); };
-  const shaped = (f: Finding, tag = true, loci = true) => f.section || f.heading || [...f.raw.split(' | '), f.context ?? ''].some(t => t.startsWith('{') || LEAD_LABEL.test(t) || META.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t)
+  const shaped = (f: Finding, tag = true, loci = true) => f.section || f.heading || (groupAttrs && !!f.attrKeys && (!!f.lead || f.raw.includes(' | '))) || [...f.raw.split(' | '), f.context ?? ''].some(t => t.startsWith('{') || LEAD_LABEL.test(t) || META.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t)
     || (loci && (LOCUS.test(t) || PATH_LOCUS.test(t))) || (tag && role === 'adversarial-native' && /(?<![A-Za-z0-9])(?:FIXABLE|INVESTIGATE)(?![A-Za-z0-9])/i.test(t)));
   return out.map((f, i) => {
     const own = relaxed?.length === out.length && relaxed[i]!.raw === f.raw && statesNoBlocks(f.raw) && statesSeverity(f.raw) ? relaxed[i]!.label : undefined;
