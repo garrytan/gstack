@@ -41,7 +41,7 @@ const RESERVED_FRAGMENT_UPPER_SUFFIX = /-(?:SKILL|AGENTS|CLAUDE|GEMINI|DRIVER|ET
 
 export function isDeniedFragmentFilename(rel: string): boolean {
   const base = rel.replace(/\\/g, '/').replace(/^.*\//, '');
-  return RESERVED_FRAGMENT_EXACT.test(base) || RESERVED_FRAGMENT_UPPER_SUFFIX.test(base);
+  return base.startsWith('.') || RESERVED_FRAGMENT_EXACT.test(base) || RESERVED_FRAGMENT_UPPER_SUFFIX.test(base);
 }
 
 export const CODE_DIRS = new Set(['skills', 'templates', 'sections', 'specialists', 'prompts', 'prompt', 'test', 'tests', 'spec', '__tests__', 'fixtures', 'lib', 'bin', 'scripts', 'src', 'node_modules', 'vendor', 'dist', 'build']);

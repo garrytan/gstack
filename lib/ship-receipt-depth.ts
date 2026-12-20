@@ -712,7 +712,7 @@ function lineHasDocsClaim(line: string): boolean {
   return words.some((w, i) => (w === 'ledger' || w === 'ledgers') && (i === 0 || !(NON_MONEY_LEDGER_QUALIFIERS as readonly string[]).includes(words[i - 1]!)));
 }
 export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
-  /(^|\/)\.[^/]+\//,
+  /(^|\/)\.[^/]+(?:\/|$)/,
   /(^|\/)\.gitleaks[^/]*$/i,
   /(^|\/)\.trufflehog[^/]*$/i,
   /(^|\/)\.secretlint[^/]*$/i,
@@ -730,7 +730,7 @@ export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
   /^changelog\.d\/README\.md$/i,
 ];
 
-export function isSecurityLockedCarryPath(rel: string, fragmentDir: string | null = 'changelog.d'): boolean {
+export function isSecurityLockedCarryPath(rel: string, fragmentDir: string | null = null): boolean {
   const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
   if (fragmentDir) {
     const normDir = fragmentDir.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');

@@ -184,7 +184,7 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
       ...ruledRes.ruled.map(n => n.finding.slice('edit:'.length)),
       ...ruledRes.unruled,
     ];
-    const fragDir = !isUnavailable(policyLoad) && policyLoad.errors.length === 0 ? (policyLoad.policy.changelog_fragments?.dir ?? null) : 'changelog.d';
+    const fragDir = !isUnavailable(policyLoad) && policyLoad.errors.length === 0 ? (policyLoad.policy.changelog_fragments?.dir ?? null) : null;
     if (allDeltaPaths.some(p => isSecurityLockedCarryPath(p, fragDir))) return null;
     if (ruledRes.unruled.length > 0) {
       const ruledPaths = ruledRes.ruled.map(n => n.finding.slice('edit:'.length));

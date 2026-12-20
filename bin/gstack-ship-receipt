@@ -2363,8 +2363,6 @@ function cmdStop(rest: string[]): number {
     if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
     const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
     if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
-    const isFullSubstantiveRow = (!row.skill || row.skill === 'review') && row.completed !== false && row.round_kind !== 'scoped' && !row.voices_only;
-    if (isFullSubstantiveRow) stopOpen.clear();
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
@@ -2372,8 +2370,10 @@ function cmdStop(rest: string[]): number {
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
       const fid = findingId(f);
       if (!fid) continue;
-      if (blocks && (!act || act === 'open')) stopOpen.add(fid);
-      else if (act === 'fixed' || act === 'auto-fixed' || act === 'closed' || st === 'verified_closed') stopOpen.delete(fid);
+      const isClosed = act === 'fixed' || act === 'auto-fixed' || act === 'closed'
+        || st === 'verified_closed' || st === 'resolved' || st === 'fixed' || st === 'closed';
+      if (isClosed && act !== 'open' && st !== 'open') stopOpen.delete(fid);
+      else if (blocks && (!act || act === 'open' || act === 'deferred' || act === 'noted')) stopOpen.add(fid);
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {
@@ -2586,6 +2586,7 @@ function cmdVerify(rest: string[], json: boolean): number {
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
   const SHA_RE = /^[0-9a-f]{12,64}$/i;
+  const FULL_SHA_RE = /^[0-9a-f]{40,64}$/i;
   const shaMatch = (a: string, b: string) => SHA_RE.test(a) && SHA_RE.test(b) && (a === b || b.startsWith(a) || a.startsWith(b));
   const cwdGitRoot = git(['rev-parse', '--show-toplevel']);
   const explicitGitRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null;
@@ -2600,9 +2601,9 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (!sha) return undefined;
     const low = sha.trim().toLowerCase();
     if (!SHA_RE.test(low)) return undefined;
-    if (/^[0-9a-f]{40,64}$/.test(low)) return low;
+    if (FULL_SHA_RE.test(low)) return low;
     const resolved = gitInVerifyOrRoot(['rev-parse', '--verify', '--quiet', `${low}^{commit}`])?.toLowerCase();
-    return resolved && /^[0-9a-f]{40,64}$/.test(resolved) ? resolved : low;
+    return resolved && FULL_SHA_RE.test(resolved) ? resolved : low;
   };
   if (requestedPr !== undefined && explicitHead !== undefined && liveHead !== undefined && !shaMatch(explicitHead, liveHead)) {
     liveHeadMismatch.push({
@@ -2624,7 +2625,9 @@ function cmdVerify(rest: string[], json: boolean): number {
       });
     }
   }
-  const treeCheckHead = liveHeadMismatch.length === 0 ? (resolvedLiveHead ?? resolveFullHead(rawRecHead || undefined)) : undefined;
+  const fullRecHead = FULL_SHA_RE.test(rawRecHead) ? rawRecHead : resolveFullHead(rawRecHead || undefined);
+  const fullLiveHead = resolvedLiveHead && FULL_SHA_RE.test(resolvedLiveHead) ? resolvedLiveHead : undefined;
+  const treeCheckHead = liveHeadMismatch.length === 0 ? (fullRecHead ?? fullLiveHead ?? resolvedLiveHead) : undefined;
   if (treeCheckHead && SHA_RE.test(treeCheckHead) && typeof receiptObj.head_tree === 'string' && receiptObj.head_tree.trim()) {
     const actualTree = gitInVerifyOrRoot(['rev-parse', '--verify', '--quiet', `${treeCheckHead}^{tree}`]);
     if (actualTree && actualTree.toLowerCase() !== receiptObj.head_tree.trim().toLowerCase()) {
@@ -2636,7 +2639,7 @@ function cmdVerify(rest: string[], json: boolean): number {
       });
     }
   }
-  const recHeadStr = (resolvedLiveHead && liveHeadMismatch.length === 0) ? resolvedLiveHead : (resolveFullHead(rawRecHead) ?? rawRecHead);
+  const recHeadStr = (fullLiveHead && liveHeadMismatch.length === 0) ? fullLiveHead : (fullRecHead ?? resolvedLiveHead ?? rawRecHead);
   if (manifest === undefined) {
     if (nonManifestErrors.length > 0) {
       for (const e of nonManifestErrors) process.stderr.write(resultLine('gstack-ship-receipt verify', 'RECEIPT_INVALID', `${e.message} at ${e.path}`) + '\n');

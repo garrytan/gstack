@@ -509,9 +509,12 @@ export function findUnaccountedAncestorBlockers(
       const rHead = (r.evaluated_head_sha ?? "").toLowerCase();
       const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();
       if (!e.stopTree || (targetTree && targetTree === e.stopTree)) return false;
-      if (e.isStrictAncestor && isTransient && e.stopHead && rHead === e.stopHead && rTree === e.stopTree && targetHead && targetHead !== e.stopHead && targetTree && targetTree !== e.stopTree) {
-        return Number.isFinite(e.stopAtMs) && Number.isFinite(rMs) && rMs > e.stopAtMs;
-      }
+      if (
+        opts?.allowSameHeadRevCap === true && e.isStrictAncestor && isTransient && idx > 0
+        && e.stopHead && rHead === e.stopHead && rTree === e.stopTree
+        && Number.isFinite(e.stopAtMs) && Number.isFinite(rMs) && rMs <= e.stopAtMs
+        && rounds.slice(0, idx).some(prev => Boolean(prev.evaluated_tree_sha) && prev.evaluated_tree_sha!.toLowerCase() !== rTree && prev.findings.some(isOpenSubstantive))
+      ) return true;
       if (e.isStrictAncestor) {
         if (!isTransient && (!Number.isFinite(e.stopAtMs) || !Number.isFinite(rMs) || rMs <= e.stopAtMs)) return false;
         if (!rTree || rTree === e.stopTree) return false;

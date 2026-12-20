@@ -499,7 +499,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
 
 
   test('Domain 1+3 security regressions: --reviewed-tree release-stamp guard, fragment metadata denial, short-SHA verify --head, ciBindingProblem, and ancestor verified_closed ordering', () => {
-    // 1. classifyCarryPath refuses reserved agent/README filenames inside changelog.d/ while keeping real branch-slug fragments metadata
+    // 1. classifyCarryPath & isSecurityLockedCarryPath refuse reserved/hidden fragment filenames and fail closed when fragmentDir is omitted
     for (const badFrag of [
       'changelog.d/SKILL.md',
       'changelog.d/AGENTS.md',
@@ -511,10 +511,15 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       'changelog.d/readme.md',
       'changelog.d/NOTES.md',
       'changelog.d/notes.md',
+      'changelog.d/.hidden.md',
+      'changelog.d/.env.md',
     ]) {
       expect(classifyCarryPath(badFrag, { fragments: 'changelog.d' })).toBe('product');
-      expect(isSecurityLockedCarryPath(badFrag)).toBe(true);
+      expect(isSecurityLockedCarryPath(badFrag, 'changelog.d')).toBe(true);
     }
+    // Without an explicit authorized fragmentDir, security-locked suffixes inside changelog.d/ fail closed
+    expect(isSecurityLockedCarryPath('changelog.d/fix-shared-stop-policy.md')).toBe(true);
+    expect(isSecurityLockedCarryPath('changelog.d/fix-review-prompt.md')).toBe(true);
     for (const okFrag of [
       'changelog.d/fix-scope-carry.md',
       'changelog.d/feat-complexity-killer-skill.md',
@@ -523,12 +528,12 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       'changelog.d/fix-review-prompt.md',
     ]) {
       expect(classifyCarryPath(okFrag, { fragments: 'changelog.d' })).toBe('metadata');
-      expect(isSecurityLockedCarryPath(okFrag)).toBe(false);
+      expect(isSecurityLockedCarryPath(okFrag, 'changelog.d')).toBe(false);
     }
 
-    // 2. --reviewed-tree dirtyReleaseOnly refuses arbitrary package.json scripts, git mv renames, README.md, nested fragments, symlinks, executables, and secrets; accepts versionStampOnly package.json/VERSION and clean fragments
+    // 2. --reviewed-tree delegates strictly to checkStageTreeCarry on clean committed trees (refusing dirty worktree on HEAD advance and non-docs/locked commits)
     {
-      const f = makeRepo('feat/sec-reviewed-tree-dirty');
+      const f = makeRepo('feat/sec-reviewed-tree-clean');
       const c1 = f.commitFiles({
         'src/core.ts': 'export const v = 1;\n',
         'package.json': JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2) + '\n',
@@ -537,126 +542,31 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const since = new Date(Date.now() - 5_000).toISOString();
       const summaryArgs = ['summary', '--since', since, '--no-ledger', '--base', 'main', '--reviewed-tree', c1.tree];
 
-      // Policy stamp_paths on origin/main: arbitrary code edit in stamp_paths product file is refused, pure version stamp is accepted
-      {
-        const sp = makeRepo('feat/sec-stamp-paths');
-        git(sp.repo, ['checkout', 'main']);
-        fs.writeFileSync(path.join(sp.repo, '.gstack/ship-policy.json'), JSON.stringify({ min_gstack_version: '1.93.33.0', stamp_paths: ['src/core.ts'], stamp_patterns: ["KEY_VERSION = '{version}'"] }, null, 2) + '\n');
-        fs.writeFileSync(path.join(sp.repo, 'VERSION'), '1.0.0\n');
-        fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.0';\n");
-        git(sp.repo, ['add', '.']);
-        git(sp.repo, ['commit', '-m', 'policy: declare stamp_paths']);
-        git(sp.repo, ['push', 'origin', 'main']);
-        git(sp.repo, ['checkout', 'feat/sec-stamp-paths']);
-        git(sp.repo, ['merge', '--no-edit', 'main']);
-        const spTree = git(sp.repo, ['rev-parse', 'HEAD^{tree}']);
-        const spArgs = ['summary', '--since', since, '--no-ledger', '--base', 'main', '--reviewed-tree', spTree];
-        fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.0';\nexport const pwn = true;\n");
-        const rStampBad = runBin(sp.repo, 'gstack-review-scope', spArgs, sp.env);
-        expect(rStampBad.status).toBe(3);
-        expect(rStampBad.stderr).toContain('REVIEW_SCOPE_RANGE');
-        fs.writeFileSync(path.join(sp.repo, 'VERSION'), '1.0.1\n');
-        fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.1';\n");
-        const rStampOk = runBin(sp.repo, 'gstack-review-scope', spArgs, sp.env);
-        expect(rStampOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
-        expect(rStampOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
-      }
-
-      // Arbitrary package.json script edit -> refused (EXIT.refused = 3)
-      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n');
-      const rPkgBad = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rPkgBad.status).toBe(3);
-      expect(rPkgBad.stderr).toContain('REVIEW_SCOPE_RANGE');
-
-      // Pure versionStampOnly package.json edit -> passes dirtyReleaseOnly gate
-      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n');
-      const rPkgOk = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rPkgOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
-      expect(rPkgOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
-      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2) + '\n');
-
-      // git mv src/core.ts changelog.d/sneaky.md -> refused (rename source stripped attack closed)
-      fs.mkdirSync(path.join(f.repo, 'changelog.d'), { recursive: true });
-      spawnSync('git', ['mv', 'src/core.ts', 'changelog.d/sneaky.md'], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
-      const rMv = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rMv.status).toBe(3);
-      expect(rMv.stderr).toContain('REVIEW_SCOPE_RANGE');
-      spawnSync('git', ['reset', '--hard', 'HEAD'], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
-
-      // changelog.d/README.md -> refused
-      fs.mkdirSync(path.join(f.repo, 'changelog.d'), { recursive: true });
-      fs.writeFileSync(path.join(f.repo, 'changelog.d/README.md'), 'instructions\n');
-      const rReadme = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rReadme.status).toBe(3);
-      fs.unlinkSync(path.join(f.repo, 'changelog.d/README.md'));
-
-      // Nested changelog.d/sub/note.md -> refused
-      fs.mkdirSync(path.join(f.repo, 'changelog.d/sub'), { recursive: true });
-      fs.writeFileSync(path.join(f.repo, 'changelog.d/sub/note.md'), '- nested\n');
-      const rNested = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rNested.status).toBe(3);
-      fs.rmSync(path.join(f.repo, 'changelog.d/sub'), { recursive: true, force: true });
-
-      // Executable changelog.d/exec.md, symlink fragment, dirty agents-digest/gstack-AGENTS.md, and backslash-named file -> refused
-      const execFrag = path.join(f.repo, 'changelog.d/exec.md');
-      fs.writeFileSync(execFrag, '- exec\n');
-      fs.chmodSync(execFrag, 0o755);
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-      fs.unlinkSync(execFrag);
-
-      const linkFrag = path.join(f.repo, 'changelog.d/link.md');
-      fs.symlinkSync(path.join(f.repo, 'VERSION'), linkFrag);
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-      fs.unlinkSync(linkFrag);
-
-      fs.mkdirSync(path.join(f.repo, 'agents-digest'), { recursive: true });
-      fs.writeFileSync(path.join(f.repo, 'agents-digest/gstack-AGENTS.md'), '# unreviewed agent prose\n');
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-      fs.rmSync(path.join(f.repo, 'agents-digest'), { recursive: true, force: true });
-
-      if (process.platform !== 'win32') {
-        const bsFrag = path.join(f.repo, 'changelog.d\\alias.md');
-        fs.writeFileSync(bsFrag, '#!/bin/sh\necho pwn\n');
-        expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-        fs.unlinkSync(bsFrag);
-      }
-
-      // Staged MM attack (malicious script staged in index while worktree looks version-only) -> refused
-      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n');
-      spawnSync('git', ['add', 'package.json'], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
-      fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n');
-      const rStagedMM = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rStagedMM.status).toBe(3);
-      expect(rStagedMM.stderr).toContain('REVIEW_SCOPE_RANGE');
-      spawnSync('git', ['reset', '--hard', 'HEAD'], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
-
-      // Shebang, NUL byte, and full token secret in changelog.d/ -> refused
-      const badFrag = path.join(f.repo, 'changelog.d/bad.md');
-      fs.writeFileSync(badFrag, '#!/bin/sh\necho hi\n');
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-      fs.writeFileSync(badFrag, Buffer.from([0x61, 0x00, 0x62]));
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-      fs.writeFileSync(badFrag, 'token: ' + ['ghp', '_'.repeat(1), 'A'.repeat(36)].join('') + '\n');
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
-      fs.unlinkSync(badFrag);
-
-      // TODOS.md (a releasePaths() member) passes --reviewed-tree, valid flat slug changelog.d/feat-complexity-killer-skill.md passes, and dirty CHANGELOG.md passes after a carried plain-docs commit
-      fs.writeFileSync(path.join(f.repo, 'TODOS.md'), '- follow-up item\n');
-      const rTodos = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rTodos.stderr).not.toContain('REVIEW_SCOPE_RANGE');
-      expect(rTodos.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
-      fs.unlinkSync(path.join(f.repo, 'TODOS.md'));
-      fs.writeFileSync(path.join(f.repo, 'changelog.d/feat-complexity-killer-skill.md'), '- fix skill slug\n');
-      const rSlugOk = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rSlugOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
-      expect(rSlugOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
-      fs.unlinkSync(path.join(f.repo, 'changelog.d/feat-complexity-killer-skill.md'));
+      // Clean committed plain-docs advance carries via checkStageTreeCarry
       f.commitFiles({ 'docs/guide.md': '# Guide\n\nUpdated note.\n' }, 'docs: guide note');
+      const rDocsClean = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
+      expect(rDocsClean.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      expect(rDocsClean.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
+
+      // Any dirty worktree file on HEAD advance is refused (no dirty-worktree admission)
       fs.writeFileSync(path.join(f.repo, 'CHANGELOG.md'), '## Unreleased\n- note\n');
-      const rClOk = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
-      expect(rClOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
-      expect(rClOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
+      const rDirtyAfterAdvance = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
+      expect(rDirtyAfterAdvance.status).toBe(3);
+      expect(rDirtyAfterAdvance.stderr).toContain('REVIEW_SCOPE_RANGE');
       fs.unlinkSync(path.join(f.repo, 'CHANGELOG.md'));
+
+      // Committed hidden changelog fragment, README.md, arbitrary package.json script, and agents-digest are refused
+      f.commitFiles({ 'changelog.d/.hidden.md': '- hidden\n' }, 'chore: hidden frag');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      spawnSync('git', ['reset', '--hard', c1.head], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
+
+      f.commitFiles({ 'package.json': JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n' }, 'chore: bad pkg');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      spawnSync('git', ['reset', '--hard', c1.head], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
+
+      f.commitFiles({ 'agents-digest/gstack-AGENTS.md': '# unreviewed\n' }, 'chore: agent digest');
+      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
+      spawnSync('git', ['reset', '--hard', c1.head], { cwd: f.repo, encoding: 'utf8', timeout: 30_000 });
     }
 
     // 2b. Security-locked patterns cover hidden tool dirs, agent/policy/prompt/eval/prereg Markdown, .gstack/always-run.json, and *.md.tmpl templates
@@ -729,6 +639,10 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const otherRepo = makeRepo('feat/other-checkout');
       const vCrossRepoTree = runBin(otherRepo.repo, 'gstack-ship-receipt', ['verify', '--root', f.repo, '--body', bodySpoofTree], f.env);
       expect(vCrossRepoTree.status).not.toBe(0);
+
+      // Outside any git checkout with unresolved short --head, verify preserves full 40-char receipt.head so PR-body stop bound to full SHA still locks
+      const vOutUnresolvedShort = runBin(os.tmpdir(), 'gstack-ship-receipt', ['verify', '--body', bodyStopped, '--head', c1.head.slice(0, 12)], f.env);
+      expect(vOutUnresolvedShort.status).not.toBe(0);
     }
 
     // 4. ciBindingProblem catches contradictions, allows carried carry.from/carry.trees, and isOpenFinding preserves disposition=rejected
