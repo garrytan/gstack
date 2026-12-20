@@ -18,6 +18,14 @@ import { thisRunOwner } from './ship-run-record';
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
 
 export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
+const REVIEW_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Durable per-run findings directory under GSTACK_STATE_ROOT for a review start token. */
+export function reviewFindingsDirForToken(stateRoot: string, token: string): string {
+  const trimmed = token.trim();
+  const base = stateRoot ? path.join(stateRoot, 'review-runs') : '<GSTACK_STATE_ROOT>/review-runs';
+  return REVIEW_TOKEN_UUID_RE.test(trimmed) ? path.join(base, trimmed) : base;
+}
 
 function isPathContainedIn(rootDir: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
@@ -278,6 +286,16 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
     ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
     ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
+  const explicitStateRoot = env.GSTACK_REVIEW_STATE_ROOT?.trim();
+  const provisionRoot = explicitStateRoot || (resolveStateRoot(env) !== resolveStateRoot({}) ? resolveStateRoot(env) : '');
+  if (provisionRoot) {
+    const runsParent = path.join(provisionRoot, 'review-runs');
+    let safeRunsParent = true;
+    try { safeRunsParent = !lstatSync(runsParent).isSymbolicLink(); } catch { /* ENOENT is expected on first run */ }
+    if (safeRunsParent) {
+      try { mkdirSync(reviewFindingsDirForToken(provisionRoot, token), { recursive: true, mode: 0o700 }); } catch { /* best-effort if read-only */ }
+    }
+  }
   return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
 }
 
@@ -353,7 +371,7 @@ export function deriveFromFindings(
   rec: Record<string, any>,
   findingsPath: string,
   sessionKind?: string,
-  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string },
+  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string; token?: string },
 ): Record<string, any> {
   const stateRoot = opts?.stateRoot ?? resolveStateRoot(process.env);
   const cwd = opts?.cwd ?? process.cwd();
@@ -362,11 +380,15 @@ export function deriveFromFindings(
     if (checked.reason === 'findings_file_unreadable') {
       throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: file is missing or unreadable`));
     }
-    const suggestedRoot = stateRoot ? path.join(stateRoot, 'ship-runs') : '<GSTACK_STATE_ROOT>/ship-runs';
+    const hasTokenDir = Boolean(opts?.token && REVIEW_TOKEN_UUID_RE.test(opts.token.trim()) && stateRoot);
+    const suggestedDir = hasTokenDir
+      ? reviewFindingsDirForToken(stateRoot, opts!.token!)
+      : (stateRoot ? path.join(stateRoot, 'review-runs') : '<GSTACK_STATE_ROOT>/review-runs');
+    const dirNote = hasTokenDir ? `the provisioned directory ${suggestedDir}` : `${suggestedDir}/<run>/`;
     throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine(
       'review-log',
       'ARTIFACT_PATH_ESCAPE',
-      `${findingsPath} (${checked.reason}): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes inside GSTACK_STATE_ROOT (${stateRoot || '<unset>'}), the repo checkout (${cwd}), or tmpdir (${os.tmpdir()}); place per-run findings under ${suggestedRoot}/<run>/ and retry --finish with the same token`,
+      `${findingsPath} (${checked.reason}): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes inside GSTACK_STATE_ROOT (${stateRoot || '<unset>'}), the repo checkout (${cwd}), or tmpdir (${os.tmpdir()}); place per-run findings under ${dirNote} and retry --finish with the same token`,
     ));
   }
   let read;
@@ -389,7 +411,7 @@ function deriveWithRows(
   rec: Record<string, any>,
   findingsPath: string,
   sessionKind?: string,
-  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string },
+  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string; token?: string },
 ): { rec: Record<string, any>; rows: Record<string, any>[] } {
   const out = deriveFromFindings(rec, findingsPath, sessionKind, opts);
   return { rec: out, rows: readJsonl(out.findings_file).rows };
@@ -423,6 +445,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
     stateRoot: env.GSTACK_REVIEW_STATE_ROOT?.trim() || resolveStateRoot(env),
     cwd: env.GSTACK_REVIEW_REPO?.trim() || process.cwd(),
     resolveBase: process.cwd(),
+    token,
   };
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, findingsOpts) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };

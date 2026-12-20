@@ -7,6 +7,7 @@ import { bunIsolationArgs } from "../lib/bun-isolation";
 import {
   bindReview,
   deriveFromFindings,
+  reviewFindingsDirForToken,
   ReviewLogError,
   validateAuthoritativeFindingsPath,
 } from "../lib/review-evidence";
@@ -258,7 +259,7 @@ describe("shared write/read findings_file containment contract", () => {
           }
           expect(caught, label).toBeInstanceOf(ReviewLogError);
           expect((caught as ReviewLogError).code, label).toBe("ARTIFACT_PATH_ESCAPE");
-          expect((caught as ReviewLogError).message, label).toContain(path.join(fx.stateRoot, "ship-runs"));
+          expect((caught as ReviewLogError).message, label).toContain(path.join(fx.stateRoot, "review-runs"));
           expect(
             resolveAuthoritativeRowFindings(
               { status: "clean", status_source: "derived", findings_file: candidate },
@@ -395,22 +396,25 @@ describe("shared write/read findings_file containment contract", () => {
       }
     }
 
-    // (f) Out-of-root sibling ~/.capy/work/ship-* rejected early at --finish with token preserved; moving under stateRoot/ship-runs finishes cleanly without re-review
+    // (f) Out-of-root sibling ~/.capy/work/ship-* rejected early at --finish with token preserved; copying directly into the --start-provisioned dir (no manual mkdir) finishes cleanly without re-review
     {
       const fx = makeFixture("early-reject-recover");
       try {
         const siblingFile = path.join(fx.siblingWorkDir, "log-findings.jsonl");
         fs.writeFileSync(siblingFile, "", "utf8");
         const token = fx.runRevLog(["--start", "review"]).stdout.trim();
+        const provisionedDir = reviewFindingsDirForToken(fx.stateRoot, token);
+        expect(fs.statSync(provisionedDir).isDirectory()).toBe(true);
+
         const rejected = fx.runRevLog(["--finish", token, "--findings", siblingFile, CLEAN_PAYLOAD]);
         expect(rejected.status).toBe(1);
         expect(rejected.stderr).toContain("(ARTIFACT_PATH_ESCAPE)");
         expect(rejected.stderr).toContain("findings_file_escapes_roots");
-        expect(rejected.stderr).toContain(path.join(fx.stateRoot, "ship-runs"));
+        expect(rejected.stderr).toContain(provisionedDir);
         expect(fx.startsFiles()).toEqual([`${token}.json`]);
 
-        // Recover with the SAME token by placing the file inside GSTACK_STATE_ROOT/ship-runs
-        const recoveredFile = path.join(fx.stateRunDir, "log-findings.jsonl");
+        // Recover with the SAME token and zero manual mkdir by copying straight into provisionedDir
+        const recoveredFile = path.join(provisionedDir, "log-findings.jsonl");
         fs.copyFileSync(siblingFile, recoveredFile);
         const retry = fx.runRevLog(["--finish", token, "--findings", recoveredFile, CLEAN_PAYLOAD]);
         expect(retry.status, retry.stderr).toBe(0);
@@ -422,6 +426,66 @@ describe("shared write/read findings_file containment contract", () => {
         expect(ship.directOk).toBe(true);
         expect(ship.evidenceValid).toBe(true);
         expect(ship.freshnessStatus).toBe("CURRENT");
+      } finally {
+        fx.cleanup();
+      }
+    }
+  }, 60_000);
+
+  test("--start automatically provisions <GSTACK_STATE_ROOT>/review-runs/<token> without manual mkdir and preserves bare-UUID stdout across clean and blocking fresh-process runs", () => {
+    // Clean pass (0 open) using only the --start-provisioned directory (zero manual mkdir)
+    {
+      const fx = makeFixture("auto-provision-clean");
+      try {
+        const startRes = fx.runRevLog(["--start", "review"]);
+        expect(startRes.status, startRes.stderr).toBe(0);
+        const token = startRes.stdout.trim();
+        expect(token).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+        const autoDir = reviewFindingsDirForToken(fx.stateRoot, token);
+        expect(fs.lstatSync(autoDir).isDirectory()).toBe(true);
+        expect(fs.lstatSync(autoDir).isSymbolicLink()).toBe(false);
+
+        const findingsFile = path.join(autoDir, "log-findings.jsonl");
+        fs.writeFileSync(findingsFile, "", "utf8");
+        const fin = fx.runRevLog(["--finish", token, "--findings", findingsFile, CLEAN_PAYLOAD]);
+        expect(fin.status, fin.stderr).toBe(0);
+
+        const ship = runFreshShipRead(fx.repoDir, fx.env);
+        expect(ship.pid).not.toBe(process.pid);
+        expect(ship.directOk).toBe(true);
+        expect(ship.directFindings).toBe(0);
+        expect(ship.evidenceValid).toBe(true);
+        expect(ship.freshnessStatus).toBe("CURRENT");
+      } finally {
+        fx.cleanup();
+      }
+    }
+
+    // Blocking pass (1 open Critical) using only the --start-provisioned directory (zero manual mkdir)
+    {
+      const fx = makeFixture("auto-provision-blocking");
+      try {
+        const startRes = fx.runRevLog(["--start", "review"]);
+        expect(startRes.status, startRes.stderr).toBe(0);
+        const token = startRes.stdout.trim();
+        expect(token).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+        const autoDir = reviewFindingsDirForToken(fx.stateRoot, token);
+        expect(fs.lstatSync(autoDir).isDirectory()).toBe(true);
+
+        const findingsFile = path.join(autoDir, "log-findings.jsonl");
+        fs.writeFileSync(findingsFile, CRITICAL_FINDING_LINE, "utf8");
+        const fin = fx.runRevLog(["--finish", token, "--findings", findingsFile, OPEN_PAYLOAD]);
+        expect(fin.status, fin.stderr).toBe(0);
+
+        const ship = runFreshShipRead(fx.repoDir, fx.env);
+        expect(ship.pid).not.toBe(process.pid);
+        expect(ship.directOk).toBe(true);
+        expect(ship.directFindings).toBe(1);
+        expect(ship.evidenceValid).toBe(false);
+        expect(ship.evidenceReason).toContain("p2/specialist#1");
+        expect(ship.freshnessStatus).toBe("UNVERIFIED");
       } finally {
         fx.cleanup();
       }
