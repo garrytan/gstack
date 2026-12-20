@@ -687,10 +687,15 @@ describe('capy skill: vendored text and support file', () => {
     expect(below(fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim(), min)).toBe(false);
   });
 
-  test('SKILL.md: frontmatter, line cap, the session protocol tokens, and every command it names exists', () => {
+  test('SKILL.md: frontmatter, slim byte and line caps, no hardcoded model IDs or internal codes, protocol tokens, and every command it names exists', () => {
     const text = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
     expect(text).toMatch(/^---\nname: gstack\ndescription: .+\n---\n/);
     expect(text.split('\n').length).toBeLessThanOrEqual(90);
+    // Slimmed from 26,548 B by delegating duplicated approval/model policy prose to captain.md, capy-asks, and docs/model-policy.md.
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16500);
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-5|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
+    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
+    expect(text).not.toMatch(/\bR\d{1,3}\b/);
     for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report']) {
       expect(text, token).toContain(token);
     }
