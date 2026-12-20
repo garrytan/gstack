@@ -427,4 +427,41 @@ describe("shared write/read findings_file containment contract", () => {
       }
     }
   }, 60_000);
+
+  test("subdirectory CLI invocation resolves relative --findings against cwd while checking containment against checkout root", () => {
+    const fx = makeFixture("subdir-rel");
+    try {
+      const subDir = path.join(fx.repoDir, "src");
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(fx.repoDir, ".gitignore"), "findings.jsonl\n", "utf8");
+      fx.git(["add", ".gitignore"]);
+      fx.git(["commit", "-m", "ignore local findings"]);
+      const repoFindings = path.join(fx.repoDir, "findings.jsonl");
+      fs.writeFileSync(repoFindings, "", "utf8");
+      const escapedTarget = path.join(fx.root, "outside-repo.jsonl");
+      fs.writeFileSync(escapedTarget, "", "utf8");
+
+      const runFromSubdir = (args: string[]) =>
+        spawnSync(REVLOG, args, { cwd: subDir, env: fx.env, encoding: "utf8", timeout: 15_000 });
+
+      const token = runFromSubdir(["--start", "review"]).stdout.trim();
+      // Relative path escaping the checkout root must fail closed and keep the start token
+      const escaped = runFromSubdir(["--finish", token, "--findings", "../../outside-repo.jsonl", CLEAN_PAYLOAD]);
+      expect(escaped.status).toBe(1);
+      expect(escaped.stderr).toContain("(ARTIFACT_PATH_ESCAPE)");
+      expect(fx.startsFiles()).toEqual([`${token}.json`]);
+
+      // Relative path ../findings.jsonl stays inside the checkout root and survives fresh-process read
+      const ok = runFromSubdir(["--finish", token, "--findings", "../findings.jsonl", CLEAN_PAYLOAD]);
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(fx.startsFiles()).toEqual([]);
+
+      const ship = runFreshShipRead(fx.repoDir, fx.env);
+      expect(ship.directOk).toBe(true);
+      expect(ship.evidenceValid).toBe(true);
+      expect(ship.freshnessStatus).toBe("CURRENT");
+    } finally {
+      fx.cleanup();
+    }
+  });
 });

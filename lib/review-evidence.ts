@@ -37,15 +37,14 @@ export function validateAuthoritativeFindingsPath(
   rawFindingsFile: string,
   stateRoot: string,
   cwd: string,
+  resolveBase?: string,
 ): FindingsPathValidationResult {
   const rawFp = rawFindingsFile.trim();
   if (!rawFp) return { ok: false, reason: 'findings_file_invalid', filePath: '' };
   const isAbs = path.isAbsolute(rawFp);
-  const filePath = isAbs ? path.resolve(rawFp) : path.resolve(cwd, rawFp);
+  const filePath = isAbs ? path.resolve(rawFp) : path.resolve(resolveBase || cwd, rawFp);
   const rawRoots = isAbs ? [stateRoot, cwd, os.tmpdir()].filter(Boolean) : (cwd ? [cwd] : []);
-  const allowedRoots = isAbs
-    ? [...new Set(rawRoots.flatMap((r) => { try { return [r, realpathSync(r)]; } catch { return [r]; } }))]
-    : rawRoots;
+  const allowedRoots = [...new Set(rawRoots.flatMap((r) => { try { return [r, realpathSync(r)]; } catch { return [r]; } }))];
   if (!allowedRoots.some((r) => isPathContainedIn(r, filePath))) {
     return { ok: false, reason: 'findings_file_escapes_roots', filePath };
   }
@@ -354,11 +353,11 @@ export function deriveFromFindings(
   rec: Record<string, any>,
   findingsPath: string,
   sessionKind?: string,
-  opts?: { stateRoot?: string; cwd?: string },
+  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string },
 ): Record<string, any> {
   const stateRoot = opts?.stateRoot ?? resolveStateRoot(process.env);
   const cwd = opts?.cwd ?? process.cwd();
-  const checked = validateAuthoritativeFindingsPath(findingsPath, stateRoot, cwd);
+  const checked = validateAuthoritativeFindingsPath(findingsPath, stateRoot, cwd, opts?.resolveBase);
   if (!checked.ok) {
     if (checked.reason === 'findings_file_unreadable') {
       throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: file is missing or unreadable`));
@@ -390,7 +389,7 @@ function deriveWithRows(
   rec: Record<string, any>,
   findingsPath: string,
   sessionKind?: string,
-  opts?: { stateRoot?: string; cwd?: string },
+  opts?: { stateRoot?: string; cwd?: string; resolveBase?: string },
 ): { rec: Record<string, any>; rows: Record<string, any>[] } {
   const out = deriveFromFindings(rec, findingsPath, sessionKind, opts);
   return { rec: out, rows: readJsonl(out.findings_file).rows };
@@ -422,7 +421,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // is consumed below: a rejected row must leave the token for the retry.
   const findingsOpts = {
     stateRoot: env.GSTACK_REVIEW_STATE_ROOT?.trim() || resolveStateRoot(env),
-    cwd: findingsPath && !path.isAbsolute(findingsPath.trim()) ? process.cwd() : (env.GSTACK_REVIEW_REPO?.trim() || process.cwd()),
+    cwd: env.GSTACK_REVIEW_REPO?.trim() || process.cwd(),
+    resolveBase: process.cwd(),
   };
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, findingsOpts) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
