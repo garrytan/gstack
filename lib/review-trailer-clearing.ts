@@ -254,6 +254,7 @@ function isOpenFindingItem(
   getOutsideDiff?: OutsideDiffProvider,
   derived = false,
   ruledFps?: ReadonlySet<string>,
+  interactiveRow = false,
 ): boolean {
   const act = parseFindingToken(f.action);
   const disp = parseFindingToken(f.disposition);
@@ -269,7 +270,7 @@ function isOpenFindingItem(
       : undefined;
     const verified = key ? verifiedGates?.verified.get(key) : undefined;
     const allowedDisps = verified ? (verifiedGates?.display.get(key!) ?? [verified]) : [];
-    if (verified && (act === 'open' || act === 'kept')
+    if (verified && (act === 'open' || (act === 'kept' && (f.actor !== 'interactive' || interactiveRow)))
       && (!disp || disp === 'open' || CLOSED_DERIVED.has(disp) || allowedDisps.some(d => f.disposition === d.approval))
       && (!st || st === 'open' || CLOSED_DERIVED.has(st))) return false;
     return true;
@@ -396,7 +397,7 @@ function derivedFindingsOpenOrUnreadable(
       || !stamped.every((stampedRow, i) => hydratedMatchesStampedRow(hydratedInline[i]!, stampedRow, verifiedGates))) return true;
   }
   const ruledFps = resolveRuledFps?.(stamped);
-  if (stamped.some(f => isOpenFindingItem(f, verifiedGates, getOutsideDiff, true, ruledFps))) return true;
+  if (stamped.some(f => isOpenFindingItem(f, verifiedGates, getOutsideDiff, true, ruledFps, interactive))) return true;
   const hasClearedOpen = stamped.some(f => isOpenFinding(f) && (!isNonBlockingInformationalNote(f) || isRuledByOwner(f, ruledFps, true)));
   if ((derived.status !== 'clean' || derived.findings_open > 0) && !hasClearedOpen) return true;
   return false;
@@ -428,17 +429,18 @@ function rowHasOpenBlocker(
     if (findings.length > 0 && !hydratedFromFile) {
       const inlineRuled = typeof r.findings_from === 'string' ? undefined : resolveRuledFps?.(findings);
       const inlineGates = typeof r.findings_from === 'string' ? undefined : resolveGateDisps?.(findings);
-      if (findings.some(f => isOpenFindingItem(f, inlineGates, getOutsideDiff, false, inlineRuled))) return true;
+      if (findings.some(f => isOpenFindingItem(f, inlineGates, getOutsideDiff, false, inlineRuled, r.findings_session_kind === 'interactive'))) return true;
     }
     return derivedFindingsOpenOrUnreadable(r, getOutsideDiff, resolveRuledFps, resolveGateDisps, hydratedFromFile ? findings : undefined);
   }
+  const interactiveRow = r.findings_session_kind === 'interactive';
   const ruledFps = ownFindings.length > 0 ? resolveRuledFps?.(ownFindings) : undefined;
   const verifiedGates = ownFindings.length > 0 ? resolveGateDisps?.(ownFindings) : undefined;
-  if (findings.some(f => isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps))) return true;
+  if (findings.some(f => isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps, interactiveRow))) return true;
   const approvedItems = (ruledFps?.size || verifiedGates?.verified.size)
     ? ownFindings.filter(f =>
-      isOpenFindingItem(f, undefined, getOutsideDiff, false, undefined)
-      && !isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps))
+      isOpenFindingItem(f, undefined, getOutsideDiff, false, undefined, interactiveRow)
+      && !isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps, interactiveRow))
     : [];
   const approvedCount = approvedItems.length;
   const approvedCritCount = approvedItems.filter(f => isRank4(f.severity)).length;

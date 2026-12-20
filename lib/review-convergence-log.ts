@@ -390,9 +390,12 @@ function mapLogFindingsForRound(
       continue;
     }
     if (!isBlocking) {
+      const advRawFId = ((v: string) => (v && v !== "?::" ? v : undefined))(findingId(raw).trim());
       mapped.push({
         finding_id: `r${roundNumber}-${rootCauseId}-${idx + 1}`,
         root_cause_id: rawRcId ?? rootCauseId,
+        ...(advRawFId ? { raw_finding_id: advRawFId } : {}),
+        ...(fp ? { defect_fingerprint: fp } : {}),
         classification: "cosmetic_advisory",
         severity: "advisory",
         status: isOpenFinding(raw as Record<string, unknown>) ? "open" : "verified_closed",

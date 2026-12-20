@@ -118,7 +118,13 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | und
 
 export function validateShipRow(row: Row, derivedFindings?: readonly Row[]): void {
   if (row.via !== 'ship') return;
-  if (typeof row.skill === 'string' && SCALAR_VALIDATED_SKILLS.has(row.skill)) {
+  if (row.findings_unread) {
+    const claimed = Number(row.critical ?? 0) > 0 || Number(row.issues_found ?? 0) > 0;
+    throw new Error(claimed
+      ? `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${String(row.findings_unread)}`
+      : `${ambiguous}: ${String(row.findings_unread)}`);
+  }
+  if (row.skill === 'review' || row.skill === 'review-fix-check' || row.skill === 'adversarial-review') {
     const problem = scalarProblem(row, derivedFindings);
     if (problem) throw new Error(problem);
   }

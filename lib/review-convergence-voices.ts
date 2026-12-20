@@ -322,6 +322,7 @@ export interface UnclearedAncestorBlockerEntry {
   stopAtMs: number;
   isStrictAncestor: boolean;
   isPreservedLocal: boolean;
+  isTransient?: boolean;
   reason: string;
 }
 
@@ -428,13 +429,20 @@ export function isSameHeadStopCleared(
   target: { head: string; tree: string },
   env: NodeJS.ProcessEnv,
   hasBlockerAt: (head: string, tree: string) => boolean,
-  opts: { allowTransientIssuesFound?: boolean; allowInterruptedActiveRound?: boolean } = {},
+  opts: { allowTransientIssuesFound?: boolean; allowInterruptedActiveRound?: boolean; allowReadOnly?: (r: Record<string, any>) => boolean } = {},
 ): boolean {
   const stopMs = Date.parse(stop.at);
   if (!Number.isFinite(stopMs)) return false;
   const head = target.head.toLowerCase();
   const tree = target.tree.toLowerCase();
-  const isStandaloneVoice = (r: Record<string, any>) => Boolean(
+  const isCitationRound = (r: Record<string, any>) => {
+    if (typeof r.out !== "string" || !r.out) return false;
+    try {
+      const mf = JSON.parse(fs.readFileSync(`${r.out}/pass-manifest.json`, "utf8"));
+      return Boolean(mf && typeof mf === "object" && mf.citation);
+    } catch { return false; }
+  };
+  const isStandaloneVoice = (r: Record<string, any>) => !isCitationRound(r) && Boolean(
     r.voices_only
     || (r.source === "review-log" && ((typeof r.log_skill === "string" && VOICE_SKILL_IDS.has(r.log_skill)) || (typeof r.pass_id === "string" && VOICE_SKILL_IDS.has(r.pass_id)))),
   );
@@ -442,14 +450,14 @@ export function isSameHeadStopCleared(
     .map((r, idx) => ({ r, idx, ms: Date.parse(String(r.completed_at ?? r.started_at ?? "")) }))
     .filter(({ r }) =>
       isAuthoritativeForChannel(r, env)
-      && !r.read_only
+      && (!r.read_only || Boolean(opts.allowReadOnly?.(r)))
       && typeof r.head === "string" && r.head.toLowerCase() === head
       && (!tree || (typeof r.tree === "string" && r.tree.toLowerCase() === tree))
       && (r.status === "clean" || r.status === "issues_found" || r.status === "stopped"),
     )
     .sort((a, b) => (Number.isFinite(a.ms) && Number.isFinite(b.ms) && a.ms !== b.ms ? a.ms - b.ms : a.idx - b.idx));
   const fullSubstantive = atTargetChrono.filter(({ r }) =>
-    r.source !== "stop" && r.round_kind !== "scoped" && !isStandaloneVoice(r) && (r.status === "clean" || r.status === "issues_found"),
+    (r.source !== "stop" || (r.status === "clean" && Array.isArray(r.evidence_paths) && r.evidence_paths.length > 0)) && r.round_kind !== "scoped" && !isStandaloneVoice(r) && (r.status === "clean" || r.status === "issues_found"),
   );
   const latest = fullSubstantive.at(-1);
   if (!latest || !Number.isFinite(latest.ms) || latest.ms < stopMs) return false;
@@ -500,7 +508,14 @@ export function collectUnclearedAncestorStopBlockers(
     seenStops.add(key);
     stops.push(s);
   }
-  const isStandaloneVoice = (r: Record<string, any>) => Boolean(
+  const isCitationRound = (r: Record<string, any>) => {
+    if (typeof r.out !== "string" || !r.out) return false;
+    try {
+      const mf = JSON.parse(fs.readFileSync(`${r.out}/pass-manifest.json`, "utf8"));
+      return Boolean(mf && typeof mf === "object" && mf.citation);
+    } catch { return false; }
+  };
+  const isStandaloneVoice = (r: Record<string, any>) => !isCitationRound(r) && Boolean(
     r.voices_only
     || (r.source === "review-log" && ((typeof r.log_skill === "string" && VOICE_SKILL_IDS.has(r.log_skill)) || (typeof r.pass_id === "string" && VOICE_SKILL_IDS.has(r.pass_id)))),
   );
@@ -532,7 +547,7 @@ export function collectUnclearedAncestorStopBlockers(
   const authCompleted = mergedRounds.filter((r) => {
     if (!isAuthoritativeForChannel(r, env) || r.read_only) return false;
     const rec = r as Record<string, any>;
-    if (rec.source === "stop" || rec.round_kind === "scoped" || isStandaloneVoice(rec)) return false;
+    if ((rec.source === "stop" && !(r.status === "clean" && Array.isArray(rec.evidence_paths) && rec.evidence_paths.length > 0)) || rec.round_kind === "scoped" || isStandaloneVoice(rec)) return false;
     return r.status === "clean" || r.status === "issues_found";
   });
   const head = summary.revision.head.toLowerCase();
@@ -597,11 +612,12 @@ export function collectUnclearedAncestorStopBlockers(
       }
       return { ok: true, closed: false };
     };
+    const isTransient = s.transient_refusal === true || isTransientOrReversibleStop(s);
     for (const blocker of real) {
       const closed = isApprovedClosed(blocker);
       if (!closed.ok) return closed;
       if (closed.closed) continue;
-      entries.push({ blocker, stopHead: sHead, stopTree: sTree, stopAtMs: stopMs, isStrictAncestor, isPreservedLocal, reason: s.reason });
+      entries.push({ blocker, stopHead: sHead, stopTree: sTree, stopAtMs: stopMs, isStrictAncestor, isPreservedLocal, isTransient, reason: s.reason });
     }
   }
   return { ok: true, entries };
@@ -624,6 +640,15 @@ function findingIdentifiers(f: DecisionPointInput["rounds"][number]["findings"][
   add(f.parent_root_cause_id);
   add(f.split_from);
   add(f.renamed_from);
+  const rec = f as unknown as Record<string, unknown>;
+  const fp = typeof rec.path === "string" ? rec.path.trim() : "";
+  const fl = rec.line;
+  if (fp && (typeof fl === "number" || (typeof fl === "string" && /^\d+$/.test(fl.trim())))) {
+    const lineStr = String(fl).trim();
+    const cat = typeof rec.category === "string" ? rec.category.trim() : "";
+    add(`${fp}:${lineStr}:`);
+    if (cat) add(`${fp}:${lineStr}:${cat}`);
+  }
   return ids;
 }
 
@@ -636,14 +661,13 @@ export function findUnaccountedAncestorBlockers(
   const latest = rounds.at(-1);
   const openIds = new Set<string>();
   for (const f of latest?.findings ?? []) {
-    if (f.classification !== "substantive_blocker") continue;
     if (f.status !== "open" && f.status !== "reopened" && f.status !== "new_regression") continue;
     for (const id of findingIdentifiers(f)) openIds.add(id);
   }
   const isOpenAccounted = (b: string): boolean => openIds.has(b.trim().toLowerCase());
   const targetHead = typeof summary.revision?.head === "string" ? summary.revision.head.trim().toLowerCase() : "";
   const targetTree = typeof summary.revision?.tree === "string" ? summary.revision.tree.trim().toLowerCase() : "";
-  const isVerifiedClosedFor = (norm: string, stopHead?: string, stopTree?: string, stopAtMs?: number, isStrictAncestor?: boolean): boolean => {
+  const isVerifiedClosedFor = (norm: string, stopHead?: string, stopTree?: string, stopAtMs?: number, isStrictAncestor?: boolean, isTransient?: boolean): boolean => {
     const sTree = typeof stopTree === "string" && stopTree.trim() ? stopTree.trim().toLowerCase() : "";
     const sHead = typeof stopHead === "string" && stopHead.trim() ? stopHead.trim().toLowerCase() : "";
     for (let i = rounds.length - 1; i >= 0; i -= 1) {
@@ -656,12 +680,17 @@ export function findUnaccountedAncestorBlockers(
       );
       if (reopenedLater) continue;
       if (!sHead && !sTree && stopAtMs === undefined) return true;
-      if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
       const rTree = typeof r.evaluated_tree_sha === "string" ? r.evaluated_tree_sha.trim().toLowerCase() : "";
-      if (isStrictAncestor ? (!sTree || !rTree || rTree === sTree) : (sTree && (!rTree || rTree === sTree))) continue;
+      const rHead = typeof r.evaluated_head_sha === "string" ? r.evaluated_head_sha.trim().toLowerCase() : "";
       if (sTree && targetTree && targetTree === sTree) continue;
+      const closedAtTransientStopCommit = Boolean(
+        isStrictAncestor && isTransient && sHead && rHead === sHead && sTree && rTree === sTree
+        && targetHead && targetHead !== sHead && targetTree && targetTree !== sTree,
+      );
+      if (closedAtTransientStopCommit) return true;
+      if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
+      if (isStrictAncestor ? (!sTree || !rTree || rTree === sTree) : (sTree && (!rTree || rTree === sTree))) continue;
       if (sHead) {
-        const rHead = typeof r.evaluated_head_sha === "string" ? r.evaluated_head_sha.trim().toLowerCase() : "";
         if (!rHead) continue;
         if (isStrictAncestor) {
           if (rHead === sHead) continue;
@@ -679,6 +708,9 @@ export function findUnaccountedAncestorBlockers(
     }
     return false;
   };
+  const isSameHeadReversibleCap = (e: UnclearedAncestorBlockerEntry) =>
+    !e.isStrictAncestor && Boolean(targetHead) && e.stopHead === targetHead
+    && (isReversibleTwoRoundCapReason(e.reason) || /^PR_ROUND_CAP$/i.test(e.reason.trim()));
   const entryByNorm = new Map<string, UnclearedAncestorBlockerEntry[]>();
   for (const e of entries) {
     const k = e.blocker.toLowerCase();
@@ -692,14 +724,15 @@ export function findUnaccountedAncestorBlockers(
     if (!trimmed || trimmed === "?::" || isOpenAccounted(trimmed)) continue;
     const norm = trimmed.toLowerCase();
     const matchingStops = entryByNorm.get(norm);
+    if (matchingStops?.length && matchingStops.every(isSameHeadReversibleCap)) continue;
     const closedAll = matchingStops?.length
-      ? matchingStops.every((e) => isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs, e.isStrictAncestor))
+      ? matchingStops.every((e) => isSameHeadReversibleCap(e) || isVerifiedClosedFor(norm, e.stopHead, e.stopTree, e.stopAtMs, e.isStrictAncestor, e.isTransient))
       : isVerifiedClosedFor(norm);
     if (!closedAll) unaccounted.add(trimmed);
   }
   for (const e of entries) {
-    if (isOpenAccounted(e.blocker)) continue;
-    if (!isVerifiedClosedFor(e.blocker.toLowerCase(), e.stopHead, e.stopTree, e.stopAtMs, e.isStrictAncestor)) unaccounted.add(e.blocker);
+    if (isSameHeadReversibleCap(e) || isOpenAccounted(e.blocker)) continue;
+    if (!isVerifiedClosedFor(e.blocker.toLowerCase(), e.stopHead, e.stopTree, e.stopAtMs, e.isStrictAncestor, e.isTransient)) unaccounted.add(e.blocker);
   }
   return [...unaccounted].sort();
 }

@@ -611,7 +611,7 @@ export function pointMarker(marker: string | undefined, l: Ledger): void {
       if (!st || st.isSymbolicLink() || !st.isFile()) { if (!custom.includes(f)) custom.push(f); continue; }
       const k = normPath(f);
       if (seen.has(k)) continue;
-      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex) && (!isDefault(f) || (ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
+      try { const ex = readLedger(f); if (!ex.closed_at && !ex.superseded_by && !isRetiredChildLedger(ex) && (!isDefault(f) || (!(isDefault(l.file) && l.cap !== null && l.mode !== 'observe' && !ex.parent) && ex.cap !== null && ex.mode !== 'observe'))) { seen.add(k); custom.push(f); } }
       catch { seen.add(k); custom.push(f); }
     }
     if ((l.cap === null || l.mode === 'observe') && isDefault(l.file) && custom.length === 0) { try { fs.unlinkSync(marker); } catch {} return; }

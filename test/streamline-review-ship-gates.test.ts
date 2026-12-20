@@ -2913,7 +2913,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const last = rows.at(-1);
       expect(last.status).toBe('issues_found');
       expect(last.converged).toBe(false);
-      expect(classifyReviewLogRowStatus({ status_source: 'claimed', status: 'clean', completed: true, converged: false, review_binding: { state: 'changed' }, findings: [{ action: 'fixed' }] }, [])).toBe('issues_found');
+      expect(classifyReviewLogRowStatus({ status_source: 'derived', status: 'clean', findings_total: 1, findings_open: 0, findings_resolved: 1, completed: true, converged: false, review_binding: { state: 'changed' } }, [])).toBe('issues_found');
     }
   }, 120_000);
 
@@ -3537,10 +3537,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         };
         withCollectedFindings([derivedCleanRow, emptyCleanRow]);
         expect(derivedCleanRow.findings_unread).toBeUndefined();
-        expect(derivedCleanRow.findings_from).toBe(fPath);
-        expect(Array.isArray(derivedCleanRow.findings)).toBe(true);
-        expect(derivedCleanRow.findings.length).toBe(1);
-        expect(derivedCleanRow.findings[0].action).toBe('fixed');
+        expect(derivedCleanRow.findings).toBeUndefined();
         expect(emptyCleanRow.findings).toBeUndefined();
         expect(emptyCleanRow.findings_unread).toBeUndefined();
 
@@ -3673,8 +3670,8 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const sum4 = readBranchRoundSummary(f4.repo, f4.env, { base: 'main' })!;
       const projDir = path.dirname(sum4.review_log);
       fs.mkdirSync(projDir, { recursive: true });
-      // Another branch's issues_found row + another run's row on this branch must NOT block auto-close of run-stale
-      fs.writeFileSync(path.join(projDir, 'other-branch-reviews.jsonl'), JSON.stringify({ skill: 'review', via: 'ship', status: 'issues_found', timestamp: new Date().toISOString() }) + '\n');
+      // Another branch's prior issues_found row + another run's row on this branch must NOT block auto-close of run-stale
+      fs.writeFileSync(path.join(projDir, 'other-branch-reviews.jsonl'), JSON.stringify({ skill: 'review', via: 'ship', status: 'issues_found', timestamp: new Date(Date.now() - 10_000).toISOString() }) + '\n');
       fs.writeFileSync(sum4.review_log, JSON.stringify({ skill: 'review', via: 'ship', run: 'different-run-id', status: 'issues_found', timestamp: new Date().toISOString() }) + '\n');
       expect(changeRunRecord(f4.repo, 'preflight', 'run-stale-p19', { owner: deadOwner }, { env: f4.env }).ok).toBe(true);
       expect(endClosedRun(symlinkRepo, f4.stateRoot, f4.env)).toContain('ended_by=auto-close:stale-zero-reader');
@@ -3813,9 +3810,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         };
         withCollectedFindings([row]);
         expect(row.findings_unread).toBeUndefined();
-        expect(row.findings_from).toBe(fp);
-        expect(row.findings?.[0]?.action).toBe('restored');
-        expect(row.findings?.[0]?.actor).toBe('interactive');
+        expect(row.findings).toBeUndefined();
       } finally {
         fs.rmSync(tmpG, { recursive: true, force: true });
       }

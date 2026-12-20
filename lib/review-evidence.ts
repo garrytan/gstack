@@ -301,9 +301,6 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
 function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  if (rec.findings !== undefined && (!Array.isArray(rec.findings) || rec.findings.length > 0)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', 'cannot combine inline findings with --findings <file>'));
-  }
   let rawBuf: Buffer;
   try {
     const st = lstatSync(findingsPath);
@@ -337,7 +334,8 @@ function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionK
   const findingsSha = createHash('sha256').update(rawBuf).digest('hex');
   const effectiveActor = sessionKind === 'spawned' || sessionKind === 'headless' || sessionKind === 'unattended' ? sessionKind : 'interactive';
   const hasInteractiveGate = effectiveActor === 'interactive' && rows.some(r => record(r) && typeof r.gate === 'string' && r.gate.length > 0 && (r.action === 'kept' || r.action === 'restored'));
-  const { findings_session_kind: _dropSessionKind, findings: _dropEmptyFindings, ...cleanRec } = rec;
+  const { findings_session_kind: _dropSessionKind, ...cleanRec } = rec;
+  if (Array.isArray(cleanRec.findings) && cleanRec.findings.length === 0) delete cleanRec.findings;
   return {
     rec: { ...cleanRec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha, ...(hasInteractiveGate ? { findings_session_kind: 'interactive' } : {}) },
     rows,
@@ -518,8 +516,9 @@ function deriveFromDispatchArtifacts(
   const explicit = Boolean(opts.manifestPath || opts.passDir || opts.ledgerPath);
   const hasManualPayload = rawHasManualPayload ?? Object.keys(rec).some(k => k !== 'status_source');
   const isVoiceSkillHint = typeof rec.skill === 'string' && rec.skill.trim() !== '' && rec.skill.trim() !== 'review' && rec.skill.trim() !== 'review-fix-check';
+  const completeManualVoice = isVoiceSkillHint && hasManualPayload && rec.status !== undefined && rec.completed !== undefined && rec.converged !== undefined;
   const needsMeta = rec.via === undefined || rec.pass === undefined || (!isVoiceSkillHint && rec.review_scope === undefined) || rec.completed === undefined || rec.converged === undefined || rec.skill === undefined;
-  if (!explicit && (!needsMeta || !token || rec.completed === false || rec.status === 'stopped')) return rec;
+  if (!explicit && (completeManualVoice || !needsMeta || !token || rec.completed === false || rec.status === 'stopped')) return rec;
   const start = peekReviewStart(token, env);
   let mfPath = opts.manifestPath
     ? resolve(opts.manifestPath)
@@ -882,6 +881,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
   const rawHasManualPayload = Object.keys(rec).some(k => k !== 'status_source');
+  const rawHasExplicitStatus = rec.status !== undefined;
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   const effArtifacts: DispatchArtifactOptions = {
@@ -920,7 +920,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // A /ship pass whose findings were all fixed, or deferred or noted below the floor, left no open defect (review-army
   // item 6), so a claimed issues_found is recorded clean with zero counts and Step 11.5 can bind it (GST-430). Only the
   // logger-stamped action counts (never a caller's status), and the findings must account for every claimed issue.
-  if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true && rec.converged !== false &&
+  if (!findingsPath && (rec.skill === 'review' || rec.skill === 'review-fix-check') && rec.status === 'issues_found' && rec.completed === true && (rawHasExplicitStatus || rec.converged !== false) &&
       Array.isArray(rec.findings) && rec.findings.length > 0 && rec.findings.length >= Number(rec.issues_found ?? 0) &&
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length >= Number(rec.critical ?? 0) &&
       rec.findings.every(f => record(f) && typeof f.action === 'string' && !isOpenByAction(f))) {
@@ -1080,7 +1080,6 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     if (!isDerivedRef) continue;
     if (!listsNone(rec)) {
       rec.findings_unread = 'hybrid derived row carries inline findings alongside findings_file';
-      if (rec.status === 'clean') delete rec.findings;
       continue;
     }
     if (typeof rec.findings_file !== 'string' || !rec.findings_file.trim()) {
@@ -1139,7 +1138,7 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
       rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${parsedErrors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
       continue;
     }
-    if (emptyDerivedClean && parsedRows.length === 0) continue;
+    if (rec.status === 'clean') continue;
     rec.findings = parsedRows;
     rec.findings_from = rec.findings_file;
   }
@@ -1172,13 +1171,13 @@ export function rulingGap(
 ): string | undefined {
   const binding = rec.review_binding;
   if (!DIFF_REVIEWS.has(rec.skill) || rec.skill === 'ship' || rec.skill === 'codex-review') return;
-  if (rec.findings_unread) {
-    return `its findings cannot be verified: ${rec.findings_unread}`;
-  }
   const issues = Number(rec.issues_found ?? 0), critical = Number(rec.critical ?? 0);
   if (listsNone(rec) && (issues > 0 || critical > 0 || rec.status === 'issues_found' || rec.status === 'issues_open')) {
     return `it lists no findings (fcount 0) but claims ${rec.issues_found ?? 'unspecified'} issue(s) and ${rec.critical ?? 'unspecified'} CRITICAL, so no ruling can match it: ${rec.findings_unread
       ?? (isEdgeCaseAuditSkill(rec.skill) ? 'no review row of the same pass, commit and tree lists that pass\'s findings either' : 'its findings were logged neither inline nor with --findings')}`;
+  }
+  if (rec.findings_unread) {
+    return `its findings cannot be verified: ${rec.findings_unread}`;
   }
   if (rec.scope === 'fix-range' || rec.completed !== true || rec.converged !== false || binding?.state !== 'incomplete' || !binding.start_wtree ||
       binding.start_wtree !== binding.end_wtree || !Array.isArray(rec.findings)) return;
@@ -1208,9 +1207,6 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   if (!isAuthoritativeForChannel(rec, env)) {
     return { status: 'UNVERIFIED', reason: 'lab-originated review pass cannot certify a stable checkout; run a stable review pass' };
   }
-  if (rec.findings_unread) {
-    return { status: 'UNVERIFIED', reason: `review findings unreadable or tampered: ${rec.findings_unread}` };
-  }
   const binding = rec.review_binding;
   if (binding?.state === 'changed') {
     const short = (w: unknown) => typeof w === 'string' ? w.slice(0, 12) : 'unknown';
@@ -1224,6 +1220,9 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   if ((binding?.state !== 'verified' && !ruledStop) || rec.completed !== true || (rec.converged !== true && !ruledStop) ||
       !wtree || binding.start_wtree !== wtree || binding.end_wtree !== wtree) {
     return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete/nonconverged pass' };
+  }
+  if (rec.findings_unread) {
+    return { status: 'UNVERIFIED', reason: `review findings unreadable or tampered: ${rec.findings_unread}` };
   }
   let merged: string | undefined;
   if (!currentWtree || currentWtree === 'unknown' || wtree !== currentWtree) {

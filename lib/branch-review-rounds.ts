@@ -517,6 +517,9 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   if (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped') return { state: 'completed' };
   const manifestFile = r.out ? path.join(r.out, 'pass-manifest.json') : undefined;
   let manifest: {
+    round_id?: string;
+    bound_head?: string;
+    bound_tree?: string;
     readers?: Array<{ stage?: string; state?: string; path?: string; output?: string; quarantined?: unknown; state_at?: string }>;
     log_starts?: Record<string, unknown>;
     sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }>;
@@ -525,6 +528,13 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
   }
   if (!manifest?.readers) return { state: 'in_progress' };
+  if (
+    (typeof manifest.round_id === 'string' && manifest.round_id && manifest.round_id !== r.id)
+    || (typeof manifest.bound_head === 'string' && manifest.bound_head && manifest.bound_head !== r.head)
+    || (typeof manifest.bound_tree === 'string' && manifest.bound_tree && manifest.bound_tree !== r.tree)
+  ) {
+    return { state: 'in_progress' };
+  }
   const allActive = manifest.readers.filter(x => !x.quarantined && !(x as { superseded_by?: unknown }).superseded_by);
   const nonVoiceActive = allActive.filter(x => x.stage !== 'voices');
   const isVoicesOnlyManifest = r.voices_only === true || (manifest as { voices_only?: unknown }).voices_only === true;
@@ -597,21 +607,25 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     const outputAfterJudge = lastJudgeIdx >= 0 && events.slice(lastJudgeIdx + 1).some(e => e.event === 'output');
     if (lastJudge && lastJudge.ok !== true) lastJudgeRejected = true;
     if (lastJudge && lastJudge.ok === true && !outputAfterJudge) {
-      const resolved = resolveBlockers();
-      if (!resolved.judgedClean) {
-        return {
-          state: 'completed',
-          judgedClean: false,
-          ...(!hasPendingVoices && typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
-          ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
-        };
-      }
-      if (allActiveCollected && !hasPendingVoices && isLedgerVerifiedClean()) {
-        return {
-          state: 'completed',
-          judgedClean: true,
-          ...(typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
-        };
+      const hasBriefEvents = events.some(e => e.event === 'rendered' || e.event === 'sent' || e.event === 'output');
+      const mergedOk = !r.merged || !fs.existsSync(r.merged) || (isRegularInOut(r.merged) && !fs.readFileSync(r.merged, 'utf8').trim());
+      if (!hasBriefEvents && lastJudge.judged === undefined && mergedOk) {
+        if (allActiveCollected && !hasPendingVoices) {
+          return { state: 'completed', judgedClean: true };
+        }
+      } else {
+        const resolved = resolveBlockers();
+        if (!resolved.judgedClean) {
+          return {
+            state: 'completed',
+            judgedClean: false,
+            ...(!hasPendingVoices && typeof lastJudge.at === 'string' ? { completedAt: lastJudge.at } : {}),
+            ...(resolved.mergedOpen ? { mergedOpen: resolved.mergedOpen } : {}),
+          };
+        }
+        if (allActiveCollected && !hasPendingVoices && isLedgerVerifiedClean()) {
+          return { state: 'completed', judgedClean: true };
+        }
       }
     }
     if (!r.completed_at && isZeroReaderCancelledLedger(r.ledger, manifest, events)) {
@@ -1330,7 +1344,18 @@ export function readBranchRoundSummary(
   const isVoiceRound = (r: BranchReviewRound) => Boolean(
     r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && voiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && voiceSkillIds.has(r.pass_id)))),
   );
-  const isFullSubstantive = (r: BranchReviewRound) => !r.read_only && r.source !== 'stop' && r.round_kind !== 'scoped' && !isVoiceRound(r) && (r.status === 'clean' || r.status === 'issues_found');
+  const canCheckApprovalsEarly = hasApprovalsSource(resolveStateRoot(env), rev.slug, rev.branch, env);
+  const authRoCache = new Map<string, boolean>();
+  const isAuthorizedReadOnly = (r: BranchReviewRound): boolean => {
+    if (!r.read_only || !canCheckApprovalsEarly) return false;
+    const h = r.head.toLowerCase();
+    const cached = authRoCache.get(h);
+    if (cached !== undefined) return cached;
+    const ok = Boolean(readAuthorizedReadOnlyReview(cwd, env, rev.branch, h));
+    authRoCache.set(h, ok);
+    return ok;
+  };
+  const isFullSubstantive = (r: BranchReviewRound) => (!r.read_only || isAuthorizedReadOnly(r)) && (r.source !== 'stop' || (r.status === 'clean' && r.evidence_paths.length > 0)) && r.round_kind !== 'scoped' && !isVoiceRound(r) && (r.status === 'clean' || r.status === 'issues_found');
   const latestSubstantive = authCompleted.findLast(isFullSubstantive);
   const optTree = opts.tree && SHA40.test(opts.tree) ? opts.tree.toLowerCase() : '';
   const targetTree = targetHead === rev.head
@@ -1381,10 +1406,10 @@ export function readBranchRoundSummary(
     const stopMs = Date.parse(stop.at);
     let clearedLater = false;
     if (sameHead) {
-      clearedLater = isSameHeadStopCleared(stop, authCompleted as unknown as Record<string, any>[], { head: targetHead, tree: targetTree }, env, hasSameHeadBlocker, { allowTransientIssuesFound: true, allowInterruptedActiveRound: true });
+      clearedLater = isSameHeadStopCleared(stop, authCompleted as unknown as Record<string, any>[], { head: targetHead, tree: targetTree }, env, hasSameHeadBlocker, { allowTransientIssuesFound: true, allowInterruptedActiveRound: true, allowReadOnly: r => isAuthorizedReadOnly(r as BranchReviewRound) });
     } else if (ancestorStop) {
       clearedLater = authCompleted.some(r => {
-        if (r.read_only || r.source === 'stop' || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
+        if ((r.read_only && !isAuthorizedReadOnly(r)) || (r.source === 'stop' && r.evidence_paths.length === 0) || r.round_kind === 'scoped' || isVoiceRound(r) || !isCleanWithoutOpen(r) || hasSameHeadBlocker(r.head, r.tree)) return false;
         const rMs = Date.parse(r.completed_at ?? r.started_at);
         const chk = isStrictAncestorStopClearedBy({ head: stop.head, tree: stop.tree, atMs: stopMs }, { head: r.head, tree: r.tree, atMs: rMs }, targetHead, cwd, env, targetTree);
         return chk.ok && chk.cleared;
@@ -3471,6 +3496,8 @@ export function unresolvedCapStopAt(
         if (!isAuthoritativeForChannel(s, env)) continue;
         const sHead = s.head.toLowerCase();
         if (sHead === head && !isHardPermanentStopLock(s) && isSameHeadStopCleared(s, authCompletedAtCap as unknown as Record<string, any>[], { head, tree: capTargetTree }, env, hasSameHeadBlockerAtCap, { allowTransientIssuesFound: false })) continue;
+        const isStrictAncestorChangedTree = sHead !== head && Boolean(capTargetTree) && s.tree !== capTargetTree && SHA40.test(sHead) && ancestorCheck(cwd, sHead, head) !== 'no';
+        if (isStrictAncestorChangedTree && s.source === 'stop' && /^PR_ROUND_CAP$/i.test((s.reason ?? '').trim())) continue;
         const relevant = sHead === head
           || (Boolean(capTargetTree) && s.tree === capTargetTree)
           || (SHA40.test(sHead) && ancestorCheck(cwd, sHead, head) !== 'no');
