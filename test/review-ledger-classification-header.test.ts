@@ -979,4 +979,109 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       ['Low', true],
     ]);
   });
+
+  test('regression: heading anchoring, located heading split, bulleted detail boundaries, post-blank heading Classification, bin/ prose, and legacy Blocks+Severity replay', () => {
+    // 1. Numbered heading + Classification stays anchored against REVIEW_VERDICT blocking=0 and preserves HIGH heading floor
+    const rAnchored = parseReply('adversarial-native', [
+      'REVIEW_VERDICT: blocking=0',
+      '',
+      '### 1. Missing auth check (FIXABLE)',
+      '**Classification:** FIXABLE',
+      '**Location:** `src/auth.ts:42`',
+      '**Problem:** Token is never verified.',
+    ].join('\n'), true, true);
+    expect(rAnchored.findings).toHaveLength(1);
+    expect(rAnchored.findings[0]!.label).toBe('CRITICAL');
+    expect(rAnchored.findings[0]!.summary).toBeUndefined();
+
+    expect(parseFindings('codex', [
+      '### 1. Cache key collision (HIGH)',
+      'Classification: INVESTIGATE',
+      'Nit here. Severity: Low',
+    ].join('\n'), true).map(f => f.label)).toEqual(['HIGH']);
+
+    // 2. Located numbered heading + bare Classification does not swallow post-blank finding or closing Summary
+    for (const tail of [
+      'In `src/other.ts:20`, minor formatting nit. Severity: Low, Blocks: no',
+      '**Location:** `src/other.ts:20`\nSeverity: Low, Blocks: no',
+      '**Summary:** Minor observations.\nSeverity: Low, Blocks: no',
+    ]) {
+      expect([tail, parseFindings('adversarial-native', [
+        '### 1. Auth bypass in `src/auth.ts:10` (FIXABLE)',
+        '**Classification:** FIXABLE',
+        '',
+        tail,
+      ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([
+        tail,
+        [['CRITICAL', false], ['Low', true]],
+      ]);
+    }
+
+    // 3. Bulleted closing, repeated-key, and bin/ path lines split cleanly on standalone Classification findings
+    for (const tail of [
+      '- **Summary:** Minor observations.',
+      '- **Problem:** Separate minor nit.',
+      '- **Location:** `bin/gstack-b:2`',
+    ]) {
+      expect([tail, parseFindings('adversarial-native', [
+        '**Classification:** FIXABLE',
+        '**Location:** `bin/gstack-a:1`',
+        '**Problem:** Auth bypass.',
+        '',
+        tail,
+        'Severity: Low, Blocks: no',
+      ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([
+        tail,
+        [['CRITICAL', false], ['Low', true]],
+      ]);
+    }
+
+    // 4. Numbered heading with blank line before Classification (or without Classification) splits a later post-blank Classification finding
+    for (const firstBody of [
+      ['', '**Classification:** FIXABLE', '**Location:** `src/a.ts:1`', '**Problem:** Token check skipped.'],
+      ['**Location:** `src/a.ts:1`', '**Problem:** Token check skipped.'],
+    ]) {
+      expect(parseFindings('adversarial-native', [
+        '### 1. Auth bypass (FIXABLE)',
+        ...firstBody,
+        '',
+        '**Classification:** FIXABLE',
+        '**Location:** `src/b.ts:2`',
+        '**Problem:** Minor nit.',
+        'Severity: Low, Blocks: no',
+      ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+        ['CRITICAL', false],
+        ['Low', true],
+      ]);
+    }
+
+    // 5. Adjacent no-blank-line bin/ prose splits before attrBoundary
+    expect(parseFindings('adversarial-native', [
+      '**Classification:** FIXABLE',
+      '**Location:** `bin/gstack-a:1`',
+      'In `bin/gstack-b:2`, nit.',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    // 6. Standalone pushed Severity+Blocks row splits a following Blocks: yes line, while harmless Blocks: no + Severity: Low, Blocks: no stays single-row
+    expect(parseFindings('codex', [
+      '1. Nit `src/a.ts:1`',
+      'Severity: Low, Blocks: no',
+      'Blocks: yes',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['Low', true],
+      ['CRITICAL', false],
+    ]);
+
+    expect(parseFindings('codex', [
+      'Classification: INVESTIGATE',
+      'Blocks: no',
+      'Severity: Low, Blocks: no',
+    ].join('\n'), true).map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['Low', true],
+    ]);
+  });
 });
