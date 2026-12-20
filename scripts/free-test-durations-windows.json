@@ -956,7 +956,6 @@
     "test/team-init-hook-shell-neutral.test.ts": 1916,
     "test/template-context-parity.test.ts": 58,
     "test/terse-build.test.ts": 61,
-    "test/test-changes-workflow-safety.test.ts": 48,
     "test/test-fixture-root.test.ts": 2112,
     "test/test-free-shards-files-from.test.ts": 294,
     "test/test-free-shards-git-maintenance.test.ts": 805,

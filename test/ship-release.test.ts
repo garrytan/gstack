@@ -281,6 +281,30 @@ describe('finish (Steps 15-16)', () => {
     const built = g.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', snapshot(g), '--lane', LANE, '--build', `printf '{"name":"fx","version":"1.0.0","scripts":{"postinstall":"x"}}\\n' > package.json`]);
     expect([built.status, built.stdout.includes('STOP: behavior, tests or build inputs changed since review (package.json)')]).toEqual([3, true]);
   });
+
+  // Value: protects=finish rejects the removed --review-loop-exception flag in all CLI forms without contradictory /gstack-ship restart prose and keeps post-review behavior edits failing closed with exit 3;
+  //   fails_when=--review-loop-exception bypasses finish, prints stale restart advice, or stops failing closed on post-review edits; seam=lib/ship-release.ts finishStages, gstack-wtree
+  test('finish refuses --review-loop-exception without restart advice and still fails closed on post-review edits', () => {
+    const f = fx();
+    const reviewed = wtree(f);
+    const post = snapshot(f);
+    for (const extra of [['--review-loop-exception'], ['--review-loop-exception', 'grant-1'], ['--review-loop-exception=grant-1']]) {
+      const refused = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, ...extra]);
+      expect(refused.status, refused.stdout + refused.stderr).toBe(3);
+      expect(refused.stdout).toContain('STOP: --review-loop-exception was removed with fix-check grants');
+      expect(refused.stdout).toContain("route it to the lane's Captain to rule as a note or park (docs/ship-policy.md#ruled-edits)");
+      expect(refused.stdout).not.toContain('keep it and run /gstack-ship again');
+      expect(refused.stdout).not.toContain('run /gstack-ship again');
+    }
+    f.write({ 'src/a.ts': 'export const a = 42;\n' }); f.commit('post-review behavior edit');
+    const postEdit = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE]);
+    expect(postEdit.status, postEdit.stdout + postEdit.stderr).toBe(3);
+    expect(postEdit.stdout).toContain('STOP: behavior, tests or build inputs changed since review (src/a.ts): insert 5–11.5 → 12–14 → 16');
+    const postEditWithFlag = f.run(RELEASE, ['finish', '--base', 'main', '--reviewed-tree', reviewed, '--docs-post', post, '--lane', LANE, '--review-loop-exception=grant-1']);
+    expect(postEditWithFlag.status, postEditWithFlag.stdout + postEditWithFlag.stderr).toBe(3);
+    expect(postEditWithFlag.stdout).toContain('STOP: --review-loop-exception was removed with fix-check grants');
+    expect(postEditWithFlag.stdout).not.toContain('run /gstack-ship again');
+  });
 });
 
 describe('push (Step 17)', () => {

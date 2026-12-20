@@ -175,8 +175,13 @@ describe('OpenAI frontier default resolution (openai/gpt-6.3-astra)', () => {
     expect(currentReplacement('gpt-6.3-astra')).toBeNull();
     expect(DEFAULT_CODEX_FALLBACK_MODEL).toBe('gpt-6.3-astra');
 
+    // factory.md links to docs/first-use-check.md and docs/model-policy.md without hardcoding model IDs.
+    const firstUseDoc = fs.readFileSync(path.join(ROOT, 'docs', 'first-use-check.md'), 'utf8');
+    expect(firstUseDoc).toContain('gpt-6.3-astra');
+    expect(firstUseDoc).not.toContain('gpt-6.2-astra');
     const factoryMd = fs.readFileSync(path.join(ROOT, 'capy', 'skill', 'gstack', 'factory.md'), 'utf8');
-    expect(factoryMd).toContain('gpt-6.3-astra');
+    expect(factoryMd).toContain('docs/first-use-check.md');
     expect(factoryMd).not.toContain('gpt-6.2-astra');
+    expect(factoryMd).not.toContain('gpt-6.3-astra');
   });
 });
