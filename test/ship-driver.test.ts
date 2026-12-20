@@ -321,7 +321,7 @@ describe('shape', () => {
       ['review/SKILL.md.tmpl', reviewTmpl],
       ['review/SKILL.md', reviewDoc],
     ] as const) {
-      expect(text, label).toContain('open PR, run /gstack-ship once on live CI/PR; no pre-PR multi-role loops.');
+      expect(text, label).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
     }
   });
 });
