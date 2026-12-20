@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   EDIT_EXIT,
@@ -459,6 +460,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
       expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
       expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=budget_exceeded');
       expect(fs.existsSync(sentinel)).toBe(false);
+      // gstack-timing-ok: wall-clock budget bound is the contract under test
       expect(elapsedMs).toBeLessThan(6000);
     } finally {
       fs.rmSync(path.dirname(sentinel), { recursive: true, force: true });
@@ -667,5 +669,139 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const rFail = runBin(repoEnoent, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(rFail.status).toBe(EDIT_EXIT.FAIL_FOCUSED);
     expect(firstLine(rFail.out)).toContain('EDIT_VERDICT: FAIL_FOCUSED reason=guard_failed');
+  }, 60_000);
+
+  test('ignores relative GSTACK_STATE_ROOT user policy so userConfigRejection still enforces absolute paths', () => {
+    const repo = makeFixtureRepo({ pregate: null });
+    repos.push(repo);
+    const marker = path.join(repo.root, 'rel-pwn.txt');
+    const relRoot = path.join(repo.root, 'rel-state');
+    const probe = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_STATE_ROOT: relRoot });
+    expect(probe.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    const slug = fs.readdirSync(path.join(relRoot, 'projects'))[0]!;
+    fs.writeFileSync(path.join(relRoot, 'projects', slug, 'pregate.json'), JSON.stringify({
+      runner: 'node --test {files}',
+      guards: [{ id: 'rel-guard', when: ['lib/**/*.js'], command: `node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')"` }],
+    }));
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'trigger relative state root check');
+    runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_STATE_ROOT: '../rel-state' });
+    expect(fs.existsSync(marker)).toBe(false);
+  }, 60_000);
+
+  test('EXPLICIT_COVERAGE_GREEN rejects non-unmapped reasons even when unmapped > 0, and hasUnrunTier precedes unmapped/budget', () => {
+    const TREE = 'f'.repeat(40);
+    for (const reason of ['repo_commands_not_allowed', 'deps_missing', 'remote_or_tiered_unrun'] as const) {
+      const v = makeEditVerdict('UNKNOWN_INCOMPLETE', reason, {
+        tree_sha: TREE,
+        unmapped: 1,
+        unmapped_files: ['lib/orphan.js'],
+        selected_tests: ['test/util.test.js'],
+      });
+      const adm = evaluateEditAdmission(v, {
+        currentHeadTree: TREE,
+        currentWtree: TREE,
+        unmappedCoverage: {
+          tree_sha: TREE,
+          file_to_tests: { 'lib/orphan.js': ['test/orphan.test.js'] },
+          passed_files: ['test/orphan.test.js', 'test/util.test.js'],
+          failed: 0,
+        },
+      });
+      expect(adm.admitted).toBe(false);
+    }
+
+    const repo = makeFixtureRepo({
+      pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'test/live/**': [] } },
+      baseFiles: {
+        '.gstack/always-run.json': JSON.stringify({ tests: ['test/util.test.js'] }) + '\n',
+        'test/live/feature.test.js': "const test = require('node:test'); test('live', () => {});\n",
+        'lib/orphan.txt': 'v1\n',
+      },
+    });
+    repos.push(repo);
+    commit(repo, {
+      'test/live/feature.test.js': "const test = require('node:test'); test('live 2', () => {});\n",
+      'lib/orphan.txt': 'v2\n',
+    }, 'touch declared-tier test and unmapped file together');
+    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+    expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=remote_or_tiered_unrun');
+  }, 60_000);
+
+  test('corrupt .gstack/pregate.json or coverage-losing test deletion never passes as docs_only, while valid .gstack/always-run.json round-trips --verify', () => {
+    const repoPin = makeFixtureRepo();
+    repos.push(repoPin);
+    commit(repoPin, { '.gstack/pregate.json': '{ BROKEN JSON\n' }, 'corrupt pregate.json');
+    const rPin = runBin(repoPin, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rPin.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+
+    const repoDel = makeFixtureRepo();
+    repos.push(repoDel);
+    fs.unlinkSync(path.join(repoDel.work, 'test/util.test.js'));
+    repoDel.git('add', '-A');
+    repoDel.git('commit', '-m', 'delete test file');
+    const rDel = runBin(repoDel, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rDel.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+
+    const repoAlways = makeFixtureRepo({
+      baseFiles: { '.gstack/always-run.json': JSON.stringify({ tests: ['test/util.test.js'] }) + '\n' },
+    });
+    repos.push(repoAlways);
+    commit(repoAlways, { '.gstack/always-run.json': JSON.stringify({ tests: ['test/util.test.js'] }, null, 2) + '\n' }, 'reformat always-run.json');
+    const rAlways = runBin(repoAlways, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rAlways.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(firstLine(rAlways.out)).toContain('EDIT_VERDICT: PASS_FOCUSED reason=ok');
+    const rAlwaysVerify = runBin(repoAlways, 'gstack-pregate', ['edit-check', '--verify', '--base', 'main']);
+    expect(rAlwaysVerify.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+
+    commit(repoAlways, { '.gstack/always-run.json': '{ invalid json\n' }, 'corrupt always-run.json');
+    const rMalformed = runBin(repoAlways, 'gstack-pregate', ['edit-check', '--base', 'main', '--json']);
+    expect(rMalformed.status).toBe(EDIT_EXIT.STALE_TREE);
+    expect(JSON.parse(rMalformed.out).reason).toBe('policy_unreadable');
+  }, 60_000);
+
+  test('refuses symlinked .gstack/tmp ancestor and hardlinked pregate.json, and docs-only passes under GSTACK_CAPY=1 without executing manifests', () => {
+    const repoSym = makeFixtureRepo();
+    repos.push(repoSym);
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-edit-outside-'));
+    try {
+      fs.rmSync(path.join(repoSym.work, '.gstack/tmp'), { recursive: true, force: true });
+      fs.symlinkSync(outsideDir, path.join(repoSym.work, '.gstack/tmp'));
+      repoSym.git('add', '.gstack/tmp');
+      repoSym.git('commit', '-m', 'commit symlinked .gstack/tmp');
+      const rSym = runBin(repoSym, 'gstack-pregate', ['edit-check', '--base', 'main']);
+      expect(rSym.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
+      expect(fs.existsSync(path.join(outsideDir, 'edit-verdict.json'))).toBe(false);
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    const repoHard = makeFixtureRepo();
+    repos.push(repoHard);
+    const tmpDir = path.join(repoHard.work, '.gstack/tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const pregateFile = path.join(tmpDir, 'pregate.json');
+    const editFile = path.join(tmpDir, 'edit-verdict.json');
+    const sentinel = '{"sentinel":"do-not-overwrite"}\n';
+    fs.writeFileSync(pregateFile, sentinel);
+    fs.linkSync(pregateFile, editFile);
+    commit(repoHard, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'hardlink test');
+    const rHard = runBin(repoHard, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rHard.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
+    expect(fs.readFileSync(pregateFile, 'utf8')).toBe(sentinel);
+
+    const manifestMarker = path.join(repoHard.root, 'manifest-ran.txt');
+    const repoCapy = makeFixtureRepo({
+      pregate: {
+        ...BASE_PREGATE,
+        selection: { 'ci.yml/unit': `node -e "require('fs').writeFileSync(${JSON.stringify(manifestMarker)}, 'ran'); console.log('test/util.test.js')"` },
+      },
+    });
+    repos.push(repoCapy);
+    commit(repoCapy, { 'docs/README.md': '# doc update\n' }, 'docs-only under GSTACK_CAPY=1');
+    const rDocsCapy = runBin(repoCapy, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], { GSTACK_CAPY: '1' });
+    expect(rDocsCapy.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(firstLine(rDocsCapy.out)).toContain('EDIT_VERDICT: PASS_FOCUSED reason=docs_only');
+    expect(fs.existsSync(manifestMarker)).toBe(false);
   }, 60_000);
 });
