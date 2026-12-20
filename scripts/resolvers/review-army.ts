@@ -304,9 +304,9 @@ the header's N is X + Y, so advisory findings never add to it:
 \`quality_score = max(0, 10 - (critical_count * 2 + informational_count * 0.5))\`
 Cap at 10 and retain for ${persistRef}. These are not final unresolved-defect totals.
 Print only this block: the stage 7 activity object and \`test_stub\` bodies are log and Fix-First data.
-Validated \`"advisory": true\` findings from any source are excluded from score,
-header, unresolved-defect totals and clean-status blockers. Show them separately;
-they remain ASK-only, never auto-applied. Real defects follow normal Fix-First.
+Validated \`"advisory": true\` findings and optional nits from any source are excluded from score,
+header, unresolved-defect totals and clean-status blockers. Show them separately as note-only
+(never auto-applied, never interactive ASK, never a blocker or Pass-2 trigger). Real defects follow normal Fix-First.
 
 \`\`\`
 SPECIALIST REVIEW: N findings (X critical, Y informational) from Z specialists
@@ -350,7 +350,7 @@ Send these findings to ${fixFirstRef} alongside ${critPassRef}.
 Consolidate equivalent shared-code advice under the core proposal, retaining all
 sources and counting overlapping savings once. Keep actual specialist stats;
 core-only advice must not create a specialist dispatch or finding.
-Normal AUTO-FIX/ASK rules apply, with advice ASK-only. Missing coverage still blocks
+Normal AUTO-FIX/ASK rules apply to real defects; advice and optional nits stay note-only (never auto-edited or ASK-prompted). Missing coverage still blocks
 completion. Advice never permits edits while readers are active or replaces a required review.`;
 }
 

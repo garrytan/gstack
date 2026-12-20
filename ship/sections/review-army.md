@@ -500,9 +500,9 @@ the header's N is X + Y, so advisory findings never add to it:
 `quality_score = max(0, 10 - (critical_count * 2 + informational_count * 0.5))`
 Cap at 10 and retain for the review-log persist. These are not final unresolved-defect totals.
 Print only this block: the stage 7 activity object and `test_stub` bodies are log and Fix-First data.
-Validated `"advisory": true` findings from any source are excluded from score,
-header, unresolved-defect totals and clean-status blockers. Show them separately;
-they remain ASK-only, never auto-applied. Real defects follow normal Fix-First.
+Validated `"advisory": true` findings and optional nits from any source are excluded from score,
+header, unresolved-defect totals and clean-status blockers. Show them separately as note-only
+(never auto-applied, never interactive ASK, never a blocker or Pass-2 trigger). Real defects follow normal Fix-First.
 
 ```
 SPECIALIST REVIEW: N findings (X critical, Y informational) from Z specialists
@@ -546,7 +546,7 @@ Send these findings to Step 9.3 dedup, then Step 9.4 Fix-First alongside the che
 Consolidate equivalent shared-code advice under the core proposal, retaining all
 sources and counting overlapping savings once. Keep actual specialist stats;
 core-only advice must not create a specialist dispatch or finding.
-Normal AUTO-FIX/ASK rules apply, with advice ASK-only. Missing coverage still blocks
+Normal AUTO-FIX/ASK rules apply to real defects; advice and optional nits stay note-only (never auto-edited or ASK-prompted). Missing coverage still blocks
 completion. Advice never permits edits while readers are active or replaces a required review.
 
 ---
@@ -666,9 +666,9 @@ Before edits, wait for return or confirm termination of every dispatched reader/
 
 0. **Scope the findings.** Write unmatched/reopened findings from Step 9.3 (all sources, including queued Steps 10–11) as a JSON array to `.gstack/tmp/review-findings-p$PASS.json`, each with `raised_by` (`core`, `qa`, a specialist, `targeted`, `red-team`, `adversarial-native`, `outside-voice`, or `fix-check`) and `ledger_id` (`<pass dir>/<merged.jsonl id>`) for dispatched readers, then run:
    `~/.claude/skills/gstack/bin/gstack-review-scope classify --base <base> --pass $PASS --range-base $RANGE_BASE --findings .gstack/tmp/review-findings-p$PASS.json --json > .gstack/tmp/review-classified-p$PASS.json`
-   (omit `--range-base` on pass 1). Scratch files live in `.gstack/tmp/` (`<classified>`, `<deferred.json>` = `.gstack/tmp/review-deferred.json`). Output adds `locus` (`diff`, `fix-range`, `outside`), `kind`, `blocking` (CRITICAL: test fail, prod break, security, or data loss), and `scope` (`fix`, `defer`, `note`). Under `frozen`, pass 1 fixes the diff and defers out-of-diff blockers; later passes fix only blockers in range/diff; below-floor never fixes after pass 1. Under `diff-plus-blocking`, unchanged-code blockers are `fix`; under `all`, all are `fix`. Save `REVIEW_SCOPE:`; STOP on `REVIEW_SCOPE_INPUT` or `REVIEW_SCOPE_RANGE`.
+   (omit `--range-base` on pass 1). Scratch files live in `.gstack/tmp/` (`<classified>`, `<deferred.json>` = `.gstack/tmp/review-deferred.json`). Output adds `locus` (`diff`, `fix-range`, `outside`), `kind`, `blocking` (CRITICAL: test fail, prod break, security, or data loss), and `scope` (`fix`, `defer`, `note`). Under `frozen`, pass 1 fixes actionable defects in the diff, defers out-of-diff blockers, and keeps `advisory:true` / optional nits as `note`; later passes fix only blockers in range/diff; below-floor never fixes after pass 1. Under `diff-plus-blocking`, unchanged-code blockers are `fix`; under `all`, all are `fix`. Save `REVIEW_SCOPE:`; STOP on `REVIEW_SCOPE_INPUT` or `REVIEW_SCOPE_RANGE`.
 
-1. **Apply the cap before any edit, then classify.** Before any edit: if `gstack-review-plan` returned `NEXT: stop` (`PR_ROUND_CAP`, or `fixed2` at `CYCLES >= 2` / `PASS >= 3`; `READ_ONLY:` adds no pass) with a `scope: fix` finding, skip items 2–3, complete 3.5–6 unfixed, and take decision 2 below. Otherwise: Classify only unmatched or reopened findings as AUTO-FIX or ASK when marked `scope: fix` (per checklist.md; CRITICAL leans ASK, INFORMATIONAL leans AUTO-FIX).
+1. **Apply the cap before any edit, then classify.** Before any edit: if `gstack-review-plan` returned `NEXT: stop` (`PR_ROUND_CAP`, or `fixed2` at `CYCLES >= 2` / `PASS >= 3`; `READ_ONLY:` adds no pass) with a `scope: fix` finding, skip items 2–3, complete 3.5–6 unfixed, and take decision 2 below. Otherwise: Classify only unmatched or reopened `scope: fix` defects as AUTO-FIX or ASK (per checklist.md; CRITICAL leans ASK, mechanical real INFORMATIONAL defects lean AUTO-FIX). Never auto-edit or open an interactive ASK for `scope: note` items (optional nits or `[ADVISORY]` suggestions) — route them straight to item 3.5's `## Review notes`.
 
 2. **Auto-fix all AUTO-FIX items.** Apply each fix and print `[AUTO-FIXED] [file:line] Problem → what you did`.
 

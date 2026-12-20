@@ -28,9 +28,11 @@ import {
   fingerprintPath,
   HUNK_CONTEXT_LINES,
   intersectHunks,
+  isOptionalNitCategory,
   isTestGapCategory,
   locusOf,
   normalizePath,
+  OPTIONAL_NIT_CATEGORIES,
   parseHunks,
   TEST_GAP_CATEGORIES,
   type HunkMap,
@@ -41,8 +43,10 @@ export {
   fingerprintPath,
   HUNK_CONTEXT_LINES,
   intersectHunks,
+  isOptionalNitCategory,
   locusOf,
   normalizePath,
+  OPTIONAL_NIT_CATEGORIES,
   parseHunks,
   TEST_GAP_CATEGORIES,
   type HunkMap,
@@ -137,16 +141,11 @@ export function isBlocking(finding: ScopeFinding, kind = kindOf(finding)): boole
 export interface ScopeInput { policy: ReviewScopePolicy; pass: number; diffHunks: HunkMap; rangeHunks: HunkMap | null; context?: number }
 
 /**
- * The scope decision per finding. `all`: fix everything (today's loop).
- * An untested state-matrix cell mapped below the floor is a note from pass 1 on
- * (docs/review-policy.md, the test-gap ruling) under the other policies.
- * `frozen` pass 1: fix the diff, defer blocking findings in unchanged code,
- * note the rest. `frozen` pass 2+: fix blocking findings in the range since
- * the previous pass or in the diff; defer blocking findings outside; note
- * everything else. Step 11's voices and a fix-check read after pass 1 has
- * finished, so even at `--pass 1` their below-floor findings are notes and
- * never send the loop back for another pass (CREW rules 23 and 30a). An unchanged test the diff breaks is fixed, never
- * deferred: it passed on the base, so it is this PR's defect (HARN-92).
+ * Scope decision per finding. `all`: fix everything. Under `frozen` / `diff-plus-blocking`:
+ * advisories, non-blocking optional nits, and mapped untested state-matrix cells stay `note`
+ * from pass 1 on (never edited, never triggering another pass). Pass 1 fixes actionable in-diff
+ * defects, defers out-of-diff blockers under `frozen` (unchanged broken tests / unplaced blockers
+ * stay `fix`), and notes the rest; pass 2+ and after-pass raisers fix only blocking findings.
  */
 export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInput): ScopedFinding[] {
   return findings.map(finding => {
@@ -154,11 +153,11 @@ export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInp
     const kind = kindOf(finding, input.diffHunks);
     const blocking = isBlocking(finding, kind);
     const raised = raisedBy(finding);
-    // A blocking finding nobody could place cannot be filed against a path; the diff's author resolves it now.
     const placed = typeof finding.path === 'string' || fingerprintPath(finding.fingerprint) !== undefined;
+    const noteOnly = kind === 'advisory' || (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) || (!blocking && isOptionalNitCategory(finding.category));
     let scope: ScopeAction;
     if (input.policy === 'all') scope = 'fix';
-    else if (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) scope = 'note';
+    else if (noteOnly) scope = 'note';
     else if (locus === 'outside') scope = !blocking ? 'note' : input.policy === 'diff-plus-blocking' || !placed || breaksTest(finding, input.diffHunks) ? 'fix' : 'defer';
     else if (input.pass <= 1 && !AFTER_PASS_RAISERS.includes(raised)) scope = 'fix';
     else scope = blocking ? 'fix' : 'note';

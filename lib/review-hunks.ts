@@ -156,6 +156,17 @@ export function isTestGapCategory(category: unknown): boolean {
   return TEST_GAP_CATEGORIES.includes(normalized);
 }
 
+/** Optional non-blocking polish/preference categories: note-only from pass 1 on, never edited or triggering another pass. */
+export const OPTIONAL_NIT_CATEGORIES: readonly string[] = [
+  'nit', 'style', 'naming', 'wording', 'preference', 'formatting', 'readability', 'simplification', 'refactor', 'polish', 'suggestion', 'optional', 'docs-polish',
+];
+
+export function isOptionalNitCategory(category: unknown): boolean {
+  if (typeof category !== 'string') return false;
+  const normalized = category.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return OPTIONAL_NIT_CATEGORIES.includes(normalized);
+}
+
 const TEST_PATH = new RegExp(TEST_PATH_ERE);
 
 export function isTestFile(filePath: string): boolean {

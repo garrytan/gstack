@@ -93,7 +93,9 @@ describe('scope decisions', () => {
   const findings = [
     { fingerprint: 'src/auth.ts:11:security', path: 'src/auth.ts', line: 11, severity: 'CRITICAL', category: 'security', summary: 'in range' },
     { fingerprint: 'src/auth.ts:42:logic', path: 'src/auth.ts', line: 42, severity: 'CRITICAL', category: 'logic', summary: 'in diff' },
-    { fingerprint: 'src/auth.ts:42:naming', path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'naming', summary: 'in diff, informational' },
+    { fingerprint: 'src/auth.ts:42:async-sync', path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'async-sync', summary: 'in diff, actionable defect' },
+    { fingerprint: 'src/auth.ts:42:naming', path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'naming', summary: 'in diff, optional nit' },
+    { fingerprint: 'src/auth.ts:11:simplification', path: 'src/auth.ts', line: 11, severity: 'INFORMATIONAL', advisory: true, category: 'simplification', summary: 'in diff, advisory' },
     { fingerprint: 'lib/legacy.ts:7:data-loss', path: 'lib/legacy.ts', line: 7, severity: 'CRITICAL', category: 'data-loss', summary: 'pre-existing' },
     { fingerprint: 'lib/legacy.ts:9:style', path: 'lib/legacy.ts', line: 9, severity: 'INFORMATIONAL', category: 'style', summary: 'pre-existing wording' },
     { fingerprint: 'shared-libs:deadbeef', severity: 'INFORMATIONAL', advisory: true, category: 'shared-libs', summary: 'advice' },
@@ -106,17 +108,19 @@ describe('scope decisions', () => {
     expect(by(scoped)['lib/legacy.ts:7:data-loss']).toBe('outside/defect/blocking/fix');
   });
 
-  test('frozen pass 1: the diff is fixed, blocking findings outside are deferred, the rest are notes', () => {
+  test('frozen pass 1: actionable diff defects are fixed, blocking findings outside are deferred, optional nits and advisories are notes', () => {
     const scoped = scopeFindings(findings, { policy: 'frozen', pass: 1, diffHunks: diff, rangeHunks: range });
     expect(by(scoped)).toEqual({
       'src/auth.ts:11:security': 'diff/defect/blocking/fix',
       'src/auth.ts:42:logic': 'diff/defect/blocking/fix',
-      'src/auth.ts:42:naming': 'diff/defect/below/fix',
+      'src/auth.ts:42:async-sync': 'diff/defect/below/fix',
+      'src/auth.ts:42:naming': 'diff/defect/below/note',
+      'src/auth.ts:11:simplification': 'diff/advisory/below/note',
       'lib/legacy.ts:7:data-loss': 'outside/defect/blocking/defer',
       'lib/legacy.ts:9:style': 'outside/defect/below/note',
       'shared-libs:deadbeef': 'outside/advisory/below/note',
     });
-    expect(scopeLine('frozen', 1, scoped)).toBe('REVIEW_SCOPE: policy=frozen pass=1 findings=6 fix=3 defer=1 note=2 blocking=3');
+    expect(scopeLine('frozen', 1, scoped)).toBe('REVIEW_SCOPE: policy=frozen pass=1 findings=8 fix=3 defer=1 note=4 blocking=3');
     // a blocking finding nobody could place is fixed now, never filed against '(no path)'
     const unplaced = scopeFindings([{ severity: 'CRITICAL', category: 'logic', summary: 'somewhere' }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range });
     expect(by(unplaced)['undefined']).toBe('outside/defect/blocking/fix');
@@ -126,7 +130,7 @@ describe('scope decisions', () => {
   //   why_new=the frozen pass-1 case above has no raised_by; seam=scopeFindings; no_claim=that the parent tags raised_by correctly
   test('frozen pass 1: below-floor findings raised after pass 1 (Step 11, fix-check) are notes, blocking ones are fixed', () => {
     const late = (raised_by: string) => [
-      { fingerprint: `src/auth.ts:42:naming:${raised_by}`, path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'naming', summary: 'wording', raised_by },
+      { fingerprint: `src/auth.ts:42:async-sync:${raised_by}`, path: 'src/auth.ts', line: 42, severity: 'INFORMATIONAL', category: 'async-sync', summary: 'sync I/O in async path', raised_by },
       { fingerprint: `src/auth.ts:11:security:${raised_by}`, path: 'src/auth.ts', line: 11, severity: 'CRITICAL', category: 'security', summary: 'real', raised_by },
     ];
     for (const who of ['adversarial-native', 'adversarial', 'outside-voice', 'fix-check']) {
@@ -143,9 +147,12 @@ describe('scope decisions', () => {
     const p1 = by(scopeFindings(findings, { policy: 'diff-plus-blocking', pass: 1, diffHunks: diff, rangeHunks: range }));
     expect(p1['lib/legacy.ts:7:data-loss']).toBe('outside/defect/blocking/fix');
     expect(p1['lib/legacy.ts:9:style']).toBe('outside/defect/below/note');
-    expect(p1['src/auth.ts:42:naming']).toBe('diff/defect/below/fix');
+    expect(p1['src/auth.ts:42:async-sync']).toBe('diff/defect/below/fix');
+    expect(p1['src/auth.ts:42:naming']).toBe('diff/defect/below/note');
+    expect(p1['src/auth.ts:11:simplification']).toBe('diff/advisory/below/note');
     const p2 = by(scopeFindings(findings, { policy: 'diff-plus-blocking', pass: 2, diffHunks: diff, rangeHunks: range }));
     expect(p2['lib/legacy.ts:7:data-loss']).toBe('outside/defect/blocking/fix');
+    expect(p2['src/auth.ts:42:async-sync']).toBe('diff/defect/below/note');
     expect(p2['src/auth.ts:42:naming']).toBe('diff/defect/below/note');
     expect(Object.values(p2).some(v => String(v).endsWith('/defer'))).toBe(false);
   });
@@ -155,7 +162,9 @@ describe('scope decisions', () => {
     expect(by(scoped)).toEqual({
       'src/auth.ts:11:security': 'fix-range/defect/blocking/fix',
       'src/auth.ts:42:logic': 'diff/defect/blocking/fix',
+      'src/auth.ts:42:async-sync': 'diff/defect/below/note',
       'src/auth.ts:42:naming': 'diff/defect/below/note',
+      'src/auth.ts:11:simplification': 'fix-range/advisory/below/note',
       'lib/legacy.ts:7:data-loss': 'outside/defect/blocking/defer',
       'lib/legacy.ts:9:style': 'outside/defect/below/note',
       'shared-libs:deadbeef': 'outside/advisory/below/note',
