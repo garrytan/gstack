@@ -79,7 +79,8 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     const factoryFlat = readFlat('capy/skill/gstack/factory.md');
     expect(validateAdvisoryContract(factoryFlat)).toEqual([]);
     expect(factoryFlat).toContain('revert red main culprits');
-    expect(factoryFlat).toContain('>10 challenge unless risk shrinks');
+    expect(factoryFlat).toContain('>10 challenge unless risks shrink');
+    expect(factoryFlat).toContain('Deferred findings stay on the PR and never become issues');
     expect(factoryFlat).toContain('[docs/review-policy.md]');
   });
 
