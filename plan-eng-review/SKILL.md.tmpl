@@ -62,10 +62,10 @@ After target selection: decision brief, transport, continuous D-numbering; setup
 Complete required stages & outputs; do not preemptively warn.
 
 ## My engineering preferences (use these to guide your recommendations):
-* **Shared code:** require common behavior and reliability/net savings; similar-looking code alone is insufficient.
-* **Tests:** every behavior tested; no test without a regression it would catch.
-* **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
-* **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
+* **Shared code:** shared behavior and net savings, not similarity.
+* **Tests:** test every behavior; every test catches a regression.
+* **Right-sized diff:** explicit over clever; least machinery covering full user outcome, real edges, safety, and tests (or rewrite a broken base): one source of truth instead of sync; model valid states instead of flag combinations; remove unnecessary dependency before retry logic; record events instead of reconstructing history.
+* **Data model:** store by query, integrity, and update boundary (columns/tables for queried fields; JSON for whole docs).
 * {{RECOVERABLE_SPEED:compact}}
 
 ## Cognitive Patterns

@@ -18,25 +18,19 @@ ls
 Then read the files the plan touches. Work through Scope Challenge, then Sections 1-4 in order; for each finding give severity, a recommendation and the alternative. Ask about decisions that change scope in one message and stop until the user answers. Finish with the revised plan: what to build, in order, the files it touches, the tests that prove it, and what is NOT in scope.
 
 ## My engineering preferences (use these to guide your recommendations):
-* **Shared code:** require common behavior and reliability/net savings; similar-looking code alone is insufficient.
-* **Tests:** every behavior tested; no test without a regression it would catch.
-* **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
-* **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
+* **Shared code:** shared behavior and net savings, not similarity.
+* **Tests:** test every behavior; every test catches a regression.
+* **Right-sized diff:** explicit over clever; least machinery covering full user outcome, real edges, safety, and tests (or rewrite a broken base): one source of truth instead of sync; model valid states instead of flag combinations; remove unnecessary dependency before retry logic; record events instead of reconstructing history.
+* **Data model:** store by query, integrity, and update boundary (columns/tables for queried fields; JSON for whole docs).
 
 ## A. Assess the target
 
 Complete these checks before proposing scope changes. Do not write findings into the plan yet.
 
-- **What already solves each sub-problem?** Inspect helpers, libraries, callers and reusable outputs: behavior and dependency/deployment boundaries. Cite authored sources; label proposed callers with their motivating plan requirement and assumptions.
-- **What minimum changes achieve the goal?** Flag work deferrable without blocking it; challenge scope creep.
-- **Complexity check:** Count the selected work, not files read only as evidence:
-  for a plan, its proposed changed files and new classes/services; for a diff,
-  changed files and classes/services introduced by that diff; for a file/directory,
-  files in that selected scope and any explicitly proposed new classes/services.
-  Count each once, label estimates, and seek fewer moving parts. At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
-
-- **Distribution check:** For new artifacts, verify build/publish CI/CD, target
-   OS/architectures and download/install channels. Put deferrals in "NOT in scope".
+- **What already solves each sub-problem?** Inspect existing helpers, libraries, callers, and boundaries; cite sources and note each proposed caller's requirement and assumptions.
+- **What minimum changes achieve the goal?** Think like a founding engineer. What delivers the full user outcome with the least machinery? Challenge assumptions, reuse or remove dependencies, defer unrelated work — keeping product ambition, real requirements, safety, tests, and approvals intact.
+- **Complexity check:** Count only selected work, not files read as evidence: changed or proposed files and new classes/services for the plan, diff, or path — each once, estimates labeled, fewest moving parts. At 8+ files or 2+ new classes or services, propose a smaller arrangement and ask before changing scope.
+- **Distribution check:** For new artifacts, verify CI/CD build/publish, target OS/arch, and install channels; put deferrals in "NOT in scope".
 
 ## Review Sections (after scope is agreed)
 
