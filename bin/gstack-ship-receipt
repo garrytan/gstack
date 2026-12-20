@@ -1333,7 +1333,17 @@ function pregateFieldFromRecord(repoRoot: string, file: PregateFile, head: strin
   if (opts?.requireExactHead) {
     const pgHead = typeof file.head === 'string' ? file.head.trim().toLowerCase() : '';
     const wantHead = head.toLowerCase();
-    if (!/^[0-9a-f]{12,64}$/i.test(pgHead) || !(pgHead === wantHead || (pgHead.length < wantHead.length && wantHead.startsWith(pgHead)) || (wantHead.length < pgHead.length && pgHead.startsWith(wantHead)))) {
+    const headDirect = /^[0-9a-f]{12,64}$/i.test(pgHead) && (pgHead === wantHead || (pgHead.length < wantHead.length && wantHead.startsWith(pgHead)) || (wantHead.length < pgHead.length && pgHead.startsWith(wantHead)));
+    let headValidForTree = headDirect;
+    if (!headValidForTree && /^[0-9a-f]{12,64}$/i.test(pgHead)) {
+      const resolvedPg = git(['rev-parse', '--verify', '--quiet', `${pgHead}^{commit}`], repoRoot)?.toLowerCase();
+      if (resolvedPg) {
+        const pgTree = git(['rev-parse', '--verify', '--quiet', `${resolvedPg}^{tree}`], repoRoot)?.toLowerCase();
+        const isAnc = spawnSync('git', ['merge-base', '--is-ancestor', resolvedPg, wantHead], { cwd: repoRoot, encoding: 'utf8', timeout: 10_000 }).status === 0;
+        headValidForTree = isAnc || (Boolean(pgTree) && pgTree === file.tree.toLowerCase());
+      }
+    }
+    if (!headValidForTree) {
       return { ok: false, errors: [{ code: 'PREGATE_STALE', message: `pregate head ${pgHead.slice(0, 12) || 'missing'} does not match ${wantHead.slice(0, 12)}` }] };
     }
   }
@@ -2353,8 +2363,12 @@ function cmdStop(rest: string[]): number {
     for (const f of row.findings) {
       if (!f || typeof f !== 'object') continue;
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+      const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
-      if (blocks && (!act || act === 'open')) { const fid = findingId(f); if (fid) stopOpen.add(fid); }
+      const fid = findingId(f);
+      if (!fid) continue;
+      if (blocks && (!act || act === 'open')) stopOpen.add(fid);
+      else if (act === 'fixed' || act === 'auto-fixed' || act === 'closed' || st === 'verified_closed') stopOpen.delete(fid);
     }
   }
   if (stopPriorR > 0 || stopPriorF > 0) {
@@ -2568,15 +2582,21 @@ function cmdVerify(rest: string[], json: boolean): number {
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
   const SHA_RE = /^[0-9a-f]{12,64}$/i;
   const shaMatch = (a: string, b: string) => SHA_RE.test(a) && SHA_RE.test(b) && (a === b || b.startsWith(a) || a.startsWith(b));
-  const verifyRoot = git(['rev-parse', '--show-toplevel']) ?? (rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null);
+  const cwdGitRoot = git(['rev-parse', '--show-toplevel']);
+  const explicitGitRoot = rootDir ? git(['rev-parse', '--show-toplevel'], rootDir) : null;
+  const verifyRoot = cwdGitRoot ?? explicitGitRoot;
+  const gitInVerifyOrRoot = (args: string[]): string | undefined => {
+    const first = verifyRoot ? git(args, verifyRoot) : undefined;
+    if (first) return first;
+    return explicitGitRoot && explicitGitRoot !== verifyRoot ? git(args, explicitGitRoot) : undefined;
+  };
   const rawRecHead = typeof receiptObj.head === 'string' ? receiptObj.head.trim().toLowerCase() : '';
   const resolveFullHead = (sha: string | undefined): string | undefined => {
     if (!sha) return undefined;
     const low = sha.trim().toLowerCase();
-    if (!SHA_RE.test(low)) return low;
+    if (!SHA_RE.test(low)) return undefined;
     if (/^[0-9a-f]{40,64}$/.test(low)) return low;
-    if (/^[0-9a-f]{40,64}$/.test(rawRecHead) && rawRecHead.startsWith(low)) return rawRecHead;
-    const resolved = verifyRoot ? git(['rev-parse', '--verify', '--quiet', `${low}^{commit}`], verifyRoot)?.toLowerCase() : undefined;
+    const resolved = gitInVerifyOrRoot(['rev-parse', '--verify', '--quiet', `${low}^{commit}`])?.toLowerCase();
     return resolved && /^[0-9a-f]{40,64}$/.test(resolved) ? resolved : low;
   };
   if (requestedPr !== undefined && explicitHead !== undefined && liveHead !== undefined && !shaMatch(explicitHead, liveHead)) {
@@ -2589,18 +2609,19 @@ function cmdVerify(rest: string[], json: boolean): number {
   }
   const resolvedLiveHead = resolveFullHead(liveHead);
   if (liveHead !== undefined) {
-    if (!shaMatch(rawRecHead, liveHead)) {
+    const expectedHead = resolvedLiveHead ?? liveHead.trim().toLowerCase();
+    if (!shaMatch(rawRecHead, expectedHead)) {
       liveHeadMismatch.push({
         field: 'head',
-        expected: liveHead,
+        expected: expectedHead,
         actual: receiptObj.head,
-        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match ${requestedPr !== undefined ? `PR #${requestedPr} live head` : '--head'} (${liveHead.slice(0, 12)})`,
+        reason: `receipt.head (${String(receiptObj.head ?? 'none')}) does not match ${requestedPr !== undefined ? `PR #${requestedPr} live head` : '--head'} (${expectedHead.slice(0, 12)})`,
       });
     }
   }
   const treeCheckHead = liveHeadMismatch.length === 0 ? (resolvedLiveHead ?? resolveFullHead(rawRecHead || undefined)) : undefined;
-  if (treeCheckHead && typeof receiptObj.head_tree === 'string' && receiptObj.head_tree.trim()) {
-    const actualTree = git(['rev-parse', '--verify', '--quiet', `${treeCheckHead}^{tree}`], verifyRoot ?? rootDir ?? process.cwd());
+  if (treeCheckHead && SHA_RE.test(treeCheckHead) && typeof receiptObj.head_tree === 'string' && receiptObj.head_tree.trim()) {
+    const actualTree = gitInVerifyOrRoot(['rev-parse', '--verify', '--quiet', `${treeCheckHead}^{tree}`]);
     if (actualTree && actualTree.toLowerCase() !== receiptObj.head_tree.trim().toLowerCase()) {
       liveHeadMismatch.push({
         field: 'head_tree',

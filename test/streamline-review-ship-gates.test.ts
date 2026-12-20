@@ -509,6 +509,8 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       'changelog.d/custom-SKILL.md',
       'changelog.d/README.md',
       'changelog.d/readme.md',
+      'changelog.d/NOTES.md',
+      'changelog.d/notes.md',
     ]) {
       expect(classifyCarryPath(badFrag, { fragments: 'changelog.d' })).toBe('product');
       expect(isSecurityLockedCarryPath(badFrag)).toBe(true);
@@ -557,6 +559,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         fs.writeFileSync(path.join(sp.repo, 'src/core.ts'), "export const KEY_VERSION = '1.0.1';\n");
         const rStampOk = runBin(sp.repo, 'gstack-review-scope', spArgs, sp.env);
         expect(rStampOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+        expect(rStampOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
       }
 
       // Arbitrary package.json script edit -> refused (EXIT.refused = 3)
@@ -569,6 +572,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n');
       const rPkgOk = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
       expect(rPkgOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      expect(rPkgOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
       fs.writeFileSync(path.join(f.repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2) + '\n');
 
       // git mv src/core.ts changelog.d/sneaky.md -> refused (rename source stripped attack closed)
@@ -636,13 +640,22 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).status).toBe(3);
       fs.unlinkSync(badFrag);
 
-      // TODOS.md (a releasePaths() member) passes --reviewed-tree, and dirty CHANGELOG.md passes after a carried plain-docs commit
+      // TODOS.md (a releasePaths() member) passes --reviewed-tree, valid flat slug changelog.d/feat-complexity-killer-skill.md passes, and dirty CHANGELOG.md passes after a carried plain-docs commit
       fs.writeFileSync(path.join(f.repo, 'TODOS.md'), '- follow-up item\n');
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      const rTodos = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
+      expect(rTodos.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      expect(rTodos.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
       fs.unlinkSync(path.join(f.repo, 'TODOS.md'));
+      fs.writeFileSync(path.join(f.repo, 'changelog.d/feat-complexity-killer-skill.md'), '- fix skill slug\n');
+      const rSlugOk = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
+      expect(rSlugOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      expect(rSlugOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
+      fs.unlinkSync(path.join(f.repo, 'changelog.d/feat-complexity-killer-skill.md'));
       f.commitFiles({ 'docs/guide.md': '# Guide\n\nUpdated note.\n' }, 'docs: guide note');
       fs.writeFileSync(path.join(f.repo, 'CHANGELOG.md'), '## Unreleased\n- note\n');
-      expect(runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env).stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      const rClOk = runBin(f.repo, 'gstack-review-scope', summaryArgs, f.env);
+      expect(rClOk.stderr).not.toContain('REVIEW_SCOPE_RANGE');
+      expect(rClOk.stderr).toContain('REVIEW_SUBSTANTIVE_MISSING');
       fs.unlinkSync(path.join(f.repo, 'CHANGELOG.md'));
     }
 
@@ -704,6 +717,18 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       fs.writeFileSync(bodySpoofTree, 'Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ ...receipt, head_tree: 'e'.repeat(40), ci: { ...receipt.ci, tree: 'e'.repeat(40) } }) + '\n```\n');
       const vSpoofTree = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodySpoofTree], f.env);
       expect(vSpoofTree.status).not.toBe(0);
+
+      // Fabricated 40-char receipt.head sharing only the 12-char --head prefix MUST be rejected (cannot preempt git rev-parse)
+      const forgedHead = c1.head.slice(0, 12) + 'f'.repeat(28);
+      const bodyForgedHead = path.join(f.root, 'body-forged-head.md');
+      fs.writeFileSync(bodyForgedHead, 'Summary\n\n```gstack-ship-receipt\n' + JSON.stringify({ ...receipt, head: forgedHead, head_tree: 'e'.repeat(40), ci: { ...receipt.ci, head: forgedHead, tree: 'e'.repeat(40) } }) + '\n```\n');
+      const vForgedHead = runBin(f.repo, 'gstack-ship-receipt', ['verify', '--body', bodyForgedHead, '--head', c1.head.slice(0, 12)], f.env);
+      expect(vForgedHead.status).not.toBe(0);
+
+      // Running verify --root <targetRepo> from INSIDE another git repo still catches spoofed head_tree
+      const otherRepo = makeRepo('feat/other-checkout');
+      const vCrossRepoTree = runBin(otherRepo.repo, 'gstack-ship-receipt', ['verify', '--root', f.repo, '--body', bodySpoofTree], f.env);
+      expect(vCrossRepoTree.status).not.toBe(0);
     }
 
     // 4. ciBindingProblem catches contradictions, allows carried carry.from/carry.trees, and isOpenFinding preserves disposition=rejected
@@ -721,7 +746,13 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
     expect(ciBindingProblem({ conclusion: 'success', failures: 2 })).toBeDefined();
     expect(ciBindingProblem({ state: 'passed', errors: 1 })).toBeDefined();
     expect(ciBindingProblem({ status: 'completed', state: 'success', head: hA, tree: tA }, { head: hA, head_tree: tA })).toBeUndefined();
+    expect(ciBindingProblem({ state: 'completed', conclusion: 'success', failed: 3 })).toBeDefined();
+    expect(ciBindingProblem({ state: '', conclusion: 'success', failed: 3 })).toBeDefined();
+    expect(ciBindingProblem({ state: 'passed', conclusion: 'failure' })).toBeDefined();
+    expect(ciBindingProblem({ conclusion: 'success', status: 'in_progress' })).toBeDefined();
     expect(isOpenFinding({ severity: 'CRITICAL', blocking: true, disposition: 'rejected' })).toBe(false);
+    expect(isOpenFinding({ action: 'noted', blocking: true, disposition: 'rejected' })).toBe(false);
+    expect(isOpenFinding({ action: 'deferred', blocking: true, status: 'closed' })).toBe(true);
     expect(isOpenFinding({ severity: 'CRITICAL', blocking: true, disposition: 'deferred' })).toBe(true);
 
     // 5. findUnaccountedAncestorBlockers + collectUnclearedAncestorStopBlockers hardening
@@ -752,7 +783,7 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       }] as any;
       expect(findUnaccountedAncestorBlockers(sum, [transientEntry], advisoryClose, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
 
-      // Non-transient stop rejects pre-stop verified_closed
+      // Non-transient stop rejects pre-stop verified_closed, AND transient stop rejects pre-stop verified_closed on stopHead/stopTree
       const preStopHard = [{
         round: 1,
         evaluated_at_utc: '2026-12-20T04:55:00Z',
@@ -761,6 +792,46 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
         findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'verified_closed' }],
       }] as any;
       expect(findUnaccountedAncestorBlockers(sum, [hardEntry], preStopHard, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+
+      const preStopSameHead = [{
+        round: 1,
+        evaluated_at_utc: '2026-12-20T04:55:00Z',
+        evaluated_head_sha: c1.head,
+        evaluated_tree_sha: c1.tree,
+        findings: [{ finding_id: 'r1-1', root_cause_id: 'src/a.ts:1:bug', raw_finding_id: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'verified_closed' }],
+      }] as any;
+      expect(findUnaccountedAncestorBlockers(sum, [transientEntry], preStopSameHead, { cwd: f.repo, env: f.env })).toContain('src/a.ts:1:bug');
+
+      // renamed_from closes matching ancestor blocker when verified_closed on descendant commit
+      const renamedClose = [{
+        round: 1,
+        evaluated_at_utc: '2026-12-20T05:05:00Z',
+        evaluated_head_sha: c2.head,
+        evaluated_tree_sha: c2.tree,
+        findings: [{ finding_id: 'r1-new', root_cause_id: 'src/a.ts:1:renamed-bug', renamed_from: 'src/a.ts:1:bug', classification: 'substantive_blocker', status: 'verified_closed' }],
+      }] as any;
+      expect(findUnaccountedAncestorBlockers(sum, [hardEntry], renamedClose, { cwd: f.repo, env: f.env })).toEqual([]);
+
+      // Unaccounted summary.unresolved_blockers voice blocker (absent from rounds) fails closed
+      const sumWithVoice = { revision: { head: c2.head, tree: c2.tree }, unresolved_blockers: ['src/v.ts:9:voice-bug'] } as any;
+      expect(findUnaccountedAncestorBlockers(sumWithVoice, [], [], { cwd: f.repo, env: f.env })).toContain('src/v.ts:9:voice-bug');
+
+      // Amended same-tree stop (different SHA, identical tree) stays active in collectUnclearedAncestorStopBlockers
+      const amended = collectUnclearedAncestorStopBlockers(
+        f.repo,
+        f.env,
+        {
+          branch: 'feat/sec-ancestor-order',
+          revision: { head: c2.head, tree: c2.tree },
+          records: [],
+          stops: [
+            { at: '2026-12-20T05:00:00Z', head: '7'.repeat(40), tree: c2.tree, reason: 'explicit_human_stop', unresolved_blockers: ['src/a.ts:1:amended-bug'] },
+          ],
+        },
+        {},
+      );
+      expect(amended.ok).toBe(true);
+      if (amended.ok) expect(amended.entries.map(e => e.blocker)).toContain('src/a.ts:1:amended-bug');
 
       // Reopened or new_regression in a later round invalidates an earlier verified_closed
       for (const laterStatus of ['open', 'reopened', 'new_regression'] as const) {

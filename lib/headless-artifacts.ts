@@ -660,25 +660,29 @@ export function ciBindingProblem(ci: unknown, binding?: { head?: unknown; head_t
     if (rec[k] !== undefined && (typeof rec[k] !== 'number' || !Number.isInteger(rec[k]) || (rec[k] as number) < 0)) return `ci.${k} must be a non-negative integer`;
   }
   const passRe = /^(passed|pass|success|green|ok)$/;
-  const rawOutcome = typeof rec.state === 'string' ? rec.state.trim().toLowerCase()
-    : typeof rec.conclusion === 'string' ? rec.conclusion.trim().toLowerCase()
-    : typeof rec.verdict === 'string' ? rec.verdict.trim().toLowerCase()
-    : typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
-  if (passRe.test(rawOutcome) && (((rec.failed as number) ?? 0) > 0 || ((rec.fail as number) ?? 0) > 0 || ((rec.failures as number) ?? 0) > 0 || ((rec.errors as number) ?? 0) > 0 || ((rec.pending as number) ?? 0) > 0)) {
-    return `ci state ${rawOutcome} conflicts with non-zero failed/pending counts`;
+  const neutralDoneRe = /^(completed|complete|finished|done)$/;
+  const outcomes: Array<[string, string]> = [];
+  for (const k of ['state', 'conclusion', 'verdict', 'status'] as const) {
+    if (typeof rec[k] === 'string' && rec[k].trim()) outcomes.push([k, rec[k].trim().toLowerCase()]);
   }
-  if (typeof rec.state === 'string' && typeof rec.status === 'string' && rec.status.trim().toLowerCase() !== 'completed' && passRe.test(rec.state.trim().toLowerCase()) !== passRe.test(rec.status.trim().toLowerCase())) {
-    return `ci.state (${rec.state}) conflicts with ci.status (${rec.status})`;
+  const hasNonZeroBadCount = (((rec.failed as number) ?? 0) > 0 || ((rec.fail as number) ?? 0) > 0 || ((rec.failures as number) ?? 0) > 0 || ((rec.errors as number) ?? 0) > 0 || ((rec.pending as number) ?? 0) > 0);
+  const passing = outcomes.find(([, v]) => passRe.test(v));
+  if (passing && hasNonZeroBadCount) {
+    return `ci.${passing[0]} (${passing[1]}) conflicts with non-zero failed/pending counts`;
+  }
+  if (passing) {
+    const conflict = outcomes.find(([k, v]) => k !== passing[0] && !passRe.test(v) && !(k === 'status' && neutralDoneRe.test(v)));
+    if (conflict) return `ci.${passing[0]} (${passing[1]}) conflicts with ci.${conflict[0]} (${conflict[1]})`;
   }
   return undefined;
 }
 export function isOpenFinding(row: Record<string, unknown>): boolean {
   if (row.action === 'open') return true;
-  if ((row.action === 'deferred' || row.action === 'noted') && (row.blocking === true || isCriticalFinding(row))) return true;
   if (typeof row.disposition === 'string') {
     if (row.disposition === 'deferred' && (row.blocking === true || isCriticalFinding(row))) return true;
     return !RESOLVED.includes(row.disposition);
   }
+  if ((row.action === 'deferred' || row.action === 'noted') && (row.blocking === true || isCriticalFinding(row))) return true;
   if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
   return isOpenByAction(row);
 }

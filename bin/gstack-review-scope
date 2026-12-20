@@ -27,7 +27,7 @@ import { resultLineWithDocs } from '../lib/result-codes';
 import { runScriptSync } from '../lib/script-invocation';
 import { evaluateReviewRun } from '../lib/review-eligibility';
 import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
-import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
+import { isUnavailable, loadPolicyFromBase, matchesAny, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import {
   deferredRecord, intersectHunks, ledgerPass, parseFixTrailers, parseHunks, renderDeferredSection, reviewLoopLine, rowTime, scopeFindings, scopeLine, summarizeReviewLoop,
   FIX_CHECK_SKILL, REVIEW_SCOPE_POLICIES, type DeferredRecord, type ReviewScopePolicy, type ScopeFinding, type ScopedFinding,
@@ -38,7 +38,7 @@ import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { fragmentHasSecret, isSecurityLockedCarryPath } from '../lib/ship-receipt-depth';
 import { FRAGMENT_README, MAX_FRAGMENT_BYTES } from '../lib/changelog-fragments';
 import { versionStampOnly } from '../lib/pregate/stamp-only';
-import { isAgentProse } from '../lib/review-depth';
+import { classifyPath, isAgentProse, isGatePath } from '../lib/review-depth';
 import { AGENT_SKILL_PROMPT_PATH } from '../lib/review-risk';
 import { isDeniedFragmentFilename } from '../lib/ship-policy-docs-only';
 import { releasePaths, VERSIONED_MANIFESTS } from '../lib/ship-bin-common';
@@ -245,8 +245,9 @@ function cmdSummary(rest: string[], json: boolean): number {
     const loadedPol = loadPolicyFromBase(root, base);
     if (isUnavailable(loadedPol) || loadedPol.errors.length > 0) return { ok: false, clean: false, releaseOnly: false };
     const policy = loadedPol.policy as Record<string, any>;
-    const rawFragDir = typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') : 'changelog.d';
-    const fragPrefix = rawFragDir ? `${rawFragDir}/` : 'changelog.d/';
+    const rawFragDir = policy?.changelog_fragments === null ? null
+      : (typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^(\.\/)+/, '').replace(/\/+$/, '') : 'changelog.d');
+    const fragPrefix = rawFragDir ? `${rawFragDir}/` : null;
     const allowedRelease = new Set(releasePaths(policy, root, 'HEAD', base, true));
     const headBlobCache = new Map<string, { ok: boolean; text: string | null }>();
     const readHeadBlob = (p: string): { ok: boolean; text: string | null } => {
@@ -261,7 +262,7 @@ function cmdSummary(rest: string[], json: boolean): number {
     const isPlainReleaseDoc = (p: string) =>
       p === 'CHANGELOG.md' || p === 'TODOS.md'
       || (typeof policy?.changelog === 'string' && p === policy.changelog)
-      || p.startsWith(fragPrefix);
+      || (fragPrefix !== null && p.startsWith(fragPrefix));
     const checkBytes = (p: string, buf: Buffer): boolean => {
       if (buf.includes(0)) return false;
       const text = buf.toString('utf8');
@@ -282,15 +283,15 @@ function cmdSummary(rest: string[], json: boolean): number {
         return { ok: true, clean: false, releaseOnly: false };
       }
       const p = rawP;
-      const isSingleFragment = p.startsWith(fragPrefix) && (() => {
+      const isSingleFragment = fragPrefix !== null && p.startsWith(fragPrefix) && (() => {
         const restName = p.slice(fragPrefix.length);
         return Boolean(restName) && !restName.includes('/') && restName.toLowerCase() !== FRAGMENT_README.toLowerCase() && restName.endsWith('.md') && !isDeniedFragmentFilename(restName);
       })();
       if (p === 'agents-digest/gstack-AGENTS.md') return { ok: true, clean: false, releaseOnly: false };
-      if (!isSingleFragment && (isSecurityLockedCarryPath(p) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
+      if (!isSingleFragment && (isSecurityLockedCarryPath(p, rawFragDir) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
         return { ok: true, clean: false, releaseOnly: false };
       }
-      if (isSingleFragment && (isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p))) {
+      if (isSingleFragment && (classifyPath(p, root) !== 'docs' || isAgentProse(p) || isGatePath(p) || (Array.isArray(policy?.bookkeeping) && policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)))) {
         return { ok: true, clean: false, releaseOnly: false };
       }
       if (!allowedRelease.has(p) && !isSingleFragment) return { ok: true, clean: false, releaseOnly: false };
@@ -311,6 +312,7 @@ function cmdSummary(rest: string[], json: boolean): number {
         if (!sm || sm[1] !== p) return { ok: true, clean: false, releaseOnly: false };
         const blobRes = spawnSync('git', ['cat-file', 'blob', `:0:${p}`], { cwd: root, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
         if (blobRes.status !== 0 || !Buffer.isBuffer(blobRes.stdout)) return { ok: true, clean: false, releaseOnly: false };
+        if (isSingleFragment && blobRes.stdout.length > MAX_FRAGMENT_BYTES) return { ok: true, clean: false, releaseOnly: false };
         if (!checkBytes(p, blobRes.stdout)) return { ok: true, clean: false, releaseOnly: false };
         if (y !== ' ' && (VERSIONED_MANIFESTS.includes(p) || (p !== 'VERSION' && !isPlainReleaseDoc(p))) && !blobRes.stdout.equals(wtBuf)) {
           return { ok: true, clean: false, releaseOnly: false };
@@ -330,7 +332,10 @@ function cmdSummary(rest: string[], json: boolean): number {
       || checkStageTreeCarry({ recordedTree: rawReviewedTree, expectedTree: curTree, workdir: scopeRoot, head: scopeHead, base: resolvedBase, workdirClean: true }).ok
     );
     if (!okCarry) {
-      process.stderr.write(resultLineWithDocs('gstack-review-scope summary', 'REVIEW_SCOPE_RANGE', `--reviewed-tree ${rawReviewedTree.slice(0, 12)} cannot carry across non-docs or security-locked edits to HEAD (${curTree.slice(0, 12) || 'unknown'})`) + '\n');
+      const why = !safeWorktree && dirtyState.ok && !dirtyState.clean
+        ? `worktree has dirty non-release files; commit or clean them before --reviewed-tree ${rawReviewedTree.slice(0, 12)}`
+        : `--reviewed-tree ${rawReviewedTree.slice(0, 12)} cannot carry across non-docs or security-locked edits to HEAD (${curTree.slice(0, 12) || 'unknown'})`;
+      process.stderr.write(resultLineWithDocs('gstack-review-scope summary', 'REVIEW_SCOPE_RANGE', why) + '\n');
       return EXIT.refused;
     }
     reviewedTree = rawReviewedTree;
@@ -423,7 +428,8 @@ function cmdSummary(rest: string[], json: boolean): number {
     }
   }
   let carriedFromTree = runStages?.review_complete && runStages.carried?.pass_from_tree ? runStages.carried.pass_from_tree.split(' ')[0] : undefined;
-  if (!carriedFromTree && runStages?.review_complete && runStages.tree && !reviewedTree) {
+  const runCurTreeSha = runStages?.tree?.split(' ')[0];
+  if ((!carriedFromTree || carriedFromTree === runCurTreeSha) && runStages?.review_complete && runCurTreeSha && !reviewedTree) {
     const reviewRows = logged.filter(r => r.skill === 'review' && Number.isSafeInteger(r.pass) && r.pass > 0);
     const maxPass = reviewRows.length ? Math.max(...reviewRows.map(r => r.pass)) : 0;
     const latestRow = maxPass ? reviewRows.filter(r => r.pass === maxPass).at(-1) : undefined;

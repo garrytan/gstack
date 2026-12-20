@@ -313,9 +313,14 @@ const gitAnc = (cwd: string, env: NodeJS.ProcessEnv, anc: string, desc: string):
   if (r.status === 0) return "yes";
   if (r.status === 1) return "no";
   if (r.status === 128) {
-    const descOk = spawnSync("git", ["-C", cwd, "cat-file", "-e", `${desc}^{commit}`], { encoding: "utf8", env, timeout: 10_000 }).status === 0;
-    const ancOk = descOk ? spawnSync("git", ["-C", cwd, "cat-file", "-e", `${anc}^{commit}`], { encoding: "utf8", env, timeout: 10_000 }).status === 0 : true;
-    if (descOk && !ancOk) return "no";
+    const shallow = spawnSync("git", ["-C", cwd, "rev-parse", "--is-shallow-repository"], { encoding: "utf8", env, timeout: 10_000 });
+    if (shallow.status === 0 && shallow.stdout.trim() === "false") {
+      const descRes = spawnSync("git", ["-C", cwd, "cat-file", "-e", `${desc}^{commit}`], { encoding: "utf8", env, timeout: 10_000 });
+      if (descRes.status === 0) {
+        const ancRes = spawnSync("git", ["-C", cwd, "cat-file", "-e", `${anc}^{commit}`], { encoding: "utf8", env, timeout: 10_000 });
+        if (!ancRes.error && ancRes.status !== null && ancRes.status !== 0) return "no";
+      }
+    }
   }
   return "unknown";
 };
@@ -404,8 +409,9 @@ export function collectUnclearedAncestorStopBlockers(
     const stopAtMs = Date.parse(String(s.at ?? ""));
     const anc = sHead === curHead ? "yes" : gitAnc(cwd, env, sHead, curHead);
     if (anc === "unknown") return { ok: false, reason: `cannot verify ancestor stop lineage for ${sHead.slice(0, 12) || "missing"}` };
-    if (anc === "no") continue;
-    const isStrictAncestor = sHead !== curHead;
+    const isSameTreeAmend = anc === "no" && Boolean(curTree && sTree && sTree === curTree);
+    if (anc === "no" && !isSameTreeAmend) continue;
+    const isStrictAncestor = anc === "yes" && sHead !== curHead;
     let cleared = false;
     for (const r of cleanRounds) {
       const rHead = typeof r.head === "string" ? r.head.toLowerCase() : "";
@@ -473,8 +479,7 @@ export function findUnaccountedAncestorBlockers(
       if (t.startsWith("fp:")) ids.add(t.slice(3));
     };
     const r = f as unknown as Record<string, unknown>;
-    for (const k of ["root_cause_id", "finding_id", "raw_finding_id", "defect_fingerprint", "replaces_root_cause_id", "parent_root_cause_id", "split_from"]) add(r[k]);
-    if (Array.isArray(r.prior_aliases)) for (const a of r.prior_aliases) add(a);
+    for (const k of ["root_cause_id", "finding_id", "raw_finding_id", "defect_fingerprint", "renamed_from", "replaces_root_cause_id", "parent_root_cause_id", "split_from"]) add(r[k]);
     return ids;
   };
   const latestRound = rounds.at(-1);
@@ -486,11 +491,11 @@ export function findUnaccountedAncestorBlockers(
   }
   const matchesId = (f: Finding, bLow: string): boolean => findingIds(f).has(bLow);
   const unaccounted: string[] = [];
+  const entryIds = new Set<string>();
   for (const e of entries) {
     const bLow = e.blocker.toLowerCase();
-    const isSameHeadRevCap = !e.explicitHumanStop && !e.isStrictAncestor && Boolean(targetHead) && e.stopHead === targetHead
-      && (e.reversibleOptOut === true || isReversibleTwoRoundCapReason(e.reason) || /^PR_ROUND_CAP$/i.test(e.reason.trim()));
-    if (isSameHeadRevCap || latestOpenIds.has(bLow)) continue;
+    entryIds.add(bLow);
+    if (latestOpenIds.has(bLow)) continue;
     const isTransient = !e.explicitHumanStop && (isTransientOrReversibleStop({ reason: e.reason, ...(e.explicitHumanStop ? { explicit_human_stop: true as const } : {}), ...(e.reversibleOptOut ? { reversible_opt_out: true as const } : {}), ...(e.transientRefusal ? { transient_refusal: true as const } : {}) }) || isAttemptScopedStopReason(e.reason));
     const isOpenSubstantive = (f: Finding) => f.classification === "substantive_blocker" && (f.status === "open" || f.status === "reopened" || f.status === "new_regression") && matchesId(f, bLow);
     const verifiedClosed = rounds.some((r, idx) => {
@@ -502,7 +507,7 @@ export function findUnaccountedAncestorBlockers(
       const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();
       if (!e.stopTree || (targetTree && targetTree === e.stopTree)) return false;
       if (e.isStrictAncestor && isTransient && e.stopHead && rHead === e.stopHead && rTree === e.stopTree && targetHead && targetHead !== e.stopHead && targetTree && targetTree !== e.stopTree) {
-        return true;
+        return Number.isFinite(e.stopAtMs) && Number.isFinite(rMs) && rMs > e.stopAtMs;
       }
       if (e.isStrictAncestor) {
         if (!isTransient && (!Number.isFinite(e.stopAtMs) || !Number.isFinite(rMs) || rMs <= e.stopAtMs)) return false;
@@ -517,6 +522,12 @@ export function findUnaccountedAncestorBlockers(
       return true;
     });
     if (!verifiedClosed && !unaccounted.includes(e.blocker)) unaccounted.push(e.blocker);
+  }
+  for (const b of summary.unresolved_blockers ?? []) {
+    if (typeof b !== "string" || !b || b === "?::") continue;
+    const bLow = b.toLowerCase();
+    if (entryIds.has(bLow) || latestOpenIds.has(bLow)) continue;
+    if (!unaccounted.includes(b)) unaccounted.push(b);
   }
   return unaccounted;
 }

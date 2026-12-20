@@ -730,9 +730,15 @@ export const SECURITY_LOCKED_CARRY_PATTERNS: readonly RegExp[] = [
   /^changelog\.d\/README\.md$/i,
 ];
 
-export function isSecurityLockedCarryPath(rel: string): boolean {
+export function isSecurityLockedCarryPath(rel: string, fragmentDir: string | null = 'changelog.d'): boolean {
   const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
-  if (/^changelog\.d\/[^/\\]+\.md$/i.test(p)) return isDeniedFragmentFilename(p);
+  if (fragmentDir) {
+    const normDir = fragmentDir.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+    if (normDir && p.startsWith(`${normDir}/`)) {
+      const rest = p.slice(normDir.length + 1);
+      if (rest && !rest.includes('/') && !rest.includes('\\') && rest.endsWith('.md')) return isDeniedFragmentFilename(rest);
+    }
+  }
   return SECURITY_LOCKED_CARRY_PATTERNS.some(re => re.test(p));
 }
 
@@ -900,7 +906,7 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
     if ((status !== 'A' && status !== 'M') || !p.startsWith(prefix)) continue;
     const rest = p.slice(prefix.length);
     if (!rest || rest.includes('/') || rest.includes('\\') || rest.includes('\0') || rest === '.' || rest === '..' || rest.toLowerCase() === FRAGMENT_README.toLowerCase() || !rest.endsWith('.md')) continue;
-    if (classifyPath(p, root) !== 'docs' || isDeniedFragmentFilename(rest) || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) continue;
+    if (classifyPath(p, root) !== 'docs' || isDeniedFragmentFilename(rest) || isAgentProse(p) || isGatePath(p)) continue;
     if (policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)) continue;
     candidates.push({ status, path: p });
   }
