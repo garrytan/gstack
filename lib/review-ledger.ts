@@ -83,8 +83,7 @@ function isValidSentForRender(e: LedgerEvent, r: LedgerEvent): boolean {
   const rSha = typeof r.sha256 === 'string' && r.sha256.length > 0 ? r.sha256 : null;
   if (!rSha || e.sha256 !== rSha || e.match === false) return false;
   if (e.brief_sha256 !== undefined && e.brief_sha256 !== rSha) return false;
-  if (typeof e.sent_bytes === 'number' && typeof r.bytes === 'number' && e.sent_bytes !== r.bytes) return false;
-  if (typeof e.sent_bytes === 'number' && typeof e.rendered_bytes === 'number' && e.sent_bytes !== e.rendered_bytes) return false;
+  if (e.sha256 !== rSha && typeof e.sent_bytes === 'number' && typeof r.bytes === 'number' && e.sent_bytes !== r.bytes) return false;
   const rTree = normalizeSentTreeSha(r.tree);
   if (e.tree !== undefined) {
     const eTree = normalizeSentTreeSha(e.tree);
@@ -121,7 +120,7 @@ export function recordSent(
     try { if (fs.existsSync(r.file)) renderedBytes = fs.statSync(r.file).size; } catch { /* ignore */ }
   }
   const shaOk = rendered !== null && rendered === sent;
-  const bytesOk = renderedBytes === undefined || sentBytes === renderedBytes;
+  const bytesOk = shaOk || renderedBytes === undefined || sentBytes === renderedBytes;
   const treeOk = givenTree === undefined ? true : (Boolean(givenTree) && (!rTree || givenTree === rTree));
   const subagent = binding?.subagent?.trim();
   const subagentOk = binding?.atomic ? isValidSubagentId(subagent) : (subagent === undefined || isValidSubagentId(subagent));

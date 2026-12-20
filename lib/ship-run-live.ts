@@ -70,7 +70,9 @@ const dirs = (dir: string) => { try { return fs.readdirSync(dir, { withFileTypes
 const files = (dir: string, ext: string) => { try { return fs.readdirSync(dir).filter(n => n.endsWith(ext)).map(n => path.join(dir, n)).sort(); } catch { return []; } };
 
 type Ledgers = Array<{ file: string; l: Record<string, any> }>;
-const shipLedgers = (stateRoot: string): { ledgers: Ledgers; unreadableLedger: boolean } => {
+type AgeBound = { within: number; now: number };
+const withinAge = (st: fs.Stats | null, age?: AgeBound): boolean => !age || !st || (age.now - st.mtimeMs < age.within);
+const shipLedgers = (stateRoot: string, age?: AgeBound): { ledgers: Ledgers; unreadableLedger: boolean } => {
   const ledgers: Ledgers = [];
   let unreadableLedger = false;
   for (const d of dirs(path.join(stateRoot, 'ship-runs'))) {
@@ -80,10 +82,13 @@ const shipLedgers = (stateRoot: string): { ledgers: Ledgers; unreadableLedger: b
       if (e?.code !== 'ENOENT') unreadableLedger = true;
       continue;
     }
-    if (st.isSymbolicLink() || !st.isFile()) { unreadableLedger = true; continue; }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      if (withinAge(st, age)) unreadableLedger = true;
+      continue;
+    }
     const l = json(file);
     if (!l || l.kind !== 'gstack-ship-budget' || (l.schema_version !== undefined && l.schema_version !== 1)) {
-      unreadableLedger = true;
+      if (withinAge(st, age)) unreadableLedger = true;
       continue;
     }
     ledgers.push({ file, l });
@@ -435,24 +440,26 @@ function pruneEndedRunZeroReaderRounds(stateRoot: string, checkout: string, run:
   }
 }
 
-function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly string[], base: { ledgers: Ledgers; unreadableLedger: boolean }): { ledgers: Ledgers; unreadableMarker: boolean } {
+function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly string[], base: { ledgers: Ledgers; unreadableLedger: boolean }, age?: AgeBound): { ledgers: Ledgers; unreadableMarker: boolean } {
   const seenLedgerFiles = new Set(base.ledgers.map(x => { try { return fs.realpathSync(x.file); } catch { return path.resolve(x.file); } }));
   const ledgers: Ledgers = [...base.ledgers];
   let unreadableMarker = base.unreadableLedger;
   for (const pDir of projectDirs) {
     for (const suffix of suffixes) {
       for (const mf of files(pDir, suffix)) {
+        let mfSt: fs.Stats | null = null;
+        try { mfSt = fs.lstatSync(mf); } catch {}
         let parsed: ReturnType<typeof parseBudgetMarker>;
-        try { parsed = parseBudgetMarker(mf); } catch { unreadableMarker = true; continue; }
+        try { parsed = parseBudgetMarker(mf); } catch { if (withinAge(mfSt, age)) unreadableMarker = true; continue; }
         if (!parsed) continue;
         for (const customFile of [parsed.ledger, ...parsed.custom_ledgers]) {
           let st: fs.Stats | null = null;
           try { st = fs.lstatSync(customFile); } catch (e: any) {
-            if (e?.code !== 'ENOENT') unreadableMarker = true;
+            if (e?.code !== 'ENOENT' && withinAge(mfSt, age)) unreadableMarker = true;
           }
           if (!st) continue;
           if (st.isSymbolicLink() || !st.isFile()) {
-            unreadableMarker = true;
+            if (withinAge(st, age)) unreadableMarker = true;
             continue;
           }
           let key: string;
@@ -460,7 +467,7 @@ function collectMarkerLedgers(projectDirs: readonly string[], suffixes: readonly
           if (seenLedgerFiles.has(key)) continue;
           const l = json(customFile);
           if (l?.kind !== 'gstack-ship-budget' || l?.schema_version !== 1) {
-            unreadableMarker = true;
+            if (withinAge(st, age)) unreadableMarker = true;
             continue;
           }
           seenLedgerFiles.add(key);
@@ -522,10 +529,12 @@ export function liveRun(stateRoot: string, now = Date.now(), env: NodeJS.Process
   const inLab = isLabSession(env);
   let live: string | undefined;
   const ended: string[] = [];
+  const liveAge: AgeBound = { within: LEDGER_HOLD_MS, now };
   const { ledgers, unreadableMarker } = collectMarkerLedgers(
     dirs(path.join(stateRoot, 'projects')),
     inLab ? ['-ship-budget.json', '-ship-budget.lab.json'] : ['-ship-budget.json'],
-    shipLedgers(stateRoot),
+    shipLedgers(stateRoot, liveAge),
+    liveAge,
   );
   if (unreadableMarker) live ??= '/ship run (unreadable budget marker)';
   for (const { file, l } of ledgers) {

@@ -322,7 +322,7 @@ function makeVoiceBlockerChecker(
     const cached = commitCache.get(k);
     if (cached) return cached;
     const hRes = spawnSync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${k}^{commit}`], { encoding: "utf8", env, timeout: 10_000 });
-    const h = hRes.status === 0 && hRes.stdout ? hRes.stdout.trim().toLowerCase() : "";
+    const h = hRes.status === 0 && hRes.stdout ? hRes.stdout.trim().toLowerCase() : (/^[0-9a-f]{40}$/i.test(k) ? k.toLowerCase() : "");
     const tRes = h ? spawnSync("git", ["-C", cwd, "rev-parse", "--verify", "--quiet", `${h}^{tree}`], { encoding: "utf8", env, timeout: 10_000 }) : null;
     const t = tRes && tRes.status === 0 && tRes.stdout ? tRes.stdout.trim().toLowerCase() : "";
     const out = { head: h, tree: t };

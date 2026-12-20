@@ -413,7 +413,7 @@ function rowHasOpenBlocker(
   if (Array.isArray(r.findings) && r.findings.some((f: unknown) => !f || typeof f !== 'object' || Array.isArray(f))) return true;
   const findings = findingsOf(r);
   const ownFindings = typeof r.findings_from === 'string' ? [] : findings;
-  const isDerived = r.status_source === 'derived';
+  const isDerived = r.status_source === 'derived' || (typeof r.findings_file === 'string' && r.findings_file.trim().length > 0);
   if (!isNonNegFinite(r.findings_open)) return true;
   if (hasNumericUnfixedFindings(r)) return true;
   for (const v of [r.issues_found, r.critical, r.findings_total, r.findings_resolved, r.unresolved, r.critical_gaps, r.findings_fixed]) {

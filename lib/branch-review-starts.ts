@@ -779,7 +779,10 @@ export function readVoiceOpenBlockersAt(
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
+    const matchesRev = matchMode === 'exact'
+      ? (head === rev.head && (!rev.tree || rowTree === rev.tree))
+      : (Boolean(rev.tree) && rowTree === rev.tree && (matchMode !== 'amended-tree' || head !== rev.head));
+    if (!matchesRev) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
   }
@@ -811,7 +814,10 @@ export function hasUnlocatedVoiceBlockerAt(
     if (!rawCommit) continue;
     const { head, tree } = resolveCommitFn(rawCommit);
     const rowTree = typeof r.tree === 'string' && SHA40_RE.test(r.tree) ? r.tree.toLowerCase() : tree;
-    if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
+    const matchesRev = matchMode === 'exact'
+      ? (head === rev.head && (!rev.tree || rowTree === rev.tree))
+      : (Boolean(rev.tree) && rowTree === rev.tree && (matchMode !== 'amended-tree' || head !== rev.head));
+    if (!matchesRev) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     if (eff.failed || rowHasAnonymousOpenBlocker(eff.row, outsideDiff)) return true;
   }

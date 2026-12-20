@@ -3321,7 +3321,7 @@ export function unresolvedCapStopAt(
     const authCompletedAtCap = summary.records.filter(r =>
       isAuthoritativeForChannel(r, env) && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'),
     );
-    const capTargetTree = tree || summary.revision.tree;
+    const capTargetTree = stopRev.tree;
     const capBranchIdHex = createHash('sha256').update(summary.branch).digest('hex');
     const capFCtx = { stateRoot: resolveStateRoot(env), cwd, base: opts.base };
     const hasSameHeadBlockerAtCap = (h: string, t: string): boolean => {
@@ -3388,9 +3388,11 @@ export function unresolvedCapStopAt(
     if (summary.unresolved_blockers.length > 0) {
       const summaryUnresolvedSet = new Set(summary.unresolved_blockers);
       const unclearedStopBlockers = new Set<string>();
+      const unclearedSameRevSet = new Set([...(permanentStop ? [permanentStop] : []), ...unclearedSameRevStops]);
       for (const s of summary.stops) {
         if (!isAuthoritativeForChannel(s, env)) continue;
         const sHead = s.head.toLowerCase();
+        if (sHead === head && !unclearedSameRevSet.has(s)) continue;
         const relevant = sHead === head
           || (Boolean(capTargetTree) && s.tree === capTargetTree)
           || (SHA40.test(sHead) && ancestorCheck(cwd, sHead, head) !== 'no');
@@ -3433,7 +3435,7 @@ export function unresolvedCapStopAt(
       const unlocatedAtHead = Boolean(
         latestAtHead?.unlocated_blocking
         || auxiliaryAtHead.some(r => r.unlocated_blocking)
-        || hasUnlocatedVoiceBlockerAt(summary.review_log, { head, tree: tree || summary.revision.tree }, c => resolveCommit(cwd, c, ''), { stateRoot: resolveStateRoot(env), cwd, base: opts.base }, env),
+        || hasUnlocatedVoiceBlockerAt(summary.review_log, { head, tree: capTargetTree }, c => resolveCommit(cwd, c, ''), capFCtx, env, capBranchIdHex),
       );
       if (unlocatedAtHead) {
         return {

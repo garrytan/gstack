@@ -238,10 +238,11 @@ function cmdSummary(rest: string[], json: boolean): number {
   const resolvedBase = resolveBaseBranch(scopeWorkdir, flag(rest, '--base'));
   const rawReviewedTree = flag(rest, '--reviewed-tree');
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const normRel = (p: string) => p.trim().replace(/^(\.\/)+/, '').replace(/^\/+|\/+$/g, '');
   const validateDirtyReleaseFile = (rel: string, xy: string, isFrag: boolean, policy: Record<string, any> | null): boolean => {
     if (isSecurityLockedCarryPath(rel) || path.basename(rel).toLowerCase() === 'readme.md') return false;
     if (isFrag) {
-      const fragDir = typeof policy?.changelog_fragments?.dir === 'string' ? policy.changelog_fragments.dir.replace(/^\/+|\/+$/g, '') : undefined;
+      const fragDir = typeof policy?.changelog_fragments?.dir === 'string' ? normRel(policy.changelog_fragments.dir) : undefined;
       const bookkeeping = Array.isArray(policy?.bookkeeping) ? policy!.bookkeeping.filter((s: unknown): s is string => typeof s === 'string') : [];
       const baseShort = resolvedBase.replace(/^origin\//, '');
       const baseRefs = new Set<string>();
@@ -263,13 +264,13 @@ function cmdSummary(rest: string[], json: boolean): number {
       realAbs = fs.realpathSync(abs);
     } catch { return false; }
     const relReal = path.relative(realRoot, realAbs);
-    const maxBytes = isFrag ? 512 * 1024 : 16 * 1024 * 1024;
+    const maxBytes = isFrag ? 64 * 1024 : 16 * 1024 * 1024;
     if (lst.isSymbolicLink() || !lst.isFile() || (lst.mode & 0o111) !== 0 || lst.size > maxBytes || relReal.startsWith('..') || path.isAbsolute(relReal)) return false;
     let buf: Buffer;
     try { buf = fs.readFileSync(abs); } catch { return false; }
     if (buf.includes(0) || (buf.length >= 2 && buf[0] === 0x23 && buf[1] === 0x21)) return false;
     if (xy[0] !== ' ' && xy[0] !== '?') {
-      const stg = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '--stage', '-z', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000 });
+      const stg = spawnSync('git', ['--literal-pathspecs', '-c', 'core.quotePath=false', 'ls-files', '--stage', '-z', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000 });
       const stgEntries = stg.status === 0 ? (stg.stdout ?? '').split('\0').filter(Boolean) : [];
       if (stgEntries.length !== 1) return false;
       const m = /^100644 ([0-9a-f]{40,64}) 0\t(.+)$/.exec(stgEntries[0]!);
@@ -287,13 +288,13 @@ function cmdSummary(rest: string[], json: boolean): number {
       const text = buf.toString('utf8');
       return checkSafeText(text) && isSafeChangelogFragmentContent(rel, text, false);
     }
-    const d = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', 'HEAD', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 512 * 1024 });
+    const d = spawnSync('git', ['--literal-pathspecs', '-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', 'HEAD', '--', rel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 30_000, maxBuffer: 512 * 1024 });
     if (d.status !== 0 || !d.stdout) return false;
     const addedLines: string[] = [];
     let inHunk = false;
     for (const line of d.stdout.replace(/\r\n/g, '\n').split('\n')) {
       if (line.startsWith('diff --git ')) { inHunk = false; continue; }
-      if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch') || line.startsWith('old mode ') || line.startsWith('new mode ')) return false;
+      if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch') || line.startsWith('old mode ') || line.startsWith('new mode ') || line.startsWith('new file mode ')) return false;
       if (line.startsWith('@@ ')) { inHunk = true; continue; }
       if (!inHunk) continue;
       if (line.startsWith('-')) return false;
@@ -310,15 +311,19 @@ function cmdSummary(rest: string[], json: boolean): number {
     const entries = (st.stdout ?? '').split('\0').filter(Boolean);
     if (!entries.length) return true;
     const policy = shipPolicy(scopeWorkdir, resolvedBase);
-    const fragRel = fragmentPath(policy, scopeWorkdir);
-    const changelogPaths = new Set(['CHANGELOG.md', ...(typeof policy?.changelog === 'string' && policy.changelog.trim() ? [policy.changelog.trim()] : [])]);
+    const rawFrag = fragmentPath(policy, scopeWorkdir);
+    const fragRel = rawFrag ? normRel(rawFrag) : null;
+    const changelogPaths = new Set([
+      ...(policy && policy.changelog === null ? [] : ['CHANGELOG.md']),
+      ...(typeof policy?.changelog === 'string' && normRel(policy.changelog) ? [normRel(policy.changelog)] : []),
+    ]);
     for (const entry of entries) {
       if (entry.length < 4 || entry[2] !== ' ') return false;
       const xy = entry.slice(0, 2);
       const rel = entry.slice(3);
       if (/[RCDUT!]/.test(xy) || (xy[0] !== ' ' && xy[0] !== '?' && xy[1] !== ' ')) return false;
       const isFrag = Boolean(fragRel && rel === fragRel);
-      const isChangelog = changelogPaths.has(rel) && xy !== '??' && xy[0] !== 'A';
+      const isChangelog = changelogPaths.has(rel) && xy !== '??' && xy[0] !== 'A' && xy[1] !== 'A';
       if (!isFrag && !isChangelog) return false;
       if (!validateDirtyReleaseFile(rel, xy, isFrag, policy)) return false;
     }
@@ -326,11 +331,12 @@ function cmdSummary(rest: string[], json: boolean): number {
   };
   const untrackedFragmentOk = (): boolean => {
     const policy = shipPolicy(scopeWorkdir, resolvedBase);
-    const fragRel = fragmentPath(policy, scopeWorkdir);
+    const rawFrag = fragmentPath(policy, scopeWorkdir);
+    const fragRel = rawFrag ? normRel(rawFrag) : null;
     if (!fragRel) return true;
     const abs = path.join(scopeWorkdir, fragRel);
-    try { fs.lstatSync(abs); } catch { return true; }
-    const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', fragRel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 10_000 });
+    try { fs.lstatSync(abs); } catch (e: any) { return e?.code === 'ENOENT'; }
+    const tracked = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', fragRel], { cwd: scopeWorkdir, encoding: 'utf8', timeout: 10_000 });
     if (tracked.status === 0) return true;
     return validateDirtyReleaseFile(fragRel, '??', true, policy);
   };

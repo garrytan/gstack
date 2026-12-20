@@ -5638,6 +5638,59 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       fs.utimesSync(oldTarget, oldTime, oldTime);
       fs.symlinkSync(oldTarget, path.join(startsDir, 'sym-start.json'));
       expect(liveRun(f6.stateRoot, Date.now(), f6.env).live).toContain('review run sym-start');
+      fs.unlinkSync(path.join(startsDir, 'sym-start.json'));
+
+      // 30-day-old corrupt budget.json does not hold upgrades forever in liveRun, while fresh corrupt budget.json still holds
+      const corruptDir = path.join(f6.stateRoot, 'ship-runs', 'corrupt-old');
+      fs.mkdirSync(corruptDir, { recursive: true });
+      const corruptLed = path.join(corruptDir, 'budget.json');
+      fs.writeFileSync(corruptLed, '{broken');
+      expect(liveRun(f6.stateRoot, Date.now(), f6.env).live).toContain('unreadable budget marker');
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 86_400_000);
+      fs.utimesSync(corruptLed, thirtyDaysAgo, thirtyDaysAgo);
+      expect(liveRun(f6.stateRoot, Date.now(), f6.env).live).toBeUndefined();
+      fs.rmSync(corruptDir, { recursive: true, force: true });
+
+      // recordSent accepts trailing newline when promptHash already matches, while still rejecting truncated briefs
+      const ledDir = path.join(f6.stateRoot, 'sent-nl');
+      fs.mkdirSync(ledDir, { recursive: true });
+      const ledNl = path.join(ledDir, 'review-ledger.jsonl');
+      const rawBrief = 'line one\nline two';
+      const nlTree = 'a'.repeat(40);
+      const nlMrg = path.join(ledDir, 'merged.jsonl');
+      const nlOut = path.join(ledDir, 'sp.out.txt');
+      const nlJud = path.join(ledDir, 'judged.jsonl');
+      fs.writeFileSync(nlMrg, '');
+      fs.writeFileSync(nlJud, '');
+      fs.writeFileSync(nlOut, `REVIEWED_TREE: ${nlTree} ${f6.repo}\nREVIEW_VERDICT: blocking=0\nNO FINDINGS\n`);
+      appendEvent(ledNl, { event: 'rendered', reader: 'specialist-batched', sha256: promptHash(rawBrief), bytes: Buffer.byteLength(rawBrief, 'utf8'), tree: `${nlTree} ${f6.repo}` });
+      expect(recordSent(ledNl, 'specialist-batched', rawBrief + '\n', { subagent: '1', tree: nlTree, atomic: true }).ok).toBe(true);
+      collectLedger(ledNl, 'specialist-batched', fs.readFileSync(nlOut, 'utf8'), nlMrg, nlOut);
+      expect(recordJudgment(ledNl, [], [], nlJud, nlMrg).ok).toBe(true);
+      expect(verifyLedger(ledNl).clean).toBe(true);
+
+      // unresolvedCapStopAt on an unfetched PR head uses stopRev.tree (empty), catching voice blockers at that unfetched head and NOT polluting with local checkout tree
+      const unfetchedHead = 'b'.repeat(40);
+      const unfetchedTree = 'c'.repeat(40);
+      const sumUnf = readBranchRoundSummary(f6.repo, f6.env, { base: 'main' })!;
+      const ledUnf = readBranchRoundLedger(sumUnf.file, sumUnf.branch, sumUnf.slug);
+      ledUnf.rounds.push(
+        { id: 'u1', source: 'dispatch', head: unfetchedHead, tree: unfetchedTree, status: 'stopped', round_kind: 'full', started_at: '2026-12-19T00:00:00Z', completed_at: '2026-12-19T00:01:00Z', blocking_open: [], evidence_paths: [] },
+        { id: 'u2', source: 'dispatch', head: unfetchedHead, tree: unfetchedTree, status: 'clean', round_kind: 'full', started_at: '2026-12-19T00:02:00Z', completed_at: '2026-12-19T00:03:00Z', blocking_open: [], evidence_paths: [] },
+      );
+      ledUnf.stops.push({ head: unfetchedHead, tree: unfetchedTree, rounds: 1, cap: 2, source: 'cap-refusal', reason: 'transient cap stop', at: '2026-12-19T00:01:30Z', unresolved_blockers: ['src/u.ts:1:bug'], evidence_paths: [] });
+      fs.mkdirSync(path.dirname(sumUnf.file), { recursive: true });
+      fs.writeFileSync(sumUnf.file, JSON.stringify(ledUnf, null, 2) + '\n');
+      fs.writeFileSync(sumUnf.review_log, JSON.stringify({
+        timestamp: '2026-12-19T00:03:10Z', skill: 'codex-review', via: 'ship', pass: 2, commit_full: unfetchedHead, tree: unfetchedTree, status: 'issues_found', completed: true, converged: false,
+        findings: [{ fingerprint: 'src/u.ts:9:voice-bug', path: 'src/u.ts', line: 9, severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }) + '\n');
+      const capUnf = unresolvedCapStopAt(f6.repo, f6.env, { head: unfetchedHead, base: 'main' });
+      expect(capUnf.blocked).toBe(true);
+      // Clearing the voice log lets the clean round at (unfetchedHead, unfetchedTree) clear the stop without local checkout tree pollution
+      fs.writeFileSync(sumUnf.review_log, '');
+      const capUnfCleared = unresolvedCapStopAt(f6.repo, f6.env, { head: unfetchedHead, base: 'main' });
+      expect(capUnfCleared.blocked).toBe(false);
     }
   }, 60_000);
 });
