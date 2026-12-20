@@ -37,7 +37,11 @@ afterEach(() => {
   for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-const TREE_A = `${'a'.repeat(40)} /workspace/sample-repo`;
+const TREE_DIR = (() => {
+  const dir = path.resolve(os.tmpdir(), 'gstack-sample-repo');
+  try { return fs.realpathSync(dir); } catch { return dir; }
+})();
+const TREE_A = `${'a'.repeat(40)} ${TREE_DIR}`;
 const SINCE = '2026-12-20T00:00:00Z';
 
 function mkPassDir(name = 'p1'): { dir: string; ledger: string; merged: string } {
@@ -705,6 +709,192 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       fs.writeFileSync(outFile, body);
       collect(ledger, 'adversarial-native', body, merged, outFile);
       expect([name, ledgerBlockers(ledger).length]).toEqual([name, 1]);
+    }
+  });
+
+  test('regression: later Blocks line with inline Severity never overwrites an earlier Severity floor', () => {
+    for (const reader of ['codex', 'adversarial-native']) {
+      for (const tail of ['Blocks: no, Severity: Low', 'Blocks: maybe, Severity: Low']) {
+        const body = [
+          'Classification: INVESTIGATE',
+          'Severity: Critical',
+          tail,
+        ].join('\n');
+        const found = parseFindings(reader, body, true);
+        expect([reader, tail, found.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([
+          reader,
+          tail,
+          [['Critical', false], ['Low', tail.includes('Blocks: no')]],
+        ]);
+        const { dir, ledger, merged } = mkPassDir('p1');
+        const outFile = path.join(dir, 'out/r.txt');
+        fs.writeFileSync(outFile, body);
+        collect(ledger, reader, body, merged, outFile);
+        expect([reader, tail, ledgerBlockers(ledger).length]).toEqual([reader, tail, 1]);
+      }
+    }
+  });
+
+  test('regression: existing bullet-grouped ledgers stay verified across expanded prose grouping without waiving real blockers', () => {
+    // 1. Saved bullet-grouped row without an intervening unbulleted explanation line
+    {
+      const { dir, ledger, merged } = mkPassDir('p1');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = wrapNativeReply([
+        '### 1. Redundant lookup',
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/cache.ts:42`',
+        'Additional explanation.',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n'));
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const baseGroupedRows: MergedLine[] = [
+        {
+          id: 'adversarial-native#1',
+          reader: 'adversarial-native',
+          label: 'Low',
+          stated: { severity: 'Low', blocks: 'no' },
+          raw: '- **Classification:** FIXABLE | - **Location:** `src/cache.ts:42` | - Severity: Low | - Blocks: no',
+          output_sha256: sha,
+        },
+      ];
+      fs.writeFileSync(merged, baseGroupedRows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: baseGroupedRows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+      });
+      judgeAll(ledger, merged, dir);
+
+      expect(verify(ledger).clean).toBe(true);
+      expect(ledgerBlockers(ledger)).toEqual([]);
+
+      // Tampering with the saved row must still fail closed
+      baseGroupedRows[0]!.raw = '- **Classification:** FIXABLE | - Severity: Low | - Blocks: no';
+      fs.writeFileSync(merged, baseGroupedRows.map(r => JSON.stringify(r) + '\n').join(''));
+      expect(verify(ledger).clean).toBe(false);
+    }
+
+    // 2. Mixed bullet-grouped + split standalone finding saved under the bullet-only parser
+    {
+      const { dir, ledger, merged } = mkPassDir('p2');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = wrapNativeReply([
+        '### 1. Redundant lookup',
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/cache.ts:42`',
+        '- Severity: Low',
+        '- Blocks: no',
+        '',
+        '### 2. Missing trim on key',
+        '**Classification:** FIXABLE',
+        '**Location:** `src/query.ts:18`',
+        '**Fix:** Trim key.',
+        'Severity: Medium, Blocks: no',
+      ].join('\n'));
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const baseGroupedRows: MergedLine[] = [
+        {
+          id: 'adversarial-native#1',
+          reader: 'adversarial-native',
+          label: 'Low',
+          stated: { severity: 'Low', blocks: 'no' },
+          raw: '- **Classification:** FIXABLE | - **Location:** `src/cache.ts:42` | - Severity: Low | - Blocks: no',
+          output_sha256: sha,
+        },
+        {
+          id: 'adversarial-native#2',
+          reader: 'adversarial-native',
+          label: 'CRITICAL',
+          summary_candidate: true,
+          raw: '**Classification:** FIXABLE',
+          output_sha256: sha,
+        },
+        {
+          id: 'adversarial-native#3',
+          reader: 'adversarial-native',
+          label: 'Medium',
+          stated: { severity: 'Medium', blocks: 'no' },
+          raw: '**Fix:** Trim key. | Severity: Medium, Blocks: no',
+          output_sha256: sha,
+        },
+      ];
+      fs.writeFileSync(merged, baseGroupedRows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: baseGroupedRows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+      });
+      judgeAll(ledger, merged, dir);
+
+      expect(verify(ledger).clean).toBe(true);
+      expect(ledgerBlockers(ledger)).toEqual([]);
+    }
+
+    // 3. Genuine blocker saved under the bullet-only parser stays blocking after upgrade
+    {
+      const { dir, ledger, merged } = mkPassDir('p3');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=1 at=src/auth.ts:74',
+        '',
+        '### 1. Missing signature check',
+        '- **Classification:** FIXABLE',
+        '- **Location:** `src/auth.ts:74`',
+        'Additional explanation.',
+        '- Severity: Critical',
+        '- Blocks: yes',
+      ].join('\n');
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const baseGroupedRows: MergedLine[] = [
+        {
+          id: 'adversarial-native#1',
+          reader: 'adversarial-native',
+          label: 'CRITICAL',
+          stated: { severity: 'Critical', blocks: 'yes' },
+          raw: '- **Classification:** FIXABLE | - **Location:** `src/auth.ts:74` | - Severity: Critical | - Blocks: yes',
+          output_sha256: sha,
+        },
+      ];
+      fs.writeFileSync(merged, baseGroupedRows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: baseGroupedRows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+      });
+      judgeAll(ledger, merged, dir);
+
+      expect(verify(ledger).clean).toBe(true);
+      expect(ledgerBlockers(ledger)).toHaveLength(1);
     }
   });
 });
