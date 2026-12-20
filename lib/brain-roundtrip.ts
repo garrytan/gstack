@@ -10,14 +10,19 @@
  *    exactly as it does for the real readers.
  * 3. Classify with classifyRoundTrip (lib/brain-routes.ts).
  *
- * Read-only: only `sources list` and `get` are issued. No network call of
- * its own, no model call. Every gbrain call has a timeout.
+ * roundTrip is read-only: only `sources list` and `get` are issued. No
+ * network call of its own, no model call. Every gbrain call has a timeout.
+ * The CLI below adds --repair (lib/brain-repair.ts) and --recheck
+ * (lib/brain-health-log.ts).
  */
 
 import { spawnSync } from 'child_process';
+import { existsSync } from 'fs';
 import { buildGbrainEnv, gbrainChildCwd, gbrainInvocation, spawnGbrain } from './gbrain-exec';
 import { parseSourcesList } from './gbrain-sources';
 import { classifyRoundTrip, validateSlug, type RoundTripVerdict } from './brain-routes';
+import { repairRoundTrip, type ReceiptWriter, type RepairOutcome } from './brain-repair';
+import { pendingRechecks, recordBrainHealth } from './brain-health-log';
 
 export interface ExecResult {
   status: number | null;
@@ -137,7 +142,7 @@ export function formatVerdict(v: RoundTripVerdict): string {
   return `${v.class}: ${v.slug} is in ${where} (memory source: ${v.memorySource ?? 'none'}). ${v.repair}`;
 }
 
-const USAGE = 'usage: gstack-brain-roundtrip --slug <slug> [--json]';
+const USAGE = 'usage: gstack-brain-roundtrip (--slug <slug> | --recheck) [--repair] [--json]';
 
 export interface CliDeps {
   cwd: string;
@@ -146,31 +151,123 @@ export interface CliDeps {
   /** Resolves the registered gstack memory source id (null when none). */
   memorySource: () => string | null;
   timeoutMs?: number;
+  /** Egress receipt writer for --repair; writeReceipt by default. */
+  receipt?: ReceiptWriter;
+  /** Clock for the brain health log. */
+  now?: () => Date;
+}
+
+type CliResult = { code: number; stdout: string; stderr: string };
+
+/** found and gbrain_unavailable pass: gstack works without gbrain. */
+const passes = (v: RoundTripVerdict) => v.class === 'found' || v.class === 'gbrain_unavailable';
+
+function describeRepair(o: RepairOutcome): string {
+  const lines = [formatVerdict(o.before)];
+  const { action, reason } = o.repair;
+  if (action === 'copied') lines.push(`repaired: ${reason}`);
+  else if (action === 'refused') lines.push(`repair refused: ${reason}`);
+  else if (action === 'failed') lines.push(`repair failed: ${reason}`);
+  else if (o.before.class !== 'found') lines.push(`not repaired automatically: ${reason}`);
+  if (action === 'copied' || action === 'failed') lines.push(`now ${formatVerdict(o.after)}`);
+  return lines.join('\n');
 }
 
 /**
- * The bin's behavior. Exit 0 on found and when gbrain is unavailable (gstack
- * works without gbrain), 1 on any other class, 2 on bad arguments.
+ * The bin's behavior. One page (--slug) or every page the brain health log
+ * saw failing (--recheck); --repair copies a wrong_source page into the
+ * memory source and measures again. Each check appends to brain-health.jsonl;
+ * a log that cannot be written only warns. Exit 0 when every final class is
+ * found or gbrain is unavailable, 1 otherwise, 2 on bad arguments.
  */
-export function runRoundTripCli(argv: string[], deps: CliDeps): { code: number; stdout: string; stderr: string } {
+export function runRoundTripCli(argv: string[], deps: CliDeps): CliResult {
   let slug: string | undefined;
   let json = false;
+  let repair = false;
+  let recheck = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--json') json = true;
+    else if (arg === '--repair') repair = true;
+    else if (arg === '--recheck') recheck = true;
     else if (arg === '--slug' && i + 1 < argv.length) slug = argv[++i];
     else if (arg === '--slug') slug = undefined;
     else return { code: 2, stdout: '', stderr: `unknown argument: ${arg}\n${USAGE}\n` };
   }
-  if (slug === undefined) return { code: 2, stdout: '', stderr: `${USAGE}\n` };
-  try {
-    validateSlug(slug);
-  } catch (err) {
-    return { code: 2, stdout: '', stderr: `${(err as Error).message}\n` };
+  if (recheck && slug !== undefined) {
+    return { code: 2, stdout: '', stderr: `--slug and --recheck cannot be used together\n${USAGE}\n` };
   }
-  const verdict = roundTrip({
-    slug, cwd: deps.cwd, env: deps.env, exec: deps.exec, timeoutMs: deps.timeoutMs, memorySource: deps.memorySource(),
-  });
-  const code = verdict.class === 'found' || verdict.class === 'gbrain_unavailable' ? 0 : 1;
-  return { code, stdout: `${json ? JSON.stringify(verdict) : formatVerdict(verdict)}\n`, stderr: '' };
+  if (!recheck && slug === undefined) return { code: 2, stdout: '', stderr: `${USAGE}\n` };
+  if (slug !== undefined) {
+    try {
+      validateSlug(slug);
+    } catch (err) {
+      return { code: 2, stdout: '', stderr: `${(err as Error).message}\n` };
+    }
+  }
+
+  const env = deps.env ?? process.env;
+  const now = deps.now ?? (() => new Date());
+  const memorySource = deps.memorySource();
+  const warnings: string[] = [];
+
+  const checkOne = (page: string, cwd: string): { final: RoundTripVerdict; text: string; data: unknown } => {
+    const opts = { slug: page, cwd, env: deps.env, exec: deps.exec, timeoutMs: deps.timeoutMs, memorySource };
+    let outcome: RepairOutcome;
+    let text: string;
+    let data: unknown;
+    if (repair) {
+      outcome = repairRoundTrip({ ...opts, receipt: deps.receipt });
+      text = describeRepair(outcome);
+      data = outcome;
+    } else {
+      const v = roundTrip(opts);
+      outcome = { before: v, repair: { action: 'none', reason: 'check only' }, after: v };
+      text = formatVerdict(v);
+      data = v;
+    }
+    try {
+      recordBrainHealth({
+        ts: now().toISOString(), slug: page, cwd, memorySource: outcome.after.memorySource,
+        before: outcome.before.class, action: outcome.repair.action, reason: outcome.repair.reason,
+        after: outcome.after.class, foundIn: outcome.after.foundIn,
+      }, env);
+    } catch (err) {
+      warnings.push(`warning: brain health log not written: ${(err as Error).message}`);
+    }
+    return { final: outcome.after, text, data };
+  };
+
+  const stderr = () => warnings.map(w => `${w}\n`).join('');
+
+  if (slug !== undefined) {
+    const r = checkOne(slug, deps.cwd);
+    return { code: passes(r.final) ? 0 : 1, stdout: `${json ? JSON.stringify(r.data) : r.text}\n`, stderr: stderr() };
+  }
+
+  const pending = pendingRechecks(env);
+  if (pending.length === 0) {
+    const msg = 'recheck: no failing pages in the brain health log';
+    return { code: 0, stdout: `${json ? JSON.stringify({ results: [] }) : msg}\n`, stderr: stderr() };
+  }
+  const lines: string[] = [];
+  const results: unknown[] = [];
+  let checked = 0;
+  let found = 0;
+  let failing = 0;
+  for (const p of pending) {
+    if (!existsSync(p.cwd)) {
+      lines.push(`recheck: skipped ${p.slug}: its directory no longer exists`);
+      continue;
+    }
+    const r = checkOne(p.slug, p.cwd);
+    checked++;
+    if (r.final.class === 'found') found++;
+    if (!passes(r.final)) failing++;
+    lines.push(r.text);
+    results.push(r.data);
+  }
+  lines.push(`recheck: ${checked} checked, ${found} found, ${failing} still failing`);
+  const stdout = json ? JSON.stringify({ results, checked, found, failing }) : lines.join('\n');
+  return { code: failing > 0 ? 1 : 0, stdout: `${stdout}\n`, stderr: stderr() };
 }

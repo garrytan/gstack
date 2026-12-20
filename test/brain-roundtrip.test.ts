@@ -17,6 +17,7 @@
 
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
+import { mkdtempSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -28,6 +29,9 @@ import {
 } from '../lib/brain-roundtrip';
 
 const ROOT = join(import.meta.dir, '..');
+const USAGE_LINE = 'usage: gstack-brain-roundtrip (--slug <slug> | --recheck) [--repair] [--json]\n';
+// The CLI records each check in the brain health log: keep it in a temp state root.
+const CLI_ENV: NodeJS.ProcessEnv = { ...process.env, GSTACK_HOME: mkdtempSync(join(tmpdir(), 'brain-roundtrip-state-')) };
 const BIN = join(ROOT, 'bin', 'gstack-brain-roundtrip');
 
 const MEM = 'gstack-artifacts-e2euser';
@@ -236,7 +240,7 @@ describe('formatVerdict and runRoundTripCli', () => {
 
   test('exit 1 and the line when the page is not where the next session reads', () => {
     const g = fakeGbrain({ pages: { [CODE]: [SLUG] }, pins: PINNED });
-    const r = runRoundTripCli(['--slug', SLUG], { cwd: REPO, exec: g.exec, memorySource: () => MEM });
+    const r = runRoundTripCli(['--slug', SLUG], { env: CLI_ENV, cwd: REPO, exec: g.exec, memorySource: () => MEM });
     expect(r.code).toBe(1);
     expect(r.stdout).toBe(`wrong_source: ${SLUG} is in ${CODE} (memory source: ${MEM}). Save it to the memory source: gbrain put "${SLUG}" --source ${MEM} < "<page-file>"\n`);
     expect(r.stderr).toBe('');
@@ -244,27 +248,27 @@ describe('formatVerdict and runRoundTripCli', () => {
 
   test('exit 0 on found; --json prints the verdict', () => {
     const g = fakeGbrain({ pages: { [MEM]: [SLUG] } });
-    const r = runRoundTripCli(['--slug', SLUG, '--json'], { cwd: OUTSIDE, exec: g.exec, memorySource: () => MEM });
+    const r = runRoundTripCli(['--slug', SLUG, '--json'], { env: CLI_ENV, cwd: OUTSIDE, exec: g.exec, memorySource: () => MEM });
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual({ class: 'found', slug: SLUG, memorySource: MEM, foundIn: [MEM], repair: 'Nothing to repair.' });
   });
 
   test('exit 0 when gbrain is unavailable: gstack keeps working without gbrain', () => {
     const exec: GbrainExec = () => ({ status: null, stdout: '', stderr: '', error: new Error('spawnSync gbrain ENOENT') });
-    const r = runRoundTripCli(['--slug', SLUG], { cwd: REPO, exec, memorySource: () => null });
+    const r = runRoundTripCli(['--slug', SLUG], { env: CLI_ENV, cwd: REPO, exec, memorySource: () => null });
     expect(r.code).toBe(0);
     expect(r.stdout.startsWith('gbrain_unavailable: ')).toBe(true);
   });
 
   test.each([
-    [[], 'usage: gstack-brain-roundtrip --slug <slug> [--json]\n'],
-    [['--slug'], 'usage: gstack-brain-roundtrip --slug <slug> [--json]\n'],
-    [['--slug', SLUG, '--bogus'], 'unknown argument: --bogus\nusage: gstack-brain-roundtrip --slug <slug> [--json]\n'],
+    [[], USAGE_LINE],
+    [['--slug'], USAGE_LINE],
+    [['--slug', SLUG, '--bogus'], `unknown argument: --bogus\n${USAGE_LINE}`],
     [['--slug', 'a b'], 'invalid slug "a b": use letters, digits, ".", "_", "-" and "/", and do not start with "-"\n'],
   ])('exit 2 on bad arguments %j, with no gbrain call', (argv, stderr) => {
     const g = fakeGbrain({ pages: {} });
     let asked = false;
-    const r = runRoundTripCli(argv as string[], { cwd: REPO, exec: g.exec, memorySource: () => { asked = true; return MEM; } });
+    const r = runRoundTripCli(argv as string[], { env: CLI_ENV, cwd: REPO, exec: g.exec, memorySource: () => { asked = true; return MEM; } });
     expect(r).toEqual({ code: 2, stdout: '', stderr });
     expect(g.calls).toEqual([]);
     expect(asked).toBe(false);
@@ -291,6 +295,6 @@ describe('bin/gstack-brain-roundtrip (subprocess, gbrain absent)', () => {
   test('exits 2 with the usage line when --slug is missing', () => {
     const r = spawnSync(process.execPath, [BIN], { cwd: tmpdir(), env: sandboxEnv(), encoding: 'utf-8', timeout: 60_000 });
     expect(r.status).toBe(2);
-    expect(r.stderr).toBe('usage: gstack-brain-roundtrip --slug <slug> [--json]\n');
+    expect(r.stderr).toBe(USAGE_LINE);
   }, 60_000);
 });

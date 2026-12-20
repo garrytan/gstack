@@ -3,15 +3,20 @@
  * gstack-brain-roundtrip: check that a saved brain page is where the next
  * session reads it.
  *
- * Usage: gstack-brain-roundtrip --slug <slug> [--json]
+ * Usage: gstack-brain-roundtrip (--slug <slug> | --recheck) [--repair] [--json]
  *
  * Finds which gbrain sources hold the page, reads it back from the current
  * directory the way the next session does, and prints one line: the class
  * (found, wrong_source, scope_too_narrow, not_stored, no_memory_source,
- * gbrain_unavailable), where the page lives, and the repair. Read-only.
+ * gbrain_unavailable), where the page lives, and the repair.
  *
- * Exit 0 on found and when gbrain is unavailable (gstack works without
- * gbrain), 1 on any other class, 2 on bad arguments.
+ * --repair copies a page saved into the wrong source into the gstack memory
+ * source (never deletes or overwrites), then checks again. Every check is
+ * logged to brain-health.jsonl under the gstack state root; --recheck checks
+ * again every page whose latest check failed.
+ *
+ * Exit 0 when the final class is found or gbrain is unavailable (gstack works
+ * without gbrain), 1 otherwise, 2 on bad arguments.
  */
 
 import { runRoundTripCli } from "../lib/brain-roundtrip";
