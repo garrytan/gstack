@@ -735,7 +735,7 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
       const p = setupRepo('e2e-hard-block-');
       if (tc.sessionKind) {
         const extraEnv: Record<string, string> = tc.sessionKind === 'interactive'
-          ? { GSTACK_SESSION_KIND: 'interactive', CODEX_CI: '', CI: '', CLAUDE_CODE_ENTRYPOINT: '' }
+          ? { GSTACK_SESSION_KIND: '', OPENCLAW_SESSION: '', GSTACK_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: 'cli', CODEX_CI: '', CI: '', GITHUB_ACTIONS: '' }
           : { GSTACK_SESSION_KIND: 'unattended' };
         const start = runBin(p.repo, 'gstack-review-log', ['--start', 'review'], extraEnv);
         expect(start.status, tc.name + ': start ' + start.err).toBe(EXIT.ok);
@@ -806,7 +806,7 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
 
   test('Outcome 2b (VERIFIED INTERACTIVE ACCEPTANCE): verified interactive gate kept+reason clears all 4 CLI surfaces + review-read', () => {
     const p2 = setupRepo('e2e-interactive-gate-');
-    const intEnv = { GSTACK_SESSION_KIND: 'interactive', CODEX_CI: '', CI: '', CLAUDE_CODE_ENTRYPOINT: '' };
+    const intEnv = { GSTACK_SESSION_KIND: '', OPENCLAW_SESSION: '', GSTACK_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: 'cli', CODEX_CI: '', CI: '', GITHUB_ACTIONS: '' };
     const gateFp = 'src/app.ts:1:gate-integrity';
     const start2 = runBin(p2.repo, 'gstack-review-log', ['--start', 'review'], intEnv);
     expect(start2.status, start2.err).toBe(EXIT.ok);

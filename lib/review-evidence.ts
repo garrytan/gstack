@@ -10,7 +10,7 @@ import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outsid
 import {
   canonicalOrResolved, classifyFindingState, deriveReviewStatus, findingBlocks, hasGateTag, hydrateRowFindings,
   isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isOpenByAction, isOpenFinding,
-  isPathContainedIn, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampGateFindings,
+  isPathContainedIn, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampDerivedGateFindings, stampGateFindings,
   validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
 } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
@@ -396,7 +396,7 @@ function deriveWithRows(
   const parsed = parseFindingsJsonlBuffer(rawBuf, checked.realPath);
   if (parsed.error) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${parsed.error.path}: ${parsed.error.message}`));
   validateFindingLedgerIds(parsed.rows, rec);
-  stampGateFindings(parsed.rows, sessionKind);
+  stampDerivedGateFindings(parsed.rows, sessionKind);
   const derived = deriveReviewStatus(parsed.rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
     .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
@@ -606,12 +606,16 @@ function withoutRuledNotes(
   gated: ReadonlySet<string>,
   hasEmptyPrDiff?: (path: string) => boolean,
 ): { rec: Record<string, any>; clearedByRuling: boolean } {
-  if ((!ruled.size && !gated.size && !hasEmptyPrDiff) || rec.completed !== true || !Array.isArray(rec.findings)) {
+  if (rec.completed !== true || !Array.isArray(rec.findings)) {
+    return { rec, clearedByRuling: false };
+  }
+  const hasLegacyAuthorizedNote = rec.status_source === 'derived' && rec.findings.some(f => isAuthorizedNonBlockingNote(f));
+  if (!ruled.size && !gated.size && !hasEmptyPrDiff && !hasLegacyAuthorizedNote) {
     return { rec, clearedByRuling: false };
   }
   const isRuled = isRuledBy(ruled, gated);
   const isOutside = (f: unknown) => isVerifiedOutsideDeferred(f, hasEmptyPrDiff);
-  const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f);
+  const clearedFinding = (f: unknown) => isRuled(f) || isOutside(f) || (rec.status_source === 'derived' && isAuthorizedNonBlockingNote(f));
   if (!rec.findings.some(clearedFinding) || rec.findings.length < Number(rec.issues_found ?? 0) ||
       rec.findings.filter(f => record(f) && isCriticalFinding(f)).length < Number(rec.critical ?? 0) ||
       rec.findings.some(f => !clearedFinding(f) && derivedStillOpen(rec, f, hasEmptyPrDiff))) return { rec, clearedByRuling: false };

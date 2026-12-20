@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isVerifiedOutsideDeferred } from './review-outside-defer';
+import { isSecurityFinding } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
 
 export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
@@ -18,7 +19,7 @@ const DERIVED_CHECK_KEYS = ['status', 'issues_found', 'findings_open', 'unresolv
 const NUMERIC_COUNT_KEYS = ['issues_found', 'issues_open', 'findings_open', 'findings_fixed', 'unresolved', 'critical', 'critical_gaps', 'informational', 'findings_total', 'blocking_count'] as const;
 const GATE_STAMP_KINDS = new Set(['unattended', 'spawned', 'headless']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
-const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'data_loss', 'dataloss', 'data-corruption', 'data_corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authority', 'authority-breach', 'authority_breach', 'privacy', 'privacy-breach', 'privacy_breach', 'secret', 'secrets', 'credential-leak', 'credential_leak', 'rce', 'injection', 'sql-injection', 'command-injection', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way', 'one_way', 'irreversible']);
+const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'data_loss', 'dataloss', 'data-corruption', 'data_corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authority', 'authority-breach', 'authority_breach', 'privacy', 'privacy-breach', 'privacy_breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential-leak', 'credential_leak', 'rce', 'injection', 'sql-injection', 'command-injection', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way', 'one_way', 'irreversible']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const CLOSED_DISP = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 const VERIFIED_DISP = new Set(['resolved', 'fixed']);
@@ -47,7 +48,7 @@ export const isCatastrophicOrOneWayFinding = (f: unknown): boolean => {
   const rev = tok(f.reversibility);
   if (f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm))) return true;
   if (!(isRank4Severity(f.severity) || isRank4Severity(f.severity_tier))) return false;
-  return CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint));
+  return isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint));
 };
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>
   isPlainObj(f) && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && tok(f.action) === 'kept' && typeof f.reason === 'string' && f.reason.trim().length > 0 && !isReopenedFinding(f);
@@ -105,6 +106,12 @@ export function stampGateFindings(findings: unknown, sessionKind: string | undef
     if (actor !== 'interactive' || !hasStringGate || (act !== 'restored' && !(act === 'kept' && hasReason))) f.action = 'open';
     if (f.action === 'open') delete f.reason;
   }
+}
+export function stampDerivedGateFindings(findings: unknown, sessionKind: string | undefined): void {
+  if (!Array.isArray(findings)) return;
+  const raw = typeof sessionKind === 'string' ? sessionKind.trim().toLowerCase() : '', kind = GATE_STAMP_KINDS.has(raw) ? raw : 'unattended';
+  for (const f of findings) if (isPlainObj(f) && (isEnforcedGateFinding(f) || hasGateTag(f))) { if (isEnforcedGateFinding(f)) f.actor = kind; f.action = 'open'; delete f.reason; }
+  stampGateFindings(findings, kind);
 }
 
 export function findingId(f: Record<string, any>): string {
@@ -204,16 +211,14 @@ export function classifyReviewLogRowStatus(row: Record<string, any>, open: reado
 function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Record<string, unknown>>, requireAll = false): { matched: Array<Record<string, unknown>> | null; derived?: Record<string, unknown> } {
   const rawKind = typeof row.session_kind === 'string' ? row.session_kind.trim().toLowerCase() : undefined;
   if (rawKind !== undefined && !GATE_STAMP_KINDS.has(rawKind)) return { matched: null };
-  const kind = (rawKind ?? 'unattended') as 'unattended' | 'spawned' | 'headless';
-  const stamped = findings.map(r => {
-    const c = { ...r };
-    if (isEnforcedGateFinding(c)) { c.actor = kind; c.action = 'open'; delete c.reason; } else if (hasGateTag(c)) c.action = 'open';
-    return c;
-  });
-  stampGateFindings(stamped, kind);
+  const stamped = findings.map(r => ({ ...r }));
+  stampDerivedGateFindings(stamped, rawKind);
   const derived = deriveReviewStatus(stamped) as unknown as Record<string, unknown>;
-  const resolvedOk = row.findings_resolved === undefined || row.findings_resolved === null || row.findings_resolved === derived.findings_resolved;
-  return { matched: resolvedOk && DERIVED_CHECK_KEYS.every(k => (requireAll ? row[k] === derived[k] : (row[k] === undefined || row[k] === null || row[k] === derived[k]))) ? stamped : null, derived };
+  const matches = (d: Record<string, unknown>) => (row.findings_resolved === undefined || row.findings_resolved === null || row.findings_resolved === d.findings_resolved) && DERIVED_CHECK_KEYS.every(k => (requireAll ? row[k] === d[k] : (row[k] === undefined || row[k] === null || row[k] === d[k])));
+  if (matches(derived)) return { matched: stamped, derived };
+  const legacyOpen = stamped.filter(r => isOpenFinding(r) || (isCriticalFinding(r) && isAuthorizedNonBlockingNote(r)));
+  const legacy: Record<string, unknown> = { status: legacyOpen.length === 0 ? 'clean' : 'issues_open', unresolved: legacyOpen.length, issues_found: stamped.length, critical_gaps: legacyOpen.filter(isCriticalFinding).length, findings_total: stamped.length, findings_open: legacyOpen.length, findings_resolved: stamped.length - legacyOpen.length };
+  return { matched: matches(legacy) ? stamped : null, derived };
 }
 
 export function hydrateRowFindings(

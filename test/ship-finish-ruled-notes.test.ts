@@ -399,6 +399,49 @@ describe('rulings close a stopped review whose findings are in its findings file
     expect(he515Rows(fCat)[0].nonblocking_notes ?? []).not.toContain(`${cat.fingerprint} (CRITICAL, noted)`);
   });
 
+  test('pre-unification historical derived rows with noted CRITICAL legacy counters hydrate cleanly and bind CURRENT', () => {
+    const dup = { fingerprint: 'scripts/mcp-at-scale/run.ts:637:money', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'adversarial-native', locus: 'diff' };
+    const { f, head } = he515([...HE515_FINDINGS, dup]);
+    const findLog = (fx: ShipFx) => {
+      const proj = path.join(fx.state, 'projects');
+      for (const slug of fs.readdirSync(proj)) {
+        const hit = fs.readdirSync(path.join(proj, slug)).find(name => name.endsWith('-reviews.jsonl'));
+        if (hit) return path.join(proj, slug, hit);
+      }
+      throw new Error('no review log');
+    };
+    const logPath = findLog(f);
+    const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const revRow = lines.find((r: any) => r.skill === 'review' && r.status_source === 'derived');
+    expect(revRow).toBeTruthy();
+    Object.assign(revRow, { findings_open: 10, unresolved: 10, critical_gaps: 10, findings_resolved: 5 });
+    fs.writeFileSync(logPath, lines.map((r: any) => JSON.stringify(r)).join('\n') + '\n');
+    ruleAll(f, head, HE515_OPEN);
+    const [reviewOk, nativeOk] = he515Rows(f);
+    expect(reviewOk.findings_unread).toBeUndefined();
+    expect([reviewOk.review_freshness, nativeOk.review_freshness]).toEqual(Array(2).fill({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' }));
+    expect(reviewOk.nonblocking_notes).toContain(`${dup.fingerprint} (CRITICAL, noted)`);
+
+    const fSolo = shipFixture({ 'src/x.ts': 'export const x = 1;\n' }, { 'src/x.ts': 'export const x = 2;\n' });
+    ships.push(fSolo);
+    fs.mkdirSync(fSolo.state, { recursive: true });
+    const soloFile = path.join(fSolo.state, 'solo-legacy.jsonl');
+    fs.writeFileSync(soloFile, JSON.stringify(dup) + '\n');
+    const tok = run(fSolo, 'gstack-review-log', ['--start', 'review']).stdout.trim();
+    expect(run(fSolo, 'gstack-review-log', [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-11-20T05:58:00Z', completed: true, converged: true }),
+      '--findings', soloFile, '--finish', tok,
+    ]).status).toBe(0);
+    const soloLog = findLog(fSolo);
+    const soloLines = fs.readFileSync(soloLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    Object.assign(soloLines[0], { status: 'issues_open', findings_open: 1, unresolved: 1, critical_gaps: 1, findings_resolved: 0 });
+    fs.writeFileSync(soloLog, soloLines.map((r: any) => JSON.stringify(r)).join('\n') + '\n');
+    const soloRead = rowsAt(fSolo)[0];
+    expect(soloRead.findings_unread).toBeUndefined();
+    expect(soloRead.review_freshness).toEqual({ status: 'CURRENT', reason: 'completed clean pass on unchanged content' });
+    expect(soloRead.nonblocking_notes).toContain(`${dup.fingerprint} (CRITICAL, noted)`);
+  });
+
   test('a pass that did not complete stays UNVERIFIED after every ruling', () => {
     const { f, head } = he515(HE515_FINDINGS, { completed: false });
     ruleAll(f, head, HE515_OPEN);

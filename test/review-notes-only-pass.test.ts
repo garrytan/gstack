@@ -143,6 +143,32 @@ describe('a notes-only /ship review pass (GST-430)', () => {
     }
   });
 
+  test('interactive --findings gate row with kept+reason stamps open at write time and hydrates cleanly without mismatch', () => {
+    const file = path.join(home, 'interactive-gate.jsonl');
+    fs.writeFileSync(file, JSON.stringify({
+      schema_version: 1, run: 'r-int', phase: 'review', voice: 'native', title: 'gate check',
+      fingerprint: 'lib/a.ts:1:gate-integrity', severity: 'CRITICAL', blocking: true,
+      gate: 'RH-15', gate_id: 'g-int-file', action: 'kept', reason: 'interactive attempt on derived file',
+    }) + '\n');
+    const intEnv = { ...process.env, GSTACK_HOME: home, GSTACK_SESSION_KIND: '', OPENCLAW_SESSION: '', GSTACK_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: 'cli', CODEX_CI: '', CI: '', GITHUB_ACTIONS: '' };
+    const token = spawnSync(BIN, ['--start', 'review'], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 }).stdout.trim();
+    const logged = spawnSync(BIN, [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }),
+      '--findings', file, '--finish', token,
+    ], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 });
+    expect(logged.status, logged.stderr).toBe(0);
+    const row = lastRow();
+    expect([row.status, row.findings_open, row.findings_resolved]).toEqual(['issues_open', 1, 0]);
+    const readOut = spawnSync(path.join(ROOT, 'bin', 'gstack-review-read'), [], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 });
+    expect(readOut.status, readOut.stderr).toBe(0);
+    const readRow = JSON.parse(readOut.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(readRow.findings_unread).toBeUndefined();
+    expect(readRow.findings_from).toBe(file);
+    expect(readRow.findings?.[0]).toMatchObject({ gate: 'RH-15', action: 'open' });
+    expect(readRow.findings?.[0]?.reason).toBeUndefined();
+    expect(readRow.review_freshness?.status).toBe('UNVERIFIED');
+  });
+
   test('isOpenFinding: fixed and auto-fixed are not open; noted and deferred only below the floor; skipped and missing actions are', () => {
     expect(['fixed', 'auto-fixed', 'deferred', 'noted', 'skipped', undefined].map(action => isOpenFinding({ action, blocking: false })))
       .toEqual([false, false, false, false, true, true]);
