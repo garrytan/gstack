@@ -216,6 +216,8 @@ export const MEMORY_INGEST_TYPES = [
   "transcript",
   "eureka",
   "learning",
+  "decision",
+  "checkpoint",
   "timeline",
   "ceo-plan",
   "design-doc",
@@ -283,20 +285,48 @@ export function federatedCuratedSourceId(env?: NodeJS.ProcessEnv): string | null
 }
 
 /** A source this installation maintains for its curated artifacts (the worktree or the state root). */
+function normalizeSourcePath(p: string): string {
+  let resolved = p;
+  try {
+    resolved = realpathSync(p);
+  } catch {
+    resolved = p;
+  }
+  resolved = resolved.replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = resolved.match(/^([A-Za-z]):(\/.*)?$/);
+  if (m) resolved = "/" + m[1].toLowerCase() + (m[2] ?? "");
+  return resolved;
+}
+
 function isArtifactsSourceRow(r: { local_path?: string | null }, env?: NodeJS.ProcessEnv): boolean {
-  const realOrSelf = (p: string): string => {
-    try {
-      return realpathSync(p);
-    } catch {
-      return p;
-    }
-  };
-  const home = (env ?? process.env).HOME || HOME;
+  const effectiveEnv = env ?? process.env;
+  const home = effectiveEnv.HOME || effectiveEnv.USERPROFILE || HOME;
+  const stateRoot = resolveStateRoot(effectiveEnv);
   const owned = new Set([
-    realOrSelf((env ?? process.env).GSTACK_BRAIN_WORKTREE || join(home, ".gstack-brain-worktree")),
-    realOrSelf(GSTACK_HOME),
+    normalizeSourcePath(effectiveEnv.GSTACK_BRAIN_WORKTREE || join(home, ".gstack-brain-worktree")),
+    normalizeSourcePath(stateRoot),
+    normalizeSourcePath(GSTACK_HOME),
   ]);
-  return !!r.local_path && owned.has(realOrSelf(r.local_path));
+  return !!r.local_path && owned.has(normalizeSourcePath(r.local_path));
+}
+
+function syncArtifactsSourceIfNeeded(
+  drain: { status?: unknown } | null,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  if (env.GSTACK_BRAIN_NO_SYNC === "1") return;
+  const status = typeof drain?.status === "string" ? drain.status : null;
+  if (status && ["error", "blocked", "push_failed", "unknown"].includes(status)) return;
+  const raw = execGbrainJson(["sources", "list", "--json"], { baseEnv: env, timeout: 10_000 });
+  if (raw === null) return;
+  const explicit = env.GSTACK_BRAIN_SOURCE_ID;
+  const row = parseSourcesList(raw).find((r) => (explicit ? r.id === explicit : isArtifactsSourceRow(r, env)));
+  if (!row?.id) return;
+  if (row.page_count !== 0 && status !== "ok") return;
+  const r = spawnGbrain(["sync", "--source", row.id], { baseEnv: env, timeout: 120_000, announce: false });
+  if (r.status !== 0 && row.local_path && /unknown.*--source|unrecognized.*--source/i.test((r.stderr || "") + (r.stdout || ""))) {
+    spawnGbrain(["sync", "--repo", row.local_path], { baseEnv: env, timeout: 120_000, announce: false });
+  }
 }
 
 /**
@@ -2184,11 +2214,12 @@ function runBrainSyncPush(args: CliArgs): StageResult {
     ? ["ignore", "ignore", "ignore"]
     : ["ignore", "inherit", "inherit"];
 
-  spawnSync(discover.cmd, discover.argv, { stdio, timeout: 60 * 1000, shell: discover.shell });
+  const syncEnv = buildGbrainEnv({ announce: false });
+  spawnSync(discover.cmd, discover.argv, { stdio, timeout: 60 * 1000, shell: discover.shell, env: syncEnv });
   const statusPath = join(GSTACK_HOME, ".brain-sync-status.json");
   const statusStamp = () => (existsSync(statusPath) ? `${statSync(statusPath).mtimeMs}:${readFileSync(statusPath, "utf-8")}` : null);
   const before = statusStamp();
-  const result = spawnSync(once.cmd, once.argv, { stdio, timeout: 60 * 1000, shell: once.shell });
+  const result = spawnSync(once.cmd, once.argv, { stdio, timeout: 60 * 1000, shell: once.shell, env: syncEnv });
 
   if (result.status !== 0) {
     return { name: "brain-sync", ran: true, ok: false, duration_ms: Date.now() - t0, summary: `gstack-brain-sync exited ${result.status}` };
@@ -2202,6 +2233,7 @@ function runBrainSyncPush(args: CliArgs): StageResult {
       drain = { status: "unknown", message: `${statusPath} is unreadable` };
     }
   }
+  syncArtifactsSourceIfNeeded(drain);
   return { name: "brain-sync", ran: true, duration_ms: Date.now() - t0, ...brainSyncStageVerdict(drain) };
 }
 

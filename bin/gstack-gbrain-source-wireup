@@ -12,7 +12,7 @@
 #   gstack-gbrain-source-wireup --uninstall [--source-id <id>]
 #                               [--database-url <url>]
 #   gstack-gbrain-source-wireup --probe
-#   gstack-gbrain-source-wireup --advance-only   # daily unattended worktree advance (#2516)
+#   gstack-gbrain-source-wireup --advance-only [--sync]  # daily unattended worktree advance (#2516)
 #   gstack-gbrain-source-wireup --check-target   # read-only: could an earlier run have hit the wrong brain? (#4325)
 #   gstack-gbrain-source-wireup --help
 #
@@ -76,6 +76,7 @@ take_drain_lock() {
 MODE="wireup"
 STRICT=0
 NO_PULL=0
+ADVANCE_SYNC=0
 SOURCE_ID=""
 DATABASE_URL_ARG=""
 
@@ -84,6 +85,7 @@ while [ $# -gt 0 ]; do
     --uninstall)     MODE="uninstall"; shift ;;
     --probe)         MODE="probe"; shift ;;
     --advance-only)  MODE="advance-only"; shift ;;
+    --sync)          ADVANCE_SYNC=1; shift ;;
     --check-target)  MODE="check-target"; shift ;;
     --strict)        STRICT=1; shift ;;
     --no-pull)       NO_PULL=1; shift ;;
@@ -246,6 +248,33 @@ source_local_path() {
     | tr -d '[:space:]'
 }
 
+# Normalize paths across symlinks (macOS /var -> /private/var) and Windows
+# native (C:\... or C:/...) vs MSYS (/c/...) formats for equality/prefix checks.
+normalize_path_for_compare() {
+  local p="$1"
+  [ -n "$p" ] || { printf '\n'; return 0; }
+  if [ -d "$p" ]; then
+    p=$(cd "$p" 2>/dev/null && pwd -P || echo "$p")
+  fi
+  p="${p//\\//}"
+  case "$p" in
+    [A-Za-z]:/*)
+      local drv="${p%%:*}"
+      drv=$(printf '%s' "$drv" | tr '[:upper:]' '[:lower:]')
+      p="/${drv}${p#?:}"
+      ;;
+    [A-Za-z]:)
+      local drv="${p%%:*}"
+      drv=$(printf '%s' "$drv" | tr '[:upper:]' '[:lower:]')
+      p="/${drv}"
+      ;;
+  esac
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s\n' "$p"
+}
+
 # Returns 0 if source with id exists at expected path. 1 if exists but path differs. 2 if absent.
 # Hard-fails (exits non-zero via die) if the JSON reader is unavailable: we
 # could not then tell "absent" from "missing tool" and would falsely re-add an
@@ -260,10 +289,40 @@ check_source_state() {
   if [ -z "$existing_path" ]; then
     return 2
   fi
-  if [ "$existing_path" = "$WORKTREE" ]; then
+  if [ "$(normalize_path_for_compare "$existing_path")" = "$(normalize_path_for_compare "$WORKTREE")" ]; then
     return 0
   fi
   return 1
+}
+
+sync_advanced_worktree() {
+  [ "$ADVANCE_SYNC" = "1" ] || return 0
+  [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
+  gbrain_version_ok || return 0
+  local id
+  id=$(derive_source_id 2>/dev/null) || return 0
+  [ -n "$id" ] || return 0
+  local sstate=2
+  set +e
+  check_source_state "$id"
+  sstate=$?
+  set -e
+  [ "$sstate" = "0" ] || [ "$sstate" = "1" ] || return 0
+  local sync_out sync_redacted sync_cwd
+  sync_cwd="$GSTACK_HOME"
+  [ -d "$sync_cwd" ] || sync_cwd="${TMPDIR:-/tmp}"
+  local -a sync_cmd
+  if ( cd "$sync_cwd" && gbrain sync --help 2>/dev/null ) | grep -q -- '--source'; then
+    sync_cmd=(gbrain sync --source "$id")
+  else
+    sync_cmd=(gbrain sync --repo "$WORKTREE")
+  fi
+  if sync_out=$(cd "$sync_cwd" && "${sync_cmd[@]}" 2>&1); then
+    echo "$sync_out" | tail -3 | prefix
+  else
+    sync_redacted=$(echo "$sync_out" | tail -5 | sed -E 's#postgres(ql)?://[^[:space:]]+#postgres://***REDACTED***#g')
+    warn "advance-only: gbrain sync failed for $id (continuing): $sync_redacted"
+  fi
 }
 
 # ---- modes ----
@@ -378,15 +437,17 @@ do_wireup() {
   # id. `--source` support is probed first (the documented floor is gbrain >=
   # 0.18.0 and nothing proves the flag exists there): an older gbrain keeps the
   # wrong-but-working --repo call with an upgrade warning, never a hard failure.
-  local sync_out sync_redacted
+  local sync_out sync_redacted sync_cwd
+  sync_cwd="$GSTACK_HOME"
+  [ -d "$sync_cwd" ] || sync_cwd="${TMPDIR:-/tmp}"
   local -a sync_cmd
-  if gbrain sync --help 2>/dev/null | grep -q -- '--source'; then
+  if ( cd "$sync_cwd" && gbrain sync --help 2>/dev/null ) | grep -q -- '--source'; then
     sync_cmd=(gbrain sync --source "$id")
   else
     warn "this gbrain's sync lacks --source; falling back to 'sync --repo' (upgrade gbrain so the sync targets source $id directly — #2662)"
     sync_cmd=(gbrain sync --repo "$WORKTREE")
   fi
-  sync_out=$("${sync_cmd[@]}" 2>&1) || {
+  sync_out=$(cd "$sync_cwd" && "${sync_cmd[@]}" 2>&1) || {
     # Redact any postgres:// URLs from the error message in case gbrain logged
     # a connection error containing the full DSN with password. The user sees
     # "***REDACTED***" instead of credentials in their stderr or any log.
@@ -418,9 +479,8 @@ do_advance_only() {
   # repo must never be advanced/detached.
   local gitdir home_git
   gitdir=$(git -C "$WORKTREE" rev-parse --absolute-git-dir 2>/dev/null || echo "")
-  # Physical path for the comparison: rev-parse returns resolved paths, while
-  # $GSTACK_HOME may reach the same place through a symlink (macOS /var/folders).
-  home_git=$(cd "$GSTACK_HOME/.git" 2>/dev/null && pwd -P || echo "$GSTACK_HOME/.git")
+  gitdir=$(normalize_path_for_compare "$gitdir")
+  home_git=$(normalize_path_for_compare "$GSTACK_HOME/.git")
   case "$gitdir" in
     "$home_git/worktrees/"*) : ;;
     *) warn "advance-only: $WORKTREE is not a worktree of $GSTACK_HOME (gitdir: ${gitdir:-unreadable}); refusing"; exit 0 ;;
@@ -439,6 +499,7 @@ do_advance_only() {
   fi
   if ( cd "$WORKTREE" && git checkout --detach "$sha" 2>&1 | prefix; exit "${PIPESTATUS[0]}" ); then
     echo "advance-only: advanced $WORKTREE to $sha"
+    sync_advanced_worktree
   else
     warn "advance-only: could not advance $WORKTREE to $sha; NOT force-resetting on the unattended path. Run gstack-gbrain-source-wireup to repair."
     exit 1

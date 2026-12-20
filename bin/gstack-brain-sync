@@ -1894,7 +1894,7 @@ advance_brain_worktree() {
   last=$(cat "$stamp" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $(( now - last )) -ge 86400 ] || return 0
-  "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only 1>&2 || rc=$?
+  "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only --sync 1>&2 || rc=$?
   if [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ]; then
     rm -f "$stamp" 2>/dev/null || true
     return 0
