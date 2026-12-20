@@ -11,7 +11,7 @@ import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outsid
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { resolveStateRoot } from './state-root';
 import { thisRunOwner } from './ship-run-record';
 
@@ -30,6 +30,22 @@ export function reviewFindingsDirForToken(stateRoot: string, token: string): str
 function isPathContainedIn(rootDir: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function canonicalOrResolved(dir: string): string {
+  try { return realpathSync(dir); } catch { return path.resolve(dir); }
+}
+
+/** Walk up from `dir` to its git checkout/worktree root so subdirectory callers match bindReview's GSTACK_REVIEW_REPO root. */
+function resolveCheckoutRoot(dir: string): string {
+  let cur = canonicalOrResolved(dir);
+  let prev = '';
+  while (cur && cur !== prev) {
+    if (existsSync(path.join(cur, '.git'))) return cur;
+    prev = cur;
+    cur = path.dirname(cur);
+  }
+  return dir;
 }
 
 export type FindingsPathValidationResult =
@@ -51,7 +67,8 @@ export function validateAuthoritativeFindingsPath(
   if (!rawFp) return { ok: false, reason: 'findings_file_invalid', filePath: '' };
   const isAbs = path.isAbsolute(rawFp);
   const filePath = isAbs ? path.resolve(rawFp) : path.resolve(resolveBase || cwd, rawFp);
-  const rawRoots = isAbs ? [stateRoot, cwd, os.tmpdir()].filter(Boolean) : (cwd ? [cwd] : []);
+  const checkoutRoot = cwd ? resolveCheckoutRoot(cwd) : '';
+  const rawRoots = isAbs ? [stateRoot, checkoutRoot, cwd, os.tmpdir()].filter(Boolean) : [checkoutRoot, cwd].filter(Boolean);
   const allowedRoots = [...new Set(rawRoots.flatMap((r) => { try { return [r, realpathSync(r)]; } catch { return [r]; } }))];
   if (!allowedRoots.some((r) => isPathContainedIn(r, filePath))) {
     return { ok: false, reason: 'findings_file_escapes_roots', filePath };
@@ -288,7 +305,14 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   }), { mode: 0o600, flag: 'wx' });
   const explicitStateRoot = env.GSTACK_REVIEW_STATE_ROOT?.trim();
   const provisionRoot = explicitStateRoot || (resolveStateRoot(env) !== resolveStateRoot({}) ? resolveStateRoot(env) : '');
-  if (provisionRoot && env.GSTACK_REVIEW_DIR && isPathContainedIn(provisionRoot, env.GSTACK_REVIEW_DIR)) {
+  const reviewDir = env.GSTACK_REVIEW_DIR?.trim() ?? '';
+  const reviewDirInsideProvisionRoot = Boolean(
+    provisionRoot && reviewDir && (
+      isPathContainedIn(provisionRoot, reviewDir) ||
+      isPathContainedIn(canonicalOrResolved(provisionRoot), canonicalOrResolved(reviewDir))
+    ),
+  );
+  if (reviewDirInsideProvisionRoot) {
     const runsParent = path.join(provisionRoot, 'review-runs');
     let safeRunsParent = true;
     try { safeRunsParent = !lstatSync(runsParent).isSymbolicLink(); } catch { /* ENOENT is expected on first run */ }
@@ -367,12 +391,36 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * severity + disposition/action). A claimed value that disagrees rejects the
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
-export function deriveFromFindings(
+function parseFindingsJsonlBuffer(
+  buf: Buffer,
+  fileLabel: string,
+): { rows: Record<string, any>[]; error?: { path: string; message: string } } {
+  const rows: Record<string, any>[] = [];
+  const lines = buf.toString('utf8').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === '') return { rows: [], error: { path: `${fileLabel}:${i + 1}`, message: 'blank line inside a JSONL file' } };
+    try {
+      const parsed = JSON.parse(line);
+      if (!record(parsed)) throw new Error('not an object');
+      rows.push(parsed);
+    } catch (e: any) {
+      return {
+        rows: [],
+        error: { path: `${fileLabel}:${i + 1}`, message: i === lines.length - 1 ? `malformed tail: ${e.message}` : e.message },
+      };
+    }
+  }
+  return { rows };
+}
+
+function deriveWithRows(
   rec: Record<string, any>,
   findingsPath: string,
   sessionKind?: string,
   opts?: { stateRoot?: string; cwd?: string; resolveBase?: string; token?: string },
-): Record<string, any> {
+): { rec: Record<string, any>; rows: Record<string, any>[] } {
   const stateRoot = opts?.stateRoot ?? resolveStateRoot(process.env);
   const cwd = opts?.cwd ?? process.cwd();
   const rawFp = findingsPath.trim();
@@ -386,37 +434,61 @@ export function deriveFromFindings(
     const suggestedDir = hasTokenDir
       ? reviewFindingsDirForToken(stateRoot, opts!.token!)
       : (stateRoot ? path.join(stateRoot, 'review-runs') : '<GSTACK_STATE_ROOT>/review-runs');
-    const dirNote = hasTokenDir ? `the provisioned directory ${suggestedDir}` : `${suggestedDir}/<run>/`;
+    const dirNote = hasTokenDir
+      ? (existsSync(suggestedDir) ? `the provisioned directory ${suggestedDir}` : suggestedDir)
+      : `${suggestedDir}/<run>/`;
+    const shipDirHint = rec.via === 'ship'
+      ? ` (for /ship runs, keep the entire --run directory under ${stateRoot || '<GSTACK_STATE_ROOT>'}, e.g. ${stateRoot ? path.join(stateRoot, 'ship-runs', '<run>') : '<GSTACK_STATE_ROOT>/ship-runs/<run>'}, so --findings stays inside both --run and allowed roots)`
+      : '';
     throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine(
       'review-log',
       'ARTIFACT_PATH_ESCAPE',
-      `${findingsPath} (${checked.reason}): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes inside GSTACK_STATE_ROOT (${stateRoot || '<unset>'}), the repo checkout (${cwd}), or tmpdir (${os.tmpdir()}); place per-run findings under ${dirNote} and retry --finish with the same token`,
+      `${findingsPath} (${checked.reason}): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes inside GSTACK_STATE_ROOT (${stateRoot || '<unset>'}), the repo checkout (${cwd}), or tmpdir (${os.tmpdir()}); place per-run findings under ${dirNote}${shipDirHint} and retry --finish with the same token`,
     ));
   }
-  let read;
-  try { read = readJsonl(checked.realPath); }
-  catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
-  if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
-  validateFindingLedgerIds(read.rows, rec);
-  stampGateFindings(read.rows, sessionKind);
-  const derived = deriveReviewStatus(read.rows);
+  let rawBuf: Buffer;
+  let fd: number | undefined;
+  try {
+    fd = openSync(checked.realPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) {
+      throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine(
+        'review-log',
+        'ARTIFACT_PATH_ESCAPE',
+        `${findingsPath} (findings_file_symlink_or_oversize): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes`,
+      ));
+    }
+    rawBuf = readFileSync(fd);
+  } catch (e: any) {
+    if (e instanceof ReviewLogError) throw e;
+    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`));
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+  }
+  const parsed = parseFindingsJsonlBuffer(rawBuf, checked.realPath);
+  if (parsed.error) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${parsed.error.path}: ${parsed.error.message}`));
+  validateFindingLedgerIds(parsed.rows, rec);
+  stampGateFindings(parsed.rows, sessionKind);
+  const derived = deriveReviewStatus(parsed.rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
     .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  const findingsSha = createHash('sha256').update(readFileSync(checked.realPath)).digest('hex');
-  return { ...rec, ...derived, status_source: 'derived', findings_file: checked.filePath, findings_sha256: findingsSha };
+  const findingsSha = createHash('sha256').update(rawBuf).digest('hex');
+  return {
+    rec: { ...rec, ...derived, status_source: 'derived', findings_file: checked.filePath, findings_sha256: findingsSha },
+    rows: parsed.rows,
+  };
 }
 
-function deriveWithRows(
+export function deriveFromFindings(
   rec: Record<string, any>,
   findingsPath: string,
   sessionKind?: string,
   opts?: { stateRoot?: string; cwd?: string; resolveBase?: string; token?: string },
-): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  const out = deriveFromFindings(rec, findingsPath, sessionKind, opts);
-  return { rec: out, rows: readJsonl(out.findings_file).rows };
+): Record<string, any> {
+  return deriveWithRows(rec, findingsPath, sessionKind, opts).rec;
 }
 
 /** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */

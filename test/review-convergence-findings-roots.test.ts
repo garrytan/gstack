@@ -6,7 +6,9 @@ import * as path from "node:path";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 import {
   bindReview,
+  captureReviewStart,
   deriveFromFindings,
+  MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES,
   reviewFindingsDirForToken,
   ReviewLogError,
   validateAuthoritativeFindingsPath,
@@ -236,6 +238,9 @@ describe("shared write/read findings_file containment contract", () => {
         const relOutside = path.relative(fx.repoDir, outsideFile);
         const relToState = path.relative(fx.repoDir, inState);
         const viaDirEscape = path.join(dirEscape, "escaped.jsonl");
+        const oversizeFile = path.join(fx.stateRunDir, "oversize.jsonl");
+        fs.writeFileSync(oversizeFile, "", "utf8");
+        fs.truncateSync(oversizeFile, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES + 1);
 
         // Relative CLI path resolving into stateRoot is persisted as absolute and readable at convergence
         const derivedFromRel = deriveFromFindings({ skill: "review" }, relToState, "unattended", {
@@ -260,6 +265,8 @@ describe("shared write/read findings_file containment contract", () => {
           ["relative path escaping all allowed roots", relOutside, "findings_file_escapes_roots"],
           ["directory symlink escaping stateRoot", viaDirEscape, "findings_file_escapes_roots"],
           ["direct file symlink inside stateRoot", fileLink, "findings_file_symlink_or_oversize"],
+          ["directory path inside stateRoot", fx.stateRunDir, "findings_file_symlink_or_oversize"],
+          ["oversize file >8 MiB inside stateRoot", oversizeFile, "findings_file_symlink_or_oversize"],
         ] as const) {
           expect(validateAuthoritativeFindingsPath(candidate, fx.stateRoot, fx.repoDir), label).toMatchObject({
             ok: false,
@@ -537,10 +544,29 @@ describe("shared write/read findings_file containment contract", () => {
       expect(ok.status, ok.stderr).toBe(0);
       expect(fx.startsFiles()).toEqual([]);
 
-      const ship = runFreshShipRead(fx.repoDir, fx.env);
-      expect(ship.directOk).toBe(true);
-      expect(ship.evidenceValid).toBe(true);
-      expect(ship.freshnessStatus).toBe("CURRENT");
+      // Fresh-process ship read succeeds from BOTH repo root AND the subdirectory
+      for (const readCwd of [fx.repoDir, subDir]) {
+        const ship = runFreshShipRead(readCwd, fx.env);
+        expect(ship.directOk).toBe(true);
+        expect(ship.evidenceValid).toBe(true);
+        expect(ship.freshnessStatus).toBe("CURRENT");
+      }
+
+      // /ship ARTIFACT_PATH_ESCAPE error guides callers to keep --run inside GSTACK_STATE_ROOT
+      let shipErr = "";
+      withEnv({ TMPDIR: fx.tmpDir, TMP: fx.tmpDir, TEMP: fx.tmpDir }, () => {
+        try {
+          deriveFromFindings({ skill: "review", via: "ship" }, escapedTarget, "unattended", {
+            stateRoot: fx.stateRoot,
+            cwd: fx.repoDir,
+            token,
+          });
+        } catch (e: any) {
+          shipErr = e.message;
+        }
+      });
+      expect(shipErr).toContain("(ARTIFACT_PATH_ESCAPE)");
+      expect(shipErr).toContain("keep the entire --run directory under");
     } finally {
       fx.cleanup();
     }
@@ -555,6 +581,19 @@ describe("shared write/read findings_file containment contract", () => {
       const token = res.stdout.trim();
       expect(token).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
       expect(fs.existsSync(path.join(fx.outsideDir, token))).toBe(false);
+
+      // Direct captureReviewStart with GSTACK_REVIEW_DIR outside provisionRoot must not create review-runs/<token>
+      const isolatedState = path.join(fx.root, "isolated-state");
+      fs.mkdirSync(isolatedState, { recursive: true });
+      const tokenOutside = captureReviewStart("review", {
+        HOME: fx.homeDir,
+        GSTACK_REVIEW_STATE_ROOT: isolatedState,
+        GSTACK_REVIEW_DIR: fx.outsideDir,
+        GSTACK_REVIEW_REPO: fx.repoDir,
+        GSTACK_REVIEW_BRANCH: "feat/isolated",
+        GSTACK_STAMP_WTREE: "a".repeat(64),
+      });
+      expect(fs.existsSync(reviewFindingsDirForToken(isolatedState, tokenOutside))).toBe(false);
     } finally {
       fx.cleanup();
     }
