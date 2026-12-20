@@ -710,7 +710,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       } else {
         baseRecords.push({
           id: `review-log:${commitFull.slice(0, 12)}:${row.pass ?? row.skill ?? 'x'}:${stopRowTime(row) || rowAt}`,
-          round_kind: (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped' || row.review_scope === 'fix-range') ? 'scoped' : 'full',
+          round_kind: (row.scope === 'scoped' || row.scope === 'fix-range' || row.review_scope === 'scoped' || row.review_scope === 'fix-range' || isFixRangeRow || (typeof row.fix_base === 'string' && row.fix_base.trim().length > 0)) ? 'scoped' : 'full',
           source: 'review-log',
           ...(isFixRangeRow ? { fix_range: true as const } : {}),
           ...(isVoiceRow && typeof row.skill === 'string' ? { log_skill: row.skill } : {}),
@@ -798,6 +798,25 @@ export function isStandaloneVoiceRow(r: BranchReviewRound): boolean {
       (typeof r.log_skill === 'string' && STANDALONE_VOICE_SKILL_IDS.has(r.log_skill))
       || (typeof r.pass_id === 'string' && STANDALONE_VOICE_SKILL_IDS.has(r.pass_id))
     )),
+  );
+}
+
+/** True when a round record is a full substantive review pass eligible to supersede earlier blockers or stops. */
+function isFullSupersedingRound(r: BranchReviewRound): boolean {
+  return !isStandaloneVoiceRow(r) && !r.fix_range && r.round_kind !== 'scoped';
+}
+
+/** True when a raw review-log JSONL row is scoped, fix-range, or standalone-voice and must not supersede full-round blockers. */
+function isNonSupersedingReviewLogRow(row: Record<string, any>): boolean {
+  return Boolean(
+    row.scope === 'scoped'
+    || row.scope === 'fix-range'
+    || row.review_scope === 'scoped'
+    || row.review_scope === 'fix-range'
+    || row.round_kind === 'scoped'
+    || (typeof row.fix_base === 'string' && row.fix_base.trim().length > 0)
+    || row.review_binding?.state === 'fix-range'
+    || (typeof row.skill === 'string' && STANDALONE_VOICE_SKILL_IDS.has(row.skill)),
   );
 }
 
@@ -1297,7 +1316,7 @@ export function readBranchRoundSummary(
   const blockerCandidates = new Set<string>();
   let hasLineageUnlocated = false;
   const supersedesPrior = (prior: BranchReviewRound, later: BranchReviewRound): boolean => {
-    if (later.unlocated_blocking || isStandaloneVoiceRow(later) || later.fix_range || later.round_kind === 'scoped') return false;
+    if (later.unlocated_blocking || !isFullSupersedingRound(later)) return false;
     const isStrictClean = later.status === 'clean' && !later.blocking_open.some(b => b && b !== '?::');
     const isFullSubstantive = later.status === 'clean' || later.status === 'issues_found';
     if (!isStrictClean && !isFullSubstantive) return false;
@@ -1323,6 +1342,7 @@ export function readBranchRoundSummary(
     if (!isAuthoritativeForChannel(stop, env)) continue;
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     const clearedLater = latestCompleted
+      && isFullSupersedingRound(latestCompleted)
       && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
       && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
@@ -1668,7 +1688,7 @@ function evaluateRuledEditsAt(
   for (const rc of rangeCommits) {
     for (const b of readVoiceOpenBlockersAt(summary.review_log, rc, c => resolveCommit(cwd, c, ''), fCtx, env)) reviewedBlockers.add(b);
     const recsAtC = summary.records.filter(r => isAuthoritativeForChannel(r, env) && r.head === rc.head && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'));
-    const lastCleanIdx = recsAtC.findLastIndex(r => !r.voices_only && isCleanWithoutOpen(r));
+    const lastCleanIdx = recsAtC.findLastIndex(r => isFullSupersedingRound(r) && isCleanWithoutOpen(r));
     const postCleanAtC = recsAtC.slice(Math.max(0, lastCleanIdx + 1));
     for (const r of postCleanAtC) {
       for (const b of r.blocking_open) if (b && b !== '?::') reviewedBlockers.add(b);
@@ -1683,7 +1703,7 @@ function evaluateRuledEditsAt(
   for (const stop of summary.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     if (stop.head !== reviewed.head && stop.tree !== reviewed.tree) continue;
-    const clearedLater = isCleanWithoutOpen(reviewed)
+    const clearedLater = isFullSupersedingRound(reviewed) && isCleanWithoutOpen(reviewed)
       && Date.parse(reviewed.completed_at ?? reviewed.started_at) >= Date.parse(stop.at);
     if (!clearedLater) for (const b of stop.unresolved_blockers) if (b && b !== '?::') reviewedBlockers.add(b);
   }
@@ -3469,7 +3489,7 @@ export function unresolvedCapStopAt(
     const latestStop = permanentStop ?? sameRevStops.at(-1);
     const latestIsPermanent = Boolean(permanentStop);
     const cleanAfterStop = !latestIsPermanent && Boolean(latestStop) && summary.records.some(
-      r => isAuthoritativeForChannel(r, env) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
+      r => isAuthoritativeForChannel(r, env) && isFullSupersedingRound(r) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop!.at),
     );
     if (latestStop && !cleanAfterStop) {
@@ -4027,8 +4047,9 @@ export function foldAuthoritativeReviewLogBlockers(
       else anonOpen = true;
     }
     const rawStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-    const isClean = !unreadable && !anonOpen && openIds.length === 0 && (rawStatus === 'clean' || rawStatus === 'passed') && row.completed !== false;
-    const isFullDirty = !unreadable && !anonOpen && rawStatus === 'issues_found' && row.round_kind !== 'scoped';
+    const canSupersede = !isNonSupersedingReviewLogRow(row);
+    const isClean = canSupersede && !unreadable && !anonOpen && openIds.length === 0 && (rawStatus === 'clean' || rawStatus === 'passed') && row.completed !== false;
+    const isFullDirty = canSupersede && !unreadable && !anonOpen && rawStatus === 'issues_found';
     evaluated.push({
       head: resolved,
       clean: isClean,
@@ -4041,7 +4062,7 @@ export function foldAuthoritativeReviewLogBlockers(
   }
 
   const openSet = new Set<string>();
-  const allGateIds = new Set<string>();
+  const allGateIds = new Set<string>(opts.preBranch?.gate_blocker_ids ?? []);
   let unlocated = Boolean(opts.preBranch?.unlocated_blocking);
   let unreadableFindings = false;
   const supersedes = (prior: RowEval, later: RowEval) => {

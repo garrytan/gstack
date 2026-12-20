@@ -24,7 +24,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { nextStep, planReview, SCOPED_RANGE_LINES, type History, type PlanInput } from '../lib/review-depth';
-import { evaluateDispatchGate, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, recordDispatchedRound } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, recordDispatchedRound } from '../lib/branch-review-rounds';
+import { bindReview } from '../lib/review-evidence';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
 
@@ -1535,4 +1536,155 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       expect(p2Rec!.merge_base).not.toBe(c1.head);
     });
   }, 30_000);
+
+  test('base-sha & scoped-supersede regression 1: bindReview strips caller-supplied base_sha so spoofed review-log rows cannot bypass base-policy escalation', () => {
+    const fx = makeRepo('feat/spoof-base-sha');
+    const unitStartDir = path.join(fx.stateRoot, 'unit-review', '.review-starts');
+    fs.mkdirSync(unitStartDir, { recursive: true });
+    const unitTok = '11111111-1111-4111-8111-111111111111';
+    fs.writeFileSync(path.join(unitStartDir, `${unitTok}.json`), JSON.stringify({
+      skill: 'review', repo: fx.dir, branch: 'feat/spoof-base-sha', wtree: 'a'.repeat(40), started_at: new Date().toISOString(),
+    }));
+    const unitBound = bindReview(
+      {
+        skill: 'review', via: 'ship', pass: 1, status: 'clean', review_scope: 'frozen',
+        completed: true, converged: true, findings: [], base_sha: 'b'.repeat(40),
+      },
+      unitTok,
+      { GSTACK_REVIEW_DIR: path.join(fx.stateRoot, 'unit-review'), GSTACK_REVIEW_REPO: fx.dir, GSTACK_REVIEW_BRANCH: 'feat/spoof-base-sha', GSTACK_STAMP_WTREE: 'a'.repeat(40) },
+    );
+    expect(unitBound.base_sha).toBeUndefined();
+
+    // End-to-end: main initially excludes src/formatter.ts; legacy Pass 1 has no base_sha;
+    // origin/main then drops the exclusion and adds src/formatter.ts to review.risk_paths.
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['src/formatter.ts'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: add review_exclude_paths']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/spoof-base-sha']);
+    fx.git(['merge', '-q', '--no-edit', 'main']);
+
+    const c1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: c1.head, tree: c1.tree, status: 'clean', voices: true }]);
+    // Remove base_sha to simulate a legacy pre-upgrade round.
+    const sumBefore = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    const ledBefore = readBranchRoundLedger(sumBefore.file, sumBefore.branch, sumBefore.slug);
+    for (const r of ledBefore.rounds) delete r.base_sha;
+    fs.writeFileSync(sumBefore.file, JSON.stringify(ledBefore, null, 2));
+
+    // Advance origin/main tightening policy.
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review: { risk_paths: ['src/formatter.ts'] },
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: tighten ship policy']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    const newOriginMain = fx.git(['rev-parse', 'origin/main']);
+    fx.git(['checkout', '-q', 'feat/spoof-base-sha']);
+
+    // Standalone gstack-review-log --start / --finish attempts to spoof base_sha=origin/main.
+    const startRes = fx.runLog(['--start', 'review']);
+    expect(startRes.status).toBe(0);
+    const tok = startRes.stdout.trim();
+    expect(tok).toMatch(/^[0-9a-f-]{36}$/);
+    const finRes = fx.runLog([
+      '--finish', tok,
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 1, status: 'clean', review_scope: 'frozen',
+        completed: true, converged: true, issues_found: 0, critical: 0, findings: [],
+        base_sha: newOriginMain,
+      }),
+    ]);
+    expect(finRes.status).toBe(0);
+
+    const logLines = fs.readFileSync(sumBefore.review_log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const latestRow = logLines.at(-1);
+    expect(latestRow?.base_sha).toBeUndefined();
+
+    const plan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(plan.next.step).toBe('full');
+  }, 60_000);
+
+  test('base-sha & scoped-supersede regression 2: foldAuthoritativeReviewLogBlockers and stop-clearing guards preserve full-round gate blockers across clean scoped rows and non-gate rulings', () => {
+    const fx = makeRepo('feat/scoped-stop-preserve');
+    const c1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const c2 = fx.commitFile('src/formatter.ts', bigModule('export const tweak = 1;'), 'fix: tiny tweak');
+    const gateFp = 'src/formatter.ts:12:security-guard';
+
+    // Record a regular non-gate ruled_note (must NOT close a protected gate finding).
+    const ruleRes = fx.runApprovals([
+      'rule',
+      '--finding', gateFp,
+      '--head', c2.head,
+      '--reason', 'non-gate ruling must not clear a gate finding',
+      '--by', 'Repo Owner',
+      '--words', 'Accept as regular note only',
+      '--owner-ref', 'TEST-6:1',
+    ]);
+    expect(ruleRes.status).toBe(0);
+
+    const t1 = new Date(Date.now() - 60_000).toISOString();
+    const t2 = new Date(Date.now() - 30_000).toISOString();
+    const fullGateRow = {
+      skill: 'review', via: 'ship', timestamp: t1, pass: 1, status: 'issues_found', review_scope: 'frozen',
+      completed: true, converged: false, commit: c1.head.slice(0, 7), commit_full: c1.head, tree: c1.tree, wtree: c1.tree, dirty: false,
+      issues_found: 1, critical: 1,
+      findings: [{
+        fingerprint: gateFp, path: 'src/formatter.ts', line: 12, category: 'security-guard',
+        severity: 'CRITICAL', action: 'open', gate: true, gate_id: 'security-guard',
+        summary: 'protected gate violation',
+      }],
+      review_binding: { state: 'incomplete', started_at: t1, start_wtree: c1.tree, end_wtree: c1.tree },
+    };
+    const cleanScopedRow = {
+      skill: 'review', via: 'ship', timestamp: t2, pass: 2, status: 'clean', scope: 'scoped', review_scope: 'frozen',
+      completed: true, converged: true, commit: c2.head.slice(0, 7), commit_full: c2.head, tree: c2.tree, wtree: c2.tree, dirty: false,
+      issues_found: 0, critical: 0, findings: [],
+      review_binding: { state: 'verified', started_at: t2, start_wtree: c2.tree, end_wtree: c2.tree },
+    };
+
+    const s0 = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(s0.file), { recursive: true });
+    fs.mkdirSync(path.dirname(s0.review_log), { recursive: true });
+    fs.writeFileSync(s0.review_log, [JSON.stringify(fullGateRow), JSON.stringify(cleanScopedRow)].join('\n') + '\n');
+    const preBranch = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    expect(preBranch.gate_blocker_ids).toContain(gateFp);
+
+    // 1. foldAuthoritativeReviewLogBlockers with preBranch AND without preBranch MUST keep gateFp open.
+    const foldedWithPre = foldAuthoritativeReviewLogBlockers([fullGateRow, cleanScopedRow], {
+      cwd: fx.dir, head: c2.head, base: 'main', env: fx.env, preBranch, shipViaOnly: true,
+    });
+    expect(foldedWithPre.open).toContain(gateFp);
+
+    const foldedNoPre = foldAuthoritativeReviewLogBlockers([fullGateRow, cleanScopedRow], {
+      cwd: fx.dir, head: c2.head, base: 'main', env: fx.env, preBranch: null, shipViaOnly: true,
+    });
+    expect(foldedNoPre.open).toContain(gateFp);
+
+    // 2. Stop-clearing guard in readBranchRoundSummary: a stop with unresolved gate blocker followed by
+    //    a later clean scoped round on the same head MUST NOT wipe the stop's unresolved blocker.
+    const led = readBranchRoundLedger(s0.file, s0.branch, s0.slug);
+    const tStop = new Date(Date.now() - 20_000).toISOString();
+    const tScopedLater = new Date(Date.now() - 10_000).toISOString();
+    led.rounds = [{
+      id: `dispatch:${c2.head.slice(0, 12)}:${c2.tree.slice(0, 12)}:2:scoped`,
+      round_kind: 'scoped', source: 'dispatch', run: 'run-stop', pass_id: 'p2',
+      head: c2.head, tree: c2.tree, wtree: c2.tree, base: 'main',
+      started_at: tScopedLater, completed_at: tScopedLater, status: 'clean', blocking_open: [], evidence_paths: [],
+    }];
+    led.stops = [{
+      at: tStop, source: 'stop', head: c2.head, tree: c2.tree,
+      rounds: 1, cap: 2, reason: 'open gate blocker', unresolved_blockers: [gateFp], evidence_paths: [],
+    }];
+    fs.writeFileSync(s0.file, JSON.stringify(led, null, 2));
+    const afterStopSum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    expect(afterStopSum.unresolved_blockers).toContain(gateFp);
+  }, 60_000);
 });
