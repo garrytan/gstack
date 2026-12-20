@@ -14,10 +14,9 @@ import { types as utilTypes } from 'node:util';
 import type { Env } from './approval-record';
 import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
-import { isOpenFinding } from './headless-artifacts';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
-  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId,
+  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isOpenFinding,
   hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
@@ -177,9 +176,10 @@ export function hasUnlocatedVoiceBlocker(
     if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
     const blocks = findingBlocks(f);
     const crit = isRank4Severity(f.severity) || isRank4Severity(f.severity_tier);
-    const rawFid = blocks ? findingId(f) : '';
-    const fid = blocks ? (rawFid || `__idx:${idx}`) : '';
-    if (blocks) { seenAllBlocking.add(fid); if (crit) seenAllCrit.add(fid); } else { allNonBlocking += 1; }
+    const rawFid = findingId(f);
+    const fid = rawFid || `__idx:${idx}`;
+    if (crit) seenAllCrit.add(fid);
+    if (blocks) { seenAllBlocking.add(fid); } else { allNonBlocking += 1; }
     if (blocks ? isFindingOpenLocal(f, outsideDiff) : isOpenFinding(f)) {
       if (blocks) { if (!rawFid || rawFid === '?::') return true; seenOpenBlocking.add(fid); if (crit) seenOpenCrit.add(fid); } else { openNonBlocking += 1; }
     } else if (isDerived && blocks) {

@@ -719,3 +719,122 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
     });
   }
 });
+
+describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + verified interactive acceptance', () => {
+  const hardBlockCases: Array<{ name: string; fp: string; finding: Record<string, unknown>; sessionKind?: 'interactive' | 'unattended' }> = [
+    { name: 'catastrophic data-loss CRITICAL even with blocking:false and action:noted', fp: 'src/app.ts:1:data-loss', finding: { fingerprint: 'src/app.ts:1:data-loss', path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'data-loss' } },
+    { name: 'catastrophic security/intrusion CRITICAL even with blocking:false and action:noted', fp: 'src/app.ts:2:security', finding: { fingerprint: 'src/app.ts:2:security', path: 'src/app.ts', line: 2, severity: 'CRITICAL', blocking: false, action: 'noted', category: 'security' } },
+    { name: 'explicit one_way:true HIGH finding even with blocking:false and action:noted', fp: 'src/app.ts:3:schema-drop', finding: { fingerprint: 'src/app.ts:3:schema-drop', path: 'src/app.ts', line: 3, severity: 'HIGH', blocking: false, action: 'noted', one_way: true } },
+    { name: 'bare interactive kept without reason logged via real gstack-review-log', fp: 'src/app.ts:4:gate-integrity', finding: { fingerprint: 'src/app.ts:4:gate-integrity', path: 'src/app.ts', line: 4, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-bare', action: 'kept' }, sessionKind: 'interactive' },
+    { name: 'unattended kept with reason logged via real gstack-review-log cannot self-certify', fp: 'src/app.ts:5:gate-integrity', finding: { fingerprint: 'src/app.ts:5:gate-integrity', path: 'src/app.ts', line: 5, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-unatt', actor: 'interactive', action: 'kept', reason: 'attempted unattended bypass' }, sessionKind: 'unattended' },
+    { name: 'boolean gate:true with interactive kept+reason logged via real gstack-review-log', fp: 'src/app.ts:6:gate-integrity', finding: { fingerprint: 'src/app.ts:6:gate-integrity', path: 'src/app.ts', line: 6, severity: 'CRITICAL', blocking: true, gate: true, gate_id: 'g-bool', action: 'kept', reason: 'attempted bool bypass' }, sessionKind: 'interactive' },
+  ];
+
+  for (const tc of hardBlockCases) {
+    test('Outcome 1 (HARD BLOCK): ' + tc.name, () => {
+      const p = setupRepo('e2e-hard-block-');
+      if (tc.sessionKind) {
+        const extraEnv: Record<string, string> = tc.sessionKind === 'interactive'
+          ? { GSTACK_SESSION_KIND: 'interactive', CODEX_CI: '', CI: '', CLAUDE_CODE_ENTRYPOINT: '' }
+          : { GSTACK_SESSION_KIND: 'unattended' };
+        const start = runBin(p.repo, 'gstack-review-log', ['--start', 'review'], extraEnv);
+        expect(start.status, tc.name + ': start ' + start.err).toBe(EXIT.ok);
+        const logged = runBin(p.repo, 'gstack-review-log', [
+          JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [tc.finding] }),
+          '--finish', start.out.trim(),
+        ], extraEnv);
+        expect(logged.status, tc.name + ': log ' + logged.err).toBe(EXIT.ok);
+      } else {
+        writeLog(p, [makeReviewRow(p, { status: 'clean', issues_found: 0, critical: 0, findings: [tc.finding] })]);
+      }
+
+      const readOut = runBin(p.repo, 'gstack-review-read', []).out;
+      const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+      expect(readRow.review_freshness?.status, tc.name + ': review-read').toBe('UNVERIFIED');
+      expect(readRow.nonblocking_notes ?? [], tc.name + ': not disguised as nonblocking note').not.toContain(tc.fp + ' (' + String(tc.finding.severity) + ', ' + String(tc.finding.action) + ')');
+
+      const r = runFourSurfaces(p);
+      expect(r.planNoRangeJson.next.step, tc.name + ': plan no-range').toBe('stop');
+      expect(r.planNoRangeJson.next.reason, tc.name + ': plan reason').toContain('OPEN_BLOCKERS_REMAIN');
+      expect(r.planWithRangeJson.next.step, tc.name + ': plan with-range').toBe('stop');
+      const openIds = (r.scopeJson?.open ?? []).map((x: any) => (typeof x === 'string' ? x : x.fingerprint ?? x.id));
+      expect(openIds, tc.name + ': scope open[]').toContain(tc.fp);
+      expect(r.writeReal.status, tc.name + ': receipt write real').toBe(EXIT.refused);
+      expect(r.writeForged.status, tc.name + ': receipt write forged').toBe(EXIT.refused);
+      expect(r.writeForged.err, tc.name + ': RECEIPT_BLOCKER_OPEN').toContain('RECEIPT_BLOCKER_OPEN');
+      expect(r.stop.out, tc.name + ': stop output').toContain(tc.fp);
+    });
+  }
+
+  test('Outcome 2a (SHIP WITH KNOWN ISSUES): ordinary reversible nonblocking CRITICAL note stays visible with no release veto across all 4 CLI surfaces + review-read', () => {
+    const p1 = setupRepo('e2e-ship-known-issues-');
+    const noteFp = 'src/app.ts:1:logic';
+    const noteFinding = { fingerprint: noteFp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: false, action: 'noted', locus: 'diff', kind: 'logic', raised_by: 'specialist-batched', reason: 'bounded reversible edge case tracked for follow-up' };
+    const start1 = runBin(p1.repo, 'gstack-review-log', ['--start', 'review']);
+    expect(start1.status, start1.err).toBe(EXIT.ok);
+    const log1 = runBin(p1.repo, 'gstack-review-log', [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [noteFinding] }),
+      '--finish', start1.out.trim(),
+    ]);
+    expect(log1.status, log1.err).toBe(EXIT.ok);
+
+    const read1 = JSON.parse(runBin(p1.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(read1.review_freshness?.status).toBe('CURRENT');
+    expect(read1.nonblocking_notes).toContain(noteFp + ' (CRITICAL, noted)');
+    expect(read1.findings.some((f: any) => f.fingerprint === noteFp && f.action === 'noted')).toBe(true);
+
+    const plan1 = runBin(p1.repo, 'gstack-review-plan', ['--base', 'main', '--pass', '1', '--last', 'full', '--json']);
+    expect(plan1.status, plan1.err).toBe(EXIT.ok);
+    expect(JSON.parse(plan1.out).next.step).toBe('done');
+
+    const loopFile1 = path.join(p1.repo.root, 'loop-known-issues.json');
+    const scope1 = runBin(p1.repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--no-ledger', '--out', loopFile1]);
+    expect(scope1.status, scope1.err).toBe(EXIT.ok);
+    const scope1Json = JSON.parse(fs.readFileSync(loopFile1, 'utf8'));
+    expect(scope1Json.blocking_found).toBe(0);
+    expect(scope1Json.noted).toBe(1);
+    expect(scope1Json.open).toBeUndefined();
+
+    const bodyFile1 = path.join(p1.repo.root, 'body-known-issues.md');
+    fs.writeFileSync(bodyFile1, '## Summary\n\nShips with visible authorized nonblocking note.\n');
+    const write1 = runBin(p1.repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loopFile1, '--body', bodyFile1]);
+    expect(write1.status, write1.out + write1.err).toBe(EXIT.ok);
+    const receipt1 = extractReceipt(write1.out).receipt;
+    expect(receipt1).toBeTruthy();
+    expect(receipt1!.review_loop).toMatchObject({ passes: 1, blocking_found: 0, noted: 1 });
+  });
+
+  test('Outcome 2b (VERIFIED INTERACTIVE ACCEPTANCE): verified interactive gate kept+reason clears all 4 CLI surfaces + review-read', () => {
+    const p2 = setupRepo('e2e-interactive-gate-');
+    const intEnv = { GSTACK_SESSION_KIND: 'interactive', CODEX_CI: '', CI: '', CLAUDE_CODE_ENTRYPOINT: '' };
+    const gateFp = 'src/app.ts:1:gate-integrity';
+    const start2 = runBin(p2.repo, 'gstack-review-log', ['--start', 'review'], intEnv);
+    expect(start2.status, start2.err).toBe(EXIT.ok);
+    const log2 = runBin(p2.repo, 'gstack-review-log', [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [{ fingerprint: gateFp, path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: true, gate: 'RH-15', gate_id: 'g-int-ok', action: 'kept', reason: 'verified timeout bump in interactive session' }] }),
+      '--finish', start2.out.trim(),
+    ], intEnv);
+    expect(log2.status, log2.err).toBe(EXIT.ok);
+
+    const read2 = JSON.parse(runBin(p2.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(read2.review_freshness?.status).toBe('CURRENT');
+    expect(read2.findings[0]).toMatchObject({ actor: 'interactive', action: 'kept', reason: 'verified timeout bump in interactive session' });
+
+    const plan2 = runBin(p2.repo, 'gstack-review-plan', ['--base', 'main', '--pass', '1', '--last', 'full', '--json']);
+    expect(plan2.status, plan2.err).toBe(EXIT.ok);
+    expect(JSON.parse(plan2.out).next.step).toBe('done');
+
+    const loopFile2 = path.join(p2.repo.root, 'loop-interactive-gate.json');
+    const scope2 = runBin(p2.repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--no-ledger', '--out', loopFile2]);
+    expect(scope2.status, scope2.err).toBe(EXIT.ok);
+    expect(JSON.parse(fs.readFileSync(loopFile2, 'utf8')).open).toBeUndefined();
+
+    const bodyFile2 = path.join(p2.repo.root, 'body-interactive-gate.md');
+    fs.writeFileSync(bodyFile2, '## Summary\n\nVerified interactive gate acceptance.\n');
+    const write2 = runBin(p2.repo, 'gstack-ship-receipt', ['write', '--pr', '42', '--base', 'main', '--session-kind', 'interactive', '--review-loop', '@' + loopFile2, '--body', bodyFile2]);
+    expect(write2.status, write2.out + write2.err).toBe(EXIT.ok);
+    const receipt2 = extractReceipt(write2.out).receipt;
+    expect(receipt2).toBeTruthy();
+    expect(receipt2!.review_loop).toMatchObject({ passes: 1 });
+  }, 60_000);
+});

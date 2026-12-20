@@ -2,16 +2,16 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import {
-  canonicalOrResolved, classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isEnforcedGateFinding,
+  canonicalOrResolved, classifyFindingState, deriveReviewStatus, findingBlocks, hasGateTag, hydrateRowFindings,
+  isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isOpenByAction, isOpenFinding,
   isPathContainedIn, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampGateFindings,
-  validateAuthoritativeFindingsPath, type FindingsPathValidationResult,
+  validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
 } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
 import * as os from 'node:os';
@@ -21,7 +21,7 @@ import { thisRunOwner } from './ship-run-record';
 
 export {
   isVerifiedOutsideDeferred, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, prOutsideDiffChecker,
-  stampGateFindings, validateAuthoritativeFindingsPath, type FindingsPathValidationResult,
+  stampGateFindings, validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
 };
 
 const REVIEW_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -574,7 +574,7 @@ export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) =>
   if (!record(f) || isApprovedGateDisp(f)) return false;
   const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: hasEmptyPrDiff });
   if (!cs.isOpen) return false;
-  if (cs.hasGate || cs.isReopened || cs.isReg || findingBlocks(f) || isCriticalFinding(f)) return true;
+  if (cs.hasGate || cs.isReopened || cs.isReg || findingBlocks(f)) return true;
   return typeof f.action === 'string' && f.action.trim().toLowerCase() === 'open';
 };
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
@@ -595,16 +595,10 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
   (hasGateTag(f) ? isEnforcedGateFinding(f) && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
-const isNonBlockingInformationalNote = (f: Record<string, any>) =>
-  typeof f.severity === 'string' && f.severity.toLowerCase() === 'informational' &&
-  (f.action === 'skipped' || f.action === 'noted') &&
-  f.blocking !== true && !hasGateTag(f) &&
-  f.disposition === undefined && f.status === undefined;
-
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   holdsOpen(f, hasEmptyPrDiff) ||
   (rec.status_source === 'derived' && record(f) && !isVerifiedOutsideDeferred(f, hasEmptyPrDiff) &&
-    isOpenFinding(f) && !isNonBlockingInformationalNote(f));
+    isOpenFinding(f) && !isAuthorizedNonBlockingNote(f));
 
 function withoutRuledNotes(
   rec: Record<string, any>,
@@ -696,7 +690,7 @@ export function rulingGap(
   const left = rec.findings.filter(f => !isRuled(f) && derivedStillOpen(rec, f, rowOutsideDiff))
     .map(f => !record(f) ? 'malformed finding' : `${f.fingerprint ?? 'unfingerprinted'} (${f.severity ?? 'unknown'}, ${f.action ?? 'no action'}${f.gate ? `; gate ${f.gate_id ?? 'with no gate_id'} needs a gate disposition, not a ruling` : ''})`);
   if (!left.length) return;
-  return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (a noted or deferred CRITICAL still counts as open)`;
+  return `${left.length} finding(s) still need an owner ruling at this head: ${left.slice(0, 10).join('; ')}${left.length > 10 ? `; +${left.length - 10} more` : ''} (deferred, unclassified, catastrophic/one-way, reopened, and protected-gate findings still count as open)`;
 }
 
 /**

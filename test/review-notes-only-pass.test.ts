@@ -58,7 +58,9 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       ['no action', pass([note(1, 'noted'), { fingerprint: 'lib/a.ts:9:testing', severity: 'CRITICAL' }])],
       ['incomplete', pass([note(1, 'noted')], { completed: false })],
       ['caller status over a stamped-open gate', pass([note(1, 'noted'), note(2, 'kept', { gate: 'RH1', gate_id: 'g', reason: 'r', severity: 'CRITICAL', status: 'resolved' })])],
-      ['critical noted', pass([note(1, 'noted'), note(2, 'noted', { severity: 'CRITICAL' })])],
+      ['catastrophic critical noted', pass([note(1, 'noted'), note(2, 'noted', { severity: 'CRITICAL', category: 'data-loss' })])],
+      ['one-way noted', pass([note(1, 'noted'), note(2, 'noted', { severity: 'HIGH', one_way: true })])],
+      ['critical noted without blocking:false', pass([note(1, 'noted'), note(2, 'noted', { severity: 'CRITICAL', blocking: undefined })])],
       ['blocking deferred', pass([note(1, 'noted'), note(2, 'deferred', { blocking: true, issue: null })])],
       ['counts beyond the findings', pass([note(1, 'noted')], { issues_found: 2, critical: 1 })],
       ['noted with no blocking field', pass([note(1, 'noted'), note(2, 'noted', { blocking: undefined })])],
@@ -100,11 +102,21 @@ describe('a notes-only /ship review pass (GST-430)', () => {
     expect(reviewFreshness(row([note(1, 'open', { gate: 'RH1' })]), w)?.status).toBe('UNVERIFIED');
     expect([note(1, 'skipped', { severity: 'CRITICAL' }), { fingerprint: 'lib/a.ts:2:x', severity: 'CRITICAL' }, note(1, 'mystery', { severity: 'CRITICAL' })]
       .map(f => reviewFreshness(row([f]), w)?.status)).toEqual(['UNVERIFIED', 'UNVERIFIED', 'UNVERIFIED']);
-    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    // Verified interactive acceptance (string gate + logger-stamped actor=interactive + non-empty reason) clears CURRENT;
+    // bare kept (no/blank reason), boolean gate:true, and unattended kept without verified approval stay UNVERIFIED.
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('CURRENT');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: '   ', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: true, reason: 'r', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'unattended', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
     expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'unattended', disposition: 'a-0123456789ab', severity: 'CRITICAL' })]), w)?.status).toBe('CURRENT');
+    // Authorized nonblocking CRITICAL note for ordinary reversible risk reads CURRENT; catastrophic/one-way stays UNVERIFIED
+    expect(reviewFreshness(row([note(1, 'noted', { severity: 'CRITICAL', blocking: false })]), w)?.status).toBe('CURRENT');
+    expect(reviewFreshness(row([note(1, 'noted', { severity: 'CRITICAL', blocking: false, category: 'data-loss' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'noted', { severity: 'HIGH', blocking: false, one_way: true })]), w)?.status).toBe('UNVERIFIED');
     const gate = (action: string) => note(1, action, { gate: 'RH1', reason: 'r', actor: 'interactive' });
     expect([gate('kept'), gate('restored'), note(1, 'skipped'), note(1, 'deferred', { blocking: undefined }), note(1, 'noted')]
-      .map(f => reviewFreshness(row([f]), w)?.status)).toEqual(['UNVERIFIED', 'CURRENT', 'CURRENT', 'CURRENT', 'CURRENT']);
+      .map(f => reviewFreshness(row([f]), w)?.status)).toEqual(['CURRENT', 'CURRENT', 'CURRENT', 'CURRENT', 'CURRENT']);
   });
 
   // Value: protects=a findings file cannot dispose of a gate finding the unattended logger must force open; catches=gate rows
