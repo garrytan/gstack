@@ -52,7 +52,7 @@ export interface RepairOptions extends RoundTripOptions {
 
 /** Why each class is never repaired automatically. */
 export const NOT_AUTO_REPAIRED: Record<Exclude<RoundTripClass, 'found' | 'wrong_source'>, string> = {
-  scope_too_narrow: 'the page is already in the memory source; copying it into the pinned code source would put memory into the repo',
+  scope_too_narrow: 'the page is already in the memory source; copying it into the pinned code source would mix memory into the code index',
   not_stored: 'no stored copy to repair from; save the page again',
   no_memory_source: 'there is no gstack memory source to copy into',
   gbrain_unavailable: 'gbrain did not answer',
