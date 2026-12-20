@@ -1,0 +1,1 @@
+- Add fail-closed HMAC-signed voice intake admission, domain-agnostic intent parsing with mid-note self-correction and single-turn clarification, and an offline-first STT adapter (`recorded` fixtures, 16kHz mono `ffmpeg` PCM transcoding, and opt-in isolated local ONNX Whisper bridge).

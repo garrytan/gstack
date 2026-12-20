@@ -322,7 +322,8 @@ describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)
     expect(p.status, p.stderr).toBe(0);
     expect(p.stdout).toContain("a fix followed the read-only final review: the lane's Captain decides (R51)");
     expect(p.stdout).toContain(`record that ruling once per changed path, a deleted path too and both paths of a rename (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): gstack-approvals rule --finding 'edit:src/a.ts' --head ${head} --reason '<why`);
-    expect(p.stdout).toContain("'src/a b.ts', 'src/old b.ts' cannot be ruled (a finding holds no whitespace), so a change there keeps the fix and runs /gstack-ship again");
+    expect(p.stdout).toContain("'src/a b.ts', 'src/old b.ts' cannot be ruled (a finding holds no whitespace)");
+    expect(p.stdout).not.toContain('runs /gstack-ship again');
     expect(p.stdout).not.toContain('a deletion (');
     const findings = [...p.stdout.split('\n').find(l => l.startsWith('NEXT: '))!.matchAll(/gstack-approvals rule --finding ('(?:[^']|'\\'')*') --head /g)].map(m => m[1]!);
     expect(findings).toHaveLength(3);

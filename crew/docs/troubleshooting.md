@@ -2840,7 +2840,7 @@ origin cannot be reached, from its local stable ref and release tags.
 ### `PUSH_REFUSED`
 
 **Meaning.** `gstack-ship-release push` stopped before `git push` ran and
-ended with `PUSH: failed reason=PUSH_REFUSED`: a usage error, HEAD on another
+ended with `PUSH: failed reason=PUSH_REFUSED`: an unattended session (`GSTACK_SESSION_KIND=unattended`), a usage error, HEAD on another
 branch than Step 1 saved, the unanswered one-time pre-push offer, open gate
 findings on a ready PR, sealed output, the early secrets scan, the pre-push
 guards, or a never-pushed branch name that is not plain words. Nothing was
@@ -4666,14 +4666,24 @@ when reading the branch round ledger throws. Once a PR is open,
 in `lib/pr-review-history.ts`), falling back to the branch ledger if history
 fails (or `first (history unavailable: …)` when neither has recorded rounds),
 where `read-only` is a historical PR-body route label only, not permission for
-a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`).
+a third automated review pass (still refused at dispatch with `PR_ROUND_CAP`
+without exact-HEAD owner authorization).
 
 **Fix.** Do not restart `/gstack-ship` with a fresh `--run` ID or edit files
 to bypass the cap: editing after review invalidates exact-revision clean credit
 without resetting round counts. Escalate to the lane's Captain or owner to
-decide whether to park or ship with explicit disposition. There are no round grants (GST-3562 part 4), so this
-never triggers an owner ask for another review round
-([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). An open non-gate blocking finding still needs a ruled note via
+decide whether to park, authorize one non-mutating read-only final verification
+review of the exact clean committed `HEAD`, or ship with explicit disposition.
+There are no round grants (GST-3562 part 4), so this never triggers an owner ask
+for another fix round
+([review-policy.md](../../docs/review-policy.md#rounds-per-pull-request)). When
+a clean committed `HEAD` qualifies for read-only verification and lacks only
+owner authorization, `HUMAN_DISPOSITION_REQUIRED` prints the exact command:
+`gstack-approvals add --ask "Authorize one read-only final verification review at <HEAD>" --scope "read_only_review <HEAD>" --words "<owner exact words>" --by "<owner>" --outcome approved`.
+That approval admits one non-mutating full review bound to that exact `HEAD`
+and clean working tree without resetting fix-round counts (no fix round follows
+it; dirty trees, wrong-HEAD approvals, `--by gstack`, same-head unruled
+blockers, and hard permanent stop locks still fail closed). An open non-gate blocking finding still needs a ruled note via
 `gstack-approvals rule` to ship (a gate finding carrying a `gate_id` is never
 closed by `rule` and requires `gstack-approvals gate` with the owner's words,
 [gate dispositions](../../docs/ship-policy.md#gate-dispositions)): the Captain

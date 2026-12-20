@@ -20,7 +20,7 @@ import {
 } from './helpers/skill-contract-fixture';
 
 const setupSrc = fs.readFileSync(path.join(ROOT, 'setup'), 'utf8');
-const settingsHookSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook'), 'utf8');
+const settingsHookSrc = fs.readFileSync(path.join(ROOT, 'bin', 'gstack-settings-hook-core.ts'), 'utf8');
 const gateFn = setupSrc.slice(setupSrc.indexOf('_skill_hook_gate() {'), setupSrc.indexOf('\n}\n', setupSrc.indexOf('_skill_hook_gate() {')) + 3);
 const bunPathFn = setupSrc.slice(setupSrc.indexOf('_bun_path() {'), setupSrc.indexOf('\n}\n', setupSrc.indexOf('_bun_path() {')) + 3);
 const gateTimeoutLine = setupSrc.match(/^SKILL_GATE_HOOK_TIMEOUT=.*$/m)?.[0] ?? 'echo "setup has no SKILL_GATE_HOOK_TIMEOUT line" >&2; exit 9';

@@ -72,11 +72,12 @@ describe('PR round cap', () => {
   //   grant; fails_when=the stop offers a grant that buys a fix round; seam=nextStep; no_claim=history's grant route
   // GST-2968 had the stop name the fix-check grant that answers its stop record; a grant recorded before GST-3562 still buys it for
   //   one release (test/round-cap-granted-stop.test.ts), but the stop no longer offers one.
-  test('the read-only stop offers ship-with-the-note, park, or keeping the fix for one more read-only full review, never a fix-check grant', () => {
+  test('the read-only stop offers ship-with-the-note or park, never restarting /gstack-ship or a fix-check grant', () => {
     for (const roundGrant of [undefined, 'a-000000000001']) {
       const stop = nextStep(h({ priorFull: 3, fullPasses: 1, last: 'full', fixedBlocking: true, roundGrant }), 'standard');
       expect(stop.step).toBe('stop');
-      expect(stop.reason).toContain("the lane's Captain decides (ship with the note, park, or keep the fix and run /gstack-ship again for one more read-only full review of the final head)");
+      expect(stop.reason).toContain("the lane's Captain decides (ship with the note, or park)");
+      expect(stop.reason).not.toContain('run /gstack-ship again');
       expect(stop.reason).not.toContain('fix-check grant');
       expect(stop.reason).not.toContain('does not buy a fix round');
     }

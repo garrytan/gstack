@@ -175,7 +175,7 @@ describe('design-lint sixth cycle: the waiver cells the state matrix named', () 
 
 describe('design-lint sixth cycle: the render cells the state matrix named', () => {
   const PAGE = HEAD + '</head><body><main><h1>t</h1><p class="faint">Body.</p><a href="#">Go</a></main></body></html>';
-  const SETUP = 1, FIRST = 2, FOCUS = 13;
+  const SETUP = 1, FIRST = 2, FOCUS = 14;
   const weak = { key: 'a', path: 'main>a', at: { tag: 'a', text: 'Go' }, bare: false, ratio: 1.2, ring: [1, 1, 1], pad: 2 };
   const claim = { rule: 'low-contrast', grade: 'fail', evidence: 'computed contrast 2.50:1 under the 4.5:1 threshold on p.faint (2.50:1)', probe: { path: 'main>p', fg: [120 / 255, 120 / 255, 120 / 255], threshold: 4.5 } };
   type Patch = (evals: Record<number, string>) => void;

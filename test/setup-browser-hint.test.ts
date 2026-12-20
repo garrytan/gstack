@@ -234,4 +234,22 @@ describe('setup: Chromium bootstrap summary is Aside-aware', () => {
     expect(absent).toContain(`Skills that need it: ${browser}.`);
     expect(summaryLists(absent)).toEqual({ aside, browser });
   });
+
+  test('new post-install failure codes surface accurately in _browser_hint and summary without unconditional sandbox advice', () => {
+    for (const reason of ['post-install-missing-libs', 'post-install-navigate', 'post-install-close', 'post-install-launch']) {
+      const hint = runHint({ aside: false, reason });
+      expect(hint).toContain('browser: none available');
+      expect(hint).toContain(reason);
+      const summary = runSummary({ aside: false, reason });
+      expect(summary).toContain(`Browser unavailable: Chromium bootstrap did not complete (${reason}).`);
+      expect(summary).not.toContain('GSTACK_CHROMIUM_NO_SANDBOX');
+      expect(summary).not.toContain('AppArmor');
+      if (reason !== 'post-install-missing-libs') {
+        expect(summary).not.toContain('Ubuntu');
+      }
+    }
+    const sandboxSummary = runSummary({ aside: false, reason: 'post-install-sandbox' });
+    expect(sandboxSummary).toContain('Browser unavailable: Chromium bootstrap did not complete (post-install-sandbox).');
+    expect(sandboxSummary).toContain('GSTACK_CHROMIUM_NO_SANDBOX=1');
+  });
 });

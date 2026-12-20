@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { canRevokeReads } from './helpers/fs-caps';
+import { gsResolveCallerPath } from '../bin/gstack-settings-hook-core';
 
 const hook = path.resolve(import.meta.dir, '../bin/gstack-settings-hook');
 let root: string;
@@ -297,5 +298,298 @@ describe('settings hook preserves the resolved settings target', () => {
       if (child.exitCode === null) child.kill();
       await finished;
     }
+  });
+
+  test('symlinked gstack-settings-hook resolves sibling runner, lock, and config helpers on mutations', () => {
+    const linkDir = path.join(root, 'symlink-bin');
+    fs.mkdirSync(linkDir, { recursive: true });
+    // Place decoy runner and gstack-lab-env.sh beside the symlink to prove the loop
+    // follows the symlink all the way to the target before sourcing any sibling helper.
+    const labMarker = path.join(root, 'decoy-lab-sourced');
+    fs.writeFileSync(path.join(linkDir, 'gstack-settings-hook-runner.ts'), 'throw new Error("decoy runner");\n');
+    fs.writeFileSync(
+      path.join(linkDir, 'gstack-lab-env.sh'),
+      `printf decoy > ${JSON.stringify(labMarker)}\ngstack_lab_active() { return 1; }\n`,
+    );
+    const hookLink = path.join(linkDir, 'gstack-settings-hook');
+    fs.symlinkSync(hook, hookLink);
+
+    const claudeSettings = path.join(root, '.claude', 'settings.json');
+    fs.mkdirSync(path.dirname(claudeSettings), { recursive: true });
+    fs.writeFileSync(claudeSettings, '{}\n');
+    const labRefused = spawnSync(
+      'bash',
+      [hookLink, 'add-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'],
+      { env: { ...env(claudeSettings), GSTACK_LAB_ACTIVE: '1' }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(labRefused.status, `labRefused stderr=${labRefused.stderr}`).toBe(3);
+    expect(fs.existsSync(labMarker)).toBe(false);
+
+    const add = spawnSync(
+      'bash',
+      [hookLink, 'add-event', '--event', 'Stop', '--command', '/x/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'],
+      { env: env(), encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(add.status, `stdout=${add.stdout}\nstderr=${add.stderr}`).toBe(0);
+    const afterAdd = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterAdd.hooks.Stop).toHaveLength(1);
+
+    // Seed a live plan-tune hook matching KNOWN_HOOKS['question-log-hook'] and opt out
+    // via gstack-config in GSTACK_STATE_ROOT; prune-stale --repoint must resolve sibling
+    // gstack-config from the symlink target dir, then repoint once opt-out is cleared.
+    const oldRoot = path.join(root, 'old-root');
+    const newRoot = path.join(root, 'new-root');
+    const liveHook = path.join(oldRoot, 'hosts/claude/hooks/question-log-hook');
+    const newHook = path.join(newRoot, 'hosts/claude/hooks/question-log-hook');
+    fs.mkdirSync(path.dirname(liveHook), { recursive: true });
+    fs.mkdirSync(path.dirname(newHook), { recursive: true });
+    fs.writeFileSync(liveHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(newHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const stateRoot = path.join(root, 'state');
+    fs.mkdirSync(stateRoot, { recursive: true });
+    fs.writeFileSync(path.join(stateRoot, 'config.yaml'), 'plan_tune_hooks: no\n');
+
+    const ptMatcher = '(AskUserQuestion|mcp__.*__AskUserQuestion)';
+    const ptAdd = spawnSync(
+      'bash',
+      [hookLink, 'add-event', '--event', 'PostToolUse', '--matcher', ptMatcher, '--command', liveHook, '--source', 'plan-tune-cathedral'],
+      { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(ptAdd.status, `stdout=${ptAdd.stdout}\nstderr=${ptAdd.stderr}`).toBe(0);
+
+    const pruneOptOut = spawnSync(
+      'bash',
+      [hookLink, 'prune-stale', '--repoint', newRoot],
+      { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(pruneOptOut.status, `stdout=${pruneOptOut.stdout}\nstderr=${pruneOptOut.stderr}`).toBe(0);
+    const afterOptOut = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterOptOut.hooks.PostToolUse[0].hooks[0].command).toBe(liveHook);
+
+    // Positive control: clearing the opt-out repoints the same hook to newHook.
+    fs.writeFileSync(path.join(stateRoot, 'config.yaml'), 'plan_tune_hooks: yes\n');
+    const pruneEnabled = spawnSync(
+      'bash',
+      [hookLink, 'prune-stale', '--repoint', newRoot],
+      { env: { ...env(), GSTACK_STATE_ROOT: stateRoot }, encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(pruneEnabled.status, `stdout=${pruneEnabled.stdout}\nstderr=${pruneEnabled.stderr}`).toBe(0);
+    const afterEnabled = JSON.parse(fs.readFileSync(target, 'utf8'));
+    expect(afterEnabled.hooks.PostToolUse[0].hooks[0].command).toBe(newHook);
+  });
+
+  test('relative symlink hop inside a symlinked directory resolves physically past decoy sibling bin', () => {
+    const realRoot = path.join(root, 'real');
+    const realBin = path.join(realRoot, 'bin');
+    const realSub = path.join(realRoot, 'sub');
+    fs.mkdirSync(realBin, { recursive: true });
+    fs.mkdirSync(realSub, { recursive: true });
+    for (const f of ['gstack-settings-hook', 'gstack-settings-hook-runner.ts', 'gstack-settings-hook-core.ts', 'gstack-lock.sh']) {
+      fs.copyFileSync(path.join(path.dirname(hook), f), path.join(realBin, f));
+    }
+    fs.chmodSync(path.join(realBin, 'gstack-settings-hook'), 0o755);
+    fs.symlinkSync('../bin/gstack-settings-hook', path.join(realSub, 'gstack-settings-hook'));
+
+    const aliasParent = path.join(root, 'a', 'b');
+    fs.mkdirSync(path.join(aliasParent, 'bin'), { recursive: true }); // decoy sibling bin without runner
+    fs.symlinkSync(realSub, path.join(aliasParent, 'sub'));
+
+    const r = spawnSync('bash', [path.join(aliasParent, 'sub', 'gstack-settings-hook'), 'list-sources'], {
+      env: env(),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(r.status, `stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
+
+    // Direct invocation traversing '..' across a symlinked directory (_sh_hops == 0)
+    // must still resolve _SH_BIN_DIR physically instead of landing in the decoy bin.
+    const dotdot = spawnSync('bash', [`${aliasParent}/sub/../bin/gstack-settings-hook`, 'list-sources'], {
+      env: env(),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(dotdot.status, `dotdot stdout=${dotdot.stdout}\nstderr=${dotdot.stderr}`).toBe(0);
+  });
+
+  test('symlinked cwd resolves relative settings, Codex config clash, trust-status, and prune-stale physically', () => {
+    const realParent = path.join(root, 'real-parent');
+    const realSub = path.join(realParent, 'sub');
+    const realSibling = path.join(realParent, 'sibling');
+    const decoySibling = path.join(root, 'sibling');
+    fs.mkdirSync(realSub, { recursive: true });
+    fs.mkdirSync(realSibling, { recursive: true });
+    fs.mkdirSync(decoySibling, { recursive: true });
+    const cwdLink = path.join(root, 'cwd-link');
+    fs.symlinkSync(realSub, cwdLink);
+
+    // Invoke via a subshell `cd -L` so bash's logical $PWD is cwdLink while physical pwd -P is realSub.
+    const runFromLogicalLink = (scriptArgs: string[], extraEnv: Record<string, string>) => {
+      const cleanEnv: NodeJS.ProcessEnv = { ...env() };
+      delete cleanEnv.CODEX_HOME;
+      delete cleanEnv.GSTACK_CODEX_CONFIG;
+      delete cleanEnv.GSTACK_HOOKS_FORMAT;
+      Object.assign(cleanEnv, extraEnv);
+      return spawnSync(
+        'bash',
+        ['-c', 'cd -L "$1" && shift && bash "$@"', '_', cwdLink, hook, ...scriptArgs],
+        { env: cleanEnv, encoding: 'utf8', timeout: 15_000 },
+      );
+    };
+
+    // 1. Relative settings path with '..' writes to real-parent/sibling, never decoy root/sibling.
+    const realSettings = path.join(realSibling, 'settings.json');
+    fs.writeFileSync(realSettings, '{}\n');
+    const liveRelHook = path.join(realSibling, 'hosts/claude/hooks/timeline-stop-hook');
+    fs.mkdirSync(path.dirname(liveRelHook), { recursive: true });
+    fs.writeFileSync(liveRelHook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const addRel = runFromLogicalLink(
+      ['ensure-event', '--event', 'Stop', '--command', '../sibling/hosts/claude/hooks/timeline-stop-hook', '--source', 'gstack-timeline-stop'],
+      { GSTACK_SETTINGS_FILE: '../sibling/settings.json' },
+    );
+    expect(addRel.status, `addRel stderr=${addRel.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(realSettings, 'utf8')).hooks.Stop).toHaveLength(1);
+    expect(fs.existsSync(path.join(decoySibling, 'settings.json'))).toBe(false);
+
+    // 2. prune-stale preserves the live relative hook resolved physically from realSub.
+    const pruneRel = runFromLogicalLink(['prune-stale'], { GSTACK_SETTINGS_FILE: '../sibling/settings.json' });
+    expect(pruneRel.status, `pruneRel stderr=${pruneRel.stderr}`).toBe(0);
+    expect(JSON.parse(fs.readFileSync(realSettings, 'utf8')).hooks.Stop).toHaveLength(1);
+
+    // 3. Codex clash detection resolves relative GSTACK_CODEX_CONFIG physically (exit 3, not fail-open exit 0).
+    const codexHooks = path.join(realSub, 'hooks.json');
+    const codexCmd = path.join(realSibling, 'hosts/codex/hooks/codex-skill-route-hook');
+    fs.writeFileSync(codexHooks, '{}\n');
+    fs.writeFileSync(
+      path.join(realSibling, 'config.toml'),
+      `[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = ${JSON.stringify(codexCmd)}\n`,
+    );
+    const clash = runFromLogicalLink(
+      ['ensure-event', '--event', 'UserPromptSubmit', '--command', codexCmd, '--source', 'gstack-skill-route'],
+      { GSTACK_HOOKS_FORMAT: 'codex', GSTACK_SETTINGS_FILE: './hooks.json', GSTACK_CODEX_CONFIG: '../sibling/config.toml' },
+    );
+    expect(clash.status, `clash stdout=${clash.stdout}\nstderr=${clash.stderr}`).toBe(3);
+
+    // 4. trust-status with CODEX_HOME unset keys on physical cwd path for './hooks.json'.
+    fs.writeFileSync(
+      codexHooks,
+      JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: codexCmd }] }] } }) + '\n',
+    );
+    fs.writeFileSync(
+      path.join(realSub, 'config.toml'),
+      `[hooks.state.${JSON.stringify(`${codexHooks}:user_prompt_submit:0:0`)}]\ntrusted_hash = "abc123"\n`,
+    );
+    const trust = runFromLogicalLink(
+      ['trust-status'],
+      { GSTACK_HOOKS_FORMAT: 'codex', GSTACK_SETTINGS_FILE: './hooks.json' },
+    );
+    expect(trust.status, `trust stderr=${trust.stderr}`).toBe(0);
+    expect(trust.stdout.trim()).toBe('gstack-skill-route\tUserPromptSubmit\ttrusted');
+  });
+
+  test('relative and absolute symlink/.. and trailing-slash paths preserve kernel semantics for Codex clash and prune-stale', () => {
+    const work = path.join(root, 'kernel-paths');
+    const nested = path.join(work, 'sub', 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    const dirlink = path.join(work, 'dirlink');
+    fs.symlinkSync(path.join('sub', 'nested'), dirlink);
+
+    // 1. Relative GSTACK_CODEX_CONFIG="dirlink/../config.toml" resolves physically to sub/config.toml
+    // (where a colliding gstack hook lives), NOT lexically to work/config.toml (which does not exist).
+    const codexHooks = path.join(work, 'hooks.json');
+    const codexCmd = path.join(work, 'hosts/codex/hooks/codex-skill-route-hook');
+    fs.writeFileSync(codexHooks, '{}\n');
+    fs.writeFileSync(
+      path.join(work, 'sub', 'config.toml'),
+      `[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = ${JSON.stringify(codexCmd)}\n`,
+    );
+    const cleanEnv: NodeJS.ProcessEnv = { ...env() };
+    delete cleanEnv.CODEX_HOME;
+    const clash = spawnSync(
+      'bash',
+      [hook, 'ensure-event', '--event', 'UserPromptSubmit', '--command', codexCmd, '--source', 'gstack-skill-route'],
+      {
+        cwd: work,
+        env: { ...cleanEnv, GSTACK_HOOKS_FORMAT: 'codex', GSTACK_SETTINGS_FILE: codexHooks, GSTACK_CODEX_CONFIG: 'dirlink/../config.toml' },
+        encoding: 'utf8',
+        timeout: 15_000,
+      },
+    );
+    expect(clash.status, `clash stdout=${clash.stdout}\nstderr=${clash.stderr}`).toBe(3);
+
+    // 2. prune-stale: physical-only live hook via dirlink/.. survives; lexical-only dead hook via dirlink/..
+    // and trailing-slash file path (ENOTDIR) are pruned for both relative and absolute commands.
+    const subLive = path.join(work, 'sub', 'hosts/claude/hooks/skill-route-hook');
+    const topLive = path.join(work, 'hosts/claude/hooks/timeline-stop-hook');
+    fs.mkdirSync(path.dirname(subLive), { recursive: true });
+    fs.mkdirSync(path.dirname(topLive), { recursive: true });
+    fs.writeFileSync(subLive, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(topLive, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const pruneSettings = path.join(work, 'settings.json');
+    const relPhysicalLive = 'dirlink/../hosts/claude/hooks/skill-route-hook';
+    const absPhysicalLive = `${work}/dirlink/../hosts/claude/hooks/skill-route-hook`;
+    const relLexicalOnly = 'dirlink/../hosts/claude/hooks/timeline-stop-hook';
+    const relTrailingSlash = 'hosts/claude/hooks/timeline-stop-hook/';
+    const absTrailingSlash = topLive + '/';
+    fs.writeFileSync(
+      pruneSettings,
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            { _gstack_source: 'gstack-skill-route', hooks: [{ type: 'command', command: relPhysicalLive }] },
+            { _gstack_source: 'gstack-skill-route', hooks: [{ type: 'command', command: absPhysicalLive }] },
+          ],
+          Stop: [
+            { _gstack_source: 'gstack-timeline-stop', hooks: [{ type: 'command', command: relLexicalOnly }] },
+            { _gstack_source: 'gstack-timeline-stop', hooks: [{ type: 'command', command: relTrailingSlash }] },
+            { _gstack_source: 'gstack-timeline-stop', hooks: [{ type: 'command', command: absTrailingSlash }] },
+          ],
+        },
+      }) + '\n',
+    );
+    const pruned = spawnSync('bash', [hook, 'prune-stale'], {
+      cwd: work,
+      env: { ...cleanEnv, GSTACK_SETTINGS_FILE: pruneSettings },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(pruned.status, `pruned stderr=${pruned.stderr}`).toBe(0);
+    const afterPrune = JSON.parse(fs.readFileSync(pruneSettings, 'utf8'));
+    expect(afterPrune.hooks.UserPromptSubmit).toHaveLength(2);
+    expect(afterPrune.hooks.Stop).toBeUndefined();
+  });
+
+  test('gsResolveCallerPath preserves Windows caller drive for root-relative and drive-relative paths without lexical collapse', () => {
+    expect(gsResolveCallerPath('\\codex\\config.toml', 'win32', 'D:\\work\\repo')).toBe('D:\\codex\\config.toml');
+    expect(gsResolveCallerPath('/codex/config.toml', 'win32', 'D:/work/repo')).toBe('D:/codex/config.toml');
+    expect(gsResolveCallerPath('\\codex\\config.toml', 'win32', '\\\\srv\\share\\dir')).toBe('\\\\srv\\share\\codex\\config.toml');
+    expect(gsResolveCallerPath('/d/codex/config.toml', 'win32', 'C:/work')).toBe('d:/codex/config.toml');
+    expect(gsResolveCallerPath('D:\\dirlink\\..\\config.toml/', 'win32', 'C:\\work')).toBe('D:\\dirlink\\..\\config.toml/');
+    expect(gsResolveCallerPath('d:dirlink\\..\\config.toml', 'win32', 'D:\\work\\repo')).toBe('D:\\work\\repo\\dirlink\\..\\config.toml');
+    expect(gsResolveCallerPath('E:sub\\config.toml', 'win32', 'D:\\work\\repo')).toBe('E:sub\\config.toml');
+    expect(gsResolveCallerPath('dirlink/../config.toml/', 'win32', '/d')).toBe('d:/dirlink/../config.toml/');
+    expect(gsResolveCallerPath('dirlink/../config.toml/', 'linux', '/tmp/work')).toBe('/tmp/work/dirlink/../config.toml/');
+    expect(gsResolveCallerPath('/abs/dirlink/../hook/', 'linux', '/tmp/work')).toBe('/abs/dirlink/../hook/');
+    expect(gsResolveCallerPath('', 'win32', 'D:\\work')).toBe('');
+    expect(gsResolveCallerPath('', 'linux', '/tmp/work')).toBe('');
+  });
+
+  test('gstack-settings-hook fails closed when symlink resolution cannot complete', () => {
+    const linkDir = path.join(root, 'unresolved-link');
+    const stubBin = path.join(root, 'stub-bin');
+    fs.mkdirSync(linkDir, { recursive: true });
+    fs.mkdirSync(stubBin, { recursive: true });
+    fs.writeFileSync(path.join(stubBin, 'readlink'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const hookLink = path.join(linkDir, 'gstack-settings-hook');
+    fs.symlinkSync(hook, hookLink);
+    const r = spawnSync('bash', [hookLink, 'list-sources'], {
+      env: { ...env(), PATH: `${stubBin}:${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('unable to resolve symlink');
   });
 });

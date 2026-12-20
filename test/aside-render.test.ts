@@ -14,9 +14,10 @@ import { spawnSync } from 'child_process';
 import {
   buildRenderScript, lengthToInches, paperInches, renderWithAside, RENDER_SENTINEL,
   resolveBrowseBin, browsePdfPayload, browseScreenshotArgs, renderWithBrowse, NO_BROWSER,
-  serveDir, pickEngine, SAFE_TMP_DIR, noBrowserHelp, NO_BROWSER_HELP,
+  serveDir, pickEngine, SAFE_TMP_DIR, MAX_INLINE_JS_CHARS, noBrowserHelp, NO_BROWSER_HELP,
   type RenderSpec, type RenderResult, type AsideProbe, type EngineChoice,
 } from '../lib/aside-render';
+import { validateReadPath } from '../browse/src/path-security';
 import { asideAvailable } from './helpers/aside-available';
 
 const LIVE_HTML = '<!doctype html><title>Live Probe</title><h1>Hello</h1><div id="done"></div><script>window.__v = "x".repeat(200000)</script>';
@@ -334,6 +335,17 @@ describe('aside-render: browse fallback — command builders (pure)', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('staged browse eval script paths under SAFE_TMP_DIR satisfy validateReadPath on every platform', () => {
+    const checkDir = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
+    const checkFile = path.join(checkDir, 'eval-0.js');
+    try {
+      fs.writeFileSync(checkFile, '1 + 1', 'utf8');
+      expect(() => validateReadPath(checkFile)).not.toThrow();
+    } finally {
+      fs.rmSync(checkDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('aside-render: live fallback render (needs a browse binary)', () => {
@@ -385,7 +397,7 @@ function writeFakeAside(binDir: string, opts: { version?: string; versionExit?: 
   return writeExecutable(path.join(binDir, 'aside'), `${log}case "$1" in\n  --version) ${versionCase} ;;\n  repl) ${opts.repl ?? ':'} ;;\n  *) echo "fake aside: unknown $1" >&2; exit 2 ;;\nesac\n`);
 }
 
-type BrowseCmd = 'newtab' | 'goto' | 'js' | 'pdf' | 'viewport' | 'screenshot' | 'closetab';
+type BrowseCmd = 'newtab' | 'goto' | 'js' | 'eval' | 'pdf' | 'viewport' | 'screenshot' | 'closetab';
 /** What a healthy daemon CLI does for each subcommand the renderer issues (after `cmd="$1"; shift`). */
 const BROWSE_DEFAULTS: Record<BrowseCmd, string> = {
   newtab: `echo '{"tabId":7}'`,
@@ -395,6 +407,12 @@ const BROWSE_DEFAULTS: Record<BrowseCmd, string> = {
     if [ -n "$out" ]; then printf 'fake-eval-bytes' > "$out"
     elif [ "$expr" = "document.title" ]; then echo "Fake Title"
     else echo true; fi`,
+  eval: `file="$1"; shift; out=""
+    while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; esac; shift; done
+    if [ ! -f "$file" ]; then echo "missing eval file: $file" >&2; exit 1; fi
+    cp "$file" "$LOG.eval-copy"
+    if [ -n "$out" ]; then printf 'fake-eval-file-bytes' > "$out"
+    else echo "Fake Eval File Result"; fi`,
   pdf: `cat "$2" >> "$LOG.payloads"; echo >> "$LOG.payloads"
     out=$(sed -n 's/.*"output":"\\([^"]*\\)".*/\\1/p' "$2")
     printf '%%PDF-1.4 fake-browse-pdf' > "$out"`,
@@ -912,6 +930,149 @@ describe.skipIf(!HERMETIC)('aside-render: renderWithBrowse — daemon CLI contra
     expect(r.evals).toEqual({});
     expect(readLines(log).some((l) => l.startsWith('js document.title'))).toBe(false);
     expect(readLines(log).at(-1)).toBe('closetab 7');
+  });
+
+  test('large eval expressions route through `browse eval <file>` in SAFE_TMP_DIR (passing validateReadPath) and clean up temp files on success and failure', async () => {
+    const atLimitExpr = '"' + 'a'.repeat(MAX_INLINE_JS_CHARS - 2) + '"';
+    const overLimitExpr = '"' + 'b'.repeat(MAX_INLINE_JS_CHARS - 1) + '"';
+    expect(atLimitExpr.length).toBe(MAX_INLINE_JS_CHARS);
+    expect(overLimitExpr.length).toBe(MAX_INLINE_JS_CHARS + 1);
+    const bigExpr = `(() => "${'x'.repeat(10_000)}")()`;
+    const evalCopy = `${log}.eval-copy`;
+    fs.rmSync(evalCopy, { force: true });
+
+    const b = fake({
+      eval: `file="$1"; shift; out=""
+        while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; esac; shift; done
+        if [ ! -f "$file" ]; then echo "missing eval file: $file" >&2; exit 1; fi
+        # Prove per-call cleanup ran before this call: only the active eval-*.js file may exist in workDir.
+        count=$(ls -1 "$(dirname "$file")"/eval-*.js 2>/dev/null | wc -l | tr -d ' ')
+        if [ "$count" != "1" ]; then echo "expected 1 eval script in workDir, found $count" >&2; exit 1; fi
+        printf '%s\n' "$file" >> "$LOG.eval-paths"
+        cp "$file" "$LOG.eval-copy"
+        if [ -n "$out" ]; then printf 'big-out-bytes' > "$out"
+        else echo "Big Inline Result"; fi`,
+    });
+    fs.rmSync(`${log}.eval-paths`, { force: true });
+    const outFile = path.join(outDir, 'big.txt');
+    const r = await renderCheckingCleanup({
+      file: doc,
+      steps: [
+        { kind: 'eval', expression: bigExpr },
+        { kind: 'eval', expression: bigExpr, out: outFile },
+        { kind: 'eval', expression: 'document.title' },
+        { kind: 'eval', expression: atLimitExpr },
+        { kind: 'eval', expression: overLimitExpr },
+      ],
+    }, b);
+    expectOk(r);
+    expect(r.evals).toEqual({ 0: 'Big Inline Result', 2: 'Fake Title', 3: 'true', 4: 'Big Inline Result' });
+    expect(fs.readFileSync(outFile, 'utf8')).toBe('big-out-bytes');
+    expect(fs.readFileSync(evalCopy, 'utf8')).toBe(overLimitExpr);
+
+    const lines = readLines(log);
+    const evalLines = lines.filter((l) => l.startsWith('eval '));
+    expect(evalLines).toHaveLength(3);
+    expect(evalLines[0]).toMatch(/^eval \S+\/eval-\d+\.js --tab-id 7$/);
+    expect(evalLines[1]).toMatch(/^eval \S+\/eval-\d+\.js --out \S+\/gstack-render-1\.txt --tab-id 7$/);
+    expect(evalLines[2]).toMatch(/^eval \S+\/eval-\d+\.js --tab-id 7$/);
+    expect(lines.some((l) => l.startsWith('js document.title --tab-id 7'))).toBe(true);
+    expect(lines.some((l) => l.startsWith(`js ${atLimitExpr} --tab-id 7`))).toBe(true);
+    expect(lines.some((l) => l.startsWith('js ') && l.includes('x'.repeat(100)))).toBe(false);
+    expect(lines.some((l) => l.startsWith('js ') && l.includes('b'.repeat(100)))).toBe(false);
+
+    const evalPaths = readLines(`${log}.eval-paths`);
+    expect(evalPaths).toHaveLength(3);
+    for (const p of evalPaths) {
+      expect(p.startsWith(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'))).toBe(true);
+      expect(fs.existsSync(p)).toBe(false);
+    }
+
+    // Failure path: temp script file and staging dir are still cleaned up and the tab is closed.
+    fs.rmSync(`${log}.eval-paths`, { force: true });
+    const failBin = fake({
+      eval: `printf '%s\n' "$1" >> "$LOG.eval-paths"; echo "JS execution blocked: cookies were imported for another origin" >&2; exit 1`,
+    });
+    const failed = await renderCheckingCleanup({ file: doc, steps: [{ kind: 'eval', expression: bigExpr }] }, failBin);
+    expect(failed.ok).toBe(false);
+    expect(failed.error!.startsWith('browse eval refused:')).toBe(true);
+    const failedPaths = readLines(`${log}.eval-paths`);
+    expect(failedPaths).toHaveLength(1);
+    expect(fs.existsSync(failedPaths[0])).toBe(false);
+    expect(readLines(log).at(-1)).toBe('closetab 7');
+  });
+
+  test('transient or persisting EBUSY cleanup errors on eval-*.js or workDir never reject renderWithBrowse or mask eval results/errors', async () => {
+    const bigExpr = `"${'z'.repeat(MAX_INLINE_JS_CHARS + 50)}"`;
+    const realRm = fs.rmSync;
+    const leakedDirs = new Set<string>();
+
+    try {
+    // Case 1: transient EBUSY on per-call eval-*.js only (workDir cleanup succeeds).
+    {
+      const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
+        if (/[\\/]eval-\d+\.js$/.test(String(p))) {
+          throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const r = await renderWithBrowse({ file: doc, steps: [{ kind: 'eval', expression: bigExpr }] }, fake({ eval: 'echo "Locked Script OK"' }));
+        expectOk(r);
+        expect(r.evals).toEqual({ 0: 'Locked Script OK' });
+        expect(r.stdout).toContain('eval script cleanup deferred: EBUSY: resource busy');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    // Case 2: persisting EBUSY on both eval-*.js and outer workDir — must still resolve with ok:true and result.
+    {
+      const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
+        const s = String(p);
+        if (s.includes('gstack-render-browse-')) {
+          if (!/[\\/]eval-\d+\.js$/.test(s)) leakedDirs.add(s);
+          throw Object.assign(new Error('EBUSY: dir locked'), { code: 'EBUSY' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const r = await renderWithBrowse({ file: doc, steps: [{ kind: 'eval', expression: bigExpr }] }, fake({ eval: 'echo "Persisted Lock OK"' }));
+        expectOk(r);
+        expect(r.evals).toEqual({ 0: 'Persisted Lock OK' });
+        expect(r.stdout).toContain('eval script cleanup deferred: EBUSY: dir locked');
+        expect(r.stdout).toContain('workDir cleanup failed: EBUSY: dir locked');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    // Case 3: failing eval + persisting EBUSY on workDir — must preserve the original browse eval error.
+    {
+      const spy = spyOn(fs, 'rmSync').mockImplementation((p, opts) => {
+        const s = String(p);
+        if (s.includes('gstack-render-browse-')) {
+          if (!/[\\/]eval-\d+\.js$/.test(s)) leakedDirs.add(s);
+          throw Object.assign(new Error('EPERM: dir locked'), { code: 'EPERM' });
+        }
+        return realRm(p, opts);
+      });
+      try {
+        const r = await renderWithBrowse(
+          { file: doc, steps: [{ kind: 'eval', expression: bigExpr }] },
+          fake({ eval: 'echo "JS execution blocked: cookies were imported for another origin" >&2; exit 1' }),
+        );
+        expect(r.ok).toBe(false);
+        expect(r.error!.startsWith('browse eval refused:')).toBe(true);
+        expect(r.stdout).toContain('workDir cleanup failed: EPERM: dir locked');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    } finally {
+      for (const d of leakedDirs) realRm(d, { recursive: true, force: true });
+    }
   });
 
   test('"JS execution blocked" from the daemon → the cookie-import explanation with the $B stop remedy; the console hook degrades quietly', async () => {

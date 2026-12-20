@@ -203,6 +203,52 @@ describe('design-lint render: the pure parts', () => {
     expect(engStdout.join('\n')).toContain('LINT_APP: verdict=incomplete code=UNREACHABLE');
     expect(engStdout.join('\n')).not.toContain('code=NO_BROWSER');
   });
+
+  test('layout measures include 1440px alongside the other mechanical widths and merge horizontal-scroll across all of them', async () => {
+    const { dir, file } = tmpPage('<!doctype html><main><h1>Hi</h1><p>Body.</p></main>');
+    try {
+      const seenWidths: number[] = [];
+      const r = await lintRender([file], {
+        cwd: dir,
+        run: async (spec) => {
+          const evals: Record<number, string> = { 1: '{"lost":[]}' };
+          spec.steps.forEach((step, idx) => {
+            if (idx < 2 || step.kind !== 'eval') return;
+            if (step.expression.includes('P.layout(')) {
+              seenWidths.push(step.width ?? -1);
+              evals[idx] = JSON.stringify([{ rule: 'horizontal-scroll', grade: 'fail', evidence: `overflow at ${step.width}` }]);
+            } else {
+              evals[idx] = '[]';
+            }
+          });
+          return { ok: true, engine: 'browse', outputs: [], evals, stdout: '' };
+        },
+      });
+      expect(seenWidths).toEqual([320, 375, 414, 768, 1024, 1280, 1440, 1920]);
+      expect(r.findings.filter((f) => f.rule === 'horizontal-scroll').map((f) => f.evidence)).toEqual([
+        '[320px] overflow at 320 (also at 375, 414, 768, 1024, 1280, 1440, 1920px)',
+      ]);
+
+      const only1440 = await lintRender([file], {
+        cwd: dir,
+        run: async (spec) => {
+          const evals: Record<number, string> = { 1: '{"lost":[]}' };
+          spec.steps.forEach((step, idx) => {
+            if (idx < 2 || step.kind !== 'eval') return;
+            evals[idx] = step.expression.includes('P.layout(') && step.width === 1440
+              ? JSON.stringify([{ rule: 'horizontal-scroll', grade: 'fail', evidence: '1440px breakpoint spills sideways' }])
+              : '[]';
+          });
+          return { ok: true, engine: 'browse', outputs: [], evals, stdout: '' };
+        },
+      });
+      expect(only1440.findings.filter((f) => f.rule === 'horizontal-scroll').map((f) => [f.grade, f.evidence])).toEqual([
+        ['blocks', '[1440px] 1440px breakpoint spills sideways'],
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('design-lint render: the eval viewport and URL targets on both engines', () => {
@@ -269,7 +315,7 @@ describe.skipIf(!hasBrowser)('design-lint render: the browser tier', () => {
     expect(r.findings.every((f) => f.source === 'render')).toBe(true);
     expect(r.of('horizontal-scroll').map((f) => [f.grade, f.line, f.evidence])).toEqual([['blocks', lineIn(html, 'class="wide"'), "[375px] div.wide runs 2057px past the 375px screen, hidden only by the page's clip"]]);
     const unclipped = await measure(html.replace('html, body { overflow-x: clip; }', ''));
-    expect(unclipped.of('horizontal-scroll').map((f) => [f.grade, f.evidence])).toEqual([['blocks', '[320px] the page scrolls sideways: it is 2432px wide in a 320px viewport (also at 375, 414, 768, 1024, 1280, 1920px)']]);
+    expect(unclipped.of('horizontal-scroll').map((f) => [f.grade, f.evidence])).toEqual([['blocks', '[320px] the page scrolls sideways: it is 2432px wide in a 320px viewport (also at 375, 414, 768, 1024, 1280, 1440, 1920…']]);
     const wraps = r.of('button-label-wraps');
     expect(wraps.map((f) => [f.grade, f.line])).toEqual([['blocks', lineIn(html, 'Book the complete walkthrough today')]]);
     expect(wraps[0].evidence).toMatch(/^\[320px\] control "Book the complete walkthrough to" wraps to \d lines \(a\.button\)$/);
