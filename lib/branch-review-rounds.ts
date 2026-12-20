@@ -2364,11 +2364,22 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     .at(-1);
   const lastCompletedIdx = lastCompletedRound ? authSummaryRecords.indexOf(lastCompletedRound) : -1;
   const cleanTail = lastCompletedIdx >= 0 ? authSummaryRecords.slice(lastCompletedIdx) : [];
+  const canCheckTailApprovals = cleanTail.some(r => r.status === 'issues_found' && r.ruled_certifiable === true)
+    && hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env);
+  let tailRuledCache: readonly RuledNote[] | null = null;
+  let tailGatedCache: readonly GateDisposition[] | null = null;
+  const isTailRoundRuled = (r: BranchReviewRound): boolean => {
+    if (!canCheckTailApprovals || r.status !== 'issues_found' || r.ruled_certifiable !== true) return false;
+    tailRuledCache ??= readRuledNotes(cwd, env, summary.branch);
+    tailGatedCache ??= readGateDispositions(cwd, env, summary.branch);
+    return isRuledDispositionedRound(cwd, r.head, r, tailRuledCache, tailGatedCache);
+  };
+  const lastRoundRuledClean = Boolean(lastCompletedRound && isTailRoundRuled(lastCompletedRound));
   const lastRoundClean = Boolean(
     lastCompletedRound
     && lastCompletedIdx >= 0
     && cleanTail.every(
-      r => r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0,
+      r => (r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0) || isTailRoundRuled(r),
     )
     && !authSummaryRecords.some(
       r => r.voices_only && r.head === lastCompletedRound.head && r.tree === lastCompletedRound.tree
@@ -2427,6 +2438,47 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         convergenceDecision: conv.decision,
         lines: conv.lines,
       };
+    }
+    const ruledPostConvBlockedReason = new Set([
+      'stop_retroactive_unlock_forbidden',
+      'material_scope_drift',
+      'objective_cost_ceiling_reached',
+      'objective_elapsed_time_ceiling_reached',
+      'unresolved_ancestor_blockers',
+      'anti_hindsight_violation',
+      'persisted_rollback_active',
+      'active_convergence_ceiling_reached',
+    ]);
+    if (
+      !conv.optedOut
+      && postConvergenceNewHead
+      && lastRoundRuledClean
+      && conv.decision
+      && conv.decision.gate_results.within_cost_ceiling
+      && conv.decision.gate_results.within_elapsed_ceiling
+      && conv.decision.gate_results.zero_scope_drift
+      && !conv.stopReasons.some(sr => ruledPostConvBlockedReason.has(sr))
+    ) {
+      const nextRuledRound = Math.max(summary.rounds + 1, summary.cap + 1);
+      const ruledGuard = checkActiveConvergenceGuard(cwd, env, {
+        summary, ledger, prBody: effPrBody,
+        isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
+        effectiveRound: nextRuledRound, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
+        extraRecords: buildRetryExtraRecords(retryable),
+      });
+      if (ruledGuard.allowed) {
+        return {
+          allowed: true,
+          mode: 'convergence-continue',
+          summary,
+          convergenceRound: nextRuledRound,
+          convergenceDecision: conv.decision,
+          lines: [
+            `CONVERGENCE_CONTINUE: branch=${summary.branch} round=${nextRuledRound} decision=post_convergence_new_head head=${rev.head.slice(0, 12)}`,
+            ...conv.lines,
+          ],
+        };
+      }
     }
     if (deferPlanVoicesToConv) {
       const hasConvStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
@@ -2965,7 +3017,7 @@ export function recordDispatchedRound(
     const idPrefix = isLabSession(env) ? 'lab:dispatch' : 'dispatch';
     const round: BranchReviewRound = {
       id: `${idPrefix}:${rev.head.slice(0, 12)}:${rev.tree.slice(0, 12)}:${ledger.rounds.length + 1}:${randomUUID().slice(0, 8)}`,
-      round_kind: 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
+      round_kind: opts.nextStep === 'scoped' ? 'scoped' : 'full', source: 'dispatch', ...(opts.voicesOnly ? { voices_only: true as const } : {}),
       ...(gate.mode === 'read-only-verify' ? { read_only: true as const, ...(readOnlyAuth ? { read_only_approval: readOnlyAuth.id } : {}) } : {}),
       ...(gate.mode === 'convergence-continue' && gate.convergenceRound ? { convergence_mode: true as const, convergence_round: gate.convergenceRound, ...(gate.convergenceApprovalId ? { convergence_r4_approval: gate.convergenceApprovalId } : {}) } : {}),
       ...(run ? { run } : {}), pass_id: opts.passId, out: outCanon, ledger: ledgerCanon, merged: mergedCanon,

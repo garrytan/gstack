@@ -337,7 +337,7 @@ function verifySnapshot(cwd: string, env: Env, stateRoot: string, slug: string, 
   const f = verifySnapshotFiles(env, stateRoot, slug, snap); if (!f.ok) return f;
   const sTree = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase(), sDiff = canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree), lDiff = snap.diff_digest_version !== 2 ? canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree, true) : null; return sTree && sTree === snap.tree && sDiff && sDiff === snap.diff_sha256 ? { ok: true } : (sTree && sTree === snap.tree && lDiff && lDiff === snap.diff_sha256 ? { ok: true, legacyDigest: true } : { ok: false, reason: 'snapshot_git_integrity_mismatch' });
 }
-function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string, baseRef: string) {
+export function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string, baseRef: string) {
   let nativeVoice = false, outsideVoice = false, findingsClosed = 0;
   const ls = isSafeUnderRoot(stateRoot, logAbs) ? lstatSafe(logAbs) : null;
   if (!ls?.exists || ls.stat.isSymbolicLink() || !ls.stat.isFile() || ls.stat.size > MAX_VOICE_LOG_BYTES) return { nativeVoice, outsideVoice, findingsClosed };
