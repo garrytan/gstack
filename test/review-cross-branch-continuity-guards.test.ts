@@ -227,6 +227,32 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       skill: 'review', status: 'clean', findings_open: 0,
       findings: [{ id: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'auto-fixed' }],
     })).toEqual([]);
+    // Open non-Critical gate/gate_id findings are unconditionally blocking (even with blocking:false/advisory:true)
+    const nonCritGateRow = {
+      skill: 'codex-review', status: 'clean', completed: true, converged: true,
+      findings: [{ id: 'src/g.ts:1:gate', gate: 'ci-gate', severity: 'HIGH', blocking: false, advisory: true, action: 'open' }],
+    };
+    expect(rowOpenBlockers(nonCritGateRow)).toEqual(['src/g.ts:1:gate']);
+    expect(hasBlockingOrUnlocatedVoiceRow(nonCritGateRow)).toBe(true);
+    expect(rowOpenBlockers({
+      skill: 'codex-review', status: 'clean', completed: true, converged: true,
+      findings: [{ id: 'src/g.ts:2:gate', gate_id: 'g-2', severity: 'MEDIUM', action: 'open' }],
+    })).toEqual(['src/g.ts:2:gate']);
+    expect(rowOpenBlockers({
+      skill: 'codex-review', status: 'clean', completed: true, converged: true,
+      findings: [{ id: 'src/g.ts:1:gate', gate: 'ci-gate', severity: 'HIGH', actor: 'interactive', action: 'restored' }],
+    })).toEqual([]);
+    // Duplicate finding identities cannot satisfy inflated blocker counts or findings_total
+    const dupFinding = { id: 'src/dup.ts:1:sec', fingerprint: 'src/dup.ts:1:sec', severity: 'CRITICAL', blocking: true, action: 'open' };
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_found', blocking_count: 2, findings: [dupFinding, { ...dupFinding }],
+    })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_found', critical: 2, findings: [dupFinding, { ...dupFinding }],
+    })).toBe(true);
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_found', findings_total: 2, informational: 1, findings: [dupFinding],
+    })).toBe(true);
 
     // 4. Derived outside-diff deferral vs claimed status: 'issues_open' outside-diff deferral
     expect(hasUnlocatedVoiceBlocker({
@@ -822,12 +848,44 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       expect(evRemote.active_holds.blocking_ship).toBe(true);
       const sumRemote = readBranchRoundSummary(fxOd.dir, fxOd.env, { branch: 'feat/outdiff-v2', head: v2Head, base: 'main' })!;
       expect(sumRemote.unresolved_blockers).toContain('src/auth.ts:1:sec');
+
+      // Stale refs/remotes/origin/main after removing origin remote MUST NOT drop an in-scope blocker vs local main
+      const fxStale = makeFixture('feat/stale-origin-v1');
+      fxStale.git('checkout', '-q', 'main');
+      const stM1 = fxStale.head();
+      fxStale.commitFile('src/stale.ts', 'export const s = 1;\n', 'feat: upstream change');
+      const stM2 = fxStale.head();
+      fxStale.git('push', '-q', 'origin', 'main');
+      fxStale.git('reset', '--hard', stM1);
+      fxStale.git('checkout', '-qb', 'feat/stale-origin-work', stM2);
+      fxStale.commitFile('src/work.ts', 'export const w = 1;\n', 'feat: work');
+      fxStale.git('remote', 'remove', 'origin');
+      fxStale.git('update-ref', 'refs/remotes/origin/main', stM2);
+      fxStale.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
+      const stSlug = branchRoundsPath(fxStale.dir, fxStale.env).slug;
+      fs.appendFileSync(path.join(fxStale.state, 'projects', stSlug, 'feat-stale-origin-work-reviews.jsonl'), JSON.stringify({
+        skill: 'codex-review', timestamp: new Date().toISOString(), via: 'ship', pass: 1,
+        status: 'clean', completed: true, converged: true,
+        findings: [{ id: 'src/stale.ts:1:sec', fingerprint: 'src/stale.ts:1:sec', path: 'src/stale.ts', severity: 'CRITICAL', blocking: true, action: 'deferred', locus: 'outside', scope: 'defer', summary: 'in-scope vs local main' }],
+        commit_full: fxStale.head(), commit: fxStale.head().slice(0, 7), tree: fxStale.tree(), wtree: fxStale.tree(),
+        review_binding: { state: 'verified', start_wtree: fxStale.tree(), end_wtree: fxStale.tree() },
+        outside_voice: true, outside_status: 'completed', outside_provider: 'anthropic',
+      }) + '\n');
+      expect(recordTaskSnapshot(fxStale.dir, fxStale.env, { taskId: 'TASK-STALE-ORIG', base: 'main' }).ok).toBe(true);
+      fxStale.git('checkout', '-qb', 'feat/stale-origin-v2');
+      expect(recordTaskBranchTransition(fxStale.dir, fxStale.env, { taskId: 'TASK-STALE-ORIG', fromBranch: 'feat/stale-origin-work', toBranch: 'feat/stale-origin-v2', base: 'main' }).ok).toBe(true);
+      const evStale = evaluateTaskContinuity(fxStale.dir, fxStale.env, { base: 'main' })!;
+      expect(evStale.carried_history?.outside_voice_covered).toBe(false);
+      expect(evStale.carried_history?.unresolved_blockers).toContain('src/stale.ts:1:sec');
+      // Non-branch base specs (HEAD, raw commit SHA) fail closed in resolveMergeBase
+      expect(evaluateTaskContinuity(fxStale.dir, fxStale.env, { base: 'HEAD' })?.status).toBe('ambiguous_fail_closed');
+      expect(evaluateTaskContinuity(fxStale.dir, fxStale.env, { base: fxStale.head() })?.status).toBe('ambiguous_fail_closed');
     }
 
-    // 8. Diff-config pins (diff.submodule=log, diff.context=1, diff.interHunkContext=5, diff.relative=true) from subdirectory
+    // 8. Diff-config pins (diff.submodule, diff.context, diff.interHunkContext, diff.suppressBlankEmpty, diff.indentHeuristic, diff.orderFile, diff.relative) from subdirectory
     {
       const fxCfg = makeFixture('feat/diff-cfg-v1');
-      fxCfg.commitFile('src/sub/cfg.ts', 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n', 'feat: cfg1');
+      fxCfg.commitFile('src/sub/cfg.ts', 'export const a = 1;\n\nexport const b = 2;\nexport const c = 3;\n', 'feat: cfg1');
       fxCfg.logReview({ pass: 1, status: 'clean', converged: true, base: 'main', findings: [] });
       expect(recordTaskSnapshot(fxCfg.dir, fxCfg.env, { taskId: 'TASK-DIFF-CFG', base: 'main' }).ok).toBe(true);
       fxCfg.git('checkout', '-qb', 'feat/diff-cfg-v2');
@@ -835,12 +893,17 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       fxCfg.git('config', 'diff.submodule', 'log');
       fxCfg.git('config', 'diff.context', '1');
       fxCfg.git('config', 'diff.interHunkContext', '5');
+      fxCfg.git('config', 'diff.suppressBlankEmpty', 'true');
+      fxCfg.git('config', 'diff.indentHeuristic', 'false');
+      fxCfg.git('config', 'diff.orderFile', '/nonexistent/gstack-orderfile');
       fxCfg.git('config', 'diff.relative', 'true');
       const evSubdir = evaluateTaskContinuity(path.join(fxCfg.dir, 'src'), fxCfg.env, { base: 'main' })!;
       expect(evSubdir.status).toBe('verified_unchanged');
       expect(evSubdir.exact_content_matches).toBe(true);
-      // Changed work from subdirectory with diff.relative=true still emits repo-relative changed_files
-      fxCfg.commitFile('src/sub/cfg.ts', 'export const a = 9;\nexport const b = 2;\nexport const c = 3;\n', 'feat: cfg2');
+      // Changed work from subdirectory with diff.relative=true and bad diff.orderFile still emits repo-relative changed_files
+      fxCfg.git('config', '--unset', 'diff.orderFile');
+      fxCfg.commitFile('src/sub/cfg.ts', 'export const a = 9;\n\nexport const b = 2;\nexport const c = 3;\n', 'feat: cfg2');
+      fxCfg.git('config', 'diff.orderFile', '/nonexistent/gstack-orderfile');
       const evSubdirChg = evaluateTaskContinuity(path.join(fxCfg.dir, 'src'), fxCfg.env, { base: 'main' })!;
       expect(evSubdirChg.status).toBe('verified_changed');
       expect(evSubdirChg.changed_files).toEqual(['src/sub/cfg.ts']);

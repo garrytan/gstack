@@ -24,6 +24,7 @@ import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
 import { extractReceipt, receiptRun, receiptRuns, runId, sameRun, type ReceiptRun } from './ship-receipt';
 import { defaultBaseBranch, isOfflineEnv } from './default-base';
+import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
 import { spawnSync } from './spawn-sync';
 import { withFileLock } from './spend-ledger';
@@ -55,9 +56,27 @@ export function findingId(f: Record<string, any>): string {
 }
 
 export function findingBlocks(f: Record<string, any>): boolean {
+  if ((typeof f.gate === 'string' && f.gate.trim().length > 0) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0)) return true;
   if (f.blocking === true) return true;
   if (f.blocking === false || f.advisory === true) return false;
   return (isRank4(f.severity) || isRank4(f.severity_tier)) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+}
+
+function outsideDiffMatchesResolvedBase(cwd: string, chosenBase: string, targetHead?: string): boolean {
+  const rawBase = chosenBase.trim();
+  const hadOrigin = rawBase.startsWith('origin/');
+  const branch = hadOrigin ? rawBase.slice('origin/'.length) : rawBase;
+  if (!branch || branch === 'HEAD' || branch.startsWith('-') || branch.startsWith('refs/')) return false;
+  const rev = (spec: string) => {
+    const r = spawnSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--quiet', '--end-of-options', spec], { cwd, encoding: 'utf8', timeout: 5_000 });
+    return r.status === 0 ? (r.stdout ?? '').trim().toLowerCase() : undefined;
+  };
+  const head = targetHead !== undefined ? (/^[0-9a-f]{7,40}$/i.test(targetHead) ? rev(`${targetHead}^{commit}`) : undefined) : rev('HEAD^{commit}');
+  if (!head) return false;
+  const resolved = resolveBase(rawBase, cwd, head);
+  if (!resolved?.sha) return false;
+  const checkerSha = rev(`refs/remotes/origin/${branch}^{commit}`) ?? (!hadOrigin ? rev(`refs/heads/${branch}^{commit}`) : undefined);
+  return Boolean(checkerSha && checkerSha === resolved.sha.toLowerCase());
 }
 
 export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env, targetHead?: string): ((p: string) => boolean) | undefined {
@@ -68,15 +87,19 @@ export function makeLazyOutsideDiff(cwd?: string, base?: string, env?: Env, targ
     if (!loaded) {
       loaded = true;
       const explicit = base?.trim();
+      let chosenBase: string | undefined;
       if (explicit) {
-        fn = prOutsideDiffChecker(cwd, explicit, undefined, targetHead);
+        chosenBase = explicit;
       } else {
         const found = defaultBaseBranch(cwd, ['origin'], { ...(env ?? process.env), GSTACK_OFFLINE: '1' });
         if (found.branch && (!found.skipped || found.skipped.branch === found.branch)) {
-          fn = prOutsideDiffChecker(cwd, `origin/${found.branch}`, undefined, targetHead);
+          chosenBase = found.remote === 'origin' ? `origin/${found.branch}` : found.branch;
         } else if (!found.skipped) {
-          fn = prOutsideDiffChecker(cwd, 'main', undefined, targetHead);
+          chosenBase = 'main';
         }
+      }
+      if (chosenBase && outsideDiffMatchesResolvedBase(cwd, chosenBase, targetHead)) {
+        fn = prOutsideDiffChecker(cwd, chosenBase, undefined, targetHead);
       }
     }
     return fn ? fn(p) : false;
@@ -179,38 +202,50 @@ export function hasUnlocatedVoiceBlocker(
     return false;
   }
   if (!hydratedFromFile && isDerived && row.findings_file == null && row.findings_sha256 == null) {
-    if (!resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), '', '').ok) return true;
+    const res = resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), '', '');
+    if (!res.ok) return true;
+    if (res.findings.length > 0) row = { ...row, findings: res.findings };
   }
-  let openTotal = 0;
-  let openBlocking = 0;
-  let openCrit = 0;
-  let allBlocking = 0;
-  let allCrit = 0;
-  let verifiedOutsideOpen = 0;
-  let verifiedOutsideCrit = 0;
-  for (const f of row.findings) {
+  let openNonBlocking = 0;
+  let allNonBlocking = 0;
+  const seenAllBlocking = new Set<string>();
+  const seenOpenBlocking = new Set<string>();
+  const seenAllCrit = new Set<string>();
+  const seenOpenCrit = new Set<string>();
+  const seenOutsideOpen = new Set<string>();
+  const seenOutsideCrit = new Set<string>();
+  for (let idx = 0; idx < row.findings.length; idx++) {
+    const f = row.findings[idx];
     if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
     const blocks = findingBlocks(f);
     const crit = isRank4(f.severity) || isRank4(f.severity_tier);
-    if (blocks) { allBlocking += 1; if (crit) allCrit += 1; }
+    const fid = blocks ? (findingId(f) || `__idx:${idx}`) : '';
+    if (blocks) { seenAllBlocking.add(fid); if (crit) seenAllCrit.add(fid); } else { allNonBlocking += 1; }
     if (blocks ? isFindingOpenLocal(f, outsideDiff) : isOpenFinding(f)) {
-      openTotal += 1;
-      if (blocks) { openBlocking += 1; if (crit) openCrit += 1; }
+      if (blocks) { seenOpenBlocking.add(fid); if (crit) seenOpenCrit.add(fid); } else { openNonBlocking += 1; }
     } else if (isDerived && blocks) {
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
       if (act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, outsideDiff)) {
-        verifiedOutsideOpen += 1;
-        if (crit) verifiedOutsideCrit += 1;
+        seenOutsideOpen.add(fid);
+        if (crit) seenOutsideCrit.add(fid);
       }
     }
   }
+  const allBlocking = seenAllBlocking.size;
+  const openBlocking = seenOpenBlocking.size;
+  const allCrit = seenAllCrit.size;
+  const openCrit = seenOpenCrit.size;
+  const openTotal = openBlocking + openNonBlocking;
+  const distinctFindings = allBlocking + allNonBlocking;
+  const verifiedOutsideOpen = [...seenOutsideOpen].filter(id => !seenOpenBlocking.has(id)).length;
+  const verifiedOutsideCrit = [...seenOutsideCrit].filter(id => !seenOpenCrit.has(id)).length;
   const infoUnlisted = !clean && openBlocking > 0 && typeof row.informational === 'number'
-    ? Math.max(0, row.informational - (row.findings.length - allBlocking))
+    ? Math.max(0, row.informational - allNonBlocking)
     : 0;
-  if (typeof row.issues_found === 'number' && row.issues_found > row.findings.length + infoUnlisted) return true;
-  if (typeof row.findings_total === 'number' && row.findings_total > row.findings.length + infoUnlisted) return true;
+  if (typeof row.issues_found === 'number' && row.issues_found > distinctFindings + infoUnlisted) return true;
+  if (typeof row.findings_total === 'number' && row.findings_total > distinctFindings) return true;
   if (typeof row.blocking_count === 'number' && row.blocking_count > openBlocking) return true;
   if (typeof row.blocking_found === 'number' && row.blocking_found > allBlocking) return true;
   if (typeof row.critical === 'number' && row.critical > allCrit) return true;
