@@ -806,10 +806,42 @@ function isFullSupersedingRound(r: BranchReviewRound): boolean {
   return !isStandaloneVoiceRow(r) && !r.fix_range && r.round_kind !== 'scoped';
 }
 
-/** True when a round may clear a same-head stop: any full non-scoped Step 9 round, or a clean full citation-only dispatch voice round when the branch has no Step 9 rounds. */
-function isStopClearingRound(r: BranchReviewRound, hasStep9Round: boolean): boolean {
+/** True only when a clean voices_only dispatch round carries a verified citation-correction manifest bound to the exact head/tree. */
+function isVerifiedCitationDispatchRound(r: BranchReviewRound): boolean {
+  if (r.source !== 'dispatch' || r.voices_only !== true || r.fix_range || r.round_kind === 'scoped' || !r.out) return false;
+  try {
+    if (fs.lstatSync(r.out).isSymbolicLink()) return false;
+    const mfPath = path.join(r.out, 'pass-manifest.json');
+    if (fs.lstatSync(mfPath).isSymbolicLink()) return false;
+    const m = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
+      version?: unknown; voices_only?: unknown; next?: unknown; citation?: { base?: unknown };
+      readers?: Array<{ docs_only?: unknown; role?: unknown; stage?: unknown; slice?: unknown; retry_of?: unknown }>;
+      bound_head?: unknown; bound_tree?: unknown;
+    };
+    const reader = Array.isArray(m.readers) && m.readers.length === 1 ? m.readers[0] : null;
+    return Boolean(
+      m.version === 1
+      && m.voices_only === true
+      && m.next === 'full'
+      && m.citation && typeof m.citation === 'object' && typeof m.citation.base === 'string' && SHA40.test(m.citation.base)
+      && reader && reader.docs_only === true && reader.role === 'outside-voice' && reader.stage === 'voices' && !reader.slice && !reader.retry_of
+      && typeof m.bound_head === 'string' && m.bound_head.toLowerCase() === r.head.toLowerCase()
+      && typeof m.bound_tree === 'string' && m.bound_tree.toLowerCase() === r.tree.toLowerCase(),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** True when a round may clear a same-head stop: any full non-scoped Step 9 round, or a verified citation-only dispatch round clearing a cap-refusal stop when no Step 9 or external rounds exist. */
+function isStopClearingRound(
+  r: BranchReviewRound,
+  stop: { source: string },
+  hasStep9Round: boolean,
+  hasExternalRounds: boolean,
+): boolean {
   if (isFullSupersedingRound(r)) return true;
-  return !hasStep9Round && r.source === 'dispatch' && r.voices_only === true && !r.fix_range && r.round_kind !== 'scoped';
+  return stop.source === 'cap-refusal' && !hasStep9Round && !hasExternalRounds && isVerifiedCitationDispatchRound(r);
 }
 
 /** True when a raw review-log JSONL row is scoped, fix-range, or standalone-voice and must not supersede full-round blockers. */
@@ -1345,11 +1377,12 @@ export function readBranchRoundSummary(
     }
   }
   const branchHasStep9 = records.some(r => isAuthoritativeForChannel(r, env) && !isStandaloneVoiceRow(r));
+  const branchHasExternalRounds = effExtR > 0 || effExtF > 0 || fromHistR > 0 || fromHistF > 0 || (prh?.rounds ?? 0) > 0;
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     const clearedLater = latestCompleted
-      && isStopClearingRound(latestCompleted, branchHasStep9)
+      && isStopClearingRound(latestCompleted, stop, branchHasStep9, branchHasExternalRounds)
       && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
       && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
@@ -3496,8 +3529,10 @@ export function unresolvedCapStopAt(
     const latestStop = permanentStop ?? sameRevStops.at(-1);
     const latestIsPermanent = Boolean(permanentStop);
     const branchHasStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && !isStandaloneVoiceRow(r));
+    const localAuthCount = summary.records.filter(r => isAuthoritativeForChannel(r, env) && !r.read_only).length;
+    const branchHasExternalRounds = summary.rounds > localAuthCount || summary.full > localAuthCount;
     const cleanAfterStop = !latestIsPermanent && Boolean(latestStop) && summary.records.some(
-      r => isAuthoritativeForChannel(r, env) && isStopClearingRound(r, branchHasStep9) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
+      r => isAuthoritativeForChannel(r, env) && isStopClearingRound(r, latestStop!, branchHasStep9, branchHasExternalRounds) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop!.at),
     );
     if (latestStop && !cleanAfterStop) {

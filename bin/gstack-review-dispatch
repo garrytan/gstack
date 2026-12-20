@@ -929,6 +929,25 @@ function planExclude(x: (Record<string, unknown> & { state: string; excluded?: n
   return { reviewExclude: rest, ...(x.state === 'active' ? { disclosure: disclosureLine(x as unknown as Parameters<typeof disclosureLine>[0]) } : {}) };
 }
 
+function inspectReviewStartToken(token: string): { ok: true; skill: string } | { ok: false; reason: string } {
+  if (!/^[0-9a-f-]{36}$/i.test(token)) return { ok: false, reason: `invalid review-start token format (${token})` };
+  try {
+    const root = checkoutRoot();
+    if (!root) return { ok: false, reason: 'checkout root could not be resolved' };
+    const loc = branchRoundsPath(root, process.env);
+    const startsDir = path.join(path.dirname(loc.reviewLog), '.review-starts');
+    const startFile = path.join(startsDir, `${token}.json`);
+    if (!fs.existsSync(startsDir) || fs.lstatSync(startsDir).isSymbolicLink()) return { ok: false, reason: 'review-starts directory missing or symlink' };
+    if (!fs.existsSync(startFile) || fs.lstatSync(startFile).isSymbolicLink()) return { ok: false, reason: `review-start token file missing or symlink (${token})` };
+    const startObj = JSON.parse(fs.readFileSync(startFile, 'utf8')) as Record<string, unknown>;
+    if (!startObj || typeof startObj !== 'object') return { ok: false, reason: 'review-start token is not a JSON object' };
+    if (isLabOriginatedRecord(startObj) !== isLabSession(process.env)) return { ok: false, reason: 'lab/stable channel mismatch for review-start token' };
+    return { ok: true, skill: typeof startObj.skill === 'string' ? startObj.skill : '' };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 function stampReviewStartToken(m: PassManifest, token: string, mustStampNarrow: boolean): { ok: true } | { ok: false; reason: string } {
   if (!/^[0-9a-f-]{36}$/i.test(token)) return { ok: false, reason: `invalid review-start token format (${token})` };
   try {
@@ -1057,14 +1076,20 @@ function passStep(cmd: string): number {
     if (logStart) {
       const token = flag('--token');
       if (!token) { process.stderr.write('gstack-review-dispatch mark: --log-start <key> --token <t>\n'); return EXIT.usage; }
-      const isReviewLogStart = logStart === 'review' || /^pass:review(?:#\d+)?$/.test(logStart);
-      if (isReviewLogStart) {
-        const mustStampNarrow = m.next === 'scoped' && m.narrow_recheck === true;
-        const stamped = stampReviewStartToken(m, token, mustStampNarrow);
-        if (mustStampNarrow && !stamped.ok) {
-          process.stderr.write(`gstack-review-dispatch mark: failed to stamp scoped_recheck onto review-start token ${token}: ${stamped.reason}\n`);
-          return EXIT.fail;
+      const isReviewKey = logStart === 'review' || /^pass:review(?:#\d+)?$/.test(logStart);
+      const mustStampNarrow = m.next === 'scoped' && m.narrow_recheck === true;
+      const inspected = inspectReviewStartToken(token);
+      const isVerifiedNonReviewToken = inspected.ok && inspected.skill !== '' && inspected.skill !== 'review' && !isReviewKey;
+      if (mustStampNarrow) {
+        if (!isVerifiedNonReviewToken) {
+          const stamped = stampReviewStartToken(m, token, true);
+          if (!stamped.ok) {
+            process.stderr.write(`gstack-review-dispatch mark: failed to stamp scoped_recheck onto review-start token ${token}: ${stamped.reason}\n`);
+            return EXIT.fail;
+          }
         }
+      } else if (isReviewKey || (inspected.ok && inspected.skill === 'review')) {
+        stampReviewStartToken(m, token, false);
       }
       m.log_starts ??= {};
       m.log_starts[logStart] ??= token;

@@ -38,7 +38,8 @@ import { platformReviewAt } from '../lib/review-platform';
 import { loadPolicyAt } from '../lib/ship-policy-at';
 import { loadReaders, readersLine } from '../lib/review-fetch';
 import { policySelection, selectFor } from '../lib/review-selection';
-import { effectiveReaders, READERS_POLICY_DEFAULT } from '../lib/ship-policy-readers';
+import { effectiveReaders, READERS_POLICY_DEFAULT, readersPolicy } from '../lib/ship-policy-readers';
+import { parseRegistry } from '../lib/regen';
 import { classifyDiff, classifyPath, depthOfCommitInput, diffCommand, isNarrowExcludedPath, keepCommand, planReview, reviewDepthLine, reviewPlanLine, scanNumbers, unconsumedData, ROLE_EFFORT, SCOPED_RANGE_LINES, type Depth, type History } from '../lib/review-depth';
 import { classList, targetedBriefSha, targetedClasses, targetedPatchId } from '../lib/review-targeted';
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
@@ -282,21 +283,55 @@ function main(): number {
   const wholeClassInput = { ...collected, ...exclusionInput, ...riskPaths, scope, gateTagged };
   const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const wholeDepth = depthOfCommitInput({ ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], scope, gateTagged, floor });
+  const canonicalJson = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(canonicalJson);
+    if (v && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(v as Record<string, unknown>).sort()) out[k] = canonicalJson((v as Record<string, unknown>)[k]);
+      return out;
+    }
+    return v;
+  };
+  const reviewPolicySemanticKey = (commitRef: string): string | null => {
+    if (!commitRef || !/^[0-9a-f]{40}$/i.test(commitRef)) return null;
+    if (!git(['rev-parse', '--verify', '--quiet', `${commitRef}^{commit}`])) return null;
+    const lp = loadPolicyAt(root, commitRef, commitRef);
+    if (!lp || isUnavailable(lp) || lp.errors.length > 0) return null;
+    const rev = reviewPolicy(lp.policy);
+    const rdr = readersPolicy(lp.policy);
+    const genEntry = git(['ls-tree', '-z', commitRef, '--', '.gstack/generated.json']);
+    if (genEntry === null) return null;
+    let genOutputs: string[] = [];
+    if (genEntry !== '') {
+      const rawGen = git(['show', `${commitRef}:.gstack/generated.json`]);
+      if (rawGen === null) return null;
+      const parsedGen = parseRegistry(rawGen);
+      if (parsedGen.errors.length > 0) return null;
+      genOutputs = [...new Set(parsedGen.registry.entries.filter(x => x.command !== null).flatMap(x => x.outputs))].sort();
+    }
+    return JSON.stringify(canonicalJson({
+      review: { panel: rev.panel, reader_model: rev.reader_model, platform: rev.platform, risk_paths: [...rev.risk_paths].sort() },
+      readers: { forbid_fetch: [...rdr.forbid_fetch].sort(), forbid_paths: [...rdr.forbid_paths].sort(), brief_note: rdr.brief_note },
+      review_exclude_paths: [...lp.policy.review_exclude_paths].sort(),
+      review_vendored: lp.policy.review_vendored,
+      review_built: lp.policy.review_built,
+      generated_outputs: genOutputs,
+    }));
+  };
+  const curPolicyFiles = reviewPolicySemanticKey(baseSha.toLowerCase());
+  const curPolicyInvalid = Boolean(!baseSha || !policy || isUnavailable(policy) || policy.errors.length > 0 || curPolicyFiles === null);
   const inspectPriorReviewPoint = (priorMb: string, priorHead: string, ignoreStamps: ReadonlySet<string>, priorBaseSha?: string) => {
     const curBaseSha = baseSha.toLowerCase();
     const priorMbLower = priorMb.toLowerCase();
     const sameExactPoint = priorHead.toLowerCase() === head.toLowerCase() && priorMbLower === (collected.mergeBase?.toLowerCase() ?? '');
-    let policyRef: string | null = null;
+    if (curPolicyInvalid) {
+      return { policyUnavailable: true, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: true };
+    }
+    let policyRef: string;
     if (priorBaseSha && /^[0-9a-f]{40}$/i.test(priorBaseSha)) {
       policyRef = priorBaseSha.toLowerCase();
-      if (sameExactPoint && policyRef === curBaseSha) {
-        return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
-      }
     } else if (curBaseSha === priorMbLower) {
       policyRef = priorMbLower;
-      if (sameExactPoint) {
-        return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
-      }
     } else {
       const anc = git(['merge-base', '--is-ancestor', priorMbLower, curBaseSha]);
       const basePolicyLog = anc !== null
@@ -306,34 +341,35 @@ function main(): number {
         return { policyUnavailable: true, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: true };
       }
       policyRef = priorMbLower;
-      if (sameExactPoint) {
-        return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
+    }
+    if (policyRef !== curBaseSha) {
+      const priorPolicyFiles = reviewPolicySemanticKey(policyRef);
+      if (priorPolicyFiles === null || priorPolicyFiles !== curPolicyFiles) {
+        return { policyUnavailable: true, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: true };
       }
     }
-    const priorPolicy = loadPolicyAt(root, policyRef, policyRef);
-    const policyUnavailable = Boolean(priorPolicy && isUnavailable(priorPolicy));
-    const priorRev = reviewPolicy(priorPolicy && !isUnavailable(priorPolicy) ? priorPolicy.policy : null);
-    const priorRiskPaths = priorRev.risk_paths.length ? { riskPaths: priorRev.risk_paths } : {};
-    const priorDeclares = Boolean(priorPolicy && !isUnavailable(priorPolicy) && priorPolicy.policy.review_exclude_paths.length > 0);
-    const priorCommit = !policyUnavailable ? collectCommit(root, policyRef, priorHead) : null;
-    const priorCommitMbOk = Boolean(priorCommit && !priorCommit.errors.length && priorCommit.mergeBase?.toLowerCase() === priorMbLower);
+    if (sameExactPoint) {
+      return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
+    }
+    const priorCommit = collectCommit(root, policyRef, priorHead);
+    const priorCommitMbOk = Boolean(!priorCommit.errors.length && priorCommit.mergeBase?.toLowerCase() === priorMbLower);
     let priorGateCount: number | null = null;
     let priorTagged: Set<string> | null = null;
-    if (priorCommit && priorCommitMbOk) {
+    if (priorCommitMbOk) {
       const gPrior = runGateDiff([priorMbLower, '--head', priorHead, '--format', 'summary']);
       priorGateCount = tagCount(gPrior.stdout, gPrior.status);
-      if (priorDeclares && priorGateCount !== null) {
+      if (declares && priorGateCount !== null) {
         priorTagged = new Set((gPrior.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }));
       }
     }
-    const priorExclusion: Exclusion | null = priorCommit && priorCommitMbOk
+    const priorExclusion: Exclusion | null = priorCommitMbOk
       ? reviewExclude({ root, baseSha: policyRef, ref: policyRef, mergeBase: priorMbLower, head: priorHead, perPath: priorCommit.perPath, added: priorCommit.added, removed: priorCommit.removed, executables: priorCommit.executables, classRoot: priorCommit.root ?? [], gateTagged: priorTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
       : null;
     const priorExcluded = priorExclusion?.state === 'active' ? priorExclusion.excluded : null;
-    const priorOutputs = priorCommit?.registry.outputs ?? [];
+    const priorOutputs = priorCommit.registry.outputs ?? [];
     const curOutputs = registry.outputs;
     const newlyUnexcluded = Boolean(
-      priorCommit && priorCommitMbOk
+      priorCommitMbOk
       && paths.some(p => {
         if (ignoreStamps.has(p)) return false;
         const nowExcl = Boolean(active?.excluded.has(p));
@@ -345,19 +381,18 @@ function main(): number {
         );
       }),
     );
-    const priorDepth = priorCommit && priorCommitMbOk && priorExclusion?.state !== 'refused'
-      ? depthOfCommitInput({ ...priorCommit, scope: scopeOf([priorMbLower, '--head', priorHead]), gateTagged: priorGateCount, ...priorRiskPaths, ...(priorExcluded ? { excluded: priorExcluded } : {}) })
+    const priorDepth = priorCommitMbOk && priorExclusion?.state !== 'refused'
+      ? depthOfCommitInput({ ...priorCommit, scope: scopeOf([priorMbLower, '--head', priorHead]), gateTagged: priorGateCount, ...riskPaths, ...(priorExcluded ? { excluded: priorExcluded } : {}) })
       : null;
-    const escalated = policyUnavailable
-      || priorExclusion?.state === 'refused'
+    const escalated = priorExclusion?.state === 'refused'
       || newlyUnexcluded
-      || !priorCommit || !priorCommitMbOk
+      || !priorCommitMbOk
       || !priorDepth || priorDepth.errors.length > 0
       || wholeDepth.errors.length > 0
       || DEPTH_RANK[wholeDepth.depth] > DEPTH_RANK[priorDepth.depth]
       || (CLASS_RANK_LOCAL[wholeDepth.class] ?? 3) > (CLASS_RANK_LOCAL[priorDepth.class] ?? 0)
       || wholeDepth.risk.some(rc => !priorDepth.risk.includes(rc));
-    return { policyUnavailable, priorCommit, priorExclusion, priorExcluded, newlyUnexcluded, priorDepth, escalated };
+    return { policyUnavailable: false, priorCommit, priorExclusion, priorExcluded, newlyUnexcluded, priorDepth, escalated };
   };
   const wholePrNonRisk = collected.errors.length === 0
     && wholeDepth.errors.length === 0

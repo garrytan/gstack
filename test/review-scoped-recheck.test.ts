@@ -24,7 +24,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { nextStep, planReview, SCOPED_RANGE_LINES, type History, type PlanInput } from '../lib/review-depth';
-import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, recordDispatchedRound } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundLedger, readBranchRoundSummary, recordDispatchedRound, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { bindReview } from '../lib/review-evidence';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
@@ -1686,5 +1686,171 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     fs.writeFileSync(s0.file, JSON.stringify(led, null, 2));
     const afterStopSum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
     expect(afterStopSum.unresolved_blockers).toContain(gateFp);
+  }, 60_000);
+
+  test('policy-identity & provenance regression 1: base-policy changes to readers.forbid_paths or review.panel fail closed via validated semantic equality while format/non-review edits stay done', () => {
+    // Subcase A: origin/main drops readers.forbid_paths after Pass 1 recorded base_sha.
+    const fxA = makeRepo('feat/drop-forbid-paths');
+    fxA.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxA.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fxA.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      readers: { forbid_paths: ['src/hidden.ts'] },
+    }, null, 2) + '\n');
+    fxA.git(['add', '-A']);
+    fxA.git(['commit', '-qm', 'chore: add readers.forbid_paths']);
+    fxA.git(['push', '-q', 'origin', 'main']);
+    const base1A = fxA.git(['rev-parse', 'origin/main']);
+    fxA.git(['checkout', '-q', 'feat/drop-forbid-paths']);
+    fxA.git(['merge', '-q', '--no-edit', 'main']);
+    fxA.commitFile('src/hidden.ts', 'export const hiddenVal = 42;\n', 'feat: hidden');
+    const c1A = fxA.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxA.seedReviewHistory([{ pass: 1, head: c1A.head, tree: c1A.tree, status: 'clean', voices: true }]);
+    const sumA = readBranchRoundSummary(fxA.dir, fxA.env, { base: 'main' })!;
+    const ledA = readBranchRoundLedger(sumA.file, sumA.branch, sumA.slug);
+    ledA.rounds[0]!.base_sha = base1A;
+    fs.writeFileSync(sumA.file, JSON.stringify(ledA, null, 2));
+
+    // Format/key-order-only + non-review-field edit (min_gstack_version) MUST NOT force a false rerun.
+    fxA.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxA.dir, '.gstack', 'ship-policy.json'), '{\n  "readers": { "forbid_paths": [ "src/hidden.ts" ] },\n  "min_gstack_version": "1.110.0.0"\n}\n');
+    fxA.git(['add', '-A']);
+    fxA.git(['commit', '-qm', 'chore: reformat ship-policy and bump non-review min_gstack_version']);
+    fxA.git(['push', '-q', 'origin', 'main']);
+    fxA.git(['checkout', '-q', 'feat/drop-forbid-paths']);
+    const planFmtOnly = JSON.parse(fxA.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(planFmtOnly.next.step).toBe('done');
+
+    fxA.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxA.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+    }, null, 2) + '\n');
+    fxA.git(['add', '-A']);
+    fxA.git(['commit', '-qm', 'chore: drop readers.forbid_paths']);
+    fxA.git(['push', '-q', 'origin', 'main']);
+    fxA.git(['checkout', '-q', 'feat/drop-forbid-paths']);
+
+    const planA = JSON.parse(fxA.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(planA.next.step).toBe('full');
+
+    // Subcase B: origin/main tightens review.panel from off to all after Pass 1 recorded base_sha.
+    const fxB = makeRepo('feat/tighten-panel');
+    fxB.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxB.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fxB.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review: { panel: 'off' },
+    }, null, 2) + '\n');
+    fxB.git(['add', '-A']);
+    fxB.git(['commit', '-qm', 'chore: lean panel off']);
+    fxB.git(['push', '-q', 'origin', 'main']);
+    const base1B = fxB.git(['rev-parse', 'origin/main']);
+    fxB.git(['checkout', '-q', 'feat/tighten-panel']);
+    fxB.git(['merge', '-q', '--no-edit', 'main']);
+    const c1B = fxB.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxB.seedReviewHistory([{ pass: 1, head: c1B.head, tree: c1B.tree, status: 'clean', voices: true }]);
+    const sumB = readBranchRoundSummary(fxB.dir, fxB.env, { base: 'main' })!;
+    const ledB = readBranchRoundLedger(sumB.file, sumB.branch, sumB.slug);
+    ledB.rounds[0]!.base_sha = base1B;
+    fs.writeFileSync(sumB.file, JSON.stringify(ledB, null, 2));
+
+    fxB.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxB.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review: { panel: 'all' },
+    }, null, 2) + '\n');
+    fxB.git(['add', '-A']);
+    fxB.git(['commit', '-qm', 'chore: tighten panel to all']);
+    fxB.git(['push', '-q', 'origin', 'main']);
+    fxB.git(['checkout', '-q', 'feat/tighten-panel']);
+
+    const planB = JSON.parse(fxB.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(planB.next.step).toBe('full');
+  }, 60_000);
+
+  test('policy-identity & provenance regression 2: non-citation voices_only dispatch cannot clear cap-refusal or source:stop security blockers', () => {
+    const fx = makeRepo('feat/non-citation-voice-stop');
+    const c1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const secFp = 'src/formatter.ts:1:security';
+    const vOut = path.join(fx.workDir, 'voices-non-citation');
+    fs.mkdirSync(vOut, { recursive: true });
+    fs.writeFileSync(path.join(vOut, 'pass-manifest.json'), JSON.stringify({
+      version: 1, pass: 'v1', out: vOut, ledger: path.join(vOut, 'review-ledger.jsonl'),
+      merged: path.join(vOut, 'merged.jsonl'), base: 'main', diff_base: c1.head, next: 'voices',
+      voices_only: true, bound_head: c1.head, bound_tree: c1.tree,
+      readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected' }],
+    }, null, 2) + '\n');
+
+    const s0 = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(s0.file), { recursive: true });
+    const led = readBranchRoundLedger(s0.file, s0.branch, s0.slug);
+    const tStop = new Date(Date.now() - 20_000).toISOString();
+    const tVoice = new Date(Date.now() - 10_000).toISOString();
+    led.external_prior_rounds = 1;
+    led.external_prior_full = 1;
+    led.rounds = [{
+      id: `dispatch:${c1.head.slice(0, 12)}:${c1.tree.slice(0, 12)}:2:voice`,
+      round_kind: 'full', source: 'dispatch', voices_only: true, run: 'run-v', pass_id: 'v1',
+      out: vOut, head: c1.head, tree: c1.tree, wtree: c1.tree, base: 'main',
+      started_at: tVoice, completed_at: tVoice, status: 'clean', blocking_open: [], evidence_paths: [],
+    }];
+    led.stops = [{
+      at: tStop, source: 'cap-refusal', head: c1.head, tree: c1.tree,
+      rounds: 2, cap: 2, reason: 'open security blocker', unresolved_blockers: [secFp], evidence_paths: [],
+    }];
+    fs.writeFileSync(s0.file, JSON.stringify(led, null, 2));
+
+    const sumCap = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    expect(sumCap.unresolved_blockers).toContain(secFp);
+    const capCheck = unresolvedCapStopAt(fx.dir, fx.env, { head: c1.head, tree: c1.tree, base: 'main' });
+    expect(capCheck.blocked).toBe(true);
+    if (capCheck.blocked) expect(capCheck.blockers).toContain(secFp);
+
+    // Also verify source:'stop' with zero external_prior_rounds is never cleared by non-citation voices_only dispatch.
+    delete led.external_prior_rounds;
+    delete led.external_prior_full;
+    led.stops[0]!.source = 'stop';
+    fs.writeFileSync(s0.file, JSON.stringify(led, null, 2));
+    const sumStop = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    expect(sumStop.unresolved_blockers).toContain(secFp);
+  }, 30_000);
+
+  test('policy-identity & provenance regression 3: mark --log-start stamps scoped_recheck/merge_base/base_sha on narrow_recheck manifests regardless of key label', () => {
+    const fx = makeRepo('feat/narrow-custom-log-start-key');
+    const c1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: c1.head, tree: c1.tree, status: 'clean', voices: true }]);
+    fx.commitFile('src/formatter.ts', bigModule('export const customKeyEdit = 1;'), 'fix: tiny tweak');
+
+    const p2Out = path.join(fx.workDir, 'narrow-custom-key');
+    const disp = fx.runDispatch(['pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--', '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', c1.head, '--gate-tagged', '0']);
+    expect(disp.status, disp.stderr).toBe(0);
+    const mfPath = path.join(p2Out, 'pass-manifest.json');
+    const mf = readManifest(mfPath);
+    expect(mf.next).toBe('scoped');
+    expect(mf.narrow_recheck).toBe(true);
+
+    const startRes = fx.runLog(['--start', 'review']);
+    expect(startRes.status).toBe(0);
+    const tok = startRes.stdout.trim();
+
+    // Use a non-standard --log-start key label ("step9:review").
+    const markRes = fx.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'step9:review', '--token', tok]);
+    expect(markRes.status, markRes.stderr).toBe(0);
+
+    const finRes = fx.runLog([
+      '--finish', tok,
+      JSON.stringify({
+        skill: 'review', via: 'ship', pass: 2, status: 'clean', review_scope: 'frozen',
+        completed: true, converged: true, issues_found: 0, critical: 0, findings: [],
+      }),
+    ]);
+    expect(finRes.status, finRes.stderr).toBe(0);
+
+    const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const latest = rows.at(-1);
+    expect(latest.scope).toBe('scoped');
+    expect(latest.merge_base).toMatch(/^[0-9a-f]{40}$/);
+    expect(latest.base_sha).toMatch(/^[0-9a-f]{40}$/);
   }, 60_000);
 });
