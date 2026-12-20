@@ -9,6 +9,7 @@ import {
   formatEditVerdictLine,
   isForbiddenOutPath,
   makeEditVerdict,
+  verifyEditVerdict,
   type FocusedEditVerdictV1,
 } from '../lib/pregate/edit-verdict';
 import { BASE_PREGATE, BIN, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
@@ -143,7 +144,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'edit util');
     const headTree = repo.git('rev-parse', 'HEAD^{tree}');
 
-    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r.status).toBe(EDIT_EXIT.PASS_FOCUSED);
     expect(firstLine(r.out)).toMatch(
       new RegExp(`^EDIT_VERDICT: PASS_FOCUSED reason=ok tree=${headTree.slice(0, 12)} elapsed_s=\\d+(?:\\.\\d+)? tests=1/1 unmapped=0 guards=1/1 ship_gate=no$`),
@@ -160,6 +161,9 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     expect(verdict.guards_passed).toBe(1);
     expect(verdict.guards_total).toBe(1);
     expect(fs.readFileSync(path.join(repo.work, '.gstack/tmp/pregate.json'), 'utf8')).toBe(sentinel);
+    // Removing pregate.json proves edit-verdict.json alone NEVER satisfies `gstack-pregate verify`
+    fs.unlinkSync(path.join(repo.work, '.gstack/tmp/pregate.json'));
+    expect(runBin(repo, 'gstack-pregate', ['verify', '--base', 'main']).status).not.toBe(0);
 
     const vOk = runBin(repo, 'gstack-pregate', ['edit-check', '--verify']);
     expect(vOk.status).toBe(EDIT_EXIT.PASS_FOCUSED);
@@ -185,7 +189,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     repos.push(repo);
     commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' }, 'break util');
 
-    const guardFail = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const guardFail = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(guardFail.status).toBe(EDIT_EXIT.FAIL_FOCUSED);
     expect(firstLine(guardFail.out)).toContain('EDIT_VERDICT: FAIL_FOCUSED reason=guard_failed');
     expect(guardFail.out).toContain('FIRST_FAILURE: guard syntax:');
@@ -196,7 +200,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const staleDocRepo = makeFixtureRepo();
     repos.push(staleDocRepo);
     commit(staleDocRepo, { 'src/version.js': "module.exports = { VERSION: '2.0.0' };\n" }, 'stale generated doc');
-    const regenFail = runBin(staleDocRepo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const regenFail = runBin(staleDocRepo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(regenFail.status).toBe(EDIT_EXIT.FAIL_FOCUSED);
     expect(firstLine(regenFail.out)).toContain('EDIT_VERDICT: FAIL_FOCUSED reason=guard_failed');
     expect(regenFail.out).toContain('FIRST_FAILURE: guard regen:');
@@ -205,7 +209,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const repo2 = makeFixtureRepo();
     repos.push(repo2);
     commit(repo2, { 'lib/util.js': 'exports.add = (a, b) => a - b;\n' }, 'break util test');
-    const testFail = runBin(repo2, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const testFail = runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(testFail.status).toBe(EDIT_EXIT.FAIL_FOCUSED);
     expect(firstLine(testFail.out)).toContain('EDIT_VERDICT: FAIL_FOCUSED reason=test_failed');
     expect(testFail.out).toContain('FIRST_FAILURE: ');
@@ -241,7 +245,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
       'lib/orphan.js': 'exports.lonely = () => 2;\n',
     }, 'touch mapped and unmapped');
 
-    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=unmapped_files');
     expect(firstLine(r.out)).toContain('unmapped=1');
@@ -264,7 +268,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
       'test/util.test.js': "const test = require('node:test');\ntest('slow', async () => { await new Promise(r => setTimeout(r, 5000)); });\n",
     }, 'slow test');
 
-    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--budget-s', '1']);
+    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main', '--budget-s', '1']);
     expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=budget_exceeded');
     const v = readVerdict(repo);
@@ -284,7 +288,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     repos.push(repo);
     commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'edit util');
 
-    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=deps_missing');
     expect(readVerdict(repo).reason).toBe('deps_missing');
@@ -297,7 +301,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     });
     repos.push(repoBun);
     commit(repoBun, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'edit util');
-    const rBun = runBin(repoBun, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const rBun = runBin(repoBun, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(rBun.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(firstLine(rBun.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=deps_missing');
   }, 60_000);
@@ -308,7 +312,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     });
     repos.push(repo);
     commit(repo, { 'lib/orphan.js': 'exports.lonely = () => 3;\n' }, 'code diff with zero tests');
-    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=zero_tests_on_code_diff');
 
@@ -316,13 +320,13 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const repo2 = makeFixtureRepo();
     repos.push(repo2);
     commit(repo2, { 'test/util.test.js': "const test = require('node:test');\ntest('only skipped', { skip: true }, () => {});\n" }, 'all skipped');
-    const r2 = runBin(repo2, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r2 = runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r2.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(firstLine(r2.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=zero_tests_on_code_diff');
 
     // Partially skipped test file also never returns PASS_FOCUSED
     commit(repo2, { 'test/util.test.js': "const test = require('node:test');\ntest('ok', () => {});\ntest('skipped', { skip: true }, () => {});\n" }, 'partial skip');
-    const r3 = runBin(repo2, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r3 = runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r3.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
     expect(readVerdict(repo2).tests_skipped).toBe(1);
   }, 60_000);
@@ -333,27 +337,27 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     commit(repo, {
       'test/util.test.js': "const fs = require('node:fs');\nconst test = require('node:test');\ntest('mutates tree mid-run', () => { fs.writeFileSync('lib/util.js', 'exports.add = (a, b) => a + b + 99;\\n'); });\n",
     }, 'test mutates tree');
-    const mid = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const mid = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(mid.status).toBe(EDIT_EXIT.STALE_TREE);
     expect(firstLine(mid.out)).toContain('EDIT_VERDICT: STALE_TREE reason=tree_mutated');
 
     const repo2 = makeFixtureRepo();
     repos.push(repo2);
     commit(repo2, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'clean edit');
-    expect(runBin(repo2, 'gstack-pregate', ['edit-check', '--base', 'main']).status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']).status).toBe(EDIT_EXIT.PASS_FOCUSED);
 
     // Uncommitted post-check edit -> both --verify and direct edit-check refuse with STALE_TREE=4
     write(repo2.work, 'lib/util.js', 'exports.add = (a, b) => a + b + 1;\n');
     const dirtyVerify = runBin(repo2, 'gstack-pregate', ['edit-check', '--verify']);
     expect(dirtyVerify.status).toBe(EDIT_EXIT.STALE_TREE);
     expect(firstLine(dirtyVerify.out)).toContain('EDIT_VERDICT: STALE_TREE reason=tree_mismatch');
-    const dirtyRun = runBin(repo2, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const dirtyRun = runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(dirtyRun.status).toBe(EDIT_EXIT.STALE_TREE);
     expect(firstLine(dirtyRun.out)).toContain('EDIT_VERDICT: STALE_TREE reason=tree_mismatch');
 
     // New commit post-check -> previous verdict tree_sha !== HEAD^{tree} -> --verify refuses with STALE_TREE=4
     commit(repo2, { 'lib/util.js': 'exports.add = (a, b) => a + b; // edit 1\n' }, 'commit edit 1');
-    expect(runBin(repo2, 'gstack-pregate', ['edit-check', '--base', 'main']).status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']).status).toBe(EDIT_EXIT.PASS_FOCUSED);
     commit(repo2, { 'lib/util.js': 'exports.add = (a, b) => a + b; // edit 2\n' }, 'post-check commit');
     const commitVerify = runBin(repo2, 'gstack-pregate', ['edit-check', '--verify']);
     expect(commitVerify.status).toBe(EDIT_EXIT.STALE_TREE);
@@ -386,7 +390,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
         'e2e/a[1].spec.ts': "import { test } from '@playwright/test';\ntest('bracket', () => {});\n",
         'e2e/a1.spec.ts': "import { test } from '@playwright/test';\ntest('plain', () => {});\n",
       }, 'add bracket playwright spec');
-      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main'], {
+      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main'], {
         PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
       });
       expect(r.status).toBe(EDIT_EXIT.PASS_FOCUSED);
@@ -411,7 +415,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const defaultOut = path.join(repo.work, EDIT_VERDICT_OUT_REL);
     fs.symlinkSync('pregate.json', defaultOut);
     expect(isForbiddenOutPath(repo.work, defaultOut)).toBe(true);
-    const r1 = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    const r1 = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
     expect(r1.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
     expect(fs.readFileSync(pregatePath, 'utf8')).toBe(sentinel);
     fs.unlinkSync(defaultOut);
@@ -421,7 +425,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const customLink = path.join(repo.root, 'dangling-out.json');
     fs.symlinkSync(pregatePath, customLink);
     expect(isForbiddenOutPath(repo.work, customLink)).toBe(true);
-    const r2 = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--out', customLink]);
+    const r2 = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main', '--out', customLink]);
     expect(r2.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
     expect(fs.existsSync(pregatePath)).toBe(false);
 
@@ -430,7 +434,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     fs.symlinkSync(tmpDir, linkDir, 'dir');
     const viaLinkDir = path.join(linkDir, 'pregate.json');
     expect(isForbiddenOutPath(repo.work, viaLinkDir)).toBe(true);
-    const r3 = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--out', viaLinkDir]);
+    const r3 = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main', '--out', viaLinkDir]);
     expect(r3.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
     expect(fs.existsSync(pregatePath)).toBe(false);
   }, 60_000);
@@ -442,20 +446,20 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
         registry: {
           $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
           entries: [
-            { id: 'slow-a', command: 'sleep 1.4', outputs: ['generated/a.md'], inputs: ['src/version.js'] },
-            { id: 'slow-b', command: `touch ${JSON.stringify(sentinel)} && sleep 1.4`, outputs: ['generated/b.md'], inputs: ['src/version.js'] },
+            { id: 'slow-a', command: 'sleep 4', outputs: ['generated/a.md'], inputs: ['src/version.js'] },
+            { id: 'slow-b', command: `touch ${JSON.stringify(sentinel)} && sleep 4`, outputs: ['generated/b.md'], inputs: ['src/version.js'] },
           ],
         },
       });
       repos.push(repo);
       commit(repo, { 'src/version.js': "exports.VERSION = '2.0.0';\n" }, 'trigger both slow regens');
       const t0 = Date.now();
-      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--budget-s', '1']);
+      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main', '--budget-s', '1']);
       const elapsedMs = Date.now() - t0;
       expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
       expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=budget_exceeded');
       expect(fs.existsSync(sentinel)).toBe(false);
-      expect(elapsedMs).toBeLessThan(2600);
+      expect(elapsedMs).toBeLessThan(6000);
     } finally {
       fs.rmSync(path.dirname(sentinel), { recursive: true, force: true });
     }
@@ -492,7 +496,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
     // Case 1: SIGTERM kills detached test process group and skips writing edit-verdict.json
-    const child1 = spawn(BIN('gstack-pregate'), ['edit-check', '--base', 'main'], { cwd: repo.work, env: { ...process.env, ...repo.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child1 = spawn(BIN('gstack-pregate'), ['edit-check', '--allow-repo-commands', '--base', 'main'], { cwd: repo.work, env: { ...process.env, ...repo.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let err1 = '';
     child1.stderr.on('data', d => { err1 += String(d); });
     const gpid1 = await waitForPid(pidFile);
@@ -506,7 +510,7 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
 
     // Case 2: GSTACK_PARENT_GUARD kills detached test process group when parent stdin closes
     fs.unlinkSync(pidFile);
-    const child2 = spawn(BIN('gstack-pregate'), ['edit-check', '--base', 'main'], {
+    const child2 = spawn(BIN('gstack-pregate'), ['edit-check', '--allow-repo-commands', '--base', 'main'], {
       cwd: repo.work,
       env: { ...process.env, ...repo.env, GSTACK_PARENT_GUARD: String(process.pid) },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -521,5 +525,147 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     expect(err2).toContain('no edit-verdict.json written');
     expect(fs.existsSync(path.join(repo.work, EDIT_VERDICT_OUT_REL))).toBe(false);
     expect(isAlive(gpid2)).toBe(false);
+  }, 60_000);
+
+  test('trust boundary: refuses executing guards, regen, and tests without --allow-repo-commands (exit 3)', () => {
+    const sentinelDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'edit-trust-'));
+    const guardHit = path.join(sentinelDir, 'guard-ran');
+    const regenHit = path.join(sentinelDir, 'regen-ran');
+    const testHit = path.join(sentinelDir, 'test-ran');
+    try {
+      const repo = makeFixtureRepo({
+        pregate: {
+          ...BASE_PREGATE,
+          guards: [{ id: 'sentinel', when: ['lib/**/*.js'], command: `touch ${JSON.stringify(guardHit)}` }],
+        },
+        registry: {
+          $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
+          entries: [{ id: 'digest', command: `touch ${JSON.stringify(regenHit)} && node gen.js`, outputs: ['generated/**'], inputs: ['src/version.js'] }],
+        },
+      });
+      repos.push(repo);
+      commit(repo, {
+        'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n',
+        'src/version.js': "module.exports = { VERSION: '2.0.0' };\n",
+        'test/util.test.js': `const fs = require('node:fs'); const test = require('node:test'); test('s', () => fs.writeFileSync(${JSON.stringify(testHit)}, '1'));\n`,
+      }, 'trigger guard, regen, and test');
+      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+      expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+      expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=repo_commands_not_allowed');
+      expect(fs.existsSync(guardHit)).toBe(false);
+      expect(fs.existsSync(regenHit)).toBe(false);
+      expect(fs.existsSync(testHit)).toBe(false);
+    } finally {
+      fs.rmSync(sentinelDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('verifyEditVerdict enforces --base mismatch and rejects malformed/tampered JSON counts', () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    repo.git('checkout', '-b', 'parent-branch');
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 10;\n' }, 'parent code change');
+    repo.git('push', '-q', 'origin', 'parent-branch');
+    repo.git('checkout', '-b', 'child-branch');
+    commit(repo, { 'docs/notes.md': '# stacked docs edit\n' }, 'docs-only on child');
+
+    const rParent = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'parent-branch']);
+    expect(rParent.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    expect(runBin(repo, 'gstack-pregate', ['edit-check', '--verify', '--base', 'parent-branch']).status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    const rWrongBase = runBin(repo, 'gstack-pregate', ['edit-check', '--verify', '--base', 'main']);
+    expect(rWrongBase.status).toBe(EDIT_EXIT.STALE_TREE);
+    expect(firstLine(rWrongBase.out)).toContain('EDIT_VERDICT: STALE_TREE reason=tree_mismatch');
+
+    const headTree = repo.git('rev-parse', 'HEAD^{tree}');
+    const outPath = path.join(repo.work, EDIT_VERDICT_OUT_REL);
+    fs.writeFileSync(outPath, JSON.stringify({
+      schema_version: 1, state: 'PASS_FOCUSED', exit_code: 0, reason: 'ok', ship_gate: false,
+      base: 'origin/main@000000000000', tree_sha: headTree, unmapped: 0, unmapped_files: [],
+      selected_tests: ['test/util.test.js'], tests_ran: 1, tests_selected: null,
+    }));
+    expect(verifyEditVerdict(repo.work, outPath, repo.env, 'main').exit_code).toBe(EDIT_EXIT.STALE_TREE);
+
+    fs.writeFileSync(outPath, JSON.stringify({
+      schema_version: 1, state: 'PASS_FOCUSED', exit_code: 0, reason: 'docs_only', ship_gate: false,
+      base: 'origin/main@000000000000', tree_sha: headTree, unmapped: 0, unmapped_files: [],
+      selected_tests: ['test/util.test.js'], tests_ran: 1, tests_selected: 1, tests_failed: 0,
+      tests_skipped: 0, tests_timed_out: 0, guards_passed: 0, guards_total: 0,
+    }));
+    expect(verifyEditVerdict(repo.work, outPath, repo.env, 'main').exit_code).toBe(EDIT_EXIT.STALE_TREE);
+  }, 60_000);
+
+  test('fails closed (UNKNOWN_INCOMPLETE) when remote platform or declared-tier tests remain unrun locally', () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    commit(repo, {
+      'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n',
+      'test/windows-paths.test.js': "const test = require('node:test');\ntest('windows paths', () => { /* passes on linux; still owed on windows-shard */ });\n",
+    }, 'edit both local and remote-only files');
+    const rRemote = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rRemote.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+    expect(firstLine(rRemote.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=remote_or_tiered_unrun');
+
+    const repo2 = makeFixtureRepo({
+      pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'test/live/**': [] } },
+      baseFiles: {
+        '.gstack/always-run.json': JSON.stringify({ tests: ['test/util.test.js'] }) + '\n',
+        'test/live/feature.test.js': "const test = require('node:test'); test('live', () => {});\n",
+      },
+    });
+    repos.push(repo2);
+    commit(repo2, { 'test/live/feature.test.js': "const test = require('node:test'); test('live updated', () => {});\n" }, 'edit declared-tier live test');
+    const rTier = runBin(repo2, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rTier.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+    expect(firstLine(rTier.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=remote_or_tiered_unrun');
+  }, 60_000);
+
+  test('loads user-owned pregate.json guards and fails closed on corrupt user policy', () => {
+    const repo = makeFixtureRepo({ pregate: null });
+    repos.push(repo);
+    const projectsDir = path.join(repo.env.GSTACK_HOME!, 'projects');
+    const probe = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(probe.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+    const slug = fs.readdirSync(projectsDir)[0]!;
+    const userPolicy = path.join(projectsDir, slug, 'pregate.json');
+
+    fs.writeFileSync(userPolicy, JSON.stringify({
+      runner: 'node --test {files}',
+      guards: [{ id: 'user-guard', when: ['lib/**/*.js'], command: 'node -e "console.error(\'USER_GUARD_FAIL\'); process.exit(1)"' }],
+    }));
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'trigger user-owned guard');
+    const rFail = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rFail.status).toBe(EDIT_EXIT.FAIL_FOCUSED);
+    expect(rFail.out).toContain('FIRST_FAILURE: guard user-guard:');
+
+    fs.writeFileSync(userPolicy, '{not valid json');
+    const rBad = runBin(repo, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rBad.status).toBe(EDIT_EXIT.STALE_TREE);
+    expect(firstLine(rBad.out)).toContain('EDIT_VERDICT: STALE_TREE reason=policy_unreadable');
+  }, 60_000);
+
+  test('exit-0 guard printing "not on PATH" passes, exit-1 ENOENT fails as guard_failed, and pregate-guards.lab.json is forbidden', () => {
+    expect(isForbiddenOutPath('/repo', '/repo/.gstack/tmp/pregate-guards.lab.json')).toBe(true);
+    const repoPass = makeFixtureRepo({
+      pregate: {
+        ...BASE_PREGATE,
+        guards: [{ id: 'chatty-ok', when: ['lib/**/*.js'], command: 'node -e "console.log(\'(pass) reports not on PATH\')"' }],
+      },
+    });
+    repos.push(repoPass);
+    commit(repoPass, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'chatty passing guard');
+    const rPass = runBin(repoPass, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rPass.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+
+    const repoEnoent = makeFixtureRepo({
+      pregate: {
+        ...BASE_PREGATE,
+        guards: [{ id: 'missing-cfg', when: ['lib/**/*.js'], command: 'node -e "console.error(\'ENOENT: No such file or directory: config.json\'); process.exit(1)"' }],
+      },
+    });
+    repos.push(repoEnoent);
+    commit(repoEnoent, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'failing enoent guard');
+    const rFail = runBin(repoEnoent, 'gstack-pregate', ['edit-check', '--allow-repo-commands', '--base', 'main']);
+    expect(rFail.status).toBe(EDIT_EXIT.FAIL_FOCUSED);
+    expect(firstLine(rFail.out)).toContain('EDIT_VERDICT: FAIL_FOCUSED reason=guard_failed');
   }, 60_000);
 });

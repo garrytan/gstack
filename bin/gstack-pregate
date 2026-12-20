@@ -87,7 +87,7 @@ const HELP = `gstack-pregate — cheap checks before anything paid or remote (do
                   minus commits <remote> already holds as a squashed PR's refs/pull/<n>/head or whose patch landed (--no-skip scans all):
                   run it before any push or PR creation in a repo with a \`sealed\` config; exit 1 refuses (SEALED_OUTPUT_REFUSED);
                   it never pushes: policy=<base> + commit <sha> names where the policy was read
-  edit-check      opt-in local pre-push check (--budget-s 120, --verify) writing .gstack/tmp/edit-verdict.json (ship_gate=no)
+  edit-check      opt-in local pre-push check (--allow-repo-commands, --budget-s 120, --verify) writing .gstack/tmp/edit-verdict.json (ship_gate=no)
   regate --against <gated-head> --bundle <file> [--require <lanes>] [--pr <n>] [--predecessor-pr <n> | --predecessor-ref <ref>]
                   a fresh tree receipt, each lane's reuse verdict, migration collisions (base branch and open PRs), then
                   REGATE: needed|not-needed (docs/pregate.md#regate); \`gstack-pregate --against <head>\` is the same verb; exit 1 = needed
@@ -533,7 +533,7 @@ async function cmdEditCheck(root: string, rest: string[], json: boolean, parentG
     process.stderr.write('gstack-pregate edit-check: invalid --budget-s or forbidden --out path\n');
     return v.exit_code;
   }
-  const v = rest.includes('--verify') ? verifyEditVerdict(root, out) : await withEditCancelGuard(parentGuard, isCancelled => runEditCheck({ repoRoot: root, base: resolveBaseBranch(root, flag(rest, '--base')), budgetS, outFile: out, isCancelled }));
+  const v = rest.includes('--verify') ? verifyEditVerdict(root, out, process.env, flag(rest, '--base') ? resolveBaseBranch(root, flag(rest, '--base')) : undefined) : await withEditCancelGuard(parentGuard, isCancelled => runEditCheck({ repoRoot: root, base: resolveBaseBranch(root, flag(rest, '--base')), allowRepoCommands: rest.includes('--allow-repo-commands'), budgetS, outFile: out, isCancelled }));
   if (!v) return EXIT.fail;
   process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n');
   if (!json && v.first_failure) process.stdout.write(`FIRST_FAILURE: ${v.first_failure}\n${v.repro ? `REPRO: ${v.repro}\n` : ''}`);
