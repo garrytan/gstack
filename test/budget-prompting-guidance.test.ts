@@ -114,6 +114,12 @@ describe('budget-prompting guidance alignment', () => {
     expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/audit receipts, prior findings, and CI/i);
     expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/never an owner picker/i);
 
+    for (const rel of ['captain/SKILL.md.tmpl', 'captain/SKILL.md', 'crew/docs/captain.md', 'docs/unattended.md', 'crew/docs/troubleshooting.md']) {
+      const text = flat(rel);
+      expect(text, rel).not.toMatch(/within crew share|workflow(?:\/org)? orchestrator|Size one total upfront budget/i);
+      expect(text, rel).not.toMatch(/Outside issues and PRs need no ask|take a plainly correct small fix/i);
+    }
+
     // factory.md delegates detailed shipping, queue, and spend rules to docs/ship-policy.md and SKILL.md
     // while keeping exact commit/tree/head SHA binding and explicit owner-set cap preservation inline.
     const factoryFlat = flat('capy/skill/gstack/factory.md');
@@ -278,11 +284,6 @@ describe('verification scenarios: real cap stop vs non-budget owner-hold control
     expect(capyAsks).toContain('explicit owner-set caps or restrictions, external spend or purchases, required access or credentials');
     expect(capyAsks).toContain('route explicit non-owner cap adjustments to your Captain (with no Captain, ask the person), never an owner picker');
     expect(capyAsks).not.toMatch(/within crew share|workflow(?:\/org)? orchestrator/i);
-    for (const rel of ['captain/SKILL.md.tmpl', 'captain/SKILL.md', 'crew/docs/captain.md', 'docs/unattended.md', 'crew/docs/troubleshooting.md']) {
-      const text = flat(rel);
-      expect(text, rel).not.toMatch(/within crew share|workflow(?:\/org)? orchestrator/i);
-      expect(text, rel).not.toMatch(/Outside issues and PRs need no ask|take a plainly correct small fix/i);
-    }
     expect(read('crew/docs/troubleshooting.md')).toContain('the owner accepts the unreserved spend');
   });
 });
