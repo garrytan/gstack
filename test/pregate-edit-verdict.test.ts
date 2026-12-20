@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -10,7 +11,7 @@ import {
   makeEditVerdict,
   type FocusedEditVerdictV1,
 } from '../lib/pregate/edit-verdict';
-import { BASE_PREGATE, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { BASE_PREGATE, BIN, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
 afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
@@ -363,4 +364,162 @@ describe.skipIf(process.platform === 'win32')('gstack-pregate edit-check CLI con
     expect(badBase.status).toBe(EDIT_EXIT.STALE_TREE);
     expect(firstLine(badBase.out)).toContain('EDIT_VERDICT: STALE_TREE reason=policy_unreadable');
   }, 90_000);
+
+  test('escapes and anchors Playwright regex selectors so e2e/a[1].spec.ts never runs a1.spec.ts instead', () => {
+    const fakeBin = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pw-edit-')), 'bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const argsLog = path.join(fakeBin, 'pw-args.txt');
+    const pwScript = path.join(fakeBin, 'playwright');
+    fs.writeFileSync(pwScript, [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      `printf '%s\n' "$@" > ${JSON.stringify(argsLog)}`,
+      'echo "  ok 1 e2e/a[1].spec.ts:1:1 › bracket test (5ms)"',
+      'echo "  1 passed (10ms)"',
+    ].join('\n') + '\n', { mode: 0o755 });
+    try {
+      const repo = makeFixtureRepo({
+        pregate: { ...BASE_PREGATE, runner: 'playwright test --reporter=list {files}' },
+      });
+      repos.push(repo);
+      commit(repo, {
+        'e2e/a[1].spec.ts': "import { test } from '@playwright/test';\ntest('bracket', () => {});\n",
+        'e2e/a1.spec.ts': "import { test } from '@playwright/test';\ntest('plain', () => {});\n",
+      }, 'add bracket playwright spec');
+      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main'], {
+        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+      });
+      expect(r.status).toBe(EDIT_EXIT.PASS_FOCUSED);
+      const args = fs.readFileSync(argsLog, 'utf8').trim().split('\n');
+      expect(args).toContain('(?:^|/)e2e/a\\[1\\]\\.spec\\.ts$');
+    } finally {
+      fs.rmSync(path.dirname(fakeBin), { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('refuses symlink outputs (existing target, dangling target, symlinked parent dir) and protects pregate.json', () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    commit(repo, { 'lib/util.js': 'exports.add = (a, b) => a + b + 0;\n' }, 'clean edit');
+    const tmpDir = path.join(repo.work, '.gstack', 'tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const pregatePath = path.join(tmpDir, 'pregate.json');
+
+    // 1. Existing target symlink: .gstack/tmp/edit-verdict.json -> pregate.json
+    const sentinel = '{"schema_version":1,"protected":true}\n';
+    fs.writeFileSync(pregatePath, sentinel);
+    const defaultOut = path.join(repo.work, EDIT_VERDICT_OUT_REL);
+    fs.symlinkSync('pregate.json', defaultOut);
+    expect(isForbiddenOutPath(repo.work, defaultOut)).toBe(true);
+    const r1 = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main']);
+    expect(r1.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
+    expect(fs.readFileSync(pregatePath, 'utf8')).toBe(sentinel);
+    fs.unlinkSync(defaultOut);
+
+    // 2. Dangling target symlink: custom --out -> non-existent .gstack/tmp/pregate.json
+    fs.unlinkSync(pregatePath);
+    const customLink = path.join(repo.root, 'dangling-out.json');
+    fs.symlinkSync(pregatePath, customLink);
+    expect(isForbiddenOutPath(repo.work, customLink)).toBe(true);
+    const r2 = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--out', customLink]);
+    expect(r2.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
+    expect(fs.existsSync(pregatePath)).toBe(false);
+
+    // 3. Symlinked parent directory -> .gstack/tmp
+    const linkDir = path.join(repo.root, 'tmp-dir-link');
+    fs.symlinkSync(tmpDir, linkDir, 'dir');
+    const viaLinkDir = path.join(linkDir, 'pregate.json');
+    expect(isForbiddenOutPath(repo.work, viaLinkDir)).toBe(true);
+    const r3 = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--out', viaLinkDir]);
+    expect(r3.status).toBe(EDIT_EXIT.USAGE_OR_PARSE_ERROR);
+    expect(fs.existsSync(pregatePath)).toBe(false);
+  }, 60_000);
+
+  test('shares wall-clock deadline across regen entries and stops launching once budget expires', () => {
+    const sentinel = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'regen-budget-')), 'second-ran');
+    try {
+      const repo = makeFixtureRepo({
+        registry: {
+          $schema: 'https://github.com/garrytan/gstack/docs/pregate.md#generated-v1',
+          entries: [
+            { id: 'slow-a', command: 'sleep 1.4', outputs: ['generated/a.md'], inputs: ['src/version.js'] },
+            { id: 'slow-b', command: `touch ${JSON.stringify(sentinel)} && sleep 1.4`, outputs: ['generated/b.md'], inputs: ['src/version.js'] },
+          ],
+        },
+      });
+      repos.push(repo);
+      commit(repo, { 'src/version.js': "exports.VERSION = '2.0.0';\n" }, 'trigger both slow regens');
+      const t0 = Date.now();
+      const r = runBin(repo, 'gstack-pregate', ['edit-check', '--base', 'main', '--budget-s', '1']);
+      const elapsedMs = Date.now() - t0;
+      expect(r.status).toBe(EDIT_EXIT.UNKNOWN_INCOMPLETE);
+      expect(firstLine(r.out)).toContain('EDIT_VERDICT: UNKNOWN_INCOMPLETE reason=budget_exceeded');
+      expect(fs.existsSync(sentinel)).toBe(false);
+      expect(elapsedMs).toBeLessThan(2600);
+    } finally {
+      fs.rmSync(path.dirname(sentinel), { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('SIGTERM and GSTACK_PARENT_GUARD kill detached test process groups and write no edit-verdict.json', async () => {
+    const repo = makeFixtureRepo();
+    repos.push(repo);
+    const pidFile = path.join(repo.root, 'grandchild.pid');
+    commit(repo, {
+      'test/util.test.js': [
+        "const { spawn } = require('node:child_process');",
+        "const fs = require('node:fs');",
+        "const test = require('node:test');",
+        "test('holds open child', async () => {",
+        `  const c = spawn('sleep', ['30'], { stdio: 'ignore' });`,
+        `  fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));`,
+        "  await new Promise(resolve => c.on('exit', resolve));",
+        "});",
+      ].join('\n') + '\n',
+    }, 'add long-running child test');
+
+    const waitForPid = async (file: string): Promise<number> => {
+      const end = Date.now() + 15_000;
+      while (Date.now() < end) {
+        if (fs.existsSync(file)) {
+          const n = Number(fs.readFileSync(file, 'utf8').trim());
+          if (Number.isInteger(n) && n > 1) return n;
+        }
+        await new Promise(r => setTimeout(r, 50));
+      }
+      throw new Error(`timed out waiting for ${file}`);
+    };
+    const isAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+    // Case 1: SIGTERM kills detached test process group and skips writing edit-verdict.json
+    const child1 = spawn(BIN('gstack-pregate'), ['edit-check', '--base', 'main'], { cwd: repo.work, env: { ...process.env, ...repo.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let err1 = '';
+    child1.stderr.on('data', d => { err1 += String(d); });
+    const gpid1 = await waitForPid(pidFile);
+    child1.kill('SIGTERM');
+    const code1 = await new Promise<number | null>(resolve => child1.on('close', resolve));
+    expect(code1).toBe(143);
+    expect(err1).toContain('cancelled by SIGTERM');
+    expect(err1).toContain('no edit-verdict.json written');
+    expect(fs.existsSync(path.join(repo.work, EDIT_VERDICT_OUT_REL))).toBe(false);
+    expect(isAlive(gpid1)).toBe(false);
+
+    // Case 2: GSTACK_PARENT_GUARD kills detached test process group when parent stdin closes
+    fs.unlinkSync(pidFile);
+    const child2 = spawn(BIN('gstack-pregate'), ['edit-check', '--base', 'main'], {
+      cwd: repo.work,
+      env: { ...process.env, ...repo.env, GSTACK_PARENT_GUARD: String(process.pid) },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let err2 = '';
+    child2.stderr.on('data', d => { err2 += String(d); });
+    const gpid2 = await waitForPid(pidFile);
+    child2.stdin.end();
+    const code2 = await new Promise<number | null>(resolve => child2.on('close', resolve));
+    expect(code2).toBe(143);
+    expect(err2).toContain('cancelled by parent-exit');
+    expect(err2).toContain('no edit-verdict.json written');
+    expect(fs.existsSync(path.join(repo.work, EDIT_VERDICT_OUT_REL))).toBe(false);
+    expect(isAlive(gpid2)).toBe(false);
+  }, 60_000);
 });

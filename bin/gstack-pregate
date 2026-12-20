@@ -52,7 +52,7 @@ import { GATE_AHEAD_REL } from '../lib/restamp';
 import { evaluateSealed, publishedCommits, rangeCommits, renderSealed, sealedErrorReport } from '../lib/sealed-guard';
 import { isUnavailable, loadPolicyFromBase, policyUnavailableLine, resolveBaseBranch } from '../lib/ship-policy';
 import { fromGateAhead } from '../lib/tree-receipt';
-import { DEFAULT_EDIT_BUDGET_S, EDIT_VERDICT_OUT_REL, formatEditVerdictLine, isForbiddenOutPath, makeEditVerdict, runEditCheck, verifyEditVerdict } from '../lib/pregate/edit-verdict';
+import { DEFAULT_EDIT_BUDGET_S, EDIT_VERDICT_OUT_REL, formatEditVerdictLine, isForbiddenOutPath, makeEditVerdict, runEditCheck, verifyEditVerdict, withEditCancelGuard } from '../lib/pregate/edit-verdict';
 
 const HELP = `gstack-pregate — cheap checks before anything paid or remote (docs/pregate.md)
 
@@ -524,7 +524,7 @@ function cmdRegate(root: string, rest: string[], json: boolean): number {
   return report.verdict === 'not-needed' ? EXIT.ok : EXIT.fail;
 }
 
-async function cmdEditCheck(root: string, rest: string[], json: boolean): Promise<number> {
+async function cmdEditCheck(root: string, rest: string[], json: boolean, parentGuard: boolean): Promise<number> {
   const budgetRaw = flag(rest, '--budget-s'), budgetS = budgetRaw === undefined ? DEFAULT_EDIT_BUDGET_S : Number(budgetRaw);
   const out = flag(rest, '--out') ? path.resolve(flag(rest, '--out')!) : path.join(root, EDIT_VERDICT_OUT_REL);
   if (!Number.isFinite(budgetS) || budgetS <= 0 || budgetS > 86_400 || isForbiddenOutPath(root, out)) {
@@ -533,7 +533,8 @@ async function cmdEditCheck(root: string, rest: string[], json: boolean): Promis
     process.stderr.write('gstack-pregate edit-check: invalid --budget-s or forbidden --out path\n');
     return v.exit_code;
   }
-  const v = rest.includes('--verify') ? verifyEditVerdict(root, out) : await runEditCheck({ repoRoot: root, base: resolveBaseBranch(root, flag(rest, '--base')), budgetS, outFile: out });
+  const v = rest.includes('--verify') ? verifyEditVerdict(root, out) : await withEditCancelGuard(parentGuard, isCancelled => runEditCheck({ repoRoot: root, base: resolveBaseBranch(root, flag(rest, '--base')), budgetS, outFile: out, isCancelled }));
+  if (!v) return EXIT.fail;
   process.stdout.write((json ? JSON.stringify(v) : formatEditVerdictLine(v)) + '\n');
   if (!json && v.first_failure) process.stdout.write(`FIRST_FAILURE: ${v.first_failure}\n${v.repro ? `REPRO: ${v.repro}\n` : ''}`);
   return v.exit_code;
@@ -572,7 +573,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === 'pin') return cmdPin(root, rest);
   if (cmd === 'sealed') return cmdSealed(root, rest, json);
   if (cmd === 'regate') return cmdRegate(root, rest, json);
-  if (cmd === 'edit-check') return await cmdEditCheck(root, rest, json);
+  if (cmd === 'edit-check') return await cmdEditCheck(root, rest, json, parentGuard);
   if (cmd === 'lanes') {
     const lanes = discoverLanes(root);
     if (json) { process.stdout.write(JSON.stringify(lanes) + '\n'); return EXIT.ok; }
