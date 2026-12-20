@@ -13,6 +13,8 @@ import { isAuthoritativeForChannel } from './lab-provenance';
 import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
 import { deriveReviewStatus, isOpenFinding, readJsonl } from './headless-artifacts';
+import { isPathExcludedByManifests } from './review-clean-row-dedupe';
+import type { Manifest } from './review-pass';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
@@ -162,7 +164,7 @@ function isSecurityRaiser(v: unknown): boolean {
   return norm.length > 0 && norm.split('/').some(seg => SECURITY_CATS.has(seg));
 }
 
-function isSecurityLedgerId(id: unknown): boolean {
+export function isSecurityLedgerId(id: unknown): boolean {
   if (typeof id !== 'string') return false;
   const trimmed = id.trim();
   if (OPAQUE_SECURITY_HASH_ID.test(trimmed)) return true;
@@ -173,7 +175,7 @@ function isSecurityLedgerId(id: unknown): boolean {
   return prefix.split('/').some(seg => SECURITY_CATS.has(seg.trim().toLowerCase().replace(/[\s_]+/g, '-')));
 }
 
-const isSecurityClassFinding = (f: Row): boolean =>
+export const isSecurityClassFinding = (f: Row): boolean =>
   isSecurityFinding(f) || isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id);
 
 const parseFindingToken = (v: unknown): string | null => {
@@ -592,6 +594,7 @@ export interface VerifiedNarrowRecheckProof {
   reviewHead: string;
   reviewTree: string;
   rangeChangedPaths: ReadonlySet<string>;
+  excludedManifests?: readonly Manifest[];
 }
 
 function hasVerifiedFullAnchorRow(
@@ -733,7 +736,13 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
       const commitFiles = commitTouchedFiles(repoRoot, t.commit);
       if (commitFiles === null) continue;
       const guardedPaths = new Set<string>([...basePaths, ...commitFiles]);
-      const narrowForFinding = o.verifiedNarrowRecheck && [...basePaths].length > 0 && [...basePaths].every(p => o.verifiedNarrowRecheck!.rangeChangedPaths.has(p.replace(/^\.\//, '')))
+      const narrowForFinding = o.verifiedNarrowRecheck
+        && [...basePaths].length > 0
+        && [...basePaths].every(p => {
+          const clean = p.replace(/^\.\//, '');
+          return o.verifiedNarrowRecheck!.rangeChangedPaths.has(clean)
+            && !isPathExcludedByManifests(clean, o.verifiedNarrowRecheck!.excludedManifests ?? []);
+        })
         ? o.verifiedNarrowRecheck
         : undefined;
       const review = cleanReviewOf(
@@ -811,7 +820,11 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
       const commitFiles = commitTouchedFiles(repoRoot, fix);
       if (commitFiles === null) continue;
       const guardedPaths = new Set<string>([...baseGuardedPaths, ...commitFiles]);
-      const narrowForFinding = o.verifiedNarrowRecheck && o.verifiedNarrowRecheck.rangeChangedPaths.has(targetFile.replace(/^\.\//, ''))
+      const cleanTarget = targetFile.replace(/^\.\//, '');
+      const narrowForFinding = !isSec
+        && o.verifiedNarrowRecheck
+        && o.verifiedNarrowRecheck.rangeChangedPaths.has(cleanTarget)
+        && !isPathExcludedByManifests(cleanTarget, o.verifiedNarrowRecheck.excludedManifests ?? [])
         ? o.verifiedNarrowRecheck
         : undefined;
       const review = cleanReviewOf(

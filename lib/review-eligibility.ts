@@ -7,11 +7,12 @@ import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
 import { promptHash } from './review-brief-check';
-import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
+import { readBranchRoundSummary } from './branch-review-rounds';
+import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir, resolveNarrowManifestPair, verifyNarrowRecheckManifest } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
-import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
+import { clearByReview, clearByTrailer, type OpenBlocker, type VerifiedNarrowRecheckProof } from './review-trailer-clearing';
 import { fingerprintAliases, ruledNotes, shiftedRulings } from './ruled-notes';
 import { runScriptSync } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
@@ -684,7 +685,55 @@ function parseBaseArgs(args: readonly string[], root?: string): { base?: string;
   return { base: hardInvalid !== undefined ? undefined : base, invalid: hardInvalid ?? invalid, rest };
 }
 
-function unruledOpenCount(root: string, openList: unknown[], base = 'main'): number {
+function discoverNarrowProof(root: string, baseName: string, head: string, scopeArgs: readonly string[]): VerifiedNarrowRecheckProof | undefined {
+  const headTree = git(root, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]).toLowerCase();
+  if (!/^[0-9a-f]{40}$/i.test(headTree)) return undefined;
+  const candidates: Array<{ manifestPath: string; ledgerPath: string }> = [];
+  const ledgers: string[] = [];
+  let runDir = '';
+  for (let i = 0; i < scopeArgs.length; i++) {
+    const a = scopeArgs[i]!;
+    if ((a === '--ledger' || a === '--review-ledger') && scopeArgs[i + 1]) ledgers.push(scopeArgs[++i]!);
+    else if (a.startsWith('--ledger=')) ledgers.push(a.slice('--ledger='.length));
+    else if (a.startsWith('--review-ledger=')) ledgers.push(a.slice('--review-ledger='.length));
+    else if (a === '--run' && scopeArgs[i + 1]) runDir = scopeArgs[++i]!;
+    else if (a.startsWith('--run=')) runDir = a.slice('--run='.length);
+  }
+  for (let i = ledgers.length - 1; i >= 0; i--) {
+    const pair = resolveNarrowManifestPair(undefined, ledgers[i]);
+    if (pair) candidates.push(pair);
+  }
+  if (runDir && fs.existsSync(runDir)) {
+    try {
+      const passDirs = fs.readdirSync(runDir)
+        .filter(d => /^p[1-9]\d*$/.test(d))
+        .sort((a, b) => Number(b.slice(1)) - Number(a.slice(1)));
+      for (const d of passDirs) {
+        const pair = resolveNarrowManifestPair(undefined, path.join(runDir, d, 'review-ledger.jsonl'));
+        if (pair) candidates.push(pair);
+      }
+    } catch { /* ignore */ }
+  }
+  try {
+    const sum = readBranchRoundSummary(root, process.env, { base: baseName, skipContinuity: true });
+    const scopedRecs = (sum?.records ?? []).filter(
+      r => isAuthoritativeForChannel(r, process.env) && !r.voices_only && r.round_kind === 'scoped'
+        && r.status === 'clean' && r.head === head.toLowerCase() && r.tree === headTree && typeof r.out === 'string' && r.out,
+    );
+    for (let i = scopedRecs.length - 1; i >= 0; i--) {
+      const r = scopedRecs[i]!;
+      const pair = resolveNarrowManifestPair(path.join(r.out!, 'pass-manifest.json'), r.ledger ?? path.join(r.out!, 'review-ledger.jsonl'));
+      if (pair) candidates.push(pair);
+    }
+  } catch { /* ignore */ }
+  for (const c of candidates) {
+    const verified = verifyNarrowRecheckManifest(root, baseName, head.toLowerCase(), headTree, c.manifestPath, c.ledgerPath);
+    if (verified) return verified;
+  }
+  return undefined;
+}
+
+function unruledOpenCount(root: string, openList: unknown[], base = 'main', scopeArgs: readonly string[] = []): number {
   const open = openList.flatMap((o: unknown) => typeof o === 'string' ? [{ raw: o as OpenBlocker, id: o, names: [o] }]
     : o && typeof o === 'object' && typeof (o as any).id === 'string'
       ? [{ raw: o as OpenBlocker, id: String((o as any).id), names: [(o as any).id, (o as any).fingerprint].filter((n): n is string => typeof n === 'string') }] : []);
@@ -704,9 +753,10 @@ function unruledOpenCount(root: string, openList: unknown[], base = 'main'): num
   if (!remaining.length || !rows.length || !baseName || !/^[0-9a-f]{40}$/i.test(head)) return remaining.length;
   const baseRef = git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${baseName}^{commit}`]) ? `origin/${baseName}` : baseName;
   const blockers = remaining.map(o => o.raw).filter((b): b is OpenBlocker => typeof b === 'string' || (typeof b.id === 'string' && typeof b.fingerprint === 'string'));
-  const byTrailer = clearByTrailer(root, { head, baseRef, rows, open: blockers });
+  const verifiedNarrowRecheck = discoverNarrowProof(root, baseName, head, scopeArgs);
+  const byTrailer = clearByTrailer(root, { head, baseRef, rows, open: blockers, verifiedNarrowRecheck });
   const trailerIds = new Set(byTrailer.map(t => t.id));
-  const byReview = clearByReview(root, { head, baseRef, rows, open: blockers.filter(b => !trailerIds.has(typeof b === 'string' ? b : b.id)) });
+  const byReview = clearByReview(root, { head, baseRef, rows, open: blockers.filter(b => !trailerIds.has(typeof b === 'string' ? b : b.id)), verifiedNarrowRecheck });
   const clearedIds = new Set([...trailerIds, ...byReview.map(t => t.id)]);
   return remaining.filter(o => !clearedIds.has(o.id)).length;
 }
@@ -730,7 +780,7 @@ export function checkReviewSummary(root: string, args: string[], expected?: Row)
   }
   if (!expected && actual.open?.length) {
     const resolvedBase = parsed.base ?? resolveDefaultBase(root);
-    const open = unruledOpenCount(root, actual.open, resolvedBase);
+    const open = unruledOpenCount(root, actual.open, resolvedBase, scopeArgs);
     if (open) return `${omitted}: ${open} open blockers`;
   }
 }

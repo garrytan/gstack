@@ -577,15 +577,16 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const at = headSha ?? head, baseRef = `origin/${base.replace(/^origin\//, '')}`, run = flag(rest, '--run'), pr = Number(flag(rest, '--pr'));
     const blockers = loopOpen.filter((b: any) => ruledOpen.includes(typeof b === 'string' ? b : b?.id)) as Array<string | { id: string; fingerprint: string }>;
     const clearing = ruledOpen.length ? await import('../lib/review-trailer-clearing') : undefined;
-    let verifiedNarrowRecheck: { anchorHead: string; reviewHead: string; reviewTree: string; rangeChangedPaths: ReadonlySet<string> } | undefined;
+    let verifiedNarrowRecheck: import('../lib/review-trailer-clearing').VerifiedNarrowRecheckProof | undefined;
     if (clearing) {
-      const mArg = flag(rest, '--review-manifest');
-      const lArg = flag(rest, '--review-ledger') ?? ledgerArg;
       const headTreeCheck = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${at}^{tree}`], repoRoot)?.trim() ?? '';
-      if (mArg && lArg && headTreeCheck) {
-        const { verifyNarrowRecheckManifest } = await import('../lib/review-exact-head-clearing');
-        const verified = verifyNarrowRecheckManifest(repoRoot, base, at, headTreeCheck.toLowerCase(), mArg, lArg);
-        if (verified) verifiedNarrowRecheck = verified;
+      if (headTreeCheck) {
+        const { resolveNarrowManifestPair, verifyNarrowRecheckManifest } = await import('../lib/review-exact-head-clearing');
+        const pair = resolveNarrowManifestPair(flag(rest, '--review-manifest'), flag(rest, '--review-ledger') ?? ledgerArg);
+        if (pair) {
+          const verified = verifyNarrowRecheckManifest(repoRoot, base, at, headTreeCheck.toLowerCase(), pair.manifestPath, pair.ledgerPath);
+          if (verified) verifiedNarrowRecheck = verified;
+        }
       }
     }
     const byTrailer = clearing ? clearing.clearByTrailer(repoRoot, { head: at, baseRef, rows, open: blockers, verifiedNarrowRecheck }) : [];

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
@@ -209,6 +209,61 @@ function fixRangeBase(skill: string, env: NodeJS.ProcessEnv): string {
   return base;
 }
 
+function isActiveNarrowRecheckDispatch(env: NodeJS.ProcessEnv, head: string, tree: string): boolean {
+  const reviewDir = env.GSTACK_REVIEW_DIR;
+  const branch = env.GSTACK_REVIEW_BRANCH;
+  if (!reviewDir || !branch || !HASH.test(head) || !HASH.test(tree)) return false;
+  const rrDir = join(reviewDir, 'review-rounds');
+  let entries: string[];
+  try { entries = readdirSync(rrDir).filter(f => f.endsWith('.json')); } catch { return false; }
+  let hasScoped = false;
+  let hasFull = false;
+  for (const name of entries) {
+    const p = join(rrDir, name);
+    try {
+      const st = lstatSync(p);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const data = JSON.parse(readFileSync(p, 'utf8'));
+      if (!record(data) || data.branch !== branch || !Array.isArray(data.rounds)) continue;
+      for (const r of data.rounds) {
+        if (!record(r) || r.source !== 'dispatch' || r.voices_only || r.status !== 'in_progress' || r.completed_at) continue;
+        if (!isAuthoritativeForChannel(r, env)) continue;
+        if (String(r.head ?? '').toLowerCase() !== head || String(r.tree ?? '').toLowerCase() !== tree) continue;
+        if (r.round_kind === 'scoped' && typeof r.out === 'string' && r.out) {
+          try {
+            const mfPath = join(r.out, 'pass-manifest.json');
+            const mst = lstatSync(mfPath);
+            if (!mst.isSymbolicLink() && mst.isFile()) {
+              const mf = JSON.parse(readFileSync(mfPath, 'utf8'));
+              if (record(mf) && mf.next === 'scoped' && mf.narrow_recheck === true) hasScoped = true;
+            }
+          } catch { /* ignore */ }
+        } else if (r.round_kind !== 'scoped') {
+          hasFull = true;
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return hasScoped && !hasFull;
+}
+
+export function markReviewStartScoped(reviewDir: string, token: string, env = process.env): void {
+  if (!reviewDir || !/^[0-9a-f-]{36}$/i.test(token)) return;
+  const file = join(reviewDir, '.review-starts', `${token}.json`);
+  try {
+    const st = lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return;
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!record(parsed) || isLabOriginatedRecord(parsed) !== isLabSession(env)) return;
+    if (parsed.scope === 'fix-range' || parsed.fix_base !== undefined) return;
+    if (parsed.scope === 'scoped') return;
+    const next = { ...parsed, scope: 'scoped' };
+    const tmp = `${file}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch { /* best-effort; start token may already be consumed */ }
+}
+
 export function captureReviewStart(skill: string, env = process.env, fixRange = false): string {
   if (!DIFF_REVIEWS.has(skill) || !env.GSTACK_STAMP_WTREE || !env.GSTACK_REVIEW_REPO) {
     throw new Error('cannot capture a diff review without a working-tree fingerprint');
@@ -219,12 +274,13 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   const token = crypto.randomUUID();
   const rawHead = typeof env.GSTACK_STAMP_COMMIT_FULL === 'string' ? env.GSTACK_STAMP_COMMIT_FULL.trim().toLowerCase() : '';
   const rawTree = typeof env.GSTACK_STAMP_TREE === 'string' ? env.GSTACK_STAMP_TREE.trim().toLowerCase() : '';
+  const narrowScoped = !fixBase && skill === 'review' && isActiveNarrowRecheckDispatch(env, rawHead, rawTree);
   writeFileSync(join(dir, `${token}.json`), JSON.stringify({
     skill, repo: env.GSTACK_REVIEW_REPO, branch: env.GSTACK_REVIEW_BRANCH,
     ...(HASH.test(rawHead) ? { head: rawHead } : {}),
     ...(HASH.test(rawTree) ? { tree: rawTree } : {}),
     wtree: env.GSTACK_STAMP_WTREE, started_at: new Date().toISOString(), ...(o => (o ? { owner: o } : {}))(thisRunOwner()),
-    ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : {}),
+    ...(fixBase ? { scope: 'fix-range', fix_base: fixBase } : narrowScoped ? { scope: 'scoped' } : {}),
     ...stampToolProvenance(env),
   }), { mode: 0o600, flag: 'wx' });
   return fixBase ? `${token}\nFIX_BASE=${fixBase}` : token;
@@ -425,6 +481,8 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (narrowed) {
     rec.scope = 'fix-range';
     if (typeof start.fix_base === 'string' && HASH.test(start.fix_base)) rec.fix_base = start.fix_base;
+  } else if (start?.scope === 'scoped') {
+    rec.scope = 'scoped';
   }
   // A narrowed pass on unchanged content never carries start_wtree/end_wtree,
   // so Step 11.5 cannot bind it and it never becomes CURRENT; only a later full pass can.

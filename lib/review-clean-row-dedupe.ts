@@ -564,7 +564,7 @@ function isPathExcludedByManifest(file: string, manifest: Manifest | undefined):
   return patterns.some(p => matchesGlobOrPath(norm, p));
 }
 
-const isPathExcludedByManifests = (file: string, manifests: readonly Manifest[]): boolean => manifests.some(m => isPathExcludedByManifest(file, m));
+export const isPathExcludedByManifests = (file: string, manifests: readonly Manifest[]): boolean => manifests.some(m => isPathExcludedByManifest(file, m));
 
 function prFileBlobs(workdir: string, mergeBase: string, commit: string): Map<string, { oldBlob: string; newBlob: string }> | null {
   const r = spawnSync('git', ['diff', '--raw', '--no-abbrev', '--no-renames', '-z', '--end-of-options', mergeBase, commit], {

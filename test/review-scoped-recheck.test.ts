@@ -20,13 +20,21 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
 import { nextStep, planReview, SCOPED_RANGE_LINES, type History, type PlanInput } from '../lib/review-depth';
-import { evaluateDispatchGate, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, readBranchRoundLedger, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
+import { checkReviewSummary } from '../lib/review-eligibility';
+import { evaluateConvergence } from '../lib/review-convergence';
+import { computeExactHeadClearedPasses, resolveNarrowManifestPair, verifyNarrowRecheckManifest } from '../lib/review-exact-head-clearing';
+import { evaluateReviewStages } from '../lib/review-stages';
 import { readManifest } from '../lib/review-pass';
+import { summarizeReviewLoop } from '../lib/review-scope';
+import { clearByReview, clearByTrailer } from '../lib/review-trailer-clearing';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PLAN_BIN = path.join(ROOT, 'bin', 'gstack-review-plan');
 const DISPATCH_BIN = path.join(ROOT, 'bin', 'gstack-review-dispatch');
 const APPROVALS_BIN = path.join(ROOT, 'bin', 'gstack-approvals');
+const REVIEW_LOG_BIN = path.join(ROOT, 'bin', 'gstack-review-log');
 
 const tmps: string[] = [];
 afterAll(() => {
@@ -799,5 +807,381 @@ describe('CLI scoped recheck, same-branch reuse, post-round-2 continuation, and 
     const retainedSummary = readBranchRoundSummary(fxUntouched.dir, fxUntouched.env, { base: 'main' })!;
     expect(retainedSummary.unresolved_blockers).toContain('src/other.ts:1:open-bug');
     expect(retainedSummary.evidence.valid).toBe(false);
+  }, 120_000);
+
+  test('narrow-recheck clearing end-to-end: authoritative scoped log, verifyNarrowRecheckManifest, clearByReview/Trailer, checkReviewSummary, delegated voices, lean mode, and security/exclude rejections', () => {
+    const fx = makeRepo('feat/narrow-clearing-e2e');
+    const runLog = (args: string[]) => spawnSync(REVIEW_LOG_BIN, args, { cwd: fx.dir, env: fx.env, encoding: 'utf8', timeout: 60_000 });
+    const sinceIso = new Date(Date.now() - 5_000).toISOString();
+
+    fx.commitFile('src/other.ts', 'export const otherVal = 1;\n', 'feat: other module');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const p1Dir = path.join(fx.workDir, 'run-e2e', 'p1');
+    const p2Dir = path.join(fx.workDir, 'run-e2e', 'p2');
+    const pass1 = fx.runDispatch(['pass', '--base', 'main', '--out', p1Dir, '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(pass1.status, pass1.stdout + pass1.stderr).toBe(0);
+
+    const mf1Path = path.join(p1Dir, 'pass-manifest.json');
+    const ledger1Path = path.join(p1Dir, 'review-ledger.jsonl');
+    const merged1Path = path.join(p1Dir, 'merged.jsonl');
+    const judged1Path = path.join(p1Dir, 'judged.jsonl');
+    const mf1 = readManifest(mf1Path)!;
+    const spec1 = mf1.readers.find(r => r.reader === 'specialist-batched')!;
+    const spec1Sent = path.join(p1Dir, 'sent-spec.md');
+    fs.copyFileSync(spec1.file!, spec1Sent);
+    expect(fx.runDispatch(['sent', '--ledger', ledger1Path, '--role', 'specialist-batched', '--sent', spec1Sent]).status).toBe(0);
+    const spec1Out = path.join(p1Dir, 'spec1.out.txt');
+    const blockerFp = 'src/formatter.ts:1:reliability';
+    const blockerJson = JSON.stringify({ severity: 'CRITICAL', confidence: 9, path: 'src/formatter.ts', line: 1, category: 'reliability', summary: 'Fix formatter guard', fix: 'Add guard', fingerprint: blockerFp, specialist: 'reliability' });
+    fs.writeFileSync(spec1Out, 'REVIEWED_TREE: ' + h1.tree + ' ' + fx.dir + '\nREVIEW_VERDICT: blocking=1 at=src/formatter.ts:1\n' + blockerJson + '\n');
+    expect(fx.runDispatch(['mark', '--manifest', mf1Path, '--reader', 'specialist-batched', '--state', 'intent']).status).toBe(0);
+    expect(fx.runDispatch(['mark', '--manifest', mf1Path, '--reader', 'specialist-batched', '--state', 'created', '--path', '1']).status).toBe(0);
+    expect(fx.runDispatch(['collect', '--ledger', ledger1Path, '--role', 'specialist-batched', '--output', spec1Out, '--merged', merged1Path, '--manifest', mf1Path]).status).toBe(0);
+    expect(fx.runDispatch(['mark', '--manifest', mf1Path, '--reader', 'specialist-batched', '--state', 'collected', '--path', '1']).status).toBe(0);
+    fs.writeFileSync(judged1Path, JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL' }) + '\n');
+    expect(fx.runDispatch(['judge', '--ledger', ledger1Path, '--merged', merged1Path, '--judged', judged1Path]).status).toBe(0);
+
+    const tok1 = runLog(['--start', 'review']).stdout.trim();
+    expect(tok1).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(fx.runDispatch(['mark', '--manifest', mf1Path, '--log-start', 'review', '--token', tok1]).status).toBe(0);
+    const fin1 = runLog(['--finish', tok1, '--payload', JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, status: 'issues_found', review_scope: 'frozen', completed: true, converged: false,
+      findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'CRITICAL', path: 'src/formatter.ts', line: 1, category: 'reliability', fingerprint: blockerFp, summary: 'Fix formatter guard', action: 'open', blocking: true }],
+    })]);
+    expect(fin1.status, fin1.stdout + fin1.stderr).toBe(0);
+
+    const h2 = fx.commitFile('src/formatter.ts', bigModule('export const fixedGuard = true;\n').replace('return x + 0;', 'return x + 100;'), 'fix: repair formatter guard');
+
+    const pass2 = fx.runDispatch(['pass', '--base', 'main', '--out', p2Dir, '--pass', 'p2', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1.head, '--gate-tagged', '0', '--adversarial-ran']);
+    expect(pass2.status, pass2.stdout + pass2.stderr).toBe(0);
+    const mf2Path = path.join(p2Dir, 'pass-manifest.json');
+    const ledger2Path = path.join(p2Dir, 'review-ledger.jsonl');
+    const merged2Path = path.join(p2Dir, 'merged.jsonl');
+    const judged2Path = path.join(p2Dir, 'judged.jsonl');
+    const mf2 = readManifest(mf2Path)!;
+    expect(mf2.next).toBe('scoped');
+    expect((mf2 as any).narrow_recheck).toBe(true);
+    expect((mf2 as any).range_base).toBe(h1.head);
+    const spec2 = mf2.readers.find(r => r.reader === 'specialist-batched')!;
+    const spec2Sent = path.join(p2Dir, 'sent-spec2.md');
+    fs.copyFileSync(spec2.file!, spec2Sent);
+    expect(fx.runDispatch(['sent', '--ledger', ledger2Path, '--role', 'specialist-batched', '--sent', spec2Sent]).status).toBe(0);
+    const spec2Out = path.join(p2Dir, 'spec2.out.txt');
+    fs.writeFileSync(spec2Out, 'REVIEWED_TREE: ' + h2.tree + ' ' + fx.dir + '\nREVIEW_VERDICT: blocking=0 at=none\nNO FINDINGS\n');
+    expect(fx.runDispatch(['mark', '--manifest', mf2Path, '--reader', 'specialist-batched', '--state', 'intent']).status).toBe(0);
+    expect(fx.runDispatch(['mark', '--manifest', mf2Path, '--reader', 'specialist-batched', '--state', 'created', '--path', '2']).status).toBe(0);
+    expect(fx.runDispatch(['collect', '--ledger', ledger2Path, '--role', 'specialist-batched', '--output', spec2Out, '--merged', merged2Path, '--manifest', mf2Path]).status).toBe(0);
+    expect(fx.runDispatch(['mark', '--manifest', mf2Path, '--reader', 'specialist-batched', '--state', 'collected', '--path', '2']).status).toBe(0);
+    expect(fx.runDispatch(['judge', '--ledger', ledger2Path, '--merged', merged2Path, '--judged', judged2Path]).status).toBe(0);
+
+    const tok2 = runLog(['--start', 'review']).stdout.trim();
+    expect(tok2).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(fx.runDispatch(['mark', '--manifest', mf2Path, '--log-start', 'review', '--token', tok2]).status).toBe(0);
+    const fin2 = runLog(['--finish', tok2, '--payload', JSON.stringify({
+      skill: 'review', via: 'ship', pass: 2, status: 'clean', review_scope: 'frozen', completed: true, converged: true, range_base: h1.head, findings: [],
+    })]);
+    expect(fin2.status, fin2.stdout + fin2.stderr).toBe(0);
+
+    const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    const rows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const p2Row = rows.filter((r: any) => r.skill === 'review').at(-1);
+    expect(p2Row.scope).toBe('scoped');
+    const loop = summarizeReviewLoop(rows, sinceIso);
+    expect(loop.scoped).toBe(1);
+
+    const resolvedPair = resolveNarrowManifestPair(undefined, ledger2Path);
+    expect(resolvedPair).toEqual({ manifestPath: mf2Path, ledgerPath: ledger2Path });
+    const verified = verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, mf2Path, ledger2Path);
+    expect(verified).not.toBeNull();
+    expect(verified!.anchorHead).toBe(h1.head);
+    expect(verified!.rangeChangedPaths.has('src/formatter.ts')).toBe(true);
+
+    const openList = [{ id: 'p1/specialist-batched#1', fingerprint: blockerFp }];
+    expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows, open: openList })).toEqual([]);
+    expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows, open: openList, verifiedNarrowRecheck: verified! })).toHaveLength(1);
+
+    // Verify computeExactHeadClearedPasses clears Pass 1 via Pass 2 narrow recheck on exact HEAD h2
+    const mf2Final = readManifest(mf2Path)!;
+    const p2Stages = evaluateReviewStages({ ledger: ledger2Path, manifest: mf2Final, workdir: fx.dir, workdirClean: true, base: 'main', head: h2.head });
+    expect(p2Stages.review_complete, JSON.stringify(p2Stages)).toBe(true);
+    const exactCleared = computeExactHeadClearedPasses({
+      workdir: fx.dir,
+      head: h2.head,
+      base: 'main',
+      since: sinceIso,
+      run: path.join(fx.workDir, 'run-e2e'),
+      files: [ledger1Path, ledger2Path],
+      rows,
+      ledgers: [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/formatter.ts:1' }], []],
+      ledgerPasses: [{ name: 'p1', started: Date.now() - 2000, judged: true, ids: ['p1/specialist-batched#1'] }, { name: 'p2', started: Date.now() - 1000, judged: true, ids: [] }],
+      runStages: p2Stages,
+      reviewedTree: h2.tree,
+    });
+    expect(exactCleared.clearedFileIndices.has(0)).toBe(true);
+    expect(exactCleared.clearedPassNumbers.has(1)).toBe(true);
+
+    const prevStateRoot = process.env.GSTACK_STATE_ROOT;
+    const prevHome = process.env.GSTACK_HOME;
+    process.env.GSTACK_STATE_ROOT = fx.stateRoot;
+    process.env.GSTACK_HOME = fx.stateRoot;
+    try {
+      expect(checkReviewSummary(fx.dir, ['--base', 'main', '--since', sinceIso, '--no-ledger'])).toBeUndefined();
+    } finally {
+      if (prevStateRoot === undefined) delete process.env.GSTACK_STATE_ROOT; else process.env.GSTACK_STATE_ROOT = prevStateRoot;
+      if (prevHome === undefined) delete process.env.GSTACK_HOME; else process.env.GSTACK_HOME = prevHome;
+    }
+
+    const secFp = 'src/formatter.ts:1:security';
+    const secRows = [
+      { ...rows[0], findings: [{ ledger_id: 'sf-a1b2c3d4e5f6', severity: 'CRITICAL', path: 'src/formatter.ts', line: 1, category: 'security', fingerprint: secFp, summary: 'Sec issue', action: 'open', blocking: true }] },
+      p2Row,
+    ];
+    expect(clearByReview(fx.dir, { head: h2.head, baseRef: 'origin/main', rows: secRows, open: [{ id: 'sf-a1b2c3d4e5f6', fingerprint: secFp }], verifiedNarrowRecheck: verified! })).toEqual([]);
+
+    const docsFp = 'docs/guide.md:1:accuracy';
+    const docsManifest = { ...mf2, readers: [{ ...spec2, exclude: ':(exclude)docs/guide.md' }] };
+    expect(clearByReview(fx.dir, {
+      head: h2.head, baseRef: 'origin/main',
+      rows: [{ ...rows[0], findings: [{ ledger_id: 'p1/red-team#1', severity: 'CRITICAL', path: 'docs/guide.md', line: 1, category: 'accuracy', fingerprint: docsFp, summary: 'Doc bug', action: 'open', blocking: true }] }, p2Row],
+      open: [{ id: 'p1/red-team#1', fingerprint: docsFp }],
+      verifiedNarrowRecheck: { ...verified!, rangeChangedPaths: new Set(['docs/guide.md']), excludedManifests: [docsManifest] },
+    })).toEqual([]);
+
+    const untouchedFp = 'src/other.ts:1:reliability';
+    const trailerCommit = fx.commitFile('src/formatter.ts', bigModule('export const fixedGuard = 2;\n').replace('return x + 0;', 'return x + 101;'), 'fix: touch formatter only\n\nReview-Finding: p1/specialist-batched#2');
+    const scopedAtH3 = { ...p2Row, commit: trailerCommit.head.slice(0, 7), commit_full: trailerCommit.head, tree: trailerCommit.tree, wtree: trailerCommit.tree, review_binding: { ...p2Row.review_binding, start_wtree: trailerCommit.tree, end_wtree: trailerCommit.tree } };
+    const untouchedRows = [
+      { ...rows[0], findings: [{ ledger_id: 'p1/specialist-batched#2', severity: 'CRITICAL', path: 'src/other.ts', line: 1, category: 'reliability', fingerprint: untouchedFp, summary: 'Untouched bug', action: 'open', blocking: true }] },
+      scopedAtH3,
+    ];
+    expect(clearByTrailer(fx.dir, { head: trailerCommit.head, baseRef: 'origin/main', rows: untouchedRows, open: [{ id: 'p1/specialist-batched#2', fingerprint: untouchedFp }] })).toEqual([]);
+    expect(clearByTrailer(fx.dir, { head: trailerCommit.head, baseRef: 'origin/main', rows: untouchedRows, open: [{ id: 'p1/specialist-batched#2', fingerprint: untouchedFp }], verifiedNarrowRecheck: { ...verified!, reviewHead: trailerCommit.head, reviewTree: trailerCommit.tree } })).toEqual([]);
+
+    const badDir = path.join(fx.workDir, 'bad-mf');
+    fs.mkdirSync(badDir, { recursive: true });
+    fs.symlinkSync(mf2Path, path.join(badDir, 'pass-manifest.json'));
+    fs.copyFileSync(ledger2Path, path.join(badDir, 'review-ledger.jsonl'));
+    expect(verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(badDir, 'pass-manifest.json'), path.join(badDir, 'review-ledger.jsonl'))).toBeNull();
+
+    const mfCopyDir = path.join(fx.workDir, 'delegated-test', 'p2');
+    fs.mkdirSync(mfCopyDir, { recursive: true });
+    const mfCopy = JSON.parse(fs.readFileSync(mf2Path, 'utf8'));
+    mfCopy.out = mfCopyDir;
+    mfCopy.ledger = path.join(mfCopyDir, 'review-ledger.jsonl');
+    mfCopy.readers.push({ reader: 'outside-voice', stage: 'voices', state: 'planned', role: 'outside-voice', effort: 'host' });
+    fs.writeFileSync(path.join(mfCopyDir, 'pass-manifest.json'), JSON.stringify(mfCopy, null, 2));
+    fs.copyFileSync(ledger2Path, path.join(mfCopyDir, 'review-ledger.jsonl'));
+    expect(verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(mfCopyDir, 'pass-manifest.json'), path.join(mfCopyDir, 'review-ledger.jsonl'))).toBeNull();
+
+    const leanDir = path.join(fx.workDir, 'lean-test', 'p2');
+    fs.mkdirSync(leanDir, { recursive: true });
+    const leanMf = JSON.parse(fs.readFileSync(mf2Path, 'utf8'));
+    leanMf.out = leanDir;
+    leanMf.ledger = path.join(leanDir, 'review-ledger.jsonl');
+    leanMf.readers = [{ ...leanMf.readers[0], reader: 'adversarial-native', role: 'adversarial-native', checklists: ['testing', 'state-machines', 'reliability'] }];
+    fs.writeFileSync(path.join(leanDir, 'pass-manifest.json'), JSON.stringify(leanMf, null, 2));
+    const leanLedgerLines = fs.readFileSync(ledger2Path, 'utf8').trim().split('\n').map(l => {
+      const ev = JSON.parse(l);
+      if (ev.reader === 'specialist-batched') ev.reader = 'adversarial-native';
+      if (ev.role === 'specialist-batched') ev.role = 'adversarial-native';
+      if (ev.merged) ev.merged = path.join(leanDir, 'merged.jsonl');
+      if (ev.judged) ev.judged = path.join(leanDir, 'judged.jsonl');
+      return JSON.stringify(ev);
+    });
+    fs.writeFileSync(path.join(leanDir, 'review-ledger.jsonl'), leanLedgerLines.join('\n') + '\n');
+    fs.copyFileSync(merged2Path, path.join(leanDir, 'merged.jsonl'));
+    fs.copyFileSync(judged2Path, path.join(leanDir, 'judged.jsonl'));
+    const leanVerified = verifyNarrowRecheckManifest(fx.dir, 'main', h2.head, h2.tree, path.join(leanDir, 'pass-manifest.json'), path.join(leanDir, 'review-ledger.jsonl'));
+    expect(leanVerified).not.toBeNull();
+
+  }, 120_000);
+
+  test('fail-closed routing and convergence guards: base-merge narrow fix, docs/security blocker escalation, chained scoped anchor, chained untouched retention, unlocated base merge, empty issues_found, targeted base merge, and convergence-log scoped closure', () => {
+    const fxMerge = makeRepo('feat/base-merge-narrow-fix');
+    const mh1 = fxMerge.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxMerge.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: mh1.head, tree: mh1.tree, status: 'issues_found', voices: true, blocking_open: ['src/formatter.ts:1:fmt-bug'], findings: [{ root_cause_id: 'rc-m', fingerprint: 'src/formatter.ts:1:fmt-bug', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 1, summary: 'Bug' }] }],
+    });
+    fxMerge.git(['checkout', '-q', 'main']);
+    fxMerge.commitFile('docs/upstream.md', '# Upstream\n', 'docs: upstream');
+    fxMerge.git(['push', '-q', 'origin', 'main']);
+    fxMerge.git(['checkout', '-q', 'feat/base-merge-narrow-fix']);
+    fxMerge.git(['merge', '-q', '--no-edit', 'origin/main']);
+    fxMerge.commitFile('src/formatter.ts', bigModule('export const fixed = 1;\n'), 'fix: 1-line fix after merge');
+    const planAfterMerge = JSON.parse(fxMerge.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', mh1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(planAfterMerge.next.step).toBe('full');
+    expect(planAfterMerge.next.narrowRecheck).toBeUndefined();
+
+    const fxDocSec = makeRepo('feat/docs-and-sec-blockers');
+    fxDocSec.commitFile('docs/guide.md', '# Guide\nLine 2\n', 'docs: guide');
+    const dh1 = fxDocSec.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxDocSec.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: dh1.head, tree: dh1.tree, status: 'issues_found', voices: true, blocking_open: ['docs/guide.md:2:accuracy'], findings: [{ root_cause_id: 'rc-d', fingerprint: 'docs/guide.md:2:accuracy', severity: 'high', blocking: true, action: 'open', path: 'docs/guide.md', line: 2, summary: 'Doc accuracy' }] }],
+    });
+    fxDocSec.commitFile('docs/guide.md', '# Guide\nLine 2 fixed\n', 'fix: docs');
+    const planDocsBlocker = JSON.parse(fxDocSec.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', dh1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(planDocsBlocker.next.step).toBe('full');
+
+    const fxSecBlk = makeRepo('feat/sec-blocker-narrow');
+    const sbh1 = fxSecBlk.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxSecBlk.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: sbh1.head, tree: sbh1.tree, status: 'issues_found', voices: true, blocking_open: ['src/formatter.ts:1:security'], findings: [{ root_cause_id: 'rc-s', fingerprint: 'src/formatter.ts:1:security', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 1, summary: 'Sec finding' }] }],
+    });
+    fxSecBlk.commitFile('src/formatter.ts', bigModule('export const secFix = 1;\n'), 'fix: sec');
+    const planSecBlocker = JSON.parse(fxSecBlk.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', sbh1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(planSecBlocker.next.step).toBe('full');
+
+    const fxChain = makeRepo('feat/chained-scoped-anchor');
+    const ch1 = fxChain.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const ch2 = fxChain.commitFile('src/formatter.ts', bigModule('export const v2 = 2;\n'), 'fix: pass 2');
+    fxChain.seedReviewHistory({
+      rounds: [
+        {
+          id: 'r1', pass: 1, head: ch1.head, tree: ch1.tree, status: 'issues_found', voices: true,
+          blocking_open: ['src/formatter.ts:1:bug1a', 'src/formatter.ts:2:bug1b'],
+          findings: [
+            { root_cause_id: 'rc-1a', fingerprint: 'src/formatter.ts:1:bug1a', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 1, summary: 'Bug 1a' },
+            { root_cause_id: 'rc-1b', fingerprint: 'src/formatter.ts:2:bug1b', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 2, summary: 'Bug 1b' },
+          ],
+        },
+        {
+          id: 'r2', pass: 2, head: ch2.head, tree: ch2.tree, status: 'issues_found', round_kind: 'scoped', range_base: ch1.head,
+          blocking_open: ['src/formatter.ts:2:bug1b'],
+          findings: [{ root_cause_id: 'rc-1b', fingerprint: 'src/formatter.ts:2:bug1b', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 2, summary: 'Bug 1b still open' }],
+        },
+      ],
+    });
+    fxChain.commitFile('src/formatter.ts', bigModule('export const v3 = 3;\n'), 'fix: pass 3');
+    const planChained = JSON.parse(fxChain.runPlan(['--base', 'main', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', ch2.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(planChained.next.step).toBe('full');
+    expect(planChained.next.narrowRecheck).toBeUndefined();
+
+    const fxRetChain = makeRepo('feat/chained-retention');
+    fxRetChain.commitFile('src/a.ts', 'export const a = 1;\n', 'feat: a');
+    fxRetChain.commitFile('src/b.ts', 'export const b = 1;\n', 'feat: b');
+    const rh1 = fxRetChain.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const rh2 = fxRetChain.commitFile('src/a.ts', 'export const a = 2;\n', 'fix: a');
+    const rh3 = fxRetChain.commitFile('src/b.ts', 'export const b = 2;\n', 'fix: b');
+    fxRetChain.seedReviewHistory({
+      rounds: [
+        { id: 'r1', pass: 1, head: rh1.head, tree: rh1.tree, status: 'clean', voices: true },
+        { id: 'r2', pass: 2, head: rh2.head, tree: rh2.tree, status: 'issues_found', round_kind: 'scoped', range_base: rh1.head, blocking_open: ['src/a.ts:1:open-a'], findings: [{ root_cause_id: 'rc-a', fingerprint: 'src/a.ts:1:open-a', severity: 'high', blocking: true, action: 'open', path: 'src/a.ts', line: 1, summary: 'A open' }] },
+        { id: 'r3', pass: 3, head: rh3.head, tree: rh3.tree, status: 'clean', round_kind: 'scoped', range_base: rh2.head },
+      ],
+    });
+    const retChainSum = readBranchRoundSummary(fxRetChain.dir, fxRetChain.env, { base: 'main' })!;
+    expect(retChainSum.unresolved_blockers).toContain('src/a.ts:1:open-a');
+    expect(retChainSum.evidence.valid).toBe(false);
+
+    const fxRetIssues = makeRepo('feat/issues-found-retention');
+    fxRetIssues.commitFile('src/other.ts', 'export const o = 1;\n', 'feat: other');
+    const ih1 = fxRetIssues.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const ih2 = fxRetIssues.commitFile('src/formatter.ts', bigModule('export const v = 2;\n'), 'fix: formatter');
+    fxRetIssues.seedReviewHistory({
+      rounds: [
+        { id: 'r1', pass: 1, head: ih1.head, tree: ih1.tree, status: 'issues_found', blocking_open: ['src/other.ts:1:other-bug', 'src/formatter.ts:1:fmt-bug'], findings: [{ root_cause_id: 'rc-o', fingerprint: 'src/other.ts:1:other-bug', severity: 'high', blocking: true, action: 'open', path: 'src/other.ts', line: 1, summary: 'Other' }, { root_cause_id: 'rc-f', fingerprint: 'src/formatter.ts:1:fmt-bug', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 1, summary: 'Fmt' }] },
+        { id: 'r2', pass: 2, head: ih2.head, tree: ih2.tree, status: 'issues_found', round_kind: 'scoped', range_base: ih1.head, blocking_open: ['src/formatter.ts:2:fmt-bug2'], findings: [{ root_cause_id: 'rc-f2', fingerprint: 'src/formatter.ts:2:fmt-bug2', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 2, summary: 'Fmt 2' }] },
+      ],
+    });
+    const retIssuesSum = readBranchRoundSummary(fxRetIssues.dir, fxRetIssues.env, { base: 'main' })!;
+    expect(retIssuesSum.unresolved_blockers).toContain('src/other.ts:1:other-bug');
+    expect(retIssuesSum.unresolved_blockers).toContain('src/formatter.ts:2:fmt-bug2');
+
+    const fxUnloc = makeRepo('feat/unlocated-base-merge');
+    const ulh1 = fxUnloc.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const ulh2 = fxUnloc.commitFile('src/formatter.ts', bigModule('export const u = 2;\n'), 'fix: formatter');
+    fxUnloc.seedReviewHistory({
+      rounds: [
+        { id: 'r1', pass: 1, head: ulh1.head, tree: ulh1.tree, status: 'issues_found', voices: true, blocking_open: ['?::'], findings: [{ severity: 'CRITICAL', blocking: true, action: 'open', summary: 'Unlocated defect' }] },
+        { id: 'r2', pass: 2, head: ulh2.head, tree: ulh2.tree, status: 'clean', round_kind: 'scoped', range_base: ulh1.head },
+      ],
+    });
+    const unlocSum = readBranchRoundSummary(fxUnloc.dir, fxUnloc.env, { base: 'main' })!;
+    expect(unlocSum.has_unlocated_open).toBe(true);
+    expect(unlocSum.evidence.valid).toBe(false);
+    fxUnloc.git(['checkout', '-q', 'main']);
+    fxUnloc.commitFile('docs/main-ul.md', '# Main\n', 'docs: main');
+    fxUnloc.git(['push', '-q', 'origin', 'main']);
+    fxUnloc.git(['checkout', '-q', 'feat/unlocated-base-merge']);
+    fxUnloc.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const planUnlocMerge = JSON.parse(fxUnloc.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(['full', 'stop']).toContain(planUnlocMerge.next.step);
+
+    const fxEmptyBlk = makeRepo('feat/empty-blocking-narrow');
+    const ebh1 = fxEmptyBlk.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxEmptyBlk.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: ebh1.head, tree: ebh1.tree, status: 'issues_found', voices: true, blocking_open: [], findings: [] }],
+    });
+    fxEmptyBlk.commitFile('src/formatter.ts', bigModule('export const eb = 2;\n'), 'fix: 1-line tweak');
+    const planEmptyBlk = JSON.parse(fxEmptyBlk.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', ebh1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(planEmptyBlk.next.step).toBe('full');
+    expect(planEmptyBlk.next.narrowRecheck).toBeUndefined();
+
+    const fxTgtMerge = makeRepo('feat/targeted-base-merge');
+    const tmh1 = fxTgtMerge.commitFile('src/billing.ts', 'export function charge(cents: number) { return cents * 100; }\n', 'feat: billing');
+    fxTgtMerge.seedReviewHistory({
+      rounds: [{ id: 'r1', pass: 1, head: tmh1.head, tree: tmh1.tree, status: 'clean', voices: true }],
+    });
+    fxTgtMerge.git(['checkout', '-q', 'main']);
+    fxTgtMerge.commitFile('docs/main-tgt.md', '# Main\n', 'docs: main');
+    fxTgtMerge.git(['push', '-q', 'origin', 'main']);
+    fxTgtMerge.git(['checkout', '-q', 'feat/targeted-base-merge']);
+    fxTgtMerge.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const planTgtMerge = JSON.parse(fxTgtMerge.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(planTgtMerge.next.step).toBe('targeted');
+
+    const fxConv = makeRepo('feat/conv-scoped-closure');
+    fxConv.commitFile('src/other.ts', 'export const otherC = 1;\n', 'feat: other');
+    const cvh1 = fxConv.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const cvh2 = fxConv.commitFile('src/formatter.ts', bigModule('export const cvFix = 1;\n'), 'fix: formatter only');
+    fxConv.seedReviewHistory({
+      rounds: [
+        {
+          id: 'r1', pass: 1, head: cvh1.head, tree: cvh1.tree, status: 'issues_found', voices: true,
+          blocking_open: ['src/formatter.ts:1:fmt-c', 'src/other.ts:1:other-c'],
+          findings: [
+            { root_cause_id: 'rc-fmt-c', fingerprint: 'src/formatter.ts:1:fmt-c', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 1, summary: 'Fmt C' },
+            { root_cause_id: 'rc-other-c', fingerprint: 'src/other.ts:1:other-c', severity: 'high', blocking: true, action: 'open', path: 'src/other.ts', line: 1, summary: 'Other C' },
+          ],
+        },
+        { id: 'r2', pass: 2, head: cvh2.head, tree: cvh2.tree, status: 'clean', round_kind: 'scoped', range_base: cvh1.head },
+      ],
+    });
+    const convSum = readBranchRoundSummary(fxConv.dir, fxConv.env, { base: 'main' })!;
+    const convLedger = readBranchRoundLedger(convSum.file, convSum.branch, convSum.slug);
+    const derived = deriveAuthoritativeConvergenceInput(fxConv.dir, fxConv.env, {
+      summary: convSum, ledger: convLedger, base: 'main', persistedState: null, priorStopLocked: false,
+    });
+    expect(derived.ok).toBe(true);
+    if (derived.ok && derived.input) {
+      const r2Findings = derived.input.rounds[1]!.findings;
+      expect(r2Findings.find(f => f.root_cause_id === 'rc-fmt-c')?.status).toBe('verified_closed');
+      expect(r2Findings.find(f => f.root_cause_id === 'rc-other-c')).toBeUndefined();
+      const convDec = evaluateConvergence(derived.input);
+      expect(convDec.decision).toBe('stop_evidence_incomplete');
+      expect(convDec.stop_reasons).toContain('unaccounted_prior_blocker');
+    }
+    fxConv.seedReviewHistory({
+      rounds: [
+        {
+          id: 'r1', pass: 1, head: cvh1.head, tree: cvh1.tree, status: 'issues_found', voices: true,
+          blocking_open: ['src/formatter.ts:1:fmt-c'],
+          findings: [{ root_cause_id: 'rc-fmt-c', fingerprint: 'src/formatter.ts:1:fmt-c', severity: 'high', blocking: true, action: 'open', path: 'src/formatter.ts', line: 1, summary: 'Fmt C' }],
+        },
+        { id: 'r2', pass: 2, head: cvh2.head, tree: cvh2.tree, status: 'clean', round_kind: 'scoped', range_base: null },
+      ],
+    });
+    const convSumNoRb = readBranchRoundSummary(fxConv.dir, fxConv.env, { base: 'main' })!;
+    const convLedgerNoRb = readBranchRoundLedger(convSumNoRb.file, convSumNoRb.branch, convSumNoRb.slug);
+    const derivedNoRb = deriveAuthoritativeConvergenceInput(fxConv.dir, fxConv.env, {
+      summary: convSumNoRb, ledger: convLedgerNoRb, base: 'main', persistedState: null, priorStopLocked: false,
+    });
+    expect(derivedNoRb.ok).toBe(true);
+    if (derivedNoRb.ok && derivedNoRb.input) {
+      expect(derivedNoRb.input.rounds[1]!.findings.find(f => f.root_cause_id === 'rc-fmt-c')).toBeUndefined();
+      const convDecNoRb = evaluateConvergence(derivedNoRb.input);
+      expect(convDecNoRb.decision).toBe('stop_evidence_incomplete');
+      expect(convDecNoRb.stop_reasons).toContain('unaccounted_prior_blocker');
+    }
   }, 120_000);
 });

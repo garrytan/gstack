@@ -50,7 +50,9 @@ import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { compactPlanPaths } from '../lib/review-plan-json';
-import { evaluateDispatchGate, isVerifiedResolvedRound, readBranchRoundSummary, type BranchReviewRound, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { evaluateDispatchGate, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundSummary, type BranchReviewRound, type DispatchGateResult } from '../lib/branch-review-rounds';
+import { isSecurityFinding } from '../lib/security-findings';
+import { isSecurityLedgerId } from '../lib/review-trailer-clearing';
 import { evaluateStatelessContinuationPolicy, resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { evaluateTaskContinuity, formatTaskContinuityLine, scanLogVoicesAndClosed } from '../lib/review-task-continuity';
 import { resolveStateRoot } from '../lib/state-root';
@@ -311,17 +313,19 @@ function main(): number {
           r => !r.voices_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found'),
         );
         const reviewedAtRangeBase = authBranchRecords.findLast(
-          r => !r.voices_only && (r.status === 'clean' || r.status === 'issues_found') && (r.head === resolvedLower || (resolvedTree !== '' && r.tree === resolvedTree)),
+          r => !r.voices_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found') && (r.head === resolvedLower || (resolvedTree !== '' && r.tree === resolvedTree)),
         );
         const priorRangeVoices = resolvedTree ? voicesCoveredAt(resolvedLower, resolvedTree) : { nativeVoice: false, outsideVoice: false };
         const rangeVoicesDone = has('--adversarial-ran') || (priorRangeVoices.nativeVoice && priorRangeVoices.outsideVoice);
         const priorRoundResolved = Boolean(
           reviewedAtRangeBase
           && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, reviewedAtRangeBase)
-          && branchSummary.unresolved_blockers.length === 0,
+          && branchSummary.unresolved_blockers.length === 0
+          && !branchSummary.has_unlocated_open,
         );
         const postRound2 = branchSummary.full >= 2 || pass >= 2 || effectivePriorFull >= 2;
         const resolvedBase = git(['merge-base', ref, resolved])?.trim();
+        const sameMergeBase = Boolean(resolvedBase && collected.mergeBase && resolvedBase.toLowerCase() === collected.mergeBase.toLowerCase());
         const priorCommit = resolvedBase ? collectCommit(root, resolvedBase, resolved) : null;
         const priorDepth = priorCommit && !priorCommit.errors.length
           ? depthOfCommitInput({ ...priorCommit, registry, scope: scopeOf([resolvedBase!, '--head', resolved]), gateTagged: gateTagsOf([resolvedBase!, '--head', resolved, '--format', 'summary']), ...riskPaths, ...(active ? { excluded: active.excluded } : {}), floor })
@@ -329,6 +333,7 @@ function main(): number {
         const explicitPass1Full = flag('--pass1-depth') === 'full';
         const priorNonRisk = Boolean(
           !explicitPass1Full
+          && sameMergeBase
           && priorCommit && !priorCommit.errors.length
           && priorDepth && priorDepth.errors.length === 0
           && priorDepth.class !== 'gate'
@@ -347,15 +352,26 @@ function main(): number {
           : [...new Set([...(reviewedAtRangeBase?.blocking_open ?? []), ...branchSummary.unresolved_blockers])];
         const priorBlockersCoveredByRange = Boolean(
           priorRoundResolved
-          || (reviewedAtRangeBase && !reviewedAtRangeBase.unlocated_blocking && priorBlockersToCheck.every(b => {
-            if (!b || b === '?::') return false;
-            const m = /^(.+):[1-9]\d*:[^:\s]+$/.exec(b);
-            return Boolean(m && rangeChangedSet.has(m[1]!.replace(/^\.\//, '')));
-          })),
+          || (
+            reviewedAtRangeBase
+            && !reviewedAtRangeBase.unlocated_blocking
+            && !branchSummary.has_unlocated_open
+            && priorBlockersToCheck.length > 0
+            && priorBlockersToCheck.every(b => {
+              if (!b || b === '?::' || isSecurityFinding(b) || isSecurityLedgerId(b)) return false;
+              const m = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(b);
+              if (!m || m[2]?.toLowerCase() === 'security') return false;
+              const fp = m[1]!.replace(/^\.\//, '');
+              const cls = classifyPath(fp, root);
+              if (cls === 'docs' || cls === 'output' || active?.excluded.has(fp)) return false;
+              return rangeChangedSet.has(fp);
+            })
+          ),
         );
         if (
           hasCompletedFullPrior
           && reviewedAtRangeBase
+          && !branchSummary.has_unlocated_open
           && priorNonRisk
           && priorBlockersCoveredByRange
           && (rangeVoicesDone || priorRoundResolved || postRound2)
@@ -472,6 +488,7 @@ function main(): number {
   } else if (
     branchSummary
     && branchSummary.unresolved_blockers.length === 0
+    && !branchSummary.has_unlocated_open
     && !branchSummary.revision.dirty
     && branchSummary.revision.wtree === branchSummary.revision.tree
     && branchSummary.unconsumed_starts.length === 0
@@ -513,6 +530,7 @@ function main(): number {
         lastReviewed
         && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed)
         && !lastReviewed.unlocated_blocking
+        && (lastReviewed.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, lastReviewed))
         && lastReviewed.head !== headLower
         && git(['merge-base', '--is-ancestor', lastReviewed.head, 'HEAD']) !== null,
       );

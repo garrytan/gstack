@@ -100,6 +100,7 @@ export interface BranchRoundSummary {
   external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
+  has_unlocated_open?: boolean;
   unconsumed_starts: UnconsumedReviewStart[];
   rejected_ship_holds: RejectedShipHold[];
   evidence: ExactRevisionEvidence;
@@ -1188,28 +1189,55 @@ export function readBranchRoundSummary(
   const latestSubstantive = authCompleted.findLast(r => r.status === 'clean' || r.status === 'issues_found');
   const blockerCandidates = new Set<string>();
   let scopedRetainedUnlocated = false;
-  if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
-    for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
-  } else if (latestSubstantive && latestSubstantive.round_kind === 'scoped' && latestSubstantive.status === 'clean') {
+  if (latestSubstantive && latestSubstantive.round_kind === 'scoped') {
     const lsIdx = authCompleted.lastIndexOf(latestSubstantive);
-    const prevFull = authCompleted.slice(0, lsIdx).findLast(
-      r => !r.voices_only && !r.read_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found'),
-    );
-    if (prevFull && (prevFull.unlocated_blocking || prevFull.blocking_open.length > 0)) {
-      if (prevFull.unlocated_blocking) scopedRetainedUnlocated = true;
-      const diffRaw = prevFull.head && latestSubstantive.head && isAncestor(cwd, prevFull.head, latestSubstantive.head)
-        ? git(cwd, ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', prevFull.head, latestSubstantive.head, '--'])
-        : null;
-      const touched = diffRaw !== null
-        ? new Set(diffRaw.split('\n').map(s => s.trim().replace(/^\.\//, '')).filter(Boolean))
-        : null;
-      for (const b of prevFull.blocking_open) {
-        if (!b || b === '?::') { scopedRetainedUnlocated = true; continue; }
-        const m = /^(.+):[1-9]\d*:[^:\s]+$/.exec(b);
-        const filePath = m?.[1]?.replace(/^\.\//, '');
-        if (!touched || !filePath || !touched.has(filePath)) blockerCandidates.add(b);
+    let prevFullIdx = -1;
+    for (let i = lsIdx - 1; i >= 0; i -= 1) {
+      const r = authCompleted[i]!;
+      if (!r.voices_only && !r.read_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found')) {
+        prevFullIdx = i;
+        break;
       }
     }
+    const startIdx = prevFullIdx >= 0 ? prevFullIdx : 0;
+    const carriedOpen = new Set<string>();
+    let carriedUnlocated = false;
+    let prevHead = '';
+    for (let i = startIdx; i <= lsIdx; i += 1) {
+      const cur = authCompleted[i]!;
+      if (cur.voices_only || cur.read_only || (cur.status !== 'clean' && cur.status !== 'issues_found')) continue;
+      if (cur.round_kind !== 'scoped') {
+        carriedOpen.clear();
+        carriedUnlocated = Boolean(cur.unlocated_blocking);
+        for (const b of cur.blocking_open) {
+          if (!b || b === '?::') carriedUnlocated = true;
+          else carriedOpen.add(b);
+        }
+        prevHead = cur.head;
+      } else {
+        const diffRaw = prevHead && cur.head && prevHead !== cur.head && isAncestor(cwd, prevHead, cur.head)
+          ? git(cwd, ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', prevHead, cur.head, '--'])
+          : null;
+        const touched = diffRaw !== null
+          ? new Set(diffRaw.split('\n').map(s => s.trim().replace(/^\.\//, '')).filter(Boolean))
+          : null;
+        for (const b of [...carriedOpen]) {
+          const m = /^(.+):[1-9]\d*:[^:\s]+$/.exec(b);
+          const filePath = m?.[1]?.replace(/^\.\//, '');
+          if (touched && filePath && touched.has(filePath)) carriedOpen.delete(b);
+        }
+        if (cur.unlocated_blocking) carriedUnlocated = true;
+        for (const b of cur.blocking_open) {
+          if (!b || b === '?::') carriedUnlocated = true;
+          else carriedOpen.add(b);
+        }
+        prevHead = cur.head;
+      }
+    }
+    for (const b of carriedOpen) blockerCandidates.add(b);
+    if (carriedUnlocated) scopedRetainedUnlocated = true;
+  } else if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
+    for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
   }
   for (let i = (latestSubstantive ? authCompleted.lastIndexOf(latestSubstantive) + 1 : 0); i < authCompleted.length; i++) {
     for (const b of authCompleted[i]!.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
@@ -1424,6 +1452,7 @@ export function readBranchRoundSummary(
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
+    ...((hasUnlocatedOpen || carriedUnlocatedActive) ? { has_unlocated_open: true as const } : {}),
     unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
     ...(effTaskContinuity && (effTaskContinuity.status !== 'none' || effTaskContinuity.active_holds.blocking_ship || effTaskContinuity.active_holds.blocking_dispatch) ? { task_continuity: effTaskContinuity } : {}),
