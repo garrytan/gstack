@@ -1853,4 +1853,43 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(latest.merge_base).toMatch(/^[0-9a-f]{40}$/);
     expect(latest.base_sha).toMatch(/^[0-9a-f]{40}$/);
   }, 60_000);
+
+  test('policy-identity & provenance regression 4: dropping review_content_patterns on origin/main fails closed to full review', () => {
+    const fx = makeRepo('feat/drop-content-patterns');
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['results/**'],
+      review_content_patterns: ['results/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: add review_content_patterns']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    const base1 = fx.git(['rev-parse', 'origin/main']);
+    fx.git(['checkout', '-q', 'feat/drop-content-patterns']);
+    fx.git(['merge', '-q', '--no-edit', 'main']);
+
+    fx.commitFile('results/run1/MANIFEST.sha256', 'deadbeef  sample.bin\n', 'chore: add manifest');
+    const c1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: c1.head, tree: c1.tree, status: 'clean', voices: true }]);
+    const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    const led = readBranchRoundLedger(sum.file, sum.branch, sum.slug);
+    led.rounds[0]!.base_sha = base1;
+    fs.writeFileSync(sum.file, JSON.stringify(led, null, 2));
+
+    // Advance origin/main dropping review_content_patterns while keeping review_exclude_paths unchanged.
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['results/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: drop review_content_patterns']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/drop-content-patterns']);
+
+    const plan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(plan.next.step).toBe('full');
+  }, 60_000);
 });

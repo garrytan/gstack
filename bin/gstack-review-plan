@@ -313,6 +313,7 @@ function main(): number {
       review: { panel: rev.panel, reader_model: rev.reader_model, platform: rev.platform, risk_paths: [...rev.risk_paths].sort() },
       readers: { forbid_fetch: [...rdr.forbid_fetch].sort(), forbid_paths: [...rdr.forbid_paths].sort(), brief_note: rdr.brief_note },
       review_exclude_paths: [...lp.policy.review_exclude_paths].sort(),
+      review_content_patterns: [...lp.policy.review_content_patterns].sort(),
       review_vendored: lp.policy.review_vendored,
       review_built: lp.policy.review_built,
       generated_outputs: genOutputs,
