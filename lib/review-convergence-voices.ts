@@ -612,7 +612,7 @@ export function collectUnclearedAncestorStopBlockers(
       }
       return { ok: true, closed: false };
     };
-    const isTransient = s.transient_refusal === true || isTransientOrReversibleStop(s);
+    const isTransient = s.transient_refusal === true || isTransientOrReversibleStop(s) || ((s as { explicit_human_stop?: boolean }).explicit_human_stop !== true && isAttemptScopedStopReason(s.reason));
     for (const blocker of real) {
       const closed = isApprovedClosed(blocker);
       if (!closed.ok) return closed;
@@ -688,7 +688,7 @@ export function findUnaccountedAncestorBlockers(
         && targetHead && targetHead !== sHead && targetTree && targetTree !== sTree,
       );
       if (closedAtTransientStopCommit) return true;
-      if (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!) continue;
+      if (!(isStrictAncestor && isTransient) && (!Number.isFinite(stopAtMs) || !Number.isFinite(rMs) || rMs <= stopAtMs!)) continue;
       if (isStrictAncestor ? (!sTree || !rTree || rTree === sTree) : (sTree && (!rTree || rTree === sTree))) continue;
       if (sHead) {
         if (!rHead) continue;

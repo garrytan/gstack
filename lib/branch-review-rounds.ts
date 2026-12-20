@@ -529,8 +529,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
   }
   if (!manifest?.readers) return { state: 'in_progress' };
   if (
-    (typeof manifest.round_id === 'string' && manifest.round_id && manifest.round_id !== r.id)
-    || (typeof manifest.bound_head === 'string' && manifest.bound_head && manifest.bound_head !== r.head)
+    (typeof manifest.bound_head === 'string' && manifest.bound_head && manifest.bound_head !== r.head)
     || (typeof manifest.bound_tree === 'string' && manifest.bound_tree && manifest.bound_tree !== r.tree)
   ) {
     return { state: 'in_progress' };
