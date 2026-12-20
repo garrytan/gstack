@@ -453,15 +453,16 @@ function mapLogFindingsForRound(
     });
   }
 
-  // Implicit closure of prior open blockers ONLY when this verified round reviewed a new committed tree (and within changed files for range_base / diff-plus-blocking passes)
-  if (roundNumber > 1 && treeChangedFromPrev && !scanned.isScoped) {
+  // Implicit closure on new tree; scoped rounds require range_base changed files to include the blocker path.
+  if (roundNumber > 1 && treeChangedFromPrev && (!scanned.isScoped || (Boolean(scanned.rangeBase) && allowedImplicitFiles !== null && allowedImplicitFiles.size > 0))) {
     for (const [rcId, prevInfo] of prevOpenIds.entries()) {
       if (seenIds.has(rcId) || prevInfo.aliases.some((a) => seenIds.has(a))) continue;
       if (allowedImplicitFiles !== null) {
         const exact = prevInfo.pathExact;
-        if (exact === "legacy-preupgrade") { if (Boolean(scanned.rangeBase) || scanned.reviewScope === "diff-plus-blocking" || allowedImplicitFiles.size === 0) continue; }
+        if (exact === "legacy-preupgrade") { if (scanned.isScoped || Boolean(scanned.rangeBase) || scanned.reviewScope === "diff-plus-blocking" || allowedImplicitFiles.size === 0) continue; }
         else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
+      const receiptKind = scanned.isScoped ? "verified-scoped-clean-delta" : "verified-full-clean-delta";
       mapped.push({
         finding_id: `r${roundNumber}-closed-${rcId}`, root_cause_id: prevInfo.rawRcId,
         ...(prevInfo.defectFingerprint ? { defect_fingerprint: prevInfo.defectFingerprint } : {}),
@@ -470,7 +471,7 @@ function mapLogFindingsForRound(
         ...(prevInfo.splitFrom ? { split_from: prevInfo.splitFrom } : {}),
         ...(prevInfo.renamedFrom ? { renamed_from: prevInfo.renamedFrom } : {}),
         classification: "substantive_blocker", severity: prevInfo.severity, status: "verified_closed", is_regression: false,
-        evidence: { revision_sha: evalHead, reproducer_type: "trace_or_diff_proof", reproducer_ref: prevInfo.ref, verification_receipt: `review-log:pass-${roundNumber}:verified-full-clean-delta` },
+        evidence: { revision_sha: evalHead, reproducer_type: "trace_or_diff_proof", reproducer_ref: prevInfo.ref, verification_receipt: `review-log:pass-${roundNumber}:${receiptKind}` },
       });
     }
   }
@@ -675,14 +676,16 @@ function buildAuthoritativeSnapshots(
     if (i > 0 && !gitIsAncestor(cwd, prevHead, evalHead, env)) return { ok: false, reason: "non_monotonic_git_ancestry" };
     const roundNumber = i + 1;
     const treeChanged = i > 0 && evalTree !== prevTree && evalHead !== prevHead;
-    const needsRangeFiles = roundNumber > 1 && treeChanged && !row.isScoped && (Boolean(row.rangeBase) || row.reviewScope === "frozen" || row.reviewScope === "diff-plus-blocking");
-    let allowedImplicitFiles: Set<string> | null = null;
+    const effectiveScoped = row.isScoped || rec.round_kind === "scoped";
+    const effectiveRow = effectiveScoped === row.isScoped ? row : { ...row, isScoped: true };
+    const needsRangeFiles = roundNumber > 1 && treeChanged && (effectiveScoped ? Boolean(row.rangeBase) : (Boolean(row.rangeBase) || row.reviewScope === "frozen" || row.reviewScope === "diff-plus-blocking"));
+    let allowedImplicitFiles: Set<string> | null = effectiveScoped ? new Set<string>() : null;
     if (needsRangeFiles) {
       const diffFiles = gitChangedFiles(cwd, row.rangeBase ?? prevHead, evalHead, prevHead, env);
       if (diffFiles === null && row.rangeBase) return { ok: false, reason: "invalid_range_base" };
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
-    const mapped = mapLogFindingsForRound(row, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base, env));
+    const mapped = mapLogFindingsForRound(effectiveRow, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base, env));
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     const recStartMs = earliestRecordStartMs([rec], earliestMs);
     if (recStartMs < earliestMs) earliestMs = recStartMs;

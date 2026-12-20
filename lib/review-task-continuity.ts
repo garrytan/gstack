@@ -15,7 +15,7 @@ import { resolveBaseBranch } from './ship-policy';
 import { spawnSync } from './spawn-sync';
 import { resolveBase } from './gate-diff/git';
 import { resolveStateRoot } from './state-root';
-import { branchRoundsPath, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
+import { branchRoundsPath, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
 
 type Env = NodeJS.ProcessEnv;
 const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -377,7 +377,7 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree, baseRef) : null;
   const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
-  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && lastFix.round_kind !== 'scoped' && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && (lastFix.status === 'clean' || (lastFix.status === 'issues_found' && lastFix.ruled_certifiable === true)) && lastFix.blocking_open.length === 0 && !lastFix.unlocated_blocking);
+  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && (lastFix.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, fixRecs, lastFix)) && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, lastFix) && !lastFix.unlocated_blocking && (s?.unresolved_blockers.length ?? 0) === 0);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
   return {
     predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }], rounds: fixRecs.length + (s?.external_prior_rounds ?? 0), full: fixRecs.filter(r => r.round_kind === 'full').length + (s?.external_prior_full ?? 0), scoped: fixRecs.filter(r => r.round_kind === 'scoped').length,

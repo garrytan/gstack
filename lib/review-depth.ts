@@ -1172,7 +1172,13 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const platformNow = !!sh && sh.platform === 'on' && sh.platformReview?.head === sh.head && i.history.fullPasses === 0 && !riskClass(c, depth) && platformFits(c.class, i.paths, depth.runtimeLines, i.numbers);
   const panel = !platformNow && (!sh || sh.panel === 'all' || (sh.panel === 'risk' && riskClass(c, depth)));
   const hasForce = i.force === 'all' || (Array.isArray(i.force) && i.force.length > 0);
-  const narrowAllowed = !!i.history.narrowRepair && !(i.declared?.length) && i.floor !== 'full' && !hasForce && !i.criticalFound;
+  const wholePrNonRisk = c.errors.length === 0
+    && cls !== 'gate'
+    && c.risk.length === 0
+    && depth.depth !== 'full'
+    && i.history.pass1Depth !== 'full'
+    && !(i.targeted?.classes.length);
+  const narrowAllowed = !!i.history.narrowRepair && wholePrNonRisk && !(i.declared?.length) && i.floor !== 'full' && !hasForce && !i.criticalFound;
   const next = table({ ...i.history, narrowRepair: narrowAllowed, gate: cls === 'gate', adversarialRan: !!i.adversarialRan, lean: !panel }, depth.depth);
   if (!panel) return leanPlan(i, c, depth, next);
   const h = i.history;
@@ -1240,7 +1246,9 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
     }
   } else if (next.step === 'scoped' && next.narrowRecheck) {
     const checklists = (h.rangeRuntimeLines ?? 0) > 0 ? ['testing', 'reliability'] : ['testing'];
-    add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, brief_profile: 'light-reliability' });
+    const narrowLightRel = isLightReliabilityScope({ reviewClass: cls, depth: depth.depth, stepDepth, risk: c.risk, errors: c.errors }) && !forcedBy(i)('security') && !i.targeted?.classes.length;
+    const narrowProfile = narrowLightRel ? { brief_profile: 'light-reliability' as const } : {};
+    add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, ...narrowProfile });
     skipped.push('specialists beyond testing/reliability (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
     skipped.push('red-team (narrow follow-up repair: scoped recheck carries testing and reliability checklists)');
     const numbersUncovered = i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint);
@@ -1334,9 +1342,17 @@ function leanPlan(i: PlanInput, c: ClassResult, depth: DepthResult, next: NextSt
     else skipped.push(`outside-voice (${depth.class} class, no numeric claims)`);
   } else if (next.step === 'scoped' && next.narrowRecheck) {
     const checklists = (i.history.rangeRuntimeLines ?? 0) > 0 ? ['testing', 'reliability'] : ['testing'];
-    add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, brief_profile: 'light-reliability' });
-    skipped.push('specialists, red-team and voices as full-panel readers (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
-    if (i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint)) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    const stepElevenPending = !i.adversarialRan && (c.class === 'code' || c.class === 'gate');
+    const numbersUncovered = i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint);
+    if (stepElevenPending) {
+      reader();
+      skipped.push('specialists beyond lean reader (narrow follow-up repair: Step 11 voices not yet covered)');
+      if (numbersUncovered) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    } else {
+      add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, ...profile });
+      skipped.push('specialists, red-team and voices as full-panel readers (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
+      if (numbersUncovered) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    }
   } else if (next.step === 'voices') reader();
   else if (next.step === 'fix-check') {
     add('fix-check', 'fix-check', 'full');

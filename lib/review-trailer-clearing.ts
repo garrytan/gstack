@@ -587,6 +587,30 @@ function coversWholePr(
  * mismatched `diff_base`, with `range_base` null or `diff_base` / `range_base` equal to the review commit's unique merge-base),
  * not only a repeat round's partial range.
  */
+export interface VerifiedNarrowRecheckProof {
+  anchorHead: string;
+  reviewHead: string;
+  reviewTree: string;
+  rangeChangedPaths: ReadonlySet<string>;
+}
+
+function hasVerifiedFullAnchorRow(
+  repoRoot: string,
+  rows: readonly Row[],
+  anchorHead: string,
+  mergeBaseFor: ((commit: string) => string | undefined) | undefined,
+  resolveRef: (raw: unknown) => string | null,
+): boolean {
+  const anchorMb = mergeBaseFor?.(anchorHead);
+  if (!anchorMb) return false;
+  return rows.some(r => {
+    if (!r || !isAuthoritativeForChannel(r) || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || !hasAllowedRowScopes(r)) return false;
+    if (!SHA.test(String(r.commit_full)) || String(r.commit_full).toLowerCase() !== anchorHead) return false;
+    if (typeof r.tree !== 'string' || !SHA.test(r.tree) || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase()) return false;
+    return coversWholePr(r, resolveRef, anchorMb);
+  });
+}
+
 function cleanReviewOf(
   repoRoot: string,
   rows: readonly Row[],
@@ -601,6 +625,7 @@ function cleanReviewOf(
   mergeBaseFor?: (commit: string) => string | undefined,
   resolveRef: (raw: unknown) => string | null = makeCommitRefResolver(repoRoot),
   baseRef?: string,
+  verifiedNarrowRecheck?: VerifiedNarrowRecheckProof,
 ): Row | undefined {
   const fixLower = fix.toLowerCase();
   const inRange = (r: Row, reviewCommit: string, mb: string): boolean => {
@@ -621,20 +646,35 @@ function cleanReviewOf(
     }
     return r.range_base == null ? checkBound(mb) : checkBound(resolveRef(r.range_base));
   };
+  const narrowAnchorOk = verifiedNarrowRecheck
+    ? hasVerifiedFullAnchorRow(repoRoot, rows, verifiedNarrowRecheck.anchorHead.toLowerCase(), mergeBaseFor, resolveRef)
+    : false;
   return rows.find((r, idx) => {
-    if (!r || !isAuthoritativeForChannel(r) || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true || !hasAllowedRowScopes(r)) return false;
+    if (!r || !isAuthoritativeForChannel(r) || r.skill !== 'review' || r.via !== 'ship' || r.completed !== true) return false;
+    const reviewCommit = SHA.test(String(r.commit_full)) ? String(r.commit_full).toLowerCase() : '';
+    const isVerifiedAnchoredScoped = Boolean(
+      narrowAnchorOk
+      && verifiedNarrowRecheck
+      && reviewCommit === verifiedNarrowRecheck.reviewHead.toLowerCase()
+      && typeof r.tree === 'string' && r.tree.toLowerCase() === verifiedNarrowRecheck.reviewTree.toLowerCase()
+      && r.fix_base == null
+      && (r.scope == null || r.scope === 'full' || r.scope === 'scoped')
+      && (r.review_scope == null || (typeof r.review_scope === 'string' && ALLOWED_REVIEW_SCOPES.has(r.review_scope)))
+      && resolveRef(r.range_base) === verifiedNarrowRecheck.anchorHead.toLowerCase()
+      && (!hasExplicitDiffBase(r) || resolveRef(r.diff_base) === verifiedNarrowRecheck.anchorHead.toLowerCase()),
+    );
+    if (!isVerifiedAnchoredScoped && !hasAllowedRowScopes(r)) return false;
     if (!(rowTime(r) > after)) return false;
     const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
     const openCount = r.findings_open !== undefined && r.findings_open !== null ? r.findings_open : r.issues_found;
     if (!CLEAN_STATUS.has(st) || !isZeroCount(openCount) || !isZeroCount(r.critical) || !isZeroCount(r.findings_open) || !isZeroCount(r.unresolved) || !isZeroCount(r.critical_gaps)) return false;
     if (r.converged !== true || r.review_binding?.state !== 'verified') return false;
     if (typeof r.tree !== 'string' || !SHA.test(r.tree) || r.review_binding.start_wtree?.toLowerCase() !== r.tree.toLowerCase() || r.review_binding.end_wtree?.toLowerCase() !== r.tree.toLowerCase()) return false;
-    if (!SHA.test(String(r.commit_full)) || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase() || !ancestor(repoRoot, fix, r.commit_full) || !ancestor(repoRoot, r.commit_full, head)) return false;
-    const reviewCommit = String(r.commit_full).toLowerCase();
+    if (!reviewCommit || treeOf(repoRoot, r.commit_full) !== r.tree.toLowerCase() || !ancestor(repoRoot, fix, r.commit_full) || !ancestor(repoRoot, r.commit_full, head)) return false;
     const mb = mergeBaseFor?.(reviewCommit);
     if (!mb) return false;
     if (!inRange(r, reviewCommit, mb)) return false;
-    if (whole && !coversWholePr(r, resolveRef, mb)) return false;
+    if (whole && !isVerifiedAnchoredScoped && !coversWholePr(r, resolveRef, mb)) return false;
     const reviewOutsideDiff = (r.review_scope === undefined || r.review_scope === 'frozen') && outsideCheckerFor
       ? () => outsideCheckerFor(r.commit_full as string)
       : undefined;
@@ -655,7 +695,7 @@ const raisedBy = (rows: readonly Row[], b: OpenBlocker) => {
  * or its fingerprint when no other open blocker shares it) and a later complete full review (cleanReviewOf) holding that commit
  * read it clean with all affected paths unchanged through `head`. Gate and security findings never close this way.
  */
-export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[] }): TrailerClearing[] {
+export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[]; verifiedNarrowRecheck?: VerifiedNarrowRecheckProof }): TrailerClearing[] {
   const repoRoot = resolveRepoRoot(cwd);
   const baseRef = safeBaseRef(o.baseRef);
   if (!repoRoot || !baseRef || !SHA.test(String(o.head))) return [];
@@ -693,6 +733,9 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
       const commitFiles = commitTouchedFiles(repoRoot, t.commit);
       if (commitFiles === null) continue;
       const guardedPaths = new Set<string>([...basePaths, ...commitFiles]);
+      const narrowForFinding = o.verifiedNarrowRecheck && [...basePaths].length > 0 && [...basePaths].every(p => o.verifiedNarrowRecheck!.rangeChangedPaths.has(p.replace(/^\.\//, '')))
+        ? o.verifiedNarrowRecheck
+        : undefined;
       const review = cleanReviewOf(
         repoRoot,
         o.rows,
@@ -707,6 +750,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
         mergeBaseFor,
         resolveRef,
         baseRef,
+        narrowForFinding,
       );
       if (review) return [{ id, commit: t.commit, review: review.commit_full as string }];
     }
@@ -723,7 +767,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
  * review.commit_full..head. Security findings close here only with strict opaque reader/hash ledger IDs after a descendant line fix
  * and a completed whole-PR review confirming zero open blockers across voices.
  */
-export function clearByReview(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[] }): TrailerClearing[] {
+export function clearByReview(cwd: string, o: { head: string; baseRef: string; rows: readonly Row[]; open: readonly OpenBlocker[]; verifiedNarrowRecheck?: VerifiedNarrowRecheckProof }): TrailerClearing[] {
   const repoRoot = resolveRepoRoot(cwd);
   const baseRef = safeBaseRef(o.baseRef);
   if (!repoRoot || !baseRef || !SHA.test(String(o.head))) return [];
@@ -767,6 +811,9 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
       const commitFiles = commitTouchedFiles(repoRoot, fix);
       if (commitFiles === null) continue;
       const guardedPaths = new Set<string>([...baseGuardedPaths, ...commitFiles]);
+      const narrowForFinding = o.verifiedNarrowRecheck && o.verifiedNarrowRecheck.rangeChangedPaths.has(targetFile.replace(/^\.\//, ''))
+        ? o.verifiedNarrowRecheck
+        : undefined;
       const review = cleanReviewOf(
         repoRoot,
         o.rows,
@@ -782,6 +829,7 @@ export function clearByReview(cwd: string, o: { head: string; baseRef: string; r
         mergeBaseFor,
         resolveRef,
         baseRef,
+        narrowForFinding,
       );
       if (review) return [{ id, commit: fix, review: review.commit_full as string }];
     }

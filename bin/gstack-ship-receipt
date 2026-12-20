@@ -577,7 +577,18 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     const at = headSha ?? head, baseRef = `origin/${base.replace(/^origin\//, '')}`, run = flag(rest, '--run'), pr = Number(flag(rest, '--pr'));
     const blockers = loopOpen.filter((b: any) => ruledOpen.includes(typeof b === 'string' ? b : b?.id)) as Array<string | { id: string; fingerprint: string }>;
     const clearing = ruledOpen.length ? await import('../lib/review-trailer-clearing') : undefined;
-    const byTrailer = clearing ? clearing.clearByTrailer(repoRoot, { head: at, baseRef, rows, open: blockers }) : [];
+    let verifiedNarrowRecheck: { anchorHead: string; reviewHead: string; reviewTree: string; rangeChangedPaths: ReadonlySet<string> } | undefined;
+    if (clearing) {
+      const mArg = flag(rest, '--review-manifest');
+      const lArg = flag(rest, '--review-ledger') ?? ledgerArg;
+      const headTreeCheck = product.head_tree ?? git(['rev-parse', '--verify', '--quiet', `${at}^{tree}`], repoRoot)?.trim() ?? '';
+      if (mArg && lArg && headTreeCheck) {
+        const { verifyNarrowRecheckManifest } = await import('../lib/review-exact-head-clearing');
+        const verified = verifyNarrowRecheckManifest(repoRoot, base, at, headTreeCheck.toLowerCase(), mArg, lArg);
+        if (verified) verifiedNarrowRecheck = verified;
+      }
+    }
+    const byTrailer = clearing ? clearing.clearByTrailer(repoRoot, { head: at, baseRef, rows, open: blockers, verifiedNarrowRecheck }) : [];
     const voice = outsideVoiceArg(flag(rest, '--outside-voice'));
     if (citationReview || (reviewLoop?.passes === 0 && reviewLoop.rounds === 2 && !reviewLoop.fix_checks)) {
       if (!citationReview || !ledgerArg || reviewLoop?.rounds !== 2 || !loopRaw || byTrailer.length || ruledOpen.length !== 1)
@@ -585,7 +596,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       byTrailer.push(citationClearance(repoRoot, ledgerArg, loopRaw, at, { baseRef, voice }));
     }
     for (const t of byTrailer) process.stderr.write(`TRAILER_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, read clean by the full review at ${t.review.slice(0, 12)})\n`);
-    const byReview = clearing ? clearing.clearByReview(repoRoot, { head: at, baseRef, rows, open: blockers.filter(b => !byTrailer.some(t => t.id === (typeof b === 'string' ? b : b.id))) }) : [];
+    const byReview = clearing ? clearing.clearByReview(repoRoot, { head: at, baseRef, rows, open: blockers.filter(b => !byTrailer.some(t => t.id === (typeof b === 'string' ? b : b.id))), verifiedNarrowRecheck }) : [];
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }

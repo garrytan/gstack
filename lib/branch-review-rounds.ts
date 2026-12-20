@@ -742,6 +742,39 @@ function isRuledDispositionedRound(
   return realOpen.length > 0 && realOpen.every(b => isFindingClosed(cwd, head, b, ruled, gated));
 }
 
+/** True ONLY when a round is cleanly verified with 0 open blockers, or is a ruled-dispositioned issues_found round whose every blocker is closed by verified owner rulings/gate dispositions at targetHead. */
+export function isVerifiedResolvedRound(
+  cwd: string,
+  env: Env,
+  branch: string,
+  targetHead: string,
+  r: BranchReviewRound,
+): boolean {
+  if (isCleanWithoutOpen(r)) return true;
+  if (r.status !== 'issues_found' || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
+  const slug = resolveSlug(cwd, env);
+  if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return false;
+  return isRuledDispositionedRound(cwd, targetHead, r, readRuledNotes(cwd, env, branch), readGateDispositions(cwd, env, branch));
+}
+
+/** True when a scoped round is anchored by an earlier completed full (non-voice, non-read-only) round on a strict ancestor commit. */
+export function hasAnchoredFullPrior(
+  cwd: string,
+  records: readonly BranchReviewRound[],
+  scopedRec: BranchReviewRound,
+): boolean {
+  if (scopedRec.round_kind !== 'scoped') return false;
+  return records.some(
+    r => r !== scopedRec
+      && !r.voices_only
+      && !r.read_only
+      && r.round_kind !== 'scoped'
+      && (r.status === 'clean' || r.status === 'issues_found')
+      && r.head !== scopedRec.head
+      && isAncestor(cwd, r.head, scopedRec.head),
+  );
+}
+
 const READ_ONLY_REVIEW_SCOPE = /^read_only_review\s+([0-9a-f]{40})$/i;
 
 /**
@@ -1154,8 +1187,29 @@ export function readBranchRoundSummary(
   const latestCompleted = authCompleted.at(-1);
   const latestSubstantive = authCompleted.findLast(r => r.status === 'clean' || r.status === 'issues_found');
   const blockerCandidates = new Set<string>();
+  let scopedRetainedUnlocated = false;
   if (latestSubstantive && (latestSubstantive.status !== 'clean' || latestSubstantive.blocking_open.length > 0)) {
     for (const b of latestSubstantive.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
+  } else if (latestSubstantive && latestSubstantive.round_kind === 'scoped' && latestSubstantive.status === 'clean') {
+    const lsIdx = authCompleted.lastIndexOf(latestSubstantive);
+    const prevFull = authCompleted.slice(0, lsIdx).findLast(
+      r => !r.voices_only && !r.read_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found'),
+    );
+    if (prevFull && (prevFull.unlocated_blocking || prevFull.blocking_open.length > 0)) {
+      if (prevFull.unlocated_blocking) scopedRetainedUnlocated = true;
+      const diffRaw = prevFull.head && latestSubstantive.head && isAncestor(cwd, prevFull.head, latestSubstantive.head)
+        ? git(cwd, ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', prevFull.head, latestSubstantive.head, '--'])
+        : null;
+      const touched = diffRaw !== null
+        ? new Set(diffRaw.split('\n').map(s => s.trim().replace(/^\.\//, '')).filter(Boolean))
+        : null;
+      for (const b of prevFull.blocking_open) {
+        if (!b || b === '?::') { scopedRetainedUnlocated = true; continue; }
+        const m = /^(.+):[1-9]\d*:[^:\s]+$/.exec(b);
+        const filePath = m?.[1]?.replace(/^\.\//, '');
+        if (!touched || !filePath || !touched.has(filePath)) blockerCandidates.add(b);
+      }
+    }
   }
   for (let i = (latestSubstantive ? authCompleted.lastIndexOf(latestSubstantive) + 1 : 0); i < authCompleted.length; i++) {
     for (const b of authCompleted[i]!.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
@@ -1179,6 +1233,7 @@ export function readBranchRoundSummary(
   for (const b of readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex)) blockerCandidates.add(b);
   const hasUnlocatedOpen = Boolean(
     hasStableUnlocatedOpen
+    || scopedRetainedUnlocated
     || (latestSubstantive && latestSubstantive.unlocated_blocking && latestSubstantive.head === targetHead && latestSubstantive.tree === targetTree)
     || (latestCompleted && latestCompleted.unlocated_blocking && latestCompleted.head === targetHead && latestCompleted.tree === targetTree)
     || hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex),
@@ -1254,7 +1309,7 @@ export function readBranchRoundSummary(
       && unresolved_blockers.length === 0 && !hasUnlocatedOpen
       && (isCleanWithoutOpen(latest) || (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, latest, getRuled(), getGated()))),
     );
-    return { clean, fullClean: Boolean(clean && latest!.round_kind !== 'scoped') };
+    return { clean, fullClean: Boolean(clean && (latest!.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, subList, latest!))) };
   };
   const preContLocalSub = authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r));
   const preContClean = isLocalSubstantiveCleanAtHead(preContLocalSub);
@@ -2439,16 +2494,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         lines: conv.lines,
       };
     }
-    const ruledPostConvBlockedReason = new Set([
-      'stop_retroactive_unlock_forbidden',
-      'material_scope_drift',
-      'objective_cost_ceiling_reached',
-      'objective_elapsed_time_ceiling_reached',
-      'unresolved_ancestor_blockers',
-      'anti_hindsight_violation',
-      'persisted_rollback_active',
-      'active_convergence_ceiling_reached',
-    ]);
+    const ruledPostConvDecisionAllowed = Boolean(
+      conv.decision
+      && conv.decision.gate_results.fresh_evidence_and_reproducer === true
+      && (
+        conv.decision.decision === 'converged_zero_blockers'
+        || conv.decision.decision === 'advisory_only_no_extra_pass'
+        || (conv.decision.decision === 'stop_critical_defect'
+          && conv.stopReasons.length > 0
+          && conv.stopReasons.every(sr => sr === 'unresolved_critical_defect'))
+        || (conv.decision.decision === 'stop_captain_rescope'
+          && conv.stopReasons.length > 0
+          && conv.stopReasons.every(sr => sr === 'closures_not_greater_than_new'))
+      ),
+    );
     if (
       !conv.optedOut
       && postConvergenceNewHead
@@ -2457,7 +2516,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       && conv.decision.gate_results.within_cost_ceiling
       && conv.decision.gate_results.within_elapsed_ceiling
       && conv.decision.gate_results.zero_scope_drift
-      && !conv.stopReasons.some(sr => ruledPostConvBlockedReason.has(sr))
+      && ruledPostConvDecisionAllowed
     ) {
       const nextRuledRound = Math.max(summary.rounds + 1, summary.cap + 1);
       const ruledGuard = checkActiveConvergenceGuard(cwd, env, {
