@@ -366,7 +366,11 @@ function main(): number {
           : null;
         const priorNumbers = priorCommit && !priorCommit.errors.length ? scanNumbers(kept(priorCommit.added)) : null;
         const wholeNumbers = scanNumbers(kept(added));
+        const headTree = git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])?.trim().toLowerCase() ?? '';
         const priorRangeVoices = resolvedTree ? voicesCoveredAt(resolvedLower, resolvedTree) : { nativeVoice: false, outsideVoice: false };
+        const curHeadVoices = headTree && !hasUnhealthyVoiceAt(headLower, headTree) ? voicesCoveredAt(headLower, headTree) : { nativeVoice: false, outsideVoice: false };
+        const effectiveNativeVoice = priorRangeVoices.nativeVoice || curHeadVoices.nativeVoice;
+        const effectiveOutsideVoice = priorRangeVoices.outsideVoice || curHeadVoices.outsideVoice;
         const neededNative = Boolean(
           !priorDepth
           || priorDepth.class === 'gate'
@@ -383,8 +387,8 @@ function main(): number {
           || priorNumbers?.publishes
           || wholeNumbers.publishes,
         );
-        const rangeVoicesDone = (!neededNative || priorRangeVoices.nativeVoice)
-          && (!neededOutside || priorRangeVoices.outsideVoice);
+        const rangeVoicesDone = (!neededNative || effectiveNativeVoice)
+          && (!neededOutside || effectiveOutsideVoice);
         const reviewedRangeIdx = reviewedAtRangeBase ? localAuthBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
         const postRangeRoundsOk = reviewedRangeIdx >= 0 && localAuthBranchRecords
           .slice(reviewedRangeIdx + 1)
@@ -418,8 +422,9 @@ function main(): number {
         const hasNewCodePath = !priorPaths || commit.paths.some(
           p => !stamps.has(p) && !active?.excluded.has(p) && classifyPath(p, root) === 'code' && !priorPaths.has(p),
         );
-        if (reviewedAtRangeBase && priorRangeVoices.outsideVoice && !flag('--reviewed-numbers') && priorCommit && !priorCommit.errors.length) {
-          recoveredReviewedNumbers = scanNumbers(kept(priorCommit.added)).fingerprint;
+        if (reviewedAtRangeBase && !flag('--reviewed-numbers')) {
+          if (curHeadVoices.outsideVoice) recoveredReviewedNumbers = wholeNumbers.fingerprint;
+          else if (priorRangeVoices.outsideVoice && priorCommit && !priorCommit.errors.length) recoveredReviewedNumbers = scanNumbers(kept(priorCommit.added)).fingerprint;
         }
         const hasNarrowExcludedPath = commit.paths.some(p => !stamps.has(p) && isNarrowExcludedPath(rangeClassInput, p));
         if (
@@ -450,7 +455,7 @@ function main(): number {
         ) {
           narrowRepair = true;
           narrowVoicesCovered = rangeVoicesDone;
-          narrowOutsideVoiceCovered = priorRangeVoices.outsideVoice;
+          narrowOutsideVoiceCovered = effectiveOutsideVoice;
           if (!flag('--pass1-depth') && priorDepth) effectivePass1Depth = priorDepth.depth;
         }
       }
@@ -462,7 +467,7 @@ function main(): number {
   const fixedPost = !ruledAll && postReview && pass > 0;
   const planBaseInput = {
     ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], shape: { panel: review.panel, readerModel: review.reader_model, platform: review.platform, head, platformReview: platform?.ok ? platform.review : null }, scope, gateTagged, targeted: { classes: targeted.classes, ran }, numbers: scanNumbers(kept(added)), force, gated: list('--gated'), floor, tiers: auditEffort !== 'host',
-    criticalFound: has('--critical-found'), adversarialRan: narrowRepair ? narrowVoicesCovered : has('--adversarial-ran'), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? (flag('--reviewed-numbers') ?? recoveredReviewedNumbers) : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
+    criticalFound: has('--critical-found'), adversarialRan: narrowRepair ? narrowVoicesCovered : has('--adversarial-ran'), reviewedNumbers: narrowRepair ? (narrowOutsideVoiceCovered ? (recoveredReviewedNumbers ?? flag('--reviewed-numbers')) : undefined) : (flag('--reviewed-numbers') ?? recoveredReviewedNumbers),
   };
   const planHistoryInput: History = { priorRounds: effectivePriorRounds, priorFull: effectivePriorFull, fullPasses: pass, last, fixedBlocking: !ruledAll && has('--fixed-blocking'), fixedBelow: !ruledAll && (has('--fixed-below') || fixedPost), blockingOpen: has('--blocking-open'), touchedGate: !ruledAll && (has('--touched-gate') || !!fixRange?.touched_gate || fixedPost), pass1Depth: effectivePass1Depth, rangeRuntimeLines: fixRange?.runtime_lines, postReview, ...(narrowRepair ? { narrowRepair: true } : {}) };
   let plan = planReview({

@@ -864,11 +864,14 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const startsDir = path.join(path.dirname(readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.review_log), '.review-starts');
     const startFile = path.join(startsDir, `${tok}.json`);
 
-    // Lab channel MUST NOT mutate stable start token
+    // Lab channel MUST fail closed without mutating stable start token or manifest log_starts
     const labMark = fx.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'pass:review', '--token', tok], { GSTACK_LAB_ACTIVE: 'exp-1' });
-    expect(labMark.status).toBe(0);
+    expect(labMark.status).not.toBe(0);
+    expect(labMark.stderr).toContain('scoped_recheck');
     const afterLab = JSON.parse(fs.readFileSync(startFile, 'utf8'));
     expect(afterLab.scoped_recheck).toBeUndefined();
+    const mfAfterLab = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    expect(mfAfterLab.log_starts?.['pass:review']).toBeUndefined();
 
     // Production pass:review mark stamps scoped_recheck + merge_base onto start token -> review-log row carries scope='scoped' & merge_base
     const prodMark = fx.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'pass:review#1', '--token', tok]);
@@ -1108,7 +1111,9 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(tailPlan.branch_round_cap?.blocked).toBe(false);
     expect(tailPlan.branch_round_cap?.convergence_round).toBe(3);
 
-    // D. Pass 2 adding a 1-line consumer for Pass 1 excluded generated/snapshot.json or unconsumed data/rules.json escalates narrowRepair to NEXT: full.
+  }, 120_000);
+
+  test('gate-integrity regression 1: Pass-2 consumer for excluded snapshot or unconsumed data escalates narrowRepair to full', () => {
     const fxP2Unexcl = makeRepo('feat/p2-consumer-unexcl');
     fxP2Unexcl.git(['checkout', '-q', 'main']);
     fs.mkdirSync(path.join(fxP2Unexcl.dir, '.gstack'), { recursive: true });
@@ -1124,36 +1129,52 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     fxP2Unexcl.commitFile('data/rules.json', '{"allow":[1,2]}\n', 'feat: add unconsumed data file');
     const hp1 = fxP2Unexcl.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
     fxP2Unexcl.seedReviewHistory([{ pass: 1, head: hp1.head, tree: hp1.tree, status: 'clean', voices: true }]);
-    // Case D1: Pass 2 consumes review_exclude_paths file
+    // Pass 2 consumes review_exclude_paths file
     fxP2Unexcl.commitFile('src/formatter.ts', bigModule('export const refSnap = "generated/snapshot.json";'), 'fix: consume snapshot');
     const d1Plan = JSON.parse(fxP2Unexcl.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', hp1.head, '--gate-tagged', '0', '--json']).stdout);
     expect(d1Plan.next.step).toBe('full');
     expect(d1Plan.next.narrowRecheck).toBeUndefined();
-    // Case D2: Pass 2 consumes previously unconsumed data/rules.json
+    // Pass 2 consumes previously unconsumed data/rules.json
     fxP2Unexcl.git(['reset', '--hard', '-q', hp1.head]);
     fxP2Unexcl.commitFile('src/formatter.ts', bigModule('export const refRules = "data/rules.json";'), 'fix: consume data rules');
     const d2Plan = JSON.parse(fxP2Unexcl.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', hp1.head, '--gate-tagged', '0', '--json']).stdout);
     expect(d2Plan.next.step).toBe('full');
     expect(d2Plan.next.narrowRecheck).toBeUndefined();
+  }, 60_000);
 
-    // E. narrowRepair does NOT let --adversarial-ran + --reviewed-numbers bypass missing outside-voice on numeric Pass 1.
+  test('gate-integrity regression 2: narrowRepair ignores spoofed --adversarial-ran + matching --reviewed-numbers yet converges once voice logs at HEAD', () => {
     const fxNoBypass = makeRepo('feat/narrow-voice-no-bypass');
     fxNoBypass.commitFile('docs/metrics.md', '# Metrics\nLatency: 14 ms.\n', 'docs: metrics');
     const nb1 = fxNoBypass.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const p1Plan = JSON.parse(fxNoBypass.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    const actualFp: string = p1Plan.numbers?.fingerprint;
+    expect(actualFp).toBeTruthy();
     fxNoBypass.seedReviewHistory([{ pass: 1, head: nb1.head, tree: nb1.tree, status: 'clean', voices: 'native-only' }]);
-    fxNoBypass.commitFile('src/formatter.ts', bigModule('export const nbFix = 1;'), 'fix: narrow polish');
+    const nb2 = fxNoBypass.commitFile('src/formatter.ts', bigModule('export const nbFix = 1;'), 'fix: narrow polish');
     const nbPlan = JSON.parse(fxNoBypass.runPlan([
-      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--reviewed-numbers', 'deadbeef00000000', '--range-base', nb1.head, '--gate-tagged', '0', '--json',
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--reviewed-numbers', actualFp, '--range-base', nb1.head, '--gate-tagged', '0', '--json',
     ]).stdout);
     expect(nbPlan.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
+    // Once outside-voice actually runs and logs verified clean at current HEAD, re-planning converges without looping outside-voice.
+    const sumNb = readBranchRoundSummary(fxNoBypass.dir, fxNoBypass.env, { base: 'main' })!;
+    fs.appendFileSync(sumNb.review_log, JSON.stringify({
+      skill: 'codex-review', via: 'ship', source: 'outside', outside_provider: 'anthropic', outside_status: 'completed',
+      timestamp: new Date().toISOString(), pass: 2, status: 'clean', completed: true, converged: true,
+      commit: nb2.head.slice(0, 7), commit_full: nb2.head, tree: nb2.tree, wtree: nb2.tree, dirty: false, findings: [],
+      review_binding: { state: 'verified', started_at: new Date().toISOString(), start_wtree: nb2.tree, end_wtree: nb2.tree },
+    }) + '\n');
+    const nbAfterVoice = JSON.parse(fxNoBypass.runPlan([
+      '--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--range-base', nb1.head, '--gate-tagged', '0', '--json',
+    ]).stdout);
+    expect(nbAfterVoice.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(false);
+  }, 60_000);
 
-    // F. Moved-HEAD verifiedReuse fails closed when main removes a .gstack/generated.json glob pattern matching a PR file.
+  test('gate-integrity regression 3: moved-HEAD verifiedReuse fails closed when main removes a valid generated.json glob output', () => {
     const fxGlob = makeRepo('feat/glob-unexclude');
     fxGlob.git(['checkout', '-q', 'main']);
     fs.mkdirSync(path.join(fxGlob.dir, '.gstack'), { recursive: true });
     fs.writeFileSync(path.join(fxGlob.dir, '.gstack', 'generated.json'), JSON.stringify({
-      version: 1,
-      entries: [{ outputs: ['gen/*.ts'], command: 'echo gen' }],
+      entries: [{ id: 'gen-ts', inputs: ['schema/**'], outputs: ['gen/*.ts'], command: 'echo gen' }],
     }, null, 2) + '\n');
     fxGlob.git(['add', '-A']);
     fxGlob.git(['commit', '-qm', 'chore: register gen glob output']);
@@ -1163,16 +1184,35 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const hg1 = fxGlob.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
     fxGlob.seedReviewHistory([{ pass: 1, head: hg1.head, tree: hg1.tree, status: 'clean', voices: true }]);
     fxGlob.git(['checkout', '-q', 'main']);
-    fs.writeFileSync(path.join(fxGlob.dir, '.gstack', 'generated.json'), JSON.stringify({ version: 1, entries: [] }, null, 2) + '\n');
+    fs.writeFileSync(path.join(fxGlob.dir, '.gstack', 'generated.json'), JSON.stringify({ entries: [] }, null, 2) + '\n');
     fxGlob.git(['add', '-A']);
     fxGlob.git(['commit', '-qm', 'chore: remove gen glob output']);
     fxGlob.git(['push', '-q', 'origin', 'main']);
     fxGlob.git(['checkout', '-q', 'feat/glob-unexclude']);
     fxGlob.git(['merge', '-q', '--no-edit', 'origin/main']);
     const globPlan = JSON.parse(fxGlob.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(globPlan.errors).toEqual([]);
     expect(globPlan.next.step).toBe('full');
+  }, 60_000);
 
-    // G. Unanchored scoped round (full=0) NEVER certifies evidence.valid, retry-incomplete updates round_kind, and moved-HEAD --voices refuses nextStep='full'.
+  test('gate-integrity regression 4: hasAnchoredFullPrior fails closed when scopedRec lacks merge_base across moved base and omitted base arg', () => {
+    const fxMb = makeRepo('feat/anchor-missing-mb');
+    const h1 = fxMb.commitFile('src/formatter.ts', bigModule(), 'feat: h1');
+    const mb1 = fxMb.git(['merge-base', 'main', h1.head]);
+    fxMb.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxMb.dir, 'upstream-mb.txt'), 'upstream\n');
+    fxMb.git(['add', 'upstream-mb.txt']);
+    fxMb.git(['commit', '-qm', 'chore: upstream']);
+    fxMb.git(['push', '-q', 'origin', 'main']);
+    fxMb.git(['checkout', '-q', 'feat/anchor-missing-mb']);
+    fxMb.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const h2 = fxMb.commitFile('src/formatter.ts', bigModule('export const mbEdit = 2;'), 'fix: h2');
+    const fullRec = { id: 'r1', round_kind: 'full' as const, source: 'dispatch' as const, head: h1.head, tree: h1.tree, wtree: h1.tree, merge_base: mb1, started_at: new Date().toISOString(), status: 'clean' as const, blocking_open: [], evidence_paths: [] };
+    const scopedNoMb = { id: 'r2', round_kind: 'scoped' as const, source: 'review-log' as const, head: h2.head, tree: h2.tree, wtree: h2.tree, started_at: new Date().toISOString(), status: 'clean' as const, blocking_open: [], evidence_paths: [] };
+    expect(hasAnchoredFullPrior(fxMb.dir, [fullRec, scopedNoMb], scopedNoMb)).toBe(false);
+  }, 30_000);
+
+  test('gate-integrity regression 5: unanchored scoped round (full=0) never certifies evidence.valid', () => {
     const fxUnanch = makeRepo('feat/unanchored-scoped');
     const hu1 = fxUnanch.commitFile('src/formatter.ts', bigModule(), 'feat: hu1');
     fxUnanch.seedReviewHistory([{ pass: 1, head: hu1.head, tree: hu1.tree, status: 'clean', roundKind: 'scoped', voices: true }]);
@@ -1180,7 +1220,9 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       const sumU = readBranchRoundSummary(fxUnanch.dir, fxUnanch.env, { base: 'main' })!;
       expect(sumU.evidence.valid).toBe(false);
     });
-    // Retry-incomplete updates round_kind from full -> scoped
+  }, 30_000);
+
+  test('gate-integrity regression 6: recordDispatchedRound retry-incomplete updates existing.round_kind full -> scoped', () => {
     const fxRetry = makeRepo('feat/retry-round-kind');
     const hr1 = fxRetry.commitFile('src/formatter.ts', bigModule(), 'feat: hr1');
     const retryOut1 = path.join(fxRetry.workDir, 'retry-p1');
@@ -1200,7 +1242,10 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       expect(r2.ok && r2.gate.mode).toBe('retry-incomplete');
       expect(r2.ok && r2.round?.round_kind).toBe('scoped');
     });
-    // Moved-HEAD --voices with nextStep='full' (policy escalated) refuses admission
+    expect(hr1.head).toBeTruthy();
+  }, 30_000);
+
+  test('gate-integrity regression 7: hasMovedHeadVerifiedStep9 refuses free non-round moved-HEAD --voices when nextStep=full', () => {
     const fxEscV = makeRepo('feat/moved-voices-full-escalated');
     const he1 = fxEscV.commitFile('src/formatter.ts', bigModule(), 'feat: he1');
     fxEscV.seedReviewHistory([{ pass: 1, head: he1.head, tree: he1.tree, status: 'clean', voices: false }]);
@@ -1212,11 +1257,9 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     fxEscV.git(['checkout', '-q', 'feat/moved-voices-full-escalated']);
     fxEscV.git(['merge', '-q', '--no-edit', 'origin/main']);
     fxEscV.withEnv(() => {
-      // At 1/2, nextStep='full' MUST NOT get free non-round moved-HEAD Step 9 credit
       const gateFull1 = evaluateDispatchGate(fxEscV.dir, fxEscV.env, { kind: 'pass', base: 'main', voicesOnly: true, nextStep: 'full' });
       expect(gateFull1?.mode).not.toBe('non-round');
     });
-    // At 2/2 cap (fixed2), nextStep='full' MUST block moved-HEAD --voices
     fxEscV.seedReviewHistory([
       { pass: 1, head: he1.head, tree: he1.tree, status: 'clean', voices: false },
       { pass: 2, head: he1.head, tree: he1.tree, status: 'clean', voices: false },
@@ -1225,6 +1268,33 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       const gateFull2 = evaluateDispatchGate(fxEscV.dir, { ...fxEscV.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, { kind: 'pass', base: 'main', voicesOnly: true, nextStep: 'full' });
       expect(gateFull2?.allowed).toBe(false);
     });
-    expect(hr1.head).toBeTruthy();
-  }, 180_000);
+  }, 30_000);
+
+  test('gate-integrity regression 8: dispatch mark --log-start fails closed when narrow scoped_recheck cannot be stamped (moved HEAD or missing token)', () => {
+    const fxStamp = makeRepo('feat/narrow-mark-fail-closed');
+    const hs1 = fxStamp.commitFile('src/formatter.ts', bigModule(), 'feat: hs1');
+    fxStamp.seedReviewHistory([{ pass: 1, head: hs1.head, tree: hs1.tree, status: 'clean', voices: true }]);
+    fxStamp.commitFile('src/formatter.ts', bigModule('export const hs2 = 1;'), 'fix: narrow edit');
+    const outDir = path.join(fxStamp.workDir, 'p2-narrow-fc');
+    const disp = fxStamp.runDispatch([
+      'pass', '--base', 'main', '--out', outDir, '--pass', 'p2', '--',
+      '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', hs1.head, '--gate-tagged', '0',
+    ]);
+    expect(disp.status, disp.stderr).toBe(0);
+    const mfPath = path.join(outDir, 'pass-manifest.json');
+    // Missing start token file MUST fail closed instead of silently skipping scoped_recheck
+    const missMark = fxStamp.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'pass:review', '--token', '00000000-0000-4000-8000-000000000001']);
+    expect(missMark.status).not.toBe(0);
+    expect(missMark.stderr).toContain('scoped_recheck');
+    expect(JSON.parse(fs.readFileSync(mfPath, 'utf8')).log_starts?.['pass:review']).toBeUndefined();
+    // HEAD moved between dispatch and --start review MUST fail closed instead of leaving scoped_recheck unstamped
+    fxStamp.commitFile('src/formatter.ts', bigModule('export const hs3 = 2;'), 'fix: move head after dispatch');
+    const movedStart = fxStamp.runLog(['--start', 'review']);
+    expect(movedStart.status, movedStart.stderr).toBe(0);
+    const movedTok = movedStart.stdout.trim();
+    const movedMark = fxStamp.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'pass:review', '--token', movedTok]);
+    expect(movedMark.status).not.toBe(0);
+    expect(movedMark.stderr).toContain('scoped_recheck');
+    expect(JSON.parse(fs.readFileSync(mfPath, 'utf8')).log_starts?.['pass:review']).toBeUndefined();
+  }, 60_000);
 });
