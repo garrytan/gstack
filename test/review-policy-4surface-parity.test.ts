@@ -471,4 +471,140 @@ describe('4-surface fresh-process CLI parity: clean negative controls', () => {
     const receipt = extractReceipt(r.writeReal.out).receipt;
     expect(receipt?.gate_dispositions?.length).toBeGreaterThan(0);
   });
+
+  test('derived --findings status-only closure (status:fixed, no action) passes all 4 surfaces through real gstack-review-read', () => {
+    const p = setupRepo('parity-status-only-');
+    const findingsFile = path.join(p.stateDir, 'status-only-closed.jsonl');
+    const rawLine = JSON.stringify({ fingerprint: 'src/app.ts:2:bug', severity: 'CRITICAL', blocking: true, status: 'fixed' }) + '\n';
+    fs.writeFileSync(findingsFile, rawLine);
+    const derivedClean = makeReviewRow(p, {
+      status: 'clean',
+      status_source: 'derived',
+      findings_file: findingsFile,
+      findings_sha256: sha256(rawLine),
+      issues_found: 1,
+      findings_total: 1,
+      findings_open: 0,
+      unresolved: 0,
+      critical_gaps: 0,
+      findings_resolved: 1,
+    });
+    delete derivedClean.findings;
+    writeLog(p, [derivedClean]);
+
+    const readOut = runBin(p.repo, 'gstack-review-read', []).out;
+    const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(readRow.review_freshness?.status).toBe('CURRENT');
+    expect(readRow.findings?.[0]?.status).toBe('fixed');
+
+    const r = runFourSurfaces(p);
+    expect(r.planNoRangeJson.next.step).toBe('done');
+    expect(r.planWithRangeJson.next.step).toBe('done');
+    expect(r.scope.status, r.scope.err).toBe(EXIT.ok);
+    expect(r.scopeJson.open).toBeUndefined();
+    expect(r.scopeJson.unrecorded).toBeUndefined();
+    expect(r.scopeJson.fixed).toBe(1);
+    expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.ok);
+    expect(extractReceipt(r.writeReal.out).receipt).toBeTruthy();
+    expect(r.stop.out).not.toContain('UNLOCATED_BLOCKERS: true');
+  });
+
+  test('derived --findings disposition-only closure (disposition:fixed, no action) passes all 4 surfaces through real gstack-review-read', () => {
+    const p = setupRepo('parity-disp-only-');
+    const findingsFile = path.join(p.stateDir, 'disp-only-closed.jsonl');
+    const rawLine = JSON.stringify({ fingerprint: 'src/app.ts:3:bug', severity: 'CRITICAL', blocking: true, disposition: 'fixed' }) + '\n';
+    fs.writeFileSync(findingsFile, rawLine);
+    const derivedClean = makeReviewRow(p, {
+      status: 'clean',
+      status_source: 'derived',
+      findings_file: findingsFile,
+      findings_sha256: sha256(rawLine),
+      issues_found: 1,
+      findings_total: 1,
+      findings_open: 0,
+      unresolved: 0,
+      critical_gaps: 0,
+      findings_resolved: 1,
+    });
+    delete derivedClean.findings;
+    writeLog(p, [derivedClean]);
+
+    const readOut = runBin(p.repo, 'gstack-review-read', []).out;
+    const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(readRow.review_freshness?.status).toBe('CURRENT');
+    expect(readRow.findings?.[0]?.disposition).toBe('fixed');
+
+    const r = runFourSurfaces(p);
+    expect(r.planNoRangeJson.next.step).toBe('done');
+    expect(r.planWithRangeJson.next.step).toBe('done');
+    expect(r.scope.status, r.scope.err).toBe(EXIT.ok);
+    expect(r.scopeJson.open).toBeUndefined();
+    expect(r.scopeJson.unrecorded).toBeUndefined();
+    expect(r.scopeJson.fixed).toBe(1);
+    expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.ok);
+    expect(extractReceipt(r.writeReal.out).receipt).toBeTruthy();
+    expect(r.stop.out).not.toContain('UNLOCATED_BLOCKERS: true');
+  });
+
+  test('boolean gate:true (LOW, blocking:false) is cleared across all 4 surfaces by verified gstack-approvals gate disposition', () => {
+    const p = setupRepo('parity-bool-gate-disp-');
+    const fp = 'src/app.ts:5:bool-gate-integrity';
+    const gateId = 'a1b2c3d4e5f6';
+    writeLog(p, [
+      makeReviewRow(p, {
+        status: 'issues_found',
+        findings: [{
+          fingerprint: fp,
+          path: 'src/app.ts',
+          line: 5,
+          severity: 'LOW',
+          blocking: false,
+          gate: true,
+          gate_id: gateId,
+          action: 'open',
+          actor: 'unattended',
+        }],
+      }),
+    ]);
+
+    // Before approval: plan, scope, and receipt write all refuse (do not invoke stop yet, which opens a ship run)
+    const planBefore = runBin(p.repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--json']);
+    expect(JSON.parse(planBefore.out).next.step).toBe('stop');
+    const loopBefore = path.join(p.repo.root, 'loop-bool-before.json');
+    const scopeBefore = runBin(p.repo, 'gstack-review-scope', ['summary', '--base', 'main', '--since', SINCE, '--no-ledger', '--out', loopBefore, '--json']);
+    expect(scopeBefore.status).toBe(EXIT.refused);
+    expect(JSON.parse(scopeBefore.out).open).toContain(fp);
+    const bodyBefore = path.join(p.repo.root, 'body-bool-before.md');
+    fs.writeFileSync(bodyBefore, '## Summary\n\nBoolean gate test.\n');
+    const writeBefore = runBin(p.repo, 'gstack-ship-receipt', ['write', '--pr', '77', '--base', 'main', '--version', '1.0.0', '--session-kind', 'unattended', '--run', 'ship-bool-before', '--review-loop', `@${loopBefore}`, '--body', bodyBefore]);
+    expect(writeBefore.status).toBe(EXIT.refused);
+
+    // Record a verified gstack-approvals gate disposition for the boolean gate finding
+    const gateRes = runBin(p.repo, 'gstack-approvals', [
+      'gate', '--finding', fp, '--gate-id', gateId, '--head', p.c2,
+      '--reason', 'verified boolean gate approval', '--words', 'Do it', '--by', 'Test Captain (TC-1)',
+    ]);
+    expect(gateRes.status, gateRes.err).toBe(EXIT.ok);
+    const dispLine = runBin(p.repo, 'gstack-approvals', ['dispositions']).out.trim();
+    expect(dispLine).toContain('Gate disposition:');
+
+    // gstack-review-read attaches gate_dispositions and rewrites action to kept
+    const readOut = runBin(p.repo, 'gstack-review-read', []).out;
+    const readRow = JSON.parse(readOut.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(readRow.gate_dispositions?.length).toBeGreaterThan(0);
+    expect(readRow.findings?.[0]?.action).toBe('kept');
+    expect(readRow.review_freshness?.status).toBe('CURRENT');
+
+    // All 4 surfaces agree the approved boolean gate is cleared
+    const after = runFourSurfaces(p, { bodyText: `## Summary\n\n${dispLine}\n` });
+    expect(after.planNoRangeJson.next.step).toBe('done');
+    expect(after.planWithRangeJson.next.step).toBe('done');
+    expect(after.scope.status, after.scope.err).toBe(EXIT.ok);
+    expect(after.scopeJson.open).toBeUndefined();
+    expect(after.scopeJson.unrecorded).toBeUndefined();
+    expect(after.writeReal.status, after.writeReal.err).toBe(EXIT.ok);
+    const receipt = extractReceipt(after.writeReal.out).receipt;
+    expect(receipt?.gate_dispositions?.length).toBeGreaterThan(0);
+    expect(after.stop.out).not.toContain('UNLOCATED_BLOCKERS: true');
+  });
 });

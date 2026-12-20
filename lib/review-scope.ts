@@ -676,7 +676,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ? `${baseAnon}:gate:${typeof f.gate === 'string' ? f.gate.trim() : f.gate === true ? 'true' : ''}:${typeof f.gate_id === 'string' ? f.gate_id.trim() : ''}:${anonBlk ? 'blk' : 'note'}`
         : (anonBlk ? baseAnon : `${baseAnon}:note`);
       const actTok = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-      const hydratedClosed = Boolean(hydratedFile && (verifiedGateClosed || (!cs.isOpen && DISPOSITIONS.includes(f.action))));
+      const hydratedClosed = Boolean(hydratedFile && (verifiedGateClosed || (!cs.isOpen && (DISPOSITIONS.includes(f.action) || cs.isClosed))));
       const hydratedOpen = Boolean(hydratedFile && !hydratedClosed && (actTok === 'open' || anonReopen));
       const keyBase = hydratedClosed ? `hydrated:disposed:${anonBase}` : (hydratedOpen ? `hydrated:open:${anonBase}` : anonBase);
       let anonKey = keyBase;
@@ -708,7 +708,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && isOpenNow && !hydratedInitialOpen);
       const reopenedNow = (entryBlocks && !verifiedGateClosed && csReopened) || reopenedPreviouslyClosed;
       const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || cs.hasGate || hasAnyStateToken);
-      const disposedNow = verifiedGateClosed || (hasActionToken && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
+      const closedWithoutAction = Boolean(hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed);
+      const disposedNow = verifiedGateClosed || ((hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
       const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
       const unrecordedOpen = !disposedNow && (openForSummary || reopenedNow || undisposedAnonAfterClosed);
       const isBlockingEntry = entryBlocks || reopenedNow;
@@ -719,7 +720,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         blocks: (blocksCanonical || (classified ? false : prior?.classified ? prior.blocks : !!prior?.blocks)) || reopenedNow,
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || blocksCanonical || reopenedNow,
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
-        action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : prior?.action)),
+        action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),
         gate: !!prior?.gate || isGateFinding(f),
         enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
         ...(prior?.fromClearedHydrated || rowIsClearedHydrated ? { fromClearedHydrated: true } : {}),
@@ -735,7 +736,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);
-      if ((f.action === 'fixed' || f.action === 'auto-fixed') && !openForSummary) fixed.add(id);
+      if ((f.action === 'fixed' || f.action === 'auto-fixed' || closedWithoutAction) && !openForSummary) fixed.add(id);
     }
   }
   for (const p of ledgerPasses) {

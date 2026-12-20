@@ -10,6 +10,8 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isSupersededCapRefusal } from '../lib/branch-review-starts';
+import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, withCollectedFindings } from '../lib/review-evidence';
 import {
   classifyFindingState,
@@ -132,6 +134,48 @@ describe('single-owner review policy helper ratchet', () => {
     expect(classifyFindingState({ severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'deferred' }, { mode: 'disposition' }).isOpen).toBe(true);
     // Hybrid derived + inline findings refused at write time
     expect(() => deriveFromFindings({ skill: 'review', findings: [{ id: 'x' }] }, 'missing.jsonl')).toThrow('REVIEW_HYBRID_FINDINGS_REFUSED');
+  });
+
+  test('stop-lock caller paths preserve spend-cap stops and refuse voice, scoped, or non-ancestor clearing', () => {
+    const headA = 'a'.repeat(40);
+    const headB = 'b'.repeat(40);
+    const treeA = '1'.repeat(40);
+    const treeB = '2'.repeat(40);
+    const revA = { head: headA, tree: treeA };
+    const costStop = {
+      source: 'cap-refusal',
+      head: headA,
+      tree: treeA,
+      at: '2026-12-20T10:00:00Z',
+      unresolved_blockers: [] as string[],
+      reason: 'convergence stopped (stop_objective_cost_ceiling: objective_cost_ceiling_reached)',
+    };
+    const capStop = {
+      source: 'cap-refusal',
+      head: headA,
+      tree: treeA,
+      at: '2026-12-20T10:00:00Z',
+      unresolved_blockers: [] as string[],
+      reason: 'PR_ROUND_CAP: branch reached the 2-round review cap (2/2)',
+    };
+    // Spend-cap / churning stops are preserved machine-local stops and never superseded by clean records
+    expect(isPreservedMachineLocalStopReason(costStop.reason)).toBe(true);
+    expect(isSupersededCapRefusal(costStop, revA, {
+      rounds: 1, cap: 2,
+      records: [{ source: 'dispatch', head: headA, tree: treeA, started_at: '2026-12-20T10:05:00Z', status: 'clean' }],
+    })).toBe(false);
+    // Standalone review-log voice rows, voices_only rows, and non-matching/non-ancestor heads cannot supersede stops
+    for (const badRec of [
+      { source: 'review-log', head: headA, tree: treeA, started_at: '2026-12-20T10:05:00Z', status: 'clean' },
+      { source: 'dispatch', voices_only: true as const, head: headA, tree: treeA, started_at: '2026-12-20T10:05:00Z', status: 'clean' },
+      { source: 'dispatch', head: headB, tree: treeB, started_at: '2026-12-20T10:05:00Z', status: 'clean' },
+    ]) {
+      expect(isSupersededCapRefusal(capStop, revA, { rounds: 2, cap: 2, records: [badRec] })).toBe(false);
+    }
+    // Live convergence bridge keeps strict same-head/same-tree guard intact
+    const bridgeSrc = read('lib/review-convergence-bridge.ts');
+    expect(bridgeSrc).toContain('unfixed_blockers_on_reviewed_head');
+    expect(bridgeSrc).toContain('summary.revision.tree === derived.input.current_tree_sha');
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

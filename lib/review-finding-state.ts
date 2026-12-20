@@ -142,7 +142,7 @@ export function classifyFindingState(
   const explicitOpen = st === 'open' || act === 'open' || disp === 'open', stClosed = st === 'verified_closed' || st === 'closed' || st === 'resolved' || st === 'fixed';
   if (hasGateTag(item)) {
     const okSet = mode === 'disposition' ? CLOSED_DISP : VERIFIED_DISP;
-    const closed = !isReopened && !isReg && !explicitOpen && act === 'restored' && isEnforcedGateFinding(item) && item.actor === 'interactive'
+    const closed = !isReopened && !isReg && !explicitOpen && act === 'restored' && typeof item.gate === 'string' && item.gate.trim().length > 0 && item.actor === 'interactive'
       && (!disp || okSet.has(disp)) && (!st || (mode === 'disposition' ? CLOSED_DISP.has(st) : stClosed));
     return { isOpen: !closed, isClosed: closed, isReopened, isReg, hasGate: true, isVerifiedOutsideDeferred: false };
   }

@@ -261,7 +261,7 @@ function isOpenFindingItem(
   if (isGateFinding(f)) {
     if (act === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive'
       && (!disp || CLOSED_DERIVED.has(disp)) && (!st || CLOSED_DERIVED.has(st))) return false;
-    const key = typeof f.gate === 'string' && f.gate.trim().length > 0
+    const key = isEnforcedGateFinding(f)
       && typeof f.fingerprint === 'string' && typeof f.gate_id === 'string' && f.gate_id.trim().length > 0
       ? gateKey(f.fingerprint, f.gate_id)
       : undefined;
