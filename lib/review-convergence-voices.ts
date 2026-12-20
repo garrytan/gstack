@@ -287,3 +287,14 @@ export function isReceiptStopPermanentWithLedger(
 ): boolean {
   return r.mark === "stop" && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords, isStrictAncestorFn);
 }
+
+export function isReceiptHardPermanentWithLedger(
+  r: LocalStopMatchLike,
+  localRecords?: readonly (StopClearingRecordLike & { run?: string })[],
+  isStrictAncestorFn?: (ancestor: string, descendant: string) => boolean,
+): boolean {
+  if (r.mark !== "stop") return false;
+  const stop: LocalStopMatchLike = { ...r, source: "stop" };
+  if (!isHardPermanentStopLock(stop)) return false;
+  return !(isStrictAncestorFn && localRecords?.length && isStopClearedByRecords(stop, localRecords, isStrictAncestorFn));
+}

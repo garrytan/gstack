@@ -169,11 +169,11 @@ export function hasPriorLockedStop(
   ledger: Pick<ShadowBranchLedger, "stops" | "external_prior_stop_locked"> & { rounds?: readonly ShadowBranchRound[] },
   summaryStops: readonly ShadowBranchStop[],
   prBody?: string,
-  opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean; isStrictAncestor?: (a: string, d: string) => boolean; env?: Env } = {},
+  opts: { isSupersededStop?: (s: ShadowBranchStop) => boolean; isStrictAncestor?: (a: string, d: string) => boolean; records?: readonly ShadowBranchRound[]; env?: Env } = {},
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const stops = (ledger.stops.length > 0 ? ledger.stops : summaryStops).filter((s) => isAuthoritativeForChannel(s, opts.env));
-  const authRounds = ledger.rounds?.filter((r) => isAuthoritativeForChannel(r, opts.env));
+  const authRounds = [...(ledger.rounds ?? []), ...(opts.records ?? [])].filter((r) => isAuthoritativeForChannel(r, opts.env));
   for (const s of stops) {
     if (isStopPermanentWithLedger(s, stops, authRounds, opts.isStrictAncestor) && !(s.source === "cap-refusal" && opts.isSupersededStop?.(s))) return true;
   }
@@ -305,7 +305,8 @@ function bindShadowDecisionInput(
     const authMs = parseIsoUtcMs(raw.captain_authorization.authorized_at_utc);
     if (authMs === null || authMs > maxAllowedMs) return { ok: false, reason: "anti_hindsight_violation" };
   }
-  const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop, env });
+  const strictAnc = (a: string, d: string) => SHA40_RE.test(a) && SHA40_RE.test(d) && a.toLowerCase() !== d.toLowerCase() && defaultIsAncestor(cwd, a, d);
+  const priorLocked = Boolean(raw.lineage.prior_r171_stop_locked) || hasPriorLockedStop(ledger, summary.stops, opts.prBody, { isSupersededStop: opts.isSupersededStop, isStrictAncestor: strictAnc, records: summary.records, env });
   const resolvedCap = resolveReviewCapMode(env);
   const envRollback = isRollbackEnvActive(env) || resolvedCap.rollbackActive;
   const rawCfg = raw.pilot_config;
@@ -723,7 +724,8 @@ export function recordShadowConvergenceTelemetry(
     const priorShadow = readPriorShadowSummary(shadowFile, stateRoot, lineageKey, fallbackKey);
     const logMeta = parseReviewLogMeta(summary.review_log, stateRoot, cwd, env);
     const stopCheck = args.isSupersededStop ?? ((s: ShadowBranchStop) => isSupersededStopForR171Lock(s, summary));
-    const authoritativePriorLocked = hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck, env });
+    const strictAnc = (a: string, d: string) => SHA40_RE.test(a) && SHA40_RE.test(d) && a.toLowerCase() !== d.toLowerCase() && (args.isAncestor ? args.isAncestor(a, d) : defaultIsAncestor(cwd, a, d));
+    const authoritativePriorLocked = hasPriorLockedStop(ledger, summary.stops, args.prBody, { isSupersededStop: stopCheck, isStrictAncestor: strictAnc, records: summary.records, env });
     const shadowEval = evaluateShadowOnly(cwd, raw, loaded.status, env, summary, ledger, authoritativePriorLocked, { prBody: args.prBody, nowMs, priorShadow, reviewLogEarliestMs: logMeta.earliestTsMs, isSupersededStop: stopCheck, isAncestor: args.isAncestor });
     const validatedState = raw && shadowEval.decision && !REJECTED_STATE_DECISIONS.has(shadowEval.decision.decision) ? raw : null;
     const priorLocked = authoritativePriorLocked || shadowEval.decision?.decision === "stop_retroactive_unlock_forbidden";

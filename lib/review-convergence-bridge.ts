@@ -288,10 +288,11 @@ export function hasAuthoritativePriorStopLock(
   isSupersededStop?: (s: ShadowBranchStop) => boolean,
   env: Env = process.env,
   isStrictAncestorFn?: (a: string, d: string) => boolean,
+  records?: readonly ShadowBranchRound[],
 ): boolean {
   if (ledger.external_prior_stop_locked === true) return true;
   const allStops = (ledger.stops.length > 0 ? ledger.stops : stops).filter((s) => isAuthoritativeForChannel(s, env));
-  const authRounds = ledger.rounds.filter((r) => isAuthoritativeForChannel(r, env));
+  const authRounds = [...ledger.rounds, ...(records ?? [])].filter((r) => isAuthoritativeForChannel(r, env));
   const activeStop = (s: ShadowBranchStop): boolean =>
     isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds, isStrictAncestorFn) && !(s.source === "cap-refusal" && isSupersededStop?.(s));
   return stops.some(activeStop) || ledger.stops.some(activeStop)
@@ -353,7 +354,7 @@ export function evaluateLiveConvergenceGate(
   if (args.hostedError) {
     return failClosed("hosted_pr_history_unavailable", `convergence fail-closed: hosted PR history unavailable (${args.hostedError})`);
   }
-  if (hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env, (a, d) => isStrictAncestorCached(cwd, a, d, env))) {
+  if (hasAuthoritativePriorStopLock(ledger, summary.stops, args.prBody, args.isSupersededStop, env, (a, d) => isStrictAncestorCached(cwd, a, d, env), summary.records)) {
     return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
   }
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
@@ -403,11 +404,13 @@ export function evaluateLiveConvergenceGate(
       };
     }
     const roundNum = decision.next_allowed_round!;
+    const usedApprovalId = derived.r4ApprovalId && decision.advisory_signals.includes("closures_not_greater_than_new") ? derived.r4ApprovalId : undefined;
     return {
       allowed: true,
       optedOut: false,
       capMode,
       convergenceRound: roundNum,
+      ...(usedApprovalId ? { approvalId: usedApprovalId } : {}),
       decision,
       stopReasons: [],
       advisorySignals: decision.advisory_signals,
@@ -671,7 +674,7 @@ export function checkActiveConvergenceGuard(
       reason: "prior PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",
     };
   }
-  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop, env, (a, d) => isStrictAncestorCached(cwd, a, d, env))) {
+  if (args.ledger && hasAuthoritativePriorStopLock(args.ledger, args.summary.stops, args.prBody, args.isSupersededStop, env, (a, d) => isStrictAncestorCached(cwd, a, d, env), args.summary.records)) {
     return {
       allowed: false,
       reason: "prior local/PR stop lock prohibits continuing active convergence round (stop_retroactive_unlock_forbidden)",

@@ -19,8 +19,13 @@ import { isOpenFinding } from './headless-artifacts';
 import { classifyFindingState, classifyReviewLogRowStatus, findingBlocks, findingId, isRank4Severity, resolveAuthoritativeRowFindings, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers } from './review-finding-state';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isHardPermanentStopLock, isPermanentConvergenceStop, isPreservedMachineLocalStopReason } from './review-convergence-types';
-import { isAncestorCached, isSupersededCapRefusalStop } from './review-stop-clearing';
-import { isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
+import { isAncestorCached, isStrictAncestorCached, isSupersededCapRefusalStop } from './review-stop-clearing';
+import { isReceiptHardPermanentWithLedger, isReceiptStopPermanentWithLedger, type LocalStopMatchLike } from './review-convergence-voices';
+
+export const RESOLVED_FINDINGS_SYM = Symbol('gstack.resolved_findings');
+export const DERIVED_FAILED_SYM = Symbol('gstack.derived_failed');
+export const VOICE_BLOCKING_OPEN_SYM = Symbol('gstack.voice_blocking_open');
+export const VOICE_UNLOCATED_BLOCKING_SYM = Symbol('gstack.voice_unlocated_blocking');
 export { classifyReviewLogRowStatus, findingBlocks, findingId, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers };
 import { splitAgentNotes, withAgentNotes } from './agent-notes';
 import { prExternalPriorRounds, type PrPriorTotals } from './pr-review-history';
@@ -731,15 +736,16 @@ export function readShipReviewRows(
     list.push(v.row);
     voiceGroups.set(gKey, list);
   }
-  const out: Record<string, any>[] = [];
+  const out: Record<PropertyKey, any>[] = [];
   for (const [key, { row: revRow }] of [...deduped.entries()].sort((a, b) => a[1].idx - b[1].idx)) {
     const extra = mergedVoiceBlockers.get(key), hasAnon = mergedVoiceAnonBlocking.has(key);
     const eff = resolveDerivedRow(revRow, findingsCtx);
-    const resolvedMeta = findingsCtx && (revRow.status_source === 'derived' || revRow.findings_file != null || revRow.findings_sha256 != null || typeof revRow.findings === 'number')
-      ? { _resolved_findings: Array.isArray(eff.row.findings) ? eff.row.findings : [], ...(eff.failed || eff.scalarOpen ? { _derived_failed: true } : {}) }
+    const hasResolved = Boolean(findingsCtx && (revRow.status_source === 'derived' || revRow.findings_file != null || revRow.findings_sha256 != null || typeof revRow.findings === 'number'));
+    const resolvedMeta: Record<PropertyKey, any> = hasResolved
+      ? { [RESOLVED_FINDINGS_SYM]: Array.isArray(eff.row.findings) ? eff.row.findings : [], ...(eff.failed || eff.scalarOpen ? { [DERIVED_FAILED_SYM]: true } : {}) }
       : {};
-    out.push(extra?.size || hasAnon || Object.keys(resolvedMeta).length
-      ? { ...revRow, ...resolvedMeta, ...(extra?.size ? { _voice_blocking_open: [...extra] } : {}), ...(hasAnon ? { _voice_unlocated_blocking: true } : {}) }
+    out.push(extra?.size || hasAnon || hasResolved
+      ? { ...revRow, ...resolvedMeta, ...(extra?.size ? { [VOICE_BLOCKING_OPEN_SYM]: [...extra] } : {}), ...(hasAnon ? { [VOICE_UNLOCATED_BLOCKING_SYM]: true } : {}) }
       : revRow);
   }
   for (const group of voiceGroups.values()) {
@@ -757,8 +763,8 @@ export function readShipReviewRows(
     const base = singleDerived ? latest : (({ findings_file: _ff, findings_sha256: _fs, status_source: _ss, ...rest }) => rest)(latest);
     out.push({
       ...base,
-      ...(singleDerived ? { _resolved_findings: [...findingsById.values()] } : { findings: [...findingsById.values()] }),
-      ...(anyFailed ? { _voice_unlocated_blocking: true } : {}),
+      ...(singleDerived ? { [RESOLVED_FINDINGS_SYM]: [...findingsById.values()] } : { findings: [...findingsById.values()] }),
+      ...(anyFailed ? { [VOICE_UNLOCATED_BLOCKING_SYM]: true } : {}),
       status: anyIssues ? 'issues_found' : allClean ? 'clean' : 'stopped',
       completed: allClean ? true : latest.completed,
       converged: allClean ? true : latest.converged,
@@ -1381,9 +1387,11 @@ export function discoverOpenPrHistory(
   }
   const combinedBody = combineHostedPrBodies(bodies);
   const runs = receiptRuns(combinedBody).filter(r => isAuthoritativeForChannel(r, env));
-  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, opts.localRecords));
-  const hasHardStopLock = runs.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
   const isAnc = (a: string, d: string): boolean => SHA40_RE.test(a) && SHA40_RE.test(d) && isAncestorCached(cwd, a, d, gitEnv);
+  const isStrictAnc = (a: string, d: string): boolean => isStrictAncestorCached(cwd, a, d, gitEnv);
+  const authLocalRecs = (opts.localRecords ?? []).filter(r => isAuthoritativeForChannel(r, env));
+  const hasStopLock = runs.some(r => isReceiptStopPermanentWithLedger(r, opts.localStops, authLocalRecs, isStrictAnc));
+  const hasHardStopLock = runs.some(r => isReceiptHardPermanentWithLedger(r, authLocalRecs, isStrictAnc));
   const ext = combinedBody ? prExternalPriorRounds(combinedBody, { ...opts, isAncestor: isAnc, env }) : { rounds: 0, full: 0, unmatchedRounds: 0, unmatchedFull: 0, selfStubDeducted: false };
   const rawCombinedReceipt = combinedBody ? extractReceipt(combinedBody).receipt : undefined;
   const hasPrHistory = runs.length > 0 || Boolean(rawCombinedReceipt && isAuthoritativeForChannel(rawCombinedReceipt, env));

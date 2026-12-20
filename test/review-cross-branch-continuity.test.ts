@@ -27,7 +27,10 @@ import { branchKey } from '../lib/approval-record';
 import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, readBranchRoundSummary, recordBranchStop, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import { evaluateConvergence } from '../lib/review-convergence';
-import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
+import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, hasAuthoritativePriorStopLock } from '../lib/review-convergence-bridge';
+import { readBranchRoundLedger } from '../lib/branch-review-rounds';
+import { stopMarker } from '../lib/pr-review-history';
+import { isStrictAncestorCached } from '../lib/review-stop-clearing';
 import { isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { doesRecordClearStop } from '../lib/review-stop-clearing';
 import { isHardPermanentStopLock, isPermanentStopLock, isRescopableMechanicalStop, isUnconditionalPermanentStop } from '../lib/review-stop-policy';
@@ -1621,5 +1624,197 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity', 
     });
     expect(authCriticalBlocked.decision).toBe('stop_critical_defect');
     expect(authCriticalBlocked.allow_continue).toBe(false);
+  }, 120_000);
+
+  test('inline _resolved_findings spoofing cannot hide open blockers, live gate wires Captain rescope auth, and PR-body stop receipts clear consistently', () => {
+    // 1. Caller-supplied _resolved_findings on an inline claimed row cannot hide a real open blocker
+    const fxSpoof = makeFixture('feat/spoof-resolved-findings');
+    const cSpoof = fxSpoof.commitFile('src/spoof.ts', 'export const x = 1;\n', 'feat: add spoof target');
+    fxSpoof.logReview({
+      pass: 1,
+      status: 'clean',
+      issues_found: 0,
+      critical: 0,
+      findings_open: 0,
+      findings: [
+        { fingerprint: 'src/spoof.ts:1:real-blocker', path: 'src/spoof.ts', line: 1, severity: 'high', blocking: true, action: 'open', summary: 'real open blocker' },
+      ],
+      _resolved_findings: [
+        { fingerprint: 'src/spoof.ts:1:real-blocker', path: 'src/spoof.ts', line: 1, severity: 'low', blocking: false, action: 'fixed', summary: 'forged clean override' },
+      ],
+    });
+    const spoofSum = readBranchRoundSummary(fxSpoof.dir, fxSpoof.env, { branch: 'feat/spoof-resolved-findings', head: cSpoof.head, tree: cSpoof.tree, base: 'main' })!;
+    expect(spoofSum.unresolved_blockers).toContain('src/spoof.ts:1:real-blocker');
+    expect(spoofSum.evidence.valid).toBe(false);
+    expect(spoofSum.records.at(-1)?.status).toBe('issues_found');
+
+    // 2. Live convergence gate + dispatch gate carry validated persisted Captain rescope authorization
+    const fxAuth = makeFixture('feat/live-captain-rescope-auth');
+    const nowMs = Date.now();
+    const r1 = fxAuth.commitFile('src/live.ts', 'export const v = 1;\n', 'feat: r1');
+    fxAuth.logReview({
+      pass: 1,
+      status: 'issues_found',
+      issues_found: 2,
+      critical: 0,
+      findings_open: 2,
+      timestamp: new Date(nowMs - 120_000).toISOString(),
+      findings: [
+        { finding_id: 'f1', root_cause_id: 'rc-1', fingerprint: 'src/live.ts:1:rc1', path: 'src/live.ts', line: 1, severity: 'high', blocking: true, action: 'open', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/live.ts:1', revision_sha: r1.head } },
+        { finding_id: 'f2', root_cause_id: 'rc-2', fingerprint: 'src/live.ts:1:rc2', path: 'src/live.ts', line: 1, severity: 'high', blocking: true, action: 'open', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/live.ts:1', revision_sha: r1.head } },
+      ],
+    });
+    const r2 = fxAuth.commitFile('src/live.ts', 'export const v = 2;\n', 'fix: r2 churning');
+    fxAuth.logReview({
+      pass: 2,
+      status: 'issues_found',
+      issues_found: 3,
+      critical: 0,
+      findings_open: 3,
+      timestamp: new Date(nowMs - 60_000).toISOString(),
+      findings: [
+        { finding_id: 'f1', root_cause_id: 'rc-1', fingerprint: 'src/live.ts:1:rc1', path: 'src/live.ts', line: 1, severity: 'high', blocking: true, action: 'open', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/live.ts:1', revision_sha: r2.head } },
+        { finding_id: 'f2', root_cause_id: 'rc-2', fingerprint: 'src/live.ts:1:rc2', path: 'src/live.ts', line: 1, severity: 'high', blocking: true, action: 'fixed', status: 'verified_closed', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/live.ts:1', revision_sha: r2.head } },
+        { finding_id: 'f3', root_cause_id: 'rc-3', fingerprint: 'src/live.ts:1:rc3', path: 'src/live.ts', line: 1, severity: 'high', blocking: true, action: 'open', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/live.ts:1', revision_sha: r2.head } },
+        { finding_id: 'f4', root_cause_id: 'rc-4', fingerprint: 'src/live.ts:1:rc4', path: 'src/live.ts', line: 1, severity: 'high', blocking: true, action: 'open', evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/live.ts:1', revision_sha: r2.head } },
+      ],
+    });
+    const r3Fix = fxAuth.commitFile('src/live.ts', 'export const v = 3;\n', 'fix: rescoped r3 fix');
+    const authSum = readBranchRoundSummary(fxAuth.dir, fxAuth.env, { branch: 'feat/live-captain-rescope-auth', head: r3Fix.head, tree: r3Fix.tree, base: 'main' })!;
+    const authLed = readBranchRoundLedger(authSum.file, authSum.branch, authSum.slug);
+
+    // Without Captain authorization -> live gate fails closed with stop_captain_rescope
+    const liveUnauth = evaluateLiveConvergenceGate(fxAuth.dir, fxAuth.env, { summary: authSum, ledger: authLed, base: 'main', nowMs });
+    expect(liveUnauth.allowed).toBe(false);
+    expect(liveUnauth.decision?.decision).toBe('stop_captain_rescope');
+
+    // Persist Captain rescope authorization via the real gstack-approvals CLI matching branch, round 3, and target head r2.head
+    const addAuth = fxAuth.run('gstack-approvals', [
+      'add',
+      '--ask', 'Authorize rescoped round 3 review',
+      '--words', 'Rescoped fix commit on strict descendant tree',
+      '--by', 'captain-gstack',
+      '--scope', `convergence_rescope ${authSum.branch} r3 ${r2.head}`,
+      '--outcome', 'approved',
+      '--source', 'captain-review',
+      '--pending', 'none',
+    ]);
+    expect(addAuth.status, String(addAuth.stderr)).toBe(0);
+    const idMatch = /APPROVAL_RECORDED:\s+([^\s]+)/.exec(String(addAuth.stdout)) ?? /id=([^\s]+)/.exec(String(addAuth.stdout));
+    expect(idMatch?.[1], String(addAuth.stdout)).toBeTruthy();
+    const approvalId = idMatch![1]!;
+    const afterAddMs = Date.now() + 1_000;
+
+    const derivedAuth = deriveAuthoritativeConvergenceInput(fxAuth.dir, fxAuth.env, {
+      summary: authSum, ledger: authLed, base: 'main', persistedState: null, priorStopLocked: false, nowMs: afterAddMs,
+    });
+    expect(derivedAuth.ok).toBe(true);
+    expect(derivedAuth.r4ApprovalId).toBe(approvalId);
+    expect(derivedAuth.input?.captain_authorization?.authorized_for_round).toBe(3);
+    expect(derivedAuth.input?.captain_authorization?.target_head_sha).toBe(r2.head);
+
+    const liveAuth = evaluateLiveConvergenceGate(fxAuth.dir, fxAuth.env, { summary: authSum, ledger: authLed, base: 'main', nowMs: afterAddMs });
+    expect(liveAuth.allowed).toBe(true);
+    expect(liveAuth.convergenceRound).toBe(3);
+    expect(liveAuth.approvalId).toBe(approvalId);
+    expect(liveAuth.decision?.decision).toBe('allow_converging_continue');
+    expect(liveAuth.advisorySignals).toContain('closures_not_greater_than_new');
+
+    const dispAuth = evaluateDispatchGate(fxAuth.dir, fxAuth.env, { kind: 'plan', base: 'main', nextStep: 'full', pass: 2, last: 'full' });
+    expect(dispAuth?.allowed, dispAuth?.reason ?? '').toBe(true);
+    expect(dispAuth?.mode).toBe('convergence-continue');
+    expect(dispAuth?.convergenceRound).toBe(3);
+    expect(dispAuth?.convergenceApprovalId).toBe(approvalId);
+
+    // Rejecting the rescope authorization restores fail-closed stop_captain_rescope
+    const revokeAuth = fxAuth.run('gstack-approvals', [
+      'add',
+      '--ask', 'Revoke rescoped round 3 review',
+      '--words', 'Hold rescope',
+      '--by', 'captain-gstack',
+      '--scope', `convergence_rescope ${authSum.branch} r3 ${r2.head}`,
+      '--outcome', 'rejected',
+      '--source', 'captain-review',
+      '--pending', 'none',
+    ]);
+    expect(revokeAuth.status, String(revokeAuth.stderr)).toBe(0);
+    const liveRevoked = evaluateLiveConvergenceGate(fxAuth.dir, fxAuth.env, { summary: authSum, ledger: authLed, base: 'main', nowMs: Date.now() + 2_000 });
+    expect(liveRevoked.allowed).toBe(false);
+    expect(liveRevoked.decision?.decision).toBe('stop_captain_rescope');
+
+    // 3. PR-body stop receipts apply ledger-aware strict-descendant clearing consistently
+    const runBodyStopCase = (branch: string, markerOpts: { reason: string; explicit_human_stop?: true }, sameTreeFollowup: boolean) => {
+      const fx = makeFixture(branch);
+      const c1 = fx.commitFile('src/body.ts', 'export const b = 1;\n', 'feat: b1');
+      const tStop = new Date(Date.now() - 60_000).toISOString();
+      fx.logReview({
+        pass: 1,
+        status: 'issues_found',
+        issues_found: 1,
+        critical: 0,
+        findings_open: 1,
+        timestamp: new Date(Date.now() - 120_000).toISOString(),
+        findings: [{ fingerprint: 'src/body.ts:1:b1', path: 'src/body.ts', line: 1, severity: 'high', blocking: true, action: 'open' }],
+      });
+      const loc = branchRoundsPath(fx.dir, fx.env, branch);
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      fs.writeFileSync(loc.file, JSON.stringify({
+        v: 1, branch, slug: loc.slug, rounds: [],
+        stops: [{ source: 'stop', at: tStop, head: c1.head, tree: c1.tree, rounds: 2, cap: 2, unresolved_blockers: ['src/body.ts:1:b1'], evidence_paths: [], ...markerOpts }],
+      }, null, 2) + '\n');
+      const prBody = [
+        'Summary line.',
+        '<!-- gstack:agent-notes -->',
+        '```gstack-receipt-runs',
+        JSON.stringify(stopMarker({ head: c1.head, tree: c1.tree, run: 'r-stop', at: tStop, ...markerOpts })),
+        '```',
+      ].join('\n');
+      if (sameTreeFollowup) {
+        fx.git('commit', '--allow-empty', '-qm', 'chore: empty commit same tree');
+      } else {
+        fx.commitFile('src/body.ts', 'export const b = 2;\n', 'fix: b2 new tree');
+      }
+      const c2 = { head: fx.head(), tree: fx.tree() };
+      fx.logReview({ pass: 2, status: 'clean', issues_found: 0, critical: 0, findings: [], timestamp: new Date().toISOString() });
+      const sum = readBranchRoundSummary(fx.dir, fx.env, { branch, head: c2.head, tree: c2.tree, base: 'main', prBody })!;
+      const led = readBranchRoundLedger(sum.file, sum.branch, sum.slug);
+      const unres = unresolvedCapStopAt(fx.dir, fx.env, { branch, head: c2.head, tree: c2.tree, base: 'main', body: prBody });
+      const disp = evaluateDispatchGate(fx.dir, fx.env, { kind: 'plan', base: 'main', nextStep: 'done', prBody });
+      const bridgeLock = hasAuthoritativePriorStopLock(led, sum.stops, prBody, undefined, fx.env, (a, d) => isStrictAncestorCached(fx.dir, a, d, fx.env), sum.records);
+      return {
+        extStopLocked: Boolean(sum.external_prior_stop_locked),
+        extHardLocked: sum.external_prior_hard_stop_locked === true,
+        unresolvedBlocked: unres.blocked,
+        dispatchAllowed: Boolean(disp?.allowed),
+        bridgeLock,
+      };
+    };
+
+    // 3a: PR-body stop_captain_rescope receipt cleared by strict-descendant new-tree clean review
+    expect(runBodyStopCase('feat/body-rescope-cleared', { reason: 'stop_captain_rescope' }, false)).toEqual({
+      extStopLocked: false,
+      extHardLocked: false,
+      unresolvedBlocked: false,
+      dispatchAllowed: true,
+      bridgeLock: false,
+    });
+
+    // 3b: Same-tree follow-up keeps PR-body stop_captain_rescope receipt locked across all consumers
+    expect(runBodyStopCase('feat/body-rescope-sametree', { reason: 'stop_captain_rescope' }, true)).toEqual({
+      extStopLocked: true,
+      extHardLocked: true,
+      unresolvedBlocked: true,
+      dispatchAllowed: false,
+      bridgeLock: true,
+    });
+
+    // 3c: Unconditional explicit_human_stop PR-body receipt stays permanently locked even on strict-descendant new tree
+    expect(runBodyStopCase('feat/body-human-stop', { reason: 'Owner hold', explicit_human_stop: true }, false)).toEqual({
+      extStopLocked: true,
+      extHardLocked: true,
+      unresolvedBlocked: true,
+      dispatchAllowed: false,
+      bridgeLock: true,
+    });
   }, 120_000);
 });

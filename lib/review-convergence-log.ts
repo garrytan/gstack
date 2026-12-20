@@ -7,7 +7,7 @@ import { makeLazyOutsideDiff } from "./branch-review-starts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
 import { isOpenFinding } from "./headless-artifacts";
 import { fingerprintPath } from "./review-hunks";
-import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, type ReconcileVoiceLike } from "./review-convergence-approvals";
+import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, verifyCaptainRoundAuthorizationMirror, type ReconcileVoiceLike } from "./review-convergence-approvals";
 import { classifyFindingOpenState, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity } from "./review-finding-state";
 import { isAncestorCached, isStrictAncestorCached } from "./review-stop-clearing";
 export { resolveAuthoritativeRowFindings };
@@ -779,14 +779,15 @@ export function deriveAuthoritativeConvergenceInput(
     max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
     ...(auditThr !== undefined ? { async_audit_threshold_list_usd: auditThr } : {}), rollback_state: { active: rollbackActive, triggered_reasons: [] },
   };
+  const authRes = snapshots.length >= 2 ? verifyCaptainRoundAuthorizationMirror(cwd, env, summary.branch, prevHead, snapshots.length + 1, { nowMs, slug: summary.slug }) : null;
   const input: DecisionPointInput = {
     schema_version: CONVERGENCE_SCHEMA_VERSION_V2, decision_timestamp_utc: new Date(nowMs).toISOString(),
-    current_head_sha: prevHead, current_tree_sha: prevTree, lineage: lineageRes.lineage, rounds: snapshots, captain_authorization: null,
+    current_head_sha: prevHead, current_tree_sha: prevTree, lineage: lineageRes.lineage, rounds: snapshots, captain_authorization: authRes?.ok && authRes.authorized ? authRes.approval : null,
     ship_gates: { mandatory_reviews_complete: false, exact_final_code_verified: false, required_ci_green: false, hard_holds_clear: false, native_decisions_clear: false }, pilot_config: mergedPilotConfig,
   };
   const costErrors: string[] = [];
   const clamped = clampLiveCosts(input, env, costErrors);
   if (costErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
   input.lineage.current_pr_review_cost_usd = clamped.reviewUsd; input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
-  return { ok: true, input, r4ApprovalId: null };
+  return { ok: true, input, r4ApprovalId: authRes?.ok && authRes.authorized ? authRes.approvalId : null, ...(authRes && !authRes.ok && authRes.error ? { r4MirrorError: authRes.error } : {}) };
 }

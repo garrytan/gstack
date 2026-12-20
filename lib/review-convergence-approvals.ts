@@ -326,14 +326,16 @@ function collectMirrorLedgerTargets(
   return { ok: true, targets, mirrorChecked: true };
 }
 
-function matchesR4Scope(scope: string, branch: string, targetHeadSha: string): boolean {
+function matchesRoundAuthScope(scope: string, branch: string, targetHeadSha: string, round: number): boolean {
   const parts = scope.trim().split(/\s+/);
   const headLower = targetHeadSha.toLowerCase();
-  if (parts.length === 2 && parts[0] === "convergence_r4") {
-    return parts[1]!.toLowerCase() === headLower;
-  }
-  if (parts.length === 3 && parts[0] === "convergence_r4") {
-    return parts[1] === branch && parts[2]!.toLowerCase() === headLower;
+  const roundTag = `convergence_r${round}`;
+  if (parts.length === 2 && parts[0] === roundTag) return parts[1]!.toLowerCase() === headLower;
+  if (parts.length === 3 && parts[0] === roundTag) return parts[1] === branch && parts[2]!.toLowerCase() === headLower;
+  if (parts[0] === "convergence_rescope") {
+    const roundTok = (t: string) => t === String(round) || t.toLowerCase() === `r${round}`;
+    if (parts.length === 3 && roundTok(parts[1]!)) return parts[2]!.toLowerCase() === headLower;
+    if (parts.length === 4 && parts[1] === branch && roundTok(parts[2]!)) return parts[3]!.toLowerCase() === headLower;
   }
   return false;
 }
@@ -346,15 +348,16 @@ function isAuthorizedActor(row: ValidatedApprovalRow): boolean {
   return true;
 }
 
-export function verifyR4ApprovalMirror(
+export function verifyCaptainRoundAuthorizationMirror(
   _cwd: string,
   env: Env,
   branch: string,
   targetHeadSha: string,
+  round: number,
   opts: { nowMs?: number; slug?: string } = {},
 ): R4MirrorVerificationResult {
-  if (!SHA40_RE.test(targetHeadSha)) {
-    return { ok: false, authorized: false, approval: null, approvalId: null, mirrorChecked: false, sourcesChecked: 0, error: "invalid_target_head_sha" };
+  if (!SHA40_RE.test(targetHeadSha) || !Number.isInteger(round) || round < 3) {
+    return { ok: false, authorized: false, approval: null, approvalId: null, mirrorChecked: false, sourcesChecked: 0, error: SHA40_RE.test(targetHeadSha) ? "invalid_authorized_round" : "invalid_target_head_sha" };
   }
   const nowMs = opts.nowMs ?? Date.now();
   const discovered = collectMirrorLedgerTargets(env, branch, opts.slug);
@@ -385,7 +388,7 @@ export function verifyR4ApprovalMirror(
     for (const row of parsed.rows) {
       if (!isAuthoritativeForChannel(row, env)) continue;
       if (row.branch && row.branch !== branch) continue;
-      if (!matchesR4Scope(row.scope, branch, targetHeadSha)) continue;
+      if (!matchesRoundAuthScope(row.scope, branch, targetHeadSha, round)) continue;
       if (row.recorded_at_ms > nowMs + FUTURE_CLOCK_SKEW_MS) continue;
       matching.push(row);
     }
@@ -416,13 +419,23 @@ export function verifyR4ApprovalMirror(
     sourcesChecked,
     approval: {
       captain_id: latest.actor_id,
-      authorized_for_round: 4,
+      authorized_for_round: round,
       rationale: latest.rationale,
       within_existing_authority: latest.within_existing_authority,
       authorized_at_utc: new Date(latest.recorded_at_ms).toISOString(),
       target_head_sha: targetHeadSha.toLowerCase(),
     },
   };
+}
+
+export function verifyR4ApprovalMirror(
+  cwd: string,
+  env: Env,
+  branch: string,
+  targetHeadSha: string,
+  opts: { nowMs?: number; slug?: string } = {},
+): R4MirrorVerificationResult {
+  return verifyCaptainRoundAuthorizationMirror(cwd, env, branch, targetHeadSha, 4, opts);
 }
 
 const NUMERIC_COUNT_KEYS = ["issues_found", "issues_open", "findings_open", "findings_fixed", "unresolved", "critical", "critical_gaps", "informational", "findings_total", "blocking_count"] as const;
