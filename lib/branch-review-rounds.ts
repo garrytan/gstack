@@ -806,6 +806,12 @@ function isFullSupersedingRound(r: BranchReviewRound): boolean {
   return !isStandaloneVoiceRow(r) && !r.fix_range && r.round_kind !== 'scoped';
 }
 
+/** True when a round may clear a same-head stop: any full non-scoped Step 9 round, or a clean full citation-only dispatch voice round when the branch has no Step 9 rounds. */
+function isStopClearingRound(r: BranchReviewRound, hasStep9Round: boolean): boolean {
+  if (isFullSupersedingRound(r)) return true;
+  return !hasStep9Round && r.source === 'dispatch' && r.voices_only === true && !r.fix_range && r.round_kind !== 'scoped';
+}
+
 /** True when a raw review-log JSONL row is scoped, fix-range, or standalone-voice and must not supersede full-round blockers. */
 function isNonSupersedingReviewLogRow(row: Record<string, any>): boolean {
   return Boolean(
@@ -1338,11 +1344,12 @@ export function readBranchRoundSummary(
       if (hasOwnUnlocated) hasLineageUnlocated = true;
     }
   }
+  const branchHasStep9 = records.some(r => isAuthoritativeForChannel(r, env) && !isStandaloneVoiceRow(r));
   for (const stop of ledger.stops) {
     if (!isAuthoritativeForChannel(stop, env)) continue;
     if (stop.head !== targetHead && stop.tree !== targetTree) continue;
     const clearedLater = latestCompleted
-      && isFullSupersedingRound(latestCompleted)
+      && isStopClearingRound(latestCompleted, branchHasStep9)
       && latestCompleted.head === targetHead && latestCompleted.tree === targetTree
       && Date.parse(latestCompleted.completed_at ?? latestCompleted.started_at) >= Date.parse(stop.at)
       && (isCleanWithoutOpen(latestCompleted) || ((isTransientOrReversibleStop(stop) || isAttemptScopedStopReason(stop.reason)) && (latestCompleted.status === 'clean' || latestCompleted.status === 'issues_found')));
@@ -3488,8 +3495,9 @@ export function unresolvedCapStopAt(
     }
     const latestStop = permanentStop ?? sameRevStops.at(-1);
     const latestIsPermanent = Boolean(permanentStop);
+    const branchHasStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && !isStandaloneVoiceRow(r));
     const cleanAfterStop = !latestIsPermanent && Boolean(latestStop) && summary.records.some(
-      r => isAuthoritativeForChannel(r, env) && isFullSupersedingRound(r) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
+      r => isAuthoritativeForChannel(r, env) && isStopClearingRound(r, branchHasStep9) && isCleanWithoutOpen(r) && r.head === head && (!tree || r.tree === tree)
         && Date.parse(r.completed_at ?? r.started_at) >= Date.parse(latestStop!.at),
     );
     if (latestStop && !cleanAfterStop) {
