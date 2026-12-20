@@ -9,9 +9,61 @@ import { validateShipRow } from './review-eligibility';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from './lab-provenance';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { resolveStateRoot } from './state-root';
 import { thisRunOwner } from './ship-run-record';
 
 export { isVerifiedOutsideDeferred, prOutsideDiffChecker };
+
+export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
+
+function isPathContainedIn(rootDir: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export type FindingsPathValidationResult =
+  | { ok: true; filePath: string; realPath: string }
+  | {
+    ok: false;
+    reason: 'findings_file_invalid' | 'findings_file_escapes_roots' | 'findings_file_unreadable' | 'findings_file_symlink_or_oversize';
+    filePath: string;
+  };
+
+/** Shared write/read containment check for derived review findings files. */
+export function validateAuthoritativeFindingsPath(
+  rawFindingsFile: string,
+  stateRoot: string,
+  cwd: string,
+): FindingsPathValidationResult {
+  const rawFp = rawFindingsFile.trim();
+  if (!rawFp) return { ok: false, reason: 'findings_file_invalid', filePath: '' };
+  const isAbs = path.isAbsolute(rawFp);
+  const filePath = isAbs ? path.resolve(rawFp) : path.resolve(cwd, rawFp);
+  const rawRoots = isAbs ? [stateRoot, cwd, os.tmpdir()].filter(Boolean) : (cwd ? [cwd] : []);
+  const allowedRoots = isAbs
+    ? [...new Set(rawRoots.flatMap((r) => { try { return [r, realpathSync(r)]; } catch { return [r]; } }))]
+    : rawRoots;
+  if (!allowedRoots.some((r) => isPathContainedIn(r, filePath))) {
+    return { ok: false, reason: 'findings_file_escapes_roots', filePath };
+  }
+  let st: ReturnType<typeof lstatSync>;
+  try { st = lstatSync(filePath); } catch { return { ok: false, reason: 'findings_file_unreadable', filePath }; }
+  if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) {
+    return { ok: false, reason: 'findings_file_symlink_or_oversize', filePath };
+  }
+  try {
+    const realPath = realpathSync(filePath);
+    if (!allowedRoots.some((r) => { try { return isPathContainedIn(realpathSync(r), realPath); } catch { return false; } })) {
+      return { ok: false, reason: 'findings_file_escapes_roots', filePath };
+    }
+    return { ok: true, filePath, realPath };
+  } catch {
+    return { ok: false, reason: 'findings_file_unreadable', filePath };
+  }
+}
 
 const EDGE_CASE_AUDIT_SKILLS = new Set(['adversarial-review', 'edge-case-audit']);
 const DIFF_REVIEWS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'design-review-lite', 'ship']);
@@ -298,9 +350,28 @@ export function validateFindingLedgerIds(findings: unknown, rec?: { skill?: unkn
  * severity + disposition/action). A claimed value that disagrees rejects the
  * row with REVIEW_STATUS_MISMATCH; the file is the record, never the claim.
  */
-export function deriveFromFindings(rec: Record<string, any>, findingsPath: string, sessionKind?: string): Record<string, any> {
+export function deriveFromFindings(
+  rec: Record<string, any>,
+  findingsPath: string,
+  sessionKind?: string,
+  opts?: { stateRoot?: string; cwd?: string },
+): Record<string, any> {
+  const stateRoot = opts?.stateRoot ?? resolveStateRoot(process.env);
+  const cwd = opts?.cwd ?? process.cwd();
+  const checked = validateAuthoritativeFindingsPath(findingsPath, stateRoot, cwd);
+  if (!checked.ok) {
+    if (checked.reason === 'findings_file_unreadable') {
+      throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: file is missing or unreadable`));
+    }
+    const suggestedRoot = stateRoot ? path.join(stateRoot, 'ship-runs') : '<GSTACK_STATE_ROOT>/ship-runs';
+    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine(
+      'review-log',
+      'ARTIFACT_PATH_ESCAPE',
+      `${findingsPath} (${checked.reason}): findings_file must be a regular, non-symlink file <= ${MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES} bytes inside GSTACK_STATE_ROOT (${stateRoot || '<unset>'}), the repo checkout (${cwd}), or tmpdir (${os.tmpdir()}); place per-run findings under ${suggestedRoot}/<run>/ and retry --finish with the same token`,
+    ));
+  }
   let read;
-  try { read = readJsonl(findingsPath); }
+  try { read = readJsonl(checked.realPath); }
   catch (e: any) { throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: ${e.message}`)); }
   if (read.errors.length) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${read.errors[0]!.path}: ${read.errors[0]!.message}`));
   validateFindingLedgerIds(read.rows, rec);
@@ -311,13 +382,18 @@ export function deriveFromFindings(rec: Record<string, any>, findingsPath: strin
   if (mismatches.length) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', `review-log: status mismatch: ${mismatches.join('; ')} (${derived.findings_open} open of ${derived.findings_total}) (REVIEW_STATUS_MISMATCH)`);
   }
-  const findingsSha = createHash('sha256').update(readFileSync(findingsPath)).digest('hex');
-  return { ...rec, ...derived, status_source: 'derived', findings_file: resolve(findingsPath), findings_sha256: findingsSha };
+  const findingsSha = createHash('sha256').update(readFileSync(checked.realPath)).digest('hex');
+  return { ...rec, ...derived, status_source: 'derived', findings_file: checked.filePath, findings_sha256: findingsSha };
 }
 
-function deriveWithRows(rec: Record<string, any>, findingsPath: string, sessionKind?: string): { rec: Record<string, any>; rows: Record<string, any>[] } {
-  const out = deriveFromFindings(rec, findingsPath, sessionKind);
-  return { rec: out, rows: readJsonl(findingsPath).rows };
+function deriveWithRows(
+  rec: Record<string, any>,
+  findingsPath: string,
+  sessionKind?: string,
+  opts?: { stateRoot?: string; cwd?: string },
+): { rec: Record<string, any>; rows: Record<string, any>[] } {
+  const out = deriveFromFindings(rec, findingsPath, sessionKind, opts);
+  return { rec: out, rows: readJsonl(out.findings_file).rows };
 }
 
 /** True when `token` names an existing .review-starts file belonging to the opposite channel (lab vs stable). */
@@ -344,7 +420,11 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   }
   // The findings file and ledger_id formats are validated BEFORE the start token
   // is consumed below: a rejected row must leave the token for the retry.
-  const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
+  const findingsOpts = {
+    stateRoot: env.GSTACK_REVIEW_STATE_ROOT?.trim() || resolveStateRoot(env),
+    cwd: findingsPath && !path.isAbsolute(findingsPath.trim()) ? process.cwd() : (env.GSTACK_REVIEW_REPO?.trim() || process.cwd()),
+  };
+  const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, findingsOpts) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);

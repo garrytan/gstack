@@ -1,0 +1,1 @@
+- Enforce the same `allowedRoots` path-containment and symlink checks at `gstack-review-log --finish --findings` write time as `resolveAuthoritativeRowFindings` enforces at read time, rejecting out-of-root paths early with `ARTIFACT_PATH_ESCAPE` before consuming the review start token and pointing callers to `$GSTACK_STATE_ROOT/ship-runs/<run>/`.
