@@ -420,10 +420,38 @@ function deriveFromVerifiedManifest(
   }
   const openBlockers = ledgerBlockers(ledgerFile);
   const rows = derivedRows ?? (Array.isArray(rec.findings) ? rec.findings : []);
-  if (openBlockers.length > 0 && rows.length === 0) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `dispatch ledger ${ledgerFile} has ${openBlockers.length} blocker(s); pass --findings or findings array`));
+  const matchedLedgerRows = new Set<unknown>();
+  if (openBlockers.length > 0) {
+    const rowMatchesBlocker = (r: Record<string, unknown>, b: (typeof openBlockers)[number]): boolean => {
+      for (const k of ['ledger_id', 'id']) {
+        const v = typeof r[k] === 'string' ? r[k].trim() : '';
+        if (v && (v === b.id || v === `${mf.pass}/${b.id}` || (b.key && v === b.key))) return true;
+      }
+      if (!b.locus) return false;
+      const bLocus = b.locus.replace(/^\.\//, '').toLowerCase();
+      if (typeof r.fingerprint === 'string' && r.fingerprint.trim()) {
+        const fp = r.fingerprint.trim().toLowerCase();
+        if (fp === bLocus) return true;
+        const m = /^(.+?:\d+)(?::|$)/.exec(fp);
+        if (m && m[1]!.replace(/^\.\//, '') === bLocus) return true;
+      }
+      if (typeof r.path === 'string' && r.path.trim() && typeof r.line === 'number') {
+        if (`${r.path.trim().replace(/^\.\//, '')}:${r.line}`.toLowerCase() === bLocus) return true;
+      }
+      return false;
+    };
+    const missing = openBlockers.filter(b => {
+      let matched = false;
+      for (const r of rows) {
+        if (record(r) && rowMatchesBlocker(r, b)) { matched = true; matchedLedgerRows.add(r); }
+      }
+      return !matched;
+    });
+    if (missing.length > 0) {
+      throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${missing.length} unaccounted open blocker(s): ${missing.map(b => b.id).join(', ')}`));
+    }
   }
-  const hasRejectedCrit = rows.some((r: any) => record(r) && String(r.disposition ?? '').toLowerCase() === 'rejected' && (r.blocking === true || isCriticalFinding(r)));
+  const hasRejectedCrit = rows.some((r: any) => record(r) && String(r.disposition ?? '').toLowerCase() === 'rejected' && (r.blocking === true || matchedLedgerRows.has(r) || isCriticalFinding(r)));
   if (hasRejectedCrit) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', 'cannot reject a CRITICAL or blocking finding via disposition:"rejected" without an owner ruling'));
   }
@@ -431,7 +459,7 @@ function deriveFromVerifiedManifest(
   if (hasFixed && boundTree && liveTree && boundTree === liveTree) {
     throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed on unchanged tree ${boundTree.slice(0, 12)}`));
   }
-  const hasOpen = rows.some((r: any) => !record(r) || isOpenFinding(r));
+  const hasOpen = rows.some((r: any) => !record(r) || isOpenFinding(matchedLedgerRows.has(r) ? { ...r, blocking: true } : r));
   const out = { ...rec };
   if (typeof out.skill !== 'string' || !out.skill.trim()) out.skill = 'review';
   const derivedMeta: Record<string, unknown> = {
@@ -666,11 +694,6 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
       rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`;
       continue;
     }
-    if (hasExpectedSha) {
-      const exp = typeof rec.findings_sha256 === 'string' ? rec.findings_sha256.trim().toLowerCase() : '';
-      const act = createHash('sha256').update(rawBuf).digest('hex');
-      if (!/^[0-9a-f]{64}$/.test(exp) || act !== exp) { rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (sha256 mismatch)`; continue; }
-    }
     let read;
     try { read = readJsonl(rec.findings_file); }
     catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
@@ -682,6 +705,11 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
     if (read.errors.length || mismatch || (emptyDerivedClean && read.rows.length > 0)) {
       rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
       continue;
+    }
+    if (rec.status === 'clean' && hasExpectedSha) {
+      const exp = typeof rec.findings_sha256 === 'string' ? rec.findings_sha256.trim().toLowerCase() : '';
+      const act = createHash('sha256').update(rawBuf).digest('hex');
+      if (!/^[0-9a-f]{64}$/.test(exp) || act !== exp) { rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (sha256 mismatch)`; continue; }
     }
     if (rec.status === 'clean') continue;
     rec.findings = read.rows;

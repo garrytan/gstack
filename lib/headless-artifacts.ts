@@ -641,7 +641,17 @@ export function ciBindingProblem(ci: unknown): string | undefined {
   const SHA = /^[0-9a-fA-F]{40,64}$/;
   if (rec.tree !== undefined && (typeof rec.tree !== 'string' || !SHA.test(rec.tree.trim()))) return 'ci.tree must be a 40-64 hex SHA';
   if (rec.head !== undefined && (typeof rec.head !== 'string' || !SHA.test(rec.head.trim()))) return 'ci.head must be a 40-64 hex SHA';
-  if (rec.state === 'passed' && typeof rec.failed === 'number' && rec.failed > 0) return 'ci.state=passed conflicts with ci.failed > 0';
+  for (const k of ['passed', 'failed', 'fail', 'skipped', 'pending'] as const) {
+    if (rec[k] !== undefined && (typeof rec[k] !== 'number' || !Number.isInteger(rec[k]) || (rec[k] as number) < 0)) return `ci.${k} must be a non-negative integer`;
+  }
+  const passRe = /^(passed|pass|success|green|ok)$/;
+  const rawState = typeof rec.state === 'string' ? rec.state.trim().toLowerCase() : (typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '');
+  if (passRe.test(rawState) && (((rec.failed as number) ?? 0) > 0 || ((rec.fail as number) ?? 0) > 0 || ((rec.pending as number) ?? 0) > 0)) {
+    return `ci state ${rawState} conflicts with non-zero failed/pending counts`;
+  }
+  if (typeof rec.state === 'string' && typeof rec.status === 'string' && passRe.test(rec.state.trim().toLowerCase()) !== passRe.test(rec.status.trim().toLowerCase())) {
+    return `ci.state (${rec.state}) conflicts with ci.status (${rec.status})`;
+  }
   return undefined;
 }
 export function isOpenFinding(row: Record<string, unknown>): boolean {

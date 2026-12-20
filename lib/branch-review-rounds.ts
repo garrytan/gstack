@@ -481,7 +481,7 @@ function inspectDispatchRound(r: BranchReviewRound, curRev?: ExactRevision): { s
   };
   const manifestFile = r.out ? path.join(r.out, 'pass-manifest.json') : undefined;
   let manifest: {
-    version?: number; pass?: string; round_id?: string; bound_head?: string; bound_tree?: string;
+    version?: number; pass?: string; round_id?: string; bound_head?: string; bound_tree?: string; voices_only?: boolean;
     readers?: Array<{ stage?: string; state?: string; reader?: string; role?: string; name?: string; file?: string; slice?: { index?: number; total?: number }; sha256?: string; tree?: string; prompt_file?: string; quarantined?: boolean; superseded_by?: string }>;
     log_starts?: Record<string, unknown>;
     sweeps?: Record<string, { attempt?: number; start?: unknown; end?: { verdict?: string }; history?: unknown[] }>;
@@ -494,7 +494,10 @@ function inspectDispatchRound(r: BranchReviewRound, curRev?: ExactRevision): { s
   if ((manifest.bound_head && manifest.bound_head.toLowerCase() !== rHeadL) || (manifest.bound_tree && manifest.bound_tree.toLowerCase() !== rTreeL)) {
     return { state: 'in_progress' };
   }
-  const active = manifest.readers.filter(x => !x.quarantined && !x.superseded_by && x.stage !== 'voices');
+  const allActive = manifest.readers.filter(x => !x.quarantined && !x.superseded_by);
+  const nonVoiceActive = allActive.filter(x => x.stage !== 'voices');
+  const active = (r.voices_only === true || manifest.voices_only === true || nonVoiceActive.length === 0) ? allActive : nonVoiceActive;
+  const hasPendingVoices = allActive.some(x => x.stage === 'voices' && x.state !== 'collected');
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };
@@ -540,10 +543,10 @@ function inspectDispatchRound(r: BranchReviewRound, curRev?: ExactRevision): { s
     && active.length > 0 && active.every(x => x.state === 'collected' && !x.sha256 && !x.file && !x.reader)
     && isMergedAbsentOrRegularEmpty(),
   );
-  if (lastJudge && lastJudge.ok === true && !outputAfterJudge && (isMinimalJudgeStub || verifyCleanLedger())) {
+  if (!hasPendingVoices && lastJudge && lastJudge.ok === true && !outputAfterJudge && (isMinimalJudgeStub || verifyCleanLedger())) {
     return { state: 'completed', judgedClean: true };
   }
-  if (active.length > 0 && active.every(x => x.state === 'collected') && verifyCleanLedger()) {
+  if (!hasPendingVoices && active.length > 0 && active.every(x => x.state === 'collected') && verifyCleanLedger()) {
     return { state: 'completed', judgedClean: true };
   }
   return { state: 'in_progress' };
@@ -685,6 +688,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else delete target.unlocated_blocking;
       if (rowRuledCertifiable) target.ruled_certifiable = true;
       else delete target.ruled_certifiable;
+      if (target.source === 'stop') target.source = 'review-log';
       target.completed_at = rowAt;
       target.wtree = wtree;
       Object.assign(target, extractRoundProvenance(row));

@@ -361,14 +361,17 @@ export function collectUnclearedAncestorStopBlockers(
   const curHead = summary.revision.head.toLowerCase(), curTree = summary.revision.tree.toLowerCase();
   const allStops = [...(summary.stops ?? []), ...(ledger.stops ?? [])]
     .filter(s => isAuthoritativeForChannel(s as any, env) && !(isSupersededStop?.(s)));
+  if (allStops.length === 0) return { ok: true, entries: [] };
   const cleanRounds = [...(summary.records ?? []), ...(ledger.rounds ?? [])]
     .filter(r => isAuthoritativeForChannel(r as any, env) && isSubstantiveCleanRow(r));
-  const ruled = readRuledNotes(cwd, env, summary.branch);
-  const gated = readGateDispositions(cwd, env, summary.branch);
+  let ruledCache: ReturnType<typeof readRuledNotes> | undefined;
+  let gatedCache: ReturnType<typeof readGateDispositions> | undefined;
   const isDisposed = (b: string): boolean => {
+    ruledCache ??= readRuledNotes(cwd, env, summary.branch);
+    gatedCache ??= readGateDispositions(cwd, env, summary.branch);
     const m = /^(.+):[1-9]\d*:([^:\s]+)$/.exec(b);
-    return ruled.some(n => gitAnc(cwd, env, n.head, curHead) === "yes" && (n.finding === b || (m && n.finding.startsWith(`${m[1]}:`) && n.finding.endsWith(`:${m[2]}`) && shiftedFinding(cwd, n.finding, n.head, curHead) === b)))
-      || gated.some(d => (d.finding === b || gateKey(d.finding, d.gate_id) === b) && gitAnc(cwd, env, d.head, curHead) === "yes");
+    return ruledCache.some(n => gitAnc(cwd, env, n.head, curHead) === "yes" && (n.finding === b || (m && n.finding.startsWith(`${m[1]}:`) && n.finding.endsWith(`:${m[2]}`) && shiftedFinding(cwd, n.finding, n.head, curHead) === b)))
+      || gatedCache.some(d => (d.finding === b || gateKey(d.finding, d.gate_id) === b) && gitAnc(cwd, env, d.head, curHead) === "yes");
   };
   const seen = new Map<string, UnclearedAncestorBlockerEntry>();
   for (const s of allStops) {

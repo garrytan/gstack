@@ -35,6 +35,7 @@ import {
 import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
+import { isSecurityLockedCarryPath } from '../lib/ship-receipt-depth';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
@@ -234,12 +235,19 @@ function cmdSummary(rest: string[], json: boolean): number {
   let reviewedTree: string | undefined;
   if (rawReviewedTree !== undefined) {
     const curTree = scopeRoot ? git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], scopeRoot).out.trim() : '';
-    const dirty = scopeRoot ? git(['status', '--porcelain'], scopeRoot).out.trim() : '';
-    const okCarry = Boolean(!dirty && curTree) && (
-      rawReviewedTree.toLowerCase() === curTree.toLowerCase()
-      || checkStageTreeCarry({ recordedTree: rawReviewedTree, expectedTree: curTree, workdir: scopeRoot, head: scopeHead, base: resolvedBase }).ok
+    const dirtyLines = scopeRoot ? git(['status', '--porcelain', '-uall'], scopeRoot).out.split('\n').filter(Boolean) : [];
+    const dirtyReleaseOnly = dirtyLines.every(l => {
+      const p = l.slice(3).trim().replace(/^"(.*)"$/, '$1').replace(/^.* -> /, '');
+      return Boolean(p) && !isSecurityLockedCarryPath(p) && (p === 'VERSION' || p === 'CHANGELOG.md' || p === 'package.json' || (p.startsWith('changelog.d/') && p.endsWith('.md')));
+    });
+    const okCarry = Boolean(curTree) && (
+      (rawReviewedTree.toLowerCase() === curTree.toLowerCase() && (dirtyLines.length === 0 || dirtyReleaseOnly))
+      || (dirtyLines.length === 0 && checkStageTreeCarry({ recordedTree: rawReviewedTree, expectedTree: curTree, workdir: scopeRoot, head: scopeHead, base: resolvedBase, workdirClean: true }).ok)
     );
-    if (!okCarry) return refuse('summary', 'REVIEW_SCOPE_STALE', `--reviewed-tree ${rawReviewedTree.slice(0, 12)} cannot carry across non-docs or security-locked edits to HEAD (${curTree.slice(0, 12) || 'unknown'})`);
+    if (!okCarry) {
+      process.stderr.write(resultLineWithDocs('gstack-review-scope summary', 'REVIEW_SCOPE_RANGE', `--reviewed-tree ${rawReviewedTree.slice(0, 12)} cannot carry across non-docs or security-locked edits to HEAD (${curTree.slice(0, 12) || 'unknown'})`) + '\n');
+      return EXIT.refused;
+    }
     reviewedTree = rawReviewedTree;
   }
   const runStages = files.length ? evaluateRunStages({

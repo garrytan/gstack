@@ -51,7 +51,7 @@ import {
   isSecurityLockedCarryPath,
   stampPathsSince,
 } from '../lib/ship-receipt-depth';
-import { deriveReviewStatus } from '../lib/headless-artifacts';
+import { ciBindingProblem, deriveReviewStatus } from '../lib/headless-artifacts';
 import { reviewFreshness, withCollectedFindings } from '../lib/review-evidence';
 import { summarizeReviewLoop } from '../lib/review-scope';
 import { endClosedRun } from '../lib/ship-run-live';
@@ -1048,6 +1048,86 @@ describe.skipIf(process.platform === 'win32')('streamlined review/ship gates (re
       const stopBody = `## Summary\n\nStopped.\n\n\`\`\`gstack-receipt-runs\n${JSON.stringify({ head: c1.head, tree: c1.tree, run: 'body-stop-1', at: new Date().toISOString(), mark: 'stop', reason: 'PR_ROUND_CAP', review_loop: { passes: 2, blocking_found: 1, deferred: 0, rounds: 2 } })}\n\`\`\`\n`;
       const outBodyOnly = checkOutsideRepoHoldsAndStops(os.tmpdir(), { ...f.env, GSTACK_PROJECT_SLUG: 'unrelated-slug-no-ledger' }, { branch: 'feat/other', head: c1.head, tree: c1.tree, body: stopBody });
       expect(outBodyOnly.blocked).toBe(true);
+    }
+
+    // 8. Round 4 regressions: unmatched ledger blocker refuses clean --manifest finish, pending Step 11 voice blocks premature clean promotion, and ciBindingProblem rejects contradictory/pending CI objects
+    {
+      expect(ciBindingProblem({ state: 'success', failed: 2 })).toBeDefined();
+      expect(ciBindingProblem({ state: 'PASSED', pending: 1 })).toBeDefined();
+      expect(ciBindingProblem({ state: 'passed', status: 'failed' })).toBeDefined();
+      expect(ciBindingProblem({ state: 'passed', failed: -1 })).toBeDefined();
+      expect(ciBindingProblem({ state: 'passed', passed: 10, failed: 0, skipped: 0 })).toBeUndefined();
+
+      const f = makeRepo('feat/sec-r4-gates');
+      const c1 = f.commitFiles({ 'src/r4.ts': 'export const r4 = 1;\n' }, 'feat: r4');
+      const passDir = path.join(f.root, 'p1-r4');
+      fs.mkdirSync(passDir, { recursive: true });
+      const briefPath = path.join(passDir, 'spec.md');
+      const briefText = 'Brief R4\n';
+      fs.writeFileSync(briefPath, briefText);
+      const briefSha = promptHash(briefText);
+      const ledPath = path.join(passDir, 'review-ledger.jsonl');
+      const mrgPath = path.join(passDir, 'merged.jsonl');
+      const judPath = path.join(passDir, 'judged.jsonl');
+      const outPath = path.join(passDir, 'spec.out.md');
+      const treeLine = `${c1.tree} ${fs.realpathSync(f.repo)}`;
+      const findingJson = JSON.stringify({ path: 'src/r4.ts', line: 1, severity: 'CRITICAL', blocking: true, category: 'bug', summary: 'real bug' });
+      const outText = `REVIEWED_TREE: ${treeLine}\n${findingJson}\n`;
+      fs.writeFileSync(outPath, outText);
+      fs.writeFileSync(mrgPath, '');
+      fs.writeFileSync(judPath, '');
+      appendEvent(ledPath, { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', file: briefPath, sha256: briefSha, tree: treeLine });
+      expect(recordSent(ledPath, 'specialist-batched', briefText, { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+      collectLedger(ledPath, 'specialist-batched', outText, mrgPath, outPath, undefined, { ok: true, moved: false, expected: treeLine, reported: treeLine });
+      const mergedRow = JSON.parse(fs.readFileSync(mrgPath, 'utf8').trim().split('\n')[0]!);
+      const judgedRow = { id: mergedRow.id, severity: 'CRITICAL', reason: 'confirmed bug' };
+      fs.writeFileSync(judPath, JSON.stringify(judgedRow) + '\n');
+      expect(recordJudgment(ledPath, [mergedRow], [judgedRow], judPath, mrgPath).ok).toBe(true);
+      const mfPath = path.join(passDir, 'pass-manifest.json');
+      fs.writeFileSync(mfPath, JSON.stringify({
+        version: 1, pass: 'p1', via: 'ship', review_scope: 'frozen', out: passDir, ledger: ledPath, merged: mrgPath, judged: judPath,
+        bound_head: c1.head, bound_tree: c1.tree,
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', file: briefPath, sha256: briefSha, state: 'collected', output: outPath }],
+      }));
+      const tok = runBin(f.repo, 'gstack-review-log', ['--start', 'review'], f.env).stdout.trim();
+      const decoys = path.join(passDir, 'decoy-findings.jsonl');
+      fs.writeFileSync(decoys, JSON.stringify({ id: 'decoy-1', path: 'src/other.ts', line: 9, severity: 'low', blocking: false, action: 'noted' }) + '\n');
+      const badFinish = runBin(f.repo, 'gstack-review-log', ['--finish', tok, '--manifest', mfPath, '--findings', decoys], f.env);
+      expect(badFinish.status).not.toBe(0);
+      expect(badFinish.stderr).toContain('unaccounted open blocker');
+
+      // Shared Step 9 + Step 11 manifest with planned voice MUST NOT promote to clean before voices collect
+      const vDir = path.join(f.root, 'p1-voices');
+      fs.mkdirSync(vDir, { recursive: true });
+      const vBrief = path.join(vDir, 'spec.md');
+      fs.writeFileSync(vBrief, 'Clean brief\n');
+      const vSha = promptHash('Clean brief\n');
+      const vLed = path.join(vDir, 'review-ledger.jsonl');
+      const vMrg = path.join(vDir, 'merged.jsonl');
+      const vJud = path.join(vDir, 'judged.jsonl');
+      const vOut = path.join(vDir, 'spec.out.md');
+      fs.writeFileSync(vOut, `REVIEWED_TREE: ${treeLine}\nNO FINDINGS\n`);
+      fs.writeFileSync(vMrg, '');
+      fs.writeFileSync(vJud, '');
+      appendEvent(vLed, { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', file: vBrief, sha256: vSha, tree: treeLine });
+      expect(recordSent(vLed, 'specialist-batched', 'Clean brief\n', { tree: c1.tree, subagent: '1', atomic: true }).ok).toBe(true);
+      collectLedger(vLed, 'specialist-batched', fs.readFileSync(vOut, 'utf8'), vMrg, vOut, undefined, { ok: true, moved: false, expected: treeLine, reported: treeLine });
+      expect(recordJudgment(vLed, [], [], vJud, vMrg).ok).toBe(true);
+      fs.writeFileSync(path.join(vDir, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: 'p1', out: vDir, ledger: vLed, merged: vMrg, judged: vJud, bound_head: c1.head, bound_tree: c1.tree,
+        readers: [
+          { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', file: vBrief, sha256: vSha, state: 'collected', output: vOut },
+          { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'planned' },
+        ],
+      }));
+      const sumV = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      const ledV = readBranchRoundLedger(sumV.file, sumV.branch, sumV.slug);
+      ledV.rounds.push({ id: 'r-v1', round_kind: 'full', source: 'dispatch', out: vDir, ledger: vLed, merged: vMrg, head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: new Date().toISOString(), status: 'in_progress', blocking_open: [], evidence_paths: [] });
+      fs.mkdirSync(path.dirname(sumV.file), { recursive: true });
+      fs.writeFileSync(sumV.file, JSON.stringify(ledV, null, 2) + '\n');
+      const afterV = readBranchRoundSummary(f.repo, f.env, { base: 'main' })!;
+      expect(afterV.records[0]!.status).toBe('in_progress');
+      expect(afterV.evidence.valid).toBe(false);
     }
   }, 60_000);
 });

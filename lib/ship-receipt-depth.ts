@@ -889,7 +889,7 @@ function changelogFragmentStamps(root: string, baseSha: string, from: string, si
     if (!status || !p) continue;
     if ((status !== 'A' && status !== 'M') || !p.startsWith(prefix)) continue;
     const rest = p.slice(prefix.length);
-    if (!rest || rest.includes('\\') || rest.includes('\0') || rest.split('/').some(seg => !seg || seg === '.' || seg === '..') || path.basename(p).toLowerCase() === FRAGMENT_README.toLowerCase() || !rest.endsWith('.md')) continue;
+    if (!rest || rest.includes('/') || rest.includes('\\') || rest.includes('\0') || rest === '.' || rest === '..' || rest === FRAGMENT_README || !rest.endsWith('.md')) continue;
     if (classifyPath(p, root) !== 'docs' || isSecurityLockedCarryPath(p) || isAgentProse(p) || isGatePath(p) || AGENT_SKILL_PROMPT_PATH.test(p)) continue;
     if (policy.bookkeeping.length > 0 && matchesAny(policy.bookkeeping, p)) continue;
     candidates.push({ status, path: p });
