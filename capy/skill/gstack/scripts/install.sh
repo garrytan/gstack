@@ -269,8 +269,10 @@ if [ ! -x "$session" ]; then
 fi
 # Legacy bridge: pre-revision-6 bin/gstack-capy-session ignores GSTACK_CAPY_TARGET_*
 # and reads only FETCH_HEAD (expecting its branch label to match the local default
-# branch). Keep FETCH_HEAD clean for it so it never loops on a shallow checkout ahead
-# of stable or misclassifies a clean default-branch checkout as pinned.
+# branch), and prints bare bin/gstack-upgrade / bash install.sh fixes without a
+# channel prefix. Keep FETCH_HEAD clean and qualify emitted fixes for it so a
+# fresh shell stays on the selected channel even with conflicting config.yaml.
+legacy_fix_ch=""
 if ! grep -q 'GSTACK_CAPY_TARGET_SHA' "$session" 2>/dev/null; then
   git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
   if [ -n "${GSTACK_CAPY_CLONED:-}" ]; then
@@ -296,7 +298,36 @@ if ! grep -q 'GSTACK_CAPY_TARGET_SHA' "$session" 2>/dev/null; then
       [ "$target_branch" != stable ] && export GSTACK_UPDATE_CHANNEL=main
     fi
   fi
+  if [ "$GSTACK_UPDATE_CHANNEL" = main ] || [ -n "$stable_below_min" ]; then
+    legacy_fix_ch=main
+  elif [ "$target_branch" = stable ]; then
+    legacy_fix_ch=stable
+  fi
 fi
+legacy_rewrite() {
+  local _ch="$1" _line _upg="$root/bin/gstack-upgrade"
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    case "$_line" in
+      *"GSTACK_UPDATE_CHANNEL=$_ch GSTACK_UPGRADE_FORCE=1 $_upg"*) ;;
+      *"GSTACK_UPGRADE_FORCE=1 $_upg"*) _line="${_line//"GSTACK_UPGRADE_FORCE=1 $_upg"/"GSTACK_UPDATE_CHANNEL=$_ch GSTACK_UPGRADE_FORCE=1 $_upg"}" ;;
+    esac
+    case "$_line" in
+      *"fix: $_upg"*) _line="${_line//"fix: $_upg"/"fix: GSTACK_UPDATE_CHANNEL=$_ch $_upg"}" ;;
+    esac
+    case "$_line" in
+      *"re-run $_upg"*) _line="${_line//"re-run $_upg"/"re-run GSTACK_UPDATE_CHANNEL=$_ch $_upg"}" ;;
+    esac
+    if [ "$GSTACK_UPDATE_CHANNEL" = main ]; then
+      case "$_line" in
+        *"fix: bash $self"*) _line="${_line//"fix: bash $self"/"fix: GSTACK_UPDATE_CHANNEL=main bash $self"}" ;;
+      esac
+      case "$_line" in
+        *"then bash $self"*) _line="${_line//"then bash $self"/"then GSTACK_UPDATE_CHANNEL=main bash $self"}" ;;
+      esac
+    fi
+    printf '%s\n' "$_line"
+  done
+}
 export GSTACK_CAPY_WRAPPER_REV="$GSTACK_CAPY_WRAPPER" GSTACK_CAPY_WRAPPER_PATH="$self" GSTACK_CAPY_REMOTE_MIN="${remote_min:-unknown}"
 if [ -n "$default" ]; then export GSTACK_CAPY_DEFAULT_BRANCH="$default"; else unset GSTACK_CAPY_DEFAULT_BRANCH; fi
 if [ -n "$target_sha" ]; then export GSTACK_CAPY_TARGET_SHA="$target_sha"; else unset GSTACK_CAPY_TARGET_SHA; fi
@@ -304,6 +335,14 @@ if [ -n "$target_branch" ]; then export GSTACK_CAPY_TARGET_BRANCH="$target_branc
 if [ -n "$stable_below_min" ]; then export GSTACK_CAPY_STABLE_BELOW_MIN=1; else unset GSTACK_CAPY_STABLE_BELOW_MIN; fi
 if [ -n "$remote_version" ]; then export GSTACK_CAPY_REMOTE_VERSION="$remote_version"; else unset GSTACK_CAPY_REMOTE_VERSION; fi
 [ "$check" -eq 0 ] && export GSTACK_CAPY_LOCK_HELD=1
+if [ -n "$legacy_fix_ch" ]; then
+  if [ "$check" -eq 1 ]; then
+    "$session" --check --root "$root" ${args[@]+"${args[@]}"} | legacy_rewrite "$legacy_fix_ch"
+  else
+    "$session" --root "$root" ${args[@]+"${args[@]}"} | legacy_rewrite "$legacy_fix_ch"
+  fi
+  exit "${PIPESTATUS[0]}"
+fi
 if [ "$check" -eq 1 ]; then
   exec "$session" --check --root "$root" ${args[@]+"${args[@]}"}
 fi

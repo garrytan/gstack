@@ -179,6 +179,12 @@ if [ -z "${GSTACK_CAPY_DEFAULT_BRANCH:-}" ] && { [ -z "$DEFAULT_BRANCH" ] || [ "
   DEFAULT_BRANCH="${_origin_head#origin/}"
   [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH=main
 fi
+# Egress receipts for bounded git network ops in this session (fail-open like bin/gstack-update-channel.sh).
+. "$ROOT/bin/gstack-egress-lib.sh" 2>/dev/null || _receipted_git() { shift 5; "$@"; }
+_st_host=$(git -C "$ROOT" remote get-url origin 2>/dev/null); _st_host=${_st_host#*://}; _st_host=${_st_host#*@}; _st_host=${_st_host%%[/:]*}
+_bounded_git() {
+  if command -v timeout >/dev/null 2>&1; then timeout "${GSTACK_CAPY_FETCH_TIMEOUT:-60}" "$@"; else "$@"; fi
+}
 TARGET_REF="${GSTACK_CAPY_TARGET_SHA:-}"
 TARGET_BRANCH="${GSTACK_CAPY_TARGET_BRANCH:-$FETCH_BRANCH}"
 STABLE_BELOW_MIN="${GSTACK_CAPY_STABLE_BELOW_MIN:-}"
@@ -190,24 +196,14 @@ if [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ] && [ "${GSTACK_CAPY_
       # Older Drive wrappers (3-5) fetched origin's default branch into FETCH_HEAD
       # without exporting GSTACK_CAPY_TARGET_SHA. Reconcile against origin/stable
       # here so an existing checkout at published stable never looks behind main.
-      # Egress receipts for the reconciliation git ops below (fail-open like bin/gstack-update-channel.sh).
-      . "$ROOT/bin/gstack-egress-lib.sh" 2>/dev/null || _receipted_git() { shift 5; "$@"; }
-      _st_host=$(git -C "$ROOT" remote get-url origin 2>/dev/null); _st_host=${_st_host#*://}; _st_host=${_st_host#*@}; _st_host=${_st_host%%[/:]*}
-      _rgit() {
-        if command -v timeout >/dev/null 2>&1; then
-          _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" timeout "${GSTACK_CAPY_FETCH_TIMEOUT:-60}" "$@"
-        else
-          _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" "$@"
-        fi
-      }
-      _st_ls=$(_rgit git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null); _st_rc=$?
+      _st_ls=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" _bounded_git git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null); _st_rc=$?
       _st_sha=$(printf '%s\n' "$_st_ls" | awk '$2 == "refs/heads/stable" { print $1; exit }')
       if [ "$_st_rc" -ne 0 ]; then
         TARGET_REF=""
         TARGET_BRANCH=""
         unset GSTACK_CAPY_REMOTE_VERSION
       elif [ -n "$_st_sha" ]; then
-        if _rgit git -C "$ROOT" fetch --quiet origin stable 2>/dev/null && git -C "$ROOT" cat-file -e "$_st_sha^{commit}" 2>/dev/null; then
+        if _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" _bounded_git git -C "$ROOT" fetch --quiet origin stable 2>/dev/null && git -C "$ROOT" cat-file -e "$_st_sha^{commit}" 2>/dev/null; then
           _st_ver=$(git -C "$ROOT" show "$_st_sha:VERSION" 2>/dev/null | head -1)
           if [ -z "$_st_ver" ] || ver_le "$GSTACK_CAPY_REMOTE_MIN" "$_st_ver"; then
             TARGET_REF="$_st_sha"
@@ -269,7 +265,24 @@ if [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
 elif [ "$GSTACK_UPDATE_CHANNEL" = stable ] && [ "$TARGET_BRANCH" != stable ]; then :
 elif behind; then
   if [ "$GSTACK_UPDATE_CHANNEL" = stable ] && [ "$TARGET_BRANCH" = stable ]; then
+    # Releases tag and push an existing main commit (crew/scripts/release-cut.ts),
+    # so date staleness from the annotated release tag's publication time when
+    # the commit itself is >24h old; fall back to commit time if untagged.
     _t=$(git -C "$ROOT" log -1 --format=%ct "$TARGET_REF" 2>/dev/null)
+    case "$_t" in ''|*[!0-9]*) ;; *)
+      if [ $((NOW - _t)) -gt 86400 ]; then
+        _tag_t=$(git -C "$ROOT" for-each-ref --points-at="$TARGET_REF" --sort=-taggerdate --format='%(taggerdate:unix)' 'refs/tags/*' 2>/dev/null | awk 'NF { print; exit }')
+        if [ -z "$_tag_t" ]; then
+          _sv=$(git -C "$ROOT" show "$TARGET_REF:VERSION" 2>/dev/null | head -1)
+          if [ -n "$_sv" ]; then
+            _ferr=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reading release tag" _bounded_git git -C "$ROOT" fetch --quiet --no-write-fetch-head origin "refs/tags/v$_sv:refs/tags/v$_sv" 2>&1) \
+              || case "$_ferr" in *no-write-fetch-head*) _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reading release tag" _bounded_git git -C "$ROOT" fetch --quiet origin "refs/tags/v$_sv:refs/tags/v$_sv" 2>/dev/null || true ;; esac
+            _tag_t=$(git -C "$ROOT" for-each-ref --points-at="$TARGET_REF" --sort=-taggerdate --format='%(taggerdate:unix)' 'refs/tags/*' 2>/dev/null | awk 'NF { print; exit }')
+          fi
+        fi
+        case "$_tag_t" in ''|*[!0-9]*) ;; *) _t="$_tag_t" ;; esac
+      fi
+    ;; esac
   else
     _t=$(git -C "$ROOT" log -1 --format=%ct "$(git -C "$ROOT" rev-list --first-parent --reverse "HEAD..$TARGET_REF" 2>/dev/null | head -1)" 2>/dev/null)
   fi
