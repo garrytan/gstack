@@ -574,7 +574,7 @@ export const unresolvedFinding = (f: unknown, hasEmptyPrDiff?: (path: string) =>
   if (!record(f) || isApprovedGateDisp(f)) return false;
   const cs = classifyFindingState(f, { mode: 'disposition', outsideDiff: hasEmptyPrDiff });
   if (!cs.isOpen) return false;
-  if (cs.hasGate || cs.isReopened || cs.isReg || findingBlocks(f)) return true;
+  if (cs.hasGate || cs.isReopened || cs.isReg || findingBlocks(f) || isCriticalFinding(f)) return true;
   return typeof f.action === 'string' && f.action.trim().toLowerCase() === 'open';
 };
 export const RULABLE = new Set(['open', 'skipped', 'noted', 'deferred']);
