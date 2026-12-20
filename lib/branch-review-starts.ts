@@ -219,10 +219,11 @@ export function hasUnlocatedVoiceBlocker(
     if (!f || typeof f !== 'object' || Array.isArray(f)) return true;
     const blocks = findingBlocks(f);
     const crit = isRank4(f.severity) || isRank4(f.severity_tier);
-    const fid = blocks ? (findingId(f) || `__idx:${idx}`) : '';
+    const rawFid = blocks ? findingId(f) : '';
+    const fid = blocks ? (rawFid || `__idx:${idx}`) : '';
     if (blocks) { seenAllBlocking.add(fid); if (crit) seenAllCrit.add(fid); } else { allNonBlocking += 1; }
     if (blocks ? isFindingOpenLocal(f, outsideDiff) : isOpenFinding(f)) {
-      if (blocks) { seenOpenBlocking.add(fid); if (crit) seenOpenCrit.add(fid); } else { openNonBlocking += 1; }
+      if (blocks) { if (!rawFid || rawFid === '?::') return true; seenOpenBlocking.add(fid); if (crit) seenOpenCrit.add(fid); } else { openNonBlocking += 1; }
     } else if (isDerived && blocks) {
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
@@ -542,8 +543,10 @@ function resolveRowFindingsIfDerived(
     return { row, failed: true };
   }
   const needs = row.status_source === 'derived' || hasFileRef || typeof row.findings === 'number';
-  if (!needs || !findingsCtx) return { row, failed: false };
-  const res = resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), findingsCtx.stateRoot, findingsCtx.cwd);
+  if (!needs) return { row, failed: false };
+  if (hasFileRef && !findingsCtx) return { row, failed: true };
+  if (!findingsCtx && row.status_source !== 'derived') return { row, failed: false };
+  const res = resolveAuthoritativeRowFindings(stripNullVoiceCounts(row), findingsCtx?.stateRoot ?? '', findingsCtx?.cwd ?? '');
   if (!res.ok) return { row, failed: true };
   const { findings_file: _ff, findings_sha256: _fs, ...rest } = row;
   return { row: res.findings.length > 0 ? { ...rest, findings: res.findings } : (row.findings_file != null ? { ...rest, findings: [] } : row), failed: false };

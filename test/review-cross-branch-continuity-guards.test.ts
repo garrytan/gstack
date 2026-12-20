@@ -253,6 +253,17 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
     expect(hasUnlocatedVoiceBlocker({
       skill: 'codex-review', status: 'issues_found', findings_total: 2, informational: 1, findings: [dupFinding],
     })).toBe(true);
+    // Inline status_source:derived anonymous gate finding stamped to open fails closed even with matching counts or omitted findingsCtx
+    expect(hasUnlocatedVoiceBlocker({
+      skill: 'codex-review', status: 'issues_open', status_source: 'derived',
+      unresolved: 1, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 1, findings_resolved: 0,
+      findings: [{ gate: 'ci-gate', severity: 'HIGH', action: 'restored', actor: 'interactive', status: 'fixed' }],
+    })).toBe(true);
+    expect(hasBlockingOrUnlocatedVoiceRow({
+      skill: 'codex-review', status: 'issues_open', status_source: 'derived',
+      unresolved: 1, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 1, findings_resolved: 0,
+      findings: [{ id: 'g1', gate: 'ci-gate', severity: 'HIGH', action: 'restored', actor: 'interactive', status: 'fixed' }],
+    })).toBe(true);
 
     // 4. Derived outside-diff deferral vs claimed status: 'issues_open' outside-diff deferral
     expect(hasUnlocatedVoiceBlocker({
