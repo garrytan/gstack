@@ -249,10 +249,11 @@ function main(): number {
   const { added, diffLines, paths, deleted, stampOnly, perPath, registry } = collected;
   const postReview = has('--post-review');
   const authBranchRecords = branchSummary ? branchSummary.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
+  const summaryGateIds = branchSummary?.gate_blocker_ids?.length ? new Set(branchSummary.gate_blocker_ids) : undefined;
   const hasUnhealthyVoiceAt = (targetHead: string, targetTree: string): boolean => Boolean(branchSummary) && authBranchRecords.some(
     r => isStandaloneVoiceRow(r)
       && (r.head === targetHead || (targetTree !== '' && r.tree === targetTree))
-      && !isVerifiedResolvedRound(root, process.env, branchSummary!.branch, head.toLowerCase(), r),
+      && !isVerifiedResolvedRound(root, process.env, branchSummary!.branch, head.toLowerCase(), r, summaryGateIds),
   );
   const voicesCoveredAt = (targetHead: string, targetTree: string) => {
     const scanned = branchSummary
@@ -353,12 +354,19 @@ function main(): number {
         );
         const rangeVoicesDone = (!neededNative || has('--adversarial-ran') || priorRangeVoices.nativeVoice)
           && (!neededOutside || priorRangeVoices.outsideVoice);
+        const reviewedRangeIdx = reviewedAtRangeBase ? authBranchRecords.lastIndexOf(reviewedAtRangeBase) : -1;
+        const postRangeRoundsOk = reviewedRangeIdx >= 0 && authBranchRecords
+          .slice(reviewedRangeIdx + 1)
+          .filter(r => !isStandaloneVoiceRow(r) && !r.read_only && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
+          .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds));
         const priorRoundResolved = Boolean(
           reviewedAtRangeBase
-          && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, reviewedAtRangeBase)
+          && !reviewedAtRangeBase.unlocated_blocking
+          && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, reviewedAtRangeBase, summaryGateIds)
+          && postRangeRoundsOk
           && !hasUnhealthyVoiceAt(resolvedLower, resolvedTree)
           && branchSummary.unresolved_blockers.length === 0
-          && !branchSummary.has_unlocated_open,
+          && !branchSummary.unlocated_blocking,
         );
         const postRound2 = branchSummary.full >= 2 || pass >= 2 || effectivePriorFull >= 2 || (pass + effectivePriorFull) >= 2;
         const explicitPass1Full = flag('--pass1-depth') === 'full';
@@ -461,7 +469,8 @@ function main(): number {
   const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
   const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
   const predNeedsVoices = needsNativeVoice || needsOutsideVoice;
-  const branchCleanForReuse = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.evidence.valid)) && !has('--blocking-open');
+  const branchCleanForReuse = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && !branchSummary.unlocated_blocking && branchSummary.evidence.valid)) && !has('--blocking-open');
+  let verifiedReuse: { head: string; tree: string; reason: string; carriedTargeted: boolean; record: BranchReviewRound } | null = null;
   if (
     taskContinuity?.status === 'verified_unchanged'
     && taskContinuity.decision.review_action === 'reuse_verified_review'
@@ -498,7 +507,7 @@ function main(): number {
   } else if (
     branchSummary
     && branchSummary.unresolved_blockers.length === 0
-    && !branchSummary.has_unlocated_open
+    && !branchSummary.unlocated_blocking
     && !branchSummary.revision.dirty
     && branchSummary.revision.wtree === branchSummary.revision.tree
     && branchSummary.unconsumed_starts.length === 0
@@ -527,7 +536,7 @@ function main(): number {
     };
     const DEPTH_RANK: Record<Depth, number> = { light: 0, standard: 1, full: 2 };
     const CLASS_RANK_LOCAL: Record<string, number> = { docs: 0, tests: 1, code: 2, gate: 3 };
-    let verifiedReuse: { head: string; tree: string; reason: string; carriedTargeted: boolean; record: BranchReviewRound } | null = null;
+    verifiedReuse = null;
     const exactRec = branchSummary.evidence.valid
       ? authBranchRecords.findLast(
           r => !isStandaloneVoiceRow(r) && r.head === headLower && r.tree === headTreeLower
@@ -535,7 +544,7 @@ function main(): number {
             && !hasUnhealthyVoiceAt(r.head, r.tree)
             && recordMatchesExactBase(r)
             && (r.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, r))
-            && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r),
+            && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds),
         )
       : undefined;
     if (exactRec) {
@@ -556,7 +565,7 @@ function main(): number {
         && (!lastReviewed.wtree || lastReviewed.wtree === lastReviewed.tree)
         && !hasUnhealthyVoiceAt(lastReviewed.head, lastReviewed.tree)
         && recordMatchesAncestorBase(lastReviewed)
-        && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed)
+        && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, lastReviewed, summaryGateIds)
         && !lastReviewed.unlocated_blocking
         && (lastReviewed.round_kind !== 'scoped' || hasAnchoredFullPrior(root, authBranchRecords, lastReviewed))
         && lastReviewed.head !== headLower
@@ -565,13 +574,37 @@ function main(): number {
       if (lastReviewed && lastReviewedResolved) {
         const priorMoveMb = lastReviewed.merge_base!.toLowerCase();
         const priorMovePolicy = loadPolicyAt(root, priorMoveMb, priorMoveMb);
+        const priorPolicyUnavailable = Boolean(priorMovePolicy && isUnavailable(priorMovePolicy));
         const priorMoveReview = reviewPolicy(priorMovePolicy && !isUnavailable(priorMovePolicy) ? priorMovePolicy.policy : null);
         const priorMoveRiskPaths = priorMoveReview.risk_paths.length ? { riskPaths: priorMoveReview.risk_paths } : {};
-        const priorMoveCommit = collectCommit(root, priorMoveMb, lastReviewed.head);
-        const priorMoveDepth = !priorMoveCommit.errors.length
-          ? depthOfCommitInput({ ...priorMoveCommit, registry, scope: scopeOf([priorMoveMb, '--head', lastReviewed.head]), gateTagged: gateTagsOf([priorMoveMb, '--head', lastReviewed.head, '--format', 'summary']), ...priorMoveRiskPaths, ...(active ? { excluded: active.excluded } : {}) })
+        const priorMoveCommit = !priorPolicyUnavailable ? collectCommit(root, priorMoveMb, lastReviewed.head) : null;
+        const priorMoveDeclares = Boolean(priorMovePolicy && !isUnavailable(priorMovePolicy) && priorMovePolicy.policy.review_exclude_paths.length > 0);
+        let priorMoveTagged: Set<string> | null = null;
+        let priorMoveGateCount: number | null = null;
+        if (priorMoveCommit && !priorMoveCommit.errors.length) {
+          const gPrior = runGateDiff([priorMoveMb, '--head', lastReviewed.head, '--format', 'summary']);
+          priorMoveGateCount = tagCount(gPrior.stdout, gPrior.status);
+          if (priorMoveDeclares && priorMoveGateCount !== null) {
+            priorMoveTagged = new Set((gPrior.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }));
+          }
+        }
+        const priorMoveExclusion: Exclusion | null = priorMoveCommit && !priorMoveCommit.errors.length
+          ? reviewExclude({ root, baseSha: priorMoveMb, ref: priorMoveMb, mergeBase: priorMoveMb, perPath: priorMoveCommit.perPath, added: priorMoveCommit.added, removed: priorMoveCommit.removed, executables: priorMoveCommit.executables, classRoot: root, gateTagged: priorMoveTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
           : null;
-        const moveEscalated = !priorMoveDepth
+        const priorMoveExcluded = priorMoveExclusion?.state === 'active' ? priorMoveExclusion.excluded : null;
+        const priorMoveOutputs = new Set(priorMoveCommit?.registry.outputs ?? []);
+        const curOutputs = new Set(registry.outputs);
+        const newlyUnexcluded = Boolean(
+          priorMoveCommit
+          && paths.some(p => !stamps.has(p) && (priorMoveExcluded?.has(p) || priorMoveOutputs.has(p)) && !active?.excluded.has(p) && !curOutputs.has(p)),
+        );
+        const priorMoveDepth = priorMoveCommit && !priorMoveCommit.errors.length && priorMoveExclusion?.state !== 'refused'
+          ? depthOfCommitInput({ ...priorMoveCommit, scope: scopeOf([priorMoveMb, '--head', lastReviewed.head]), gateTagged: priorMoveGateCount, ...priorMoveRiskPaths, ...(priorMoveExcluded ? { excluded: priorMoveExcluded } : {}) })
+          : null;
+        const moveEscalated = priorPolicyUnavailable
+          || priorMoveExclusion?.state === 'refused'
+          || newlyUnexcluded
+          || !priorMoveDepth
           || priorMoveDepth.errors.length > 0
           || wholeDepth.errors.length > 0
           || DEPTH_RANK[wholeDepth.depth] > DEPTH_RANK[priorMoveDepth.depth]
@@ -629,7 +662,7 @@ function main(): number {
         nativeVoice: directVc.nativeVoice || headVc.nativeVoice,
         outsideVoice: directVc.outsideVoice || headVc.outsideVoice,
       };
-      let numbersAnchorHead = verifiedReuse.head;
+      let numbersAnchorHead = headVc.outsideVoice ? headLower : verifiedReuse.head;
       if (verifiedReuse.record.round_kind === 'scoped' && wholePrNonRisk) {
         const anchorRec = authBranchRecords.findLast(
           r => r !== verifiedReuse!.record
@@ -646,10 +679,10 @@ function main(): number {
         if (anchorRec) {
           const anchorVc = voicesCoveredAt(anchorRec.head, anchorRec.tree);
           vc = {
-            nativeVoice: directVc.nativeVoice || anchorVc.nativeVoice,
-            outsideVoice: directVc.outsideVoice || anchorVc.outsideVoice,
+            nativeVoice: vc.nativeVoice || anchorVc.nativeVoice,
+            outsideVoice: vc.outsideVoice || anchorVc.outsideVoice,
           };
-          if (!directVc.outsideVoice && anchorVc.outsideVoice) numbersAnchorHead = anchorRec.head;
+          if (!headVc.outsideVoice && !directVc.outsideVoice && anchorVc.outsideVoice) numbersAnchorHead = anchorRec.head;
         }
       }
       let numbersMoved = plan.dispatches.some(d => d.name === 'outside-voice (numbers changed)');
@@ -704,7 +737,19 @@ function main(): number {
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
   const predRollbackActive = branchSummary?.task_continuity?.carried_history?.persisted_convergence_rollback === true;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
+  if (
+    plan.next.step === 'done' && !postReview && !ruledAll
+    && branchSummary && branchSummary.unresolved_blockers.length > 0 && !branchSummary.unlocated_blocking
+    && branchSummary.rounds < branchSummary.cap && !branchSummary.revision.dirty
+    && !branchSummary.records.some(r =>
+      isAuthoritativeForChannel(r, process.env)
+      && (r.head.toLowerCase() === head.toLowerCase() || (branchSummary.revision.tree && r.tree === branchSummary.revision.tree))
+      && (r.blocking_open?.length ?? 0) > 0,
+    )
+  ) {
+    plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, fixedBlocking: true } });
+  }
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unresolved_blockers.length > 0 || branchSummary.unlocated_blocking || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
   if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
     if (branchGate && !branchGate.allowed) {
@@ -712,7 +757,7 @@ function main(): number {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       }
       plan.dispatches = [];
-    } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll) {
+    } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll && !verifiedReuse) {
       const convHistory = last === 'none'
         ? { ...planHistoryInput, priorRounds: 1, priorFull: 1, fullPasses: 0 }
         : { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: narrowRepair ? planHistoryInput.fixedBlocking : true, blockingOpen: false };

@@ -337,6 +337,7 @@
     { "file": "lib/review-convergence.ts", "movedFrom": "(new: deterministic anti-hindsight convergence evaluator and rollback trigger checker)" },
     { "file": "lib/review-convergence-shadow.ts", "movedFrom": "(new: unconditional fail-open read-only shadow telemetry with explicit observation completeness and dual timing clocks)" },
     { "file": "lib/review-outside-defer.ts", "movedFrom": "lib/review-evidence.ts (leaf extraction of prOutsideDiffChecker and isVerifiedOutsideDeferred without review-eligibility cycle)" },
+    { "file": "lib/review-finding-state.ts", "movedFrom": "lib/review-evidence.ts + lib/branch-review-starts.ts + lib/review-convergence-approvals.ts + lib/review-scope.ts (single canonical owner for finding classification and authoritative findings_file hydration)" },
     { "file": "lib/review-convergence-approvals.ts", "movedFrom": "(new: authoritative Captain R4 approval-mirror verification across local and Drive approval ledgers)" },
     { "file": "lib/review-convergence-log.ts", "movedFrom": "(new: immutable review-log round derivation, persisted rollback detection, and monotonic successor lineage constraints)" },
     { "file": "lib/review-convergence-bridge.ts", "movedFrom": "(new: default-ON convergence dispatch gate bridge and reversible cap-mode opt-out resolution)" },

@@ -203,10 +203,11 @@ describe.skipIf(process.platform === 'win32')('cross-branch review continuity â€
       critical_gaps: 1, findings_open: 1, unresolved: 1, issues_found: 1, findings_total: 1, findings_resolved: 0,
       findings: [{ id: 'crit-noted-1', severity: 'CRITICAL', action: 'noted', blocking: false }],
     })).toBe(true);
-    expect(hasUnlocatedVoiceBlocker({
+    // CRITICAL + blocking:false + status:open now blocks canonically and is located directly by id instead of falling back to unlocated count mismatch
+    expect(rowOpenBlockers({
       skill: 'adversarial-review', status: 'issues_found', critical: 1,
       findings: [{ id: 'adv-1', severity: 'CRITICAL', blocking: false, status: 'open' }],
-    })).toBe(true);
+    })).toEqual(['adv-1']);
     expect(hasUnlocatedVoiceBlocker({
       skill: 'codex-review', status: 'issues_open', findings: [{ id: 'f1', severity: 'CRITICAL', blocking: true, status: 'fixed' }],
     })).toBe(true);

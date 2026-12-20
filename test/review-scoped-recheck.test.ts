@@ -822,8 +822,215 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     ]);
     fx.withEnv(() => {
       const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
-      expect(sum.has_unlocated_open).toBe(true);
+      expect(sum.unlocated_blocking).toBe(true);
       expect(sum.evidence.valid).toBe(false);
     });
   }, 120_000);
+
+  test('cross-cutting regressions: standalone voices keep scoped blockers, pass:review start stamping & lab isolation, ranged outside-voice base, shrunk exclusions, moved-HEAD voices at 1/2 & 2/2, capped exact-HEAD reuse, and ruled-to-scoped Round 3 convergence', () => {
+    const fx = makeRepo('feat/scoped-cross-cutting');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: initial formatter');
+    const h2 = fx.commitFile('src/formatter.ts', bigModule('export const scopedEdit = 1;'), 'fix: narrow polish');
+    const secFp = 'src/formatter.ts:1:security';
+
+    // 1. Standalone clean voice row after clean scoped pass MUST retain Pass 1 open blockers.
+    fx.seedReviewHistory([
+      { pass: 1, head: h1.head, tree: h1.tree, status: 'issues_found', voices: true, blockers: [{ id: 'p1/sec#1', fingerprint: secFp, path: 'src/formatter.ts', line: 1, category: 'security', summary: 'open sec defect' }] },
+      { pass: 2, head: h2.head, tree: h2.tree, status: 'clean', roundKind: 'scoped', voices: true },
+    ]);
+    fx.withEnv(() => {
+      const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      expect(sum.unresolved_blockers).toContain(secFp);
+      expect(sum.evidence.valid).toBe(false);
+    });
+
+    // 2. mark --log-start pass:review stamps scoped_recheck + merge_base on production start token; lab channel refuses mutating stable token.
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    const p2Out = path.join(fx.workDir, 'p2-mark');
+    const dispRes = fx.runDispatch([
+      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2', '--',
+      '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0',
+    ]);
+    expect(dispRes.status, dispRes.stderr).toBe(0);
+    const mfPath = path.join(p2Out, 'pass-manifest.json');
+    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+    expect(mf.next).toBe('scoped');
+    expect(mf.narrow_recheck).toBe(true);
+    const mb = fx.git(['merge-base', 'main', 'HEAD']);
+
+    const startRes = fx.runLog(['--start', 'review']);
+    expect(startRes.status, startRes.stderr).toBe(0);
+    const tok = startRes.stdout.trim();
+    const startsDir = path.join(path.dirname(readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.review_log), '.review-starts');
+    const startFile = path.join(startsDir, `${tok}.json`);
+
+    // Lab channel MUST NOT mutate stable start token
+    const labMark = fx.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'pass:review', '--token', tok], { GSTACK_LAB_ACTIVE: 'exp-1' });
+    expect(labMark.status).toBe(0);
+    const afterLab = JSON.parse(fs.readFileSync(startFile, 'utf8'));
+    expect(afterLab.scoped_recheck).toBeUndefined();
+
+    // Production pass:review mark stamps scoped_recheck + merge_base onto start token -> review-log row carries scope='scoped' & merge_base
+    const prodMark = fx.runDispatch(['mark', '--manifest', mfPath, '--log-start', 'pass:review#1', '--token', tok]);
+    expect(prodMark.status, prodMark.stderr).toBe(0);
+    const afterProd = JSON.parse(fs.readFileSync(startFile, 'utf8'));
+    expect(afterProd.scoped_recheck).toBe(true);
+    expect(afterProd.merge_base).toBe(mb);
+    const finRes = fx.runLog([
+      '--finish', tok, '--payload', JSON.stringify({
+        skill: 'review', status: 'clean', pass: 2, review_scope: 'frozen',
+        completed: true, converged: true, commit: h2.head, issues_found: 0, critical: 0, informational: 0, findings: [],
+      }),
+    ]);
+    expect(finRes.status, finRes.stderr).toBe(0);
+    const lastRow = fs.readFileSync(readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!.review_log, 'utf8')
+      .trim().split('\n').filter(Boolean).map(l => JSON.parse(l)).at(-1);
+    expect(lastRow.scope).toBe('scoped');
+    expect(lastRow.merge_base).toBe(mb);
+
+    // 3. Capped exact-HEAD verifiedReuse: pass --pass p1 returns EXIT 0 PASS: none next=done; explicit --pass p3 still refuses PR_ROUND_CAP.
+    fx.seedReviewHistory([
+      { pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true },
+      { pass: 2, head: h2.head, tree: h2.tree, status: 'clean', roundKind: 'scoped', voices: true },
+    ]);
+    const reuseP1 = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'reuse-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(reuseP1.status, reuseP1.stderr).toBe(0);
+    expect(reuseP1.stdout).toContain('PASS: none next=done');
+    const overCapP3 = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'overcap-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(overCapP3.status).toBe(3);
+    expect(overCapP3.stdout + overCapP3.stderr).toContain('PR_ROUND_CAP');
+
+    // 4. Narrow scoped dispatch with --adversarial-ran preserves outside-voice diff_base=mergeBase when Pass 1 published numbers without outside-voice.
+    const fxNum = makeRepo('feat/scoped-num-voice');
+    fxNum.commitFile('docs/bench.md', '# Bench\nLatency: 12 ms.\n', 'docs: add bench claim');
+    const hn1 = fxNum.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const hn2 = fxNum.commitFile('src/formatter.ts', bigModule('export const numFix = 1;'), 'fix: narrow edit');
+    fxNum.seedReviewHistory([{ pass: 1, head: hn1.head, tree: hn1.tree, status: 'clean', voices: 'native-only' }]);
+    const numOut = path.join(fxNum.workDir, 'num-p2');
+    const numDisp = fxNum.runDispatch([
+      'pass', '--base', 'main', '--out', numOut, '--pass', 'p2', '--',
+      '--pass', '1', '--last', 'full', '--fixed-below', '--adversarial-ran', '--range-base', hn1.head, '--gate-tagged', '0',
+    ]);
+    expect(numDisp.status, numDisp.stderr).toBe(0);
+    const numMf = JSON.parse(fs.readFileSync(path.join(numOut, 'pass-manifest.json'), 'utf8'));
+    const ovReader = numMf.readers.find((r: any) => r.role === 'outside-voice');
+    expect(ovReader).toBeDefined();
+    expect(ovReader.diff_base).toBe(fxNum.git(['merge-base', 'main', 'HEAD']));
+
+    // 5. Moved-HEAD verifiedReuse needing NEXT: voices works at rounds=1/2 (routes to voice_slots without burning round 2) AND at rounds=2/2 (stays NEXT: voices, pass --voices exits 0 under convergence & fixed2), then terminates at NEXT: done after scoped HEAD voices.
+    const fxMv = makeRepo('feat/moved-head-voices');
+    const mv1 = fxMv.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const mv2 = fxMv.commitFile('src/formatter.ts', bigModule('export const mvScoped = 1;'), 'fix: narrow edit');
+    fxMv.seedReviewHistory([{ pass: 1, head: mv1.head, tree: mv1.tree, status: 'clean', voices: false }]);
+    // Base merge onto main without touching PR files
+    fxMv.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxMv.dir, 'upstream-only.txt'), 'upstream\n');
+    fxMv.git(['add', 'upstream-only.txt']);
+    fxMv.git(['commit', '-qm', 'chore: upstream only']);
+    fxMv.git(['push', '-q', 'origin', 'main']);
+    fxMv.git(['checkout', '-q', 'feat/moved-head-voices']);
+    fxMv.git(['reset', '--hard', '-q', mv1.head]);
+    fxMv.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const mvMerged1 = fxMv.git(['rev-parse', 'HEAD']);
+    const mvMerged1Tree = fxMv.git(['rev-parse', 'HEAD^{tree}']);
+
+    // At rounds=1/2, pass --voices routes to voice_slots and does NOT push a full round into ledger.rounds
+    const v1Out = path.join(fxMv.workDir, 'mv-v1');
+    const v1Res = fxMv.runDispatch(['pass', '--base', 'main', '--out', v1Out, '--pass', 'p1-voices', '--voices', '--', '--gate-tagged', '0']);
+    expect(v1Res.status, v1Res.stderr).toBe(0);
+    const sumAfterV1 = readBranchRoundSummary(fxMv.dir, fxMv.env, { base: 'main' })!;
+    expect(sumAfterV1.rounds).toBe(1);
+    expect(sumAfterV1.full).toBe(1);
+    const ledAfterV1 = readBranchRoundLedger(sumAfterV1.file, sumAfterV1.branch, sumAfterV1.slug);
+    expect(ledAfterV1.voice_slots?.length ?? 0).toBe(1);
+
+    // At rounds=2/2 (scoped Pass 2 + pure base merge, no voices), plan stays NEXT: voices under convergence & fixed2, pass --voices exits 0, and logging HEAD voices yields NEXT: done
+    fxMv.git(['reset', '--hard', '-q', mv2.head]);
+    fxMv.seedReviewHistory([
+      { pass: 1, head: mv1.head, tree: mv1.tree, status: 'clean', voices: false },
+      { pass: 2, head: mv2.head, tree: mv2.tree, status: 'clean', roundKind: 'scoped', voices: false },
+    ]);
+    fxMv.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const mvMerged2 = fxMv.git(['rev-parse', 'HEAD']);
+    const mvMerged2Tree = fxMv.git(['rev-parse', 'HEAD^{tree}']);
+    const p2ConvVoices = JSON.parse(fxMv.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(p2ConvVoices.next.step).toBe('voices');
+    const p2FixedVoices = JSON.parse(fxMv.runPlan(['--base', 'main', '--gate-tagged', '0', '--json'], { GSTACK_REVIEW_CAP_MODE: 'fixed2' }).stdout);
+    expect(p2FixedVoices.next.step).toBe('voices');
+    const v2Out = path.join(fxMv.workDir, 'mv-v2');
+    const v2Res = fxMv.runDispatch(['pass', '--base', 'main', '--out', v2Out, '--pass', 'p2-voices', '--voices', '--', '--gate-tagged', '0']);
+    expect(v2Res.status, v2Res.stderr).toBe(0);
+    // Log clean HEAD voices -> MUST finish NEXT: done (no infinite loop when anchorRec runs)
+    const mvSum = readBranchRoundSummary(fxMv.dir, fxMv.env, { base: 'main' })!;
+    fs.appendFileSync(mvSum.review_log, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), pass: 2, status: 'clean',
+      completed: true, converged: true, commit: mvMerged2.slice(0, 7), commit_full: mvMerged2, tree: mvMerged2Tree,
+      wtree: mvMerged2Tree, dirty: false, findings: [],
+      review_binding: { state: 'verified', started_at: new Date().toISOString(), start_wtree: mvMerged2Tree, end_wtree: mvMerged2Tree },
+    }) + '\n');
+    const mvDone = JSON.parse(fxMv.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(mvDone.next.step).toBe('done');
+    expect(mvDone.dispatches).toEqual([]);
+    expect(mvMerged1).not.toBe(mvMerged2);
+    expect(mvMerged1Tree).not.toBe(mvMerged2Tree);
+
+    // 6. Shrinking review_exclude_paths on main fails closed on moved-HEAD verifiedReuse.
+    const fxEx = makeRepo('feat/shrink-exclude');
+    fxEx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxEx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fxEx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fxEx.git(['add', '-A']);
+    fxEx.git(['commit', '-qm', 'chore: exclude generated']);
+    fxEx.git(['push', '-q', 'origin', 'main']);
+    fxEx.git(['checkout', '-q', '-B', 'feat/shrink-exclude', 'main']);
+    fxEx.commitFile('generated/snapshot.json', '{"rows":[1,2,3]}\n', 'feat: excluded generated snapshot');
+    const hex1 = fxEx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    const beforeShrinkPlan = JSON.parse(fxEx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(beforeShrinkPlan.review_exclude?.state).toBe('active');
+    fxEx.seedReviewHistory([{ pass: 1, head: hex1.head, tree: hex1.tree, status: 'clean', voices: true }]);
+    // Remove generated/** from review_exclude_paths on main and merge
+    fxEx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxEx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: [],
+    }, null, 2) + '\n');
+    fxEx.git(['add', '-A']);
+    fxEx.git(['commit', '-qm', 'chore: unexclude generated']);
+    fxEx.git(['push', '-q', 'origin', 'main']);
+    fxEx.git(['checkout', '-q', 'feat/shrink-exclude']);
+    fxEx.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const shrunkPlan = JSON.parse(fxEx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(shrunkPlan.next.step).toBe('full');
+
+    // 7. Owner-ruled Round 1 -> clean scoped Round 2 -> new edit at HEAD3 authorizes Round 3 under convergence (no unaccounted_prior_blocker deadlock).
+    const fxR3 = makeRepo('feat/ruled-then-scoped-r3');
+    const r3h1 = fxR3.commitFile('src/formatter.ts', bigModule(), 'feat: r1');
+    const r3h2 = fxR3.commitFile('src/formatter.ts', bigModule('export const r2Scoped = 1;'), 'fix: r2 narrow');
+    const r3Fp = 'src/formatter.ts:2:reliability';
+    fxR3.seedReviewHistory([
+      { pass: 1, head: r3h1.head, tree: r3h1.tree, status: 'issues_found', voices: true, blockers: [{ id: 'p1/sp#1', fingerprint: r3Fp, path: 'src/formatter.ts', line: 2, category: 'reliability', summary: 'ruled note' }] },
+      { pass: 2, head: r3h2.head, tree: r3h2.tree, status: 'clean', roundKind: 'scoped', voices: false },
+    ]);
+    expect(fxR3.runApprovals(['rule', '--finding', r3Fp, '--head', r3h1.head, '--reason', 'accepted edge', '--by', 'Repo Owner', '--words', 'Accept this edge behavior', '--owner-ref', 'TEST-3:1']).status).toBe(0);
+    fxR3.commitFile('src/formatter.ts', bigModule('export const r3Follow = 2;'), 'fix: r3 edit');
+    const r3Plan = JSON.parse(fxR3.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(r3Plan.next.step).toBe('full');
+    expect(r3Plan.branch_round_cap?.blocked).toBe(false);
+    expect(r3Plan.branch_round_cap?.convergence_round).toBe(3);
+
+    // 8. Intermediate unlocated failure after --range-base fails closed to full review.
+    const fxMid = makeRepo('feat/intermediate-unlocated');
+    const m1 = fxMid.commitFile('src/formatter.ts', bigModule(), 'feat: m1');
+    const m2 = fxMid.commitFile('src/formatter.ts', bigModule('export const mid2 = 1;'), 'fix: m2');
+    fxMid.seedReviewHistory([
+      { pass: 1, head: m1.head, tree: m1.tree, status: 'clean', voices: true },
+      { pass: 2, head: m2.head, tree: m2.tree, status: 'issues_found', voices: false, unlocated: true },
+    ]);
+    fxMid.commitFile('src/formatter.ts', bigModule('export const mid3 = 2;'), 'fix: m3 narrow');
+    const midPlan = JSON.parse(fxMid.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', m1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(midPlan.next.step).not.toBe('scoped');
+  }, 180_000);
 });

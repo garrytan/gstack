@@ -87,11 +87,15 @@ case "$SKILL" in
   first-use|gstack-first-use) SKILL=review-voice ;;
 esac
 [ "$SKILL" = none ] && CHECK=1
-# Capy crews follow every merge (docs/releases.md#channels): main for all this
-# session runs (the self-upgrade, ./setup's first-install record, the
-# installer), whatever the machine's config says, unless GSTACK_UPDATE_CHANNEL
-# names a channel.
-case "${GSTACK_UPDATE_CHANNEL:-}" in stable|main) ;; *) export GSTACK_UPDATE_CHANNEL=main ;; esac
+# Capy sessions follow the published stable release by default
+# (docs/releases.md#channels) for everything a session start runs (the
+# self-upgrade, ./setup's first-install record, the installer), whatever the
+# machine's config says, unless GSTACK_UPDATE_CHANNEL names a channel (pass
+# GSTACK_UPDATE_CHANNEL=main to follow every merge).
+case "${GSTACK_UPDATE_CHANNEL:-}" in
+  stable|main) export GSTACK_UPDATE_CHANNEL ;;
+  *) export GSTACK_UPDATE_CHANNEL=stable ;;
+esac
 INSTALLER="$ROOT/bin/gstack-capy-install"
 if [ ! -x "$INSTALLER" ]; then
   echo "gstack: fail installer — $INSTALLER is missing; fix: bash ${GSTACK_CAPY_WRAPPER_PATH:-<skill>/scripts/install.sh} (re-clones or fast-forwards)"
@@ -107,20 +111,43 @@ if [ -n "$MIN_WRAPPER" ] && [ "${GSTACK_CAPY_WRAPPER_REV:-0}" -lt "$MIN_WRAPPER"
   echo "gstack-capy-skill: owner action — Drive copy is wrapper ${GSTACK_CAPY_WRAPPER_REV:-0}, minimum $MIN_WRAPPER; copy $ROOT/capy/skill/gstack/ (CAPY_WRAPPER_STALE)"
 fi
 
+# ver_le A B — version A is not higher than B (numeric, part by part), matching
+# bin/gstack-upgrade: a shallow --depth 1 checkout ahead of origin/stable cannot
+# see that the older release is its ancestor, so VERSIONs decide.
+ver_le() {
+  local _a="$1." _b="$2." _x _y
+  while [ -n "$_a" ] || [ -n "$_b" ]; do
+    _x="${_a%%.*}" _y="${_b%%.*}"; _a="${_a#*.}" _b="${_b#*.}"
+    case "${_x:-0}${_y:-0}" in *[!0-9]*) return 1 ;; esac
+    [ "$((10#${_x:-0}))" -lt "$((10#${_y:-0}))" ] && return 0
+    [ "$((10#${_x:-0}))" -gt "$((10#${_y:-0}))" ] && return 1
+  done
+  return 0
+}
 # Behind origin? Only when the bootstrapper fetched (a known remote minimum
-# means FETCH_HEAD is origin's default branch tip) and that tip is not already
-# in HEAD.
+# means TARGET_REF is the followed branch tip) and that tip is not already at
+# or behind HEAD.
 behind() {
+  local _fh _hd _rv _iv
   [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ] || return 1
-  git -C "$ROOT" rev-parse -q --verify FETCH_HEAD >/dev/null 2>&1 || return 1
-  ! git -C "$ROOT" merge-base --is-ancestor FETCH_HEAD HEAD 2>/dev/null
+  [ -n "${TARGET_REF:-}" ] || return 1
+  _fh=$(git -C "$ROOT" rev-parse -q --verify "$TARGET_REF" 2>/dev/null) || return 1
+  _hd=$(git -C "$ROOT" rev-parse -q --verify HEAD 2>/dev/null) || return 1
+  [ "$_fh" = "$_hd" ] && return 1
+  git -C "$ROOT" merge-base --is-ancestor "$_fh" HEAD 2>/dev/null && return 1
+  if [ "${TARGET_BRANCH:-}" = stable ] && ! git -C "$ROOT" merge-base --is-ancestor HEAD "$_fh" 2>/dev/null; then
+    _rv=$(git -C "$ROOT" show "$_fh:VERSION" 2>/dev/null | head -1)
+    _iv=$(head -1 "$ROOT/VERSION" 2>/dev/null)
+    if [ -n "$_rv" ] && [ -n "$_iv" ] && ver_le "$_rv" "$_iv"; then return 1; fi
+  fi
+  return 0
 }
 disabled() { echo "SELF_UPGRADE: disabled ($1)"; behind && report_behind "unset $1, then $RERUN"; } # VAR — the switch that turned the fast-forward off
 # report_behind FIX — hand the installer the gap and the command that closes
 # it, for the trailer's `behind=<n>` note (lanes relay only the trailer).
 report_behind() {
-  export GSTACK_CAPY_BEHIND="$(git -C "$ROOT" rev-list --count HEAD..FETCH_HEAD 2>/dev/null || echo '?')" \
-    GSTACK_CAPY_BEHIND_TO="$(git -C "$ROOT" show FETCH_HEAD:VERSION 2>/dev/null | head -1)" GSTACK_CAPY_BEHIND_FIX="$1"
+  export GSTACK_CAPY_BEHIND="$(git -C "$ROOT" rev-list --count "HEAD..$TARGET_REF" 2>/dev/null || echo '?')" \
+    GSTACK_CAPY_BEHIND_TO="$(git -C "$ROOT" show "$TARGET_REF:VERSION" 2>/dev/null | head -1)" GSTACK_CAPY_BEHIND_FIX="$1"
 }
 unset GSTACK_CAPY_BEHIND GSTACK_CAPY_BEHIND_TO GSTACK_CAPY_BEHIND_FIX GSTACK_CAPY_BEHIND_BLOCKED
 # The owner's preferences.yaml sits beside the Drive skill's SKILL.md and is
@@ -135,7 +162,6 @@ if [ -n "${GSTACK_CAPY_WRAPPER_PATH:-}" ]; then
     *) export GSTACK_PREFERENCES_FILE="$_prefs_dir/preferences.yaml" ;;
   esac
 fi
-RERUN="bash ${GSTACK_CAPY_WRAPPER_PATH:-<skill>/scripts/install.sh}${SKILL:+ --for $SKILL}"
 unset GSTACK_CAPY_STALE
 NOW=$(date +%s) STALE_H="" PIN_WHAT="" UNREASONED="" SWITCH=""
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; } # GNU, then BSD/macOS
@@ -146,16 +172,92 @@ PIN_REASON="${GSTACK_PIN_REASON:-$(git -C "$ROOT" config --local --get gstack.pi
 # The reason rides the trailer inside `(pinned: ...)`: a note separator, a
 # colon (`fix:`) or a parenthesis would let it end that note and add its own.
 PIN_REASON=$(printf '%s' "$PIN_REASON" | tr -c 'A-Za-z0-9 ._/@#+=,-' ' ' | tr -s ' ' | sed 's/^ //; s/ $//' | cut -c1-80)
-DEFAULT_BRANCH=$(sed -n "1s/.*branch '\([^']*\)' of .*/\1/p" "$GIT_DIR_ABS/FETCH_HEAD" 2>/dev/null)
+FETCH_BRANCH=$(sed -n "1s/.*branch '\([^']*\)' of .*/\1/p" "$GIT_DIR_ABS/FETCH_HEAD" 2>/dev/null)
+DEFAULT_BRANCH="${GSTACK_CAPY_DEFAULT_BRANCH:-$FETCH_BRANCH}"
+if [ -z "${GSTACK_CAPY_DEFAULT_BRANCH:-}" ] && { [ -z "$DEFAULT_BRANCH" ] || [ "$DEFAULT_BRANCH" = stable ]; }; then
+  _origin_head=$(git -C "$ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  DEFAULT_BRANCH="${_origin_head#origin/}"
+  [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH=main
+fi
+# Egress receipts for bounded git network ops in this session (fail-open like bin/gstack-update-channel.sh).
+. "$ROOT/bin/gstack-egress-lib.sh" 2>/dev/null || _receipted_git() { shift 5; "$@"; }
+_st_host=$(git -C "$ROOT" remote get-url origin 2>/dev/null); _st_host=${_st_host#*://}; _st_host=${_st_host#*@}; _st_host=${_st_host%%[/:]*}
+_bounded_git() {
+  if command -v timeout >/dev/null 2>&1; then timeout "${GSTACK_CAPY_FETCH_TIMEOUT:-60}" "$@"; else "$@"; fi
+}
+TARGET_REF="${GSTACK_CAPY_TARGET_SHA:-}"
+TARGET_BRANCH="${GSTACK_CAPY_TARGET_BRANCH:-$FETCH_BRANCH}"
+STABLE_BELOW_MIN="${GSTACK_CAPY_STABLE_BELOW_MIN:-}"
+if [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ] && [ "${GSTACK_CAPY_WRAPPER_REV:-0}" -lt 6 ] 2>/dev/null \
+   && [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ]; then
+  _fh_sha=$(git -C "$ROOT" rev-parse -q --verify FETCH_HEAD 2>/dev/null || true)
+  if [ -n "$_fh_sha" ]; then
+    if [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ] && [ "$GSTACK_UPDATE_CHANNEL" = stable ] && [ "$FETCH_BRANCH" != stable ]; then
+      # Older Drive wrappers (3-5) fetched origin's default branch into FETCH_HEAD
+      # without exporting GSTACK_CAPY_TARGET_SHA. Reconcile against origin/stable
+      # here so an existing checkout at published stable never looks behind main.
+      _st_ls=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" _bounded_git git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null); _st_rc=$?
+      _st_sha=$(printf '%s\n' "$_st_ls" | awk '$2 == "refs/heads/stable" { print $1; exit }')
+      if [ "$_st_rc" -ne 0 ]; then
+        echo "gstack-capy-session: fetching origin/stable failed; checking the local install against the minimum only"
+        TARGET_REF=""
+        TARGET_BRANCH=""
+        unset GSTACK_CAPY_REMOTE_VERSION
+      elif [ -n "$_st_sha" ]; then
+        if _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" _bounded_git git -C "$ROOT" fetch --quiet origin stable 2>/dev/null && git -C "$ROOT" cat-file -e "$_st_sha^{commit}" 2>/dev/null; then
+          _st_ver=$(git -C "$ROOT" show "$_st_sha:VERSION" 2>/dev/null | head -1)
+          if [ -n "$_st_ver" ] && ver_le "$GSTACK_CAPY_REMOTE_MIN" "$_st_ver"; then
+            TARGET_REF="$_st_sha"
+            TARGET_BRANCH="stable"
+            export GSTACK_CAPY_REMOTE_VERSION="$_st_ver"
+          else
+            STABLE_BELOW_MIN=1
+            TARGET_REF="$_fh_sha"
+            TARGET_BRANCH="${DEFAULT_BRANCH:-main}"
+          fi
+        else
+          echo "gstack-capy-session: fetching origin/stable failed; checking the local install against the minimum only"
+          TARGET_REF=""
+          TARGET_BRANCH=""
+          unset GSTACK_CAPY_REMOTE_VERSION
+        fi
+      else
+        TARGET_REF="$_fh_sha"
+        TARGET_BRANCH="$FETCH_BRANCH"
+      fi
+    else
+      TARGET_REF="$_fh_sha"
+    fi
+  fi
+fi
+# Effective channel for bin/gstack-upgrade and printed fix commands so every
+# emitted command reproduces the same channel in a fresh shell regardless of
+# config.yaml's update_channel or the wrapper's default.
+UPGRADE_CHANNEL="$GSTACK_UPDATE_CHANNEL"
+[ -n "$TARGET_BRANCH" ] && [ "$TARGET_BRANCH" != stable ] && UPGRADE_CHANNEL=main
+RERUN="bash ${GSTACK_CAPY_WRAPPER_PATH:-<skill>/scripts/install.sh}${SKILL:+ --for $SKILL}"
+UPGRADE_FIX="$ROOT/bin/gstack-upgrade"
+UPGRADE_FORCE_FIX="GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade"
+if [ "$GSTACK_UPDATE_CHANNEL" = main ]; then
+  RERUN="GSTACK_UPDATE_CHANNEL=main $RERUN"
+  UPGRADE_FIX="GSTACK_UPDATE_CHANNEL=main $ROOT/bin/gstack-upgrade"
+  UPGRADE_FORCE_FIX="GSTACK_UPDATE_CHANNEL=main GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade"
+elif [ "$TARGET_BRANCH" = stable ]; then
+  if [ -n "${GSTACK_CAPY_WRAPPER_REV:-}" ] && [ "${GSTACK_CAPY_WRAPPER_REV:-0}" -lt 6 ] 2>/dev/null; then
+    RERUN="GSTACK_UPDATE_CHANNEL=stable $RERUN"
+  fi
+  UPGRADE_FIX="GSTACK_UPDATE_CHANNEL=stable $ROOT/bin/gstack-upgrade"
+  UPGRADE_FORCE_FIX="GSTACK_UPDATE_CHANNEL=stable GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade"
+elif [ -n "$STABLE_BELOW_MIN" ]; then
+  UPGRADE_FIX="GSTACK_UPDATE_CHANNEL=main $ROOT/bin/gstack-upgrade"
+  UPGRADE_FORCE_FIX="GSTACK_UPDATE_CHANNEL=main GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade"
+fi
 # A failed fetch empties FETCH_HEAD and resets its mtime, so a successful one leaves its own stamp.
-if [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ] && [ -n "$GIT_DIR_ABS" ]; then
+if [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ] && [ -n "$GIT_DIR_ABS" ] \
+   && { [ -n "$TARGET_REF" ] || [ -n "${GSTACK_CAPY_CLONED:-}" ]; }; then
   : > "$GIT_DIR_ABS/gstack-last-fetch" 2>/dev/null || true
 fi
-if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ]; then :
-elif behind; then
-  _t=$(git -C "$ROOT" log -1 --format=%ct "$(git -C "$ROOT" rev-list --first-parent --reverse HEAD..FETCH_HEAD 2>/dev/null | head -1)" 2>/dev/null)
-  case "$_t" in ''|*[!0-9]*) ;; *) [ $((NOW - _t)) -gt 86400 ] && STALE_H=$(((NOW - _t) / 3600)) ;; esac
-elif [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
+if [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
   _ft=""
   if [ -f "$GIT_DIR_ABS/gstack-last-fetch" ]; then _ft=$(mtime "$GIT_DIR_ABS/gstack-last-fetch")
   elif [ -s "$GIT_DIR_ABS/FETCH_HEAD" ]; then _ft=$(mtime "$GIT_DIR_ABS/FETCH_HEAD")
@@ -163,6 +265,31 @@ elif [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
   if [ -z "$_ft" ]; then export GSTACK_CAPY_STALE="no fetch from origin recorded"
   elif [ $((NOW - _ft)) -gt 86400 ]; then export GSTACK_CAPY_STALE="no fetch from origin in $(((NOW - _ft) / 3600))h"
   fi
+elif [ "$GSTACK_UPDATE_CHANNEL" = stable ] && [ "$TARGET_BRANCH" != stable ]; then :
+elif behind; then
+  if [ "$GSTACK_UPDATE_CHANNEL" = stable ] && [ "$TARGET_BRANCH" = stable ]; then
+    # Releases tag and push an existing main commit (crew/scripts/release-cut.ts),
+    # so date staleness from the annotated release tag's publication time when
+    # the commit itself is >24h old; fall back to commit time if untagged.
+    _t=$(git -C "$ROOT" log -1 --format=%ct "$TARGET_REF" 2>/dev/null)
+    case "$_t" in ''|*[!0-9]*) ;; *)
+      if [ $((NOW - _t)) -gt 86400 ]; then
+        _tag_t=$(git -C "$ROOT" for-each-ref --points-at="$TARGET_REF" --sort=-taggerdate --format='%(taggerdate:unix)' 'refs/tags/*' 2>/dev/null | awk 'NF { print; exit }')
+        if [ -z "$_tag_t" ]; then
+          _sv=$(git -C "$ROOT" show "$TARGET_REF:VERSION" 2>/dev/null | head -1)
+          if [ -n "$_sv" ]; then
+            _ferr=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reading release tag" _bounded_git git -C "$ROOT" fetch --quiet --no-write-fetch-head origin "refs/tags/v$_sv:refs/tags/v$_sv" 2>&1) \
+              || case "$_ferr" in *no-write-fetch-head*) _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reading release tag" _bounded_git git -C "$ROOT" fetch --quiet origin "refs/tags/v$_sv:refs/tags/v$_sv" 2>/dev/null || true ;; esac
+            _tag_t=$(git -C "$ROOT" for-each-ref --points-at="$TARGET_REF" --sort=-taggerdate --format='%(taggerdate:unix)' 'refs/tags/*' 2>/dev/null | awk 'NF { print; exit }')
+          fi
+        fi
+        case "$_tag_t" in ''|*[!0-9]*) ;; *) _t="$_tag_t" ;; esac
+      fi
+    ;; esac
+  else
+    _t=$(git -C "$ROOT" log -1 --format=%ct "$(git -C "$ROOT" rev-list --first-parent --reverse "HEAD..$TARGET_REF" 2>/dev/null | head -1)" 2>/dev/null)
+  fi
+  case "$_t" in ''|*[!0-9]*) ;; *) [ $((NOW - _t)) -gt 86400 ] && STALE_H=$(((NOW - _t) / 3600)) ;; esac
 fi
 if [ -n "$STALE_H" ]; then
   [ "${GSTACK_CAPY_SELF_UPGRADE:-}" = off ] && PIN_WHAT="GSTACK_CAPY_SELF_UPGRADE=off"
@@ -179,12 +306,12 @@ if [ -n "$STALE_H" ]; then
     export GSTACK_CAPY_STALE="${STALE_H}h"
     if [ -n "$PIN_WHAT" ] && [ -n "$DEFAULT_BRANCH" ] \
       && [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] \
-      && git -C "$ROOT" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; then
+      && git -C "$ROOT" merge-base --is-ancestor HEAD "$TARGET_REF" 2>/dev/null; then
       # Off the default branch, switch only to a local default that is absent or
       # fast-forwardable, so the switch never lands on diverged work.
       if [ "$_branch" = "$DEFAULT_BRANCH" ]; then UNREASONED=1
       elif ! git -C "$ROOT" show-ref --verify -q "refs/heads/$DEFAULT_BRANCH" \
-        || git -C "$ROOT" merge-base --is-ancestor "refs/heads/$DEFAULT_BRANCH" FETCH_HEAD 2>/dev/null; then UNREASONED=1 SWITCH=1
+        || git -C "$ROOT" merge-base --is-ancestor "refs/heads/$DEFAULT_BRANCH" "$TARGET_REF" 2>/dev/null; then UNREASONED=1 SWITCH=1
       fi
     fi
   fi
@@ -243,17 +370,17 @@ if [ "$CHECK" -eq 1 ]; then
   if behind; then
     # The rerun fast-forwards only what gstack-upgrade would move; otherwise
     # gstack-upgrade itself names the refusal and its fix.
-    if gstack_doctor_install_profile "$SKILL"; then report_behind "$ROOT/bin/gstack-upgrade"
+    if gstack_doctor_install_profile "$SKILL"; then report_behind "$UPGRADE_FIX"
     elif [ -n "$UNREASONED" ]; then report_behind "$RERUN"
     elif [ "${GSTACK_CAPY_SELF_UPGRADE:-}" = off ]; then report_behind "unset GSTACK_CAPY_SELF_UPGRADE, then $RERUN"
     elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ]; then report_behind "unset GSTACK_CAPY_AUTO_UPGRADE, then $RERUN"
-    elif [ "$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" != "$(sed -n "1s/.*branch '\([^']*\)' of .*/\1/p" "$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null)/FETCH_HEAD" 2>/dev/null)" ] \
+    elif [ -z "$DEFAULT_BRANCH" ] || [ "$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)" != "$DEFAULT_BRANCH" ] \
       || [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] \
-      || ! git -C "$ROOT" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; then report_behind "$ROOT/bin/gstack-upgrade"
+      || ! git -C "$ROOT" merge-base --is-ancestor HEAD "$TARGET_REF" 2>/dev/null; then report_behind "$UPGRADE_FIX"
     else report_behind "$RERUN"
     fi
     BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null || echo HEAD)
-    echo "gstack-capy-session: behind origin/$BRANCH: $(head -1 "$ROOT/VERSION" 2>/dev/null) -> $GSTACK_CAPY_BEHIND_TO ($GSTACK_CAPY_BEHIND commits); fix: $GSTACK_CAPY_BEHIND_FIX$([ "$GSTACK_CAPY_BEHIND_FIX" = "$RERUN" ] && echo ' (fast-forwards)')"
+    echo "gstack-capy-session: behind origin/${TARGET_BRANCH:-$BRANCH}: $(head -1 "$ROOT/VERSION" 2>/dev/null) -> $GSTACK_CAPY_BEHIND_TO ($GSTACK_CAPY_BEHIND commits); fix: $GSTACK_CAPY_BEHIND_FIX$([ "$GSTACK_CAPY_BEHIND_FIX" = "$RERUN" ] && echo ' (fast-forwards)')"
     [ -n "$STALE_H" ] && [ -z "$PIN_REASON" ] && ! gstack_doctor_install_profile "$SKILL" && echo "gstack-capy-session: stale: the oldest commit this checkout lacks is ${STALE_H}h old (over 24h); run the fix before the first workflow"
     [ -n "$DEFERRED" ] && echo "gstack-capy-session: upgrade deferred ($DEFERRED)"
   fi
@@ -261,11 +388,12 @@ elif [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ]; then
   if [ "${GSTACK_CAPY_SELF_UPGRADE:-}" = off ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_SELF_UPGRADE
   elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_AUTO_UPGRADE
   elif [ -z "${GSTACK_CAPY_REMOTE_MIN:-}" ] || [ "$GSTACK_CAPY_REMOTE_MIN" = unknown ]; then echo "SELF_UPGRADE: none (remote minimum unknown)"
+  elif [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ]; then echo "SELF_UPGRADE: none (origin/stable fetch failed)"
   elif ! behind; then echo "SELF_UPGRADE: none (current)"
   elif gstack_doctor_install_profile "$SKILL"; then
-    REASON="$SKILL never self-upgrades a shared checkout; fix: GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade when no other session uses this checkout (UPGRADE_SKIPPED)"
+    REASON="$SKILL never self-upgrades a shared checkout; fix: $UPGRADE_FORCE_FIX when no other session uses this checkout (UPGRADE_SKIPPED)"
     echo "SELF_UPGRADE: skipped ($REASON)"
-    report_behind "$ROOT/bin/gstack-upgrade"
+    report_behind "$UPGRADE_FIX"
     export GSTACK_CAPY_BEHIND_BLOCKED="$REASON"
   elif [ ! -x "$ROOT/bin/gstack-upgrade" ]; then echo "SELF_UPGRADE: skipped ($ROOT/bin/gstack-upgrade is missing)"; report_behind "$RERUN"
     export GSTACK_CAPY_BEHIND_BLOCKED="$ROOT/bin/gstack-upgrade is missing; fix: $RERUN (UPGRADE_REFUSED)"
@@ -277,9 +405,9 @@ elif [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ]; then
     while read -r _pid _age; do HOLDERS="$HOLDERS${HOLDERS:+, }pid $_pid ($_age)"; done <<EOF_OWN
 $OWN
 EOF_OWN
-    REASON="a gstack run in this session holds a workflow lease on this installation: $HOLDERS, so the upgrade waits until the lease is 120 minutes old; fix: $ROOT/bin/gstack-upgrade once the lease is 120 minutes old, or GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade when no other session uses this checkout (UPGRADE_BUSY)"
+    REASON="a gstack run in this session holds a workflow lease on this installation: $HOLDERS, so the upgrade waits until the lease is 120 minutes old; fix: $UPGRADE_FIX once the lease is 120 minutes old, or $UPGRADE_FORCE_FIX when no other session uses this checkout (UPGRADE_BUSY)"
     echo "SELF_UPGRADE: skipped ($REASON)"
-    report_behind "$ROOT/bin/gstack-upgrade"
+    report_behind "$UPGRADE_FIX"
     export GSTACK_CAPY_BEHIND_BLOCKED="$REASON"
   elif [ "${GSTACK_UPGRADE_FORCE:-}" != 1 ] && eval_live; then
     REASON="a live eval run holds $HOME/.gstack/locks/gstack-evals.lock, so the upgrade waits for it to finish; fix: $RERUN once the eval run ends (UPGRADE_BUSY)"
@@ -305,10 +433,12 @@ EOF_OWN
     report_behind "$RERUN"
     export GSTACK_CAPY_BEHIND_BLOCKED="$REASON"
   else
+    OLD=$(head -1 "$ROOT/VERSION" 2>/dev/null)
+    OLD_HEAD=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
     PRE_HEAD="" PRE_BRANCH="" NEW_BRANCH="" RESTORE_FAILED=""
     if [ -n "$SWITCH" ]; then
       trap '[ "$(cat "$SETUP_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$SETUP_LOCK"' EXIT
-      PRE_HEAD=$(git -C "$ROOT" rev-parse HEAD) PRE_BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)
+      PRE_HEAD="$OLD_HEAD" PRE_BRANCH=$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null)
       if git -C "$ROOT" show-ref --verify -q "refs/heads/$DEFAULT_BRANCH"; then git -C "$ROOT" checkout -q "$DEFAULT_BRANCH" 2>/dev/null || PRE_HEAD=""
       elif git -C "$ROOT" checkout -q -b "$DEFAULT_BRANCH" 2>/dev/null; then
         NEW_BRANCH=1
@@ -317,10 +447,9 @@ EOF_OWN
       else PRE_HEAD=""
       fi
     fi
-    OLD=$(head -1 "$ROOT/VERSION" 2>/dev/null)
     LOCK_OWNER="${SWITCH:+$$}"
     if [ -n "$LOCK_OWNER" ] && ! grep -q GSTACK_SETUP_LOCK_OWNER "$ROOT/bin/gstack-upgrade" 2>/dev/null; then rm -rf "$SETUP_LOCK"; trap - EXIT; LOCK_OWNER=""; fi
-    UP_OUT=$(GSTACK_SETUP_LOCK_OWNER="$LOCK_OWNER" "$ROOT/bin/gstack-upgrade" --ff-only-no-reinstall 2>&1); UP_RC=$?
+    UP_OUT=$(GSTACK_UPDATE_CHANNEL="$UPGRADE_CHANNEL" GSTACK_SETUP_LOCK_OWNER="$LOCK_OWNER" "$ROOT/bin/gstack-upgrade" --ff-only-no-reinstall 2>&1); UP_RC=$?
     [ -n "$UP_OUT" ] && printf '%s\n' "$UP_OUT"
     if [ "$UP_RC" -ne 0 ] && [ -n "$PRE_HEAD" ]; then
       if [ -n "$PRE_BRANCH" ]; then git -C "$ROOT" checkout -q "$PRE_BRANCH" 2>/dev/null; else git -C "$ROOT" checkout -q --detach "$PRE_HEAD" 2>/dev/null; fi \
@@ -336,17 +465,27 @@ EOF_OWN
     fi
     if [ -n "$LOCK_OWNER" ]; then rm -rf "$SETUP_LOCK"; trap - EXIT; fi
     if [ "$UP_RC" -eq 0 ]; then
-      [ -n "$UNREASONED" ] && echo "SELF_UPGRADE: pin overridden ($PIN_WHAT, with no recorded reason, and the oldest commit this checkout lacks is ${STALE_H}h old; keep a pin with GSTACK_PIN_REASON=<why> or git -C $ROOT config gstack.pinReason <why>) (PIN_UNREASONED)"
-      echo "SELF_UPGRADE: done $OLD -> $(head -1 "$ROOT/VERSION" 2>/dev/null)"
-      export GSTACK_CAPY_UPGRADED_FROM="$OLD" GSTACK_CAPY_SELF_UPGRADED=1
-      exec "$ROOT/bin/gstack-capy-session" "$@"
+      NEW_HEAD=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
+      if [ -n "$OLD_HEAD" ] && [ "$NEW_HEAD" = "$OLD_HEAD" ]; then
+        echo "SELF_UPGRADE: none (current)"
+      else
+        [ -n "$UNREASONED" ] && echo "SELF_UPGRADE: pin overridden ($PIN_WHAT, with no recorded reason, and the oldest commit this checkout lacks is ${STALE_H}h old; keep a pin with GSTACK_PIN_REASON=<why> or git -C $ROOT config gstack.pinReason <why>) (PIN_UNREASONED)"
+        echo "SELF_UPGRADE: done $OLD -> $(head -1 "$ROOT/VERSION" 2>/dev/null)"
+        export GSTACK_CAPY_UPGRADED_FROM="$OLD" GSTACK_CAPY_SELF_UPGRADED=1
+        [ -n "$DEFAULT_BRANCH" ] && export GSTACK_CAPY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
+        [ -n "$TARGET_REF" ] && export GSTACK_CAPY_TARGET_SHA="$TARGET_REF"
+        [ -n "$TARGET_BRANCH" ] && export GSTACK_CAPY_TARGET_BRANCH="$TARGET_BRANCH"
+        if [ -n "$STABLE_BELOW_MIN" ]; then export GSTACK_CAPY_STABLE_BELOW_MIN=1; else unset GSTACK_CAPY_STABLE_BELOW_MIN; fi
+        exec "$ROOT/bin/gstack-capy-session" "$@"
+      fi
+    else
+      REASON=$(printf '%s\n' "$UP_OUT" | sed -n 's/^gstack-upgrade: \(.*\); nothing was changed; fix: /\1; fix: /p' | tail -1)
+      [ -n "$REASON" ] || REASON=$(printf '%s\n' "$UP_OUT" | sed -n 's/^gstack-upgrade: //p' | tail -1)
+      [ -z "$RESTORE_FAILED" ] || REASON="$RESTORE_FAILED"
+      echo "SELF_UPGRADE: skipped (${REASON:-gstack-upgrade exit $UP_RC})"
+      report_behind "$UPGRADE_FIX"
+      export GSTACK_CAPY_BEHIND_BLOCKED="${REASON:-gstack-upgrade exit $UP_RC; fix: $UPGRADE_FIX (UPGRADE_REFUSED)}"
     fi
-    REASON=$(printf '%s\n' "$UP_OUT" | sed -n 's/^gstack-upgrade: \(.*\); nothing was changed; fix: /\1; fix: /p' | tail -1)
-    [ -n "$REASON" ] || REASON=$(printf '%s\n' "$UP_OUT" | sed -n 's/^gstack-upgrade: //p' | tail -1)
-    [ -z "$RESTORE_FAILED" ] || REASON="$RESTORE_FAILED"
-    echo "SELF_UPGRADE: skipped (${REASON:-gstack-upgrade exit $UP_RC})"
-    report_behind "$ROOT/bin/gstack-upgrade"
-    export GSTACK_CAPY_BEHIND_BLOCKED="${REASON:-gstack-upgrade exit $UP_RC; fix: $ROOT/bin/gstack-upgrade (UPGRADE_REFUSED)}"
   fi
 fi
 exec "$INSTALLER" "$@"

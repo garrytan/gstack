@@ -171,7 +171,6 @@ export type NoStopClass = typeof NO_STOP_CLASSES[number];
 export const RESULT_STATUSES: readonly ResultStatus[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'incomplete', 'interrupted', 'refused'];
 const TERMINAL_RUN: readonly string[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'refused', 'incomplete'];
 const TERMINAL_VOICE: readonly string[] = ['completed', 'unavailable', 'disabled', 'skipped', 'failed'];
-const RESOLVED: readonly string[] = ['accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed'];
 
 /** Shared exit table for every workflow command; printed by each bin's --help. */
 export const EXIT = { ok: 0, fail: 1, usage: 2, refused: 3 } as const;
@@ -626,35 +625,9 @@ export function validateFile(file: string, name: ArtifactName, run?: string): Va
 
 // ---------------------------------------------------------------------------
 // Derivations shared with the review log (B7) and the final report (B12)
+// Owned canonically by lib/review-finding-state.ts and re-exported here.
 // ---------------------------------------------------------------------------
-export interface DerivedReviewStatus {
-  status: 'clean' | 'issues_open'; unresolved: number; issues_found: number; critical_gaps: number;
-  findings_total: number; findings_open: number; findings_resolved: number;
-}
-export function isOpenFinding(row: Record<string, unknown>): boolean {
-  if (row.action === 'open') return true;
-  if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
-  if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
-  return isOpenByAction(row);
-}
-/** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
-export function isOpenByAction(row: Record<string, unknown>): boolean {
-  if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
-  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
-  return true;
-}
-export function isCriticalFinding(row: Record<string, unknown>): boolean {
-  return typeof row.severity === 'string' && row.severity.toLowerCase() === 'critical';
-}
-/** `clean` only when no finding is open; counts are over the whole file. */
-export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedReviewStatus {
-  const open = rows.filter(isOpenFinding);
-  return {
-    status: open.length === 0 ? 'clean' : 'issues_open',
-    unresolved: open.length, issues_found: rows.length, critical_gaps: open.filter(isCriticalFinding).length,
-    findings_total: rows.length, findings_open: open.length, findings_resolved: rows.length - open.length,
-  };
-}
+export { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, type DerivedReviewStatus } from './review-finding-state';
 
 const URGENT_HEADING = '## URGENT, outside this plan';
 /** Fixed first block of the final report and plan.md: security or data-loss findings the plan does not own. */

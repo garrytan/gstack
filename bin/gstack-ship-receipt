@@ -37,7 +37,7 @@
 import { spawnSync } from '../lib/spawn-sync';
 import { detectGitHost, parseRemoteUrl } from '../lib/git-host';
 import { gitPath } from '../lib/git-path';
-import { checkOutsideRepoHoldsAndStops, formatCapEscalation, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { checkOutsideRepoHoldsAndStops, foldAuthoritativeReviewLogBlockers, formatCapEscalation, formatRejectedShipHoldsReason, readActiveRejectedShipHolds, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordBranchReceiptRounds, recordBranchStop, recordExternalPrHistory, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from '../lib/lab-provenance';
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
@@ -539,8 +539,10 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       (Array.isArray(loopRaw?.incomplete_stages) && loopRaw.incomplete_stages.length > 0)
       || (Array.isArray(loopRaw?.stale_stages) && loopRaw.stale_stages.length > 0)
     );
-    if (loopRaw && (loopRaw.blocked || (loopRaw.review_complete === false && !loopHasStageLists))) {
-      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', '--review-loop reports a blocked or incomplete review (review_complete=false); no valid ship receipt may be written; nothing written') + '\n');
+    const loopUnread = Array.isArray(loopRaw?.findings_unread) && loopRaw.findings_unread.length > 0;
+    if (loopRaw && (loopRaw.blocked || loopUnread || (loopRaw.review_complete === false && !loopHasStageLists))) {
+      const detail = (Array.isArray(loopRaw.findings_unread) ? loopRaw.findings_unread[0] : undefined) ?? loopRaw.refusal ?? 'review_complete=false';
+      process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--review-loop reports a blocked or unreadable review (${detail}); no valid ship receipt may be written; nothing written`) + '\n');
       return EXIT.refused;
     }
     const priorRoundsRaw = flag(rest, '--prior-rounds');
@@ -552,7 +554,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     let reviewLoop = loopRaw ? parseReviewLoop(loopRaw) : undefined;
     if (loopRaw && !reviewLoop) throw new Error('--review-loop needs integer passes, blocking_found and deferred (gstack-review-scope summary --out <file>, then @<file>)');
-    const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env); } catch { return null; } })();
+    const preWriteBranch = (() => { try { return readBranchRoundSummary(repoRoot, process.env, { base, head: headSha ?? head, tree: product.head_tree }); } catch { return null; } })();
     const preWriteAuthRecords = preWriteBranch ? preWriteBranch.records.filter(r => isAuthoritativeForChannel(r, process.env)) : [];
     const preWriteExtR = preWriteBranch ? Math.max(0, preWriteBranch.rounds - preWriteAuthRecords.filter(r => !r.read_only).length) : 0;
     const preWriteExtF = preWriteBranch ? Math.max(0, preWriteBranch.full - preWriteAuthRecords.filter(r => !r.read_only && r.round_kind === 'full').length) : 0;
@@ -589,6 +591,22 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     for (const t of byReview) process.stderr.write(`REVIEW_CLEAR: ${t.id} (fixed by ${t.commit.slice(0, 12)}, which changed its file after it was raised and carries no Review-Finding trailer; read clean by the full review at ${t.review.slice(0, 12)})\n`);
     const open = ruledOpen.filter(id => !byTrailer.some(t => t.id === id) && !byReview.some(t => t.id === id));
     if (open.length) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${open.join(', ')}; nothing written`) + '\n'); return EXIT.refused; }
+    if (preWriteBranch?.unlocated_blocking) {
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', 'unlocated or unreadable blocking review findings remain open on this branch; nothing written') + '\n');
+      return EXIT.refused;
+    }
+    const clearedIdsAndFps = new Set<string>();
+    for (const t of [...byTrailer, ...byReview]) {
+      clearedIdsAndFps.add(t.id);
+      for (const b of blockers) {
+        if (typeof b !== 'string' && b.id === t.id && b.fingerprint) clearedIdsAndFps.add(b.fingerprint);
+      }
+    }
+    const branchOpen = (preWriteBranch?.unresolved_blockers ?? []).filter(id => !clearedIdsAndFps.has(id));
+    if (branchOpen.length) {
+      process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${branchOpen.join(', ')}; nothing written`) + '\n');
+      return EXIT.refused;
+    }
     let liveBody = '';
     let liveBranchForStop: string | undefined;
     let liveHasHeadRefName = false;
@@ -2351,18 +2369,17 @@ function cmdStop(rest: string[]): number {
   const marked = changeRunRecord(repoRoot, 'stop', run, { stop: { head: found.head, tree: found.tree } });
   if (!read && !marked.ok) { process.stderr.write(`gstack-ship-receipt stop: the run record refused the stop (${marked.why}); with no PR nothing else holds it, so nothing is recorded\n`); return EXIT.fail; }
   const stopSinceMs = Date.parse(since);
-  const stopOpen = new Set<string>();
-  for (const row of stopRows) {
-    if (!row || row.via !== 'ship' || !Array.isArray(row.findings)) continue;
-    const t = Date.parse(String(row.review_binding?.started_at ?? row.timestamp ?? ''));
-    if (Number.isFinite(stopSinceMs) && Number.isFinite(t) && t < stopSinceMs) continue;
-    for (const f of row.findings) {
-      if (!f || typeof f !== 'object') continue;
-      const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-      const blocks = f.blocking === true || (f.blocking === undefined && f.advisory !== true && /^(?:critical|p0)$/i.test(String(f.severity ?? '').trim().replace(/^\[|\]$/g, '')));
-      if (blocks && (!act || act === 'open')) { const fid = findingId(f); if (fid) stopOpen.add(fid); }
-    }
-  }
+  const foldedStop = foldAuthoritativeReviewLogBlockers(stopRows, {
+    cwd: repoRoot,
+    head: found.head,
+    base: stopBase,
+    sinceMs: stopSinceMs,
+    env: process.env,
+    preBranch: preStopBranch,
+    shipViaOnly: true,
+  });
+  const stopOpen = foldedStop.open;
+  const stopUnlocated = foldedStop.unlocated;
   if (stopPriorR > 0 || stopPriorF > 0) {
     const extStopPersisted = recordExternalPrHistory(repoRoot, process.env, { priorRounds: stopPriorR, priorFull: stopPriorF });
     if (!extStopPersisted.ok) {
@@ -2372,7 +2389,7 @@ function cmdStop(rest: string[]): number {
   }
   const stopPersisted = recordBranchStop(repoRoot, process.env, {
     run, head: found.head, tree: found.tree, passes: runLocalStopRounds,
-    unresolvedBlockers: [...stopOpen], reason: stopMarkerReason ?? 'PR_ROUND_CAP',
+    unresolvedBlockers: stopOpen, reason: stopMarkerReason ?? 'PR_ROUND_CAP',
     ...(isReversibleOptOutStop ? { reversibleOptOut: true } : {}),
     ...(isTransientRefusalStop ? { transientRefusal: true } : {}),
     ...(isExplicitHumanStop ? { explicitHumanStop: true } : {}),
@@ -2382,10 +2399,12 @@ function cmdStop(rest: string[]): number {
     return EXIT.fail;
   }
   const branchAfterStop = stopPersisted.summary;
-  const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0)
+  const unlocatedActive = stopUnlocated || Boolean(branchAfterStop?.unlocated_blocking);
+  const extraEscalation = branchAfterStop && (branchAfterStop.rounds >= branchAfterStop.cap || branchAfterStop.unresolved_blockers.length > 0 || unlocatedActive)
     ? formatCapEscalation(branchAfterStop).filter(l => !l.startsWith('STOP_RECORD: ')).join('\n') + '\n'
     : '';
-  process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#pr-round-cap)\n`);
+  const unlocatedLine = unlocatedActive ? 'UNLOCATED_BLOCKERS: true\n' : '';
+  process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${unlocatedLine}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#pr-round-cap)\n`);
   return EXIT.ok;
 }
 
