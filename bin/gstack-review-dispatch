@@ -735,7 +735,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -769,6 +769,38 @@ function pass(): number {
     return EXIT.refused;
   }
   if (step === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
+  const capInfo = p.branch_round_cap;
+  const exactHeadVerifiedAtCap = Boolean(
+    capInfo
+    && typeof capInfo.rounds === 'number'
+    && typeof capInfo.cap === 'number'
+    && capInfo.rounds >= capInfo.cap
+    && p.review_evidence?.valid
+    && p.review_evidence.head === capInfo.head
+    && p.review_evidence.tree === capInfo.tree
+    && (capInfo.unresolved_blockers?.length ?? 0) === 0
+    && !capInfo.dirty,
+  );
+  const callerPassedHistory = effectivePlanArgs.includes('--pass') || effectivePlanArgs.includes('--last');
+  const redundantCappedAttempt = exactHeadVerifiedAtCap && (
+    (step === 'done' && (own.includes('--voices') || !callerPassedHistory))
+    || (step === 'voices' && !own.includes('--voices') && !callerPassedHistory)
+  );
+  if (redundantCappedAttempt) {
+    const taskFlagIdxEarly = effectivePlanArgs.indexOf('--task');
+    const claimedTaskIdEarly = taskFlagIdxEarly >= 0 && taskFlagIdxEarly + 1 < effectivePlanArgs.length ? effectivePlanArgs[taskFlagIdxEarly + 1] : undefined;
+    const dupGate = evaluateDispatchGate(root, process.env, {
+      kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'),
+      nextStep: own.includes('--voices') ? 'voices' : 'full', readOnly: false, base, ...planHistory,
+      hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId: claimedTaskIdEarly,
+    });
+    if (dupGate && !dupGate.allowed) {
+      emitShadowTelemetrySafe(root, 'stop', { nextStep: step, standingAllowed: false, standingMode: dupGate.mode, snap: snapshotShadowSafe(dupGate.summary), hosted: hydratedPass.hosted });
+      process.stdout.write([...planLines, ...dupGate.lines.filter(l => !planLines.includes(l))].join('\n') + '\n');
+      process.stderr.write(`gstack-review-dispatch pass: ${dupGate.reason ?? 'PR_ROUND_CAP'}\n`);
+      return EXIT.refused;
+    }
+  }
   if (step !== 'full' && step !== 'scoped' && step !== 'fix-check' && step !== 'targeted' && !(step === 'voices' && own.includes('--voices'))) { emitShadowTelemetrySafe(root, step === 'stop' ? 'stop' : 'pass', { nextStep: step, standingAllowed: step !== 'stop', standingMode: step === 'stop' ? 'blocked' : 'non-round', snap: snapshotShadowSafe(hydratedPass.summary), hosted: hydratedPass.hosted }); process.stdout.write([...planLines, `PASS: none next=${step} (no reviewer pass; follow NEXT)`].join('\n') + '\n'); return EXIT.ok; }
   const passLedger = flag('--ledger') ?? path.join(out, 'review-ledger.jsonl');
   const passMerged = path.join(path.resolve(out), 'merged.jsonl');
@@ -796,7 +828,7 @@ function pass(): number {
   const mergeBase = mergeBaseWith(base);
   const explicitBase = p.next.readOnly ? undefined : flag('--diff-base');
   if (p.next.readOnly) planLines.push(`READ_ONLY: the final review reads the whole PR diff from the merge base${flag('--diff-base') ? ` (--diff-base ${flag('--diff-base')} ignored)` : ''}; no fix round follows it`);
-  const requested = explicitBase ?? (planArgs.includes('--adversarial-ran') ? rangeBase : undefined);
+  const requested = explicitBase ?? rangeBase;
   const baseMerged = !!requested && !!mergeBase && requested !== mergeBase && spawnSync('git', ['merge-base', '--is-ancestor', mergeBase, requested], { encoding: 'utf8', timeout: 60_000 }).status === 1;
   if (baseMerged) planLines.push(`RANGE_BASE_MOVED: ${requested!.slice(0, 12)} predates a merge of ${base} (merge base now ${mergeBase!.slice(0, 12)}), so every reader reads the whole PR diff from the merge base and nothing that merge brought is reviewed as the PR's change`);
   const diffBase = baseMerged ? mergeBase : requested ?? mergeBase;
@@ -804,12 +836,16 @@ function pass(): number {
   const extrasFile = flag('--extras');
   const { extras, lines } = withAuditModel(extrasFile ? JSON.parse(readFile(extrasFile, 'extras')!) as Extra[] : []);
   planLines.push(...lines);
+  const isNarrowRecheck = step === 'scoped' && p.next.narrowRecheck === true;
+  if (isNarrowRecheck && (baseMerged || !!explicitBase || !rangeBase)) {
+    throw new BriefError('narrow recheck requires an unchanged merge base and no --diff-base override; rerun gstack-review-plan for a full pass');
+  }
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
     targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase: mergeBase && diffBase !== mergeBase && !planArgs.includes('--adversarial-ran') ? mergeBase : undefined,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
-    ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p) });
+    ...planExclude(p.review_exclude), ...(p.readers ? { readers: p.readers } : {}), voices: own.includes('--voices'), outsideDocsOnly: outsideDocsScopeFromPlan(p), narrowRecheck: isNarrowRecheck });
   const over = sliceManifest('gstack-review-dispatch pass', base, m, (m.review_exclude as PlanExclude) ?? null) ?? ceiling('gstack-review-dispatch pass', base, m.out, m.readers, m.diff_base, (m.review_exclude as PlanExclude) ?? null);
   if (over) { process.stdout.write(planLines.join('\n') + '\n'); process.stderr.write(over.line + '\n'); return over.exit; }
   if (p.citation) {

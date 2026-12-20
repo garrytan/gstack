@@ -1,0 +1,2 @@
+- Route narrow post-clean follow-up edits to scoped recheck and return `NEXT: done` on verified unchanged or non-behavior HEAD moves without blanket full-panel restarts.
+- Keep open blockers, expanded risk, and docs/output follow-ups fail-closed to full review while continuing post-round-2 verification under convergence mode.
