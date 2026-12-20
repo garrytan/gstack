@@ -675,7 +675,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     fx.git(['checkout', '-q', 'main']);
     fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
     fs.writeFileSync(path.join(fx.dir, '.gstack', 'generated.json'), JSON.stringify({
-      entries: [{ command: 'gen', outputs: ['src/generated-table.ts'] }],
+      entries: [{ id: 'gen-table', command: 'gen', outputs: ['src/generated-table.ts'] }],
     }, null, 2) + '\n');
     fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
       min_gstack_version: '1.109.1.0',
@@ -700,6 +700,7 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     fs.writeFileSync(path.join(fx.dir, 'src', 'generated-table.ts'), 'export const TABLE = [1, 2, 3];\n');
     fx.commitFile('src/formatter.ts', bigModule('export const withGen = 1;'), 'fix: touch generated output');
     const genPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(genPlan.errors).toEqual([]);
     expect(genPlan.next.step).toBe('full');
     expect(genPlan.next.narrowRecheck).toBeUndefined();
 
@@ -727,6 +728,14 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const ledDirty = readBranchRoundLedger(sumForDirty.file, sumForDirty.branch, sumForDirty.slug);
     ledDirty.rounds[0]!.wtree = '0'.repeat(40);
     fs.writeFileSync(sumForDirty.file, JSON.stringify(ledDirty, null, 2));
+    const dirtyLog = fs.readFileSync(sumForDirty.review_log, 'utf8').trim().split('\n').map(l => {
+      const row = JSON.parse(l);
+      row.wtree = '0'.repeat(40);
+      row.dirty = true;
+      if (row.review_binding) { row.review_binding.start_wtree = '0'.repeat(40); row.review_binding.end_wtree = '0'.repeat(40); }
+      return JSON.stringify(row);
+    }).join('\n') + '\n';
+    fs.writeFileSync(sumForDirty.review_log, dirtyLog);
     fx.commitFile('src/formatter.ts', bigModule('export const afterDirty = 1;'), 'fix: after dirty pass 1');
     const dirtyNarrow = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
     expect(dirtyNarrow.next.step).toBe('full');
@@ -769,6 +778,41 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const riskMerge = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
     expect(riskMerge.depth).toBe('full');
     expect(riskMerge.next.step).toBe('full');
+
+    // 8b. Voices logged at moved HEAD after pure base merge terminate NEXT: voices -> NEXT: done.
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: restore non-risk policy']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', '-B', 'feat/hardening-pass1', 'main']);
+    const hBaseClean = fx.commitFile('src/formatter.ts', bigModule('export const preMergeV = 1;'), 'fix: pre-merge');
+    fx.seedReviewHistory([{ pass: 1, head: hBaseClean.head, tree: hBaseClean.tree, status: 'clean', voices: false }]);
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, 'upstream-voice.md'), 'upstream note\n');
+    fx.git(['add', 'upstream-voice.md']);
+    fx.git(['commit', '-qm', 'docs: upstream note for voice merge']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/hardening-pass1']);
+    fx.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const mergedHead = fx.git(['rev-parse', 'HEAD']);
+    const mergedTree = fx.git(['rev-parse', 'HEAD^{tree}']);
+    const needVoicesAtMerge = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(needVoicesAtMerge.next.step).toBe('voices');
+    const sumV = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    fs.appendFileSync(sumV.review_log, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), pass: 1, status: 'clean',
+      completed: true, converged: true, commit: mergedHead.slice(0, 7), commit_full: mergedHead, tree: mergedTree,
+      wtree: mergedTree, dirty: false, findings: [],
+      review_binding: { state: 'verified', started_at: new Date().toISOString(), start_wtree: mergedTree, end_wtree: mergedTree },
+    }) + '\n');
+    const doneAfterHeadVoice = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(doneAfterHeadVoice.next.step).toBe('done');
+    expect(doneAfterHeadVoice.dispatches).toEqual([]);
 
     // 9. Scoped pass retains open blockers across empty-issues_found (gate:fail) rows.
     const h2 = fx.commitFile('src/formatter.ts', bigModule('export const scopedRet = 1;'), 'fix: tiny edit');
