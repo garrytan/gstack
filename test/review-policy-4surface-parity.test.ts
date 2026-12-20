@@ -1,0 +1,474 @@
+/**
+ * Fresh-process 4-surface adversarial CLI parity suite.
+ *
+ * Exercises all 4 independent CLI surfaces against real isolated git repositories
+ * and GSTACK_STATE_ROOT directories:
+ *   1. bin/gstack-review-plan (both without --range-base and with --range-base)
+ *   2. bin/gstack-review-scope summary --json
+ *   3. bin/gstack-ship-receipt stop
+ *   4. bin/gstack-ship-receipt write (both with real summary output and forged clean loop JSON)
+ *
+ * Proves zero split-brain divergence across:
+ *   - All open-blocker shapes (fixed+reopened, fixed+disposition:deferred,
+ *     CRITICAL+blocking:false+action:deferred, string gate open/dismissed/wontfix,
+ *     boolean gate:true+blocking:false+deferred, non-ancestor clean row)
+ *   - All 8 unreadable-evidence modes ({clean, issues_open} x {missing, tampered,
+ *     symlink, outside-containment})
+ *   - Clean negative controls (verified clean pass, diff-verified locus=outside
+ *     deferred finding, and verified gstack-approvals gate disposition vs non-closing
+ *     gstack-approvals rule on a gate finding)
+ */
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { EXIT } from '../lib/headless-artifacts';
+import { readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { extractReceipt } from '../lib/ship-receipt';
+import { changeRunRecord } from '../lib/ship-run-record';
+import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+
+setDefaultTimeout(60_000);
+
+const repos: FixtureRepo[] = [];
+afterEach(() => {
+  while (repos.length) cleanup(repos.pop()!);
+});
+
+const SINCE = '2026-12-10T00:00:00Z';
+const TS1 = '2026-12-10T01:00:00Z';
+const TS2 = '2026-12-10T02:00:00Z';
+const RUN_ID = 'ship-parity-run-1';
+
+interface ParityRepo {
+  repo: FixtureRepo;
+  slug: string;
+  logFile: string;
+  stateDir: string;
+  c1: string;
+  t1: string;
+  c2: string;
+  t2: string;
+  branchId: string;
+}
+
+function sha256(text: string | Buffer): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function setupRepo(prefix: string): ParityRepo {
+  const repo = makeFixtureRepo({ prefix });
+  repos.push(repo);
+  fs.mkdirSync(path.join(repo.work, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo.work, 'src', 'app.ts'), 'export const app = 1;\n');
+  fs.writeFileSync(path.join(repo.work, 'src', 'untouched.ts'), 'export const untouched = 1;\n');
+  fs.writeFileSync(path.join(repo.work, 'README.md'), '# Repo\n');
+  repo.git('add', '-A');
+  repo.git('commit', '-qm', 'seed main');
+  repo.git('push', '-q', 'origin', 'main');
+
+  repo.git('checkout', '-qb', 'feat');
+  fs.writeFileSync(path.join(repo.work, 'src', 'app.ts'), 'export const app = 2;\n');
+  repo.git('add', 'src/app.ts');
+  repo.git('commit', '-qm', 'feat code change');
+  const c1 = repo.git('rev-parse', 'HEAD').trim();
+  const t1 = repo.git('rev-parse', 'HEAD^{tree}').trim();
+
+  // Second commit is docs-only (0 runtime lines) so --range-base c1 plans NEXT: done when no blockers exist.
+  fs.writeFileSync(path.join(repo.work, 'README.md'), '# Repo\n\nDoc update.\n');
+  repo.git('add', 'README.md');
+  repo.git('commit', '-qm', 'docs note');
+  const c2 = repo.git('rev-parse', 'HEAD').trim();
+  const t2 = repo.git('rev-parse', 'HEAD^{tree}').trim();
+
+  const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
+  const stateDir = path.join(repo.home, 'projects', slug);
+  fs.mkdirSync(stateDir, { recursive: true });
+  const logFile = path.join(stateDir, 'feat-reviews.jsonl');
+  const branchId = sha256('feat');
+  return { repo, slug, logFile, stateDir, c1, t1, c2, t2, branchId };
+}
+
+function makeReviewRow(p: ParityRepo, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    skill: 'review',
+    via: 'ship',
+    pass: 1,
+    review_scope: 'frozen',
+    status: 'issues_found',
+    completed: true,
+    converged: true,
+    timestamp: TS1,
+    commit: p.c2.slice(0, 7),
+    commit_full: p.c2,
+    tree: p.t2,
+    wtree: p.t2,
+    review_binding: {
+      state: 'verified',
+      started_at: TS1,
+      start_wtree: p.t2,
+      end_wtree: p.t2,
+      branch_id: p.branchId,
+    },
+    findings: [],
+    ...overrides,
+  };
+}
+
+function writeLog(p: ParityRepo, rows: Record<string, unknown>[]): void {
+  fs.writeFileSync(p.logFile, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+}
+
+function runFourSurfaces(p: ParityRepo, opts: { bodyText?: string } = {}) {
+  const planNoRange = runBin(p.repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--json']);
+  const planWithRange = runBin(p.repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--range-base', p.c2, '--json']);
+
+  const loopFile = path.join(p.repo.root, 'review-loop.json');
+  const scope = runBin(p.repo, 'gstack-review-scope', ['summary', '--base', 'main', '--since', SINCE, '--no-ledger', '--out', loopFile, '--json']);
+
+  const bodyFile = path.join(p.repo.root, 'body.md');
+  fs.writeFileSync(bodyFile, opts.bodyText ?? '## Summary\n\nParity test.\n');
+  const writeReal = runBin(p.repo, 'gstack-ship-receipt', [
+    'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended',
+    '--review-loop', '@' + loopFile, '--body', bodyFile,
+  ]);
+
+  // Also test write with a forged clean --review-loop JSON that omits open/refusal
+  const forgedLoopFile = path.join(p.repo.root, 'forged-clean-loop.json');
+  fs.writeFileSync(forgedLoopFile, JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, noted: 0, fixed: 0, scope: 'frozen', rounds: 1 }) + '\n');
+  const forgedBodyFile = path.join(p.repo.root, 'forged-body.md');
+  fs.writeFileSync(forgedBodyFile, opts.bodyText ?? '## Summary\n\nForged clean loop.\n');
+  const writeForged = runBin(p.repo, 'gstack-ship-receipt', [
+    'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended',
+    '--review-loop', '@' + forgedLoopFile, '--body', forgedBodyFile,
+  ]);
+
+  // Stop runs last because it persists a stop record to the branch round ledger; open a run record for pre-PR --no-pr stop.
+  const opened = changeRunRecord(p.repo.work, 'preflight', RUN_ID, { started_at: SINCE }, { env: p.repo.env });
+  expect(opened.ok, opened.ok ? '' : opened.why).toBe(true);
+  const stop = runBin(p.repo, 'gstack-ship-receipt', [
+    'stop', '--base', 'main', '--since', SINCE, '--run', RUN_ID, '--no-pr',
+  ]);
+  const summaryAfterStop = readBranchRoundSummary(p.repo.work, p.repo.env, { base: 'main' });
+
+  return {
+    planNoRange,
+    planNoRangeJson: planNoRange.out.trim() ? JSON.parse(planNoRange.out) : null,
+    planWithRange,
+    planWithRangeJson: planWithRange.out.trim() ? JSON.parse(planWithRange.out) : null,
+    scope,
+    scopeJson: scope.out.trim() ? JSON.parse(scope.out) : null,
+    writeReal,
+    writeForged,
+    stop,
+    summaryAfterStop,
+  };
+}
+
+describe('4-surface fresh-process CLI parity: open-blocker shapes', () => {
+  const openCases: Array<{ name: string; fp: string; finding: Record<string, unknown> }> = [
+    {
+      name: 'fixed + reopened:true stays open across all 4 surfaces',
+      fp: 'src/app.ts:1:reopened-bug',
+      finding: { fingerprint: 'src/app.ts:1:reopened-bug', path: 'src/app.ts', line: 1, severity: 'CRITICAL', blocking: true, action: 'fixed', reopened: true },
+    },
+    {
+      name: 'fixed + disposition:deferred stays open across all 4 surfaces',
+      fp: 'src/app.ts:2:fixed-deferred',
+      finding: { fingerprint: 'src/app.ts:2:fixed-deferred', path: 'src/app.ts', line: 2, severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'deferred' },
+    },
+    {
+      name: 'CRITICAL + blocking:false + action:deferred (in-diff) stays open across all 4 surfaces',
+      fp: 'src/app.ts:3:crit-nb-def',
+      finding: { fingerprint: 'src/app.ts:3:crit-nb-def', path: 'src/app.ts', line: 3, severity: 'CRITICAL', blocking: false, action: 'deferred' },
+    },
+    {
+      name: 'string gate with action:open stays open across all 4 surfaces',
+      fp: 'src/app.ts:4:gate-open',
+      finding: { fingerprint: 'src/app.ts:4:gate-open', path: 'src/app.ts', line: 4, severity: 'CRITICAL', blocking: true, gate: 'prereg-with-results', gate_id: 'aabbcc112233', action: 'open' },
+    },
+    {
+      name: 'string gate with action:dismissed stays open across all 4 surfaces',
+      fp: 'src/app.ts:5:gate-dismissed',
+      finding: { fingerprint: 'src/app.ts:5:gate-dismissed', path: 'src/app.ts', line: 5, severity: 'CRITICAL', blocking: true, gate: 'prereg-with-results', gate_id: 'aabbcc112234', action: 'dismissed' },
+    },
+    {
+      name: 'string gate with action:wontfix stays open across all 4 surfaces',
+      fp: 'src/app.ts:6:gate-wontfix',
+      finding: { fingerprint: 'src/app.ts:6:gate-wontfix', path: 'src/app.ts', line: 6, severity: 'CRITICAL', blocking: true, gate: 'prereg-with-results', gate_id: 'aabbcc112235', action: 'wontfix' },
+    },
+    {
+      name: 'boolean gate:true + blocking:false + action:deferred stays open across all 4 surfaces',
+      fp: 'src/app.ts:7:bool-gate',
+      finding: { fingerprint: 'src/app.ts:7:bool-gate', path: 'src/app.ts', line: 7, severity: 'CRITICAL', blocking: false, gate: true, action: 'deferred' },
+    },
+  ];
+
+  for (const tc of openCases) {
+    test(tc.name, () => {
+      const p = setupRepo('parity-open-');
+      writeLog(p, [makeReviewRow(p, { findings: [tc.finding] })]);
+      const r = runFourSurfaces(p);
+
+      // 1. gstack-review-plan (both without and with --range-base) MUST NOT emit NEXT: done
+      expect(r.planNoRange.status, r.planNoRange.err).toBe(EXIT.ok);
+      expect(r.planNoRangeJson.next.step).toBe('stop');
+      expect(r.planNoRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+      expect(r.planWithRange.status, r.planWithRange.err).toBe(EXIT.ok);
+      expect(r.planWithRangeJson.next.step).toBe('stop');
+      expect(r.planWithRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+
+      // 2. gstack-review-scope summary surfaces the exact blocker in open[]
+      const openIds = (r.scopeJson?.open ?? []).map((x: any) => (typeof x === 'string' ? x : x.fingerprint ?? x.id));
+      expect(openIds).toContain(tc.fp);
+
+      // 3. gstack-ship-receipt write refuses both real summary and forged clean loop
+      expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.refused);
+      expect(r.writeReal.out).toBe('');
+      expect(r.writeForged.status, r.writeForged.err).toBe(EXIT.refused);
+      expect(r.writeForged.err).toContain('RECEIPT_BLOCKER_OPEN');
+      expect(r.writeForged.out).toBe('');
+
+      // 4. gstack-ship-receipt stop records the blocker in branch stop ledger and surfaces OPEN_BLOCKERS
+      expect(r.stop.status, r.stop.err).toBe(EXIT.ok);
+      expect(r.stop.out).toContain(tc.fp);
+      expect(r.summaryAfterStop?.stops.at(-1)?.unresolved_blockers).toContain(tc.fp);
+    });
+  }
+
+  test('non-ancestor clean row never clears an open blocker on HEAD lineage across all 4 surfaces', () => {
+    const p = setupRepo('parity-nonanc-');
+    // Create a detached side commit NOT in HEAD (c2) ancestry
+    p.repo.git('checkout', '--detach', 'origin/main');
+    fs.writeFileSync(path.join(p.repo.work, 'side.txt'), 'unrelated side commit\n');
+    p.repo.git('add', 'side.txt');
+    p.repo.git('commit', '-qm', 'unrelated side commit');
+    const cOther = p.repo.git('rev-parse', 'HEAD').trim();
+    const tOther = p.repo.git('rev-parse', 'HEAD^{tree}').trim();
+    p.repo.git('checkout', '-q', 'feat');
+
+    const fp = 'src/app.ts:8:nonanc-blocker';
+    writeLog(p, [
+      makeReviewRow(p, {
+        pass: 1,
+        commit: p.c1.slice(0, 7),
+        commit_full: p.c1,
+        tree: p.t1,
+        wtree: p.t1,
+        review_binding: { state: 'verified', started_at: TS1, start_wtree: p.t1, end_wtree: p.t1, branch_id: p.branchId },
+        findings: [{ fingerprint: fp, path: 'src/app.ts', line: 8, severity: 'CRITICAL', blocking: true, action: 'open' }],
+      }),
+      makeReviewRow(p, {
+        pass: 2,
+        status: 'clean',
+        timestamp: TS2,
+        commit: cOther.slice(0, 7),
+        commit_full: cOther,
+        tree: tOther,
+        wtree: tOther,
+        review_binding: { state: 'verified', started_at: TS2, start_wtree: tOther, end_wtree: tOther, branch_id: p.branchId },
+        findings: [],
+      }),
+    ]);
+
+    const r = runFourSurfaces(p);
+    expect(r.planNoRangeJson.next.step).toBe('stop');
+    expect(r.planNoRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+    expect(r.planWithRangeJson.next.step).toBe('stop');
+    expect(r.planWithRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+    const openIds = (r.scopeJson?.open ?? []).map((x: any) => (typeof x === 'string' ? x : x.fingerprint ?? x.id));
+    expect(openIds).toContain(fp);
+    expect(r.writeReal.status).toBe(EXIT.refused);
+    expect(r.writeForged.status).toBe(EXIT.refused);
+    // stop refuses the non-ancestor clean row as STOP_UNBOUND (exit 3) rather than clearing the open blocker
+    expect(r.stop.status, r.stop.err).toBe(EXIT.refused);
+    expect(r.stop.err).toContain('STOP_UNBOUND');
+  });
+});
+
+describe('4-surface fresh-process CLI parity: all 8 unreadable-evidence modes', () => {
+  const rowKinds = ['clean', 'issues_open'] as const;
+  const breakModes = ['missing', 'tampered', 'symlink', 'outside-containment'] as const;
+
+  for (const rowKind of rowKinds) {
+    for (const mode of breakModes) {
+      test(`${rowKind} derived row with ${mode} findings_file fails closed across all 4 surfaces`, () => {
+        const p = setupRepo(`parity-unread-${rowKind}-${mode}-`);
+        const isClean = rowKind === 'clean';
+        const baseItem = isClean
+          ? { fingerprint: 'src/app.ts:1:fixed-item', severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'fixed' }
+          : { fingerprint: 'src/app.ts:1:open-item', severity: 'CRITICAL', blocking: true, action: 'open', status: 'open' };
+        const rawLine = JSON.stringify(baseItem) + '\n';
+        const findingsFile = path.join(p.stateDir, 'derived-findings.jsonl');
+        fs.writeFileSync(findingsFile, rawLine);
+        const origSha = sha256(rawLine);
+
+        let recordedPath = findingsFile;
+        if (mode === 'missing') {
+          fs.unlinkSync(findingsFile);
+        } else if (mode === 'tampered') {
+          fs.writeFileSync(findingsFile, rawLine + JSON.stringify({ fingerprint: 'src/app.ts:9:tamper', severity: 'CRITICAL', blocking: true, action: 'open' }) + '\n');
+        } else if (mode === 'symlink') {
+          const target = path.join(p.stateDir, 'real-target.jsonl');
+          fs.renameSync(findingsFile, target);
+          fs.symlinkSync(target, findingsFile);
+        } else if (mode === 'outside-containment') {
+          // /etc/hosts exists on Linux/macOS and is strictly outside stateRoot, repo cwd, and os.tmpdir()
+          recordedPath = '/etc/hosts';
+        }
+
+        const derivedRow = makeReviewRow(p, {
+          status: rowKind,
+          status_source: 'derived',
+          findings_file: recordedPath,
+          findings_sha256: origSha,
+          issues_found: 1,
+          findings_total: 1,
+          findings_open: isClean ? 0 : 1,
+          unresolved: isClean ? 0 : 1,
+          critical_gaps: isClean ? 0 : 1,
+          findings_resolved: isClean ? 1 : 0,
+        });
+        delete derivedRow.findings;
+        writeLog(p, [derivedRow]);
+
+        const r = runFourSurfaces(p);
+
+        // 1. gstack-review-plan (both without and with --range-base) MUST NOT emit NEXT: done
+        expect(r.planNoRange.status, r.planNoRange.err).toBe(EXIT.ok);
+        expect(r.planNoRangeJson.next.step).toBe('stop');
+        expect(r.planNoRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+        expect(r.planWithRange.status, r.planWithRange.err).toBe(EXIT.ok);
+        expect(r.planWithRangeJson.next.step).toBe('stop');
+        expect(r.planWithRangeJson.next.reason).toContain('OPEN_BLOCKERS_REMAIN');
+
+        // 2. gstack-review-scope summary refuses with unreadable evidence
+        expect(r.scope.status, r.scope.err).toBe(EXIT.refused);
+        expect(r.scopeJson?.refusal || r.scopeJson?.findings_unread?.length).toBeTruthy();
+
+        // 3. gstack-ship-receipt write refuses both real summary and forged clean loop
+        expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.refused);
+        expect(r.writeReal.out).toBe('');
+        expect(r.writeForged.status, r.writeForged.err).toBe(EXIT.refused);
+        expect(r.writeForged.out).toBe('');
+
+        // 4. gstack-ship-receipt stop surfaces UNLOCATED_BLOCKERS: true
+        expect(r.stop.status, r.stop.err).toBe(EXIT.ok);
+        expect(r.stop.out).toContain('UNLOCATED_BLOCKERS: true');
+      });
+    }
+  }
+});
+
+describe('4-surface fresh-process CLI parity: clean negative controls', () => {
+  test('genuine clean derived row passes all 4 surfaces cleanly', () => {
+    const p = setupRepo('parity-clean-');
+    const findingsFile = path.join(p.stateDir, 'clean-findings.jsonl');
+    const rawLine = JSON.stringify({ fingerprint: 'src/app.ts:1:fixed', severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'fixed' }) + '\n';
+    fs.writeFileSync(findingsFile, rawLine);
+    const derivedClean = makeReviewRow(p, {
+      status: 'clean',
+      status_source: 'derived',
+      findings_file: findingsFile,
+      findings_sha256: sha256(rawLine),
+      issues_found: 1,
+      findings_total: 1,
+      findings_open: 0,
+      unresolved: 0,
+      critical_gaps: 0,
+      findings_resolved: 1,
+    });
+    delete derivedClean.findings;
+    writeLog(p, [derivedClean]);
+
+    const r = runFourSurfaces(p);
+    expect(r.planNoRangeJson.next.step).toBe('done');
+    expect(r.planWithRangeJson.next.step).toBe('done');
+    expect(r.scope.status, r.scope.err).toBe(EXIT.ok);
+    expect(r.scopeJson.open).toBeUndefined();
+    expect(r.scopeJson.findings_unread).toBeUndefined();
+    expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.ok);
+    expect(extractReceipt(r.writeReal.out).receipt).toBeTruthy();
+  });
+
+  test('diff-verified locus=outside deferred CRITICAL finding on untouched base file passes all 4 surfaces cleanly', () => {
+    const p = setupRepo('parity-outside-defer-');
+    writeLog(p, [
+      makeReviewRow(p, {
+        status: 'clean',
+        findings: [{
+          fingerprint: 'src/untouched.ts:1:preexisting',
+          path: 'src/untouched.ts',
+          line: 1,
+          severity: 'CRITICAL',
+          blocking: true,
+          locus: 'outside',
+          scope: 'defer',
+          action: 'deferred',
+        }],
+      }),
+    ]);
+
+    const r = runFourSurfaces(p);
+    expect(r.planNoRangeJson.next.step).toBe('done');
+    expect(r.planWithRangeJson.next.step).toBe('done');
+    expect(r.scope.status, r.scope.err).toBe(EXIT.ok);
+    expect(r.scopeJson.deferred).toBe(1);
+    expect(r.scopeJson.open).toBeUndefined();
+    expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.ok);
+    expect(extractReceipt(r.writeReal.out).receipt).toBeTruthy();
+  });
+
+  test('gstack-approvals rule CANNOT close a gate finding, while verified gstack-approvals gate closes it across all 4 surfaces', () => {
+    const p = setupRepo('parity-gate-disp-');
+    const fp = 'src/app.ts:4:gate-integrity';
+    const gateId = '69c7c3432501';
+    writeLog(p, [
+      makeReviewRow(p, {
+        status: 'issues_found',
+        findings: [{
+          fingerprint: fp,
+          path: 'src/app.ts',
+          line: 4,
+          severity: 'CRITICAL',
+          blocking: true,
+          gate: 'RH-15',
+          gate_id: gateId,
+          action: 'open',
+          actor: 'unattended',
+        }],
+      }),
+    ]);
+
+    // 1. A gstack-approvals rule (non-gate ruling) MUST NOT close a gate finding
+    const ruleRes = runBin(p.repo, 'gstack-approvals', [
+      'rule', '--finding', fp, '--head', p.c2,
+      '--reason', 'attempted rule on gate', '--words', 'Ship it', '--by', 'Test Captain (TC-1)',
+    ]);
+    expect(ruleRes.status, ruleRes.err).toBe(EXIT.ok);
+    const planAfterRule = runBin(p.repo, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--json']);
+    expect(JSON.parse(planAfterRule.out).next.step).toBe('stop');
+    const loopAfterRule = path.join(p.repo.root, 'loop-after-rule.json');
+    const scopeAfterRule = runBin(p.repo, 'gstack-review-scope', ['summary', '--base', 'main', '--since', SINCE, '--no-ledger', '--out', loopAfterRule, '--json']);
+    expect(JSON.parse(scopeAfterRule.out).open).toContain(fp);
+
+    // 2. Now record a verified gstack-approvals gate disposition at HEAD
+    const gateRes = runBin(p.repo, 'gstack-approvals', [
+      'gate', '--finding', fp, '--gate-id', gateId, '--head', p.c2,
+      '--reason', 'verified gate approval', '--words', 'Do it', '--by', 'Test Captain (TC-1)',
+    ]);
+    expect(gateRes.status, gateRes.err).toBe(EXIT.ok);
+    const dispLine = runBin(p.repo, 'gstack-approvals', ['dispositions']).out.trim();
+    const rulingsLine = runBin(p.repo, 'gstack-approvals', ['rulings']).out.trim();
+    expect(dispLine).toContain('Gate disposition:');
+
+    const r = runFourSurfaces(p, { bodyText: `## Summary\n\n${dispLine}\n${rulingsLine}\n` });
+    expect(r.planNoRangeJson.next.step).toBe('done');
+    expect(r.planWithRangeJson.next.step).toBe('done');
+    expect(r.scope.status, r.scope.err).toBe(EXIT.ok);
+    expect(r.scopeJson.open).toBeUndefined();
+    expect(r.writeReal.status, r.writeReal.err).toBe(EXIT.ok);
+    const receipt = extractReceipt(r.writeReal.out).receipt;
+    expect(receipt?.gate_dispositions?.length).toBeGreaterThan(0);
+  });
+});

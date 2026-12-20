@@ -7,8 +7,12 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { deriveReviewStatus, readJsonl } from './headless-artifacts';
+import { readJsonl } from './headless-artifacts';
+import { hydrateRowFindings, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
+import { resolveStateRoot } from './state-root';
+
+export { isEnforcedGateFinding, isGateFinding, isReopenedFinding };
 import { classifyPath } from './review-depth';
 import { forbiddenPath } from './review-fetch';
 import { rank, type LedgerBlocker } from './review-ledger';
@@ -22,8 +26,7 @@ export const CLEAN_STATUS = new Set(['clean', 'passed', 'clear', 'no_findings'])
 export const ZERO_COUNT_KEYS = ['issues_found', 'critical', 'critical_gaps', 'unresolved', 'findings_open', 'blocking_found', 'unrecorded'] as const;
 const VALID_SCOPES = new Set(['frozen', 'diff-plus-blocking', 'all']);
 const CLOSED_ACTIONS = new Set(['fixed', 'auto-fixed', 'deferred', 'noted']);
-const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
-const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
+
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const RAW_GATE_OR_REOPENED_RE = /(?:"(?:category|kind)"\s*:\s*"(?:gate|gate-integrity|prereg-with-results)"|(?:^|[\s|,(*_`[-])(?:category|kind)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:gate|gate-integrity|prereg-with-results)\b|"(?:gate|gate_id)"\s*:\s*(?!false\b|null\b|""|0\b)(?:true|"[^"\s][^"]*"|[1-9]\d*)|(?:^|[\s|,(*_`[-])(?:gate|gate_id)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?!false\b|null\b|none\b|0\b)[A-Za-z0-9_.-]+|"(?:reopened|is_regression)"\s*:\s*true|(?:^|[\s|,(*_`[-])(?:reopened|is_regression)[*_`]*\s*[:=][*_`]*\s*[*_`"']*true\b|"(?:action|status|disposition)"\s*:\s*"(?:reopened|new_regression|regression)"|(?:^|[\s|,(*_`[-])(?:action|status|disposition)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:reopened|new_regression|regression)\b|\breopened[*_`]*\s*[:=]|\b(?:gate-integrity|prereg-with-results|new_regression)\b)/i;
 
@@ -84,27 +87,7 @@ export function resolveSafeFile(file: string, runDirReal?: string): string | nul
   } catch { return null; }
 }
 
-export function isReopenedFinding(f: Row): boolean {
-  if (!f || typeof f !== 'object') return false;
-  if (f.reopened === true || f.is_regression === true) return true;
-  for (const field of [f.status, f.action, f.disposition]) {
-    if (typeof field === 'string' && REOPENED_VALUES.has(field.trim().toLowerCase())) return true;
-  }
-  return false;
-}
 
-export function isEnforcedGateFinding(f: Row): boolean {
-  return Boolean(f && typeof f === 'object' && typeof f.gate === 'string' && f.gate.trim().length > 0);
-}
-
-export function isGateFinding(f: Row): boolean {
-  if (!f || typeof f !== 'object') return false;
-  if (f.gate === true || (typeof f.gate === 'string' && f.gate.trim().length > 0)) return true;
-  if (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0) return true;
-  if (typeof f.category === 'string' && GATE_CATEGORIES.has(f.category.trim().toLowerCase())) return true;
-  if (typeof f.kind === 'string' && GATE_CATEGORIES.has(f.kind.trim().toLowerCase())) return true;
-  return false;
-}
 
 export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean {
   if (!f || typeof f !== 'object') return true;
@@ -141,6 +124,14 @@ function canonicalJson(v: unknown, stripDisp = false): string {
   return `{${Object.keys(rec).filter(k => !(stripDisp && k === 'disposition')).sort().map(k => `${JSON.stringify(k)}:${canonicalJson(rec[k])}`).join(',')}}`;
 }
 
+function isZeroBlockerDiskRow(f: unknown): f is Row {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
+  const rec = f as Row, fAct = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : '';
+  if (isReopenedFinding(rec) || isGateFinding(rec) || rec.blocking === true || fAct === 'open') return false;
+  const r = rank(rec.severity);
+  return r !== null && r < 4;
+}
+
 function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirReal?: string): Row[] | null {
   const real = resolveSafeFile(file, runDirReal);
   if (!real) return null;
@@ -152,17 +143,11 @@ function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirR
       const line = raw.trim();
       if (!line) continue;
       const f = JSON.parse(line);
-      if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-      const fAct = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
-      if (isReopenedFinding(f) || isGateFinding(f) || f.blocking === true || fAct === 'open') return null;
-      const r = rank(f.severity);
-      if (r === null || r >= 4) return null;
-      rows.push(f as Row);
+      if (!isZeroBlockerDiskRow(f)) return null;
+      rows.push(f);
     }
     return rows;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
 export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string, runDirReal?: string): boolean {
@@ -218,40 +203,18 @@ export function mergedFileHasReopenedOrGate(file: string, quarantined?: Readonly
 }
 
 export function isVerifiedDerivedZeroBlockerRow(row: Row, runDirReal?: string): boolean {
-  if (row.status_source !== 'derived') return false;
-  if (typeof row.findings_file !== 'string' || !row.findings_file) return false;
-  if (typeof row.findings_sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.findings_sha256)) return false;
   if (!isZeroCount(row.critical) || !isZeroCount(row.blocking_found) || !isZeroCount(row.unrecorded)) return false;
   if (row.findings !== undefined && !Array.isArray(row.findings)) return false;
-  const fileRows = readVerifiedZeroBlockerRows(row.findings_file, row.findings_sha256, runDirReal);
-  if (!fileRows) return false;
-  try {
-    const derived = deriveReviewStatus(fileRows);
-    if (derived.critical_gaps !== 0) return false;
-    if (row.status !== undefined && row.status !== derived.status) return false;
-    if (row.findings_total !== undefined && row.findings_total !== derived.findings_total) return false;
-    if (row.findings_open !== undefined && row.findings_open !== derived.findings_open) return false;
-    if (row.findings_resolved !== undefined && row.findings_resolved !== derived.findings_resolved) return false;
-    if (row.unresolved !== undefined && row.unresolved !== derived.unresolved) return false;
-    if (row.issues_found !== undefined && row.issues_found !== derived.issues_found) return false;
-    if (row.critical_gaps !== undefined && row.critical_gaps !== derived.critical_gaps) return false;
-    if (Array.isArray(row.findings)) {
-      const isHydrated = typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
-      if (isHydrated) {
-        if (row.findings.length !== fileRows.length) return false;
-        for (let i = 0; i < fileRows.length; i++) {
-          const rf = row.findings[i];
-          if (!rf || typeof rf !== 'object' || Array.isArray(rf)) return false;
-          if (canonicalJson(rf) !== canonicalJson(fileRows[i], !('disposition' in rf))) return false;
-        }
-      } else if (row.findings.some((f: Row) => isOpenFindingEntry(f, false))) {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
+  if (typeof row.findings_file !== 'string' || !resolveSafeFile(row.findings_file, runDirReal)) return false;
+  const h = hydrateRowFindings(row, { stateRoot: resolveStateRoot(process.env), cwd: runDirReal || process.cwd(), allowHydratedFrom: true, requireSha256: true });
+  if (!h.ok || h.derived.critical_gaps !== 0 || !h.findings.every(isZeroBlockerDiskRow)) return false;
+  if (Array.isArray(row.findings) && typeof row.findings_from === 'string' && row.findings_from === row.findings_file) {
+    return row.findings.length === h.findings.length && h.findings.every((f, i) => {
+      const rf = row.findings[i];
+      return !!rf && typeof rf === 'object' && !Array.isArray(rf) && canonicalJson(rf) === canonicalJson(f, !('disposition' in rf));
+    });
   }
+  return true;
 }
 
 export function isVerifiedCleanPassRow(row: Row, runDirReal?: string): boolean {

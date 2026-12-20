@@ -1,0 +1,140 @@
+/**
+ * Single-owner consolidation ratchet for review policy helpers.
+ *
+ * Prevents duplicate drift across review policy modules and CLIs by pinning
+ * lib/review-finding-state.ts as the sole owner of finding-state classification
+ * and authoritative findings_file hydration, verifying fail-closed containment
+ * when roots are empty/omitted, and verifying write-time hybrid refusal.
+ */
+import { describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { deriveFromFindings, withCollectedFindings } from '../lib/review-evidence';
+import {
+  classifyFindingState,
+  findingBlocks,
+  hasGateTag,
+  hydrateRowFindings,
+  isEnforcedGateFinding,
+  isRank4Severity,
+} from '../lib/review-finding-state';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const lineCount = (rel: string) => read(rel).split('\n').length - (read(rel).endsWith('\n') ? 1 : 0);
+
+const REVIEW_LIB_FILES = fs.readdirSync(path.join(ROOT, 'lib'))
+  .filter(f => f.endsWith('.ts') && (f.startsWith('review-') || f.startsWith('branch-review-')))
+  .map(f => `lib/${f}`);
+
+describe('single-owner review policy helper ratchet', () => {
+  test('lib/review-finding-state.ts is the sole owner of finding classification and findings_file hydration', () => {
+    const ownedDefs = [
+      'function classifyFindingState(',
+      'function classifyFindingOpenState(',
+      'export function classifyFindingOpenState(',
+      'export const classifyFindingOpenState',
+      'function findingBlocks(',
+      'function rowHasOpenBlockingFinding(',
+      'function rowHasAnonymousOpenBlocker(',
+      'function rowOpenBlockers(',
+      'function classifyReviewLogRowStatus(',
+      'function hydrateRowFindings(',
+      'function resolveAuthoritativeRowFindings(',
+      'function stampGateFindings(',
+      'function hasGateTag(',
+      'function isEnforcedGateFinding(',
+    ];
+    for (const file of REVIEW_LIB_FILES) {
+      if (file === 'lib/review-finding-state.ts') continue;
+      const src = read(file);
+      for (const sig of ownedDefs) {
+        expect(src.includes(sig), `${file} must delegate ${sig} to lib/review-finding-state.ts`).toBe(false);
+      }
+      if (file !== 'lib/review-evidence.ts') {
+        expect(src.includes('deriveReviewStatus('), `${file} must hydrate derived rows via hydrateRowFindings() instead of calling deriveReviewStatus() directly`).toBe(false);
+      }
+    }
+
+    // Deleted split-brain patterns must never return in review-scope or ship-receipt
+    const scopeSrc = read('lib/review-scope.ts');
+    expect(scopeSrc).not.toContain('const rowBlocks =');
+    expect(scopeSrc).not.toContain('!s.enforcedGate');
+    const receiptSrc = read('bin/gstack-ship-receipt');
+    expect(receiptSrc).toContain('foldAuthoritativeReviewLogBlockers(');
+
+    const consumers = [
+      'lib/review-evidence.ts',
+      'lib/review-scope.ts',
+      'lib/review-eligibility.ts',
+      'lib/review-convergence-approvals.ts',
+      'lib/branch-review-starts.ts',
+      'lib/branch-review-rounds.ts',
+      'lib/review-trailer-clearing.ts',
+      'lib/review-clean-row-dedupe.ts',
+    ];
+    for (const file of consumers) {
+      expect(read(file), `${file} must import from ./review-finding-state`).toContain('./review-finding-state');
+    }
+  });
+
+  test('hydrateRowFindings and withCollectedFindings fail closed when stateRoot or cwd is empty or omitted', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rfs-contain-'));
+    try {
+      const fPath = path.join(tmpDir, 'findings.jsonl');
+      const item = { fingerprint: 'src/a.ts:1:bug', severity: 'CRITICAL', blocking: true, action: 'fixed' };
+      fs.writeFileSync(fPath, JSON.stringify(item) + '\n');
+      const row = {
+        skill: 'review',
+        via: 'ship',
+        status: 'clean',
+        status_source: 'derived',
+        findings_file: fPath,
+        issues_found: 1,
+        findings_total: 1,
+        findings_open: 0,
+        unresolved: 0,
+        critical_gaps: 0,
+        findings_resolved: 1,
+      };
+      // Empty stateRoot, empty cwd, or both MUST fail closed with findings_file_escapes_roots (never fail open via os.tmpdir)
+      expect(hydrateRowFindings(row, { stateRoot: '', cwd: '' })).toMatchObject({ ok: false, reason: 'findings_file_escapes_roots' });
+      expect(hydrateRowFindings(row, { stateRoot: tmpDir, cwd: '' })).toMatchObject({ ok: false, reason: 'findings_file_escapes_roots' });
+      expect(hydrateRowFindings(row, { stateRoot: '', cwd: tmpDir })).toMatchObject({ ok: false, reason: 'findings_file_escapes_roots' });
+      // Valid non-empty roots succeed
+      expect(hydrateRowFindings(row, { stateRoot: tmpDir, cwd: tmpDir }).ok).toBe(true);
+      // withCollectedFindings sets findings_unread on empty roots even on status=clean
+      const copy: Record<string, any> = structuredClone(row);
+      withCollectedFindings([copy], { stateRoot: '', cwd: '' });
+      expect(copy.findings).toBeUndefined();
+      expect(copy.findings_unread).toBeTruthy();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('canonical finding-state predicates and write-time hybrid refusal enforce unified policy', () => {
+    expect(read('lib/review-evidence.ts')).toContain('REVIEW_HYBRID_FINDINGS_REFUSED');
+    expect(read('lib/result-codes-release.ts')).toContain('REVIEW_HYBRID_FINDINGS_REFUSED');
+    expect(isRank4Severity('CRITICAL')).toBe(true);
+    expect(isRank4Severity('P0')).toBe(true);
+    // Boolean gate:true is an enforced gate finding everywhere
+    expect(isEnforcedGateFinding({ gate: true })).toBe(true);
+    expect(hasGateTag({ gate: true })).toBe(true);
+    expect(findingBlocks({ gate: true, blocking: false, action: 'deferred' })).toBe(true);
+    expect(classifyFindingState({ gate: true, blocking: false, action: 'deferred' }, { mode: 'disposition' }).isOpen).toBe(true);
+    // CRITICAL + blocking:false + action:deferred blocks and stays open without verified outsideDiff
+    expect(findingBlocks({ severity: 'CRITICAL', blocking: false, action: 'deferred' })).toBe(true);
+    expect(classifyFindingState({ severity: 'CRITICAL', blocking: false, action: 'deferred' }, { mode: 'disposition' }).isOpen).toBe(true);
+    // fixed + reopened and fixed + disposition:deferred both stay open
+    expect(classifyFindingState({ severity: 'CRITICAL', blocking: true, action: 'fixed', reopened: true }, { mode: 'disposition' }).isOpen).toBe(true);
+    expect(classifyFindingState({ severity: 'CRITICAL', blocking: true, action: 'fixed', disposition: 'deferred' }, { mode: 'disposition' }).isOpen).toBe(true);
+    // Hybrid derived + inline findings refused at write time
+    expect(() => deriveFromFindings({ skill: 'review', findings: [{ id: 'x' }] }, 'missing.jsonl')).toThrow('REVIEW_HYBRID_FINDINGS_REFUSED');
+  });
+
+  test('consolidated single-owner module stays compact within size headroom', () => {
+    expect(lineCount('lib/review-finding-state.ts')).toBeLessThanOrEqual(300);
+  });
+});

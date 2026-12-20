@@ -6,6 +6,8 @@ import { locate, readRecord } from './approval-record';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
+import { findingBlocks, hydrateRowFindings } from './review-finding-state';
+import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
 import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
@@ -41,13 +43,8 @@ function resolveRowFindings(row: Row, derivedFindings?: readonly Row[]): { rows:
   if (inline.length > 0 || row.status_source !== 'derived' || typeof row.findings_file !== 'string') {
     return { rows: inline, derived: row.status_source === 'derived' };
   }
-  try {
-    const read = readJsonl(row.findings_file);
-    if (read.errors.length) return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is malformed` };
-    return { rows: read.rows, derived: true };
-  } catch {
-    return { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: findings_file ${row.findings_file} is unreadable` };
-  }
+  const h = hydrateRowFindings(row, { stateRoot: resolveStateRoot(process.env), cwd: process.cwd(), verifySha256: true });
+  return h.ok ? { rows: h.findings, derived: true } : { error: `REVIEW_CRITICAL_WITHOUT_FINDINGS: ${h.detail}` };
 }
 
 function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | undefined {
@@ -292,7 +289,7 @@ function hasJudgedBlockers(judgedFile: string): boolean {
   }
   return read.rows.some(j => {
     const r = rank(j.severity);
-    if (r === null || r >= 4 || j.blocking === true) return true;
+    if (r === null || r >= 4 || findingBlocks(j)) return true;
     if (j.duplicate_of !== undefined && j.duplicate_of !== null) {
       if (typeof j.duplicate_of !== 'string') return true;
       const target = byId.get(j.duplicate_of);
@@ -424,6 +421,7 @@ function proveLegacy(input: RunInput, row: Row) {
 }
 
 function hardProblem(loop: Row): string | undefined {
+  if (Array.isArray(loop.findings_unread) && loop.findings_unread.length > 0) return `${ambiguous}: ${loop.findings_unread[0]}`;
   if (loop.unrecorded !== undefined && loop.unrecorded !== 0) return `${omitted}: unrecorded=${loop.unrecorded}`;
   if (loop.stale_stages?.length) return mismatch;
   if (loop.blocked || loop.review_complete === false || loop.incomplete_stages?.length) return incomplete;
@@ -440,7 +438,8 @@ export function evaluateReviewRun(input: RunInput) {
   const loopRows = rows.filter(r => r.skill === 'review' || r.skill === 'review-fix-check' || r.skill === 'adversarial-review');
   const runDirReal = resolveEffectiveRunDir(input.run, input.files);
   const passes = dedupePassRows(rows, runDirReal);
-  const problem = loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
+  const unreadRow = rows.find(r => typeof r.findings_unread === 'string' && r.findings_unread.trim().length > 0);
+  const problem = (unreadRow ? `${ambiguous}: ${unreadRow.findings_unread}` : undefined) ?? loopRows.map(r => scalarProblem(r)).find(Boolean) ?? hardProblem(summary);
   if (problem) return { refusal: problem };
   if (!passes.length) {
     if (input.citationVerified && !input.unlogged.length && !(summary.unbound?.length)) return { mode: 'strict' as const };
