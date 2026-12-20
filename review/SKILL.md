@@ -105,7 +105,7 @@ inline:skip
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 2: Read the checklist
-inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read `~/.claude/skills/gstack/review/checklist.md`;`references/blocker-gate.md`,`references/secondary-flows.md`
+inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read `~/.claude/skills/gstack/review/checklist.md`;`references/blocker-gate.md`(converge/rethink),`references/secondary-flows.md`
 ## Step 2.5: Check for review bot comments
 `~/.claude/skills/gstack/review/greptile-triage.md`
 ## Step 3: Get the diff
@@ -113,14 +113,14 @@ Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-sta
 > **STOP.** Before full, Read `~/.claude/skills/gstack/review/sections/full-workflow.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 4: Critical pass (core review)
-- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. **Never downgrade a verified bug to `INFORMATIONAL`.**
+- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. Never downgrade a verified bug to `INFORMATIONAL`.
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err)
 - **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med(drop guesses);simplification (`advisory:true`, note-only/no edit/ASK: scope creep, moving parts, CC>10).
 - **One root cause = one finding** (max severity).
 **Before `status: clean` (0 findings):** sentinels(`Ellipsis`/`Symbol`/`None`/falsy),side-effects(`process.env`,default kwargs),call order before throws/returns,widened guards;concrete bugs only.
 **Evidence-Backed Blocker Gate:**`path:line`,quote,trigger+trace
-**Read-Only Sandbox Calibration:**traced bugs stay `CRITICAL`
+**Read-Only Sandbox Calibration:**traced=`CRITICAL`
 **Focused Specialists:** opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)
 ## Step 4.5: Review Army & Edge-Case Audit
 inline:skip unless ready/unverified/fail
@@ -130,7 +130,7 @@ inline:skip unless ready/unverified/fail
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Confidence Calibration
 **Pre-Report Self-Verify & Dedup:**REQUIRED if `CRITICAL >= 1`:`gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"`
->=7 report;5-6 med(traced+caveat)
+>=7;5-6 med(traced+caveat)
 `Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`;`[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`;`Gate edits: <note|none>`
 ## Step 5: Fix-First Review
 Read-only: report/stop. Interactive: Step 4.7/Step 4.8(inline:keep 4.7 smoke)
