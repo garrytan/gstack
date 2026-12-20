@@ -14,7 +14,8 @@
  * its own, no model call. Every gbrain call has a timeout.
  */
 
-import { spawnGbrain } from './gbrain-exec';
+import { spawnSync } from 'child_process';
+import { buildGbrainEnv, gbrainChildCwd, gbrainInvocation, spawnGbrain } from './gbrain-exec';
 import { parseSourcesList } from './gbrain-sources';
 import { classifyRoundTrip, validateSlug, type RoundTripVerdict } from './brain-routes';
 
@@ -27,14 +28,30 @@ export interface ExecResult {
 
 export type GbrainExec = (
   args: string[],
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number },
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number; input?: string },
 ) => ExecResult;
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
-/** spawnGbrain behind the injectable seam. No cwd means gbrain's config dir. */
+/**
+ * spawnGbrain behind the injectable seam. No cwd means gbrain's config dir.
+ * With input (a page for `gbrain put`), the same invocation, env and cwd as
+ * spawnGbrain, with the input on stdin.
+ */
 export const spawnGbrainExec: GbrainExec = (args, opts) => {
-  const r = spawnGbrain(args, { cwd: opts.cwd, baseEnv: opts.env, timeout: opts.timeoutMs });
+  if (opts.input === undefined) {
+    const r = spawnGbrain(args, { cwd: opts.cwd, baseEnv: opts.env, timeout: opts.timeoutMs });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
+  }
+  const inv = gbrainInvocation(args);
+  const r = spawnSync(inv.cmd, inv.argv, {
+    input: opts.input,
+    encoding: 'utf-8',
+    timeout: opts.timeoutMs,
+    cwd: gbrainChildCwd(opts.cwd, opts.env),
+    env: buildGbrainEnv({ baseEnv: opts.env }),
+    shell: inv.shell,
+  });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
 };
 
@@ -54,7 +71,7 @@ const firstLine = (text: string): string =>
 
 type Lookup = { ok: true; present: boolean } | { ok: false; reason: string };
 
-function failure(what: string, r: ExecResult, timeoutMs: number): string {
+export function failure(what: string, r: ExecResult, timeoutMs: number): string {
   const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ETIMEDOUT') return `${what} timed out after ${timeoutMs} ms`;
   const detail = r.error ? r.error.message : firstLine(r.stderr) || `exit ${r.status}`;
