@@ -535,9 +535,13 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   try {
     const issuesFile = jsonArg(flag(rest, '--issues'));
     const loopRaw = jsonArg(flag(rest, '--review-loop'));
+    const loopHasStageLists = Boolean(
+      (Array.isArray(loopRaw?.incomplete_stages) && loopRaw.incomplete_stages.length > 0)
+      || (Array.isArray(loopRaw?.stale_stages) && loopRaw.stale_stages.length > 0)
+    );
     const loopUnread = Array.isArray(loopRaw?.findings_unread) && loopRaw.findings_unread.length > 0;
-    if (loopRaw && (loopRaw.blocked || loopUnread)) {
-      const detail = (Array.isArray(loopRaw.findings_unread) ? loopRaw.findings_unread[0] : undefined) ?? loopRaw.refusal ?? 'blocked';
+    if (loopRaw && (loopRaw.blocked || loopUnread || (loopRaw.review_complete === false && !loopHasStageLists))) {
+      const detail = (Array.isArray(loopRaw.findings_unread) ? loopRaw.findings_unread[0] : undefined) ?? loopRaw.refusal ?? 'review_complete=false';
       process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `--review-loop reports a blocked or unreadable review (${detail}); no valid ship receipt may be written; nothing written`) + '\n');
       return EXIT.refused;
     }

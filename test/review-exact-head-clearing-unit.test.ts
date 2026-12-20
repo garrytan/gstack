@@ -1681,7 +1681,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       { id: 'specialist/security#2', key: 'p1/specialist/security#2', locus: 'src/outside.ts:1' },
     ]).clearedPassNumbers]).toEqual([1]);
 
-    // 6. Direct bin/gstack-review-read test: verifies main's unconditional strip contract on all finding dispositions
+    // 6. Direct bin/gstack-review-read test: verifies semantic finding dispositions are preserved while forged approval IDs are stripped
     if (process.platform !== 'win32') {
       const fakeHome = path.join(baseDir, 'gstack-home');
       const slugRes = spawnSync(path.resolve('bin/gstack-slug'), ['--get', 'SLUG'], {

@@ -1880,8 +1880,8 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
     expect(hydrated.status_source).toBe('derived');
     expect(hydrated.findings_from).toBe(hydrated.findings_file);
     expect(Array.isArray(hydrated.findings) && hydrated.findings.length === 2).toBe(true);
-    // gstack-review-read strips non-semantic/approval dispositions ('fixed') while preserving semantic open dispositions ('open')
-    expect(hydrated.findings[0].disposition).toBeUndefined();
+    // gstack-review-read preserves semantic finding dispositions ('fixed', 'open') while stripping forged approval IDs
+    expect(hydrated.findings[0].disposition).toBe('fixed');
     expect(hydrated.findings[1].disposition).toBe('open');
 
     expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toEqual([
