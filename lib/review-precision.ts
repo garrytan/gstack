@@ -5,6 +5,12 @@ import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } 
 import { sha256Hex, writeReceipt } from './egress-receipt';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
+  evaluateFlowAuditGate,
+  FLOW_AUDIT_INLINE_GUIDANCE,
+  type FlowAuditDecision,
+  type FlowAuditTriggerCandidate,
+} from './flow-audit-trigger';
+import {
   breaksTest,
   HUNK_CONTEXT_LINES,
   isTestFile,
@@ -171,6 +177,7 @@ export interface ActiveReviewChecklist {
   prType: ReviewPrType;
   items: ActiveChecklistItem[];
   notApplicable: string[];
+  flowAuditTrigger?: FlowAuditDecision;
 }
 
 export interface SpecialistSelectionResult {
@@ -189,6 +196,7 @@ export interface SpecialistSelectionResult {
   prType: ReviewPrType;
   activeChecklist: ActiveChecklistItem[];
   checklistNotApplicable: string[];
+  flowAuditTrigger?: FlowAuditDecision;
 }
 
 export interface SpecialistSelectionInput {
@@ -203,6 +211,8 @@ export interface SpecialistSelectionInput {
   army?: boolean;
   gatedOut?: string[];
   hasVerifiedBlocker?: boolean;
+  diffText?: string;
+  flowAuditCandidate?: FlowAuditTriggerCandidate;
 }
 
 const SAFE_RELATIVE_PATH = /^(?![\\/])(?![A-Za-z]:)[^\x00\r\n]+$/;
@@ -1653,6 +1663,30 @@ function changedDiffLines(diff: string): Map<string, Array<{ line: number; text:
 
 const MAX_TRACKED_DIFF_BYTES = 64 * 1024 * 1024;
 const TRACKED_PATH_BATCH_SIZE = 200;
+const MAX_FLOW_AUDIT_DIFF_BYTES = 512 * 1024;
+
+export function loadDiffTextForFlowAudit(
+  repoRoot: string,
+  diffBase: string,
+  changedPaths: readonly string[],
+): string | undefined {
+  const nonDocPaths = changedPaths
+    .map((p) => normalizeReviewPath(p))
+    .filter((p) => p && !isDocOnlyPath(p));
+  if (nonDocPaths.length === 0) return undefined;
+  try {
+    const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
+    const diff = spawnSync(
+      'git',
+      ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=1', '--no-color', baseSha, '--', ...nonDocPaths.slice(0, TRACKED_PATH_BATCH_SIZE)],
+      { cwd: topLevel, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_FLOW_AUDIT_DIFF_BYTES },
+    );
+    if (diff.error || diff.status !== 0) return undefined;
+    return diff.stdout;
+  } catch {
+    return undefined;
+  }
+}
 
 export function detectStateMachineInDiff(repoRoot: string, diffBase: string): 'true' | 'false' | 'unknown' {
   const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
@@ -2116,6 +2150,8 @@ export function selectDiffTriggeredSpecialists(
     hasFrontend,
     testDiffLines,
     reviewMode,
+    diffText: input.diffText,
+    flowAuditCandidate: input.flowAuditCandidate,
   });
 
   return {
@@ -2134,6 +2170,7 @@ export function selectDiffTriggeredSpecialists(
     prType: checklist.prType,
     activeChecklist: checklist.items,
     checklistNotApplicable: checklist.notApplicable,
+    ...(checklist.flowAuditTrigger ? { flowAuditTrigger: checklist.flowAuditTrigger } : {}),
   };
 }
 
@@ -2324,7 +2361,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
     item: {
       id: 'state-machines',
       pass: 'CRITICAL',
-      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions; alongside normal local inspection, ask "Can every individual function be correct while the system as a whole is wrong?" and only when a concrete handoff lets components disagree on what happened or what is allowed next (skip routine UI/CRUD, pure helpers, and locally owned state), trace one object from source, interrupt at each handoff, check what survives and what resumes, and require executable evidence before recommending deletion of safeguards or recovery paths.',
+      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions.',
     },
     allowNonApp: true,
     clearsNotApplicable: ['Race Conditions & Concurrency', 'Enum & Value Completeness'],
@@ -2423,6 +2460,8 @@ export function buildActiveReviewChecklist(input: {
   hasFrontend?: boolean;
   testDiffLines?: number;
   reviewMode?: ReviewExecutionMode;
+  diffText?: string;
+  flowAuditCandidate?: FlowAuditTriggerCandidate;
 }): ActiveReviewChecklist {
   const paths = input.changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
   const prType = classifyReviewPrType(paths);
@@ -2437,10 +2476,19 @@ export function buildActiveReviewChecklist(input: {
     testDiffLines: input.testDiffLines ?? 0,
   };
 
+  const hasGateInput = input.diffText !== undefined || input.flowAuditCandidate !== undefined;
+  const flowAuditTrigger = hasGateInput
+    ? evaluateFlowAuditGate({
+        changedPaths: paths,
+        diffText: input.diffText,
+        candidate: input.flowAuditCandidate,
+      })
+    : undefined;
+
   if (prType === 'application' || prType === 'mixed') {
     items.push(...APP_CORE_CHECKLIST);
     for (const rule of APP_SURFACE_CHECKLIST_RULES) {
-      if (rule.matches(ctx)) items.push(rule.item);
+      if (rule.matches(ctx)) items.push({ ...rule.item });
     }
   } else {
     items.push(...NON_APP_CHECKLIST);
@@ -2448,7 +2496,7 @@ export function buildActiveReviewChecklist(input: {
     if (prType === 'CI/infra' || prType === 'scripts/tooling') {
       for (const rule of APP_SURFACE_CHECKLIST_RULES) {
         if (rule.allowNonApp && rule.matches(ctx)) {
-          items.push(rule.item);
+          items.push({ ...rule.item });
           for (const cat of rule.clearsNotApplicable ?? []) cleared.add(cat);
         }
       }
@@ -2458,12 +2506,30 @@ export function buildActiveReviewChecklist(input: {
     }
   }
 
+  const smItem = items.find((item) => item.id === 'state-machines');
+  if (flowAuditTrigger) {
+    if (flowAuditTrigger.trigger) {
+      if (smItem) {
+        smItem.text = smItem.text + ' ' + FLOW_AUDIT_INLINE_GUIDANCE;
+      } else {
+        items.push({ id: 'handoff-trace', pass: 'INLINE', text: FLOW_AUDIT_INLINE_GUIDANCE });
+      }
+    }
+  } else if (smItem) {
+    smItem.text = smItem.text + ' ' + FLOW_AUDIT_INLINE_GUIDANCE;
+  }
+
   if ((input.reviewMode ?? 'single-pass-inline') === 'single-pass-inline') {
     items.push(INLINE_EDGE_CASE_ITEM);
   }
   items.push(CALIBRATION_RULE_ITEM);
 
-  return { prType, items, notApplicable };
+  return {
+    prType,
+    items,
+    notApplicable,
+    ...(flowAuditTrigger ? { flowAuditTrigger } : {}),
+  };
 }
 
 export function formatActiveChecklistMarkers(checklist: ActiveReviewChecklist): string {

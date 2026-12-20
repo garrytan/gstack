@@ -22,6 +22,7 @@ import {
   isDocOnlyPath,
   isPureDocsDiff,
   loadDiffHunksFromGit,
+  loadDiffTextForFlowAudit,
   measureDiffLineSplit,
   normalizeForcedSpecialist,
   normalizeReviewPath,
@@ -543,6 +544,10 @@ function runSelect(args: string[]): void {
       }
     }
   }
+  const diffText =
+    diffBase !== null && normalizedPaths.length > 0 && !pureDocs
+      ? loadDiffTextForFlowAudit(repoRoot ?? process.cwd(), diffBase, normalizedPaths)
+      : undefined;
   const res = selectDiffTriggeredSpecialists({
     changedPaths: normalizedPaths,
     diffLines,
@@ -554,6 +559,7 @@ function runSelect(args: string[]): void {
     deep,
     army,
     hasVerifiedBlocker,
+    ...(diffText !== undefined ? { diffText } : {}),
   });
   if (emitMarkers) {
     const smVal =

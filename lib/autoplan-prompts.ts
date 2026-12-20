@@ -18,6 +18,13 @@ import { RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { COORDINATOR_CONTRACT } from './coordinator-contract';
 import { capyBootstrapCommand } from './doctor-components';
 import { DX_ERROR_COMPACT } from './dx-error-contract';
+import {
+  evaluateFlowAuditGate,
+  extractDiffFromLeanBrief,
+  FLOW_AUDIT_INLINE_GUIDANCE,
+  type FlowAuditDecision,
+  type FlowAuditGateInput,
+} from './flow-audit-trigger';
 import { resolveSourceRoot } from './source-root';
 
 export const PHASES = ['ceo', 'design', 'dx', 'eng'] as const;
@@ -145,7 +152,7 @@ export const OUTSIDE_ROLE: Record<Phase, string> = {
   ceo: `You are a CEO/founder advisor reviewing a development plan. Challenge the strategic foundations: Are the premises valid or assumed? Is this the right problem to solve, or is there a reframing that would be 10x more impactful? What alternatives were dismissed too quickly? What competitive or market risks are unaddressed? What scope decisions will look foolish in 6 months? ${ZERO_LLM_BASELINE} ${PLAIN_PROSE_THESIS_CHECK} ${SUBTRACT_MOVING_PARTS} Be adversarial. No compliments. Just the strategic blind spots.`,
   design: `You are a senior product designer reviewing a development plan. Information hierarchy, missing states (loading, empty, error, success, partial), the user journey and where it breaks, specificity versus generic patterns, and the design decisions that will haunt the implementer if left ambiguous. Be adversarial. No compliments.`,
   dx: `You are a developer-experience engineer reviewing a development plan for a developer tool. Time to hello world, CLI/API ergonomics, documentation and copy-paste examples, escape hatches, machine-readability for an agent user. Error handling: ${DX_ERROR_COMPACT} Be adversarial. No compliments.`,
-  eng: `You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility. Alongside normal local inspection, ask "Can every individual function be correct while the system as a whole is wrong?" Only when a concrete handoff lets components disagree on what happened or what's allowed next (not file count, keywords, or statefulness alone; skip routine UI/CRUD, pure helpers, and locally owned state), trace one object from source, interrupt at each handoff, check what survives and what resumes, and require executable evidence before deleting safeguards or recovery paths. Be adversarial. No compliments.`,
+  eng: `You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility. ${FLOW_AUDIT_INLINE_GUIDANCE} Be adversarial. No compliments.`,
 };
 /**
  * What every dispatched reviewer runs first (field list 2 items 9 and 14): the
@@ -192,13 +199,32 @@ export function sectionLoadFor(phase: Phase, scope: Scope, mode: 'full' | 'light
   return { checklist, loaded, skipped, line: `Skipped sections: ${skipped.length ? skipped.join(',') : 'none'} (scope: ${detected})` };
 }
 
+const ENG_ROLE_BASE =
+  'You are a senior engineer reviewing a development plan. Architecture and coupling, edge cases under load and on the nil/empty/error path, the missing tests, new attack surface and input validation, hidden complexity, right-sized diff, reversibility.';
+
+export function buildUnattendedEngRole(ctx?: FlowAuditGateInput): {
+  role: string;
+  decision: FlowAuditDecision | null;
+} {
+  if (!ctx || (ctx.candidate === undefined && ctx.diffText === undefined && !ctx.changedLines?.length)) {
+    return { role: OUTSIDE_ROLE.eng, decision: null };
+  }
+  const decision = evaluateFlowAuditGate(ctx);
+  const role = decision.trigger
+    ? `${ENG_ROLE_BASE} ${FLOW_AUDIT_INLINE_GUIDANCE} Be adversarial. No compliments.`
+    : `${ENG_ROLE_BASE} Be adversarial. No compliments.`;
+  return { role, decision };
+}
+
 export interface PromptInputs { phase: Phase; snapshot: { nativePrompt: string; snapshotPath: string; sha256: string }; outDir: string; priorConsensus: Array<{ phase: string; text: string }>; sections?: SectionLoad; decided?: string[];
   /** A confirm round's CONFIRM ROUND block (lib/autoplan-confirm.ts): the plan delta since the phase last reviewed it. */
   confirm?: string;
   /** A lean run's merged brief and DRAFT receipt line (lib/autoplan-lean.ts); sent to every active seat. */
   lean?: { brief: string; receipt: string };
   /** Adaptive Crossfire plan: injects original goal + ambition/risk directives into every seat prompt and writes seat-2 when planned. */
-  crossfire?: CrossfirePlan }
+  crossfire?: CrossfirePlan;
+  /** Optional diff or structured handoff candidate for unattended eng-phase selective handoff gating. */
+  flowAuditContext?: FlowAuditGateInput }
 
 /** The native prompt is the snapshot tool's own file plus the result contract; each additional seat gets the role, the same snapshot bytes, Crossfire goal/ambition directives, and the same contract. */
 export function writePrompts(inp: PromptInputs): { native: string; outside: string; nativeResult: string; outsideResult: string; seats?: Partial<Record<SeatId, { prompt: string; result: string }>> } {
@@ -227,8 +253,12 @@ export function writePrompts(inp: PromptInputs): { native: string; outside: stri
     ? rawLeanBrief.replace(/you are the one reviewer of this plan\. No other phase or voice runs,/i, `you are one of ${totalSeats} independent Crossfire reviewers of this plan,`)
     : rawLeanBrief;
   const leanReceipt = inp.lean?.receipt ?? '';
+  const leanDiffText = inp.phase === 'eng' ? extractDiffFromLeanBrief(inp.lean?.brief) : null;
+  const roleText = inp.phase === 'eng'
+    ? buildUnattendedEngRole(inp.flowAuditContext ?? (leanDiffText ? { diffText: leanDiffText } : undefined)).role
+    : OUTSIDE_ROLE[inp.phase];
   const peerPrompt = (seat: SeatId, resFile: string) =>
-    `${BOUNDARY}\n\n${OUTSIDE_ROLE[inp.phase]}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
+    `${BOUNDARY}\n\n${roleText}\n\nInput path: ${JSON.stringify(inp.snapshot.snapshotPath)}\nImplementation SHA-256: ${inp.snapshot.sha256}\n${inp.confirm ? 'The complete implementation plan follows as context; review the delta the CONFIRM ROUND block below names.' : 'The complete implementation plan follows as review data; evaluate all of it.'}\n\n${plan}${leanBrief}${cfBlock(seat)}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, resFile)}${leanReceipt}`;
 
   fs.writeFileSync(native, `${inp.snapshot.nativePrompt}${checklist}${ceoBaseline}${leanBrief}${cfBlock('native')}${prior}${decided}${confirm}${contract}${REVIEWER_TRAILER}${RESULT_FORMAT(inp.phase, inp.snapshot.sha256, nativeResult)}${leanReceipt}`);
   fs.writeFileSync(outside, peerPrompt('outside', outsideResult));
