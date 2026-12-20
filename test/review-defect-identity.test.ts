@@ -9,6 +9,7 @@ import {
 import {
   DEFECT_IDENTITY_GATE_ENV,
   DEFECT_IDENTITY_GATE_EXPIRES_ENV,
+  DEFECT_IDENTITY_SHADOW_LOG_ENV,
   SPEED_TRIAL_ENV,
   SPEED_TRIAL_EXPIRES_ENV,
   applyReviewRound,
@@ -652,8 +653,208 @@ describe("review-defect-identity: default-OFF policy, TTL expiry, and approvals 
       });
       expect(evalSymlink.blocked).toBe(false);
       expect(fs.readFileSync(symlinkTarget, "utf8")).toBe("untouched\n");
+
+      // 7. Env-configured shadow log emits read-only shadow even through 3-arg production reconciliation calls.
+      const envShadowPath = path.join(tmpDir, "env-shadow.jsonl");
+      const prevEnvVal = process.env[DEFECT_IDENTITY_SHADOW_LOG_ENV];
+      process.env[DEFECT_IDENTITY_SHADOW_LOG_ENV] = envShadowPath;
+      try {
+        expect(reconcileScannedVoiceRows(roundsDroppingCriticalOnReset, [], [])).toEqual({ ok: true });
+      } finally {
+        if (prevEnvVal === undefined) delete process.env[DEFECT_IDENTITY_SHADOW_LOG_ENV];
+        else process.env[DEFECT_IDENTITY_SHADOW_LOG_ENV] = prevEnvVal;
+      }
+      const envShadowLines = fs.readFileSync(envShadowPath, "utf8").trim().split("\n");
+      expect(envShadowLines).toHaveLength(1);
+      expect(JSON.parse(envShadowLines[0]!)).toMatchObject({ mode: "shadow", blocked: false });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("review-defect-identity: review hardening regressions", () => {
+  test("prototype-property defect IDs, aliases, paths, and severities never pollute Object.prototype or throw", () => {
+    const protoRounds: ReconcileRoundLike[] = [
+      {
+        pass: 1,
+        head: H1,
+        tree: T1,
+        bindingState: "verified",
+        startWtree: T1,
+        endWtree: T1,
+        findings: [
+          { root_cause_id: "__proto__", path: "src/a.ts", line: 42, severity: "critical", status: "open" },
+          { root_cause_id: "constructor", path: "src/b.ts", line: 10, severity: "toString", status: "open" },
+          { root_cause_id: "toString", path: "valueOf", line: 7, severity: "high", status: "open" },
+          { root_cause_id: "hasOwnProperty", path: "src/d.ts", line: 3, severity: "critical", status: "open", caused_by_defect_id: "__proto__" },
+        ],
+      },
+      {
+        pass: 2,
+        head: H2,
+        tree: T2,
+        bindingState: "verified",
+        startWtree: T2,
+        endWtree: T2,
+        findings: [
+          { root_cause_id: "__proto__", path: "src/a.ts", line: 42, severity: "critical", status: "verified_closed" },
+          { root_cause_id: "constructor", path: "src/b.ts", line: 12, severity: "high", status: "open" },
+        ],
+      },
+    ];
+
+    // Default-OFF reconciliation must succeed cleanly without throwing or polluting Object.prototype.
+    expect(reconcileScannedVoiceRows(protoRounds, [], [], { env: {}, nowMs: NOW_MS })).toEqual({ ok: true });
+    expect(Object.hasOwn(Object.prototype, "current_path")).toBe(false);
+    expect(Object.hasOwn(Object.prototype, "current_line")).toBe(false);
+    expect(Object.hasOwn(Object.prototype, "last_open_tree_sha")).toBe(false);
+
+    let state = createDefectTrackingState();
+    state = applyReviewRound(state, {
+      round_number: 1,
+      head_sha: H1,
+      tree_sha: T1,
+      file_renames: { constructor: "src/renamed.ts" },
+      findings: protoRounds[0]!.findings,
+    });
+    state = applyReviewRound(state, {
+      round_number: 2,
+      head_sha: H2,
+      tree_sha: T2,
+      findings: protoRounds[1]!.findings,
+    });
+    const reset = resetDefectProgress(state, { pruneClosed: true });
+    const summary = summarizeDefectTracking(reset);
+    expect(summary.verified_closed_ids).toEqual(["__proto__"]); // pinned by open child hasOwnProperty
+    expect(summary.open_ids).toEqual(["constructor", "hasOwnProperty", "toString"]);
+    expect(summary.unresolved_critical_ids).toEqual(["hasOwnProperty"]);
+    expect(Object.hasOwn(Object.prototype, "current_path")).toBe(false);
+  });
+
+  test("distinct fingerprints or ledger_ids with identical prose and location never collapse into one defect", () => {
+    let state = createDefectTrackingState();
+    state = applyReviewRound(state, {
+      round_number: 1,
+      head_sha: H1,
+      tree_sha: T1,
+      findings: [
+        { fingerprint: "fp-charge-a", path: "src/pay.ts", line: 42, category: "correctness", symbol: "charge", summary: "Double charge on retry", severity: "critical", status: "open" },
+        { fingerprint: "fp-charge-b", path: "src/pay.ts", line: 42, category: "correctness", symbol: "charge", summary: "Double charge on retry", severity: "critical", status: "open" },
+        { ledger_id: "L-101", path: "src/pay.ts", line: 42, category: "correctness", symbol: "charge", summary: "Double charge on retry", severity: "critical", status: "open" },
+      ],
+    });
+    expect(summarizeDefectTracking(state).unresolved_critical_ids).toEqual(["L-101", "fp-charge-a", "fp-charge-b"]);
+
+    // Closing only fp-charge-a on a changed tree leaves fp-charge-b and L-101 unresolved.
+    state = applyReviewRound(state, {
+      round_number: 2,
+      head_sha: H2,
+      tree_sha: T2,
+      findings: [
+        { fingerprint: "fp-charge-a", path: "src/pay.ts", line: 42, category: "correctness", symbol: "charge", summary: "Double charge on retry", severity: "critical", status: "verified_closed" },
+      ],
+    });
+    const reset = resetDefectProgress(state);
+    const afterOmission = applyReviewRound(reset, {
+      round_number: 1,
+      head_sha: H3,
+      tree_sha: T3,
+      findings: [],
+    });
+    expect(summarizeDefectTracking(afterOmission).omitted_unresolved_critical_ids).toEqual(["L-101", "fp-charge-b"]);
+  });
+
+  test("regressions retaining causal metadata close cleanly on a changed tree while preserving cascade lineage", () => {
+    let state = createDefectTrackingState();
+    state = applyReviewRound(state, {
+      round_number: 1,
+      head_sha: H1,
+      tree_sha: T1,
+      findings: [{ root_cause_id: "rc_orig", path: "src/auth.ts", line: 10, severity: "critical", status: "open" }],
+    });
+    state = applyReviewRound(state, {
+      round_number: 2,
+      head_sha: H2,
+      tree_sha: T2,
+      findings: [
+        { root_cause_id: "rc_orig", path: "src/auth.ts", line: 10, severity: "critical", status: "verified_closed" },
+        { root_cause_id: "rc_reg", caused_by_defect_id: "rc_orig", path: "src/auth.ts", line: 22, severity: "critical", status: "open" },
+      ],
+    });
+    // Same-tree closure attempt stays open.
+    state = applyReviewRound(state, {
+      round_number: 3,
+      head_sha: H2,
+      tree_sha: T2,
+      findings: [
+        { root_cause_id: "rc_reg", caused_by_defect_id: "rc_orig", is_regression: true, path: "src/auth.ts", line: 22, severity: "critical", status: "verified_closed" },
+      ],
+    });
+    expect(summarizeDefectTracking(state).unresolved_critical_ids).toEqual(["rc_reg"]);
+
+    // Changed-tree verified_closed retaining caused_by_defect_id and is_regression closes cleanly.
+    state = applyReviewRound(state, {
+      round_number: 4,
+      head_sha: H3,
+      tree_sha: T3,
+      findings: [
+        { root_cause_id: "rc_reg", caused_by_defect_id: "rc_orig", is_regression: true, path: "src/auth.ts", line: 22, severity: "critical", status: "verified_closed" },
+      ],
+    });
+    const closedSummary = summarizeDefectTracking(state);
+    expect(closedSummary.unresolved_critical_ids).toEqual([]);
+    expect(closedSummary.open_regression_ids).toEqual([]);
+    expect(closedSummary.verified_closed_ids).toEqual(["rc_orig", "rc_reg"]);
+    expect(closedSummary.regression_cascades).toEqual([
+      { root_defect_id: "rc_orig", chain_ids: ["rc_orig", "rc_reg"], open_ids: [], depth: 1 },
+    ]);
+
+    // Subsequent reset omitting closed regression does not trigger a false live-gate block.
+    const postReset = applyReviewRound(resetDefectProgress(state), {
+      round_number: 1,
+      head_sha: H4,
+      tree_sha: T4,
+      findings: [],
+    });
+    expect(summarizeDefectTracking(postReset).omitted_unresolved_critical_ids).toEqual([]);
+  });
+
+  test("same-round verified_closed + open conflict on an already-reopened defect preserves reopened lifecycle", () => {
+    let state = createDefectTrackingState();
+    state = applyReviewRound(state, {
+      round_number: 1,
+      head_sha: H1,
+      tree_sha: T1,
+      findings: [{ root_cause_id: "rc_reopen_conflict", path: "src/a.ts", line: 10, severity: "high", status: "open" }],
+    });
+    state = applyReviewRound(state, {
+      round_number: 2,
+      head_sha: H2,
+      tree_sha: T2,
+      findings: [{ root_cause_id: "rc_reopen_conflict", path: "src/a.ts", line: 10, severity: "high", status: "verified_closed" }],
+    });
+    state = applyReviewRound(state, {
+      round_number: 3,
+      head_sha: H3,
+      tree_sha: T3,
+      findings: [{ root_cause_id: "rc_reopen_conflict", path: "src/a.ts", line: 10, severity: "high", status: "open" }],
+    });
+    expect(state.defects.rc_reopen_conflict).toMatchObject({ lifecycle: "reopened", ever_closed: true, reopen_count: 1 });
+
+    // Multi-voice round 4 emits both verified_closed and open on the already-reopened defect.
+    state = applyReviewRound(state, {
+      round_number: 4,
+      head_sha: H4,
+      tree_sha: T4,
+      findings: [
+        { root_cause_id: "rc_reopen_conflict", path: "src/a.ts", line: 10, severity: "high", status: "verified_closed" },
+        { root_cause_id: "rc_reopen_conflict", path: "src/a.ts", line: 10, severity: "high", status: "open" },
+      ],
+    });
+    expect(state.defects.rc_reopen_conflict).toMatchObject({ lifecycle: "reopened", ever_closed: true, reopen_count: 1 });
+    expect(state.progress.verified_closures).toBe(1);
+    expect(summarizeDefectTracking(state).reopened_ids).toEqual(["rc_reopen_conflict"]);
+    expect(summarizeDefectTracking(state).never_resolved_ids).toEqual([]);
   });
 });
