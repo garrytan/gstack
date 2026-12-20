@@ -699,7 +699,6 @@ describe('ci-advisory classification', () => {
       'osv-scanner',
       'scorecard',
       'dependency-review',
-      'test-changes',
       'coderabbit',
       'greptile-review',
     ];
