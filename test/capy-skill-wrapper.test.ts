@@ -414,7 +414,7 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
       opts.logFile ? `case " $* " in *" fetch "*|*" ls-remote "*) echo "git $*" >> "${opts.logFile}" ;; esac` : '',
       opts.failFetchStable ? 'case " $* " in *" fetch "*" stable"*) echo "fatal: simulated transient stable fetch failure" >&2; exit 1 ;; esac' : '',
       opts.failLsRemoteStable ? 'case " $* " in *" ls-remote "*" refs/heads/stable"*) echo "fatal: simulated transient stable ls-remote failure" >&2; exit 1 ;; esac' : '',
-      `exec "${realGit}" "$@"`,
+      `PATH=${JSON.stringify(host.env.PATH)} exec "${realGit}" "$@"`,
     ].filter(Boolean).join('\n') + '\n';
     write(path.join(dir, 'git'), body, 0o755);
     return [dir, host.env.PATH].join(path.delimiter);
@@ -678,9 +678,41 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     const rAbove = above.run(['--for', 'autoplan'], { PATH: failStablePath, GSTACK_CAPY_REMOTE_VERSION: 'stale-parent' });
     expect(rAbove.status, rAbove.stdout + rAbove.stderr).toBe(0);
     expect(rAbove.stdout).toContain('fetching origin/stable failed; checking the local install against the minimum only');
-    expect(rAbove.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+    expect(rAbove.stdout).toMatch(/^SELF_UPGRADE: none \(origin\/stable fetch failed\)$/m);
     expect(rAbove.last).toBe('gstack: ok 1.0.1 for=autoplan remote=none min=1.0.1');
     expect(above.git(['rev-parse', 'HEAD'])).toBe(above.b);
+    expect(fs.existsSync(path.join(above.root, '.git/gstack-last-fetch'))).toBe(false);
+
+    // Regression: empty/unreadable VERSION on origin/stable must fail closed on the floor check
+    // (never accepted as meeting remote_min) under both wrapper 6 and wrapper 5 x new session.
+    const emptyStable = fixture({ cloneAt: 'B', stable: 'B' });
+    const emptySeed = path.join(emptyStable.host.base, 'seed');
+    spawnSync('git', ['checkout', '-q', '-B', 'stable-empty', emptyStable.b], { cwd: emptySeed, env: emptyStable.host.env, timeout: 30_000 });
+    write(path.join(emptySeed, 'VERSION'), '\n');
+    spawnSync('git', ['commit', '-qam', 'empty-stable-version'], { cwd: emptySeed, env: emptyStable.host.env, timeout: 30_000 });
+    const emptySha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: emptySeed, encoding: 'utf8', env: emptyStable.host.env, timeout: 30_000 }).stdout.trim();
+    spawnSync('git', ['push', '-qf', emptyStable.bare, `${emptySha}:refs/heads/stable`], { cwd: emptySeed, env: emptyStable.host.env, timeout: 30_000 });
+    const rEmpty = emptyStable.run(['--check', '--for', 'autoplan']);
+    expect(rEmpty.status, rEmpty.stdout + rEmpty.stderr).toBe(0);
+    expect(rEmpty.stdout).toContain('channel stable is at unknown, below the supported minimum 1.0.1; following main');
+    expect(rEmpty.stdout).toContain('behind origin/main');
+    // Also exercise wrapper-5 reconciliation path with remote_min=0.0.0 where ver_le "0.0.0" "" would fail open without [ -n "$_st_ver" ].
+    emptyStable.git(['fetch', '-q', 'origin', 'main']);
+    const rEmptyV5 = spawnSync('bash', [path.join(emptyStable.root, 'bin/gstack-capy-session'), '--check', '--for', 'autoplan'], {
+      cwd: emptyStable.host.home,
+      encoding: 'utf8',
+      env: {
+        ...emptyStable.host.env,
+        GSTACK_CAPY_WRAPPER_REV: '5',
+        GSTACK_CAPY_WRAPPER_PATH: BOOT,
+        GSTACK_CAPY_REMOTE_MIN: '0.0.0',
+        GSTACK_CAPY_REMOTE_VERSION: '1.0.2',
+      },
+      timeout: 30_000,
+    });
+    expect(rEmptyV5.status, rEmptyV5.stdout + rEmptyV5.stderr).toBe(0);
+    expect(rEmptyV5.stdout).toContain('behind origin/main');
+    expect(rEmptyV5.stdout).not.toContain('behind origin/stable');
 
     const belowFloor = fixture({ next: true, stable: 'B' });
     const failStablePath2 = gitShim(belowFloor.host, { failFetchStable: true });
@@ -773,7 +805,50 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     expect(chk.status, chk.stdout + chk.stderr).toBe(0);
     expect(chk.stdout).toContain(`behind origin/stable: 1.0.1 -> 1.0.4 (3 commits); fix: bash ${BOOT} --for autoplan (fast-forwards)`);
     expect(chk.stdout).not.toContain('bin/gstack-upgrade');
-  }, 30_000);
+
+    // Regression: when origin/main's tip carries an annotated tag while origin/stable is older,
+    // fresh wrapper-6 clone must pass --no-tags and prune any non-kept tags before rewriting .git/shallow
+    // so git gc, git fsck, git fetch origin main, and subsequent upgrades stay valid.
+    const fTagged = fixture({ cloneAt: 'B', stable: 'B' });
+    const seedTagged = path.join(fTagged.host.base, 'seed');
+    write(path.join(seedTagged, 'VERSION'), '1.0.3\n');
+    spawnSync('git', ['commit', '-qam', 'D-tagged-main'], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    const dTagged = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seedTagged, encoding: 'utf8', env: fTagged.host.env, timeout: 30_000 }).stdout.trim();
+    spawnSync('git', ['tag', '-a', 'v1.0.3', dTagged, '-m', 'pre-cut tag on main'], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    spawnSync('git', ['push', '-q', fTagged.bare, 'main', 'refs/tags/v1.0.3'], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    fs.rmSync(fTagged.root, { recursive: true, force: true });
+    const rTagged = fTagged.run(['--for', 'autoplan']);
+    expect(rTagged.status, rTagged.stdout + rTagged.stderr).toBe(0);
+    expect(fTagged.git(['rev-parse', 'HEAD'])).toBe(fTagged.b);
+    const fsckTagged = spawnSync('git', ['-C', fTagged.root, 'fsck', '--strict'], { encoding: 'utf8', env: fTagged.host.env, timeout: 30_000 });
+    expect(fsckTagged.status, fsckTagged.stdout + fsckTagged.stderr).toBe(0);
+    const fetchMainTagged = spawnSync('git', ['-C', fTagged.root, 'fetch', '-q', 'origin', 'main'], { encoding: 'utf8', env: fTagged.host.env, timeout: 30_000 });
+    expect(fetchMainTagged.status, fetchMainTagged.stdout + fetchMainTagged.stderr).toBe(0);
+    spawnSync('git', ['push', '-q', fTagged.bare, `${dTagged}:refs/heads/stable`], { cwd: seedTagged, env: fTagged.host.env, timeout: 30_000 });
+    const upTagged = fTagged.run(['--for', 'autoplan']);
+    expect(upTagged.status, upTagged.stdout + upTagged.stderr).toBe(0);
+    expect(fTagged.git(['rev-parse', 'HEAD'])).toBe(dTagged);
+
+    // Regression: gitShim must not infinitely recurse when the inherited git on PATH is itself a PATH-delegating wrapper.
+    const realGitBin = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: f.host.env, timeout: 10_000 }).stdout.trim();
+    const outerWrapDir = path.join(f.host.base, 'outer-git-wrap');
+    write(path.join(outerWrapDir, 'git'), [
+      '#!/usr/bin/env bash',
+      '_next_path=' + JSON.stringify(f.host.env.PATH),
+      '_own=' + JSON.stringify(outerWrapDir),
+      '_stripped=":$PATH:"',
+      '_stripped="${_stripped//:$_own:/:}"',
+      '_stripped="${_stripped#:}"',
+      '_stripped="${_stripped%:}"',
+      'PATH="${_stripped:-$_next_path}" exec git "$@"',
+    ].join('\n') + '\n', 0o755);
+    expect(realGitBin.length).toBeGreaterThan(0);
+    const wrappedHost: CapyHost = { ...f.host, env: { ...f.host.env, PATH: [outerWrapDir, f.host.env.PATH].join(path.delimiter) } };
+    const shimmedPath = gitShim(wrappedHost, {});
+    const gv = spawnSync('git', ['--version'], { encoding: 'utf8', env: { ...wrappedHost.env, PATH: shimmedPath }, timeout: 5_000 });
+    expect(gv.status, gv.stdout + gv.stderr).toBe(0);
+    expect(gv.stdout).toContain('git version');
+  }, 60_000);
 
   // Value: protects=SWITCH=1 unreasoned-pin override captures OLD/OLD_HEAD before switching onto an already up-to-date local main, so it still emits
   // PIN_UNREASONED, SELF_UPGRADE: done, exports GSTACK_CAPY_UPGRADED_FROM, and clears GSTACK_CAPY_STALE on re-exec;
@@ -879,18 +954,19 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
     const dMain = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: seedR, encoding: 'utf8', env: fr.host.env, timeout: 30_000 }).stdout.trim();
     spawnSync('git', ['push', '-q', fr.bare, 'main'], { cwd: seedR, env: fr.host.env, timeout: 30_000 });
 
-    const realGit = spawnSync('which', ['git'], { encoding: 'utf8', timeout: 10_000 }).stdout.trim();
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: fr.host.env, timeout: 10_000 }).stdout.trim();
     const shimDir = path.join(fr.host.base, 'race-git-bin');
     const raceMarker = path.join(fr.host.base, 'race-triggered');
+    const basePath = JSON.stringify(fr.host.env.PATH);
     write(path.join(shimDir, 'git'), [
       '#!/usr/bin/env bash',
-      `"${realGit}" "$@"`,
+      `PATH=${basePath} "${realGit}" "$@"`,
       'rc=$?',
       // Trigger once inside bin/gstack-upgrade (after install.sh has already finished its own stable fetch and handed off to the session).
       `if [ "$rc" -eq 0 ] && [ ! -f "${raceMarker}" ] && [ "\${GSTACK_CAPY_LOCK_HELD:-}" = 1 ]; then`,
       '  case " $* " in *" fetch "*" origin stable "*)',
       `    : > "${raceMarker}"`,
-      `    "${realGit}" -C "${fr.root}" fetch --quiet origin main 2>/dev/null || true`,
+      `    PATH=${basePath} "${realGit}" -C "${fr.root}" fetch --quiet origin main 2>/dev/null || true`,
       '  ;; esac',
       'fi',
       'exit $rc',
@@ -1161,12 +1237,37 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
       g(['push', '-q', bare, 'main', `${aSha}:refs/heads/stable`], seed);
 
       const env = { ...host.env, GSTACK_CAPY_ROOT: root, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: log };
+      // --check on default stable fallback keeps bash install.sh bare (does not nudge caller to override to main permanently).
+      const chkFallback = spawnSync('bash', [BOOT, '--check', '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env, timeout: 30_000 });
+      expect(chkFallback.status, chkFallback.stdout + chkFallback.stderr).toBe(0);
+      expect(chkFallback.stdout).toContain(`fix: bash ${BOOT} --for autoplan (fast-forwards)`);
+      expect(chkFallback.stdout).not.toContain(`GSTACK_UPDATE_CHANNEL=main bash ${BOOT}`);
+
       const up = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env, timeout: 60_000 });
       expect(up.status, up.stdout + up.stderr).toBe(0);
       expect(up.stdout).toContain('channel stable is at 1.0.0, below the supported minimum 1.0.1; following main');
       expect(up.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
       expect(g(['rev-parse', 'HEAD'], root)).toBe(cSha);
-    }, 30_000);
+
+      // Regression: a shallow --depth 1 pre-v6 checkout already at origin/main when origin/stable is below remote_min
+      // must NOT see FETCH_HEAD poisoned with older origin/stable (no backwards behind= and no no-op SELF_UPGRADE: done).
+      const rootAtMain = path.join(host.base, 'gstack-at-main');
+      write(path.join(seed, 'VERSION'), '1.0.3\n');
+      write(path.join(seed, 'bin/gstack-capy-session'), LEGACY_SESSION_PRE_V6, 0o755);
+      g(['commit', '-qam', 'D-legacy-at-main'], seed);
+      const dSha = g(['rev-parse', 'HEAD'], seed);
+      g(['push', '-q', bare, 'main'], seed);
+      g(['clone', '-q', '--single-branch', '--depth', '1', `file://${bare}`, rootAtMain], host.base);
+      const envAtMain = { ...host.env, GSTACK_CAPY_ROOT: rootAtMain, GSTACK_CAPY_REPO: `file://${bare}`, WRAP_LOG: path.join(host.base, 'wrap-main.log') };
+      const chkAtMain = spawnSync('bash', [BOOT, '--check', '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env: envAtMain, timeout: 30_000 });
+      expect(chkAtMain.status, chkAtMain.stdout + chkAtMain.stderr).toBe(0);
+      expect(chkAtMain.stdout).not.toContain('behind origin/');
+      const instAtMain = spawnSync('bash', [BOOT, '--for', 'autoplan'], { cwd: host.home, encoding: 'utf8', env: envAtMain, timeout: 30_000 });
+      expect(instAtMain.status, instAtMain.stdout + instAtMain.stderr).toBe(0);
+      expect(instAtMain.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+      expect(instAtMain.stdout).not.toContain('SELF_UPGRADE: done');
+      expect(g(['rev-parse', 'HEAD'], rootAtMain)).toBe(dSha);
+    }, 60_000);
   });
 
   // Cross-version matrix: old wrapper (v3-v5) x new bin/gstack-capy-session

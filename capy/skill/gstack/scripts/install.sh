@@ -109,11 +109,21 @@ support_get() { printf '%s\n' "$1" | sed -n "s/^$2=\([0-9][0-9.]*\)[[:space:]]*\
 # channel_stable ROOT MIN [FETCH_FLAG] — true, with origin's stable commit in $stable_sha, when
 # GSTACK_UPDATE_CHANNEL=stable and origin's stable exists and meets MIN; says why not otherwise.
 # FETCH_FLAG is --depth=1 for a fresh clone only (never --depth into an existing checkout).
+# prune_shallow_tags ROOT KEEP_SHA — remove any local tag whose peeled commit
+# is not KEEP_SHA before narrowing .git/shallow so git gc never hits a dangling
+# shallow parent from an auto-fetched tag on origin/main.
+prune_shallow_tags() {
+  local _ref _peeled
+  while IFS=' ' read -r _ref _peeled; do
+    [ -n "$_ref" ] || continue
+    [ "$_peeled" = "$2" ] || git -C "$1" update-ref -d "$_ref" 2>/dev/null || true
+  done < <(git -C "$1" for-each-ref --format='%(refname) %(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)' 'refs/tags/*' 2>/dev/null)
+}
 channel_stable() {
   local ver
   stable_below_min=""
   [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] || return 1
-  if ! bounded git -C "$1" fetch --quiet ${3:+"$3"} origin stable 2>/dev/null; then
+  if ! bounded git -C "$1" fetch --no-tags --quiet ${3:+"$3"} origin stable 2>/dev/null; then
     echo "gstack-capy-skill: channel stable, but origin has no stable branch yet (or the fetch failed); following main"
     return 1
   fi
@@ -142,11 +152,11 @@ if [ ! -f "$root/setup" ]; then
     exit 3
   fi
   if [ -n "$revision" ]; then
-    git clone --quiet --single-branch --depth 1 --branch "$revision" "$repo" "$root" 2>/dev/null \
+    git clone --quiet --single-branch --no-tags --depth 1 --branch "$revision" "$repo" "$root" 2>/dev/null \
       || { git clone --quiet "$repo" "$root" && git -C "$root" checkout --quiet "$revision"; } \
       || { echo "gstack: fail installer — could not clone $repo at $revision; fix: check the revision and network, then $fix_cmd"; exit 1; }
   else
-    git clone --quiet --single-branch --depth 1 "$repo" "$root" \
+    git clone --quiet --single-branch --no-tags --depth 1 "$repo" "$root" \
       || { echo "gstack: fail installer — could not clone $repo; fix: check network access, then $fix_cmd"; exit 1; }
   fi
   remote_min=$(support_get "$(cat "$root/capy/support.env" 2>/dev/null)" GSTACK_MIN_REVISION)
@@ -164,7 +174,8 @@ if [ ! -f "$root/setup" ]; then
       if [ -n "$git_dir" ]; then
         git -C "$root" update-ref "refs/remotes/origin/${default:-main}" "$stable_sha" 2>/dev/null || true
         git -C "$root" reflog expire --expire=now --all 2>/dev/null || true
-        printf '%s\n' "$stable_sha" > "$git_dir/shallow"
+        prune_shallow_tags "$root" "$stable_sha"
+        [ -f "$git_dir/shallow" ] && printf '%s\n' "$stable_sha" > "$git_dir/shallow"
         git -C "$root" gc --prune=now --quiet 2>/dev/null || true
       fi
       remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
@@ -177,7 +188,8 @@ if [ ! -f "$root/setup" ]; then
       if [ -n "$git_dir" ]; then
         rm -f "$git_dir/FETCH_HEAD" 2>/dev/null || true
         if [ -n "$stable_below_min" ] && [ -n "$target_sha" ]; then
-          printf '%s\n' "$target_sha" > "$git_dir/shallow"
+          prune_shallow_tags "$root" "$target_sha"
+          [ -f "$git_dir/shallow" ] && printf '%s\n' "$target_sha" > "$git_dir/shallow"
           git -C "$root" gc --prune=now --quiet 2>/dev/null || true
         fi
       fi
@@ -272,7 +284,9 @@ fi
 # branch), and prints bare bin/gstack-upgrade / bash install.sh fixes without a
 # channel prefix. Keep FETCH_HEAD clean and qualify emitted fixes for it so a
 # fresh shell stays on the selected channel even with conflicting config.yaml.
+orig_channel="$GSTACK_UPDATE_CHANNEL"
 legacy_fix_ch=""
+legacy_session_ch=""
 if ! grep -q 'GSTACK_CAPY_TARGET_SHA' "$session" 2>/dev/null; then
   git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
   if [ -n "${GSTACK_CAPY_CLONED:-}" ]; then
@@ -288,17 +302,17 @@ if ! grep -q 'GSTACK_CAPY_TARGET_SHA' "$session" 2>/dev/null; then
            && case "$installed" in ''|*[!0-9.]*) false ;; esac \
            && case "$remote_version" in ''|*[!0-9.]*) false ;; esac \
            && ! below "$installed" "$remote_version"; }; then
-      [ "$target_branch" = stable ] && [ -n "$git_dir" ] && rm -f "$git_dir/FETCH_HEAD" 2>/dev/null || true
-    elif [ "$GSTACK_UPDATE_CHANNEL" = stable ]; then
+      [ -n "$git_dir" ] && rm -f "$git_dir/FETCH_HEAD" 2>/dev/null || true
+    elif [ "$orig_channel" = stable ]; then
       if [ -n "$git_dir" ]; then
         origin_url=$(git -C "$root" remote get-url origin 2>/dev/null || echo "$repo")
         tmp_fh=$(mktemp "$git_dir/.gstack-fetch-head.XXXXXX" 2>/dev/null || true)
         [ -n "$tmp_fh" ] && { printf "%s\t\tbranch '%s' of %s\n" "$target_sha" "${default:-main}" "$origin_url" > "$tmp_fh" && mv -f "$tmp_fh" "$git_dir/FETCH_HEAD" 2>/dev/null || rm -f "$tmp_fh"; }
       fi
-      [ "$target_branch" != stable ] && export GSTACK_UPDATE_CHANNEL=main
+      [ "$target_branch" != stable ] && [ "$check" -eq 0 ] && legacy_session_ch=main
     fi
   fi
-  if [ "$GSTACK_UPDATE_CHANNEL" = main ] || [ -n "$stable_below_min" ]; then
+  if [ "$orig_channel" = main ] || [ -n "$stable_below_min" ]; then
     legacy_fix_ch=main
   elif [ "$target_branch" = stable ]; then
     legacy_fix_ch=stable
@@ -317,7 +331,7 @@ legacy_rewrite() {
     case "$_line" in
       *"re-run $_upg"*) _line="${_line//"re-run $_upg"/"re-run GSTACK_UPDATE_CHANNEL=$_ch $_upg"}" ;;
     esac
-    if [ "$GSTACK_UPDATE_CHANNEL" = main ]; then
+    if [ "$orig_channel" = main ]; then
       case "$_line" in
         *"fix: bash $self"*) _line="${_line//"fix: bash $self"/"fix: GSTACK_UPDATE_CHANNEL=main bash $self"}" ;;
       esac
@@ -338,6 +352,8 @@ if [ -n "$remote_version" ]; then export GSTACK_CAPY_REMOTE_VERSION="$remote_ver
 if [ -n "$legacy_fix_ch" ]; then
   if [ "$check" -eq 1 ]; then
     "$session" --check --root "$root" ${args[@]+"${args[@]}"} | legacy_rewrite "$legacy_fix_ch"
+  elif [ -n "$legacy_session_ch" ]; then
+    GSTACK_UPDATE_CHANNEL="$legacy_session_ch" "$session" --root "$root" ${args[@]+"${args[@]}"} | legacy_rewrite "$legacy_fix_ch"
   else
     "$session" --root "$root" ${args[@]+"${args[@]}"} | legacy_rewrite "$legacy_fix_ch"
   fi

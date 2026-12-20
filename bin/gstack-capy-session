@@ -199,22 +199,24 @@ if [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ] && [ "${GSTACK_CAPY_
       _st_ls=$(_receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" _bounded_git git -C "$ROOT" ls-remote origin refs/heads/stable 2>/dev/null); _st_rc=$?
       _st_sha=$(printf '%s\n' "$_st_ls" | awk '$2 == "refs/heads/stable" { print $1; exit }')
       if [ "$_st_rc" -ne 0 ]; then
+        echo "gstack-capy-session: fetching origin/stable failed; checking the local install against the minimum only"
         TARGET_REF=""
         TARGET_BRANCH=""
         unset GSTACK_CAPY_REMOTE_VERSION
       elif [ -n "$_st_sha" ]; then
         if _receipted_git open gstack-capy-session "${_st_host:-unknown}" gstack-self-update-pull "Capy session reconciling origin/stable" _bounded_git git -C "$ROOT" fetch --quiet origin stable 2>/dev/null && git -C "$ROOT" cat-file -e "$_st_sha^{commit}" 2>/dev/null; then
           _st_ver=$(git -C "$ROOT" show "$_st_sha:VERSION" 2>/dev/null | head -1)
-          if [ -z "$_st_ver" ] || ver_le "$GSTACK_CAPY_REMOTE_MIN" "$_st_ver"; then
+          if [ -n "$_st_ver" ] && ver_le "$GSTACK_CAPY_REMOTE_MIN" "$_st_ver"; then
             TARGET_REF="$_st_sha"
             TARGET_BRANCH="stable"
-            [ -n "$_st_ver" ] && export GSTACK_CAPY_REMOTE_VERSION="$_st_ver"
+            export GSTACK_CAPY_REMOTE_VERSION="$_st_ver"
           else
             STABLE_BELOW_MIN=1
             TARGET_REF="$_fh_sha"
             TARGET_BRANCH="${DEFAULT_BRANCH:-main}"
           fi
         else
+          echo "gstack-capy-session: fetching origin/stable failed; checking the local install against the minimum only"
           TARGET_REF=""
           TARGET_BRANCH=""
           unset GSTACK_CAPY_REMOTE_VERSION
@@ -251,7 +253,8 @@ elif [ -n "$STABLE_BELOW_MIN" ]; then
   UPGRADE_FORCE_FIX="GSTACK_UPDATE_CHANNEL=main GSTACK_UPGRADE_FORCE=1 $ROOT/bin/gstack-upgrade"
 fi
 # A failed fetch empties FETCH_HEAD and resets its mtime, so a successful one leaves its own stamp.
-if [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ] && [ -n "$GIT_DIR_ABS" ]; then
+if [ -n "${GSTACK_CAPY_REMOTE_MIN:-}" ] && [ "$GSTACK_CAPY_REMOTE_MIN" != unknown ] && [ -n "$GIT_DIR_ABS" ] \
+   && { [ -n "$TARGET_REF" ] || [ -n "${GSTACK_CAPY_CLONED:-}" ]; }; then
   : > "$GIT_DIR_ABS/gstack-last-fetch" 2>/dev/null || true
 fi
 if [ "${GSTACK_CAPY_REMOTE_MIN:-}" = unknown ] && [ "$SKILL" != none ]; then
@@ -385,6 +388,7 @@ elif [ "${GSTACK_CAPY_SELF_UPGRADED:-}" != 1 ]; then
   if [ "${GSTACK_CAPY_SELF_UPGRADE:-}" = off ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_SELF_UPGRADE
   elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ] && [ -z "$UNREASONED" ]; then disabled GSTACK_CAPY_AUTO_UPGRADE
   elif [ -z "${GSTACK_CAPY_REMOTE_MIN:-}" ] || [ "$GSTACK_CAPY_REMOTE_MIN" = unknown ]; then echo "SELF_UPGRADE: none (remote minimum unknown)"
+  elif [ -z "$TARGET_REF" ] && [ -z "${GSTACK_CAPY_CLONED:-}" ]; then echo "SELF_UPGRADE: none (origin/stable fetch failed)"
   elif ! behind; then echo "SELF_UPGRADE: none (current)"
   elif gstack_doctor_install_profile "$SKILL"; then
     REASON="$SKILL never self-upgrades a shared checkout; fix: $UPGRADE_FORCE_FIX when no other session uses this checkout (UPGRADE_SKIPPED)"

@@ -337,7 +337,7 @@ if [ "$ROUTER_RENDERED" -eq 1 ]; then
 fi
 git -C "$ROOT" merge --ff-only -q "$INCOMING" 2>/dev/null || {
   [ "$ROUTER_RENDERED" -eq 0 ] || ! git -C "$ROOT" diff --quiet -- SKILL.md || render_router "$ROOT/SKILL.md"
-  refuse "git merge --ff-only $INCOMING failed" "git -C $ROOT status, then re-run"
+  refuse "git merge --ff-only FETCH_HEAD failed" "git -C $ROOT status, then re-run"
 }
 if [ "$ROUTER_RENDERED" -eq 1 ] && ! render_router "$ROOT/SKILL.md"; then
   printf '%s\n' "$INSTALLED" > "$PENDING"
