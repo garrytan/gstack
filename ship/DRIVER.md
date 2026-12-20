@@ -49,7 +49,7 @@ Auto-escalate (opt-in, default off): `gstack-models classify --git-diff --base o
 Greptile. Then `gstack-ship-preflight --audit --base <base> --out <run dir>` writes the diff once
 (`CONTEXT:`) and the TODOS.md items on touched paths (`TODOS:`); prints the coverage map,
 plan candidates and `READER: coverage=<needed|none> plan=<needed|none>`; Phase 3 never runs the coverage reader; the plan reader only on `plan=needed`.
-A plan agreed only in conversation reads `plan=none`: write `.gstack/plans/<branch>.md` before `--audit`.
+A plan agreed only in conversation reads `plan=none`: before `--audit`, write it to `.gstack/plans/<branch>.md` naming the branch.
 Never read TODOS.md or the full diff into the parent. A `PERSIST:` hint never replaces Step 9.
 
 ## 3. Audits and review: Steps 7, 8, 9, 9.1, 9.2, 9.2.1
