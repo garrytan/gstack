@@ -1810,11 +1810,26 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
       expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...cleanRows, derivedSiblingWithInline], open }), 'derived sibling ' + label).toEqual([]);
       expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...cleanRows, derivedSiblingWithInline], open }), 'trailer derived sibling ' + label).toEqual([]);
     }
-    // End-to-end through gstack-review-log --findings + gstack-review-read with inline status:'resolved'
-    logDerived('adversarial-review', {
+    // Write-time contract: gstack-review-log refuses hybrid --findings + inline findings and preserves the start token
+    const hybridStart = ok(g.run('gstack-review-log', ['--start', 'adversarial-review'])).trim();
+    const hybridRes = g.run('gstack-review-log', ['--findings', cleanFile, JSON.stringify({
+      skill: 'adversarial-review', timestamp: new Date().toISOString(), via: 'ship', review_scope: 'frozen',
       source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true,
       findings: [{ fingerprint: 'src/x.ts:10:security', severity: 'CRITICAL', blocking: true, status: 'resolved' }],
-    });
+    }), '--finish', hybridStart]);
+    expect(hybridRes.status).toBe(1);
+    expect(hybridRes.stderr).toContain('REVIEW_HYBRID_FINDINGS_REFUSED');
+    // Legacy hybrid row already on disk still fails closed end-to-end through gstack-review-read
+    const logDir = path.join(g.f.state, 'projects');
+    const slugDir = fs.readdirSync(logDir)[0]!;
+    const logFile = fs.readdirSync(path.join(logDir, slugDir)).find(f => f.endsWith('-reviews.jsonl'))!;
+    fs.appendFileSync(path.join(logDir, slugDir, logFile), JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', status: 'clean', status_source: 'derived', findings_file: cleanFile,
+      unresolved: 0, issues_found: 1, critical_gaps: 0, findings_total: 1, findings_open: 0, findings_resolved: 1,
+      commit_full: fixHead, tree: pass2.tree, completed: true, timestamp: new Date(Date.now() + 1000).toISOString(),
+      source: 'outside-voice', phase: 'adversarial', gate: 'informational',
+      findings: [{ fingerprint: 'src/x.ts:10:security', severity: 'CRITICAL', blocking: true, status: 'resolved' }],
+    }) + '\n');
     const endToEndRows = rowsOf(g);
     expect(clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: endToEndRows, open })).toEqual([]);
     expect(clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: endToEndRows, open })).toEqual([]);
@@ -1865,7 +1880,9 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
     expect(hydrated.status_source).toBe('derived');
     expect(hydrated.findings_from).toBe(hydrated.findings_file);
     expect(Array.isArray(hydrated.findings) && hydrated.findings.length === 2).toBe(true);
-    expect(hydrated.findings.every((f: Record<string, unknown>) => f.disposition === undefined)).toBe(true);
+    // gstack-review-read preserves semantic finding dispositions ('fixed', 'open') while stripping forged approval IDs
+    expect(hydrated.findings[0].disposition).toBe('fixed');
+    expect(hydrated.findings[1].disposition).toBe('open');
 
     expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsAfter, open }))).toEqual([
       { id: ID, commit: fixHead, review: fixHead },

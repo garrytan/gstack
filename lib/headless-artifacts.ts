@@ -632,19 +632,20 @@ export interface DerivedReviewStatus {
   findings_total: number; findings_open: number; findings_resolved: number;
 }
 export function isOpenFinding(row: Record<string, unknown>): boolean {
-  if (row.action === 'open') return true;
+  if (row.action === 'open' || row.reopened === true || row.is_regression === true) return true;
   if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
   if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
   return isOpenByAction(row);
 }
-/** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
+/** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL or gate-tagged (review policy's floor). */
 export function isOpenByAction(row: Record<string, unknown>): boolean {
   if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
-  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
+  const isGate = row.gate === true || (typeof row.gate === 'string' && row.gate.trim().length > 0) || (typeof row.gate_id === 'string' && row.gate_id.trim().length > 0);
+  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row) || isGate;
   return true;
 }
 export function isCriticalFinding(row: Record<string, unknown>): boolean {
-  return typeof row.severity === 'string' && row.severity.toLowerCase() === 'critical';
+  return typeof row.severity === 'string' && /^(?:critical|p0)$/i.test(row.severity.trim().replace(/^\[|\]$/g, ''));
 }
 /** `clean` only when no finding is open; counts are over the whole file. */
 export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedReviewStatus {

@@ -75,10 +75,16 @@ describe('GST-3075: the receipt counts the voices\' blockers and refuses one sti
     expect(extractReceipt(w.out).receipt).toMatchObject({ review_loop: { blocking_found: 1, fixed: 1 } });
   });
 
-  test('a voice row is never a pass or a round, a deferred or gate finding is not open, and an owner ruling closes one', () => {
-    const s = summarizeReviewLoop([review(0, 1, []), voices(20, [blocker, { fingerprint: 'a.ts:1:gate', severity: 'CRITICAL', blocking: true, gate: 'RH1', action: 'open' }]), { skill: 'review-late-defer', via: 'ship', timestamp: at(30), findings: [{ ...blocker, action: 'deferred' }] }], SINCE);
-    expect(s).toMatchObject({ passes: 1, rounds: 1, blocking_found: 2, deferred: 1 });
-    expect(s.open).toBeUndefined();
+  test('a voice row is never a pass or a round, unverified deferred and open gate findings stay open while verified outside-diff defer and verified gate disposition close, and an owner ruling closes one', () => {
+    const sUnverified = summarizeReviewLoop([review(0, 1, []), voices(20, [blocker, { fingerprint: 'a.ts:1:gate', severity: 'CRITICAL', blocking: true, gate: 'RH1', action: 'open' }]), { skill: 'review-late-defer', via: 'ship', timestamp: at(30), findings: [{ ...blocker, action: 'deferred' }] }], SINCE);
+    expect(sUnverified).toMatchObject({ passes: 1, rounds: 1, blocking_found: 2, deferred: 1, open: [FP, 'a.ts:1:gate'] });
+    const sVerified = summarizeReviewLoop([
+      review(0, 1, []),
+      { ...voices(20, [blocker, { fingerprint: 'a.ts:1:gate', severity: 'CRITICAL', blocking: true, gate: 'RH1', action: 'kept', disposition: 'a-111111111111' }]), gate_dispositions: ['a-111111111111'] },
+      { skill: 'review-late-defer', via: 'ship', timestamp: at(30), findings: [{ ...blocker, locus: 'outside', scope: 'defer', action: 'deferred' }] },
+    ], SINCE, [], [], [], { outsideDiff: () => true });
+    expect(sVerified).toMatchObject({ passes: 1, rounds: 1, blocking_found: 2, deferred: 1 });
+    expect(sVerified.open).toBeUndefined();
     expect(unruledOpenBlockers({ open: [FP, 'p3/outside-voice#2'] }, [{ finding: FP }])).toEqual(['p3/outside-voice#2']);
     expect(unruledOpenBlockers({ passes: 1 }, [])).toEqual([]);
   });

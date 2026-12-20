@@ -323,7 +323,7 @@ function main(): number {
   const needsNativeVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'adversarial-native') && !taskContinuity.carried_history?.native_voice_covered);
   const needsOutsideVoice = Boolean(taskContinuity?.status === 'verified_unchanged' && plan.dispatches.some(d => d.role === 'outside-voice') && !taskContinuity.carried_history?.outside_voice_covered);
   const predNeedsVoices = needsNativeVoice || needsOutsideVoice;
-  const branchCleanForReuse = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && branchSummary.evidence.valid)) && !has('--blocking-open');
+  const branchCleanForReuse = (!branchSummary || (branchSummary.unresolved_blockers.length === 0 && !branchSummary.unlocated_blocking && branchSummary.evidence.valid)) && !has('--blocking-open');
   if (
     taskContinuity?.status === 'verified_unchanged'
     && taskContinuity.decision.review_action === 'reuse_verified_review'
@@ -362,7 +362,19 @@ function main(): number {
   const hasPrHistory = priorRounds > 0 || priorFull > 0;
   const persistedStateCheck = branchSummary ? isPersistedRollbackActive(process.env, branchSummary.slug, branchSummary.branch) : null;
   const predRollbackActive = branchSummary?.task_continuity?.carried_history?.persisted_convergence_rollback === true;
-  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
+  if (
+    plan.next.step === 'done' && !postReview && !ruledAll
+    && branchSummary && branchSummary.unresolved_blockers.length > 0 && !branchSummary.unlocated_blocking
+    && branchSummary.rounds < branchSummary.cap && !branchSummary.revision.dirty
+    && !branchSummary.records.some(r =>
+      isAuthoritativeForChannel(r, process.env)
+      && (r.head.toLowerCase() === head.toLowerCase() || (branchSummary.revision.tree && r.tree === branchSummary.revision.tree))
+      && (r.blocking_open?.length ?? 0) > 0,
+    )
+  ) {
+    plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, fixedBlocking: true } });
+  }
+  const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unresolved_blockers.length > 0 || branchSummary.unlocated_blocking || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
   if (hasBranchState) {
     branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
     if (branchGate && !branchGate.allowed) {

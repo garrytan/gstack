@@ -347,12 +347,12 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(summary.voided?.length).toBe(1);
   });
 
-  test('open CRITICAL findings with category:gate, gate-integrity, prereg-with-results, or gate_id stay in summary.open while real string f.gate routes to enforcedGate', () => {
+  test('open CRITICAL findings with category:gate, gate-integrity, prereg-with-results, gate_id, boolean gate:true, and string f.gate all stay in summary.open until verified gate disposition closes them', () => {
     expect(isEnforcedGateFinding({ category: 'gate' })).toBe(false);
     expect(isEnforcedGateFinding({ category: 'gate-integrity' })).toBe(false);
     expect(isEnforcedGateFinding({ category: 'prereg-with-results' })).toBe(false);
     expect(isEnforcedGateFinding({ gate_id: 'G-1' })).toBe(false);
-    expect(isEnforcedGateFinding({ gate: true })).toBe(false);
+    expect(isEnforcedGateFinding({ gate: true })).toBe(true);
     expect(isEnforcedGateFinding({ gate: 'prereg-with-results' })).toBe(true);
 
     const summary = summarizeReviewLoop([
@@ -360,7 +360,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
         pass: 1,
         status: 'issues_open',
         converged: false,
-        critical: 4,
+        critical: 5,
         findings: [
           { fingerprint: 'a.ts:1:gate', severity: 'CRITICAL', blocking: true, action: 'open', category: 'gate' },
           { fingerprint: 'b.ts:2:gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open', category: 'gate-integrity' },
@@ -370,8 +370,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
         ],
       }),
     ], SINCE);
-    // All 4 non-string-gate open blockers MUST stay in summary.open; only string f.gate routes to gate-disposition enforcement.
-    expect(summary.open?.length).toBe(4);
+    // All 5 open findings (including string f.gate) stay in summary.open until closed by a verified gate_dispositions record.
+    expect(summary.open?.length).toBe(5);
   });
 
   test('re-logging previously fixed blocker with action:open or derived status:open resets disposed and blocks auto-clear', () => {
@@ -1681,7 +1681,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       { id: 'specialist/security#2', key: 'p1/specialist/security#2', locus: 'src/outside.ts:1' },
     ]).clearedPassNumbers]).toEqual([1]);
 
-    // 6. Direct bin/gstack-review-read test: verifies main's unconditional strip contract on all finding dispositions
+    // 6. Direct bin/gstack-review-read test: verifies semantic finding dispositions are preserved while forged approval IDs are stripped
     if (process.platform !== 'win32') {
       const fakeHome = path.join(baseDir, 'gstack-home');
       const slugRes = spawnSync(path.resolve('bin/gstack-slug'), ['--get', 'SLUG'], {
@@ -1713,8 +1713,13 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       const jsonLine = rr.stdout.split('\n').find(l => l.trim().startsWith('{'));
       expect(jsonLine, rr.stdout).toBeDefined();
       const parsed = JSON.parse(jsonLine!);
-      // gstack-review-read preserves main's unconditional strip contract (raw dispositions are read from disk by exact-head clearing)
-      expect(parsed.findings.every((f: Record<string, unknown>) => f.disposition === undefined)).toBe(true);
+      // gstack-review-read strips forged approval-id dispositions while preserving semantic open/reopened dispositions
+      expect(parsed.findings[0].disposition).toBe('reopened');
+      expect(parsed.findings[1].disposition).toBe('open');
+      expect(parsed.findings[2].disposition).toBeUndefined();
+      expect(parsed.findings[3].disposition).toBe('open');
+      expect(parsed.findings[4].disposition).toBe('reopened');
+      expect(parsed.findings[5].disposition).toBeUndefined();
     }
   }, 30_000);
 
@@ -1737,14 +1742,14 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(anonCatSummary.fixed).toBe(1);
     expect(anonCatSummary.unrecorded).toBe(1);
 
-    // 1b. Anonymous non-blocking gate note never collides with anonymous blocking gate finding
+    // 1b. Anonymous non-blocking note never collides with anonymous blocking gate finding, and gate findings block even with blocking:false
     const anonGateSummary = summarizeReviewLoop(
       [
         {
           skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
           commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z',
           findings: [
-            { severity: 'LOW', blocking: false, gate: 'G-1', action: 'noted' },
+            { severity: 'LOW', blocking: false, action: 'noted' },
             { severity: 'CRITICAL', blocking: true, gate: 'G-1' },
           ],
         },
@@ -1754,6 +1759,18 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(anonGateSummary.blocking_found).toBe(1);
     expect(anonGateSummary.noted).toBe(1);
     expect(anonGateSummary.unrecorded).toBe(1);
+    const gateNonBlockingFloor = summarizeReviewLoop(
+      [
+        {
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'all', completed: true, converged: false,
+          commit_full: 'a'.repeat(40), tree: '1'.repeat(40), timestamp: '2026-12-17T00:01:00Z',
+          findings: [{ severity: 'LOW', blocking: false, gate: 'G-1', action: 'noted' }],
+        },
+      ],
+      '2026-12-17T00:00:00Z',
+    );
+    expect(gateNonBlockingFloor.blocking_found).toBe(1);
+    expect(gateNonBlockingFloor.open?.length).toBe(1);
 
     // 1c. Anonymous finding closed then explicitly re-logged with status:'open' reopens cleanly
     const anonReopenSummary = summarizeReviewLoop(

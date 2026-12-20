@@ -351,7 +351,7 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
         { fingerprint: 'src/a.ts:10:interaction-states', severity: 'CRITICAL', action: 'auto-fixed', blocking: true, raised_by: 'specialist', ledger_id: 'p1/specialist-batched#1' },
       ], { pass: 1, commit: '1111111' }),
       row('review', 20, [
-        { fingerprint: 'src/c.ts:30:outside', severity: 'CRITICAL', action: 'deferred', blocking: true, raised_by: 'outside-voice', ledger_id: 'p2/outside-voice#1' },
+        { fingerprint: 'src/c.ts:30:outside', severity: 'CRITICAL', locus: 'outside', scope: 'defer', action: 'deferred', blocking: true, raised_by: 'outside-voice', ledger_id: 'p2/outside-voice#1' },
         { fingerprint: 'src/d.ts:40:style', severity: 'INFORMATIONAL', action: 'noted', blocking: false, raised_by: 'specialist', ledger_id: 'p2/specialist-batched#1' },
       ], { pass: 2, commit: '2222222' }),
       row('review', 40, [
@@ -369,7 +369,7 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
       { ...pass(19, ['p2/outside-voice#1', 'p2/specialist-batched#1']), name: 'p2', judged: true },
       { ...pass(39, ['p3/specialist-batched#1', 'p3/outside-voice#1']), name: 'p3', judged: true },
     ];
-    const s = summarizeReviewLoop(rows, SINCE, ledgers, passes);
+    const s = summarizeReviewLoop(rows, SINCE, ledgers, passes, [], { outsideDiff: p => p === 'src/c.ts' });
     expect({
       passes: s.passes,
       blocking_found: s.blocking_found,
@@ -674,8 +674,8 @@ describe('pass-scoped ledger_id validation and legacy collision handling', () =>
     const s = summarizeReviewLoop([
       row('review', 1, [], { pass: 1, commit: '1111111' }),
       row('adversarial-review', 12, [{ ...f, action: 'open' }], { pass: 1, commit: '1111111' }),
-      row('review', 20, [{ ...f, action: 'deferred', issue: 7 }], { pass: 1, commit: '2222222' }),
-    ], SINCE, [[], lv], [p1, voices]);
+      row('review', 20, [{ ...f, locus: 'outside', scope: 'defer', action: 'deferred', issue: 7 }], { pass: 1, commit: '2222222' }),
+    ], SINCE, [[], lv], [p1, voices], [], { outsideDiff: p => p === 'src/a.ts' });
     expect({ found: s.blocking_found, deferred: s.deferred, open: s.open, unbound: s.unbound, unrecorded: s.unrecorded }).toEqual({ found: 1, deferred: 1, open: undefined, unbound: undefined, unrecorded: undefined });
 
     // The readers of an open blocker agree with the summary on which rows hold it.

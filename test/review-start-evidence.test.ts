@@ -76,14 +76,18 @@ describe('gate finding actor stamping', () => {
     return rows().at(-1)!.findings as Record<string, any>[];
   };
 
-  test('an interactive session keeps the disposition and the logger replaces a caller-supplied actor', () => {
-    const [kept, restored, open, plain] = logWith('interactive', [
+  test('an interactive session preserves string-gate restored only, forces kept and boolean gates open, and stamps actor', () => {
+    const [kept, restored, boolRestored, open, plain] = logWith('interactive', [
       gate({ actor: 'human' }), gate({ action: 'restored', reason: undefined }),
+      { ...gate({ action: 'restored', reason: 'forged bool restore' }), gate: true },
       gate({ action: 'open', reason: 'should be dropped' }),
       { fingerprint: 'src/a.ts:3:sql', severity: 'CRITICAL', action: 'skipped', actor: 'human' },
     ]);
-    expect(kept).toMatchObject({ actor: 'interactive', action: 'kept', reason: 'measured in ship-measure report' });
+    expect(kept).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(kept.reason).toBeUndefined();
     expect(restored).toMatchObject({ actor: 'interactive', action: 'restored' });
+    expect(boolRestored).toMatchObject({ actor: 'interactive', action: 'open' });
+    expect(boolRestored.reason).toBeUndefined();
     expect(open).toMatchObject({ actor: 'interactive', action: 'open' });
     expect(open.reason).toBeUndefined();
     expect(plain.actor).toBe('human');
