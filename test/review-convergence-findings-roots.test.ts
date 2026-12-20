@@ -233,14 +233,31 @@ describe("shared write/read findings_file containment contract", () => {
         expect(resolveAuthoritativeRowFindings(derived, fx.stateRoot, fx.repoDir)).toEqual({ ok: true, findings: [] });
 
         const traversal = [fx.stateRunDir, "..", "..", "..", "..", "ship-96", "p2", "log-findings.jsonl"].join(path.sep);
-        const relEscape = path.relative(fx.repoDir, inState);
+        const relOutside = path.relative(fx.repoDir, outsideFile);
+        const relToState = path.relative(fx.repoDir, inState);
         const viaDirEscape = path.join(dirEscape, "escaped.jsonl");
+
+        // Relative CLI path resolving into stateRoot is persisted as absolute and readable at convergence
+        const derivedFromRel = deriveFromFindings({ skill: "review" }, relToState, "unattended", {
+          stateRoot: fx.stateRoot,
+          cwd: fx.repoDir,
+        });
+        expect(derivedFromRel.findings_file).toBe(inState);
+        expect(resolveAuthoritativeRowFindings(derivedFromRel, fx.stateRoot, fx.repoDir)).toEqual({ ok: true, findings: [] });
+        // Raw relative findings_file stored directly in a log row still stays restricted to cwd at read time
+        expect(
+          resolveAuthoritativeRowFindings(
+            { status: "clean", status_source: "derived", findings_file: relToState },
+            fx.stateRoot,
+            fx.repoDir,
+          ),
+        ).toEqual({ ok: false, reason: "findings_file_escapes_roots" });
 
         for (const [label, candidate, expectedReason] of [
           ["sibling ~/.capy/work", inSiblingCapy, "findings_file_escapes_roots"],
           ["outside file", outsideFile, "findings_file_escapes_roots"],
           [".. traversal out of stateRoot", traversal, "findings_file_escapes_roots"],
-          ["relative path escaping cwd", relEscape, "findings_file_escapes_roots"],
+          ["relative path escaping all allowed roots", relOutside, "findings_file_escapes_roots"],
           ["directory symlink escaping stateRoot", viaDirEscape, "findings_file_escapes_roots"],
           ["direct file symlink inside stateRoot", fileLink, "findings_file_symlink_or_oversize"],
         ] as const) {
@@ -524,6 +541,20 @@ describe("shared write/read findings_file containment contract", () => {
       expect(ship.directOk).toBe(true);
       expect(ship.evidenceValid).toBe(true);
       expect(ship.freshnessStatus).toBe("CURRENT");
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  test("--start refuses to provision through a symlinked review-runs parent and skips provisioning when GSTACK_REVIEW_DIR is outside provisionRoot", () => {
+    const fx = makeFixture("symlink-runs-parent");
+    try {
+      fs.symlinkSync(fx.outsideDir, path.join(fx.stateRoot, "review-runs"), "dir");
+      const res = fx.runRevLog(["--start", "review"]);
+      expect(res.status, res.stderr).toBe(0);
+      const token = res.stdout.trim();
+      expect(token).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      expect(fs.existsSync(path.join(fx.outsideDir, token))).toBe(false);
     } finally {
       fx.cleanup();
     }

@@ -288,7 +288,7 @@ export function captureReviewStart(skill: string, env = process.env, fixRange = 
   }), { mode: 0o600, flag: 'wx' });
   const explicitStateRoot = env.GSTACK_REVIEW_STATE_ROOT?.trim();
   const provisionRoot = explicitStateRoot || (resolveStateRoot(env) !== resolveStateRoot({}) ? resolveStateRoot(env) : '');
-  if (provisionRoot) {
+  if (provisionRoot && env.GSTACK_REVIEW_DIR && isPathContainedIn(provisionRoot, env.GSTACK_REVIEW_DIR)) {
     const runsParent = path.join(provisionRoot, 'review-runs');
     let safeRunsParent = true;
     try { safeRunsParent = !lstatSync(runsParent).isSymbolicLink(); } catch { /* ENOENT is expected on first run */ }
@@ -375,7 +375,9 @@ export function deriveFromFindings(
 ): Record<string, any> {
   const stateRoot = opts?.stateRoot ?? resolveStateRoot(process.env);
   const cwd = opts?.cwd ?? process.cwd();
-  const checked = validateAuthoritativeFindingsPath(findingsPath, stateRoot, cwd, opts?.resolveBase);
+  const rawFp = findingsPath.trim();
+  const resolvedInput = rawFp ? path.resolve(opts?.resolveBase || cwd, rawFp) : '';
+  const checked = validateAuthoritativeFindingsPath(resolvedInput, stateRoot, cwd);
   if (!checked.ok) {
     if (checked.reason === 'findings_file_unreadable') {
       throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `${findingsPath}: file is missing or unreadable`));
