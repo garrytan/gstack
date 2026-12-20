@@ -1,1 +1,1 @@
-- Keep standalone `**Classification:** FIXABLE` headers (and bold/italic/plain variants) attached to contiguous finding bodies and `Severity`/`Blocks` fields in `gstack-review-dispatch collect`, eliminating phantom detached `CRITICAL` rows while failing closed on legacy blocker/anchor upgrades.
+- Keep standalone unbulleted `**Classification:** FIXABLE` headers attached to contiguous canonical finding attributes and `Severity`/`Blocks` fields in `gstack-review-dispatch collect`, leaving bulleted parsing unchanged and failing closed on legacy blocker upgrades.

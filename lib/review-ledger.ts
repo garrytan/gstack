@@ -346,40 +346,47 @@ export interface MergedLine { id: string; reader: string; label: string; stated?
  * there only by a field, lead label, heading or JSON: a file:line, a list item or the FIXABLE or INVESTIGATE tag does not (GST-2972: a
  * reader confirming code names its lines). Elsewhere it collects as above. A line led by a bold, unlabelled lead ("**1. Coverage:** …") is read for a closing summary after it.
  */
-/** A key-value attribute line, bulleted or standalone (`- **Classification:** FIXABLE`, `**Classification:** FIXABLE`, `**Location**: a.ts:4`, `Fix: clamp to 0`). */
-type GroupMode = 'none' | 'bullets' | 'attrs';
+/** A bulleted key-value attribute line (`- **Classification:** FIXABLE`, `- **Location:** a.ts:4`, `- Fix: clamp to 0`). */
 const KEY_BULLET = /^[-*+]\s+(?:\*\*([A-Za-z][A-Za-z0-9 _/()-]{0,30})(?::\*\*|\*\*:)|([A-Za-z][A-Za-z0-9 _/()-]{0,30}):)(?:\s|$)/;
-const ATTR_NAME = '[A-Za-z][A-Za-z0-9 _/()-]{0,30}';
-const KEY_ATTR = new RegExp(`^(?:[-*+]\\s+)?(?:\\*\\*(${ATTR_NAME})(?::\\*\\*|\\*\\*:|:(?=[^*\\n]*\\*\\*$))|__(${ATTR_NAME})(?::__|__:)|\\*(${ATTR_NAME})(?::\\*|\\*:)|(${ATTR_NAME}):)(?:\\s+(.*)|$)`);
-const CLASSIFICATION_ATTR_KEYS = new Set(['classification', 'category', 'class', 'type', 'tag', 'disposition']);
-const CLASS_HEADER_VALUE = /^[*\`_\s]*(?:FIXABLE|INVESTIGATE|High|HIGH|Medium|MEDIUM|Low|LOW|P[1-3]|INFORMATIONAL|Informational)(?:[*\`_]*\s*\([^)\n]{1,40}\))?[*\`_\s.]*$/;
-const INLINE_FIELD_ATTR_KEYS = new Set(['fix', 'problem', 'impact', 'remediation', 'resolution', 'mitigation', 'change', 'patch', 'workaround']);
-const FIELD_ATTR_KEYS = new Set([
+const CLASSIFICATION_BULLET_KEYS = new Set(['classification', 'category', 'class', 'type', 'tag', 'disposition']);
+const FIELD_BULLET_KEYS = new Set([
   'location', 'file', 'files', 'line', 'lines', 'where', 'path', 'locus', 'symbol', 'function',
   'problem', 'issue', 'finding', 'bug', 'defect', 'detail', 'details', 'description', 'summary', 'what', 'why', 'cause', 'root cause', 'mechanism', 'behavior', 'observed', 'expected', 'trigger', 'repro', 'reproduction', 'scenario', 'failure mode',
   'impact', 'risk', 'effect', 'consequence', 'blast radius', 'confidence', 'scope', 'affected', 'reachability',
   'fix', 'remediation', 'resolution', 'suggestion', 'recommendation', 'mitigation', 'action', 'change', 'patch', 'workaround', 'verification', 'test', 'tests',
   'evidence', 'proof', 'notes', 'note', 'context', 'rationale', 'tradeoff', 'status', 'reference', 'references',
 ]);
-const PATH_LOCUS_ALL = new RegExp(PATH_LOCUS.source, 'g');
-const locusToken = (s: string): string | null => PATH_LOCUS.exec(s)?.[0] ?? LOCUS.exec(s)?.[0] ?? null;
 const bulletKeyOf = (t: string): string | null => {
   const m = KEY_BULLET.exec(t);
   if (!m) return null;
   const key = (m[1] ?? m[2]!).trim().toLowerCase().replace(/\s+/g, ' ');
   return rank(key) === null ? key : null;
 };
-const attrOf = (t: string): { key: string; value: string } | null => {
-  const m = KEY_ATTR.exec(t);
+
+type GroupMode = 'none' | 'bullets' | 'attrs';
+const STANDALONE_ATTR = /^(?:\*\*([A-Za-z][A-Za-z ]{0,24})(?::\*\*|\*\*:)|([A-Za-z][A-Za-z ]{0,24}):)(?:\s+(.*))?$/;
+const STANDALONE_CLASS_KEYS = new Set(['classification', 'category', 'class']);
+const STANDALONE_CLASS_VALUE = /^(?:\*\*|`)?(?:FIXABLE|INVESTIGATE|SUGGESTION|NIT|NOTE)(?:\*\*|`)?(?:\s*\([^()\r\n]{1,40}\))?\.?$/i;
+const STANDALONE_FIELD_BUCKET: Readonly<Record<string, string>> = {
+  location: 'location', file: 'location',
+  description: 'description', problem: 'description',
+  impact: 'impact',
+  evidence: 'evidence',
+  fix: 'fix', recommendation: 'fix',
+};
+const PATH_LOCUS_ALL = new RegExp(PATH_LOCUS.source, 'g');
+const linePathLoci = (t: string): string[] => [...new Set([...t.matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, '')))];
+const standaloneAttrOf = (t: string): { key: string; value: string } | null => {
+  const m = STANDALONE_ATTR.exec(t);
   if (!m) return null;
-  const key = (m[1] ?? m[2] ?? m[3] ?? m[4]!).trim().toLowerCase().replace(/\s+/g, ' ');
-  if (rank(key) !== null) return null;
-  const value = (m[5] ?? '').trim().replace(/(?:\*\*|__|\*)+$/, '').trim();
-  return { key, value };
+  const key = (m[1] ?? m[2]!).trim().toLowerCase().replace(/\s+/g, ' ');
+  return rank(key) === null ? { key, value: (m[3] ?? '').trim() } : null;
 };
 
 function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupMode: GroupMode = 'attrs'): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
-  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; attrKeys?: Set<string>; hasLocus?: boolean; locus?: string };
+  const groupFieldBullets = groupMode !== 'none';
+  const groupStandaloneAttrs = groupMode === 'attrs';
+  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string>; standaloneKeys?: Set<string>; standaloneLocus?: string };
   const out: Finding[] = [];
   let section: string | null = null;
   let sound = false;
@@ -388,17 +395,14 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   let gap = false;
   let prev = '';
   let treeSeen = false;
-  let prevAttrKeys: string[] = [];
-  let prevAttrHasLocus = false;
-  let prevAttrLocus: string | null = null;
-  const groupBullets = groupMode !== 'none';
-  const groupAttrs = groupMode === 'attrs';
+  let prevBulletKeys: string[] | null = null;
+  let prevStandalone: { keys: Set<string>; locus?: string } | null = null;
   const role = roleOf(reader);
   const named = (l: string) => (role === 'adversarial-native' && l.toUpperCase() === 'FIXABLE' ? 'CRITICAL' : l);
   const strongestOf = (labels: Array<string | undefined>) => labels.reduce<string | undefined>((a, b) => (a === undefined ? b : b === undefined ? a : stronger(a, b)), undefined);
   const strongest = (t: string) => strongestOf([...t.matchAll(ALL_LABELS)].map(m => named(m[1]!)));
   const namesOnly = (t: string) => { const at = nameUses(t); const ms = [...t.matchAll(ALL_LABELS)]; return ms.length > 0 && ms.every(m => at.has(m.index!)); };
-  const severityFieldRe = groupBullets ? SEVERITY_FIELD : LEGACY_SEVERITY_FIELD;
+  const severityFieldRe = groupFieldBullets ? SEVERITY_FIELD : LEGACY_SEVERITY_FIELD;
   const fieldOf = (t: string) => { const ls = [...t.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && (fixableRaises || role !== 'adversarial-native' || rank(ls[0]!)) ? ls[0] : undefined; };
   const critical = (t: string) => BLOCKS_YES.test(t) || (fixableRaises && role === 'adversarial-native' && /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(t));
   const leadOf = (t: string) => { const l = LEAD_LABEL.exec(t)?.[1]; return l === undefined || !fixableRaises ? l : named(l); };
@@ -414,50 +418,40 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   const push = (label: string, raw: string, fields: string[] = [], lead?: string): Finding => { const f = { label, raw, fields: new Set(fields), list: LIST_ITEM.test(raw), lead }; out.push(f); return f; };
   for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
     const t = line.trim();
-    if (!t) { gap = true; prev = ''; prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null; continue; }
+    if (!t) { gap = true; prev = ''; prevBulletKeys = null; prevStandalone = null; continue; }
     if (!treeSeen && isReviewedTreeLine(t)) { treeSeen = true; continue; }
     const afterGap = gap;
     const continued = !!prev && !HEADING.test(prev) && (EXCEPTION.test(prev) || !/[.!?…}]["'”’)\]*_`]*$/.test(prev));
     const before = prev;
     prev = t;
     gap = false;
-    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null; continue; }
+    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevBulletKeys = null; prevStandalone = null; continue; }
     const indented = line !== line.trimStart();
     const label = labelOf(t, continued);
     const blocks = BLOCKS_YES.test(t);
     const listItem = !indented && LIST_ITEM.test(t);
     const locus = LOCUS.test(t);
-    const hasPathLocus = locus || PATH_LOCUS.test(t);
     const meta = listItem && locus ? null : META.exec(t);
     if (meta) {
       const field = meta[1]!.toLowerCase();
-      const hasSev = fieldOf(t) !== undefined;
-      const hasBlk = blocks || !!t.match(BLOCKS_FIELD);
-      prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null;
-      const canAttach = !!current && !current.fields.has(field)
-        && (!groupAttrs || (!(hasSev && current.fields.has('severity'))
-          && !(hasBlk && current.fields.has('blocks') && (blocks || BLOCKS_YES.test(current.raw)))));
-      if (canAttach) {
-        current!.fields.add(field);
-        if (groupAttrs ? hasSev : (field === 'severity' && hasSev)) current!.fields.add('severity');
-        if (groupAttrs ? hasBlk : (field === 'severity' && hasBlk)) current!.fields.add('blocks');
-        if (blocks) current!.label = 'CRITICAL';
-        else if ((groupAttrs ? hasSev : field === 'severity' && hasSev) && !critical(current!.raw)) current!.label = strongestOf([current!.lead, label])!;
-        else if (label) current!.label = stronger(current!.label, label);
-        current!.raw += ` | ${t}`;
-      } else if (blocks || label) {
-        const pushedFields = groupAttrs
-          ? [field, ...(field === 'severity' && hasBlk ? ['blocks'] : []), ...(field === 'blocks' && hasSev ? ['severity'] : [])]
-          : [field];
-        current = push(blocks ? 'CRITICAL' : label!, head ? `${head} | ${t}` : t, pushedFields);
-      } else current = null;
+      prevBulletKeys = null;
+      prevStandalone = null;
+      if (current && !current.fields.has(field)) {
+        current.fields.add(field);
+        if (field === 'severity' && (blocks || t.match(BLOCKS_FIELD))) current.fields.add('blocks');
+        if (blocks) current.label = 'CRITICAL';
+        else if (field === 'severity' && fieldOf(t) !== undefined && !critical(current.raw)) current.label = strongestOf([current.lead, label])!;
+        else if (label) current.label = stronger(current.label, label);
+        current.raw += ` | ${t}`;
+      } else if (blocks || label) current = push(blocks ? 'CRITICAL' : label!, head ? `${head} | ${t}` : t, [field]);
+      else current = null;
       continue;
     }
     const heading = LABEL_HEADING.exec(t);
-    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null; continue; }
-    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null; continue; }
+    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevBulletKeys = null; prevStandalone = null; continue; }
+    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevBulletKeys = null; prevStandalone = null; continue; }
     if (sound && !indented && !/^[-*+]\s/.test(t)) sound = false;
-    if (sound && !(LEAD_LABEL.test(t) || SEVERITY_TAG.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t) || t.startsWith('{'))) { current = null; head = t; continue; }
+    if (sound && !(LEAD_LABEL.test(t) || SEVERITY_TAG.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t) || t.startsWith('{'))) { current = null; head = t; prevStandalone = null; continue; }
     const field = fieldOf(t);
     if (!afterGap && current?.heading && !current.fields.size && (field !== undefined || t.match(BLOCKS_FIELD)) && !ANY_LABEL.test(t.replace(severityFieldRe, ' '))
       && !LIST_ITEM.test(t) && !LOCUS.test(t) && !HEADING.test(t) && !NUMBERED_HEAD.test(t) && !t.startsWith('{')
@@ -469,55 +463,42 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       continue;
     }
     if (current?.heading && !current.fields.size && !label && !blocks && !/^#{1,6}\s/.test(t) && !NUMBERED_HEAD.test(t) && !t.startsWith('{')) { current.raw += ` | ${t}`; continue; }
-    const isBulletLine = /^[-*+]\s/.test(t);
-    const attr = groupAttrs ? attrOf(t) : null;
-    const aKey = groupAttrs ? (attr?.key ?? null) : (groupBullets && isBulletLine ? bulletKeyOf(t) : null);
-    const standaloneAttr = groupAttrs && !current?.list;
-    const hasInlineFields = field !== undefined || !!t.match(BLOCKS_FIELD);
-    const currentHasCritWord = !!current && [...current.raw.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
-    const allowInlineField = standaloneAttr && !isBulletLine && aKey !== null && INLINE_FIELD_ATTR_KEYS.has(aKey)
-      && !(current?.hasLocus && hasPathLocus) && !currentHasCritWord;
-    const knownFieldAttr = aKey !== null && FIELD_ATTR_KEYS.has(aKey) && !LEAD_LABEL.test(t)
-      && (!hasInlineFields || allowInlineField)
-      && (!standaloneAttr || !!attr!.value);
-    const isFieldAttr = groupBullets && !afterGap && !section && !!current?.attrKeys && !current.fields.size
-      && (standaloneAttr ? true : (!blocks && isBulletLine))
-      && (aKey !== null
-        ? !current.attrKeys.has(aKey) && (knownFieldAttr || (!blocks && !label && !(standaloneAttr ? hasPathLocus : locus) && (!standaloneAttr || !!attr!.value) && isBulletLine))
-        : !blocks && !label && !(standaloneAttr ? hasPathLocus : locus) && isBulletLine);
-    const isAttrProse = standaloneAttr && !afterGap && !section && !!current?.attrKeys && current.attrKeys.size === 1
-      && !current.fields.size && aKey === null && !LIST_ITEM.test(t) && !HEADING.test(t) && !NUMBERED_HEAD.test(t)
-      && !LEAD_LABEL.test(t) && !t.startsWith('{') && !t.startsWith('**') && !quietSummary(t)
-      && (field !== undefined || !!t.match(BLOCKS_FIELD) || blocks || !label)
-      && !(current.hasLocus && hasPathLocus) && !currentHasCritWord;
-    const prevFieldAttr = groupAttrs && !current && !afterGap && aKey !== null && FIELD_ATTR_KEYS.has(aKey) && !!attr!.value && !prevAttrKeys.includes(aKey);
-    if (!indented && HEADING.test(t) && !isFieldAttr) {
-      section = null; current = null;
-      if (!(groupAttrs && aKey !== null && CLASSIFICATION_ATTR_KEYS.has(aKey) && CLASS_HEADER_VALUE.test(attr!.value)) && !prevFieldAttr) {
-        prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null;
-      }
-    }
+    if (!indented && HEADING.test(t)) { section = null; current = null; prevStandalone = null; }
     if (t.startsWith('{')) {
       try {
         const o = JSON.parse(t) as Record<string, unknown>;
-        if (typeof o.severity === 'string') { current = push(o.severity, t, [], o.severity); continue; }
-        if ((role === 'specialist' || role === 'specialist-batched' || role === 'adversarial-native') && isStateMatrixRecord(o)) { current = null; continue; }
+        if (typeof o.severity === 'string') { prevStandalone = null; current = push(o.severity, t, [], o.severity); continue; }
+        if ((role === 'specialist' || role === 'specialist-batched' || role === 'adversarial-native') && isStateMatrixRecord(o)) { prevStandalone = null; current = null; continue; }
       } catch { /* prose that starts with a brace */ }
     }
-    const detail = listItem && isBulletLine && !locus && !label && !section && !!current && !current.list && !current.fields.size && !current.attrKeys;
-    if (detail && !blocks) { current!.raw += ` | ${t}`; continue; }
-    if (isFieldAttr || isAttrProse) {
-      if (aKey !== null) current!.attrKeys!.add(aKey);
-      if (hasPathLocus) {
-        current!.hasLocus = true;
-        current!.locus ??= locusToken(t) ?? undefined;
-      }
+    const detail = listItem && /^[-*+]\s/.test(t) && !locus && !label && !section && !!current && !current.list && !current.standaloneKeys && !current.fields.size;
+    if (detail && !blocks) { prevStandalone = null; current!.raw += ` | ${t}`; continue; }
+    const bKey = groupFieldBullets && /^[-*+]\s/.test(t) ? bulletKeyOf(t) : null;
+    const knownFieldBullet = bKey !== null && FIELD_BULLET_KEYS.has(bKey) && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
+    const fieldBullet = groupFieldBullets && !afterGap && /^[-*+]\s/.test(t) && !blocks && !section
+      && !!current?.bulletKeys && !current.fields.size
+      && (bKey !== null ? !current.bulletKeys.has(bKey) && (knownFieldBullet || (!label && !locus)) : !label && !locus);
+    if (fieldBullet) {
+      if (bKey !== null) current!.bulletKeys!.add(bKey);
       current!.raw += ` | ${t}`;
-      if (blocks) current!.label = 'CRITICAL';
-      else if (field !== undefined && !critical(current!.raw) && !currentHasCritWord) current!.label = strongestOf([current!.lead, label])!;
-      else if (label) current!.label = stronger(current!.label, label);
-      if (field !== undefined) current!.fields.add('severity');
-      if (blocks || t.match(BLOCKS_FIELD)) current!.fields.add('blocks');
+      if (label) current!.label = stronger(current!.label, label);
+      prevStandalone = null;
+      continue;
+    }
+    const sAttr = groupStandaloneAttrs && !indented && !listItem && !HEADING.test(t) ? standaloneAttrOf(t) : null;
+    const sBucket = sAttr ? STANDALONE_FIELD_BUCKET[sAttr.key] : undefined;
+    const sLoci = sBucket && (current?.standaloneKeys || !current) ? linePathLoci(t) : [];
+    const standaloneField = groupStandaloneAttrs && !afterGap && !indented && !listItem && !HEADING.test(t) && !blocks && !section
+      && !!current?.standaloneKeys && !current.list && !current.fields.size
+      && sBucket !== undefined && !current.standaloneKeys.has(sBucket)
+      && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)
+      && sLoci.length <= 1 && (sLoci.length === 0 || !current.standaloneLocus || current.standaloneLocus === sLoci[0]);
+    if (standaloneField) {
+      current!.standaloneKeys!.add(sBucket!);
+      if (sLoci.length === 1 && !current!.standaloneLocus) current!.standaloneLocus = sLoci[0];
+      current!.raw += ` | ${t}`;
+      if (label) current!.label = stronger(current!.label, label);
+      prevStandalone = null;
       continue;
     }
     if (afterGap && current?.heading && !current.fields.size && !LIST_ITEM.test(t) && !HEADING.test(t) && !NUMBERED_HEAD.test(t) && !LEAD_LABEL.test(t) && !LOCUS.test(t)) {
@@ -541,11 +522,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
         continue;
       }
     }
-    const sameSingleLocus = !!current?.locus && hasPathLocus && locusToken(t) === current.locus && [...t.matchAll(PATH_LOCUS_ALL)].length <= 1;
-    const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap))
-      || (!!current?.fields.size && (groupAttrs ? hasPathLocus : locus))
-      || (standaloneAttr && !!current?.attrKeys
-        && (afterGap || (!indented && ((hasPathLocus && !sameSingleLocus) || (aKey !== null && (current.attrKeys.has(aKey) || !attr!.value))))));
+    const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap)) || (!!current?.fields.size && locus) || !!current?.standaloneKeys;
     if (fresh) { current = null; head = t; }
     const inherited = section && listItem ? section : undefined;
     const found = label && inherited ? stronger(inherited, label) : label ?? inherited;
@@ -557,53 +534,53 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       current.heading = !indented && NUMBERED_HEAD.test(t);
       current.item = role === 'adversarial-native' && !indented && /^\d+[.)]\s/.test(t) && field === undefined && !t.match(BLOCKS_FIELD);
       const hasCritWord = [...t.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
-      if (aKey && CLASSIFICATION_ATTR_KEYS.has(aKey) && !blocks && !(groupAttrs ? hasPathLocus : locus) && !hasCritWord && field === undefined && !t.match(BLOCKS_FIELD)
-        && (!groupAttrs || CLASS_HEADER_VALUE.test(attr!.value))) {
-        current.attrKeys = new Set([aKey, ...(!afterGap ? prevAttrKeys : [])]);
-        if (groupAttrs && !afterGap && prevAttrHasLocus) {
-          current.hasLocus = true;
-          current.locus = prevAttrLocus ?? undefined;
-        }
+      if (bKey && CLASSIFICATION_BULLET_KEYS.has(bKey) && !blocks && !locus && !hasCritWord && field === undefined && !t.match(BLOCKS_FIELD)) {
+        current.bulletKeys = new Set([bKey, ...(!afterGap && prevBulletKeys ? prevBulletKeys : [])]);
+      } else if (groupStandaloneAttrs && !indented && !listItem && !HEADING.test(t) && sAttr && STANDALONE_CLASS_KEYS.has(sAttr.key)
+        && STANDALONE_CLASS_VALUE.test(sAttr.value) && !blocks && !locus && !PATH_LOCUS.test(t) && !hasCritWord
+        && field === undefined && !t.match(BLOCKS_FIELD)) {
+        current.standaloneKeys = new Set(['classification', ...(!afterGap && prevStandalone ? prevStandalone.keys : [])]);
+        if (!afterGap && prevStandalone?.locus) current.standaloneLocus = prevStandalone.locus;
       }
-      prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null;
+      prevBulletKeys = null;
+      prevStandalone = null;
       if (!indented) head = t;
       continue;
     }
     if (blocks && !t.startsWith('{')) {
-      prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null;
+      prevBulletKeys = null;
+      prevStandalone = null;
       if (current) { current.label = 'CRITICAL'; current.raw += ` | ${t}`; continue; }
       current = push('CRITICAL', head && head !== t ? `${head} | ${t}` : t);
       continue;
     }
-    if (!current && aKey !== null && (!groupAttrs || !!attr!.value) && !afterGap) {
-      if (groupAttrs && prevAttrKeys.includes(aKey)) {
-        prevAttrKeys = [aKey];
-        prevAttrHasLocus = hasPathLocus;
-        prevAttrLocus = locusToken(t);
-      } else {
-        prevAttrKeys.push(aKey);
-        if (hasPathLocus) {
-          prevAttrHasLocus = true;
-          prevAttrLocus ??= locusToken(t);
-        }
-      }
-    } else if (!current && aKey !== null && (!groupAttrs || !!attr!.value)) {
-      prevAttrKeys = [aKey];
-      prevAttrHasLocus = hasPathLocus;
-      prevAttrLocus = locusToken(t);
+    if (!current && bKey !== null && !afterGap) {
+      (prevBulletKeys ??= []).push(bKey);
+    } else if (!current && bKey !== null) {
+      prevBulletKeys = [bKey];
     } else if (!current) {
-      prevAttrKeys = []; prevAttrHasLocus = false; prevAttrLocus = null;
+      prevBulletKeys = null;
+    }
+    if (!current && sBucket !== undefined && sLoci.length <= 1 && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)) {
+      if (!afterGap && prevStandalone && !prevStandalone.keys.has(sBucket) && (sLoci.length === 0 || !prevStandalone.locus || prevStandalone.locus === sLoci[0])) {
+        prevStandalone.keys.add(sBucket);
+        if (sLoci.length === 1 && !prevStandalone.locus) prevStandalone.locus = sLoci[0];
+      } else {
+        prevStandalone = { keys: new Set([sBucket]), locus: sLoci[0] };
+      }
+    } else if (!current) {
+      prevStandalone = null;
     }
     if (!fresh && !current && (!LIST_ITEM.test(head) || locus)) head = t;
   }
   const unblocked = (f: Finding) => fixableRaises || role !== 'adversarial-native' || !(f.fixable || f.label.toUpperCase() === 'FIXABLE' || /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(f.raw)) || statesNoBlocks(f.raw);
   const relaxed = fixableRaises && role === 'adversarial-native' ? parseLabelled(reader, output, false, groupMode) : undefined;
   const statesSeverity = (raw: string) => { const ls = [...raw.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && !!rank(ls[0]); };
-  const shaped = (f: Finding, tag = true, loci = true) => f.section || f.heading || (loci && !!f.hasLocus) || [...f.raw.split(' | '), f.context ?? ''].some(t => t.startsWith('{') || LEAD_LABEL.test(t) || META.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t)
+  const shaped = (f: Finding, tag = true, loci = true) => f.section || f.heading || [...f.raw.split(' | '), f.context ?? ''].some(t => t.startsWith('{') || LEAD_LABEL.test(t) || META.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t)
     || (loci && (LOCUS.test(t) || PATH_LOCUS.test(t))) || (tag && role === 'adversarial-native' && /(?<![A-Za-z0-9])(?:FIXABLE|INVESTIGATE)(?![A-Za-z0-9])/i.test(t)));
   return out.map((f, i) => {
     const own = relaxed?.length === out.length && relaxed[i]!.raw === f.raw && statesNoBlocks(f.raw) && statesSeverity(f.raw) ? relaxed[i]!.label : undefined;
-    return { label: own ?? (unblocked(f) ? f.label : 'CRITICAL'), raw: f.raw, shaped: shaped(f), fielded: shaped(f, false, false), anchored: f.list || shaped(f, false, false) || (!!f.attrKeys && (f.raw.includes(' | ') || !!f.hasLocus)) };
+    return { label: own ?? (unblocked(f) ? f.label : 'CRITICAL'), raw: f.raw, shaped: shaped(f), fielded: shaped(f, false, false), anchored: f.list || shaped(f, false, false) || (!!f.standaloneKeys && (f.raw.includes(' | ') || !!f.standaloneLocus)) };
   });
 }
 
@@ -672,9 +649,9 @@ interface LegacySplitReconciliation {
 }
 
 /**
- * Verify whether an already-written merged.jsonl for an untampered (SHA-256 verified) output file matches an
- * earlier parser mode (bullet-only or ungrouped), and align its split rows with the current grouped parse.
- * Fails closed (returns null) on any mismatch, tampering, or legacy-to-current blocker/anchor upgrade.
+ * Verify whether an already-written merged.jsonl for an untampered (SHA-256 verified) output file matches the
+ * exact byte-for-byte pre-grouping field-bullet split, and align its split rows with the current grouped parse.
+ * Fails closed (returns null) on any mismatch, tampering, or non-split discrepancy; never waives genuine blockers.
  */
 function matchPriorParseMode(
   reader: string,
@@ -684,7 +661,7 @@ function matchPriorParseMode(
   ids: readonly string[],
   lines: readonly MergedLine[],
   current: readonly ReplyFinding[],
-  priorMode: 'bullets' | 'none',
+  priorMode: Exclude<GroupMode, 'attrs'>,
 ): LegacySplitReconciliation | null {
   const legacy = parseReplyWithMode(reader, text, raises, asked, priorMode).findings;
   if (legacy.length !== ids.length) return null;
@@ -696,15 +673,15 @@ function matchPriorParseMode(
       return null;
     }
   }
-  const anchoredBlocker = (r: ReplyFinding) => blockingRow(r) && !r.summary && !summaryCandidate(r.raw);
   const ghosts = new Map<string, { label: string; raw: string; legacyRank: number }>();
   let li = 0, ci = 0, mergedAny = false;
   while (li < legacy.length && ci < current.length) {
     const l = legacy[li]!;
     const c = current[ci]!;
     if (l.raw === c.raw) {
-      if (blockingRow(c) && (!blockingRow(l) || (anchoredBlocker(c) && !anchoredBlocker(l)))) return null;
-      if (l.label !== c.label || !!l.summary !== !!c.summary) {
+      if (l.summary && !c.summary && blockingRow(c)) return null;
+      if (l.label !== c.label) {
+        if (!blockingRow(l) && blockingRow(c)) return null;
         mergedAny = true;
         if (blockingRow(l) && !blockingRow(c)) {
           ghosts.set(ids[li]!, { label: c.label, raw: c.raw, legacyRank: rank(l.label) ?? 0 });
@@ -715,8 +692,9 @@ function matchPriorParseMode(
     }
     const mParts = c.raw.split(' | ');
     const hParts = l.raw.split(' | ');
-    if (mParts.length <= hParts.length || hParts.some((hp, idx) => mParts[idx] !== hp)) return null;
-    let pos = hParts.length;
+    const pos0 = advanceParts(mParts, 1, hParts.slice(1));
+    if (mParts.length <= hParts.length || mParts[0] !== hParts[0] || pos0 < 0) return null;
+    let pos = pos0;
     let end = li + 1;
     while (end < legacy.length) {
       const nextParts = legacy[end]!.raw.split(' | ');
@@ -725,14 +703,17 @@ function matchPriorParseMode(
       pos = nextPos;
       end++;
     }
-    const aligned = legacy.slice(li, end);
-    if (blockingRow(c) && (!aligned.some(blockingRow) || (anchoredBlocker(c) && !aligned.some(anchoredBlocker)))) return null;
     mergedAny = true;
-    if (!blockingRow(c)) {
+    if (blockingRow(c)) {
+      const legacyBlockers = legacy.slice(li, end).filter(blockingRow);
+      if (!legacyBlockers.length || (!c.summary && legacyBlockers.every(r => r.summary))) return null;
+      const cLocus = lineLocus(c.raw);
+      if (cLocus && !legacyBlockers.some(r => lineLocus(r.raw) === cLocus)) return null;
+    } else {
       for (let k = li; k < end; k++) {
         const row = legacy[k]!;
         if (blockingRow(row)) {
-          if (k > li) return null;
+          if (k > li || BLOCKS_YES.test(row.raw)) return null;
           ghosts.set(ids[k]!, { label: c.label, raw: c.raw, legacyRank: rank(row.label) ?? 0 });
         }
       }
