@@ -127,6 +127,7 @@ Missing/disabled voice = N/A, never CONFIRMED. Flag any single-voice critical fi
 
 3. Section 1 (Architecture): Produce ASCII dependency graph showing new components
    and their relationships to existing ones. Evaluate coupling, scaling, security.
+   **Selective handoff trace (advisory — no new stage, no mandatory report):** Alongside normal local inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (`file:line`), interrupt at each handoff, check what survives and what resumes, and reuse that trace across Architecture, Simplification, Failure Modes, and Test Review; require executable evidence before deleting safeguards or recovery paths.
 
 4. Section 2 (Code Quality): Identify DRY violations, naming issues, complexity.
    Reference specific files and patterns. Auto-decide each finding.
