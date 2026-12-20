@@ -3388,11 +3388,10 @@ export function unresolvedCapStopAt(
     if (summary.unresolved_blockers.length > 0) {
       const summaryUnresolvedSet = new Set(summary.unresolved_blockers);
       const unclearedStopBlockers = new Set<string>();
-      const unclearedSameRevSet = new Set([...(permanentStop ? [permanentStop] : []), ...unclearedSameRevStops]);
       for (const s of summary.stops) {
         if (!isAuthoritativeForChannel(s, env)) continue;
         const sHead = s.head.toLowerCase();
-        if (sHead === head && !unclearedSameRevSet.has(s)) continue;
+        if (sHead === head && !isHardPermanentStopLock(s) && isSameHeadStopCleared(s, authCompletedAtCap as unknown as Record<string, any>[], { head, tree: capTargetTree }, env, hasSameHeadBlockerAtCap, { allowTransientIssuesFound: false })) continue;
         const relevant = sHead === head
           || (Boolean(capTargetTree) && s.tree === capTargetTree)
           || (SHA40.test(sHead) && ancestorCheck(cwd, sHead, head) !== 'no');
