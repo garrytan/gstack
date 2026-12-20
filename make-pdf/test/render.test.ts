@@ -68,6 +68,30 @@ describe("smartypants", () => {
     // it should remain intact. We're lenient here — acceptable either way.
     expect(out).toMatch(/--verbose|—verbose/);
   });
+
+  test("leaves no placeholder behind for an autolinked bare URL", () => {
+    // Regression: the URL pattern used \S+, and NUL is not whitespace, so a bare URL swallowed
+    // the placeholder standing in for its own </a>. One nested inside another never came back,
+    // and the reader got "example.comSMARTPANTS_PRESERVED_1" printed in the document.
+    const out = smartypants(`<p><a href="https://example.com">https://example.com</a></p>`);
+    expect(out).not.toContain("SMARTPANTS_PRESERVED");
+    expect(out).toContain(`<a href="https://example.com">https://example.com</a>`);
+  });
+
+  test("leaves no placeholder behind for a bare URL in running prose", () => {
+    const out = smartypants(`<p>Go to <a href="https://example.com">https://example.com</a> now.</p>`);
+    expect(out).not.toContain("SMARTPANTS_PRESERVED");
+    expect(out).not.toContain("\u0000");
+  });
+
+  test("leaves a URL inside a code span alone, placeholder-free", () => {
+    // This one passes without the fix too — the restore loop it backs up is defence in depth and
+    // is not reachable from here once URL_RE stops nesting. Kept as a guard on the output
+    // contract: nothing placeholder-shaped reaches the reader.
+    const out = smartypants(`<p>See <code>https://example.com/a--b</code> and "quotes".</p>`);
+    expect(out).not.toContain("SMARTPANTS_PRESERVED");
+    expect(out).toContain("https://example.com/a--b");
+  });
 });
 
 // ─── sanitizer ──────────────────────────────────────────────

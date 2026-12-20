@@ -20,7 +20,10 @@
 
 const CODE_ZONE_RE = /<(pre|code|script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const TAG_RE = /<[^>]+>/g;
-const URL_RE = /\bhttps?:\/\/\S+/g;
+// \S+ would swallow the NUL-delimited placeholder of whatever was carved out next, because NUL
+// is not whitespace. An autolinked bare URL is followed immediately by the placeholder standing in
+// for its own </a>, so the URL ate it, nesting one placeholder inside another.
+const URL_RE = /\bhttps?:\/\/[^\s\u0000]+/g;
 
 /**
  * Apply smartypants to an HTML string. Zones that should not be touched:
@@ -53,9 +56,17 @@ export function smartypants(html: string): string {
 
   // Step 2: restore preserved zones.
   // Use a function to avoid $-substitution gotchas.
-  s = s.replace(/\u0000SMARTPANTS_PRESERVED_(\d+)\u0000/g, (_, idx) => {
-    return preserved[parseInt(idx, 10)] ?? "";
-  });
+  //
+  // Looped, because String.replace does not rescan what it splices in: a placeholder restored from
+  // inside another one would survive into the output as literal text. URL_RE no longer nests them,
+  // but a restore that only half works is invisible until it reaches a reader, so this does not
+  // depend on the carve patterns staying disjoint. The bound is there so a pathological input
+  // cannot hang the render; NUL cannot occur in the HTML marked produces, so it is never reached.
+  const PLACEHOLDER_RE = /\u0000SMARTPANTS_PRESERVED_(\d+)\u0000/g;
+  for (let pass = 0; pass < 10 && PLACEHOLDER_RE.test(s); pass++) {
+    PLACEHOLDER_RE.lastIndex = 0;
+    s = s.replace(PLACEHOLDER_RE, (_, idx) => preserved[parseInt(idx, 10)] ?? "");
+  }
 
   return s;
 }
