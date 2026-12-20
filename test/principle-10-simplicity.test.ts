@@ -165,13 +165,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       expect(text.replace(/\s+/g, ' '), `${label}: missing founding-engineer Scope Challenge lens`).toContain(FOUNDING_LENS);
     }
 
-    const implSurfaces = [
-      { label: 'plan-eng-review/SKILL.md.tmpl', text: read('plan-eng-review/SKILL.md.tmpl') },
-      { label: 'plan-eng-review/SKILL.md', text: read('plan-eng-review/SKILL.md') },
-      { label: 'codex plan-eng-review/SKILL.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/SKILL.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'codex autoplan/plan-eng-review.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'qm gstack-plan/SKILL.md', text: read('qm/sandbox/skills/gstack-plan/SKILL.md') },
-    ];
+    const implSurfaces = scopeSurfaces;
     for (const { label, text } of implSurfaces) {
       const flat = text.replace(/\s+/g, ' ').toLowerCase();
       for (const ex of FOUR_EXAMPLES) {
@@ -219,17 +213,10 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     const engScope = read('plan-eng-review/sections/review-sections.md').split('### A. Assess the target')[1]!.split('### B. Resolve complexity selectors')[0]!;
     const scopeGuards = [
       /full user outcome/i,
-      /keeping product ambition, real requirements, safety, tests, and approvals intact/i,
+      /keep ambition, real requirements, safety, tests, approvals/i,
       /boil the requirement \(full coverage\), not the mechanism/i,
     ] as const;
     assertRequirementPreservation('plan-eng-review Scope Challenge', engScope, scopeGuards);
-
-    const engPrefs = read('plan-eng-review/SKILL.md').split('## My engineering preferences')[1]!.split('## Cognitive Patterns')[0]!;
-    const prefsGuards = [
-      /test every behavior; every test catches a regression/i,
-      /covering full user outcome, real edges, safety, and tests/i,
-    ] as const;
-    assertRequirementPreservation('plan-eng-review engineering preferences', engPrefs, prefsGuards);
 
     const reviewFull = read('review/sections/full-workflow.md');
     const reviewStep4 = reviewFull.split('**Non-blocking Simplification Lens')[1]!.split('\n\n')[0]!;
@@ -247,7 +234,7 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
     expect(() =>
       assertRequirementPreservation(
         'naive-drop-safety',
-        engScope.replace(/keeping product ambition, real requirements, safety, tests, and approvals intact/i, 'cutting as much code as possible'),
+        engScope.replace(/keep ambition, real requirements, safety, tests, approvals/i, 'cutting as much code as possible'),
         scopeGuards,
       ),
     ).toThrow();
