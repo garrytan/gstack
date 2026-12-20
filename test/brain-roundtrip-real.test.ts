@@ -6,8 +6,8 @@
  * own command (`gbrain put "<slug>" < "<page-file>"`) from the repo root.
  *
  * Today that page lands in the code source, so the round trip must report
- * wrong_source. This pins the real, current failure; the change that moves
- * the write into the memory source flips this expectation to found.
+ * wrong_source. This pins the real, current failure. --repair must then copy
+ * it into the memory source, keep the original, and measure found.
  *
  * Value: protects=the round trip reports where a real gbrain put the page,
  * not where gstack hoped it went; fails_when=the bin reads its own write back
@@ -104,4 +104,27 @@ describe.skipIf(!GBRAIN)('gstack-brain-roundtrip with a real gbrain', () => {
     // The check itself wrote nothing: the pin is untouched.
     expect(readFileSync(join(repo, '.gbrain-source'), 'utf-8')).toBe(`${CODE}\n`);
   }, STEP_MS);
+
+  test('--repair copies it into the memory source, keeps the original, and logs the fix', () => {
+    const r = spawnSync(process.execPath, [BIN, '--slug', SLUG, '--repair', '--json'], { cwd: repo, env, encoding: 'utf-8', timeout: STEP_MS });
+    expect(r.stderr).toBe('');
+    const out = JSON.parse(r.stdout);
+    expect(out.before.class).toBe('wrong_source');
+    expect(out.repair).toEqual({ action: 'copied', from: CODE, to: MEM, reason: `copied ${SLUG} from ${CODE} to ${MEM}` });
+    expect(out.after.class).toBe('found');
+    expect(out.after.foundIn.sort()).toEqual([CODE, MEM].sort());
+    expect(r.status).toBe(0);
+
+    // The copy is the same page; the original is still there; the pin is untouched.
+    expect(run(GBRAIN!, ['get', SLUG, '--source', MEM], sb)).toContain('Retries move to a durable queue.');
+    expect(run(GBRAIN!, ['get', SLUG, '--source', CODE], sb)).toContain('Retries move to a durable queue.');
+    expect(readFileSync(join(repo, '.gbrain-source'), 'utf-8')).toBe(`${CODE}\n`);
+
+    // Both checks are in the health log, and a recheck has nothing left to do.
+    const log = readFileSync(join(home, '.gstack', 'brain-health.jsonl'), 'utf-8').trim().split('\n').map(l => JSON.parse(l));
+    expect(log.map(e => [e.before, e.action, e.after])).toEqual([['wrong_source', 'none', 'wrong_source'], ['wrong_source', 'copied', 'found']]);
+    const again = spawnSync(process.execPath, [BIN, '--recheck'], { cwd: sb, env, encoding: 'utf-8', timeout: STEP_MS });
+    expect(again.stdout).toBe('recheck: no failing pages in the brain health log\n');
+    expect(again.status).toBe(0);
+  }, STEP_MS * 2);
 });

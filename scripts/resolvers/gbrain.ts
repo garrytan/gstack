@@ -99,11 +99,11 @@ then the output in markdown), then:
 
 \`\`\`bash
 gbrain put "${meta.slugPrefix}/<feature-slug>" < "<page-file>" && rm "<page-file>"
-${binDir}/gstack-brain-roundtrip --slug "${meta.slugPrefix}/<feature-slug>"
+${binDir}/gstack-brain-roundtrip --slug "${meta.slugPrefix}/<feature-slug>" --repair
 \`\`\`
 
-Unless it prints \`found\`, tell the user the next session can't read it, with
-its repair. Entity stubs, throttles (don't retry), backlinks:
+Unless its last line is \`found\`, tell the user the next session can't
+read it, with its repair. Stubs, throttles (no retry), backlinks:
 \`docs/gbrain-write-surfaces.md\` §Save Template.`;
 }
 

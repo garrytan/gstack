@@ -68,9 +68,9 @@ describe('generateGBrainSaveResults — wiring + compression pin', () => {
       // Compact: points to docs/gbrain-write-surfaces.md for full template.
       expect(out).toContain('docs/gbrain-write-surfaces.md');
 
-      // The save is checked by the real round trip on the same slug, after the put;
-      // the old same-place reread is gone.
-      const check = `${HOST_PATHS.claude.binDir}/gstack-brain-roundtrip --slug "${slugPrefix}<feature-slug>"`;
+      // The save is checked by the real round trip on the same slug, after the put,
+      // with the safe repair on; the old same-place reread is gone.
+      const check = `${HOST_PATHS.claude.binDir}/gstack-brain-roundtrip --slug "${slugPrefix}<feature-slug>" --repair`;
       expectTokens(out, [check, '`found`'], skill);
       expectOrdered(out, [`gbrain put "${slugPrefix}<feature-slug>"`, check], skill);
       expectAbsent(out, [/read the saved page back/i], skill);
