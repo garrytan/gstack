@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { branchKey } from "./approval-record";
 import { findingId } from "./branch-review-starts";
 import { deriveReviewStatus } from "./headless-artifacts";
-import { stampGateFindings } from "./review-evidence";
+import { stampGateFindings, validateAuthoritativeFindingsPath } from "./review-evidence";
 import { isVerifiedOutsideDeferred } from "./review-outside-defer";
 import { isAuthoritativeForChannel, isLabOriginatedRecord, validateApprovalSchemaVersion } from "./lab-provenance";
 import { isGstackActor } from "./ruled-notes";
@@ -428,7 +428,6 @@ export function verifyR4ApprovalMirror(
   };
 }
 
-const MAX_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
 const DERIVED_CHECK_KEYS = ["status", "issues_found", "findings_open", "unresolved", "critical_gaps", "findings_total"] as const;
 const NUMERIC_COUNT_KEYS = ["issues_found", "issues_open", "findings_open", "findings_fixed", "unresolved", "critical", "critical_gaps", "informational", "findings_total", "blocking_count"] as const;
 const VALID_REPRO_TYPES = new Set<ReproducerType>(["failing_regression_test", "deterministic_command", "trace_or_diff_proof", "none"]);
@@ -436,11 +435,6 @@ const GATE_STAMP_KINDS = new Set(["unattended", "spawned", "headless"]);
 
 function isPlainObjLocal(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function isContainedLocal(rootDir: string, candidate: string): boolean {
-  const rel = path.relative(path.resolve(rootDir), path.resolve(candidate));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 export function normText(v: unknown): string {
@@ -623,20 +617,10 @@ export function resolveAuthoritativeRowFindings(
     if (typeof row.findings_file !== "string" || !row.findings_file.trim()) return { ok: false, reason: "findings_file_invalid" };
     if (row.status_source !== "derived") return { ok: false, reason: "findings_file_not_derived" };
     if (Array.isArray(row.findings) && row.findings.length > 0) return { ok: false, reason: "hybrid_derived_findings_row" };
-    const rawFp = row.findings_file.trim();
-    const isAbs = path.isAbsolute(rawFp);
-    const filePath = isAbs ? path.resolve(rawFp) : path.resolve(cwd, rawFp);
-    const allowedRoots = isAbs ? [stateRoot, cwd, os.tmpdir()] : [cwd];
-    if (!allowedRoots.some((r) => isContainedLocal(r, filePath))) return { ok: false, reason: "findings_file_escapes_roots" };
-    let st: fs.Stats;
-    try { st = fs.lstatSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_FINDINGS_FILE_BYTES) return { ok: false, reason: "findings_file_symlink_or_oversize" };
-    try {
-      const real = fs.realpathSync(filePath);
-      if (!allowedRoots.some((r) => { try { return isContainedLocal(fs.realpathSync(r), real); } catch { return false; } })) return { ok: false, reason: "findings_file_escapes_roots" };
-    } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    const checked = validateAuthoritativeFindingsPath(row.findings_file, stateRoot, cwd);
+    if (!checked.ok) return { ok: false, reason: checked.reason };
     let rawBuf: Buffer;
-    try { rawBuf = fs.readFileSync(filePath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
+    try { rawBuf = fs.readFileSync(checked.realPath); } catch { return { ok: false, reason: "findings_file_unreadable" }; }
     if (row.findings_sha256 !== undefined) {
       if (typeof row.findings_sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(row.findings_sha256.trim())) return { ok: false, reason: "findings_file_digest_invalid" };
       if (createHash("sha256").update(rawBuf).digest("hex") !== row.findings_sha256.trim().toLowerCase()) return { ok: false, reason: "findings_file_digest_mismatch" };
