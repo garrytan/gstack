@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
 import { sha256Hex, writeReceipt } from './egress-receipt';
+import { FLOW_AUDIT_INLINE_GUIDANCE } from './flow-audit-trigger';
 import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
 import {
   breaksTest,
@@ -2324,7 +2325,7 @@ const APP_SURFACE_CHECKLIST_RULES: readonly SurfaceChecklistRule[] = [
     item: {
       id: 'state-machines',
       pass: 'CRITICAL',
-      text: 'Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions.',
+      text: `Verify atomic status transitions (WHERE old = ?), terminal/cancel/retry/expiry/restart recovery states, and no skipped or double-applied transitions. ${FLOW_AUDIT_INLINE_GUIDANCE}`,
     },
     allowNonApp: true,
     clearsNotApplicable: ['Race Conditions & Concurrency', 'Enum & Value Completeness'],
