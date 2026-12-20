@@ -16,6 +16,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
@@ -402,23 +403,45 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     expect(after.page_count).toBeGreaterThan(0);
   }, 30_000);
 
-  it.skipIf(IS_WIN)("gstack-gbrain-source-wireup normalizes MSYS /c/... and Windows C:/... paths equivalently", () => {
-    const script = readFileSync(join(BIN_DIR, "gstack-gbrain-source-wireup"), "utf-8");
-    expect(script).toContain("normalize_path_for_compare");
-    const r = spawnSync(
-      "bash",
+  it.skipIf(IS_WIN)("gstack-gbrain-source-wireup --probe matches Windows drive-letter local_path against MSYS worktree path", () => {
+    const root = makeTempDir("gstack-wireup-winpath-");
+    const fakeBin = join(root, "fake-bin");
+    const gstackHome = join(root, ".gstack");
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(gstackHome, { recursive: true });
+    const shim = join(fakeBin, "gbrain");
+    writeFileSync(
+      shim,
       [
-        "-c",
-        'eval "$(awk "/^normalize_path_for_compare\\(\\)/,/^}/" "$1")"; ' +
-          'a=$(normalize_path_for_compare "C:\\Users\\Alice\\.gstack\\.git/worktrees/wt"); ' +
-          'b=$(normalize_path_for_compare "/c/Users/Alice/.gstack/.git/worktrees/wt"); ' +
-          'echo "a=$a"; echo "b=$b"; [ "$a" = "$b" ]',
-        "_",
-        join(BIN_DIR, "gstack-gbrain-source-wireup"),
-      ],
-      { encoding: "utf-8", timeout: 10_000 },
+        "#!/usr/bin/env bash",
+        'if [ "$1" = "--version" ]; then echo "gbrain 0.18.2"; exit 0; fi',
+        'if [ "$1" = "sources" ] && [ "$2" = "list" ]; then',
+        "  printf '%s\\n' '{\"sources\":[{\"id\":\"win-artifacts\",\"local_path\":\"C:\\\\Users\\\\Alice\\\\.gstack-brain-worktree\",\"federated\":true}]}'",
+        "  exit 0",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    chmodSync(shim, 0o755);
+    const r = spawnSync(
+      join(BIN_DIR, "gstack-gbrain-source-wireup"),
+      ["--probe", "--source-id", "win-artifacts"],
+      {
+        env: {
+          ...(process.env as Record<string, string>),
+          HOME: root,
+          GSTACK_HOME: gstackHome,
+          GSTACK_BRAIN_WORKTREE: "/c/Users/Alice/.gstack-brain-worktree",
+          PATH: fakeBin + ":" + (process.env.PATH || ""),
+        },
+        encoding: "utf-8",
+        timeout: 15_000,
+      },
     );
     expect(r.status).toBe(0);
+    expect(r.stdout).toContain("source_status=registered (/c/Users/Alice/.gstack-brain-worktree)");
   });
 
   it("oversized decision logs retain newest complete non-redacted entries instead of truncating newest decisions", () => {
@@ -541,5 +564,302 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     expect(retryRun.status).toBe(0);
     const finalState = JSON.parse(readFileSync(stateFile, "utf-8"));
     expect(JSON.stringify(finalState.pages["gstack-artifacts-alice"] || {})).toContain("SENTINEL_RETRY_PLAN_2");
+  }, 30_000);
+
+  it("renderDecisionLogBody handles empty/all-redacted logs, malformed JSONL lines, and a single oversized decision", () => {
+    expect(renderDecisionLogBody("", 500)).toBe("_No non-redacted decisions recorded._\n");
+    expect(renderDecisionLogBody("{malformed json line\n\n", 500)).toBe("_No non-redacted decisions recorded._\n");
+    const allRedacted = [
+      JSON.stringify({ id: "d1", kind: "decide", ts: "2026-12-20T00:00:00Z", scope: "repo", decision: "SECRET_ONLY" }),
+      JSON.stringify({ id: "r1", kind: "redact", ts: "2026-12-20T00:01:00Z", supersedes: "d1" }),
+    ].join("\n");
+    expect(renderDecisionLogBody(allRedacted, 500)).toBe("_No non-redacted decisions recorded._\n");
+    const singleBig = JSON.stringify({
+      id: "d-big",
+      kind: "decide",
+      ts: "2026-12-20T00:02:00Z",
+      scope: "repo",
+      decision: "X".repeat(400),
+    });
+    const rendered = renderDecisionLogBody(singleBig + "\n", 100);
+    expect(rendered.length).toBeLessThanOrEqual(100);
+    expect(rendered.endsWith("\n")).toBe(true);
+  });
+
+  it("ingests global <state-root>/retros/*.json and uses a deterministic mtime-independent slug for decisions.jsonl", () => {
+    const root = makeTempDir("gstack-ingest-deterministic-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const fakeBin = join(root, "fake-bin");
+    const stateFile = join(root, "gbrain-state.json");
+    mkdirSync(join(gstackHome, "retros"), { recursive: true });
+    mkdirSync(join(gstackHome, "projects", "demo-app"), { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+
+    writeFileSync(
+      join(gstackHome, "retros", "2026-12-20-global.json"),
+      JSON.stringify({ week: "2026-W51", highlight: "GLOBAL_RETRO_JSON_SENTINEL" }),
+      "utf-8",
+    );
+    const decPath = join(gstackHome, "projects", "demo-app", "decisions.jsonl");
+    writeFileSync(
+      decPath,
+      JSON.stringify({ id: "d1", kind: "decide", ts: "2026-12-19T12:00:00Z", scope: "repo", decision: "DAY1_SECRET_DECISION" }) + "\n",
+      "utf-8",
+    );
+    utimesSync(decPath, new Date("2026-12-19T12:00:00Z"), new Date("2026-12-19T12:00:00Z"));
+
+    installStatefulFakeGbrain(fakeBin, stateFile, [{ id: "default", local_path: null, federated: true }]);
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      GSTACK_HOME: gstackHome,
+      GBRAIN_HOME: home,
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+      FAKE_GBRAIN_STATE: stateFile,
+    };
+
+    const run1 = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-memory-ingest.ts"), "--sources", "retro,decision", "--quiet"],
+      { env, encoding: "utf-8", timeout: 30_000 },
+    );
+    expect(run1.status).toBe(0);
+    const st1 = JSON.parse(readFileSync(stateFile, "utf-8")).pages.default as Record<string, string>;
+    expect(Object.values(st1).some((p) => p.includes("GLOBAL_RETRO_JSON_SENTINEL"))).toBe(true);
+    expect(st1["decisions/demo-app/decisions"]).toContain("DAY1_SECRET_DECISION");
+
+    rmSync(join(gstackHome, ".transcript-ingest-state.json"), { force: true });
+    writeFileSync(
+      decPath,
+      [
+        JSON.stringify({ id: "d1", kind: "decide", ts: "2026-12-19T12:00:00Z", scope: "repo", decision: "DAY1_SECRET_DECISION" }),
+        JSON.stringify({ id: "r1", kind: "redact", ts: "2026-12-20T12:00:00Z", supersedes: "d1" }),
+      ].join("\n") + "\n",
+      "utf-8",
+    );
+    utimesSync(decPath, new Date("2026-12-20T12:00:00Z"), new Date("2026-12-20T12:00:00Z"));
+
+    const run2 = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-memory-ingest.ts"), "--sources", "decision", "--quiet"],
+      { env, encoding: "utf-8", timeout: 30_000 },
+    );
+    expect(run2.status).toBe(0);
+    const st2 = JSON.parse(readFileSync(stateFile, "utf-8")).pages.default as Record<string, string>;
+    const decisionSlugs = Object.keys(st2).filter((s) => s.startsWith("decisions/demo-app/"));
+    expect(decisionSlugs).toEqual(["decisions/demo-app/decisions"]);
+    expect(st2["decisions/demo-app/decisions"]).not.toContain("DAY1_SECRET_DECISION");
+  }, 30_000);
+
+  it.skipIf(IS_WIN)("redacts postgres DSN and Bearer tokens, fails closed on sync --help error, runs sync once, and honors autopilot/reclone guards", () => {
+    const root = makeTempDir("gstack-sync-hardening-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const worktree = join(home, ".gstack-brain-worktree");
+    const remoteGit = join(root, "remote.git");
+    const fakeBin = join(root, "fake-bin");
+    const syncCallsLog = join(root, "sync-calls.log");
+    const modeFile = join(root, "mode.txt");
+
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Alice\n\temail = alice@example.com\n", "utf-8");
+
+    const shim = join(fakeBin, "gbrain");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(
+      shim,
+      [
+        "#!/usr/bin/env bash",
+        'MODE=$(cat "' + modeFile + '" 2>/dev/null || echo ok)',
+        'if [ "$1" = "--version" ]; then echo "gbrain 0.18.2"; exit 0; fi',
+        'if [ "$1" = "sources" ] && [ "$2" = "list" ]; then',
+        '  if [ "$MODE" = "remote-url" ]; then',
+        '    printf \'{"sources":[{"id":"gstack-artifacts-alice","local_path":"%s","page_count":7,"config":{"remote_url":"https://example.com/repo.git"}}]}\\n\' "' + worktree + '"',
+        "  else",
+        '    printf \'{"sources":[{"id":"gstack-artifacts-alice","local_path":"%s","page_count":7}]}\\n\' "' + worktree + '"',
+        "  fi",
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "sync" ]; then',
+        '  echo "gbrain $*" >> "' + syncCallsLog + '"',
+        '  if [ "$MODE" = "fail-all" ]; then',
+        '    echo "connect failed: postgres://postgres:PASSWORD@localhost:5432/gbrain Authorization: Bearer EXAMPLE_TOKEN_VALUE" >&2',
+        "    exit 1",
+        "  fi",
+        '  if [ "$2" = "--help" ]; then echo "Usage: gbrain sync [--source <id>]"; exit 0; fi',
+        "  exit 0",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    chmodSync(shim, 0o755);
+
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      USER: "alice",
+      GSTACK_HOME: gstackHome,
+      GSTACK_BRAIN_WORKTREE: worktree,
+      GBRAIN_HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+    };
+
+    expect(spawnSync("git", ["init", "--bare", "-q", "-b", "main", remoteGit], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-artifacts-init"), ["--remote", remoteGit], { env, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-config"), ["set", "artifacts_sync_mode", "full"], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "worktree", "add", "--detach", worktree, "HEAD"], { env, timeout: 15_000 }).status).toBe(0);
+
+    writeFileSync(modeFile, "fail-all", "utf-8");
+    const plan = join(gstackHome, "projects", "demo", "ceo-plans", "p1.md");
+    mkdirSync(dirname(plan), { recursive: true });
+    writeFileSync(plan, "# P1\n", "utf-8");
+    const rFail = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+      { env, encoding: "utf-8", timeout: 60_000 },
+    );
+    expect(rFail.status).toBe(1);
+    const rawState = readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8");
+    expect(rawState).not.toContain("PASSWORD");
+    expect(rawState).not.toContain("EXAMPLE_TOKEN_VALUE");
+    expect(rawState).toContain("postgres://***REDACTED***");
+
+    writeFileSync(modeFile, "ok", "utf-8");
+    const lockPath = join(gbrainDir, "autopilot.lock");
+    writeFileSync(lockPath, String(process.pid), "utf-8");
+    const rAuto = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+      { env, encoding: "utf-8", timeout: 60_000 },
+    );
+    expect(rAuto.status).toBe(1);
+    const autoStage = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8")).last_stages.find(
+      (s: { name: string }) => s.name === "brain-sync",
+    );
+    expect(autoStage.summary).toContain("autopilot");
+    rmSync(lockPath, { force: true });
+
+    writeFileSync(modeFile, "remote-url", "utf-8");
+    const rReclone = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+      { env, encoding: "utf-8", timeout: 60_000 },
+    );
+    expect(rReclone.status).toBe(1);
+    const recloneStage = JSON.parse(readFileSync(join(gstackHome, ".gbrain-sync-state.json"), "utf-8")).last_stages.find(
+      (s: { name: string }) => s.name === "brain-sync",
+    );
+    expect(recloneStage.summary).toContain("URL-managed");
+
+    writeFileSync(modeFile, "ok", "utf-8");
+    writeFileSync(syncCallsLog, "", "utf-8");
+    writeFileSync(plan, "# P1 updated\n", "utf-8");
+    const rOk = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+      { env, encoding: "utf-8", timeout: 60_000 },
+    );
+    expect(rOk.status).toBe(0);
+    const actualSyncCalls = readFileSync(syncCallsLog, "utf-8")
+      .trim()
+      .split("\n")
+      .filter((l) => l.startsWith("gbrain sync --source "));
+    expect(actualSyncCalls).toEqual(["gbrain sync --source gstack-artifacts-alice"]);
+  }, 30_000);
+
+  it.skipIf(IS_WIN)("skill-end brain-sync clears ambient DATABASE_URL, runs gbrain in neutral CWD, and releases drain lock before sync", () => {
+    const root = makeTempDir("gstack-skillend-isolation-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const worktree = join(home, ".gstack-brain-worktree");
+    const appRepo = join(root, "app-repo");
+    const remoteGit = join(root, "gstack-artifacts-alice.git");
+    const fakeBin = join(root, "fake-bin");
+    const callLog = join(root, "gbrain-env.log");
+
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    mkdirSync(appRepo, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+    writeFileSync(join(appRepo, ".env.local"), "DATABASE_URL=postgres://postgres:postgres@localhost:5439/app_local\n", "utf-8");
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Alice\n\temail = alice@example.com\n", "utf-8");
+
+    const shim = join(fakeBin, "gbrain");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(
+      shim,
+      [
+        "#!/usr/bin/env bash",
+        'LOCK_HELD=no; [ -d "' + gstackHome + '/.brain-sync.lock.d" ] && LOCK_HELD=yes',
+        'printf "cmd=%s cwd=%s db=%s gdb=%s lock=%s\\n" "$*" "$PWD" "${DATABASE_URL:-}" "${GBRAIN_DATABASE_URL:-}" "$LOCK_HELD" >> "' + callLog + '"',
+        'if [ "$1" = "--version" ]; then echo "gbrain 0.18.2"; exit 0; fi',
+        'if [ "$1" = "sources" ] && [ "$2" = "list" ]; then',
+        "  printf '%s\\n' '{\"sources\":[{\"id\":\"gstack-artifacts-alice\",\"local_path\":\"" + worktree + "\",\"federated\":true}]}'",
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "sync" ] && [ "$2" = "--help" ]; then echo "Usage: gbrain sync [--source <id>]"; exit 0; fi',
+        'if [ "$1" = "sync" ]; then exit 0; fi',
+        "exit 1",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    chmodSync(shim, 0o755);
+
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      USER: "alice",
+      GSTACK_HOME: gstackHome,
+      GSTACK_BRAIN_WORKTREE: worktree,
+      GBRAIN_HOME: home,
+      DATABASE_URL: "postgres://postgres:postgres@localhost:5438/wrong_app",
+      GBRAIN_DATABASE_URL: "postgres://postgres:postgres@localhost:5437/other_brain",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+    };
+
+    expect(spawnSync("git", ["init", "--bare", "-q", "-b", "main", remoteGit], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-artifacts-init"), ["--remote", remoteGit], { env, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-config"), ["set", "artifacts_sync_mode", "full"], { env, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "worktree", "add", "--detach", worktree, "HEAD"], { env, timeout: 15_000 }).status).toBe(0);
+
+    const plan = join(gstackHome, "projects", "demo", "ceo-plans", "p1.md");
+    mkdirSync(dirname(plan), { recursive: true });
+    writeFileSync(plan, "# P1\n", "utf-8");
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/p1.md"], { env, timeout: 15_000 }).status).toBe(0);
+
+    const res = spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], {
+      cwd: appRepo,
+      env,
+      encoding: "utf-8",
+      timeout: 30_000,
+    });
+    expect(res.status).toBe(0);
+
+    const lines = readFileSync(callLog, "utf-8").trim().split("\n");
+    expect(lines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
+    for (const line of lines) {
+      expect(line).not.toContain("wrong_app");
+      expect(line).not.toContain("other_brain");
+      expect(line).not.toContain("app_local");
+      expect(line).not.toContain("cwd=" + appRepo);
+      expect(line).toContain("db= gdb=");
+      if (line.includes("cmd=sync --source ")) {
+        expect(line).toContain("lock=no");
+      }
+    }
   }, 30_000);
 });

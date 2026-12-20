@@ -1894,7 +1894,11 @@ advance_brain_worktree() {
   last=$(cat "$stamp" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $(( now - last )) -ge 86400 ] || return 0
-  "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only --sync 1>&2 || rc=$?
+  if [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" = "1" ]; then
+    "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only --sync 1>&2 || rc=$?
+  else
+    DATABASE_URL="" GBRAIN_DATABASE_URL="" "$SCRIPT_DIR/gstack-gbrain-source-wireup" --advance-only --sync 1>&2 || rc=$?
+  fi
   if [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ]; then
     rm -f "$stamp" 2>/dev/null || true
     return 0
@@ -1918,7 +1922,7 @@ subcmd_once() {
   # The EXIT trap also advances the brain worktree (advance_brain_worktree).
   gstack_brain_lock_acquire "$GSTACK_HOME" try || exit 0
   BRAIN_ADVANCE_ARMED=1
-  trap 'advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'gstack_brain_lock_release; advance_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; gstack_brain_lock_release' INT TERM
 
   validate_outgoing_paths || exit 0
@@ -2016,7 +2020,7 @@ subcmd_once() {
   groups_file=$(mktemp "${TMPDIR:-/tmp}/brain-sync-groups.XXXXXX") || { rm -f "$paths_file" "$class_file" "$snapshot_file"; write_status "error" "mktemp failed"; exit 1; }
   # Single trap covers all: lock release AND tempfile cleanup (the siblings
   # are the staging and hold steps' scratch files).
-  trap 'rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; advance_brain_worktree; gstack_brain_lock_release' EXIT
+  trap 'rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; gstack_brain_lock_release; advance_brain_worktree' EXIT
   trap 'BRAIN_ADVANCE_ARMED=0; rm -f "$paths_file" "$paths_file".* "$class_file" "$snapshot_file" "$groups_file" "$groups_file".* 2>/dev/null; gstack_brain_lock_release' INT TERM
 
   # Fail-safe (G1): a classifier that dies mid-run (ENOSPC/OOM/SIGKILL, or a

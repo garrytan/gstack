@@ -1109,8 +1109,14 @@ function buildArtifactPage(path: string, type: MemoryType, raw?: string): PageRe
   const ext = path.endsWith(".jsonl") ? ".jsonl" : path.endsWith(".json") ? ".json" : ".md";
   const baseName = basename(path, ext);
 
-  const slug = safeSlug(`${type}s/${slug_repo}/${date}-${baseName}`);
-  const title = `${type} — ${slug_repo} — ${date} — ${baseName}`;
+  const slug =
+    type === "decision"
+      ? safeSlug(`${type}s/${slug_repo}/${baseName}`)
+      : safeSlug(`${type}s/${slug_repo}/${date}-${baseName}`);
+  const title =
+    type === "decision"
+      ? `${type} — ${slug_repo} — ${baseName}`
+      : `${type} — ${slug_repo} — ${date} — ${baseName}`;
 
   const tags = [type, `repo:${slug_repo}`, `date:${date}`];
 

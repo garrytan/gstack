@@ -338,9 +338,15 @@ function writeIndexedHeadMarker(markerPath: string, value: string): void {
   }
 }
 
+function sanitizeSyncDetail(raw: string): string {
+  const scrubbedDsn = raw.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgres://***REDACTED***");
+  return sanitizeEmbedReason(scrubbedDsn);
+}
+
 function syncArtifactsSourceIfNeeded(
   drain: { status?: unknown } | null,
   env: NodeJS.ProcessEnv = process.env,
+  allowReclone = false,
 ): { ok: true } | { ok: false; summary: string } {
   if (env.GSTACK_BRAIN_NO_SYNC === "1") return { ok: true };
   const status = typeof drain?.status === "string" ? drain.status : null;
@@ -357,28 +363,49 @@ function syncArtifactsSourceIfNeeded(
   const retryPending = lastIndexed !== null && (lastIndexed === "pending" || (head !== null && lastIndexed !== head));
   if (row.page_count !== 0 && status !== "ok" && !retryPending) return { ok: true };
 
-  const help = spawnGbrain(["sync", "--help"], { baseEnv: env, timeout: 10_000, announce: false });
-  if (help.status !== 0) {
-    // Older/stub CLI lacking `gbrain sync --help`: only attempt a best-effort
-    // catch-up when the source is at 0 pages so brainSyncIndexVerdict reports it.
-    if (row.page_count === 0) {
-      spawnGbrain(["sync", "--source", row.id], { baseEnv: env, timeout: 120_000, announce: false });
-    }
-    return { ok: true };
+  const ap = detectAutopilot(env);
+  if (ap.active) {
+    writeIndexedHeadMarker(markerPath, "pending");
+    return {
+      ok: false,
+      summary: `refused: gbrain autopilot is active (${sanitizeSyncDetail(ap.signal || "detected") || "detected"}); stop autopilot before syncing source ${row.id}`,
+    };
+  }
+  const reclone = decideCodeSync(row.id, env, allowReclone);
+  if (!reclone.allow) {
+    writeIndexedHeadMarker(markerPath, "pending");
+    return { ok: false, summary: `refused: ${sanitizeSyncDetail(reclone.reason) || "reclone refused"}` };
+  }
+  try {
+    writeReceipt({
+      sink: "gbrain-sync",
+      host: "gbrain-db (user-configured DATABASE_URL)",
+      payloadClass: `curated-artifacts-sync source=${row.id} (sent by gbrain subprocess)`,
+      bytes: 0,
+      sha256: null,
+      consent: "gbrain setup consent + curated artifacts sync",
+      env,
+    });
+  } catch (err) {
+    writeIndexedHeadMarker(markerPath, "pending");
+    const msg = sanitizeSyncDetail(err instanceof Error ? err.message : String(err)) || "receipt write failed";
+    return { ok: false, summary: `EGRESS_RECEIPT_FAILED: ${msg} — artifacts sync refused` };
   }
 
-  const supportsSource = /--source/.test((help.stdout || "") + (help.stderr || ""));
-  const syncArgs = supportsSource || !row.local_path ? ["sync", "--source", row.id] : ["sync", "--repo", row.local_path];
+  const help = spawnGbrain(["sync", "--help"], { baseEnv: env, timeout: 10_000, announce: false });
+  const lacksSourceFlag = help.status === 0 && !/--source/.test((help.stdout || "") + (help.stderr || ""));
+  const syncArgs = lacksSourceFlag && row.local_path ? ["sync", "--repo", row.local_path] : ["sync", "--source", row.id];
   const r = spawnGbrain(syncArgs, { baseEnv: env, timeout: 120_000, announce: false });
   if (r.status === 0) {
     if (head) writeIndexedHeadMarker(markerPath, head);
     return { ok: true };
   }
   writeIndexedHeadMarker(markerPath, "pending");
-  const detail =
+  const rawDetail =
     r.error?.message ||
     (r.stderr || r.stdout || "").trim().split("\n").pop()?.trim() ||
     `exit ${r.status ?? "unknown"}`;
+  const detail = sanitizeSyncDetail(rawDetail) || `exit ${r.status ?? "unknown"}`;
   return {
     ok: false,
     summary: `gbrain sync --source ${row.id} failed (${detail.slice(0, 200)}); will retry on next /sync-gbrain`,
@@ -2270,7 +2297,7 @@ function runBrainSyncPush(args: CliArgs): StageResult {
     ? ["ignore", "ignore", "ignore"]
     : ["ignore", "inherit", "inherit"];
 
-  const syncEnv = buildGbrainEnv({ announce: false });
+  const syncEnv = { ...buildGbrainEnv({ announce: false }), GSTACK_BRAIN_NO_SYNC: "1" };
   spawnSync(discover.cmd, discover.argv, { stdio, timeout: 60 * 1000, shell: discover.shell, env: syncEnv });
   const statusPath = join(GSTACK_HOME, ".brain-sync-status.json");
   const statusStamp = () => (existsSync(statusPath) ? `${statSync(statusPath).mtimeMs}:${readFileSync(statusPath, "utf-8")}` : null);
@@ -2289,7 +2316,7 @@ function runBrainSyncPush(args: CliArgs): StageResult {
       drain = { status: "unknown", message: `${statusPath} is unreadable` };
     }
   }
-  const syncOutcome = syncArtifactsSourceIfNeeded(drain);
+  const syncOutcome = syncArtifactsSourceIfNeeded(drain, process.env, args.allowReclone);
   const verdict = brainSyncStageVerdict(drain);
   if (!syncOutcome.ok) {
     return {
