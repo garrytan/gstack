@@ -521,8 +521,12 @@ describe('ux_design role (alias design) and ux_design_model preference', () => {
     expect(policyDoc).toContain('stream proxies, VPNs, computer vision and data pipelines');
     expect(policyDoc).toContain('push notifications, test suites, and general plumbing');
 
+    // factory.md delegates detailed UI-only vs backend model split prose to docs/model-policy.md
+    // and visual-gate rules to docs/first-use-check.md instead of duplicating them inline.
     const factoryDoc = fs.readFileSync(path.join(REPO, 'capy', 'skill', 'gstack', 'factory.md'), 'utf8');
-    expect(factoryDoc).toContain('strictly for UX, UI, and design views/components');
+    expect(factoryDoc).toContain('--role ux_design');
+    expect(factoryDoc).toContain('docs/model-policy.md');
     expect(factoryDoc).toContain('gstack-first-use visual-gate');
+    expect(factoryDoc).toContain('docs/first-use-check.md');
   });
 });

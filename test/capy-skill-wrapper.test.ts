@@ -736,69 +736,48 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
     return [...new Set(problems)];
   }
 
-  test('it fits the 6,050-byte budget, and every citation, heading and skill it names resolves', () => {
+  test('it fits the 3,000-byte budget, and every citation, heading and skill it names resolves', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
-    // 3,300 since #3634; raised to 3,450 (the page's new size, rounded up to the next 25 bytes) for point 12's
-    // R68 clause (Garry, 2026-11-03: crew threads ask their Captain for new threads). Raise it only by what a rule needs.
-    // 3,475 for the crew/ prefix on its four Captain-manual citations (GST-1833 moved docs/captain.md to crew/docs/; no rule text changed).
-    // 3,650 for point 2's one-open-PR-per-lane rule and point 12's no-orphan and close-reason rule (GST-2077, Garry's "do it" 2026-11-09: lessons from gbrain's merge queue).
-    // 4,200 for point 12's keep-the-PR-to-the-end and standing-thread rotation clause and point 14's cap of 10 finished PRs before a new fix thread (Garry's "do it" 2026-11-09, relayed by FOUN-32).
-    // 4,400 for point 10's report shape, Failed or skipped / Unverified / Also changed lines first, and its pointer to ETHOS.md section 8 for
-    // findings write-ups (GST-1455, Garry's "do it" 2026-11-05 on R73; the clause is the wording GEVA-2's dev climb measured, so it is not trimmed).
-    // 4,875 for the token lines halved (500M check-in, 250M standing rotation, 50M subagent look; Capy's token counts read about
-    // half since 2026-11-15), point 4's go-forward rule, point 6's relay clause and point 15's subagent rule (crew rules R70, R104,
-    // R105 and R109, each the owner's standing rule).
-    // 5,050 for point 7's two clauses that a green fake or dry run isn't done and that a check must see the change and count
-    // what its name says (the second batch of crew rules, G4 and G10, each reached by three crews on their own).
-    // 5,300 for point 16's queue drain (R119, Garry's rule of 2026-11-22: every Captain that lands PRs runs a standing process
-    // that stops finished PRs piling up; the procedure is crew/docs/captain.md's Drain the queue).
-    // 5,550 for point 17's write-up before a shelve (Garry's "do it" of 2026-11-23: an attempt that fails or is shelved is
-    // documented first, as gstack's default; the template is docs/shelved-attempt.md).
-    // 5,875 for point 18's first versions (Garry's "do it" of 2026-11-23 on GST-3608: a first version's plan quotes the owner's
-    // words with a line each, and gstack-first-use runs his exact try-it steps on the real target first; docs/first-use-check.md).
-    // 6,125 for point 19's spend ceiling (the owner's "do it" of 2026-12-01 on the spend-discipline plan: count list price, a crew at
-    // its weekly share finishes open PRs and starts no new threads, and Captains audit top spenders and stalls daily).
-    // 6,450 for point 20's deterministic auto-escalation guidance (gstack-models classify
-    // with provider-aware fallback, $25-$100/leg cap, max 2 hops, eval-subject immunity, default off / auto_escalate on opt-in).
-    // 7,200 for the zero-LLM baseline clause (point 1), cross-family review default (point 13),
-    // bounded new-app vertical slice (point 18), and plain notes/ + 10-line Owner Card starter (point 21).
-    // 7,375 for point 13's optional ux_design/design role and ux_design_model preference with cross-family review guidance.
-    // 7,625 for point 22's clear writing, fewer moving parts, and deterministic code checks rule (ETHOS.md Principle 10).
-    // 8,125 for point 13's task-class routing defaults (routine Neon xhigh, bounded Codex-host Astra high with host-gap fallback, and complementary parallel implementer/breaker split on hard problems).
-    // 6,050 after tightening factory.md prose while keeping all 22 numbered rules, exact-head protections, non-builder visual-gate qualification, weekly share stop + hotfix exception, and inline READY/flake/measurement triggers with zero extra required reads (measured 6,038 B).
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(6050);
+    // Slimmed from 6,050 B to <=3,000 B by keeping only unique public operational invariants
+    // inline and linking duplicated shipping, model-routing, and first-use policy details to
+    // docs/ship-policy.md, docs/model-policy.md, docs/first-use-check.md, and SKILL.md.
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3000);
     expect(text).toMatch(/^# How we work/);
     expect(citationProblems(text)).toEqual([]);
   });
 
-  test('concise factory.md keeps READY, daily flake, visual-gate, measurement/eval, and exact-head protections inline with negative controls', () => {
+  test('slimmed factory.md keeps unique public operational invariants inline and links canonical policies with negative controls', () => {
     const text = fs.readFileSync(FACTORY, 'utf8');
     const checks: Array<{ id: string; re: RegExp }> = [
+      { id: 'zero-llm-baseline', re: /zero-LLM baseline and measured delta/i },
       { id: 'exact-head-sha', re: /exact commit\/tree\/head SHAs/i },
-      { id: 'ready-handoff-quote-verify', re: /send `READY` quoting verify, and stop/i },
       { id: 'ready-report-headers', re: /Failed or skipped:.*Unverified:.*Also changed:/s },
       { id: 'ready-word-cap', re: /<250`?\s*words/i },
       { id: 'flake-single-rerun-no-loosen', re: /Single rerun only[\s\S]*never loosen a test/i },
       { id: 'flake-ledger-daily-pass', re: /flake ledger[\s\S]*daily fix ownership[\s\S]*The daily flaky pass/i },
-      { id: 'visual-gate-platforms', re: /gstack-first-use visual-gate[\s\S]*Appllama[\s\S]*>=2 distinct non-builder visual judge families[\s\S]*gemini-4-carbon[\s\S]*gpt-6\.3-astra[\s\S]*for Anthropic UI[\s\S]*non-builder families for Google\/OpenAI UI[\s\S]*zero open P0\/P1/i },
-      { id: 'observational-spend', re: /no agent-imposed dollar\/token stops or weekly-share pauses; preserve explicit owner-set caps[\s\S]*Captains audit top spenders and stalls daily/i },
       { id: 'measurement-live-check', re: /Smoke\/hand-check live inputs, counts, and denominators[\s\S]*actual outputs, not just green exit codes[\s\S]*Separate measured actuals from projections/i },
       { id: 'eval-sanity-controls', re: /Preregister bars, cap, and stop rule[\s\S]*cheap deterministic proof first[\s\S]*no-skill, placebo, and clean-decoy controls/i },
+      { id: 'write-up-before-shelving', re: /Write up before shelving[\s\S]*docs\/shelved-attempt\.md/i },
+      { id: 'deterministic-checks', re: /deterministic code checks[\s\S]*ETHOS\.md: 10\. Clear Thinking, Fewer Moving Parts/i },
       { id: 'blocking-floor', re: /would fail a test, break production, or lose data or secrets/i },
       { id: 'urgency-never-waives-gates', re: /urgency never waives gates[\s\S]*never merge unapproved/i },
+      { id: 'ship-policy-link', re: /preserving explicit owner-set caps[\s\S]*docs\/ship-policy\.md/i },
+      { id: 'model-policy-link', re: /gstack-models resolve --role agent[\s\S]*docs\/model-policy\.md/i },
+      { id: 'first-use-link', re: /gstack-first-use visual-gate[\s\S]*docs\/first-use-check\.md/i },
     ];
     const missing = (doc: string) => checks.filter(c => !c.re.test(doc)).map(c => c.id);
     expect(missing(text)).toEqual([]);
-    // Zero private org/internal path leaks or hidden mandatory reads in public factory.md.
+    // Zero private org/internal path leaks or hardcoded model IDs in public factory.md.
     expect(text).not.toMatch(/org-gstack-gbrain|software-factory\/|rules-reference\.md|\bBT-\d+/i);
-    // Negative controls: dropping any single critical trigger fails the check.
-    expect(missing(text.replace(/gstack-first-use visual-gate/g, 'manual-check'))).toContain('visual-gate-platforms');
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-5|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol/i);
+    // Negative controls: dropping any single critical invariant or canonical link fails the check.
+    expect(missing(text.replace(/gstack-first-use visual-gate/g, 'manual-check'))).toContain('first-use-link');
     expect(missing(text.replace(/never loosen a test/g, 'adjust test'))).toContain('flake-single-rerun-no-loosen');
     expect(missing(text.replace(/Failed or skipped:/g, 'Summary:'))).toContain('ready-report-headers');
     expect(missing(text.replace(/Separate measured actuals from projections/g, 'Share estimates'))).toContain('measurement-live-check');
     expect(missing(text.replace(/exact commit\/tree\/head SHAs/g, 'branch name'))).toContain('exact-head-sha');
-    expect(missing(text.replace(/preserve explicit owner-set caps/g, 'ignore owner caps'))).toContain('observational-spend');
-    expect(missing(text.replace(/for Anthropic UI/g, ''))).toContain('visual-gate-platforms');
+    expect(missing(text.replace(/preserving explicit owner-set caps/g, 'ignoring owner caps'))).toContain('ship-policy-link');
+    expect(missing(text.replace(/zero-LLM baseline and measured delta/g, 'baseline'))).toContain('zero-llm-baseline');
   });
 
   test('negative controls: a missing file, a missing heading and an unknown skill are each caught', () => {

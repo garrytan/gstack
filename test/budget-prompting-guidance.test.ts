@@ -73,13 +73,11 @@ describe('budget-prompting guidance alignment', () => {
     }
     expect(flat('capy/skill/gstack/SKILL.md')).toMatch(/delta allowance/i);
     expect(flat('capy/skill/gstack/captain.md')).toMatch(/delta allowance/i);
-    expect(flat('capy/skill/gstack/factory.md')).toMatch(/in that repo/i);
     expect(flat('docs/ship-budget.md')).toMatch(/without `--token-cap` keep the existing cap/i);
     expect(flat('captain/templates/spend-ceiling.md')).toMatch(/when no orchestrator exists/i);
 
     for (const rel of [
       'capy/skill/gstack/captain.md',
-      'capy/skill/gstack/factory.md',
       'crew/docs/captain.md',
       'captain/SKILL.md',
       'docs/ship-policy.md',
@@ -111,12 +109,18 @@ describe('budget-prompting guidance alignment', () => {
       expect(text, rel).toMatch(/never (?:raise )?an owner picker/i);
     }
 
-    for (const rel of ['capy/skill/gstack/factory.md', 'capy/skill/gstack/lane-card.md']) {
-      const text = flat(rel);
-      expect(text, rel).toMatch(/no agent-imposed dollar\/token/i);
-      expect(text, rel).toMatch(/audit receipts, prior findings, and CI/i);
-      expect(text, rel).toMatch(/never an owner picker/i);
-    }
+    const laneCard = flat('capy/skill/gstack/lane-card.md');
+    expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/no agent-imposed dollar\/token/i);
+    expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/audit receipts, prior findings, and CI/i);
+    expect(laneCard, 'capy/skill/gstack/lane-card.md').toMatch(/never an owner picker/i);
+
+    // factory.md delegates detailed shipping, queue, and spend rules to docs/ship-policy.md and SKILL.md
+    // while keeping exact commit/tree/head SHA binding and explicit owner-set cap preservation inline.
+    const factoryFlat = flat('capy/skill/gstack/factory.md');
+    expect(factoryFlat).toMatch(/commit\/tree\/head SHAs/i);
+    expect(factoryFlat).toMatch(/preserving explicit owner-set caps/i);
+    expect(factoryFlat).toContain('docs/ship-policy.md');
+    expect(factoryFlat).toContain('SKILL.md: Plan, approve, ship');
 
     for (const rel of ['ship/sections/budget-handoff.md', 'docs/ship-budget.md', 'crew/docs/troubleshooting.md']) {
       const text = flat(rel);
