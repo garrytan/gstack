@@ -35,7 +35,11 @@ the pointer. Independent agreement between reviewers is the strongest signal.
 
 Every reviewer prompt gstack dispatches (the core checklist, each specialist,
 the Red Team, the outside voice) carries this definition: CRITICAL means the
-floor above; everything else is INFORMATIONAL. Data loss, a trust-boundary
+floor above; everything else is INFORMATIONAL. Asking for a block or
+discretionary recheck requires explaining concretely (1) what can break for
+whom, (2) how this change causes it, and (3) evidence (test or code path) — or
+what specific unresolved risk the next check settles; speculation, duplicates,
+and preferences do not block or trigger automatic restarts. Data loss, a trust-boundary
 bypass and uncapped spend stay forced CRITICAL (the sideways sweep rule); no
 lane, specialist, dedup or saved decision downgrades them.
 

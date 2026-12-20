@@ -371,6 +371,7 @@ Every other specialist, including Testing, reads the full diff with fixtures. In
 Required fields: severity, confidence, path, category, summary, specialist.
 Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.
 CRITICAL means a test that would fail, a production break, or a security or data-loss defect; everything else is INFORMATIONAL.
+Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as `path` and names the changed line in `cause`: {\"cause\":{\"path\":\"file\",\"line\":N}}. Without it the finding reads as pre-existing code.
 
 Leave extraction advice to the core shared-code check; report real defects in duplicated code independently, keep advisory metadata on structural advice, and never call a demonstrated defect advisory because a shared helper could fix it.
@@ -394,6 +395,7 @@ Light reliability specialist prompt (used automatically when `DISPATCH` carries 
 Required fields: severity, confidence, path, category, summary, specialist.
 Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.
 CRITICAL means a test that would fail, a production break, wrong behavior, or silent data corruption or loss; everything else is INFORMATIONAL.
+Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as `path` and names the changed line in `cause`: {\"cause\":{\"path\":\"file\",\"line\":N}}. Without it the finding reads as pre-existing code.
 
 Leave extraction advice to the core shared-code check; report real defects in duplicated code independently, keep advisory metadata on structural advice, and never call a demonstrated defect advisory because a shared helper could fix it.
@@ -479,6 +481,7 @@ parent reads it and drops or downgrades it on these grounds, saying so:
   otherwise is dropped with the pointer.
 - **On record.** A class `docs/review-policy.md` rules below the floor is a note,
   named by its ruling.
+- **Concrete-harm bar.** Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 Independent agreement between reviewers is the strongest signal (the
 `MULTI-SPECIALIST CONFIRMED` boost records it). A reviewer that
 returned `NO FINDINGS` was right until a traced defect says otherwise.
@@ -565,7 +568,7 @@ The Red Team subagent receives:
 Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are an independent cross-cutting defensive code reviewer. The code has already been reviewed by N specialists
 who found the following issues: {merged findings summary}. Your job is to find what they
 MISSED. Read the checklist at {red-team checklist path}, list changed files with `DIFF_BASE=<diff-base> && git diff --name-status "$DIFF_BASE"<list-exclude>`, read them as that fixture handling says, and look for gaps.
-Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Focus on cross-cutting
+Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts. Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."
 
@@ -668,7 +671,7 @@ Before edits, wait for return or confirm termination of every dispatched reader/
    `~/.claude/skills/gstack/bin/gstack-review-scope classify --base <base> --pass $PASS --range-base $RANGE_BASE --findings .gstack/tmp/review-findings-p$PASS.json --json > .gstack/tmp/review-classified-p$PASS.json`
    (omit `--range-base` on pass 1). Scratch files live in `.gstack/tmp/` (`<classified>`, `<deferred.json>` = `.gstack/tmp/review-deferred.json`). Output adds `locus` (`diff`, `fix-range`, `outside`), `kind`, `blocking` (CRITICAL: test fail, prod break, security, or data loss), and `scope` (`fix`, `defer`, `note`). Under `frozen`, pass 1 fixes actionable defects in the diff, defers out-of-diff blockers, and keeps `advisory:true` / optional nits as `note`; later passes fix only blockers in range/diff; below-floor never fixes after pass 1. Under `diff-plus-blocking`, unchanged-code blockers are `fix`; under `all`, all are `fix`. Save `REVIEW_SCOPE:`; STOP on `REVIEW_SCOPE_INPUT` or `REVIEW_SCOPE_RANGE`.
 
-1. **Apply the cap before any edit, then classify.** Before any edit: if `gstack-review-plan` returned `NEXT: stop` (`PR_ROUND_CAP`, or `fixed2` at `CYCLES >= 2` / `PASS >= 3`; `READ_ONLY:` adds no pass) with a `scope: fix` finding, skip items 2–3, complete 3.5–6 unfixed, and take decision 2 below. Otherwise: Classify only unmatched or reopened `scope: fix` defects as AUTO-FIX or ASK (per checklist.md; CRITICAL leans ASK, mechanical real INFORMATIONAL defects lean AUTO-FIX). Never auto-edit or open an interactive ASK for `scope: note` items (optional nits or `[ADVISORY]` suggestions) — route them straight to item 3.5's `## Review notes`.
+1. **Apply the cap before any edit, then classify.** Before any edit: if `gstack-review-plan` returned `NEXT: stop` (`PR_ROUND_CAP`, or `fixed2` at `CYCLES >= 2` / `PASS >= 3`; `READ_ONLY:` adds no pass) with a `scope: fix` finding, skip items 2–3, complete 3.5–6 unfixed, and take decision 2 below. Otherwise: Classify only unmatched or reopened findings as AUTO-FIX or ASK when marked `scope: fix` (per checklist.md; CRITICAL leans ASK, mechanical real INFORMATIONAL defects lean AUTO-FIX). Never auto-edit or open an interactive ASK for `scope: note` items (optional nits or `[ADVISORY]` suggestions) — route them straight to item 3.5's `## Review notes`.
 
 2. **Auto-fix all AUTO-FIX items.** Apply each fix and print `[AUTO-FIXED] [file:line] Problem → what you did`.
 
@@ -716,7 +719,7 @@ After persistence, with a PR open run `gstack-review-scope summary --since "$REV
 3. **Safe AND authorized to ship?** (`release_authority`: `"authorize_ship" | "hold" | "block_unsafe" | "abstain"`) — `"authorize_ship"` ONLY with zero confirmed blocking defects AND fresh verified exact-head checks; `"hold"` while open defects/checks remain; `"block_unsafe"` on unmitigated safety/security/data-loss/regression hazards or unverified gate skips; `"abstain"` if critical release evidence is missing/stale.
 
 Emit in the review/advisory summary only (never in `gstack-review-precision gate` candidate JSONL or `gstack-review-log` findings; nothing parses `release_authority` as ship permission), preserving all structured fields: `continue_repair`, `schedule_broad_panel`, `release_authority`, `concrete_next_action` (string), `smallest_discriminating_test` (string or `"none"`), `defect_origin_assessment` (`"predominantly_newly_discovered_preexisting" | "predominantly_fix_induced_or_reopened" | "mixed_with_net_progress" | "unchanged_stalled_loop" | "zero_open_defects" | "insufficient_evidence"`), `evidence_changed_summary` (string), `uncertainty_or_missing_evidence` (string[] or `[]`), `stop_or_escalate_reason` (`null` unless `continue_repair == "no"` for halt/rescope or escalating on `block_unsafe`/`abstain`, else concise string).
-**Strictly advisory:** carries **NO autonomous ship authority** and **NO autonomous stop authority**; independent exact-head checks, CI, `gstack-review-plan`, and explicit human holds remain binding.
+**Strictly advisory:** carries **NO autonomous ship authority** and **NO autonomous stop authority**; independent exact-head checks, CI, `gstack-review-plan`, and explicit human holds remain binding. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 
 Decision 1 applies first. Under `frozen`, run `gstack-review-plan --base <base> --pass $PASS --last full` with Step 1's `PR_REVIEW_FLAGS:`, every holding flag (`--fixed-blocking`, `--fixed-below`, `--blocking-open`, `--touched-gate` if a fix touched an item 2.5 path, `--critical-found` if this pass logged CRITICAL, `--adversarial-ran` once Step 11's native pass ran, `--targeted-ran <targeted_patch_id>` if a prior pass ran targeted, `--reviewed-numbers <fp>`, `--depth-floor <d>` when given), `--range-base $PASS_HEAD`, and `--pass1-depth <pass 1's REVIEW_DEPTH>`; its `NEXT:` alone picks the next decision: `stop` 2, `full` 3, `done` 4, `platform` 4. `voices` 4 runs Step 11 first. Other scopes (`diff-plus-blocking`, `all`) apply decisions 2–4 under the same convergence/cap gate.
 

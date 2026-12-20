@@ -11,7 +11,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
 import { evaluateBlockerGate, type CandidateFinding } from '../lib/review-precision';
+import { sectionTexts } from '../lib/review-brief';
 import {
+  CONCRETE_HARM_BAR,
   isBlocking,
   isOptionalNitCategory,
   OPTIONAL_NIT_CATEGORIES,
@@ -241,6 +243,30 @@ describe('optional nits and advisory suggestions stay note-only while real defec
 
     expect(reviewSkill).toContain('note-only/no edit/ASK');
     expect(reviewSkill).not.toContain('ASK-only');
+  });
+
+  test('concrete-harm bar renders inside all four existing reviewer briefs, lead judgment, checklist, and policy without adding a new form or dropping any seat', () => {
+    const briefs = sectionTexts(ROOT);
+    for (const seat of ['specialist', 'redTeam', 'native', 'outside'] as const) {
+      expect(briefs[seat]).toContain(CONCRETE_HARM_BAR);
+    }
+
+    const checklist = fs.readFileSync(path.join(ROOT, 'review/checklist.md'), 'utf8');
+    const fullWorkflow = fs.readFileSync(path.join(ROOT, 'review/sections/full-workflow.md'), 'utf8');
+    const reviewArmy = fs.readFileSync(path.join(ROOT, 'review/sections/review-army.md'), 'utf8');
+    const edgeCaseAudit = fs.readFileSync(path.join(ROOT, 'review/sections/edge-case-audit.md'), 'utf8');
+    const shipArmy = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf8');
+    const shipAdversarial = fs.readFileSync(path.join(ROOT, 'ship/sections/adversarial.md'), 'utf8');
+    const reviewPolicy = fs.readFileSync(path.join(ROOT, 'docs/review-policy.md'), 'utf8');
+
+    expect(checklist.toLowerCase()).toContain(CONCRETE_HARM_BAR.toLowerCase());
+    expect(reviewPolicy.replace(/\s+/g, ' ')).toContain(CONCRETE_HARM_BAR);
+    for (const content of [fullWorkflow, reviewArmy, edgeCaseAudit, shipArmy, shipAdversarial]) {
+      expect(content).toContain(CONCRETE_HARM_BAR);
+    }
+    // Verify Stage 4 lead judgment and light-reliability briefs carry the concrete-harm bar too
+    expect(shipArmy.split(CONCRETE_HARM_BAR).length - 1).toBeGreaterThanOrEqual(4);
+    expect(shipAdversarial.split(CONCRETE_HARM_BAR).length - 1).toBeGreaterThanOrEqual(4);
   });
 });
 
