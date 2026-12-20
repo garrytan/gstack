@@ -282,30 +282,58 @@ function main(): number {
   const wholeClassInput = { ...collected, ...exclusionInput, ...riskPaths, scope, gateTagged };
   const targeted = targetedClasses({ ...collected, scope, gateTagged, ...(active ? { excluded: active.excluded } : {}) });
   const wholeDepth = depthOfCommitInput({ ...collected, ...exclusionInput, ...riskPaths, declared: declared as RiskClass[], scope, gateTagged, floor });
-  const inspectPriorReviewPoint = (priorMb: string, priorHead: string, ignoreStamps: ReadonlySet<string>) => {
-    const priorPolicy = loadPolicyAt(root, priorMb, priorMb);
+  const inspectPriorReviewPoint = (priorMb: string, priorHead: string, ignoreStamps: ReadonlySet<string>, priorBaseSha?: string) => {
+    const curBaseSha = baseSha.toLowerCase();
+    const priorMbLower = priorMb.toLowerCase();
+    const sameExactPoint = priorHead.toLowerCase() === head.toLowerCase() && priorMbLower === (collected.mergeBase?.toLowerCase() ?? '');
+    let policyRef: string | null = null;
+    if (priorBaseSha && /^[0-9a-f]{40}$/i.test(priorBaseSha)) {
+      policyRef = priorBaseSha.toLowerCase();
+      if (sameExactPoint && policyRef === curBaseSha) {
+        return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
+      }
+    } else if (curBaseSha === priorMbLower) {
+      policyRef = priorMbLower;
+      if (sameExactPoint) {
+        return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
+      }
+    } else {
+      const anc = git(['merge-base', '--is-ancestor', priorMbLower, curBaseSha]);
+      const basePolicyLog = anc !== null
+        ? git(['log', '-n', '1', '--format=%H', `${priorMbLower}..${curBaseSha}`, '--', '.gstack/ship-policy.json', '.gstack/generated.json'])
+        : null;
+      if (basePolicyLog === null || basePolicyLog.trim() !== '') {
+        return { policyUnavailable: true, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: true };
+      }
+      policyRef = priorMbLower;
+      if (sameExactPoint) {
+        return { policyUnavailable: false, priorCommit: null, priorExclusion: null, priorExcluded: null, newlyUnexcluded: false, priorDepth: null, escalated: false };
+      }
+    }
+    const priorPolicy = loadPolicyAt(root, policyRef, policyRef);
     const policyUnavailable = Boolean(priorPolicy && isUnavailable(priorPolicy));
     const priorRev = reviewPolicy(priorPolicy && !isUnavailable(priorPolicy) ? priorPolicy.policy : null);
     const priorRiskPaths = priorRev.risk_paths.length ? { riskPaths: priorRev.risk_paths } : {};
     const priorDeclares = Boolean(priorPolicy && !isUnavailable(priorPolicy) && priorPolicy.policy.review_exclude_paths.length > 0);
-    const priorCommit = !policyUnavailable ? collectCommit(root, priorMb, priorHead) : null;
+    const priorCommit = !policyUnavailable ? collectCommit(root, policyRef, priorHead) : null;
+    const priorCommitMbOk = Boolean(priorCommit && !priorCommit.errors.length && priorCommit.mergeBase?.toLowerCase() === priorMbLower);
     let priorGateCount: number | null = null;
     let priorTagged: Set<string> | null = null;
-    if (priorCommit && !priorCommit.errors.length) {
-      const gPrior = runGateDiff([priorMb, '--head', priorHead, '--format', 'summary']);
+    if (priorCommit && priorCommitMbOk) {
+      const gPrior = runGateDiff([priorMbLower, '--head', priorHead, '--format', 'summary']);
       priorGateCount = tagCount(gPrior.stdout, gPrior.status);
       if (priorDeclares && priorGateCount !== null) {
         priorTagged = new Set((gPrior.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }));
       }
     }
-    const priorExclusion: Exclusion | null = priorCommit && !priorCommit.errors.length
-      ? reviewExclude({ root, baseSha: priorMb, ref: priorMb, mergeBase: priorMb, head: priorHead, perPath: priorCommit.perPath, added: priorCommit.added, removed: priorCommit.removed, executables: priorCommit.executables, classRoot: priorCommit.root ?? [], gateTagged: priorTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
+    const priorExclusion: Exclusion | null = priorCommit && priorCommitMbOk
+      ? reviewExclude({ root, baseSha: policyRef, ref: policyRef, mergeBase: priorMbLower, head: priorHead, perPath: priorCommit.perPath, added: priorCommit.added, removed: priorCommit.removed, executables: priorCommit.executables, classRoot: priorCommit.root ?? [], gateTagged: priorTagged, context: 'gstack-review-plan', vendoredFetch: true, builtExec: has('--allow-repo-commands') })
       : null;
     const priorExcluded = priorExclusion?.state === 'active' ? priorExclusion.excluded : null;
     const priorOutputs = priorCommit?.registry.outputs ?? [];
     const curOutputs = registry.outputs;
     const newlyUnexcluded = Boolean(
-      priorCommit
+      priorCommit && priorCommitMbOk
       && paths.some(p => {
         if (ignoreStamps.has(p)) return false;
         const nowExcl = Boolean(active?.excluded.has(p));
@@ -317,13 +345,13 @@ function main(): number {
         );
       }),
     );
-    const priorDepth = priorCommit && !priorCommit.errors.length && priorExclusion?.state !== 'refused'
-      ? depthOfCommitInput({ ...priorCommit, scope: scopeOf([priorMb, '--head', priorHead]), gateTagged: priorGateCount, ...priorRiskPaths, ...(priorExcluded ? { excluded: priorExcluded } : {}) })
+    const priorDepth = priorCommit && priorCommitMbOk && priorExclusion?.state !== 'refused'
+      ? depthOfCommitInput({ ...priorCommit, scope: scopeOf([priorMbLower, '--head', priorHead]), gateTagged: priorGateCount, ...priorRiskPaths, ...(priorExcluded ? { excluded: priorExcluded } : {}) })
       : null;
     const escalated = policyUnavailable
       || priorExclusion?.state === 'refused'
       || newlyUnexcluded
-      || !priorCommit || priorCommit.errors.length > 0
+      || !priorCommit || !priorCommitMbOk
       || !priorDepth || priorDepth.errors.length > 0
       || wholeDepth.errors.length > 0
       || DEPTH_RANK[wholeDepth.depth] > DEPTH_RANK[priorDepth.depth]
@@ -390,7 +418,7 @@ function main(): number {
           && resolvedBase.toLowerCase() === currentMergeBaseLower
           && reviewedMergeBaseLower === currentMergeBaseLower,
         );
-        const priorRangeInfo = resolvedBase ? inspectPriorReviewPoint(resolvedBase, resolved, stamps) : null;
+        const priorRangeInfo = resolvedBase ? inspectPriorReviewPoint(resolvedBase, resolved, stamps, reviewedAtRangeBase?.base_sha) : null;
         const priorCommit = priorRangeInfo?.priorCommit ?? null;
         const priorDepth = priorRangeInfo?.priorDepth ?? null;
         const priorNumbers = priorCommit && !priorCommit.errors.length ? scanNumbers(kept(priorCommit.added)) : null;
@@ -620,7 +648,7 @@ function main(): number {
             && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds),
         )
       : undefined;
-    if (exactRec) {
+    if (exactRec && !inspectPriorReviewPoint(currentMergeBaseLower, headLower, stamps, exactRec.base_sha).escalated) {
       verifiedReuse = {
         head: headLower,
         tree: headTreeLower,
@@ -646,7 +674,7 @@ function main(): number {
       );
       if (lastReviewed && lastReviewedResolved) {
         const priorMoveMb = lastReviewed.merge_base!.toLowerCase();
-        const moveEscalated = inspectPriorReviewPoint(priorMoveMb, lastReviewed.head, stamps).escalated;
+        const moveEscalated = inspectPriorReviewPoint(priorMoveMb, lastReviewed.head, stamps, lastReviewed.base_sha).escalated;
         const movedOwn = !moveEscalated ? ownChangeSince(root, ref, lastReviewed.head, 'HEAD') : null;
         const movedCommit = movedOwn ? collectCommit(root, lastReviewed.head, movedOwn) : null;
         if (movedCommit && !movedCommit.errors.length) {
@@ -888,6 +916,7 @@ function main(): number {
     mode: isNarrowDecision ? 'narrow-recheck' : verifiedReuse ? 'verified-reuse' : plan.next.step === 'full' ? 'full' : 'other',
     narrow_recheck: isNarrowDecision,
     merge_base: currentMb,
+    base_sha: baseSha.toLowerCase(),
     range_base: plan.next.step === 'scoped' ? resolvedRangeSha : null,
     diff_base: plan.next.step === 'scoped' ? resolvedRangeSha : currentMb,
     native_voice_base: voicesRequireMergeBase ? currentMb : null,

@@ -1407,4 +1407,132 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(p.next.step).toBe('voices');
     expect(p.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
   }, 60_000);
+
+  test('base-policy & upgrade-compat regression 1: exact-HEAD verifiedReuse fails closed when origin/main advances without merge to drop exclusions or add risk_paths (including post-fork base_sha), while unrelated main commits stay done', () => {
+    const fx = makeRepo('feat/exact-head-base-advance');
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: exclude generated on main']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    const b1 = fx.git(['rev-parse', 'main']);
+    fx.git(['checkout', '-q', '-B', 'feat/exact-head-base-advance', 'main']);
+    fx.commitFile('generated/snapshot.json', '{"rows":[1,2,3]}\n', 'feat: add snapshot');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+    // Stamp base_sha=b1 on the seeded round to test explicit base_sha tracking, then also verify unrelated main advance stays done
+    const sum0 = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    const led0 = readBranchRoundLedger(sum0.file, sum0.branch, sum0.slug);
+    led0.rounds[0]!.base_sha = b1;
+    fs.writeFileSync(sum0.file, JSON.stringify(led0, null, 2));
+    // Unrelated main advance (no ship-policy or generated.json touch) -> exact-HEAD stays done
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, 'README.md'), '# unrelated update\n');
+    fx.git(['add', 'README.md']);
+    fx.git(['commit', '-qm', 'docs: unrelated readme']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/exact-head-base-advance']);
+    const unrelatedPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(unrelatedPlan.next.step).toBe('done');
+    // Now origin/main advances (without branch merge) to drop review_exclude_paths and add review.risk_paths -> exact-HEAD MUST escalate to full
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review: { risk_paths: ['src/formatter.ts'] },
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: drop exclusion and add risk path on main']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/exact-head-base-advance']);
+    const escalatedPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(escalatedPlan.next.step).toBe('full');
+    expect(escalatedPlan.dispatches.length).toBeGreaterThan(0);
+
+    // Post-fork exclusion added at B1 after branch forked at M0, reviewed at B1 (base_sha=B1), then dropped at B2 -> MUST escalate to full
+    const fxPost = makeRepo('feat/post-fork-base-sha');
+    fxPost.commitFile('generated/snapshot.json', '{"rows":[4,5,6]}\n', 'feat: add snapshot');
+    const hp1 = fxPost.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxPost.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxPost.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fxPost.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fxPost.git(['add', '-A']);
+    fxPost.git(['commit', '-qm', 'chore: post-fork exclude generated']);
+    fxPost.git(['push', '-q', 'origin', 'main']);
+    const postB1 = fxPost.git(['rev-parse', 'main']);
+    fxPost.git(['checkout', '-q', 'feat/post-fork-base-sha']);
+    fxPost.seedReviewHistory([{ pass: 1, head: hp1.head, tree: hp1.tree, status: 'clean', voices: true }]);
+    const sumPost = readBranchRoundSummary(fxPost.dir, fxPost.env, { base: 'main' })!;
+    const ledPost = readBranchRoundLedger(sumPost.file, sumPost.branch, sumPost.slug);
+    ledPost.rounds[0]!.base_sha = postB1;
+    fs.writeFileSync(sumPost.file, JSON.stringify(ledPost, null, 2));
+    fxPost.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxPost.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+    }, null, 2) + '\n');
+    fxPost.git(['add', '-A']);
+    fxPost.git(['commit', '-qm', 'chore: drop post-fork exclusion']);
+    fxPost.git(['push', '-q', 'origin', 'main']);
+    fxPost.git(['checkout', '-q', 'feat/post-fork-base-sha']);
+    const postPlan = JSON.parse(fxPost.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(postPlan.next.step).toBe('full');
+  }, 60_000);
+
+  test('base-policy & upgrade-compat regression 2: legacy Pass 2 full manifest with diff_base=c1 and no merge_base/range_base keeps evidence.valid true', () => {
+    const fx = makeRepo('feat/legacy-p2-manifest');
+    const c1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: c1');
+    const c2 = fx.commitFile('src/formatter.ts', bigModule('export const c2 = 1;'), 'fix: c2');
+    const p2Out = path.join(fx.workDir, 'legacy-p2');
+    fs.mkdirSync(p2Out, { recursive: true });
+    // Legacy pre-upgrade pass-manifest.json: next='full', diff_base=c1.head, NO merge_base and NO range_base
+    fs.writeFileSync(path.join(p2Out, 'pass-manifest.json'), JSON.stringify({
+      version: 1, pass: 'p2', out: p2Out, ledger: path.join(p2Out, 'review-ledger.jsonl'),
+      merged: path.join(p2Out, 'merged.jsonl'), base: 'main', diff_base: c1.head, next: 'full',
+      readers: [{ reader: 'specialist-batched', stage: 'specialists', state: 'collected', role: 'specialist-batched' }],
+    }, null, 2) + '\n');
+    fs.writeFileSync(path.join(p2Out, 'review-ledger.jsonl'), '');
+    fs.writeFileSync(path.join(p2Out, 'merged.jsonl'), '');
+    fx.withEnv(() => {
+      const s0 = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(s0.file), { recursive: true });
+      fs.mkdirSync(path.dirname(s0.review_log), { recursive: true });
+      const led = readBranchRoundLedger(s0.file, s0.branch, s0.slug);
+      const t1 = new Date(Date.now() - 60_000).toISOString();
+      const t2 = new Date(Date.now() - 30_000).toISOString();
+      led.rounds = [
+        {
+          id: `dispatch:${c1.head.slice(0, 12)}:${c1.tree.slice(0, 12)}:1:legacy1`,
+          round_kind: 'full', source: 'dispatch', run: 'run-legacy', pass_id: 'p1',
+          head: c1.head, tree: c1.tree, wtree: c1.tree, base: 'main',
+          started_at: t1, completed_at: t1, status: 'issues_found', blocking_open: [], evidence_paths: [],
+        },
+        {
+          id: `dispatch:${c2.head.slice(0, 12)}:${c2.tree.slice(0, 12)}:2:legacy2`,
+          round_kind: 'full', source: 'dispatch', run: 'run-legacy', pass_id: 'p2',
+          out: p2Out, ledger: path.join(p2Out, 'review-ledger.jsonl'), merged: path.join(p2Out, 'merged.jsonl'),
+          head: c2.head, tree: c2.tree, wtree: c2.tree, base: 'main',
+          started_at: t2, completed_at: t2, status: 'clean', blocking_open: [], evidence_paths: [],
+        },
+      ];
+      led.stops = [];
+      fs.writeFileSync(s0.file, JSON.stringify(led, null, 2));
+      fs.writeFileSync(s0.review_log, JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: t2, pass: 2, status: 'clean', review_scope: 'frozen',
+        completed: true, converged: true, commit: c2.head.slice(0, 7), commit_full: c2.head, tree: c2.tree, wtree: c2.tree, dirty: false,
+        issues_found: 0, critical: 0, findings: [],
+        review_binding: { state: 'verified', started_at: t2, start_wtree: c2.tree, end_wtree: c2.tree },
+      }) + '\n');
+      const s = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      expect(s.evidence.valid).toBe(true);
+      const p2Rec = s.records.find(r => r.pass_id === 'p2');
+      expect(p2Rec).toBeDefined();
+      expect(p2Rec!.merge_base).not.toBe(c1.head);
+    });
+  }, 30_000);
 });

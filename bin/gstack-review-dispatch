@@ -736,7 +736,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; scope_decision?: { mode: string; narrow_recheck: boolean; merge_base: string | null; range_base: string | null; diff_base: string | null; native_voice_base: string | null; outside_voice_base: string | null; voices?: { native_covered: boolean; outside_covered: boolean; reviewed_numbers: string | null } }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; scope_decision?: { mode: string; narrow_recheck: boolean; merge_base: string | null; base_sha?: string | null; range_base: string | null; diff_base: string | null; native_voice_base: string | null; outside_voice_base: string | null; voices?: { native_covered: boolean; outside_covered: boolean; reviewed_numbers: string | null } }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -861,11 +861,14 @@ function pass(): number {
       throw new BriefError('narrow recheck requires an unchanged merge base and no --diff-base override (authoritative scope_decision mismatch); rerun gstack-review-plan for a full pass');
     }
   }
+  const baseSha = sd?.base_sha && /^[0-9a-f]{40}$/i.test(sd.base_sha)
+    ? sd.base_sha.toLowerCase()
+    : (git(['rev-parse', '--verify', '--quiet', `origin/${base}^{commit}`])?.trim().toLowerCase() ?? git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`])?.trim().toLowerCase());
   const voiceBase = sd?.native_voice_base && sd.native_voice_base !== diffBase ? sd.native_voice_base : undefined;
   const outsideVoiceBase = sd?.outside_voice_base && sd.outside_voice_base !== diffBase ? sd.outside_voice_base : undefined;
   const m = buildManifest({ pass: id, out, ledger: passLedger, base, diffBase, root, checklistRoot: flag('--checklist-root') ?? ROOT,
     dispatches: step === 'fix-check' ? p.dispatches : p.dispatches.filter(d => d.role !== 'fix-check'), next: step, planLines, learnings: readFile(flag('--learnings-file'), 'learnings') ?? null, extras,
-    targetedClasses: p.targeted?.classes, mergeBase, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
+    targetedClasses: p.targeted?.classes, mergeBase, baseSha, rangeBase: flag('--diff-base') || baseMerged ? undefined : rangeBase,
     voiceBase,
     outsideVoiceBase,
     fixCheck: step === 'fix-check' && (flag('--fix-list') || flag('--hunks') || flag('--tests')) ? { fix_list: flag('--fix-list')!, hunks: flag('--hunks')!, tests: flag('--tests')!, callers: flag('--callers') } : undefined,
@@ -880,7 +883,7 @@ function pass(): number {
   let admittedSummary: BranchRoundSummary | null = preGate?.summary ?? hydratedPass.summary;
   if (needsRoundRecord) {
     const admitted = recordDispatchedRound(root, process.env, {
-      out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined,
+      out, passId: id, ledger: passLedger, merged: passMerged, base, mergeBase: mergeBase ?? undefined, baseSha,
       run: activeRunId(root), voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, ...planHistory,
       hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
     });
@@ -961,6 +964,10 @@ function stampReviewStartToken(m: PassManifest, token: string, mustStampNarrow: 
     }
     if (typeof m.merge_base === 'string' && /^[0-9a-f]{40}$/i.test(m.merge_base) && startObj.merge_base !== m.merge_base.toLowerCase()) {
       startObj.merge_base = m.merge_base.toLowerCase();
+      changed = true;
+    }
+    if (typeof m.base_sha === 'string' && /^[0-9a-f]{40}$/i.test(m.base_sha) && startObj.base_sha !== m.base_sha.toLowerCase()) {
+      startObj.base_sha = m.base_sha.toLowerCase();
       changed = true;
     }
     if (changed) {

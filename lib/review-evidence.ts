@@ -537,6 +537,9 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (typeof start?.merge_base === 'string' && /^[0-9a-f]{40}$/i.test(start.merge_base)) {
     rec.merge_base = start.merge_base.toLowerCase();
   }
+  if (typeof start?.base_sha === 'string' && /^[0-9a-f]{40}$/i.test(start.base_sha)) {
+    rec.base_sha = start.base_sha.toLowerCase();
+  }
   // A narrowed pass on unchanged content never carries start_wtree/end_wtree,
   // so Step 11.5 cannot bind it and it never becomes CURRENT; only a later full pass can.
   rec.review_binding = narrowed && (state === 'incomplete' || state === 'verified')

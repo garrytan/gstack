@@ -53,7 +53,7 @@ export interface BranchReviewRound {
   run?: string; pass_id?: string; log_skill?: string; out?: string; ledger?: string; merged?: string; voices_only?: true;
   read_only?: true; read_only_approval?: string; fix_range?: true;
   convergence_mode?: true; convergence_round?: number; convergence_r4_approval?: string;
-  head: string; tree: string; wtree?: string; base?: string; merge_base?: string; started_at: string; completed_at?: string;
+  head: string; tree: string; wtree?: string; base?: string; merge_base?: string; base_sha?: string; started_at: string; completed_at?: string;
   status: 'in_progress' | 'clean' | 'issues_found' | 'stopped'; blocking_open: string[]; unlocated_blocking?: true; ruled_certifiable?: true; evidence_paths: string[];
   superseded_attempts?: Array<{ pass_id?: string; out?: string; ledger?: string; started_at?: string; at: string; reason: string }>;
   tool_channel?: ToolChannel; lab_name?: string; tool_sha?: string;
@@ -652,6 +652,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       else delete target.ruled_certifiable;
       target.completed_at = rowAt;
       target.wtree = wtree;
+      if (!target.base_sha && typeof row.base_sha === 'string' && SHA40.test(row.base_sha)) target.base_sha = row.base_sha.toLowerCase();
       Object.assign(target, extractRoundProvenance(row));
       if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
     } else {
@@ -704,6 +705,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         else delete target.ruled_certifiable;
         target.completed_at = rowAt;
         target.wtree = wtree;
+        if (!target.base_sha && typeof row.base_sha === 'string' && SHA40.test(row.base_sha)) target.base_sha = row.base_sha.toLowerCase();
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else {
         baseRecords.push({
@@ -717,6 +719,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           tree,
           wtree,
           ...(typeof row.merge_base === 'string' && SHA40.test(row.merge_base) ? { merge_base: row.merge_base.toLowerCase() } : {}),
+          ...(typeof row.base_sha === 'string' && SHA40.test(row.base_sha) ? { base_sha: row.base_sha.toLowerCase() } : {}),
           started_at: typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : rowAt,
           completed_at: rowAt,
           status,
@@ -735,15 +738,25 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const retryable: BranchReviewRound[] = [];
   for (const r of baseRecords) {
     if (r.source === 'dispatch') {
-      if (!r.merge_base && r.out) {
+      if ((!r.merge_base || !r.base_sha) && r.out) {
         const mfPath = path.join(r.out, 'pass-manifest.json');
         if (fs.existsSync(mfPath)) {
           try {
-            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { merge_base?: unknown; diff_base?: unknown; range_base?: unknown };
-            const mb = typeof mf.merge_base === 'string' && SHA40.test(mf.merge_base)
-              ? mf.merge_base.toLowerCase()
-              : (r.round_kind !== 'scoped' && !mf.range_base && typeof mf.diff_base === 'string' && SHA40.test(mf.diff_base) ? mf.diff_base.toLowerCase() : undefined);
-            if (mb) r.merge_base = mb;
+            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { merge_base?: unknown; base_sha?: unknown; diff_base?: unknown; range_base?: unknown };
+            if (!r.merge_base) {
+              let mb: string | undefined;
+              if (typeof mf.merge_base === 'string' && SHA40.test(mf.merge_base)) {
+                mb = mf.merge_base.toLowerCase();
+              } else if (r.round_kind !== 'scoped' && !mf.range_base && typeof mf.diff_base === 'string' && SHA40.test(mf.diff_base)) {
+                const candidate = mf.diff_base.toLowerCase();
+                const expectedMb = resolveBaseMergeBase(cwd, r.base ?? base, r.head);
+                if (expectedMb && candidate === expectedMb) mb = candidate;
+              }
+              if (mb) r.merge_base = mb;
+            }
+            if (!r.base_sha && typeof mf.base_sha === 'string' && SHA40.test(mf.base_sha)) {
+              r.base_sha = mf.base_sha.toLowerCase();
+            }
           } catch {}
         }
       }
@@ -3180,7 +3193,7 @@ export function recordCapRefusal(cwd: string, env: Env = process.env, opts: { ru
 export function recordDispatchedRound(
   cwd: string,
   env: Env,
-  opts: { out: string; passId: string; ledger: string; merged: string; base: string; mergeBase?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
+  opts: { out: string; passId: string; ledger: string; merged: string; base: string; mergeBase?: string; baseSha?: string; run?: string; voicesOnly?: boolean; auditOnly?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean; blockingOpen?: boolean; branch?: string; priorRounds?: number; priorFull?: number; pass?: number; last?: 'none' | 'full'; hosted?: HostedPrSnapshot; prBody?: string; lockOpts?: LedgerLockOptions; claimedTaskId?: string },
 ): { ok: true; gate: DispatchGateResult; round?: BranchReviewRound } | { ok: false; gate: DispatchGateResult } {
   let caughtError: string | null = null;
   let held:
@@ -3258,6 +3271,7 @@ export function recordDispatchedRound(
         existing.merged = mergedCanon; existing.run = run ?? existing.run;
         const retryMb = (opts.mergeBase && SHA40.test(opts.mergeBase) ? opts.mergeBase.toLowerCase() : null) ?? (opts.base ? git(cwd, ['merge-base', opts.base, rev.head])?.toLowerCase() : null);
         if (retryMb && SHA40.test(retryMb)) existing.merge_base = retryMb;
+        if (opts.baseSha && SHA40.test(opts.baseSha)) existing.base_sha = opts.baseSha.toLowerCase();
         existing.started_at = now; existing.status = 'in_progress';
         for (const k of PROVENANCE_SPOOF_KEYS) delete (existing as unknown as Record<string, unknown>)[k];
         Object.assign(existing, stampToolProvenance(env));
@@ -3285,6 +3299,7 @@ export function recordDispatchedRound(
         const mb = (opts.mergeBase && SHA40.test(opts.mergeBase) ? opts.mergeBase.toLowerCase() : null) ?? (opts.base ? git(cwd, ['merge-base', opts.base, rev.head])?.toLowerCase() : null);
         return mb && SHA40.test(mb) ? { merge_base: mb } : {};
       })(),
+      ...(opts.baseSha && SHA40.test(opts.baseSha) ? { base_sha: opts.baseSha.toLowerCase() } : {}),
       started_at: now, status: 'in_progress', blocking_open: [], evidence_paths: evidence,
       ...stampToolProvenance(env),
     };
