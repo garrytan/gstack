@@ -1153,6 +1153,19 @@ describe('capy skill bootstrapper: default stable channel and main override (wra
       expect(rv.last).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
       const rvFix = rv.last.match(/fix: ([^)]+)\)$/)?.[1] ?? '';
       expect(rvFix).toBe(`GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      // (c) Bash 3.2 compatibility (macOS /bin/bash 3.2.57): legacy_rewrite must never emit literal double quotes
+      // around rewritten fix/force/bash-self substrings under BASH_COMPAT=32.
+      const rvCompat32 = f.run(['--for', 'review-voice'], { BASH_COMPAT: '32' });
+      expect(rvCompat32.status, rvCompat32.stdout + rvCompat32.stderr).toBe(0);
+      expect(rvCompat32.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable GSTACK_UPGRADE_FORCE=1 ${f.root}/bin/gstack-upgrade`);
+      expect(rvCompat32.stdout).not.toContain('"fix: GSTACK_UPDATE_CHANNEL=');
+      expect(rvCompat32.stdout).not.toContain('"GSTACK_UPDATE_CHANNEL=');
+      expect(rvCompat32.last).toContain(`fix: GSTACK_UPDATE_CHANNEL=stable ${f.root}/bin/gstack-upgrade`);
+      const mainCompat32 = f.run(['--check', '--for', 'autoplan'], { BASH_COMPAT: '32', GSTACK_UPDATE_CHANNEL: 'main' });
+      expect(mainCompat32.status, mainCompat32.stdout + mainCompat32.stderr).toBe(0);
+      expect(mainCompat32.stdout).toContain(`fix: GSTACK_UPDATE_CHANNEL=main bash ${BOOT} --for autoplan`);
+      expect(mainCompat32.stdout).not.toContain('"fix: GSTACK_UPDATE_CHANNEL=');
+
       const runRvFix = spawnSync('bash', ['-c', `${rvFix} --ff-only-no-reinstall`], { cwd: f.host.home, encoding: 'utf8', env: freshEnv, timeout: 30_000 });
       expect(runRvFix.status, runRvFix.stdout + runRvFix.stderr).toBe(0);
       expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);

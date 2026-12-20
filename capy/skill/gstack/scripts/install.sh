@@ -318,25 +318,38 @@ if ! grep -q 'GSTACK_CAPY_TARGET_SHA' "$session" 2>/dev/null; then
     legacy_fix_ch=stable
   fi
 fi
+replace_lit() {
+  local _s="$1" _pat="$2" _rep="$3" _out=""
+  while [ -n "$_pat" ]; do
+    case "$_s" in
+      *"$_pat"*)
+        _out="${_out}${_s%%"$_pat"*}${_rep}"
+        _s="${_s#*"$_pat"}"
+        ;;
+      *) break ;;
+    esac
+  done
+  _line="${_out}${_s}"
+}
 legacy_rewrite() {
   local _ch="$1" _line _upg="$root/bin/gstack-upgrade"
   while IFS= read -r _line || [ -n "$_line" ]; do
     case "$_line" in
       *"GSTACK_UPDATE_CHANNEL=$_ch GSTACK_UPGRADE_FORCE=1 $_upg"*) ;;
-      *"GSTACK_UPGRADE_FORCE=1 $_upg"*) _line="${_line//"GSTACK_UPGRADE_FORCE=1 $_upg"/"GSTACK_UPDATE_CHANNEL=$_ch GSTACK_UPGRADE_FORCE=1 $_upg"}" ;;
+      *"GSTACK_UPGRADE_FORCE=1 $_upg"*) replace_lit "$_line" "GSTACK_UPGRADE_FORCE=1 $_upg" "GSTACK_UPDATE_CHANNEL=$_ch GSTACK_UPGRADE_FORCE=1 $_upg" ;;
     esac
     case "$_line" in
-      *"fix: $_upg"*) _line="${_line//"fix: $_upg"/"fix: GSTACK_UPDATE_CHANNEL=$_ch $_upg"}" ;;
+      *"fix: $_upg"*) replace_lit "$_line" "fix: $_upg" "fix: GSTACK_UPDATE_CHANNEL=$_ch $_upg" ;;
     esac
     case "$_line" in
-      *"re-run $_upg"*) _line="${_line//"re-run $_upg"/"re-run GSTACK_UPDATE_CHANNEL=$_ch $_upg"}" ;;
+      *"re-run $_upg"*) replace_lit "$_line" "re-run $_upg" "re-run GSTACK_UPDATE_CHANNEL=$_ch $_upg" ;;
     esac
     if [ "$orig_channel" = main ]; then
       case "$_line" in
-        *"fix: bash $self"*) _line="${_line//"fix: bash $self"/"fix: GSTACK_UPDATE_CHANNEL=main bash $self"}" ;;
+        *"fix: bash $self"*) replace_lit "$_line" "fix: bash $self" "fix: GSTACK_UPDATE_CHANNEL=main bash $self" ;;
       esac
       case "$_line" in
-        *"then bash $self"*) _line="${_line//"then bash $self"/"then GSTACK_UPDATE_CHANNEL=main bash $self"}" ;;
+        *"then bash $self"*) replace_lit "$_line" "then bash $self" "then GSTACK_UPDATE_CHANNEL=main bash $self" ;;
       esac
     fi
     printf '%s\n' "$_line"
