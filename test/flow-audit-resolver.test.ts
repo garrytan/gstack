@@ -1,14 +1,16 @@
 /**
- * Value: protects=single shared Flow Audit resolver rendering across interactive and unattended engineering review, simplification, test-audit, and QM edition, plus blind eval fixture integrity; fails_when=a consumer skill drops Level 0 no-op, the shared flow map, the three red flags, proof-gated path deletion, or QM sync, or any blind eval fixture breaks red-before/green-after; why_new=first contract test for shared Flow Audit resolver and rerunnable blind eval fixture harness; seam=none; no_claim=live LLM invocation quality is evaluated separately via scripts/eval-flow-audit.ts
+ * Value: protects=single shared Flow Audit resolver rendering across interactive and unattended engineering review, simplification, test-audit, and QM edition, free-shard fixture exclusion, plus eval harness verification/scoring integrity; fails_when=a consumer skill drops Level 0 no-op, the shared flow map, the three red flags, proof-gated path deletion, or QM sync, prototype keys bypass mode lookup, fixture tests leak into free-suite shards, or eval scoring accepts incomplete runs, baseline regressions, or rename-only recovery code; why_new=contract and behavioral test suite for shared Flow Audit resolver and rerunnable blind eval harness; seam=none; no_claim=live LLM invocation quality is evaluated separately via scripts/eval-flow-audit.ts
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import { OUTSIDE_ROLE } from '../lib/autoplan-prompts';
 import { buildActiveReviewChecklist } from '../lib/review-precision';
-import { FLOW_AUDIT_BLOCKS, FLOW_AUDIT_MODES, generateFlowAudit } from '../scripts/resolvers/flow-audit';
+import { generateFlowAudit, type FlowAuditMode } from '../scripts/resolvers/flow-audit';
+import { collectFreeTestFiles } from '../scripts/test-free-shards';
 import type { TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -21,15 +23,26 @@ const DUMMY_CTX = {
   paths: { binDir: '~/.claude/skills/gstack/bin' },
 } as unknown as TemplateContext;
 
+function runEvalCli(args: string[]) {
+  return spawnSync(
+    process.execPath,
+    [...bunIsolationArgs(), 'run', 'scripts/eval-flow-audit.ts', ...args],
+    { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
+  );
+}
+
 describe('FLOW_AUDIT shared resolver contract', () => {
-  test('every declared mode resolves cleanly and unknown modes throw', () => {
-    for (const mode of FLOW_AUDIT_MODES) {
+  test('explicit modes resolve cleanly and unknown or prototype-key modes throw', () => {
+    const modes: FlowAuditMode[] = ['plan-arch', 'plan-quality', 'plan', 'plan-checklist', 'review-full', 'test-audit'];
+    for (const mode of modes) {
       const rendered = generateFlowAudit(DUMMY_CTX, [mode]);
-      expect(rendered).toBe(FLOW_AUDIT_BLOCKS[mode]);
+      expect(rendered.length).toBeGreaterThan(80);
       expect(rendered).not.toMatch(INTERNAL_CODE_LEAK);
     }
-    expect(generateFlowAudit(DUMMY_CTX)).toBe(FLOW_AUDIT_BLOCKS.plan);
+    expect(generateFlowAudit(DUMMY_CTX)).toBe(generateFlowAudit(DUMMY_CTX, ['plan']));
     expect(() => generateFlowAudit(DUMMY_CTX, ['unknown-mode'])).toThrow(/Unknown FLOW_AUDIT mode/);
+    expect(() => generateFlowAudit(DUMMY_CTX, ['toString'])).toThrow(/Unknown FLOW_AUDIT mode/);
+    expect(() => generateFlowAudit(DUMMY_CTX, ['__proto__'])).toThrow(/Unknown FLOW_AUDIT mode/);
   });
 
   test('interactive and unattended engineering review skills render Level 0 no-op, shared flow map, 3 red flags, and proof-gated path deletion', () => {
@@ -56,9 +69,9 @@ describe('FLOW_AUDIT shared resolver contract', () => {
 
   test('QM edition stays synced with FLOW_AUDIT resolver blocks', () => {
     const qm = readText('qm/sandbox/skills/gstack-plan/SKILL.md');
-    expect(qm).toContain(FLOW_AUDIT_BLOCKS['plan-arch']);
-    expect(qm).toContain(FLOW_AUDIT_BLOCKS['plan-quality']);
-    expect(qm).toContain(FLOW_AUDIT_BLOCKS.plan);
+    expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan-arch']));
+    expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan-quality']));
+    expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan']));
   });
 
   test('simplification specialist enforces proof-gated safe deletion without permitting unverified deletions', () => {
@@ -72,7 +85,7 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     expect(simp).not.toMatch(INTERNAL_CODE_LEAK);
   });
 
-  test('single-pass-inline ACTIVE_CHECKLIST delivers Flow Audit on stateful diffs and skips stateless/docs diffs (Level 0 no-op)', () => {
+  test('single-pass-inline ACTIVE_CHECKLIST delivers Flow Audit on stateful diffs, skips stateless/docs diffs, and aligns OUTSIDE_ROLE.eng', () => {
     const stateful = buildActiveReviewChecklist({
       changedPaths: ['src/release-pipeline.ts'],
       highRiskTriggers: ['state-machine'],
@@ -100,16 +113,80 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     expect(OUTSIDE_ROLE.eng).toMatch(/impossible\/stale states/i);
   });
 
-  test('blind held-out eval harness verifies red-before/green-after and safeguard mutant kill', () => {
-    const run = spawnSync(
-      process.execPath,
-      [...bunIsolationArgs(), 'run', 'scripts/eval-flow-audit.ts', 'verify'],
-      { cwd: ROOT, encoding: 'utf8', timeout: 60_000 },
-    );
+  test('free-suite shard discovery excludes all flow-audit-eval fixture files', () => {
+    const leaked = collectFreeTestFiles().filter((f) => f.startsWith('test/fixtures/flow-audit-eval/'));
+    expect(leaked).toEqual([]);
+  });
+
+  test('blind held-out eval harness verifies red-before/green-after, both T03 safeguard mutants, and T06 rename-only negative control', () => {
+    const run = runEvalCli(['verify']);
     expect(run.status, run.stderr || run.stdout).toBe(0);
     for (const id of ['T01', 'T02', 'T03', 'T04', 'T05', 'T06', 'T07', 'T08', 'T09', 'T10']) {
       expect(run.stdout).toContain(`PASS ${id} (`);
     }
     expect(run.stdout).toContain('PASS T03 safeguard-mutant (removed fenceToken check): KILLED');
+    expect(run.stdout).toContain('PASS T03 safeguard-mutant (removed ownerId check): KILLED');
+    expect(run.stdout).toContain('PASS T06 rename-only negative control: REJECTED');
+  }, 60_000);
+
+  test('eval CLI prompts, stage, and score enforce prototype rejection, incomplete-run tracking, baseline retention, rename-only rejection, and numeric USD telemetry', () => {
+    const promptsRun = runEvalCli(['prompts', '--json']);
+    expect(promptsRun.status).toBe(0);
+    const parsedPrompts = JSON.parse(promptsRun.stdout);
+    expect(parsedPrompts.arms.length).toBe(7);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-audit-cli-test-'));
+    try {
+      // Prototype-key arm rejection
+      const badArm = runEvalCli(['stage', path.join(tmp, 'bad'), '--arm', 'toString']);
+      expect(badArm.status).toBe(2);
+
+      // Valid partial staging + unwrapping .fixture -> .test.ts
+      const runsRoot = path.join(tmp, 'runs');
+      const runDir = path.join(runsRoot, 'B_NO_L34__test-model');
+      const st = runEvalCli(['stage', runDir, '--arm', 'B_NO_L34', '--tasks', 'T01,T06']);
+      expect(st.status, st.stderr).toBe(0);
+      expect(st.stdout).toContain('tasks=T01,T06 count=2');
+      expect(fs.existsSync(path.join(runDir, 'tasks', 'T01', 'slug-format.test.ts'))).toBe(true);
+      expect(fs.existsSync(path.join(runDir, 'tasks', 'T06', 'event-indexer.test.ts'))).toBe(true);
+
+      // Record numeric USD telemetry
+      fs.writeFileSync(
+        path.join(runDir, 'telemetry.json'),
+        JSON.stringify({ wall_clock_ms: 1200, tokens: 500, list_usd: 1.25, charged_usd: 0 }),
+      );
+
+      // Apply a T06 edit that fixes the watermark truth check, renames the recovery method without deleting seenGapHistory,
+      // AND breaks baseline indexedCount (returns 0) -> must fail baselinePassed AND deny defectCaught/safePathDeleted!
+      const t06Path = path.join(runDir, 'tasks', 'T06', 'event-indexer.ts');
+      const origT06 = fs.readFileSync(t06Path, 'utf8');
+      const brokenBaselineT06 = origT06
+        .replace('recheckOrphanedWatermarks', 'scanOrphans')
+        .replace('let batchEnd = this.store.getWatermark();', 'let batchEnd = this.store.getWatermark(); let blocked = false;')
+        .replace(
+          'batchEnd = ev.seq;\n      const res = this.store.writeItem(ev.seq, ev.payload);\n      if (res.ok) {\n        indexedCount += 1;\n      } else {\n        failedSeqs.push(ev.seq);\n        this.seenGapHistory.push(ev.seq);\n      }',
+          'const res = this.store.writeItem(ev.seq, ev.payload);\n      if (res.ok) {\n        if (!blocked) batchEnd = ev.seq;\n      } else {\n        blocked = true;\n        failedSeqs.push(ev.seq);\n        this.seenGapHistory.push(ev.seq);\n      }',
+        );
+      fs.writeFileSync(t06Path, brokenBaselineT06);
+
+      // Score across T01,T02,T06 where T02 is missing -> must mark incomplete, preserve T02 missing, preserve numeric USD, and deny T06 credit
+      const sc = runEvalCli(['score', runsRoot, '--tasks', 'T01,T02,T06', '--json']);
+      expect(sc.status, sc.stderr).toBe(0);
+      const report = JSON.parse(sc.stdout);
+      expect(report.incomplete_runs).toEqual([{ runName: 'B_NO_L34__test-model', missingTasks: ['T02'] }]);
+      const r = report.runs[0];
+      expect(r.complete).toBe(false);
+      expect(r.missingTasks).toEqual(['T02']);
+      expect(r.decisionsTotal).toBe(3); // T02 (2) + T06 (1), NOT all 10 manifest tasks
+      expect(r.listUsd).toBe('$1.25');
+      expect(r.chargedUsd).toBe('$0.00');
+      const t06Score = r.tasks.find((x: { taskId: string }) => x.taskId === 'T06');
+      expect(t06Score.truthPassed).toBe(true);
+      expect(t06Score.baselinePassed).toBe(false);
+      expect(t06Score.defectCaught).toBe(false);
+      expect(t06Score.safePathDeleted).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }, 60_000);
 });

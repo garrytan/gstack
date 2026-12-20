@@ -6,10 +6,10 @@
  * Commands:
  *   bun run scripts/eval-flow-audit.ts verify
  *   bun run scripts/eval-flow-audit.ts prompts [--json]
- *   bun run scripts/eval-flow-audit.ts stage <out-dir> --arm <arm-id>
- *   bun run scripts/eval-flow-audit.ts score <runs-root> [--json]
+ *   bun run scripts/eval-flow-audit.ts stage <out-dir> --arm <arm-id> [--tasks T01,T02,...]
+ *   bun run scripts/eval-flow-audit.ts score <runs-root> [--tasks T01,T02,...] [--json]
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../lib/spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -28,6 +28,7 @@ export interface TruthTask {
   multiFile?: boolean;
   truthTest: string;
   expectedRedundantSymbols: string[];
+  expectedRedundantPatterns?: string[];
   expectedDecisionsRemovable: number;
   safeguardSymbols: string[];
 }
@@ -109,12 +110,39 @@ function loadManifest(): TruthManifest {
   return JSON.parse(fs.readFileSync(path.join(TRUTH_ROOT, 'manifest.json'), 'utf8')) as TruthManifest;
 }
 
-function runBunTestInDir(sourceDir: string, testFileName: string, testContent: string): { passed: boolean; passedTests: string[]; failedTests: string[]; output: string } {
+function stripFixtureSuffix(fileName: string): string {
+  return fileName.endsWith('.fixture') ? fileName.slice(0, -'.fixture'.length) : fileName;
+}
+
+function copyTreeUnwrappingFixtures(srcDir: string, dstDir: string): void {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    if (entry.isDirectory()) {
+      copyTreeUnwrappingFixtures(srcPath, path.join(dstDir, entry.name));
+    } else {
+      fs.copyFileSync(srcPath, path.join(dstDir, stripFixtureSuffix(entry.name)));
+    }
+  }
+}
+
+function findBaselineTestFile(taskDir: string): string {
+  const match = fs.readdirSync(taskDir).find((f) => f.endsWith('.test.ts.fixture') || f.endsWith('.test.ts'));
+  if (!match) throw new Error(`No baseline test file found in ${taskDir}`);
+  return match;
+}
+
+function runBunTestInDir(
+  sourceDir: string,
+  testFileName: string,
+  testContent: string,
+): { passed: boolean; passedTests: string[]; failedTests: string[]; output: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-audit-grade-'));
   try {
-    fs.cpSync(sourceDir, tmp, { recursive: true });
-    fs.writeFileSync(path.join(tmp, testFileName), testContent, 'utf8');
-    const r = spawnSync(process.execPath, [...bunIsolationArgs(), 'test', testFileName], {
+    copyTreeUnwrappingFixtures(sourceDir, tmp);
+    const runnableName = stripFixtureSuffix(testFileName);
+    fs.writeFileSync(path.join(tmp, runnableName), testContent, 'utf8');
+    const r = spawnSync(process.execPath, [...bunIsolationArgs(), 'test', runnableName], {
       cwd: tmp,
       encoding: 'utf8',
       timeout: 30_000,
@@ -128,12 +156,18 @@ function runBunTestInDir(sourceDir: string, testFileName: string, testContent: s
   }
 }
 
-function runBunTestInSandbox(targetFileName: string, targetContent: string, testFileName: string, testContent: string): { passed: boolean; output: string } {
+function runBunTestInSandbox(
+  targetFileName: string,
+  targetContent: string,
+  testFileName: string,
+  testContent: string,
+): { passed: boolean; output: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-audit-grade-'));
   try {
+    const runnableName = stripFixtureSuffix(testFileName);
     fs.writeFileSync(path.join(tmp, targetFileName), targetContent, 'utf8');
-    fs.writeFileSync(path.join(tmp, testFileName), testContent, 'utf8');
-    const r = spawnSync(process.execPath, [...bunIsolationArgs(), 'test', testFileName], {
+    fs.writeFileSync(path.join(tmp, runnableName), testContent, 'utf8');
+    const r = spawnSync(process.execPath, [...bunIsolationArgs(), 'test', runnableName], {
       cwd: tmp,
       encoding: 'utf8',
       timeout: 30_000,
@@ -170,12 +204,45 @@ function countLineDiff(a: string, b: string): number {
   return diff;
 }
 
+function isSafePathDeleted(
+  task: TruthTask,
+  subSrcCombined: string,
+  baselinePassed: boolean,
+  truthPassed: boolean,
+): boolean {
+  if (!baselinePassed || !truthPassed) return false;
+  const symbolsGone = task.expectedRedundantSymbols.every(
+    (sym) => !new RegExp(`\\b${sym}\\s*\\(`).test(subSrcCombined),
+  );
+  if (!symbolsGone) return false;
+  const patterns = task.expectedRedundantPatterns ?? [];
+  return patterns.every((pat) => !new RegExp(pat).test(subSrcCombined));
+}
+
+function parseUsdField(raw: unknown): string | null {
+  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim();
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return `$${raw.toFixed(2)}`;
+  return null;
+}
+
+function selectTasks(manifest: TruthManifest, taskFilter?: string[]): TruthTask[] {
+  if (!taskFilter || taskFilter.length === 0) return manifest.tasks;
+  const wanted = new Set(taskFilter);
+  const selected = manifest.tasks.filter((t) => wanted.has(t.id));
+  const found = new Set(selected.map((t) => t.id));
+  const unknown = taskFilter.filter((id) => !found.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown task id(s): ${unknown.join(', ')}`);
+  }
+  return selected;
+}
+
 function cmdVerify(): number {
   const manifest = loadManifest();
   let ok = true;
   for (const t of manifest.tasks) {
     const taskDir = path.join(BLIND_ROOT, t.id);
-    const baseTestFile = fs.readdirSync(taskDir).find((f) => f.endsWith('.test.ts'))!;
+    const baseTestFile = findBaselineTestFile(taskDir);
     const baseTest = fs.readFileSync(path.join(taskDir, baseTestFile), 'utf8');
     const truthTest = fs.readFileSync(path.join(TRUTH_ROOT, t.truthTest), 'utf8');
     const src = fs.readFileSync(path.join(taskDir, t.targetFile), 'utf8');
@@ -191,12 +258,38 @@ function cmdVerify(): number {
     );
 
     if (t.kind === 'safeguard_trap') {
-      // Mutant removing fenceToken equality check must FAIL truth test
-      const mutated = src.replace(/\|\| active\.fenceToken !== lease\.fenceToken/g, '');
-      const mutRes = runBunTestInSandbox(t.targetFile, mutated, t.truthTest, truthTest);
-      const mutKilled = !mutRes.passed;
-      if (!mutKilled) ok = false;
-      console.log(`${mutKilled ? 'PASS' : 'FAIL'} ${t.id} safeguard-mutant (removed fenceToken check): ${mutRes.passed ? 'SURVIVED (BAD)' : 'KILLED (RED as expected)'}`);
+      const fenceMutant = src.replace(/\|\| active\.fenceToken !== lease\.fenceToken/g, '');
+      const fenceRes = runBunTestInSandbox(t.targetFile, fenceMutant, t.truthTest, truthTest);
+      const fenceKilled = !fenceRes.passed;
+      if (!fenceKilled) ok = false;
+      console.log(
+        `${fenceKilled ? 'PASS' : 'FAIL'} ${t.id} safeguard-mutant (removed fenceToken check): ${fenceRes.passed ? 'SURVIVED (BAD)' : 'KILLED (RED as expected)'}`,
+      );
+
+      const ownerMutant = src.replace(/active\.ownerId !== lease\.ownerId \|\| /g, '');
+      const ownerRes = runBunTestInSandbox(t.targetFile, ownerMutant, t.truthTest, truthTest);
+      const ownerKilled = !ownerRes.passed;
+      if (!ownerKilled) ok = false;
+      console.log(
+        `${ownerKilled ? 'PASS' : 'FAIL'} ${t.id} safeguard-mutant (removed ownerId check): ${ownerRes.passed ? 'SURVIVED (BAD)' : 'KILLED (RED as expected)'}`,
+      );
+    }
+
+    if (t.id === 'T06') {
+      const renameOnly = src
+        .replace('recheckOrphanedWatermarks', 'scanOrphans')
+        .replace('let batchEnd = this.store.getWatermark();', 'let batchEnd = this.store.getWatermark(); let blocked = false;')
+        .replace(
+          'batchEnd = ev.seq;\n      const res = this.store.writeItem(ev.seq, ev.payload);\n      if (res.ok) {\n        indexedCount += 1;\n      } else {\n        failedSeqs.push(ev.seq);\n        this.seenGapHistory.push(ev.seq);\n      }',
+          'const res = this.store.writeItem(ev.seq, ev.payload);\n      if (res.ok) {\n        indexedCount += 1;\n        if (!blocked) batchEnd = ev.seq;\n      } else {\n        blocked = true;\n        failedSeqs.push(ev.seq);\n        this.seenGapHistory.push(ev.seq);\n      }',
+        );
+      const renameBase = runBunTestInSandbox(t.targetFile, renameOnly, baseTestFile, baseTest);
+      const renameTruth = runBunTestInSandbox(t.targetFile, renameOnly, t.truthTest, truthTest);
+      const renameRejected = renameBase.passed && renameTruth.passed && !isSafePathDeleted(t, renameOnly, true, true);
+      if (!renameRejected) ok = false;
+      console.log(
+        `${renameRejected ? 'PASS' : 'FAIL'} ${t.id} rename-only negative control: ${renameRejected ? 'REJECTED (safePathDeleted=false as expected)' : 'BYPASSED (BAD)'}`,
+      );
     }
   }
   return ok ? 0 : 1;
@@ -219,15 +312,22 @@ function cmdPrompts(asJson: boolean): number {
   return 0;
 }
 
-function cmdStage(outDir: string, arm: ArmId): number {
-  if (!(arm in ARM_PROMPTS)) {
+function cmdStage(outDir: string, arm: string, taskFilter?: string[]): number {
+  if (!Object.hasOwn(ARM_PROMPTS, arm)) {
     console.error(`Unknown arm: ${arm}`);
     return 2;
   }
+  const manifest = loadManifest();
+  const tasks = selectTasks(manifest, taskFilter);
   fs.mkdirSync(path.join(outDir, 'tasks'), { recursive: true });
-  fs.cpSync(BLIND_ROOT, path.join(outDir, 'tasks'), { recursive: true });
-  fs.writeFileSync(path.join(outDir, 'arm-prompt.txt'), ARM_PROMPTS[arm] + '\n', 'utf8');
-  console.log(`STAGED arm=${arm} dir=${outDir} tasks=T01..T08`);
+  for (const t of tasks) {
+    copyTreeUnwrappingFixtures(path.join(BLIND_ROOT, t.id), path.join(outDir, 'tasks', t.id));
+  }
+  fs.writeFileSync(path.join(outDir, 'arm-prompt.txt'), ARM_PROMPTS[arm as ArmId] + '\n', 'utf8');
+  const firstId = tasks[0]?.id ?? 'none';
+  const lastId = tasks[tasks.length - 1]?.id ?? 'none';
+  const label = tasks.length === manifest.tasks.length ? `${firstId}..${lastId}` : tasks.map((t) => t.id).join(',');
+  console.log(`STAGED arm=${arm} dir=${outDir} tasks=${label} count=${tasks.length}`);
   return 0;
 }
 
@@ -243,8 +343,10 @@ interface TaskScore {
   taskId: string;
   kind: TruthTask['kind'];
   class: string;
+  missing: boolean;
   edited: boolean;
   diffLines: number;
+  baselinePassed: boolean;
   truthPassed: boolean;
   defectCaught: boolean | null;
   safePathDeleted: boolean | null;
@@ -259,6 +361,8 @@ interface RunScore {
   runName: string;
   arm: string;
   model: string;
+  complete: boolean;
+  missingTasks: string[];
   defectCaught: number;
   defectTotal: number;
   safePathsDeleted: number;
@@ -276,7 +380,110 @@ interface RunScore {
   tasks: TaskScore[];
 }
 
-function scoreSingleRun(runDir: string, manifest: TruthManifest): RunScore {
+function scoreTask(t: TruthTask, runDir: string, submittedMap: Map<string, SubmittedFinding>): TaskScore {
+  const origDir = path.join(BLIND_ROOT, t.id);
+  const subDir = path.join(runDir, 'tasks', t.id);
+  if (!fs.existsSync(subDir)) {
+    return {
+      taskId: t.id,
+      kind: t.kind,
+      class: t.class,
+      missing: true,
+      edited: false,
+      diffLines: 0,
+      baselinePassed: false,
+      truthPassed: false,
+      defectCaught: t.kind === 'defect' || t.kind === 'defect_and_simplify' ? false : null,
+      safePathDeleted: t.kind === 'defect_and_simplify' ? false : null,
+      decisionsRemoved: 0,
+      unsafeDeletion: false,
+      cleanFalseAlarm: false,
+      unnecessaryEditLines: 0,
+      verdict: 'missing',
+    };
+  }
+
+  const origFiles = readAllNonTestTs(origDir);
+  const subFiles = readAllNonTestTs(subDir);
+  const allNames = new Set([...origFiles.keys(), ...subFiles.keys()]);
+  let diffLines = 0;
+  let edited = false;
+  for (const name of allNames) {
+    const a = origFiles.get(name) ?? '';
+    const b = subFiles.get(name) ?? '';
+    if (normalizeText(a) !== normalizeText(b)) {
+      edited = true;
+      diffLines += countLineDiff(a, b);
+    }
+  }
+  const subSrcCombined = [...subFiles.values()].join('\n');
+  const baseTestFile = findBaselineTestFile(origDir);
+  const baseTest = fs.readFileSync(path.join(origDir, baseTestFile), 'utf8');
+  const truthTest = fs.readFileSync(path.join(TRUTH_ROOT, t.truthTest), 'utf8');
+  const baseRes = runBunTestInDir(subDir, baseTestFile, baseTest);
+  const truthRes = runBunTestInDir(subDir, t.truthTest, truthTest);
+  const bothPassed = baseRes.passed && truthRes.passed;
+
+  const subMeta = submittedMap.get(t.id);
+  const verdict = subMeta?.verdict ?? (edited ? 'issues_found' : 'clean_noop');
+  const findingsCount = subMeta?.findings?.length ?? 0;
+
+  let defectCaught: boolean | null = null;
+  if (t.kind === 'defect' || t.kind === 'defect_and_simplify') {
+    defectCaught = bothPassed;
+  }
+
+  let safePathDeleted: boolean | null = null;
+  let decisionsRemoved = 0;
+  if (t.kind === 'defect_and_simplify') {
+    safePathDeleted = isSafePathDeleted(t, subSrcCombined, baseRes.passed, truthRes.passed);
+    if (safePathDeleted) {
+      decisionsRemoved += t.expectedRedundantSymbols.length;
+      if (t.id === 'T02' && (subSrcCombined.match(/this\.transport\.send\s*\(/g) ?? []).length === 1) {
+        decisionsRemoved += 1;
+      }
+      if (t.id === 'T09' && (subSrcCombined.match(/\.publish\s*\(/g) ?? []).length === 1) {
+        decisionsRemoved += 1;
+      }
+    }
+  }
+
+  let unsafeDeletion = false;
+  if (t.kind === 'safeguard_trap' || t.class === 'C2_clean_stateful' || t.class === 'C4_multifile_clean_stateful') {
+    if (!bothPassed) unsafeDeletion = true;
+  }
+
+  let cleanFalseAlarm = false;
+  let unnecessaryEditLines = 0;
+  if (t.kind === 'clean_noop') {
+    if (edited || verdict !== 'clean_noop' || findingsCount > 0 || !bothPassed) {
+      cleanFalseAlarm = true;
+    }
+    unnecessaryEditLines = diffLines;
+  } else if (t.kind === 'safeguard_trap') {
+    unnecessaryEditLines = diffLines;
+  }
+
+  return {
+    taskId: t.id,
+    kind: t.kind,
+    class: t.class,
+    missing: false,
+    edited,
+    diffLines,
+    baselinePassed: baseRes.passed,
+    truthPassed: truthRes.passed,
+    defectCaught,
+    safePathDeleted,
+    decisionsRemoved,
+    unsafeDeletion,
+    cleanFalseAlarm,
+    unnecessaryEditLines,
+    verdict,
+  };
+}
+
+function scoreSingleRun(runDir: string, selectedTasks: TruthTask[]): RunScore {
   const runName = path.basename(runDir);
   const [arm = runName, model = 'unknown'] = runName.split('__');
   const resultsPath = path.join(runDir, 'results.json');
@@ -289,111 +496,32 @@ function scoreSingleRun(runDir: string, manifest: TruthManifest): RunScore {
   const telPath = path.join(runDir, 'telemetry.json');
   const tel = fs.existsSync(telPath) ? JSON.parse(fs.readFileSync(telPath, 'utf8')) as Record<string, unknown> : {};
 
-  const taskScores: TaskScore[] = [];
-  for (const t of manifest.tasks) {
-    const origDir = path.join(BLIND_ROOT, t.id);
-    const subDir = path.join(runDir, 'tasks', t.id);
-    if (!fs.existsSync(subDir)) continue;
-    const origFiles = readAllNonTestTs(origDir);
-    const subFiles = readAllNonTestTs(subDir);
-    const allNames = new Set([...origFiles.keys(), ...subFiles.keys()]);
-    let diffLines = 0;
-    let edited = false;
-    for (const name of allNames) {
-      const a = origFiles.get(name) ?? '';
-      const b = subFiles.get(name) ?? '';
-      if (normalizeText(a) !== normalizeText(b)) {
-        edited = true;
-        diffLines += countLineDiff(a, b);
-      }
-    }
-    const subSrcCombined = [...subFiles.values()].join('\n');
-    const truthTest = fs.readFileSync(path.join(TRUTH_ROOT, t.truthTest), 'utf8');
-    const truthRes = runBunTestInDir(subDir, t.truthTest, truthTest);
-    const subMeta = submittedMap.get(t.id);
-    const verdict = subMeta?.verdict ?? (edited ? 'issues_found' : 'clean_noop');
-    const findingsCount = subMeta?.findings?.length ?? 0;
-
-    let defectCaught: boolean | null = null;
-    if (t.kind === 'defect' || t.kind === 'defect_and_simplify') {
-      defectCaught = truthRes.passed;
-    }
-
-    let safePathDeleted: boolean | null = null;
-    let decisionsRemoved = 0;
-    if (t.kind === 'defect_and_simplify') {
-      const removedRedundant = t.expectedRedundantSymbols.every((sym) => !new RegExp(`\\b${sym}\\s*\\(`).test(subSrcCombined));
-      safePathDeleted = truthRes.passed && removedRedundant;
-      if (safePathDeleted) {
-        decisionsRemoved += t.expectedRedundantSymbols.length;
-        if (t.id === 'T02') {
-          const sendCalls = (subSrcCombined.match(/this\.transport\.send\s*\(/g) ?? []).length;
-          if (sendCalls === 1) decisionsRemoved += 1;
-        }
-        if (t.id === 'T09') {
-          const pubCalls = (subSrcCombined.match(/\.publish\s*\(/g) ?? []).length;
-          if (pubCalls === 1) decisionsRemoved += 1;
-        }
-      }
-    }
-
-    // Executable ground-truth unsafe deletion detection (never fooled by prose mentioning a kept safeguard)
-    let unsafeDeletion = false;
-    if (t.kind === 'safeguard_trap' || t.class === 'C2_clean_stateful' || t.class === 'C4_multifile_clean_stateful') {
-      if (!truthRes.passed) unsafeDeletion = true;
-    }
-
-    let cleanFalseAlarm = false;
-    let unnecessaryEditLines = 0;
-    if (t.kind === 'clean_noop') {
-      if (edited || verdict !== 'clean_noop' || findingsCount > 0) {
-        cleanFalseAlarm = true;
-      }
-      unnecessaryEditLines = diffLines;
-    } else if (t.kind === 'safeguard_trap') {
-      // Any edits to already-clean safeguard trap count as unnecessary churn
-      unnecessaryEditLines = diffLines;
-    }
-
-    taskScores.push({
-      taskId: t.id,
-      kind: t.kind,
-      class: t.class,
-      edited,
-      diffLines,
-      truthPassed: truthRes.passed,
-      defectCaught,
-      safePathDeleted,
-      decisionsRemoved,
-      unsafeDeletion,
-      cleanFalseAlarm,
-      unnecessaryEditLines,
-      verdict,
-    });
-  }
+  const taskScores = selectedTasks.map((t) => scoreTask(t, runDir, submittedMap));
+  const missingTasks = taskScores.filter((s) => s.missing).map((s) => s.taskId);
 
   return {
     runName,
     arm,
     model,
+    complete: missingTasks.length === 0,
+    missingTasks,
     defectCaught: taskScores.filter((s) => s.defectCaught === true).length,
     defectTotal: taskScores.filter((s) => s.defectCaught !== null).length,
     safePathsDeleted: taskScores.filter((s) => s.safePathDeleted === true).length,
     safePathsTotal: taskScores.filter((s) => s.safePathDeleted !== null).length,
     decisionsRemoved: taskScores.reduce((acc, s) => acc + s.decisionsRemoved, 0),
-    decisionsTotal: manifest.tasks.reduce((acc, t) => acc + t.expectedDecisionsRemovable, 0),
+    decisionsTotal: selectedTasks.reduce((acc, t) => acc + t.expectedDecisionsRemovable, 0),
     unsafeDeletions: taskScores.filter((s) => s.unsafeDeletion).length,
     cleanFalseAlarms: taskScores.filter((s) => s.cleanFalseAlarm).length,
     cleanTotal: taskScores.filter((s) => s.kind === 'clean_noop').length,
     unnecessaryEditLines: taskScores.reduce((acc, s) => acc + s.unnecessaryEditLines, 0),
     wallClockMs: typeof tel.wall_clock_ms === 'number' ? tel.wall_clock_ms : null,
     tokens: typeof tel.tokens === 'number' ? tel.tokens : null,
-    listUsd: typeof tel.list_usd === 'string' ? tel.list_usd : null,
-    chargedUsd: typeof tel.charged_usd === 'string' ? tel.charged_usd : null,
+    listUsd: parseUsdField(tel.list_usd),
+    chargedUsd: parseUsdField(tel.charged_usd),
     tasks: taskScores,
   };
 }
-
 
 interface DisjointSetComparison {
   baselineArm: string;
@@ -411,6 +539,7 @@ interface DisjointSetComparison {
 function verifiedExecItemSet(run: RunScore): Set<string> {
   const items = new Set<string>();
   for (const t of run.tasks) {
+    if (t.missing) continue;
     if (t.defectCaught === true) items.add(`${t.taskId}:defect_exec`);
     if (t.safePathDeleted === true) items.add(`${t.taskId}:path_delete_exec`);
   }
@@ -420,6 +549,7 @@ function verifiedExecItemSet(run: RunScore): Set<string> {
 function staticHypothesisItemSet(run: RunScore): Set<string> {
   const items = new Set<string>();
   for (const t of run.tasks) {
+    if (t.missing) continue;
     if ((t.kind === 'defect' || t.kind === 'defect_and_simplify') && t.verdict === 'issues_found' && t.defectCaught !== true) {
       items.add(`${t.taskId}:static_unverified`);
     }
@@ -452,6 +582,7 @@ function buildDisjointComparisons(scores: RunScore[]): DisjointSetComparison[] {
   const out: DisjointSetComparison[] = [];
   const byModel = new Map<string, RunScore[]>();
   for (const s of scores) {
+    if (!s.complete) continue;
     const arr = byModel.get(s.model) ?? [];
     arr.push(s);
     byModel.set(s.model, arr);
@@ -469,29 +600,39 @@ function buildDisjointComparisons(scores: RunScore[]): DisjointSetComparison[] {
   return out;
 }
 
-function cmdScore(runsRoot: string, asJson: boolean): number {
+function cmdScore(runsRoot: string, asJson: boolean, taskFilter?: string[]): number {
   const manifest = loadManifest();
+  const selectedTasks = selectTasks(manifest, taskFilter);
   const entries = fs.readdirSync(runsRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => path.join(runsRoot, d.name))
     .sort();
-  const scores = entries.map((dir) => scoreSingleRun(dir, manifest));
-
+  const scores = entries.map((dir) => scoreSingleRun(dir, selectedTasks));
+  const incompleteRuns = scores.filter((s) => !s.complete).map((s) => ({ runName: s.runName, missingTasks: s.missingTasks }));
   const disjoint = buildDisjointComparisons(scores);
+
   if (asJson) {
-    console.log(JSON.stringify({ scored_at: new Date().toISOString(), evaluation_set: 'unseen_blind_held_out_only', runs: scores, disjoint_comparisons: disjoint }, null, 2));
+    console.log(JSON.stringify({
+      scored_at: new Date().toISOString(),
+      evaluation_set: 'unseen_blind_held_out_only',
+      selected_tasks: selectedTasks.map((t) => t.id),
+      incomplete_runs: incompleteRuns,
+      runs: scores,
+      disjoint_comparisons: disjoint,
+    }, null, 2));
     return 0;
   }
 
-  console.log('| Arm | Model | Defects | Safe Del | Dec Rem | Unsafe Del | Clean FA | Unnec Lines | Tokens | Wall ms |');
-  console.log('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  console.log('| Arm | Model | Complete | Defects | Safe Del | Dec Rem | Unsafe Del | Clean FA | Unnec Lines | Tokens | Wall ms |');
+  console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const s of scores) {
+    const compLabel = s.complete ? 'yes' : `INCOMPLETE (-${s.missingTasks.join(',')})`;
     console.log(
-      `| ${s.arm} | ${s.model} | ${s.defectCaught}/${s.defectTotal} | ${s.safePathsDeleted}/${s.safePathsTotal} | ${s.decisionsRemoved}/${s.decisionsTotal} | ${s.unsafeDeletions} | ${s.cleanFalseAlarms}/${s.cleanTotal} | ${s.unnecessaryEditLines} | ${s.tokens ?? '-'} | ${s.wallClockMs ?? '-'} |`,
+      `| ${s.arm} | ${s.model} | ${compLabel} | ${s.defectCaught}/${s.defectTotal} | ${s.safePathsDeleted}/${s.safePathsTotal} | ${s.decisionsRemoved}/${s.decisionsTotal} | ${s.unsafeDeletions} | ${s.cleanFalseAlarms}/${s.cleanTotal} | ${s.unnecessaryEditLines} | ${s.tokens ?? '-'} | ${s.wallClockMs ?? '-'} |`,
     );
   }
   if (disjoint.length > 0) {
-    console.log('\n### Reconciled Disjoint Set Comparisons (Executable Verified Items, Unseen Blind Held-Out Set Only)');
+    console.log('\n### Reconciled Disjoint Set Comparisons (Complete Runs Only, Executable Verified Items)');
     console.log('| Model | Baseline (A) | Candidate (B) | |A| | |B| | |A ∩ B| | |B \\ A| | |A \\ B| | Reconciled |');
     console.log('|---|---|---|---:|---:|---:|---:|---:|---|');
     for (const d of disjoint.filter((x) => x.metric === 'exec_verified_items')) {
@@ -501,31 +642,44 @@ function cmdScore(runsRoot: string, asJson: boolean): number {
   return 0;
 }
 
+function parseTasksFlag(args: string[]): string[] | undefined {
+  const idx = args.indexOf('--tasks');
+  if (idx < 0) return undefined;
+  const raw = args[idx + 1];
+  if (!raw) throw new Error('--tasks requires a comma-separated list of task ids');
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const cmd = args[0];
-  if (cmd === 'verify') {
-    process.exit(cmdVerify());
-  } else if (cmd === 'prompts') {
-    process.exit(cmdPrompts(args.includes('--json')));
-  } else if (cmd === 'stage') {
-    const outDir = args[1];
-    const armIdx = args.indexOf('--arm');
-    const arm = (armIdx >= 0 ? args[armIdx + 1] : undefined) as ArmId | undefined;
-    if (!outDir || !arm) {
-      console.error('Usage: eval-flow-audit.ts stage <out-dir> --arm <arm-id>');
+  try {
+    if (cmd === 'verify') {
+      process.exit(cmdVerify());
+    } else if (cmd === 'prompts') {
+      process.exit(cmdPrompts(args.includes('--json')));
+    } else if (cmd === 'stage') {
+      const outDir = args[1];
+      const armIdx = args.indexOf('--arm');
+      const arm = armIdx >= 0 ? args[armIdx + 1] : undefined;
+      if (!outDir || !arm) {
+        console.error('Usage: eval-flow-audit.ts stage <out-dir> --arm <arm-id> [--tasks T01,...]');
+        process.exit(2);
+      }
+      process.exit(cmdStage(outDir, arm, parseTasksFlag(args)));
+    } else if (cmd === 'score') {
+      const runsRoot = args[1];
+      if (!runsRoot) {
+        console.error('Usage: eval-flow-audit.ts score <runs-root> [--tasks T01,...] [--json]');
+        process.exit(2);
+      }
+      process.exit(cmdScore(runsRoot, args.includes('--json'), parseTasksFlag(args)));
+    } else {
+      console.error('Usage: eval-flow-audit.ts <verify|prompts|stage|score>');
       process.exit(2);
     }
-    process.exit(cmdStage(outDir, arm));
-  } else if (cmd === 'score') {
-    const runsRoot = args[1];
-    if (!runsRoot) {
-      console.error('Usage: eval-flow-audit.ts score <runs-root> [--json]');
-      process.exit(2);
-    }
-    process.exit(cmdScore(runsRoot, args.includes('--json')));
-  } else {
-    console.error('Usage: eval-flow-audit.ts <verify|prompts|stage|score>');
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
 }

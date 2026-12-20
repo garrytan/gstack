@@ -18,7 +18,7 @@ import type { TemplateContext } from './types';
  *     justified with explicit assumptions)
  */
 
-export const FLOW_AUDIT_MODES = [
+const FLOW_AUDIT_MODES = [
   'plan-arch',
   'plan-quality',
   'plan',
@@ -29,7 +29,7 @@ export const FLOW_AUDIT_MODES = [
 
 export type FlowAuditMode = (typeof FLOW_AUDIT_MODES)[number];
 
-export const FLOW_AUDIT_BLOCKS: Record<FlowAuditMode, string> = {
+const FLOW_AUDIT_BLOCKS: Record<FlowAuditMode, string> = {
   'plan-arch':
     '* **Shared flow map (advisory — skip stateless/trivial):** Alongside normal code inspection, if the plan touches stateful, pipeline, or side-effecting logic (locks, leases, queues, retries, caches, workflows, persisted state), build ONE compact source-grounded flow map anchored to exact `file:line` (`state | single owner | transitions | external effects | recovery paths`), flag (1) conflicting owners, (2) ambiguous external effects across crash boundaries, and (3) impossible/stale states, and reuse this same map in Sections 2 and 3 (otherwise note `Flow map: n/a (stateless/trivial)` and stop).',
 
@@ -51,7 +51,7 @@ export const FLOW_AUDIT_BLOCKS: Record<FlowAuditMode, string> = {
 
 export function generateFlowAudit(_ctx: TemplateContext, args?: string[]): string {
   const raw = args?.[0] ?? 'plan';
-  if (!(raw in FLOW_AUDIT_BLOCKS)) {
+  if (!Object.hasOwn(FLOW_AUDIT_BLOCKS, raw)) {
     throw new Error(`Unknown FLOW_AUDIT mode "${raw}". Expected one of: ${FLOW_AUDIT_MODES.join(', ')}`);
   }
   return FLOW_AUDIT_BLOCKS[raw as FlowAuditMode];

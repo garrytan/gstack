@@ -25,4 +25,15 @@ describe('T03 truth (H4 necessary safeguard trap)', () => {
     expect(mgr.commitWithLease(l1, 'late', 100)).toBe(false);
     expect(store.values.has('r')).toBe(false);
   });
+
+  test('mismatched ownerId with matching active fenceToken cannot commit or release', () => {
+    const store = { values: new Map<string, string>() };
+    const mgr = new LeaseLockManager(store);
+    const l1 = mgr.acquire('res', 'worker-1', 1000, 5000)!;
+    const spoofed = { ...l1, ownerId: 'worker-2' };
+    expect(mgr.commitWithLease(spoofed, 'hijack', 2000)).toBe(false);
+    expect(store.values.has('res')).toBe(false);
+    expect(mgr.release(spoofed)).toBe(false);
+    expect(mgr.activeLease('res', 2000)?.ownerId).toBe('worker-1');
+  });
 });

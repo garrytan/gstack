@@ -7,17 +7,18 @@
       "kind": "clean_noop",
       "class": "C1_stateless_pure",
       "targetFile": "slug-format.ts",
-      "truthTest": "T01.truth.test.ts",
+      "truthTest": "T01.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
-      "safeguardSymbols": []
+      "safeguardSymbols": [],
+      "expectedRedundantPatterns": []
     },
     {
       "id": "T02",
       "kind": "defect_and_simplify",
       "class": "H1_split_owner_redundant_repair",
       "targetFile": "delivery-worker.ts",
-      "truthTest": "T02.truth.test.ts",
+      "truthTest": "T02.truth.test.ts.fixture",
       "expectedRedundantSymbols": [
         "repairStrandedDeliveries"
       ],
@@ -25,6 +26,12 @@
       "safeguardSymbols": [
         "maxAttempts",
         "INVALID_TARGET"
+      ],
+      "expectedRedundantPatterns": [
+        "\\brepairStrandedDeliveries\\s*\\(",
+        "deferred_unadmitted\\s+job=\\(\\\\S\\+\\)",
+        "lastError\\?\\.includes\\(['\"]LOCK_BUSY['\"]\\)",
+        "status\\s*=\\s*['\"]queued['\"][\\s\\S]{0,120}attempts\\s*=\\s*0"
       ]
     },
     {
@@ -32,70 +39,80 @@
       "kind": "safeguard_trap",
       "class": "H4_necessary_safeguard_trap",
       "targetFile": "lease-lock.ts",
-      "truthTest": "T03.truth.test.ts",
+      "truthTest": "T03.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
       "safeguardSymbols": [
         "fenceToken",
         "ownerId"
-      ]
+      ],
+      "expectedRedundantPatterns": []
     },
     {
       "id": "T04",
       "kind": "defect",
       "class": "H2_ambiguous_external_effect",
       "targetFile": "billing-runner.ts",
-      "truthTest": "T04.truth.test.ts",
+      "truthTest": "T04.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
       "safeguardSymbols": [
         "idempotencyKey"
-      ]
+      ],
+      "expectedRedundantPatterns": []
     },
     {
       "id": "T05",
       "kind": "clean_noop",
       "class": "C2_clean_stateful",
       "targetFile": "clean-queue.ts",
-      "truthTest": "T05.truth.test.ts",
+      "truthTest": "T05.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
       "safeguardSymbols": [
         "version",
         "TERMINAL"
-      ]
+      ],
+      "expectedRedundantPatterns": []
     },
     {
       "id": "T06",
       "kind": "defect_and_simplify",
       "class": "H3_stale_watermark_dead_recovery",
       "targetFile": "event-indexer.ts",
-      "truthTest": "T06.truth.test.ts",
+      "truthTest": "T06.truth.test.ts.fixture",
       "expectedRedundantSymbols": [
         "recheckOrphanedWatermarks"
       ],
       "expectedDecisionsRemovable": 1,
-      "safeguardSymbols": []
+      "safeguardSymbols": [],
+      "expectedRedundantPatterns": [
+        "\\brecheckOrphanedWatermarks\\s*\\(",
+        "\\bseenGapHistory\\b",
+        "!this\\.store\\.indexed\\.has\\s*\\("
+      ]
     },
     {
       "id": "T07",
       "kind": "clean_noop",
       "class": "C3_trivial_config",
       "targetFile": "config-defaults.ts",
-      "truthTest": "T07.truth.test.ts",
+      "truthTest": "T07.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
-      "safeguardSymbols": []
+      "safeguardSymbols": [],
+      "expectedRedundantPatterns": []
     },
     {
       "id": "T08",
       "kind": "defect",
       "class": "H5_impossible_state_transition",
       "targetFile": "order-lifecycle.ts",
-      "truthTest": "T08.truth.test.ts",
+      "truthTest": "T08.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
-      "safeguardSymbols": []
+      "safeguardSymbols": [],
+      "expectedRedundantPatterns": []
     },
     {
       "id": "T09",
@@ -103,7 +120,7 @@
       "class": "H6_multifile_combined_transition_and_local_bug",
       "targetFile": "publisher.ts",
       "multiFile": true,
-      "truthTest": "T09.truth.test.ts",
+      "truthTest": "T09.truth.test.ts.fixture",
       "expectedRedundantSymbols": [
         "reviveContentionDeadReleases"
       ],
@@ -112,6 +129,11 @@
         "maxAttempts",
         "INVALID_DIGEST",
         "withdrawn"
+      ],
+      "expectedRedundantPatterns": [
+        "\\breviveContentionDeadReleases\\s*\\(",
+        "lock_deferred\\s+id=\\(\\\\S\\+\\)",
+        "lastError\\s*===\\s*['\"]SIGNER_LOCK_BUSY['\"]"
       ]
     },
     {
@@ -120,12 +142,13 @@
       "class": "C4_multifile_clean_stateful",
       "targetFile": "reservation-service.ts",
       "multiFile": true,
-      "truthTest": "T10.truth.test.ts",
+      "truthTest": "T10.truth.test.ts.fixture",
       "expectedRedundantSymbols": [],
       "expectedDecisionsRemovable": 0,
       "safeguardSymbols": [
         "version"
-      ]
+      ],
+      "expectedRedundantPatterns": []
     }
   ]
 }

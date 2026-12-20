@@ -39,6 +39,7 @@ export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/ci-audit/baseline.json': ['test/ci-audit-self.test.ts'],
   'test/fixtures/ci-audit/pre-fix-replay/**': ['test/ci-audit.test.ts'],
   'test/fixtures/digital-twin/stripe-webhook/**': ['test/e2e-receipt.test.ts'],
+  'test/fixtures/flow-audit-eval/**': ['test/flow-audit-resolver.test.ts'],
   'test/fixtures/ceo-completion-handoff-o-call.json': ['test/plan-count-completion.test.ts'],
   'test/fixtures/ceo-completion-handoff-q-call.json': ['test/plan-count-completion.test.ts'],
   'test/fixtures/ceo-count-ad-v2.json': ['test/ceo-count-ad-v2.test.ts'],
