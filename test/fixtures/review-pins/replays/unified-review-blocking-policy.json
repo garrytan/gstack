@@ -1,0 +1,4 @@
+{
+  "replay": "unified-review-blocking-policy",
+  "justification": "Deterministic no-loss replay for updating parent orchestration persistence prose strictly outside all cut reviewer brief spans in ship/sections/review-army.md (Step 9.4 item 6 findings field note) alongside docs/review-policy.md, docs/ship-policy.md, review/references/blocker-gate.md, review/SKILL.md.tmpl, and ship/SKILL.md.tmpl to align with the unified single-owner blocking vs visibility rule (lib/review-finding-state.ts) and verified interactive gate acceptance. Every reviewer brief cut from ship/sections/* (specialist, framing, fixtures, redTeam, native, outside, outsideDocs) remains 100% byte-identical to its pinned SHA-256 in test/fixtures/review-pins/brief-bodies/*.json, and review/checklist.md, review/design-checklist.md, review/gate-integrity.md, review/specialists/*.md, lib/review-depth.ts, and lib/review-risk.ts remain 100% byte-identical to main."
+}

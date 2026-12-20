@@ -212,8 +212,9 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     const stopped = r.run('gstack-ship-receipt', ['stop', '--body', body, '--run', 'run-first', '--since', since]);
     expect(stopped.status, stopped.stderr).toBe(0);
 
-    // Move to a new commit and write a receipt under a new --run id against a fresh body with live PR body via gh stub.
+    // Move to a new commit, log its clean re-review, and write a receipt under a new --run id against a fresh body with live PR body via gh stub.
     r.commitFile('src/a.ts', 'export const a = 3;\n', 'fix: after stop');
+    r.logRow('review', { pass: 3, review_scope: 'frozen', status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
     const ghStubDir = tmp('pr-rounds-gh-');
     const liveJson = path.join(ghStubDir, 'live.json');
     fs.writeFileSync(liveJson, JSON.stringify({ body: fs.readFileSync(body, 'utf8') }));

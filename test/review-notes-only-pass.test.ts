@@ -58,7 +58,9 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       ['no action', pass([note(1, 'noted'), { fingerprint: 'lib/a.ts:9:testing', severity: 'CRITICAL' }])],
       ['incomplete', pass([note(1, 'noted')], { completed: false })],
       ['caller status over a stamped-open gate', pass([note(1, 'noted'), note(2, 'kept', { gate: 'RH1', gate_id: 'g', reason: 'r', severity: 'CRITICAL', status: 'resolved' })])],
-      ['critical noted', pass([note(1, 'noted'), note(2, 'noted', { severity: 'CRITICAL' })])],
+      ['catastrophic critical noted', pass([note(1, 'noted'), note(2, 'noted', { severity: 'CRITICAL', category: 'data-loss' })])],
+      ['one-way noted', pass([note(1, 'noted'), note(2, 'noted', { severity: 'HIGH', one_way: true })])],
+      ['critical noted without blocking:false', pass([note(1, 'noted'), note(2, 'noted', { severity: 'CRITICAL', blocking: undefined })])],
       ['blocking deferred', pass([note(1, 'noted'), note(2, 'deferred', { blocking: true, issue: null })])],
       ['counts beyond the findings', pass([note(1, 'noted')], { issues_found: 2, critical: 1 })],
       ['noted with no blocking field', pass([note(1, 'noted'), note(2, 'noted', { blocking: undefined })])],
@@ -100,7 +102,18 @@ describe('a notes-only /ship review pass (GST-430)', () => {
     expect(reviewFreshness(row([note(1, 'open', { gate: 'RH1' })]), w)?.status).toBe('UNVERIFIED');
     expect([note(1, 'skipped', { severity: 'CRITICAL' }), { fingerprint: 'lib/a.ts:2:x', severity: 'CRITICAL' }, note(1, 'mystery', { severity: 'CRITICAL' })]
       .map(f => reviewFreshness(row([f]), w)?.status)).toEqual(['UNVERIFIED', 'UNVERIFIED', 'UNVERIFIED']);
+    // Verified interactive acceptance (string gate + logger-stamped actor=interactive + non-empty reason) clears CURRENT;
+    // bare kept (no/blank reason), boolean gate:true, and unattended kept without verified approval stay UNVERIFIED.
     expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('CURRENT');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: '   ', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: true, reason: 'r', actor: 'interactive', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'unattended', severity: 'CRITICAL' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'kept', { gate: 'RH1', reason: 'r', actor: 'unattended', disposition: 'a-0123456789ab', severity: 'CRITICAL' })]), w)?.status).toBe('CURRENT');
+    // Authorized nonblocking CRITICAL note for ordinary reversible risk reads CURRENT; catastrophic/one-way stays UNVERIFIED
+    expect(reviewFreshness(row([note(1, 'noted', { severity: 'CRITICAL', blocking: false })]), w)?.status).toBe('CURRENT');
+    expect(reviewFreshness(row([note(1, 'noted', { severity: 'CRITICAL', blocking: false, category: 'data-loss' })]), w)?.status).toBe('UNVERIFIED');
+    expect(reviewFreshness(row([note(1, 'noted', { severity: 'HIGH', blocking: false, one_way: true })]), w)?.status).toBe('UNVERIFIED');
     const gate = (action: string) => note(1, action, { gate: 'RH1', reason: 'r', actor: 'interactive' });
     expect([gate('kept'), gate('restored'), note(1, 'skipped'), note(1, 'deferred', { blocking: undefined }), note(1, 'noted')]
       .map(f => reviewFreshness(row([f]), w)?.status)).toEqual(['CURRENT', 'CURRENT', 'CURRENT', 'CURRENT', 'CURRENT']);
@@ -128,6 +141,32 @@ describe('a notes-only /ship review pass (GST-430)', () => {
       run([JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }), '--findings', file, '--finish', token]);
       expect([JSON.stringify(extra), lastRow().findings_open]).toEqual([JSON.stringify(extra), 1]);
     }
+  });
+
+  test('interactive --findings gate row with kept+reason stamps open at write time and hydrates cleanly without mismatch', () => {
+    const file = path.join(home, 'interactive-gate.jsonl');
+    fs.writeFileSync(file, JSON.stringify({
+      schema_version: 1, run: 'r-int', phase: 'review', voice: 'native', title: 'gate check',
+      fingerprint: 'lib/a.ts:1:gate-integrity', severity: 'CRITICAL', blocking: true,
+      gate: 'RH-15', gate_id: 'g-int-file', action: 'kept', reason: 'interactive attempt on derived file',
+    }) + '\n');
+    const intEnv = { ...process.env, GSTACK_HOME: home, GSTACK_SESSION_KIND: '', OPENCLAW_SESSION: '', GSTACK_HEADLESS: '', CLAUDE_CODE_ENTRYPOINT: 'cli', CODEX_CI: '', CI: '', GITHUB_ACTIONS: '' };
+    const token = spawnSync(BIN, ['--start', 'review'], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 }).stdout.trim();
+    const logged = spawnSync(BIN, [
+      JSON.stringify({ skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-31T00:00:00Z', completed: true, converged: true }),
+      '--findings', file, '--finish', token,
+    ], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 });
+    expect(logged.status, logged.stderr).toBe(0);
+    const row = lastRow();
+    expect([row.status, row.findings_open, row.findings_resolved]).toEqual(['issues_open', 1, 0]);
+    const readOut = spawnSync(path.join(ROOT, 'bin', 'gstack-review-read'), [], { cwd: ROOT, env: intEnv, encoding: 'utf8', timeout: 60_000 });
+    expect(readOut.status, readOut.stderr).toBe(0);
+    const readRow = JSON.parse(readOut.stdout.split('\n---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+    expect(readRow.findings_unread).toBeUndefined();
+    expect(readRow.findings_from).toBe(file);
+    expect(readRow.findings?.[0]).toMatchObject({ gate: 'RH-15', action: 'open' });
+    expect(readRow.findings?.[0]?.reason).toBeUndefined();
+    expect(readRow.review_freshness?.status).toBe('UNVERIFIED');
   });
 
   test('isOpenFinding: fixed and auto-fixed are not open; noted and deferred only below the floor; skipped and missing actions are', () => {

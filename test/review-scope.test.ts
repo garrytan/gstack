@@ -217,16 +217,18 @@ describe('loop summary', () => {
   test('counts this invocation\'s passes and unique blocking, deferred, noted and fixed findings', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [
-        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', review_scope: 'frozen', findings: [
-        { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
       { skill: 'adversarial-review', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true }] },
     ];
-    const s = summarizeReviewLoop(rows, '2026-10-26T09:30:00Z');
+    const s = summarizeReviewLoop(rows, '2026-10-26T09:30:00Z', [], [], [], { outsideDiff: p => p === 'b' });
     expect(s).toEqual({ passes: 2, blocking_found: 2, deferred: 1, noted: 1, fixed: 1, scope: 'frozen', rounds: 2 });
     expect(reviewLoopLine(s)).toBe('REVIEW_LOOP: passes=2 blocking_found=2 deferred=1 noted=1 fixed=1 scope=frozen');
+    // Without verified outsideDiff, a deferred blocking finding stays open
+    expect(summarizeReviewLoop(rows, '2026-10-26T09:30:00Z').open).toEqual(['b:1:y']);
   });
 
   // A pass logged without the template's timestamp (the logger stamps review_binding.started_at, never
@@ -373,7 +375,14 @@ describe('gstack-review-scope (bin)', () => {
   // through gstack-review-log)
   test('summary reads the branch review log through gstack-review-read, counts this invocation\'s passes, writes --out, and refuses a missing --since', () => {
     const repo = fixture();
+    fs.writeFileSync(path.join(repo.work, 'b'), 'untouched base file\n');
+    repo.git('add', 'b');
+    repo.git('commit', '-qm', 'seed b');
+    repo.git('push', '-q', 'origin', 'main');
     repo.git('checkout', '-qb', 'feat');
+    fs.writeFileSync(path.join(repo.work, 'a'), 'changed on feat\n');
+    repo.git('add', 'a');
+    repo.git('commit', '-qm', 'feat change');
     const slug = runBin(repo, 'gstack-slug', ['--get', 'SLUG']).out.trim();
     const branch = runBin(repo, 'gstack-slug', ['--get', 'BRANCH']).out.trim();
     expect(slug).not.toBe('');
@@ -383,10 +392,10 @@ describe('gstack-review-scope (bin)', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', status: 'clean', review_scope: 'frozen', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', status: 'issues_found', review_scope: 'frozen', findings: [
-        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'adversarial-review', via: 'ship', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', status: 'clean', review_scope: 'frozen', findings: [
-        { fingerprint: 'b:1:y', blocking: true, action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true, action: 'fixed' }] },
     ];
     fs.writeFileSync(path.join(logDir, `${branch}-reviews.jsonl`), rows.map(r => JSON.stringify(r)).join('\n') + '\n{not json\n');

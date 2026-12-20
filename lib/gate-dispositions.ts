@@ -23,6 +23,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
 import { fingerprintAliases, isGstackActor, redactInternalIds, shiftedFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
+import { hasGateTag, isEnforcedGateFinding } from './review-finding-state';
 import { openRun, readRunRecord, withGateLock } from './ship-run-record';
 
 export interface GateDisposition { finding: string; gate_id: string; head: string; by: string; reason: string; words: string; at: string; approval: string }
@@ -208,7 +209,7 @@ export const gateDispositionText = (disposition: GateDisposition) => disposition
  */
 export function dispositionedOn(cwd: string, row: Record<string, any>, dispositions: readonly GateDisposition[]): GateDisposition[] {
   const open = new Set((Array.isArray(row?.findings) ? row.findings : [])
-    .filter((f: any) => !!f && typeof f.gate === 'string' && f.gate && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
+    .filter((f: any) => isEnforcedGateFinding(f) && typeof f.fingerprint === 'string' && validGateId(f.gate_id) && (f.action === 'open' || (f.action === 'kept' && f.actor !== 'interactive')))
     .map((f: any) => gateKey(f.fingerprint, f.gate_id)));
   const mine = dispositions.filter(d => open.has(gateKey(d.finding, d.gate_id)));
   const holds = mine.length ? rowRange(cwd, row) : null;
@@ -222,7 +223,7 @@ export function dispositionedOn(cwd: string, row: Record<string, any>, dispositi
  * under the fingerprint the row carries, so receipt write and Step 11.5 read the same rulings.
  */
 export function ruledOn(cwd: string, row: Record<string, any>, notes: readonly RuledNote[]): RuledNote[] {
-  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !f.gate && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
+  const fingerprints = new Set((Array.isArray(row?.findings) ? row.findings : []).flatMap((f: any) => f && !hasGateTag(f) && typeof f.fingerprint === 'string' ? [f.fingerprint] : []));
   const at = typeof row?.commit_full === 'string' && /^[0-9a-f]{40}$/.test(row.commit_full) ? row.commit_full : '';
   const moved = (n: RuledNote) => { const m = at ? /^(.+):[1-9]\d*:([^:\s]+)$/.exec(n.finding) : null;
     const fp = m && [...fingerprints].some(f => f.startsWith(`${m[1]}:`) && f.endsWith(`:${m[2]}`)) ? shiftedFinding(cwd, n.finding, n.head, at) : null;
@@ -251,7 +252,7 @@ export function showDispositioned(row: Record<string, any>, closed: readonly Gat
   if (!closed.length || !Array.isArray(row.findings)) return;
   row.gate_dispositions = closed.map(d => d.approval);
   for (const f of row.findings) {
-    const d = f && typeof f.gate === 'string' && f.gate ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
+    const d = isEnforcedGateFinding(f) ? closed.find(c => gateKey(c.finding, c.gate_id) === gateKey(f.fingerprint, f.gate_id)) : undefined;
     if (d) Object.assign(f, { action: 'kept', reason: `owner disposition ${d.approval}: ${d.reason}`, disposition: d.approval });
   }
 }

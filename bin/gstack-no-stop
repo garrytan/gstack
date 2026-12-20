@@ -20,8 +20,9 @@ const HELP = `gstack-no-stop — record one of the no-stop defaults (docs/review
 
   record --class <class> --reason <text> --evidence <run id, commit or file> [--range-base <sha>] [--json]
       NO_STOP: <class> recorded: go on. NO_STOP: refused (exit 3): the stop stands. Anything else still stops.
-      test-timeout-fix     a fix that only raises a test's timeout (--range-base the commit before it): its gate
-                           finding takes the printed GATE_DISPOSITION: kept reason instead of open
+      test-timeout-fix     a fix that only raises a test's timeout (--range-base the commit before it): interactive
+                           sessions honor its string gate finding with the printed GATE_DISPOSITION: kept reason
+                           (unattended/derived sessions log open and require verified gstack-approvals gate)
       pregate-flake-rerun  one rerun of a failed pregate case at the same tree (rule 16): green is flaky, red is real
       autoplan-regate      gstack-autoplan records it; import --from <run>/no-stop.json adds it here
       Step 19's receipt write adds --no-stop @<NO_STOP_FILE> when list shows records.
@@ -60,7 +61,10 @@ function record(args: string[], json: boolean): number {
     return EXIT.refused;
   }
   const lines = [`NO_STOP: ${cls} recorded (${v.detail})`, `NO_STOP_FILE: ${file}`];
-  if (cls === 'test-timeout-fix') lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason}"`);
+  if (cls === 'test-timeout-fix') {
+    lines.push(`GATE_DISPOSITION: kept reason="no-stop test-timeout-fix: ${v.record.reason}"`);
+    lines.push('GATE_DISPOSITION_SCOPE: interactive sessions with logger-stamped actor=interactive and non-empty reason; unattended/derived sessions log open and require verified gstack-approvals gate');
+  }
   appendLedger(file, v.record);
   process.stdout.write(json ? JSON.stringify({ ok: true, record: v.record, detail: v.detail, file }) + '\n' : lines.join('\n') + '\n');
   return EXIT.ok;

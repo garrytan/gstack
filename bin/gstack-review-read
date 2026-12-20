@@ -54,8 +54,9 @@ if [ -z "$REVIEW_BASE" ]; then
 fi
 WTREE=$("$SCRIPT_DIR/gstack-wtree" --review 2>/dev/null || echo "unknown")
 if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
-  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_LAB_LIB="$SCRIPT_DIR/../lib/lab-provenance.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" GSTACK_REVIEW_ALL_CHANNELS="$ALL_CHANNELS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+  GSTACK_REVIEW_LIB="$SCRIPT_DIR/../lib/review-evidence.ts" GSTACK_FINDING_STATE_LIB="$SCRIPT_DIR/../lib/review-finding-state.ts" GSTACK_LAB_LIB="$SCRIPT_DIR/../lib/lab-provenance.ts" GSTACK_PATCH_LIB="$SCRIPT_DIR/../lib/ship-receipt-patch.ts" GSTACK_POLICY_LIB="$SCRIPT_DIR/../lib/ship-policy.ts" GSTACK_GATE_LIB="$SCRIPT_DIR/../lib/gate-dispositions.ts" GSTACK_RULED_LIB="$SCRIPT_DIR/../lib/ruled-notes.ts" GSTACK_STATE_ROOT="$GSTACK_HOME" GSTACK_REVIEW_WTREE="$WTREE" GSTACK_REVIEW_BASE="$REVIEW_BASE" GSTACK_REVIEW_ALL_CHANNELS="$ALL_CHANNELS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
     const { prOutsideDiffChecker, reviewFreshness, rulingGap, withCollectedFindings } = await import(process.env.GSTACK_REVIEW_LIB);
+    const { hasGateTag, visibleNonBlockingNotes } = await import(process.env.GSTACK_FINDING_STATE_LIB);
     const { isAuthoritativeForChannel } = await import(process.env.GSTACK_LAB_LIB);
     const { dispositionedOn, gateKey, readGateDispositions, ruledOn, showDispositioned } = await import(process.env.GSTACK_GATE_LIB);
     const { readRuledNotes } = await import(process.env.GSTACK_RULED_LIB);
@@ -74,7 +75,7 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         return [rec];
       } catch { return [null]; }
     });
-    withCollectedFindings(recs.filter(Boolean));
+    withCollectedFindings(recs.filter(Boolean), { stateRoot: process.env.GSTACK_STATE_ROOT, cwd: process.cwd() });
     const now = process.env.GSTACK_REVIEW_WTREE;
     let resolvedBase;
     const getTargetBase = async () => {
@@ -116,7 +117,8 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         delete rec.review_freshness;
         delete rec.gate_dispositions;
         delete rec.ruled_notes;
-        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object") delete f.disposition;
+        delete rec.nonblocking_notes;
+        for (const f of Array.isArray(rec.findings) ? rec.findings : []) if (f && typeof f === "object" && (typeof f.disposition !== "string" || !/^(?:open|deferred|reopened|unresolved|dismissed|wontfix|new_regression|regression|fixed|auto-fixed|resolved|closed|verified_closed)$/i.test(f.disposition.trim()))) delete f.disposition;
         const closed = dispositionedOn(process.cwd(), rec, dispositions);
         const ruled = ruledOn(process.cwd(), rec, rulings);
         const ruledSet = new Set(ruled.map(n => n.finding)), gatedSet = new Set(closed.map(d => gateKey(d.finding, d.gate_id)));
@@ -125,6 +127,8 @@ if [ -f "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl" ]; then
         const gap = freshness?.status === "UNVERIFIED" ? rulingGap(rec, ruledSet, gatedSet, hasEmptyPrDiff) : undefined;
         if (freshness) rec.review_freshness = gap ? { ...freshness, reason: freshness.reason + ": " + gap } : freshness;
         if (ruled.length) rec.ruled_notes = ruled.map(n => n.approval);
+        const nonblockingNotes = visibleNonBlockingNotes(rec, ruledSet);
+        if (nonblockingNotes.length) rec.nonblocking_notes = nonblockingNotes;
         showDispositioned(rec, closed);
         console.log(JSON.stringify(rec));
         emitted += 1;

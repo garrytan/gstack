@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT } from '../lib/headless-artifacts';
@@ -186,6 +187,16 @@ describe.skipIf(process.platform === 'win32')('verified exact-head full-pass aut
     jRows[0].reopened = true;
     writeJsonl(p1Judged, jRows);
     f.ok('review-dispatch', 'judge', '--ledger', p1Ledger, '--merged', p1Merged, '--judged', p1Judged);
+    // Tampering p1/judged.jsonl after logging fails closed on findings_sha256 digest mismatch
+    const tamperedOut = JSON.parse(f.summarize().out);
+    expect(tamperedOut.blocked).toBe(true);
+    expect(tamperedOut.findings_unread?.length).toBeGreaterThan(0);
+    expect(tamperedOut.unrecorded).toBe(2);
+    // Updating p1's logged findings_sha256 to match the reopened file still fails closed on the reopened finding
+    const logRowsReopen = readJsonlLines(f.log);
+    const p1Sha = createHash('sha256').update(fs.readFileSync(p1Judged)).digest('hex');
+    for (const r of logRowsReopen) if (r.pass === 1 && r.findings_sha256) r.findings_sha256 = p1Sha;
+    writeJsonl(f.log, logRowsReopen);
     expect(JSON.parse(f.summarize().out).unrecorded).toBe(4);
 
     restoreBaseline();

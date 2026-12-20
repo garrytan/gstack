@@ -37,7 +37,8 @@ import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
-import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
+import { makeLazyOutsideDiff } from '../lib/branch-review-starts';
+import { readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 
 const HELP = `gstack-review-scope — finding scope for /ship's review loop (docs/ship-policy.md#review-scope)
 
@@ -246,12 +247,34 @@ function cmdSummary(rest: string[], json: boolean): number {
       });
     } catch { /* fail closed to no clearing and keep standard summary refusals */ }
   }
+  const outsideDiff = scopeRoot && scopeHead ? makeLazyOutsideDiff(scopeRoot, resolvedBase, process.env, scopeHead) : undefined;
   const summary = summarizeReviewLoop(rows, since, ledgers, ledgerPasses, trailers, {
     clearedFileIndices: exactHeadClearing.clearedFileIndices,
     clearedFindingFiles: exactHeadClearing.clearedFindingFiles,
     clearedPassNumbers: exactHeadClearing.clearedPassNumbers,
     runDirReal: exactHeadClearing.runDirReal ?? resolveEffectiveRunDir(run, files),
+    outsideDiff,
   });
+  const branchSummary = scopeRoot && scopeHead
+    ? (() => { try { return readBranchRoundSummary(scopeRoot, process.env, { base: resolvedBase, head: scopeHead }); } catch { return null; } })()
+    : null;
+  if (branchSummary?.unlocated_blocking) {
+    summary.blocked = true;
+    const unread = new Set(summary.findings_unread ?? []);
+    unread.add('branch review summary reports unlocated or unreadable blocking review findings');
+    summary.findings_unread = [...unread];
+  }
+  if (branchSummary?.unresolved_blockers.length) {
+    const existing = new Set((summary.open ?? []).flatMap((b: any) => (typeof b === 'string' ? [b] : [b?.id, b?.fingerprint].filter(Boolean))));
+    const mergedOpen = [...(summary.open ?? [])];
+    for (const id of branchSummary.unresolved_blockers) {
+      if (!existing.has(id)) mergedOpen.push(id);
+    }
+    if (mergedOpen.length) {
+      summary.open = mergedOpen;
+      summary.blocking_found = Math.max(summary.blocking_found, mergedOpen.length);
+    }
+  }
   const capStop = scopeRoot && scopeHead ? unresolvedCapStopAt(scopeRoot, process.env, { head: scopeHead, base: flag(rest, '--base') }) : { blocked: false as const };
   if (capStop.blocked) {
     process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
