@@ -256,7 +256,7 @@ describe('repairRoundTrip reports failures honestly', () => {
 });
 
 describe('repairRoundTrip never writes for the other classes', () => {
-  const cases: [string, Parameters<typeof fakeGbrain>[0], string, string | null][] = [
+  const cases: [keyof typeof NOT_AUTO_REPAIRED, Parameters<typeof fakeGbrain>[0], string, string | null][] = [
     ['scope_too_narrow', { pages: { [MEM]: { [SLUG]: { content: PAGE, body: BODY } } }, pins: PINNED }, REPO, MEM],
     ['not_stored', { pages: {}, pins: PINNED }, REPO, MEM],
     ['no_memory_source', { pages: { [CODE]: { [SLUG]: { content: PAGE, body: BODY } } }, pins: PINNED }, REPO, null],
@@ -267,7 +267,7 @@ describe('repairRoundTrip never writes for the other classes', () => {
     const r = receipts();
     const out = repairRoundTrip({ slug: SLUG, cwd, memorySource: mem, exec: g.exec, receipt: r.write });
     expect(out.before.class).toBe(cls);
-    expect(out.repair).toEqual({ action: 'none', reason: NOT_AUTO_REPAIRED[cls as keyof typeof NOT_AUTO_REPAIRED] });
+    expect(out.repair).toEqual({ action: 'none', reason: NOT_AUTO_REPAIRED[cls] });
     expect(out.after).toEqual(out.before);
     expect(writes(g.calls)).toEqual([]);
     expect(r.seen).toEqual([]);
