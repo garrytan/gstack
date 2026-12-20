@@ -403,37 +403,66 @@ describe('capy skill bootstrapper: the update channel (wrapper 4, docs/releases.
   });
 });
 
-describe('capy skill bootstrapper: Capy crews stay on main (wrapper 5, docs/releases.md#channels)', () => {
-  // Value: protects=a fresh Capy machine clones main and runs the installer (./setup's first-install record) under GSTACK_UPDATE_CHANNEL=main even when
-  // the checkout's config would pick stable; fails_when=a Capy clone lands on the release, or setup on a fresh machine records stable; why_new=GST-1642
-  // makes stable the default for new installs, which Capy crews must not inherit; seam=a gstack-config stub saying stable; no_claim=GitHub's stable branch
-  test('a fresh machine clones main and installs under the main pin, whatever the machine config says', () => {
+describe('capy skill bootstrapper: default stable channel and main override (wrapper 5, docs/releases.md#channels)', () => {
+  // Value: protects=a fresh Capy machine defaults to the published stable branch when origin has one meeting the minimum,
+  // and GSTACK_UPDATE_CHANNEL=main explicitly clones main and installs under main regardless of machine config;
+  // fails_when=a fresh default install drifts onto unreleased main or GSTACK_UPDATE_CHANNEL=main fails to override;
+  // seam=bare file:// remote with stable at B and main at C; no_claim=GitHub's live stable branch
+  test('a fresh machine defaults to stable; GSTACK_UPDATE_CHANNEL=main clones main whatever the machine config says', () => {
     const f = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
     fs.rmSync(f.root, { recursive: true, force: true });
     const r = f.run(['--for', 'autoplan']);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.lines[0]).toStartWith('gstack-capy-skill: wrapper 5 ');
-    expect(r.stdout).not.toContain('channel stable');
+    expect(r.stdout).toContain('gstack-capy-skill: channel stable 1.0.1 (GSTACK_UPDATE_CHANNEL=main follows every merge)');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    expect(f.channels()).toEqual(['channel=stable']);
+
+    fs.rmSync(f.root, { recursive: true, force: true });
+    const onMain = f.run(['--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(onMain.status, onMain.stdout + onMain.stderr).toBe(0);
+    expect(onMain.stdout).not.toContain('channel stable');
     expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
-    expect(f.channels()).toEqual(['channel=main']);
+    expect(f.channels().at(-1)).toBe('channel=main');
   });
 
-  // Value: protects=an existing checkout behind origin self-upgrades to main's tip under the main pin although its config names stable, and
-  // GSTACK_UPDATE_CHANNEL=stable still keeps it on the release; fails_when=an existing Capy checkout parks at the release or the override is ignored;
-  // why_new=GST-1642; seam=a gstack-config stub saying stable; no_claim=a Drive copy older than wrapper 5 (the checkout half pins main for it too)
-  test('an existing checkout self-upgrades to main, not the release its config names; GSTACK_UPDATE_CHANNEL=stable still follows stable', () => {
+  // Value: protects=an existing checkout follows published stable by default (staying at stable B when main is at C, and
+  // advancing when stable advances to C) while GSTACK_UPDATE_CHANNEL=main self-upgrades to main regardless of machine config;
+  // fails_when=default stable drifts onto unreleased main, fails to advance when stable moves, or ignores main override;
+  // seam=bare file:// remote with stable and main refs; no_claim=GitHub's live stable branch
+  test('an existing checkout stays on published stable by default, advances with stable, and follows main when overridden', () => {
     const f = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
-    const r = f.run(['--for', 'autoplan']);
-    expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
-    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
-    expect(f.channels()).toEqual(['channel=main']);
-
-    const pinned = fixture({ cloneAt: 'B', stable: 'B', configStable: true });
-    const s = pinned.run(['--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'stable' });
+    const s = f.run(['--for', 'autoplan']);
     expect(s.status, s.stdout + s.stderr).toBe(0);
-    expect(pinned.git(['rev-parse', 'HEAD'])).toBe(pinned.b);
-    expect(pinned.channels()).toEqual(['channel=stable']);
+    expect(s.stdout).toMatch(/^SELF_UPGRADE: none \(current\)$/m);
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.b);
+    expect(f.channels()).toEqual(['channel=stable']);
+
+    // Advancing origin/stable to C fast-forwards the checkout on the default stable channel.
+    const moved = fixture({ cloneAt: 'B', stable: 'C', configStable: true });
+    const adv = moved.run(['--for', 'autoplan']);
+    expect(adv.status, adv.stdout + adv.stderr).toBe(0);
+    expect(adv.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(moved.git(['rev-parse', 'HEAD'])).toBe(moved.c);
+    expect(moved.channels()).toEqual(['channel=stable']);
+
+    const onMain = f.run(['--for', 'autoplan'], { GSTACK_UPDATE_CHANNEL: 'main' });
+    expect(onMain.status, onMain.stdout + onMain.stderr).toBe(0);
+    expect(onMain.stdout).toContain('SELF_UPGRADE: done 1.0.1 -> 1.0.2');
+    expect(f.git(['rev-parse', 'HEAD'])).toBe(f.c);
+    expect(f.channels().at(-1)).toBe('channel=main');
+  });
+
+  // Value: protects=when origin/stable sits below origin/main's supported minimum, the default stable run still reads the
+  // authoritative floor from origin/main and falls back to main rather than staying stuck below minimum;
+  // fails_when=install.sh reads capy/support.env only from stale origin/stable and misses the floor raise;
+  // seam=bare file:// remote with stable at A (1.0.0) and main at C (1.0.2, min 1.0.1); no_claim=none
+  test('default stable falls back to main when origin/stable is below main supported minimum', () => {
+    const old = fixture({ next: true, stable: 'A' });
+    const o = old.run(['--for', 'autoplan']);
+    expect(o.status, o.stdout + o.stderr).toBe(0);
+    expect(o.stdout).toContain('gstack-capy-skill: channel stable is at 1.0.0, below the supported minimum 1.0.1; following main');
+    expect(old.git(['rev-parse', 'HEAD'])).toBe(old.c);
   });
 });
 
@@ -687,10 +716,15 @@ describe('capy skill: vendored text and support file', () => {
     expect(below(fs.readFileSync(path.join(REPO, 'VERSION'), 'utf8').trim(), min)).toBe(false);
   });
 
-  test('SKILL.md: frontmatter, line cap, the session protocol tokens, and every command it names exists', () => {
+  test('SKILL.md: frontmatter, slim byte and line caps, no hardcoded model IDs or internal codes, protocol tokens, and every command it names exists', () => {
     const text = fs.readFileSync(path.join(SKILL, 'SKILL.md'), 'utf8');
     expect(text).toMatch(/^---\nname: gstack\ndescription: .+\n---\n/);
     expect(text.split('\n').length).toBeLessThanOrEqual(90);
+    // Slimmed from 26,548 B by delegating duplicated approval/model policy prose to captain.md, capy-asks, and docs/model-policy.md.
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16500);
+    expect(text).not.toMatch(/gemini-4-neon|gemini-4-carbon|claude-opus-5-5|claude-fable-5-2|gpt-6\.[23]-astra|gpt-6\.2-sol|GPT-6\.3 Astra/i);
+    expect(text).not.toMatch(/\b(?:GSTA|GBRA|HARN|TRUT|FOUN|ALPH|GEVA|GST)-\d+/);
+    expect(text).not.toMatch(/\bR\d{1,3}\b/);
     for (const token of ['--check', 'GSTACK_LAUNCH', '^gstack: ok', 'gstack: fail not-installed', 'gstack-pregate sealed', 'autoplan/DRIVER.md', 'first report']) {
       expect(text, token).toContain(token);
     }
@@ -843,12 +877,12 @@ describe('capy skill: factory.md, the auto-loaded "how we work" page', () => {
 describe('capy skill: a checkout more than 24 hours behind origin (R75)', () => {
   const STALE_INSTALLER = '#!/usr/bin/env bash\necho "gstack: ok $(cat "$(dirname "$0")/../VERSION") for=autoplan behind=${GSTACK_CAPY_BEHIND:-none} stale=${GSTACK_CAPY_STALE:-none} fix=${GSTACK_CAPY_BEHIND_FIX:-none}"\n';
   const rerun = `bash ${BOOT} --for autoplan`;
-  /** Clone at B; origin's C is ageHours old. */
+  /** Clone at B on the main channel; origin's C is ageHours old. */
   const behindBy = (ageHours: number) => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
 
   // Value: protects=a checkout whose oldest missing commit is over 24h old is flagged stale on --check with the fast-forwarding install as its fix,
@@ -876,7 +910,7 @@ describe('capy skill: a checkout more than 24 hours behind origin (R75)', () => 
     const f = behindBy(25);
     const leaseDir = path.join(f.host.base, 'leases');
     const script = ['bash "$1" touch --pid $$ --root "$2" || exit 9', 'bash "$3" --for autoplan; echo "exit=$?"'].join('\n');
-    const inRun = spawnSync('bash', ['-c', script, 'run', path.join(f.root, 'bin/gstack-lease'), f.root, BOOT], { cwd: f.host.home, encoding: 'utf8', env: { ...f.host.env, GSTACK_CAPY_ROOT: f.root, GSTACK_CAPY_REPO: `file://${f.bare}`, WRAP_LOG: path.join(f.host.base, 'wrap.log'), GSTACK_LEASE_DIR: leaseDir, GSTACK_CAPY_SELF_UPGRADE: 'off' }, timeout: 120_000 });
+    const inRun = spawnSync('bash', ['-c', script, 'run', path.join(f.root, 'bin/gstack-lease'), f.root, BOOT], { cwd: f.host.home, encoding: 'utf8', env: { ...f.host.env, GSTACK_CAPY_ROOT: f.root, GSTACK_CAPY_REPO: `file://${f.bare}`, WRAP_LOG: path.join(f.host.base, 'wrap.log'), GSTACK_LEASE_DIR: leaseDir, GSTACK_CAPY_SELF_UPGRADE: 'off', GSTACK_UPDATE_CHANNEL: 'main' }, timeout: 120_000 });
     expect(inRun.stdout, inRun.stdout + inRun.stderr).toContain('exit=0');
     expect(inRun.stdout).toMatch(/^SELF_UPGRADE: skipped \(a gstack run in this session holds a workflow lease .+ \(UPGRADE_BUSY\)\)$/m);
     expect(inRun.stdout).not.toContain('pin overridden');
@@ -945,7 +979,7 @@ describe('capy skill: R75 edges (review)', () => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
 
   // Value: protects=an unreasoned branch pin and GSTACK_CAPY_AUTO_UPGRADE=0 are overridden like SELF_UPGRADE=off; fails_when=either pin kind is missed;
@@ -1067,7 +1101,7 @@ describe('capy skill: an open /ship, review or eval run defers the upgrade (R75,
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
   const ago = (file: string, hours: number) => { const t = Date.now() / 1000 - hours * 3600; fs.utimesSync(file, t, t); };
   /** A ship-budget ledger the way gstack-ship-budget start writes it (lib/ship-budget.ts writeLedger), under the fixture's state root. */
@@ -1186,7 +1220,7 @@ describe('capy skill: upgrade-path edges (GST-1658)', () => {
     const f = fixture({ cloneAt: 'B', nextAgeHours: ageHours });
     write(path.join(f.root, 'bin/gstack-capy-install'), STALE_INSTALLER, 0o755);
     f.git(['update-index', '--assume-unchanged', 'bin/gstack-capy-install']);
-    return f;
+    return { ...f, run: (args: string[] = [], extra: Record<string, string> = {}) => f.run(args, { GSTACK_UPDATE_CHANNEL: 'main', ...extra }) };
   };
   const stubUpgrade = (f: ReturnType<typeof behindBy>, body: string) => {
     write(path.join(f.root, 'bin/gstack-upgrade'), `#!/usr/bin/env bash\n${body}\n`, 0o755);

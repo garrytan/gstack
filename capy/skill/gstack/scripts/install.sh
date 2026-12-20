@@ -23,9 +23,11 @@
 #   else main. On stable, a fresh clone checks out origin's stable branch and
 #   the floor fast-forward goes to stable, each only when stable exists and
 #   meets the supported minimum; otherwise main, as before. --revision wins.
-#   From revision 5 only GSTACK_UPDATE_CHANNEL=stable follows stable: Capy crews
-#   stay on main whatever the machine's update_channel or team_mode says (the
-#   checkout's bin/gstack-capy-session pins main for older copies too).
+#   From revision 5, GSTACK_UPDATE_CHANNEL defaults to stable so fresh clones
+#   and existing checkouts follow the published stable branch when it exists and
+#   meets the supported minimum (falling back to main otherwise); pass
+#   GSTACK_UPDATE_CHANNEL=main to follow every merge on main regardless of the
+#   machine's update_channel or team_mode config.
 # Everything else (Bun, setup, the doctor, the verdict, the launch line) is
 # the checkout's. The last line is the `gstack:` trailer; exit 0 only on
 # `gstack: ok`. Contract: docs/capy-install.md; tests:
@@ -38,8 +40,9 @@
 # Environment: GSTACK_CAPY_ROOT (default ~/.local/share/gstack), GSTACK_CAPY_REPO,
 # GSTACK_CAPY_AUTO_UPGRADE=0 (no fast-forward; above the floor the checkout's session
 # overrides it past 24 hours behind unless GSTACK_PIN_REASON is set), GSTACK_CAPY_FETCH_TIMEOUT (s),
-# GSTACK_UPDATE_CHANNEL=stable (follow the tagged release; default main, every merge).
+# GSTACK_UPDATE_CHANNEL=stable|main (default stable, following the published release; pass main to follow every merge).
 set -u
+export GSTACK_UPDATE_CHANNEL="${GSTACK_UPDATE_CHANNEL:-stable}"
 GSTACK_CAPY_WRAPPER=5
 
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
@@ -139,17 +142,34 @@ if [ ! -f "$root/setup" ]; then
   if [ -z "$revision" ] && channel_stable "$root" "$remote_min" --depth=1; then
     git -C "$root" reset --quiet --hard "$stable_sha" \
       || { echo "gstack: fail installer — could not check out origin/stable in $root; fix: GSTACK_UPDATE_CHANNEL=main $fix_cmd"; exit 1; }
+    remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
   fi
   export GSTACK_CAPY_CLONED="$repo"
 else
   # The remote's rules: fetch the default branch into FETCH_HEAD (never --depth
-  # into an existing checkout), read capy/support.env from it.
-  default=$(bounded git -C "$root" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
+  # into an existing checkout) to read the authoritative supported minimum from
+  # capy/support.env. When following the stable channel, switch FETCH_HEAD to
+  # origin/stable if it exists and meets that minimum.
+  ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
+  default=$(printf '%s\n' "$ls_out" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
+  has_stable=$(printf '%s\n' "$ls_out" | awk '$2 == "refs/heads/stable" { print $1; exit }')
   remote_min="" min_note=""
   if [ -n "$default" ] && bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null; then
     support=$(git -C "$root" show FETCH_HEAD:capy/support.env 2>/dev/null)
     remote_min=$(support_get "$support" GSTACK_MIN_REVISION)
     remote_version=$(git -C "$root" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
+    if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ -n "$has_stable" ]; then
+      if bounded git -C "$root" fetch --quiet origin stable 2>/dev/null; then
+        stable_ver=$(git -C "$root" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
+        if [ -z "$remote_min" ] || ! below "${stable_ver:-0}" "$remote_min"; then
+          remote_version="$stable_ver"
+        else
+          bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null || true
+        fi
+      else
+        bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null || true
+      fi
+    fi
   else
     min_note="remote minimum unknown (fetch failed)"
     echo "gstack-capy-skill: $min_note; checking the local install only"

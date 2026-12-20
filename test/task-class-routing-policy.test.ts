@@ -94,7 +94,6 @@ describe('task-class model routing defaults — 5 control cases', () => {
       'docs/model-policy.md',
       'capy/skill/gstack/captain.md',
       'capy/skill/gstack/lane-card.md',
-      'capy/skill/gstack/SKILL.md',
       'crew/docs/captain.md',
     ]) {
       const text = readDoc(rel);
@@ -120,12 +119,14 @@ describe('task-class model routing defaults — 5 control cases', () => {
     ]) {
       expect(readDoc(rel), rel).toMatch(/routine Capy/i);
     }
-    // factory.md delegates model routing to docs/model-policy.md via gstack-models resolve
+    // factory.md and SKILL.md delegate model routing to docs/model-policy.md via gstack-models resolve
     // rather than duplicating model IDs inline.
-    const factoryText = readDoc('capy/skill/gstack/factory.md');
-    expect(factoryText).toContain('gstack-models resolve --role agent');
-    expect(factoryText).toContain('docs/model-policy.md');
-    expect(factoryText).not.toMatch(/google\/gemini-4-neon|anthropic\/claude-opus-5-5|anthropic\/claude-fable-5-2/);
+    for (const rel of ['capy/skill/gstack/factory.md', 'capy/skill/gstack/SKILL.md']) {
+      const delegated = readDoc(rel);
+      expect(delegated, rel).toContain('gstack-models resolve --role agent');
+      expect(delegated, rel).toContain('docs/model-policy.md');
+      expect(delegated, rel).not.toMatch(/google\/gemini-4-neon|anthropic\/claude-opus-5-5|anthropic\/claude-fable-5-2|gemini-4-carbon|GPT-6\.3 Astra/);
+    }
   });
 
   test('2. explicit local Codex host uses requested model at high effort when Codex host is available, and Capy docs remove automatic Astra routing', () => {
