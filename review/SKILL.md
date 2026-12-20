@@ -105,7 +105,7 @@ inline:skip
 > **STOP.** Before leaving Step 1.5, Read `~/.claude/skills/gstack/review/sections/plan-completion.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 2: Read the checklist
-inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read `~/.claude/skills/gstack/review/checklist.md`;`references/blocker-gate.md`(advisory converge/rethink),`references/secondary-flows.md`
+inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read `~/.claude/skills/gstack/review/checklist.md`;`references/blocker-gate.md`(converge/rethink),`references/secondary-flows.md`
 ## Step 2.5: Check for review bot comments
 `~/.claude/skills/gstack/review/greptile-triage.md`
 ## Step 3: Get the diff
@@ -140,4 +140,4 @@ Read-only: report/stop. Interactive: Step 4.7/Step 4.8(inline:keep 4.7 smoke)
 `full-workflow.md`/`--findings`;inline:`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>` (`clean` iff 0 defects+`completed:true`;`edge-case-audit`: same+`"source":"in-host"`+own `--finish`)
 Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.
 ## Important Rules
-Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean);no commit/push/PR (`/gstack-ship`).
+Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean,no nits);no commit/push/PR (`/gstack-ship`).

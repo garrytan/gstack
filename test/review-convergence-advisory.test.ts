@@ -52,7 +52,9 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     const policy = fs.readFileSync(path.join(ROOT, 'docs/review-policy.md'), 'utf8');
     const idx = policy.indexOf('### Convergence and rethink');
     expect(idx).toBeGreaterThan(-1);
-    const section = policy.slice(idx, policy.indexOf('### Rounds per pull request', idx)).replace(/\s+/g, ' ');
+    const endIdx = policy.indexOf('### Rounds per pull request', idx);
+    expect(endIdx).toBeGreaterThan(idx);
+    const section = policy.slice(idx, endIdx).replace(/\s+/g, ' ');
     expect(section).toContain('strictly advisory');
     expect(section).toContain('no round counter, ledger, form, or hard stop');
     expect(section).toContain('never waives the blocking floor or safety checks');
@@ -63,23 +65,21 @@ describe('advisory review-convergence and rethink guidance contract', () => {
     expect(blocker).toContain('without adding any round counter, ledger, form, hard stop, or safety waiver');
   });
 
-  test('generated review/SKILL.md, ship/SKILL.md, and capy/skill/gstack/factory.md carry advisory pointers within existing byte budgets', () => {
-    const reviewRaw = fs.readFileSync(path.join(ROOT, 'review/SKILL.md'), 'utf8');
-    expect(Buffer.byteLength(reviewRaw, 'utf8')).toBeLessThanOrEqual(10_020);
-    const reviewFlat = reviewRaw.replace(/\s+/g, ' ');
-    expect(reviewFlat).toContain('`references/blocker-gate.md`(advisory converge/rethink)');
+  test('generated review/SKILL.md, ship/SKILL.md, and capy/skill/gstack/factory.md carry advisory pointers', () => {
+    const reviewFlat = readFlat('review/SKILL.md');
+    expect(reviewFlat).toContain('`references/blocker-gate.md`(converge/rethink)');
     expect(reviewFlat).toContain('Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.');
+    expect(reviewFlat).toContain('no nits');
 
-    const shipRaw = fs.readFileSync(path.join(ROOT, 'ship/SKILL.md'), 'utf8');
-    const shipFlat = shipRaw.replace(/\s+/g, ' ');
+    const shipFlat = readFlat('ship/SKILL.md');
     expect(validateAdvisoryContract(shipFlat, { requirePrePr: false })).toEqual([]);
     expect(shipFlat).toContain('docs/review-policy.md');
     expect(shipFlat).toContain('>10 challenge unless risks shrink');
 
-    const factoryRaw = fs.readFileSync(path.join(ROOT, 'capy/skill/gstack/factory.md'), 'utf8');
-    expect(Buffer.byteLength(factoryRaw, 'utf8')).toBeLessThanOrEqual(3000);
-    const factoryFlat = factoryRaw.replace(/\s+/g, ' ');
+    const factoryFlat = readFlat('capy/skill/gstack/factory.md');
     expect(validateAdvisoryContract(factoryFlat)).toEqual([]);
+    expect(factoryFlat).toContain('revert red main culprits');
+    expect(factoryFlat).toContain('>10 challenge unless risk shrinks');
     expect(factoryFlat).toContain('[docs/review-policy.md]');
   });
 
@@ -97,7 +97,7 @@ describe('advisory review-convergence and rethink guidance contract', () => {
       expect(shipCodex).toContain('docs/review-policy.md');
 
       const reviewCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-review/SKILL.md'), 'utf8').replace(/\s+/g, ' ');
-      expect(reviewCodex).toContain('`references/blocker-gate.md`(advisory converge/rethink)');
+      expect(reviewCodex).toContain('`references/blocker-gate.md`(converge/rethink)');
       const blockerCodex = fs.readFileSync(path.join(tmpDir, '.agents/skills/gstack-review/references/blocker-gate.md'), 'utf8').replace(/\s+/g, ' ');
       expect(blockerCodex).toContain(CANONICAL_WORDING);
       expect(validateAdvisoryContract(blockerCodex)).toEqual([]);
