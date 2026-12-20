@@ -323,9 +323,25 @@ sync_advanced_worktree() {
   [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
   command -v bun >/dev/null 2>&1 || return 0
   local sync_out=""
-  if ! sync_out=$(GSTACK_STATE_ROOT="$GSTACK_HOME" GSTACK_BRAIN_WORKTREE="$WORKTREE" \
-    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
-    "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only 2>&1); then
+  if ! sync_out=$(
+    (
+      export GSTACK_STATE_ROOT="$GSTACK_HOME"
+      export GSTACK_BRAIN_WORKTREE="$WORKTREE"
+      export GSTACK_RESPECT_ENV_DATABASE_URL="1"
+      if [ -n "$SOURCE_ID" ]; then
+        export GSTACK_BRAIN_SOURCE_ID="$SOURCE_ID"
+      fi
+      if [ -n "$_locked_url" ]; then
+        export DATABASE_URL="$_locked_url"
+        export GBRAIN_DATABASE_URL="$_locked_url"
+      else
+        export DATABASE_URL=""
+        export GBRAIN_DATABASE_URL=""
+      fi
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+        "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only
+    ) 2>&1
+  ); then
     warn "advance-only: artifacts sync failed (continuing): $(printf '%s' "$sync_out" | tail -3)"
   fi
 }

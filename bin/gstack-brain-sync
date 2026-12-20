@@ -1911,8 +1911,14 @@ sync_advanced_brain_worktree() {
   BRAIN_WORKTREE_ADVANCED=0
   [ "${GSTACK_BRAIN_NO_SYNC:-0}" != "1" ] || return 0
   command -v bun >/dev/null 2>&1 || return 0
-  GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
-    "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  if [ "${GSTACK_RESPECT_ENV_DATABASE_URL:-0}" = "1" ]; then
+    GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  else
+    DATABASE_URL="" GBRAIN_DATABASE_URL="" GSTACK_STATE_ROOT="$GSTACK_HOME" \
+      bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
+      "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
+  fi
 }
 
 subcmd_once() {
