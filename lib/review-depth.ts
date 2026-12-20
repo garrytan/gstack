@@ -271,6 +271,8 @@ const preregData = (i: ClassInput, p: string) => !i.executables?.includes(p) && 
 /** A data file whose lines are rows, not runtime lines (DATA_ROWS): a JSON elsewhere, such as a guard's allowlist, can be config and keeps counting. */
 const dataRows = (i: ClassInput, e: PathLines) => !e.binary && !i.executables?.includes(e.path) && dataCandidate(e.path, i.root) && (DATA_ROWS.test(e.path) || (/\.json$/i.test(e.path) && (RESULTS_TREE.test(e.path) || PREREG_PATH.test(e.path))));
 const pathClass = (i: ClassInput, p: string): PathClass => i.executables?.includes(p) && !i.excluded?.has(p) ? 'code' : (i.excluded?.has(p) || (i.stampOnly ?? []).includes(p) || unconsumedData(i, p) || binaryData(i, p) || preregData(i, p) ? 'docs' : classifyPath(p, i.root));
+/** Paths specialist-batched excludes from its diff (docs, unconsumed/binary/prereg data, stamp-only, or registered generated outputs): narrow recheck must escalate these to full. */
+export const isNarrowExcludedPath = (i: ClassInput, p: string): boolean => !i.excluded?.has(p) && (pathClass(i, p) === 'docs' || isOutput(i, p));
 
 /** The diff's class, raised to gate by any gate signal; `errors` lists every input that fails the depth closed; `runtimeLines` counts code-class lines outside the base registry's outputs. */
 export function classifyDiff(i: ClassInput): ClassResult {
@@ -963,6 +965,7 @@ const NARROW_RECHECK_REASON = 'narrow follow-up repair on previously reviewed sc
 function canNarrowRecheck(h: History): boolean {
   return h.narrowRepair === true
     && !h.blockingOpen
+    && !h.fixedBlocking
     && !h.touchedGate
     && !h.postReview
     && typeof h.rangeRuntimeLines === 'number'

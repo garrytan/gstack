@@ -375,9 +375,27 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const implUsd = Math.max(vd?.curImpl ?? 0, vd?.roundsImplUsd ?? 0, snap.cost_hints?.implementation_cost_usd ?? 0), revUsd = Math.max(vd?.curRev ?? 0, vd?.roundsRevUsd ?? 0, snap.cost_hints?.review_cost_usd ?? 0, Math.max(0, (vd?.listCost ?? 0) - (vd?.predCost ?? 0) - implUsd)), wallSec = Math.max(vd?.curWall ?? 0, snap.cost_hints?.elapsed_wall_seconds ?? 0);
   const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree, baseRef);
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree, baseRef) : null;
-  const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
   const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && (lastFix.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, fixRecs, lastFix)) && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, lastFix) && !lastFix.unlocated_blocking && (s?.unresolved_blockers.length ?? 0) === 0);
+  let anchorVc: { nativeVoice: boolean; outsideVoice: boolean } | null = null;
+  if (lastFix?.round_kind === 'scoped' && hasFullCleanAtSnap) {
+    const anchorRec = [...fixRecs].reverse().find(
+      r => r !== lastFix
+        && r.round_kind !== 'scoped'
+        && (!r.wtree || r.wtree === r.tree)
+        && (!lastFix.merge_base || !r.merge_base || r.merge_base === lastFix.merge_base)
+        && (r.status === 'clean' || r.status === 'issues_found')
+        && r.head !== lastFix.head
+        && gitOut(cwd, ['merge-base', '--is-ancestor', r.head, lastFix.head]) !== null,
+    );
+    const anchorUnhealthyVoice = Boolean(anchorRec && authRecs.some(
+      r => isVoiceRec(r) && (r.head === anchorRec.head || r.tree === anchorRec.tree) && (r.status !== 'clean' || r.blocking_open.length > 0 || r.unlocated_blocking),
+    ));
+    if (anchorRec && !anchorUnhealthyVoice) {
+      anchorVc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, anchorRec.head, anchorRec.tree, baseRef);
+    }
+  }
+  const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice) || Boolean(anchorVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice) || Boolean(anchorVc?.outsideVoice);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
   return {
     predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }], rounds: fixRecs.length + (s?.external_prior_rounds ?? 0), full: fixRecs.filter(r => r.round_kind === 'full').length + (s?.external_prior_full ?? 0), scoped: fixRecs.filter(r => r.round_kind === 'scoped').length,

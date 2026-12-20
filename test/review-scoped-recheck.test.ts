@@ -307,6 +307,7 @@ describe('lib/review-depth narrowRepair scoped recheck unit contracts', () => {
 
   test('narrowRepair fails closed on open blockers, gate edits, post-review, declared risk, or oversized ranges', () => {
     expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, blockingOpen: true, narrowRepair: true, rangeRuntimeLines: 3 }, 'light').step).toBe('stop');
+    expect(nextStep({ fullPasses: 1, last: 'full', fixedBlocking: true, narrowRepair: true, rangeRuntimeLines: 3 }, 'light').step).toBe('full');
     expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, touchedGate: true, narrowRepair: true, rangeRuntimeLines: 3 }, 'light').step).toBe('full');
     expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, postReview: true, narrowRepair: true, rangeRuntimeLines: 3 }, 'light').step).toBe('full');
     expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, narrowRepair: true, rangeRuntimeLines: SCOPED_RANGE_LINES + 1 }, 'light').step).toBe('full');
@@ -394,6 +395,12 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
       expect(sum.evidence.valid).toBe(true);
       expect(sum.unresolved_blockers).toEqual([]);
+      expect(sum.scoped).toBe(1);
+      expect(sum.full).toBe(1);
+      const logRows = fs.readFileSync(sum.review_log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+      const lastReviewRow = [...logRows].reverse().find(r => r.skill === 'review');
+      expect(lastReviewRow?.scope).toBe('scoped');
+      expect(lastReviewRow?.merge_base).toBe(fx.git(['merge-base', 'main', h2.head]));
       expect(checkReviewSummary(fx.dir, ['--base', 'main', '--since', sinceIso, '--no-ledger'])).toBeUndefined();
     });
 
@@ -647,11 +654,132 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     expect(retargetNarrow.next.step).toBe('full');
     expect(retargetNarrow.next.narrowRecheck).toBeUndefined();
 
-    // Missing merge_base identity on an exact-HEAD record: MUST fail closed even on main.
+    // Retargeted to release-old with --pass 1 --last full: summary.evidence.valid is false so no silent done bypass.
     fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+    fx.withEnv(() => {
+      const retargetSum = readBranchRoundSummary(fx.dir, fx.env, { base: 'release-old' })!;
+      expect(retargetSum.evidence.valid).toBe(false);
+    });
+
+    // Missing merge_base identity on an exact-HEAD record: MUST fail closed even on main.
     fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only', mergeBase: null }]);
     const missingMb = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
     expect(missingMb.next.step).toBe('full');
     expect(missingMb.dispatches.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('Pass 1 hardening: generated outputs, runtime-0 to runtime>0 voices, --adversarial-ran, dirty wtree, --depth-floor, risk_paths merge, review_exclude edits, redundant capped dispatch, and empty-issues blocker retention', () => {
+    const fx = makeRepo('feat/hardening-pass1');
+    // Set up .gstack/generated.json and ship-policy.json on main.
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'generated.json'), JSON.stringify({
+      entries: [{ command: 'gen', outputs: ['src/generated-table.ts'] }],
+    }, null, 2) + '\n');
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: add generated registry and policy']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', '-B', 'feat/hardening-pass1', 'main']);
+
+    // 1. Runtime-0 scaffold Pass 1 (0 voice rows) + Pass 2 adding executable code MUST NOT skip adversarial-native.
+    const hScaffold = fx.commitFile('src/scaffold.ts', '// empty scaffold\n', 'chore: scaffold');
+    fx.seedReviewHistory([{ pass: 1, head: hScaffold.head, tree: hScaffold.tree, status: 'clean', voices: false }]);
+    fx.commitFile('src/scaffold.ts', bigModule('export const liveCode = 1;'), 'feat: add runtime code');
+    const scaffoldPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', hScaffold.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(scaffoldPlan.dispatches.some((d: any) => d.role === 'adversarial-native')).toBe(true);
+
+    // 2. Generated output edit alongside narrow code edit MUST escalate to full (never excluded in narrow scoped).
+    fx.git(['reset', '--hard', '-q', 'main']);
+    const h1 = fx.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+    fs.writeFileSync(path.join(fx.dir, 'src', 'generated-table.ts'), 'export const TABLE = [1, 2, 3];\n');
+    fx.commitFile('src/formatter.ts', bigModule('export const withGen = 1;'), 'fix: touch generated output');
+    const genPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(genPlan.next.step).toBe('full');
+    expect(genPlan.next.narrowRecheck).toBeUndefined();
+
+    // 3. --depth-floor standard on light Pass 1 fails closed on both exact-HEAD reuse and narrow recheck.
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const floorReuse = JSON.parse(fx.runPlan(['--base', 'main', '--depth-floor', 'standard', '--gate-tagged', '0', '--json']).stdout);
+    expect(floorReuse.next.step).toBe('full');
+    fx.commitFile('src/formatter.ts', bigModule('export const underFloor = 1;'), 'fix: under floor');
+    const floorNarrow = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--depth-floor', 'standard', '--gate-tagged', '0', '--json']).stdout);
+    expect(floorNarrow.next.step).toBe('full');
+    expect(floorNarrow.next.narrowRecheck).toBeUndefined();
+
+    // 4. --adversarial-ran cannot bypass missing outside-voice on numeric PR at exact HEAD.
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hNum = fx.commitFile('docs/bench.md', '# Bench\nLatency: 15 ms.\n', 'docs: add numeric claim');
+    fx.seedReviewHistory([{ pass: 1, head: hNum.head, tree: hNum.tree, status: 'clean', voices: 'native-only' }]);
+    const advBypass = JSON.parse(fx.runPlan(['--base', 'main', '--adversarial-ran', '--gate-tagged', '0', '--json']).stdout);
+    expect(advBypass.next.step).not.toBe('done');
+    expect(advBypass.dispatches.some((d: any) => d.role === 'outside-voice')).toBe(true);
+
+    // 5. Dirty-tree Pass 1 (wtree !== tree) never anchors exact-HEAD reuse or narrow recheck.
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+    const sumForDirty = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+    const ledDirty = readBranchRoundLedger(sumForDirty.file, sumForDirty.branch, sumForDirty.slug);
+    ledDirty.rounds[0]!.wtree = '0'.repeat(40);
+    fs.writeFileSync(sumForDirty.file, JSON.stringify(ledDirty, null, 2));
+    fx.commitFile('src/formatter.ts', bigModule('export const afterDirty = 1;'), 'fix: after dirty pass 1');
+    const dirtyNarrow = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(dirtyNarrow.next.step).toBe('full');
+    expect(dirtyNarrow.next.narrowRecheck).toBeUndefined();
+
+    // 6. review_exclude_paths-only edit after clean Pass 1 must not grant verifiedReuse (avoids stale-digest receipt deadlock).
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+    fx.commitFile('generated/extra.md', 'auto-generated\n', 'chore: update excluded file');
+    const exclReuse = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(exclReuse.next.step).toBe('full');
+
+    // 7. Redundant gstack-review-dispatch pass at verified cap on exact HEAD exits cleanly without poisoning cap.
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hCap = fx.commitFile('src/formatter.ts', bigModule('export const capHead = 2;'), 'fix: r2');
+    fx.seedReviewHistory([
+      { pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' },
+      { pass: 2, head: hCap.head, tree: hCap.tree, status: 'clean', voices: 'native-only' },
+    ]);
+    const dupDisp = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'dup-cap'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(dupDisp.status).toBe(3);
+    const doneDisp = fx.runDispatch(['pass', '--base', 'main', '--out', path.join(fx.workDir, 'done-cap'), '--pass', 'p3', '--', '--pass', '2', '--last', 'full', '--gate-tagged', '0']);
+    expect(doneDisp.status).toBe(0);
+    expect(doneDisp.stdout).toContain('PASS: none next=done');
+
+    // 8. Base merge adding review.risk_paths fails closed (does not return done on escalated risk).
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: 'native-only' }]);
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+      review: { risk_paths: ['src/formatter.ts'] },
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: mark formatter as risk path']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/hardening-pass1']);
+    fx.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const riskMerge = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(riskMerge.depth).toBe('full');
+    expect(riskMerge.next.step).toBe('full');
+
+    // 9. Scoped pass retains open blockers across empty-issues_found (gate:fail) rows.
+    const h2 = fx.commitFile('src/formatter.ts', bigModule('export const scopedRet = 1;'), 'fix: tiny edit');
+    fx.seedReviewHistory([
+      { pass: 1, head: h1.head, tree: h1.tree, status: 'issues_found', voices: true, blockers: [] },
+      { pass: 2, head: h2.head, tree: h2.tree, status: 'clean', roundKind: 'scoped', voices: false },
+    ]);
+    fx.withEnv(() => {
+      const sum = readBranchRoundSummary(fx.dir, fx.env, { base: 'main' })!;
+      expect(sum.has_unlocated_open).toBe(true);
+      expect(sum.evidence.valid).toBe(false);
+    });
   }, 120_000);
 });

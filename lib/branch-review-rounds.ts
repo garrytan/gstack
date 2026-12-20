@@ -721,10 +721,10 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         const mfPath = path.join(r.out, 'pass-manifest.json');
         if (fs.existsSync(mfPath)) {
           try {
-            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { merge_base?: unknown; diff_base?: unknown };
+            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { merge_base?: unknown; diff_base?: unknown; range_base?: unknown };
             const mb = typeof mf.merge_base === 'string' && SHA40.test(mf.merge_base)
               ? mf.merge_base.toLowerCase()
-              : (r.round_kind !== 'scoped' && typeof mf.diff_base === 'string' && SHA40.test(mf.diff_base) ? mf.diff_base.toLowerCase() : undefined);
+              : (r.round_kind !== 'scoped' && !mf.range_base && typeof mf.diff_base === 'string' && SHA40.test(mf.diff_base) ? mf.diff_base.toLowerCase() : undefined);
             if (mb) r.merge_base = mb;
           } catch {}
         }
@@ -756,7 +756,20 @@ function isRuledDispositionedRound(
   return realOpen.length > 0 && realOpen.every(b => isFindingClosed(cwd, head, b, ruled, gated));
 }
 
-/** True ONLY when a round is cleanly verified with 0 open blockers, or is a ruled-dispositioned issues_found round whose every blocker is closed by verified owner rulings/gate dispositions at targetHead. */
+const STANDALONE_VOICE_SKILL_IDS = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
+
+/** True when a round record represents a standalone voice/audit row rather than a full/scoped Step 9 review pass. */
+export function isStandaloneVoiceRow(r: BranchReviewRound): boolean {
+  return Boolean(
+    r.voices_only
+    || (r.source === 'review-log' && (
+      (typeof r.log_skill === 'string' && STANDALONE_VOICE_SKILL_IDS.has(r.log_skill))
+      || (typeof r.pass_id === 'string' && STANDALONE_VOICE_SKILL_IDS.has(r.pass_id))
+    )),
+  );
+}
+
+/** True ONLY when a round is cleanly verified on a clean tree with 0 open blockers, or is a ruled-dispositioned issues_found round whose every blocker is closed by verified owner rulings/gate dispositions at targetHead. */
 export function isVerifiedResolvedRound(
   cwd: string,
   env: Env,
@@ -764,6 +777,7 @@ export function isVerifiedResolvedRound(
   targetHead: string,
   r: BranchReviewRound,
 ): boolean {
+  if (r.wtree && r.wtree !== r.tree) return false;
   if (isCleanWithoutOpen(r)) return true;
   if (r.status !== 'issues_found' || r.unlocated_blocking || r.ruled_certifiable !== true) return false;
   const slug = resolveSlug(cwd, env);
@@ -771,7 +785,7 @@ export function isVerifiedResolvedRound(
   return isRuledDispositionedRound(cwd, targetHead, r, readRuledNotes(cwd, env, branch), readGateDispositions(cwd, env, branch));
 }
 
-/** True when a scoped round is anchored by an earlier completed full (non-voice, non-read-only) round on a strict ancestor commit. */
+/** True when a scoped round is anchored by an earlier completed full (non-voice, non-read-only, clean-tree) round on a strict ancestor commit. */
 export function hasAnchoredFullPrior(
   cwd: string,
   records: readonly BranchReviewRound[],
@@ -780,9 +794,10 @@ export function hasAnchoredFullPrior(
   if (scopedRec.round_kind !== 'scoped') return false;
   return records.some(
     r => r !== scopedRec
-      && !r.voices_only
+      && !isStandaloneVoiceRow(r)
       && !r.read_only
       && r.round_kind !== 'scoped'
+      && (!r.wtree || r.wtree === r.tree)
       && (r.status === 'clean' || r.status === 'issues_found')
       && r.head !== scopedRec.head
       && isAncestor(cwd, r.head, scopedRec.head),
@@ -1113,6 +1128,17 @@ export function checkOutsideRepoHoldsAndStops(
   return { blocked: false };
 }
 
+function resolveBaseMergeBase(cwd: string, base: string | undefined, targetHead: string): string | null {
+  if (!base?.trim()) return null;
+  const b = base.trim();
+  const candidates = b.startsWith('origin/') ? [b, b.slice('origin/'.length)] : [`origin/${b}`, b];
+  for (const ref of candidates) {
+    const mb = git(cwd, ['merge-base', ref, targetHead])?.trim().toLowerCase();
+    if (mb && SHA40.test(mb)) return mb;
+  }
+  return null;
+}
+
 function buildExactEvidence(
   rev: ExactRevision,
   completed: readonly BranchReviewRound[],
@@ -1122,21 +1148,33 @@ function buildExactEvidence(
   hasUnlocatedOpen = false,
   isRuledAtHead: (r: BranchReviewRound) => boolean = () => false,
   env: Env = process.env,
+  baseCheck?: { base?: string; mergeBase?: string | null },
 ): ExactRevisionEvidence {
+  const normBase = (b: string | undefined) => b?.trim().replace(/^origin\//, '') ?? '';
+  const matchesBase = (r: BranchReviewRound): boolean => {
+    if (!baseCheck?.base && !baseCheck?.mergeBase) return true;
+    if (baseCheck.mergeBase && r.merge_base && SHA40.test(r.merge_base)) {
+      return r.merge_base.toLowerCase() === baseCheck.mergeBase.toLowerCase();
+    }
+    if (baseCheck.base && r.base) {
+      return normBase(r.base) === normBase(baseCheck.base);
+    }
+    return true;
+  };
   const authCompleted = completed.filter(r => isAuthoritativeForChannel(r, env));
   const exactIdx = authCompleted.findLastIndex(
-    r => r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+    r => r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree) && matchesBase(r),
   );
   const exactRecord = exactIdx >= 0 ? authCompleted[exactIdx]! : undefined;
   const labOnlyExactClean = exactIdx < 0 && !isLabSession(env) && completed.some(
-    r => isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree),
+    r => isLabOriginatedRecord(r) && r.status === 'clean' && r.head === rev.head && r.tree === rev.tree && !rev.dirty && (!r.wtree || r.wtree === rev.wtree) && matchesBase(r),
   );
   const exactClean = !!exactRecord && exactRecord.status === 'clean' && !exactRecord.unlocated_blocking && !hasUnlocatedOpen && unresolved.length === 0;
   const exactRuled = !!exactRecord && !exactClean && !hasUnlocatedOpen && unresolved.length === 0 && isRuledAtHead(exactRecord);
   const valid = exactClean || exactRuled;
   const lastValid = authCompleted.findLast(r => r.status === 'clean' || isRuledAtHead(r));
   const invalidated = !valid && !!lastValid && (
-    lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree)
+    lastValid.head !== rev.head || lastValid.tree !== rev.tree || rev.dirty || (!!lastValid.wtree && lastValid.wtree !== rev.wtree) || !matchesBase(lastValid)
   );
   const reason = exactClean
     ? `clean review evidence matches exact HEAD ${rev.head.slice(0, 12)} and tree ${rev.tree.slice(0, 12)}`
@@ -1207,7 +1245,7 @@ export function readBranchRoundSummary(
     let prevFullIdx = -1;
     for (let i = lsIdx - 1; i >= 0; i -= 1) {
       const r = authCompleted[i]!;
-      if (!r.voices_only && !r.read_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found')) {
+      if (!isStandaloneVoiceRow(r) && !r.read_only && r.round_kind !== 'scoped' && (r.status === 'clean' || r.status === 'issues_found')) {
         prevFullIdx = i;
         break;
       }
@@ -1215,8 +1253,8 @@ export function readBranchRoundSummary(
     const startIdx = prevFullIdx >= 0 ? prevFullIdx : 0;
     for (let i = startIdx; i <= lsIdx; i += 1) {
       const cur = authCompleted[i]!;
-      if (cur.voices_only || cur.read_only || (cur.status !== 'clean' && cur.status !== 'issues_found')) continue;
       if (cur.unlocated_blocking) scopedRetainedUnlocated = true;
+      if (cur.status === 'issues_found' && cur.blocking_open.length === 0) scopedRetainedUnlocated = true;
       for (const b of cur.blocking_open) {
         if (!b || b === '?::') scopedRetainedUnlocated = true;
         else blockerCandidates.add(b);
@@ -1296,6 +1334,7 @@ export function readBranchRoundSummary(
   const evidenceRev: ExactRevision = targetHead === rev.head
     ? rev
     : { ...rev, head: targetHead, tree: targetTree, wtree: targetTree, dirty: false };
+  const currentMergeBase = resolveBaseMergeBase(cwd, opts.base, targetHead);
   const evidence = buildExactEvidence(
     evidenceRev,
     completed,
@@ -1305,6 +1344,7 @@ export function readBranchRoundSummary(
     hasUnlocatedOpen,
     r => canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated()),
     env,
+    opts.base || currentMergeBase ? { base: opts.base, mergeBase: currentMergeBase } : undefined,
   );
 
   const bodyRuns = opts.prBody ? receiptRuns(opts.prBody).filter(r => isAuthoritativeForChannel(r, env)) : [];
@@ -1313,8 +1353,7 @@ export function readBranchRoundSummary(
   const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyHardStopLock = bodyRuns.some(r => r.mark === 'stop' && isHardPermanentStopLock({ source: 'stop', mark: r.mark, reason: r.reason, explicit_human_stop: r.explicit_human_stop, review_loop: r.review_loop }));
-  const carriedVoiceSkillIds = new Set(['adversarial-review', 'codex-review', 'edge-case-audit', 'outside-voice']);
-  const isStandaloneVoiceRow = (r: BranchReviewRound) => Boolean(r.voices_only || (r.source === 'review-log' && ((typeof r.log_skill === 'string' && carriedVoiceSkillIds.has(r.log_skill)) || (typeof r.pass_id === 'string' && carriedVoiceSkillIds.has(r.pass_id)))));
+
   const isLocalSubstantiveCleanAtHead = (subList: readonly BranchReviewRound[]) => {
     const latest = subList.at(-1);
     const clean = Boolean(
