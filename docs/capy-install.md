@@ -172,7 +172,7 @@ there is refused with the usual `--for <skill>` fix.
    Below the supported minimum an open run changes nothing: `--check` fails
    `revision` and install mode applies the floor as above. A `--for review-voice` reader gets
    `stale=<h>h (shared checkout: the lane's install moves it)` and only reports
-   it. With `GSTACK_UPDATE_CHANNEL=stable` nothing is measured against main.
+   it. With `GSTACK_UPDATE_CHANNEL=stable`, staleness is measured against the published `origin/stable` release timestamp (never against unreleased `main`).
 4. When the fetch fails (offline), the bootstrapper says `remote minimum
    unknown (fetch failed)` and checks the local install only; it never claims
    the minimum, and nothing is fast-forwarded. With no successful fetch in 24

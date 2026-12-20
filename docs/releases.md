@@ -1,6 +1,6 @@
 # Releases and update channels
 
-gstack publishes tagged releases on the `stable` channel alongside continuous merges on `main`. New installs and team-mode installs follow `stable` by default; contributor checkouts and Capy crew machines follow `main`. For a short weekly digest of user-visible changes, see [docs/weekly/](weekly/).
+gstack publishes tagged releases on the `stable` channel alongside continuous merges on `main`. New installs, team-mode installs, and Capy machines follow `stable` by default; contributor checkouts follow `main`. For a short weekly digest of user-visible changes, see [docs/weekly/](weekly/).
 
 > **Cutting or rolling back a release as a maintainer?** The automated release workflow, daily check, 72-hour floor, security/regression exceptions, weekly benchmark gate, dry runs, and rollback runbook live in [crew/docs/release-cut.md](../crew/docs/release-cut.md).
 
@@ -8,8 +8,8 @@ gstack publishes tagged releases on the `stable` channel alongside continuous me
 
 | Channel | Follows | Who |
 |---|---|---|
-| `stable` | `refs/heads/stable`: the twice-weekly release (at most once per 72 hours), an important change's cut within about a day (24-hour floor), a forced cut when it is a week old, plus any security or regression cut off-cycle | new installs, team mode (`./setup --team`) |
-| `main` | every merge to main | contributor checkouts, installs set up before stable became the default, Capy crew machines |
+| `stable` | `refs/heads/stable`: the twice-weekly release (at most once per 72 hours), an important change's cut within about a day (24-hour floor), a forced cut when it is a week old, plus any security or regression cut off-cycle | new installs, team mode (`./setup --team`), Capy machines |
+| `main` | every merge to main | contributor checkouts, installs set up before stable became the default |
 
 The config key is `update_channel` (`bin/gstack-config`):
 

@@ -44,7 +44,7 @@
 # overrides it past 24 hours behind unless GSTACK_PIN_REASON is set), GSTACK_CAPY_FETCH_TIMEOUT (s),
 # GSTACK_UPDATE_CHANNEL=stable|main (default stable, following the published release; pass main to follow every merge).
 set -u
-export GSTACK_UPDATE_CHANNEL="${GSTACK_UPDATE_CHANNEL:-stable}"
+case "${GSTACK_UPDATE_CHANNEL:-}" in stable|main) ;; *) export GSTACK_UPDATE_CHANNEL=stable ;; esac
 GSTACK_CAPY_WRAPPER=6
 
 self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
@@ -52,7 +52,7 @@ root="${GSTACK_CAPY_ROOT:-$HOME/.local/share/gstack}"
 repo="${GSTACK_CAPY_REPO:-https://github.com/garrytan/gstack.git}"
 echo "gstack-capy-skill: wrapper $GSTACK_CAPY_WRAPPER ($self)"
 
-check=0 skill="" revision="" default="" min_note="" remote_min="" remote_version=""
+check=0 skill="" revision="" default="" target_sha="" target_branch="" min_note="" remote_min="" remote_version=""
 unset GSTACK_CAPY_CLONED
 args=()
 while [ $# -gt 0 ]; do
@@ -144,11 +144,24 @@ if [ ! -f "$root/setup" ]; then
   remote_min=$(support_get "$(cat "$root/capy/support.env" 2>/dev/null)" GSTACK_MIN_REVISION)
   remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
   default=$(git -C "$root" symbolic-ref -q --short HEAD 2>/dev/null || true)
+  target_sha=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
+  target_branch="$default"
   if [ -z "$revision" ] && [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ]; then
     if channel_stable "$root" "$remote_min" --depth=1; then
       git -C "$root" reset --quiet --hard "$stable_sha" \
         || { echo "gstack: fail installer — could not check out origin/stable in $root; fix: GSTACK_UPDATE_CHANNEL=main $fix_cmd"; exit 1; }
+      # Drop the orphaned main shallow graft so future `git fetch origin stable`
+      # connects subsequent stable cuts back to HEAD without stopping at main's graft.
+      git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
+      if [ -n "$git_dir" ]; then
+        git -C "$root" update-ref "refs/remotes/origin/${default:-main}" "$stable_sha" 2>/dev/null || true
+        git -C "$root" reflog expire --expire=now --all 2>/dev/null || true
+        printf '%s\n' "$stable_sha" > "$git_dir/shallow"
+        git -C "$root" gc --prune=now --quiet 2>/dev/null || true
+      fi
       remote_version=$(head -1 "$root/VERSION" 2>/dev/null)
+      target_sha="$stable_sha"
+      target_branch="stable"
     else
       rm -f "$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)/FETCH_HEAD" 2>/dev/null || true
       [ -n "${stable_below_min:-}" ] && export GSTACK_UPDATE_CHANNEL=main
@@ -156,36 +169,47 @@ if [ ! -f "$root/setup" ]; then
   fi
   export GSTACK_CAPY_CLONED="$repo"
 else
-  # The remote's rules: fetch the default branch into FETCH_HEAD (never --depth
-  # into an existing checkout) to read the authoritative supported minimum from
-  # capy/support.env. When following the stable channel, switch FETCH_HEAD to
-  # origin/stable if it exists and meets that minimum; otherwise restore the
-  # default-branch FETCH_HEAD atomically and follow main when stable < minimum.
+  # The remote's rules: fetch the default branch (and origin/stable when
+  # following stable) in one call, then read capy/support.env and VERSION from
+  # immutable commit SHAs so concurrent --check/install runs never race on
+  # FETCH_HEAD. Write FETCH_HEAD atomically for callers that inspect it.
   git_dir=$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null)
   ls_out=$(bounded git -C "$root" ls-remote --symref origin HEAD refs/heads/stable 2>/dev/null)
   default=$(printf '%s\n' "$ls_out" | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]*HEAD$|\1|p' | head -1)
+  default_sha=$(printf '%s\n' "$ls_out" | awk '$2 == "HEAD" { print $1; exit }')
   has_stable=$(printf '%s\n' "$ls_out" | awk '$2 == "refs/heads/stable" { print $1; exit }')
-  remote_min="" min_note=""
-  if [ -n "$default" ] && bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null; then
-    support=$(git -C "$root" show FETCH_HEAD:capy/support.env 2>/dev/null)
-    remote_min=$(support_get "$support" GSTACK_MIN_REVISION)
-    remote_version=$(git -C "$root" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
+  remote_min="" min_note="" fetch_ok=0
+  if [ -n "$default" ] && [ -n "$default_sha" ]; then
     if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ -n "$has_stable" ]; then
-      saved_fh=""
-      if [ -n "$git_dir" ] && [ -f "$git_dir/FETCH_HEAD" ]; then
-        saved_fh=$(cat "$git_dir/FETCH_HEAD" 2>/dev/null || true)
-      fi
-      if bounded git -C "$root" fetch --quiet origin stable 2>/dev/null; then
-        stable_ver=$(git -C "$root" show FETCH_HEAD:VERSION 2>/dev/null | head -1)
+      bounded git -C "$root" fetch --quiet origin "$default" stable 2>/dev/null && fetch_ok=1
+    else
+      bounded git -C "$root" fetch --quiet origin "$default" 2>/dev/null && fetch_ok=1
+    fi
+  fi
+  if [ "$fetch_ok" -eq 1 ] && git -C "$root" cat-file -e "$default_sha^{commit}" 2>/dev/null; then
+    support=$(git -C "$root" show "$default_sha:capy/support.env" 2>/dev/null)
+    remote_min=$(support_get "$support" GSTACK_MIN_REVISION)
+    remote_version=$(git -C "$root" show "$default_sha:VERSION" 2>/dev/null | head -1)
+    target_sha="$default_sha"
+    target_branch="$default"
+    if [ "${GSTACK_UPDATE_CHANNEL:-}" = stable ] && [ -n "$has_stable" ]; then
+      if git -C "$root" cat-file -e "$has_stable^{commit}" 2>/dev/null; then
+        stable_ver=$(git -C "$root" show "$has_stable:VERSION" 2>/dev/null | head -1)
         if [ -z "$remote_min" ] || ! below "${stable_ver:-0}" "$remote_min"; then
           remote_version="$stable_ver"
+          target_sha="$has_stable"
+          target_branch="stable"
         else
           echo "gstack-capy-skill: channel stable is at ${stable_ver:-unknown}, below the supported minimum $remote_min; following main"
-          [ -n "$saved_fh" ] && printf '%s\n' "$saved_fh" > "$git_dir/FETCH_HEAD"
           export GSTACK_UPDATE_CHANNEL=main
         fi
-      else
-        [ -n "$saved_fh" ] && printf '%s\n' "$saved_fh" > "$git_dir/FETCH_HEAD"
+      fi
+    fi
+    if [ -n "$git_dir" ] && [ -n "$target_sha" ]; then
+      origin_url=$(git -C "$root" remote get-url origin 2>/dev/null || echo "$repo")
+      tmp_fh=$(mktemp "$git_dir/.gstack-fetch-head.XXXXXX" 2>/dev/null || true)
+      if [ -n "$tmp_fh" ]; then
+        printf "%s\t\tbranch '%s' of %s\n" "$target_sha" "$target_branch" "$origin_url" > "$tmp_fh" && mv -f "$tmp_fh" "$git_dir/FETCH_HEAD" 2>/dev/null || rm -f "$tmp_fh"
       fi
     fi
   else
@@ -196,21 +220,22 @@ else
   if [ "$skill" = none ]; then
     # Nothing from the checkout runs: the trailer is honest for any revision.
     note="checkout ${installed:-unknown} at $root, not certified"
-    [ -n "$remote_version" ] && [ "$remote_version" != "$installed" ] && note="$note; latest: $remote_version"
+    [ -n "$remote_version" ] && below "${installed:-0}" "$remote_version" && note="$note; latest: $remote_version"
     echo "gstack: ok not-needed for=none ($note; before the first workflow run: bash $self --for <skill>)"
     exit 0
   fi
   if [ -n "$remote_min" ] && below "${installed:-0}" "$remote_min"; then
     branch=$(git -C "$root" symbolic-ref -q --short HEAD || true)
     dirty=$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | tr '\n' ' ' | sed 's/ $//')
+    floor_ref="${target_sha:-FETCH_HEAD}"
     cause="" fix=""
     if [ -n "$revision" ]; then cause="pinned by --revision $revision"; fix="drop --revision, or pin a revision at or above $remote_min, then $fix_cmd"
     elif [ -z "$branch" ]; then cause="pinned: HEAD is detached at $(git -C "$root" rev-parse --short HEAD)"; fix="git -C $root checkout $default && $fix_cmd"
     elif [ "$branch" != "$default" ]; then cause="pinned: on branch $branch, not $default"; fix="git -C $root checkout $default && $fix_cmd"
     elif [ -n "$dirty" ]; then cause="tracked files changed: $dirty"; fix="git -C $root status --short shows them; commit or move those changes, then $fix_cmd"
     elif [ "${GSTACK_CAPY_AUTO_UPGRADE:-1}" = 0 ]; then cause="auto-upgrade disabled"; fix="unset GSTACK_CAPY_AUTO_UPGRADE, then $fix_cmd (or git -C $root merge --ff-only FETCH_HEAD and $root/bin/gstack-capy-install)"
-    elif ! git -C "$root" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null \
-         && ! { git -C "$root" fetch --quiet --unshallow origin "$default" 2>/dev/null; git -C "$root" merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; }; then
+    elif ! git -C "$root" merge-base --is-ancestor HEAD "$floor_ref" 2>/dev/null \
+         && ! { git -C "$root" fetch --quiet --unshallow origin "$default" 2>/dev/null; git -C "$root" merge-base --is-ancestor HEAD "$floor_ref" 2>/dev/null; }; then
       cause="diverged: local commits not on origin/$default"; fix="git -C $root log --oneline FETCH_HEAD..HEAD shows them; move them to another branch, then $fix_cmd"
     elif [ "$check" -eq 1 ]; then cause="fast-forward available"; fix="$fix_cmd (fast-forwards)"
     fi
@@ -218,8 +243,7 @@ else
       echo "gstack: fail revision — installed $installed is below the supported minimum $remote_min ($cause); fix: $fix (REVISION_BELOW_MINIMUM)"
       exit 1
     fi
-    target=$(git -C "$root" rev-parse FETCH_HEAD)
-    if channel_stable "$root" "$remote_min" && git -C "$root" merge-base --is-ancestor HEAD "$stable_sha" 2>/dev/null; then target=$stable_sha; fi
+    target="$floor_ref"
     if ! git -C "$root" merge --ff-only -q "$target" 2>/dev/null; then
       git -C "$root" fetch --quiet --unshallow origin "$default" 2>/dev/null
       git -C "$root" merge --ff-only -q "$target" 2>/dev/null \
@@ -237,6 +261,8 @@ if [ ! -x "$session" ]; then
 fi
 export GSTACK_CAPY_WRAPPER_REV="$GSTACK_CAPY_WRAPPER" GSTACK_CAPY_WRAPPER_PATH="$self" GSTACK_CAPY_REMOTE_MIN="${remote_min:-unknown}"
 if [ -n "$default" ]; then export GSTACK_CAPY_DEFAULT_BRANCH="$default"; else unset GSTACK_CAPY_DEFAULT_BRANCH; fi
+if [ -n "$target_sha" ]; then export GSTACK_CAPY_TARGET_SHA="$target_sha"; else unset GSTACK_CAPY_TARGET_SHA; fi
+if [ -n "$target_branch" ]; then export GSTACK_CAPY_TARGET_BRANCH="$target_branch"; else unset GSTACK_CAPY_TARGET_BRANCH; fi
 if [ -n "$remote_version" ]; then export GSTACK_CAPY_REMOTE_VERSION="$remote_version"; else unset GSTACK_CAPY_REMOTE_VERSION; fi
 [ "$check" -eq 0 ] && export GSTACK_CAPY_LOCK_HELD=1
 if [ "$check" -eq 1 ]; then
