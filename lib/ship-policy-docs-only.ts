@@ -36,6 +36,13 @@ export const DOCS_ONLY_DENY: readonly [RegExp, string][] = [
 ];
 
 /** Directory names that hold code, tests or agent instructions; neither an allow pattern nor a path it admits may pass through one. */
+const DENIED_AGENT_FRAGMENT = /(^|\/)(?:[^/]*-)?(?:SKILL|DRIVER|AGENTS|CLAUDE|ETHOS|CREW)\.md(?:\.tmpl)?$|(^|\/)(?:sections|specialists|prompts|templates|references)\/.+\.(?:md|mdx|markdown|txt)(?:\.tmpl)?$/i;
+
+export function isDeniedDocOrFragmentPath(rel: string): boolean {
+  const p = rel.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  return DOCS_ONLY_DENY.some(([re]) => re.test(p)) || DENIED_AGENT_FRAGMENT.test(p);
+}
+
 export const CODE_DIRS = new Set(['skills', 'templates', 'sections', 'specialists', 'prompts', 'prompt', 'test', 'tests', 'spec', '__tests__', 'fixtures', 'lib', 'bin', 'scripts', 'src', 'node_modules', 'vendor', 'dist', 'build']);
 const NARROW = 'allow takes narrow Markdown globs under one literal directory, such as "wiki/board/**.md"';
 

@@ -445,18 +445,19 @@ export function findUnaccountedAncestorBlockers(
       && (isReversibleTwoRoundCapReason(e.reason) || /^PR_ROUND_CAP$/i.test(e.reason.trim()));
     if (isSameHeadRevCap || latestOpenIds.has(bLow)) continue;
     const isTransient = isTransientOrReversibleStop({ reason: e.reason }) || isAttemptScopedStopReason(e.reason);
-    const verifiedClosed = rounds.some(r => {
+    const verifiedClosed = rounds.some((r, idx) => {
       if (!r.findings.some(f => f.status === "verified_closed" && matchesId(f, bLow))) return false;
+      if (rounds.slice(idx + 1).some(later => later.findings.some(f => f.status === "open" && matchesId(f, bLow)))) return false;
       const rMs = Date.parse(r.evaluated_at_utc);
       const rHead = (r.evaluated_head_sha ?? "").toLowerCase();
       const rTree = (r.evaluated_tree_sha ?? "").toLowerCase();
-      if (e.stopTree && targetTree && targetTree === e.stopTree) return false;
-      if (e.isStrictAncestor && isTransient && e.stopHead && rHead === e.stopHead && e.stopTree && rTree === e.stopTree && targetHead && targetHead !== e.stopHead && targetTree && targetTree !== e.stopTree) {
-        return true;
+      if (!e.stopTree || (targetTree && targetTree === e.stopTree)) return false;
+      if (e.isStrictAncestor && isTransient && e.stopHead && rHead === e.stopHead && rTree === e.stopTree && targetHead && targetHead !== e.stopHead && targetTree && targetTree !== e.stopTree) {
+        return Number.isFinite(e.stopAtMs) && Number.isFinite(rMs) && rMs > e.stopAtMs;
       }
       if (e.isStrictAncestor) {
         if (!isTransient && (!Number.isFinite(e.stopAtMs) || !Number.isFinite(rMs) || rMs <= e.stopAtMs)) return false;
-        if (!e.stopTree || !rTree || rTree === e.stopTree) return false;
+        if (!rTree || rTree === e.stopTree) return false;
         if (gitAnc(cwd, env, e.stopHead, rHead) !== "yes" || rHead === e.stopHead) return false;
         if (targetHead && rHead !== targetHead && gitAnc(cwd, env, rHead, targetHead) !== "yes") return false;
       }

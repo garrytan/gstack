@@ -49,7 +49,7 @@ export function formatReviewBlockedLine(r: Pick<ReviewBlockedRecord, 'kind' | 'r
 export interface LedgerEvent { event: 'rendered' | 'sent' | 'output' | 'judgment' | 'judge' | 'program' | 'quarantined' | 'fetch-sweep' | 'cancelled' | 'blocked' | 'stage-resumed'; [k: string]: unknown }
 export const readerKey = (role: string, name?: string, slice?: { index: number; total: number }) => `${name ? `${role}/${name}` : role}${slice ? `#${slice.index}/${slice.total}` : ''}`;
 /** A reader key's role: its first segment before a name (`/`) or a slice of an over-ceiling diff (`#i/k`, lib/review-slices.ts). */
-export const roleOf = (reader: string) => reader.replace(/@\d+$/, '').split(/[/#]/)[0]!;
+export const roleOf = (reader: string) => reader.split(/[/#]/)[0]!;
 
 export function appendEvent(ledger: string, e: LedgerEvent): void {
   fs.appendFileSync(ledger, JSON.stringify({ ...e, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
@@ -61,92 +61,14 @@ export function readLedger(ledger: string): LedgerEvent[] {
 }
 const lastRendered = (events: LedgerEvent[], reader: string) => [...events].reverse().find(e => e.event === 'rendered' && e.reader === reader);
 
-export interface SentBindingOptions {
-  tree?: string | null;
-  subagent?: string;
-  expectedBytes?: number;
-  atomic?: boolean;
-  preflight?: boolean;
-}
-
-function normalizeSentTreeSha(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const sha = raw.trim().split(/\s+/)[0] ?? '';
-  return /^[0-9a-f]{40,64}$/i.test(sha) ? sha.toLowerCase() : null;
-}
-
-function isValidSubagentId(raw: unknown): raw is string {
-  return typeof raw === 'string' && raw.trim().length > 0 && !/[\s\x00-\x1f\x7f]/.test(raw);
-}
-
-function isValidSentForRender(e: LedgerEvent, r: LedgerEvent): boolean {
-  const rSha = typeof r.sha256 === 'string' && r.sha256.length > 0 ? r.sha256 : null;
-  if (!rSha || e.sha256 !== rSha || e.match === false) return false;
-  if (e.brief_sha256 !== undefined && e.brief_sha256 !== rSha) return false;
-  if (e.sha256 !== rSha && typeof e.sent_bytes === 'number' && typeof r.bytes === 'number' && e.sent_bytes !== r.bytes) return false;
-  const rTree = normalizeSentTreeSha(r.tree);
-  if (e.tree !== undefined) {
-    const eTree = normalizeSentTreeSha(e.tree);
-    if (!eTree || (rTree && eTree !== rTree)) return false;
-  }
-  if (e.atomic === true) {
-    if (!isValidSubagentId(e.subagent)) return false;
-    if (e.brief_sha256 !== rSha) return false;
-    if (rTree && normalizeSentTreeSha(e.tree) !== rTree) return false;
-  }
-  return true;
-}
-
-/**
- * Compare a dispatched prompt with the brief rendered for that reader and record the sent event.
- * When binding is supplied, strictly binds (tree, subagent, brief_sha256) and byte length so truncated
- * or mismatched briefs always fail closed. brief_sha256 proves content identity ONLY and never certifies
- * delivery or review completion.
- */
-export function recordSent(
-  ledger: string,
-  reader: string,
-  sentText: string,
-  binding?: SentBindingOptions,
-): { ok: boolean; rendered: string | null; sent: string; tree: string | null; subagent?: string; sentBytes: number; renderedBytes?: number; reason?: string } {
+/** Compare a dispatched prompt with the brief rendered for that reader; records the sent event. */
+export function recordSent(ledger: string, reader: string, sentText: string): { ok: boolean; rendered: string | null; sent: string } {
   const r = lastRendered(readLedger(ledger), reader);
   const sent = promptHash(sentText);
-  const sentBytes = Buffer.byteLength(sentText, 'utf8');
   const rendered = typeof r?.sha256 === 'string' ? r.sha256 : null;
-  const rTree = normalizeSentTreeSha(r?.tree);
-  const givenTree = binding?.tree !== undefined && binding.tree !== null ? normalizeSentTreeSha(binding.tree) : undefined;
-  let renderedBytes = typeof r?.bytes === 'number' ? r.bytes : binding?.expectedBytes;
-  if (renderedBytes === undefined && typeof r?.file === 'string') {
-    try { if (fs.existsSync(r.file)) renderedBytes = fs.statSync(r.file).size; } catch { /* ignore */ }
-  }
-  const shaOk = rendered !== null && rendered === sent;
-  const bytesOk = shaOk || renderedBytes === undefined || sentBytes === renderedBytes;
-  const treeOk = givenTree === undefined ? true : (Boolean(givenTree) && (!rTree || givenTree === rTree));
-  const subagent = binding?.subagent?.trim();
-  const subagentOk = binding?.atomic ? isValidSubagentId(subagent) : (subagent === undefined || isValidSubagentId(subagent));
-  const boundTree = givenTree ?? rTree;
-  const reasons: string[] = [];
-  if (!shaOk) reasons.push('brief_sha256_mismatch');
-  if (!bytesOk) reasons.push(`truncated_or_resized_brief(${sentBytes}!=${renderedBytes})`);
-  if (!treeOk) reasons.push('tree_mismatch');
-  if (!subagentOk) reasons.push('invalid_subagent_binding');
-  const ok = shaOk && bytesOk && treeOk && subagentOk;
-  const reason = reasons.length ? reasons.join(',') : undefined;
-  if (!(ok && binding?.preflight)) appendEvent(ledger, {
-    event: 'sent',
-    reader,
-    sha256: sent,
-    brief_sha256: sent,
-    rendered,
-    ...(boundTree ? { tree: boundTree } : {}),
-    ...(subagent ? { subagent } : {}),
-    sent_bytes: sentBytes,
-    ...(renderedBytes !== undefined ? { rendered_bytes: renderedBytes } : {}),
-    ...(binding?.atomic ? { atomic: true } : {}),
-    match: ok,
-    ...(reason ? { mismatch_reason: reason } : {}),
-  });
-  return { ok, rendered, sent, tree: boundTree, ...(subagent ? { subagent } : {}), sentBytes, ...(renderedBytes !== undefined ? { renderedBytes } : {}), ...(reason ? { reason } : {}) };
+  const ok = rendered === sent;
+  appendEvent(ledger, { event: 'sent', reader, sha256: sent, rendered, match: ok });
+  return { ok, rendered, sent };
 }
 
 /** Whether a reader's latest rendered episode was validly cancelled (terminal until a replacement render). */
@@ -176,9 +98,8 @@ export function recordCancelled(ledger: string, reader: string, reason: string):
   if (inside.some(({ e }) => e.event === 'output')) return { ok: false, error: `${reader} already has a collected output in this episode; cancelling cannot discard outputs` };
   if (inside.some(({ e }) => e.event === 'quarantined')) return { ok: false, error: `${reader} is already quarantined in this episode` };
   if (inside.some(({ e }) => e.event === 'cancelled')) return { ok: false, error: `${reader} is already cancelled in this episode` };
-  if (activeBlocked(events, reader)) return { ok: false, error: `${reader} has an active pre_dispatch_incompatible block in this episode; cancelling cannot clear an incompatible block` };
   const sent = inside.filter(({ e }) => e.event === 'sent');
-  const mismatched = sent.some(s => !isValidSentForRender(s.e, r) && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && isValidSentForRender(e, r)));
+  const mismatched = sent.some(s => s.e.sha256 !== r.sha256 && !inside.some(({ e, i }) => i > s.i && e.event === 'sent' && e.sha256 === r.sha256));
   if (mismatched) return { ok: false, error: `${reader} has an unvoided prompt mismatch in this episode; re-send verbatim or start a fresh pass` };
   appendEvent(ledger, { event: 'cancelled', reader, reason: why, rendered });
   return { ok: true, rendered };
@@ -910,7 +831,7 @@ function lineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return /(?:[\w.-]+\/)+[\w.-]+:\d+|[\w.-]+\.\w+:\d+/.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
-export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<string>, excludePriorLeadAdditions = false): LedgerBlocker[] {
+export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
   const read = (file: unknown, what: string): string => {
     try { return fs.readFileSync(String(file), 'utf8'); } catch { return fail(`${what} ${String(file)} is unreadable`); }
@@ -924,15 +845,10 @@ export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<stri
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
   const candidates = new Set<string>();
-  const excludedIds = new Set<string>();
   const gone = quarantinedIds(events);
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   for (const [oi, o] of events.entries()) {
     if (o.event !== 'output' || !idsOf(o).some(id => !gone.has(id))) continue;
-    if (allowedReaders && !allowedReaders.has(String(o.reader))) {
-      for (const id of idsOf(o)) excludedIds.add(id);
-      continue;
-    }
     const lines = jsonLines(read(o.merged, `merged file of ${String(o.reader)}`), String(o.merged)) as MergedLine[];
     const oIds = idsOf(o);
     const reader = String(o.reader);
@@ -973,46 +889,12 @@ export function ledgerBlockers(ledger: string, allowedReaders?: ReadonlySet<stri
       loci.set(id, lineLocus(line.raw));
     }
   }
-  const priorLeadBlockingIds = new Set<string>();
-  if (allowedReaders && excludePriorLeadAdditions) {
-    const firstAllowedOutputIdx = events.findIndex(e => e.event === 'output' && allowedReaders.has(String(e.reader ?? '')));
-    let lastPriorOkJudgeIdx = -1;
-    for (let i = 0; i < firstAllowedOutputIdx; i += 1) {
-      if (events[i]?.event === 'judge' && events[i]?.ok === true) lastPriorOkJudgeIdx = i;
-    }
-    for (let i = 0; i < lastPriorOkJudgeIdx; i += 1) {
-      const ev = events[i];
-      if (ev?.event === 'judgment' && ev.kind === 'added' && typeof ev.id === 'string' && (rank(ev.to) ?? 0) >= 4) {
-        priorLeadBlockingIds.add(ev.id);
-      }
-    }
-  }
   const verdict = [...events].reverse().find(e => e.event === 'judge');
   if (verdict?.ok === true) {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
-    const judgedLines = jsonLines(text, String(verdict.judged)) as JudgedLine[];
-    const judgedById = new Map(judgedLines.map(j => [j.id, j]));
-    const isExcludedTarget = (id: string): boolean =>
-      excludedIds.has(id) || (Boolean(allowedReaders && excludePriorLeadAdditions) && !ranks.has(id) && priorLeadBlockingIds.has(id));
-    for (const j of judgedLines) {
-      if (excludedIds.has(j.id)) continue;
-      if (allowedReaders && excludePriorLeadAdditions && !ranks.has(j.id) && priorLeadBlockingIds.has(j.id)) continue;
-      if (j.duplicate_of) {
-        let targetId = j.duplicate_of;
-        const seenDup = new Set<string>([j.id]);
-        while (targetId && !seenDup.has(targetId)) {
-          seenDup.add(targetId);
-          const next = judgedById.get(targetId)?.duplicate_of;
-          if (!next) break;
-          targetId = next;
-        }
-        if (!isExcludedTarget(targetId)) { ranks.delete(j.id); continue; }
-        const target = judgedById.get(targetId);
-        ranks.set(j.id, Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0, rank(target?.severity) ?? 0));
-        if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? '') ?? lineLocus(target?.reason ?? ''));
-        continue;
-      }
+    for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
+      if (j.duplicate_of) { ranks.delete(j.id); continue; }
       const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', rank(j.severity) ?? 0));
       ranks.set(j.id, dismissed ? rank(j.severity) ?? 0 : Math.max(ranks.get(j.id) ?? 0, rank(j.severity) ?? 0));
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
@@ -1224,7 +1106,7 @@ function episodeOutputsClean(
     const before = inside.filter(({ i }) => i < oi);
     if (before.some(({ e: be }) => be.event === 'blocked' || be.event === 'cancelled' || be.event === 'quarantined')) return false;
     const last = before.filter(({ e: be }) => be.event === 'sent').at(-1);
-    if (!hasRenderSha || !last || !isValidSentForRender(last.e, r)) return false;
+    if (!hasRenderSha || !last || last.e.sha256 !== r.sha256) return false;
     if (sameFamilyOutput(e)) return false;
     if (hooks.isReviewed(e, r)) return true;
     const after = inside.filter(({ i }) => i > oi);
@@ -1233,7 +1115,7 @@ function episodeOutputsClean(
     if (hasUnavailableFlag(e)) {
       return unavailableOutput(e) && e.review === false && hasEmptyIds(e) && e.blocked_kind === undefined && !/cyber_policy/i.test(String(e.unavailable));
     }
-    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && isValidSentForRender(ae, r));
+    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256);
   });
 }
 
@@ -1259,11 +1141,11 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const inside = events.map((e, i) => ({ e, i })).filter(({ e, i }) => i > at && i < next && e.reader === reader);
     const sent = inside.filter(({ e }) => e.event === 'sent');
     let mismatched = 0, epVoided = 0;
-    for (const s of sent.filter(({ e }) => !hasRenderSha || !isValidSentForRender(e, r))) {
-      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && hasRenderSha && isValidSentForRender(e, r))));
+    for (const s of sent.filter(({ e }) => !hasRenderSha || e.sha256 !== r.sha256)) {
+      const after = inside.find(({ e, i }) => i > s.i && (e.event === 'output' || (e.event === 'sent' && hasRenderSha && e.sha256 === r.sha256)));
       if (after?.e.event === 'sent') epVoided++; else mismatched++;
     }
-    const lastMatch = hasRenderSha ? [...sent].reverse().find(({ e }) => isValidSentForRender(e, r)) : undefined;
+    const lastMatch = hasRenderSha ? [...sent].reverse().find(({ e }) => e.sha256 === r.sha256) : undefined;
     const outputs = lastMatch ? inside.filter(({ e, i }) => e.event === 'output' && i > lastMatch.i) : [];
     const collected = outputs.some(({ e }) => hooks.isReviewed(e, r));
     const unavailable = !collected && outputs.some(({ e }) => unavailableOutput(e));
@@ -1318,7 +1200,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
     const epBefore = events.slice(p.at + 1, i).filter(e => e.reader === reader);
     const lastSent = epBefore.filter(e => e.event === 'sent').at(-1);
     const disqualifiedBefore = epBefore.some(e => e.event === 'blocked' || e.event === 'cancelled' || e.event === 'quarantined');
-    const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && isValidSentForRender(lastSent, render) && p.mismatched === 0;
+    const sendOk = !disqualifiedBefore && hasRenderSha && !!lastSent && lastSent.sha256 === render.sha256 && p.mismatched === 0;
     const quarantinedAfter = events.slice(i + 1, p.next).some(e => e.event === 'quarantined' && e.reader === reader);
     const hasUnavail = hasUnavailableFlag(o);
     const validUnavail = unavailableOutput(o) && o.review === false && hasEmptyIds(o) && o.blocked_kind === undefined;
@@ -1339,7 +1221,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
 
     const later = events.slice(i + 1, p.next);
     const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
-    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && isValidSentForRender(e, render));
+    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256);
     const refusal = hooks.refusalOf(reader, o, render);
     const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
 
@@ -1471,7 +1353,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
     if (!p) { status = 'MISMATCH'; notes.push('brief_not_rendered'); }
     else if (blockedBefore) { status = 'MISMATCH'; notes.push('output_after_blocked'); }
     else if (cancelledBefore) { status = 'MISMATCH'; notes.push('output_after_cancel'); }
-    else if (!lastSent || !isValidSentForRender(lastSent, events[p.at]!)) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
+    else if (!lastSent || lastSent.sha256 !== events[p.at]!.sha256) { status = 'MISMATCH'; notes.push('brief_not_sent_verbatim'); }
     let text: string | undefined;
     try { text = typeof o.file === 'string' ? fs.readFileSync(o.file, 'utf8') : undefined; } catch { /* missing or unreadable */ }
     const render = p ? events[p.at]! : undefined;

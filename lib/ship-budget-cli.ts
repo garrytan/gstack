@@ -535,23 +535,7 @@ export function cmdClose(argv: string[], ctx: Ctx): Outcome {
       return { stdout: lines, exit: 3 };
     }
     l.closed_at = new Date().toISOString();
-    if (l.marker && !l.superseded_by) {
-      let exists = false;
-      try { const st = fs.lstatSync(l.marker); exists = true; if (st.isSymbolicLink() || !st.isFile()) throw budgetError('BUDGET_LEDGER_INVALID', `${l.marker}: budget marker must be a regular file`); }
-      catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
-      if (exists) {
-        const ptr = JSON.parse(fs.readFileSync(l.marker, 'utf8')) as { run?: unknown; ledger?: unknown; retained?: unknown };
-        if (!ptr || typeof ptr !== 'object' || typeof ptr.ledger !== 'string') throw budgetError('BUDGET_LEDGER_INVALID', `${l.marker}: malformed budget marker`);
-        if (ptr.run === l.run && path.resolve(ptr.ledger) === path.resolve(l.file)) {
-          const rest = (Array.isArray(ptr.retained) ? ptr.retained.filter((x): x is string => typeof x === 'string') : [])
-            .filter(c => { try { const ex = readLedger(c); return !ex.closed_at && !ex.superseded_by && ex.cap !== null && ex.mode !== 'observe' && !ex.stopped; } catch { return false; } });
-          if (rest.length > 0) {
-            const next = readLedger(rest[0]!);
-            fs.writeFileSync(l.marker, JSON.stringify({ run: next.run, ledger: next.file, ...(rest.length > 1 ? { retained: rest.slice(1) } : {}) }) + '\n', { mode: 0o600 });
-          } else fs.unlinkSync(l.marker);
-        }
-      }
-    }
+    if (l.marker && !l.superseded_by) { try { fs.unlinkSync(l.marker); } catch {} }
     return { stdout: lines, exit: 0 };
   });
   const ended = out.exit === 0 && checkout ? endClosedRun(checkout, resolveStateRoot(ctx.env), ctx.env) : null;

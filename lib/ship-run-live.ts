@@ -15,7 +15,6 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { slugFromEnvironment } from './bin-context';
 import { isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import { mutateLedger } from './ship-budget';
 import { changeRunRecord, ownerGone, readRunRecord, type RunOwner, type RunRecord } from './ship-run-record';
@@ -77,60 +76,15 @@ export function bindPreflightLedger(checkout: string, env: NodeJS.ProcessEnv, ru
  * ledger belongs to another run (a later run that wrote no ledger of its own, such as an unmetered start, sits behind it), so its late
  * close never ends that record, however close in time the two started. `checkout` is the git toplevel a ledger records.
  */
-function sameCheckoutPath(a: unknown, b: string): boolean {
-  if (typeof a !== 'string' || !a.trim() || !b.trim()) return false;
-  const norm = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-  return norm(a) === norm(b);
-}
-
-function deadRunHasRecordedWork(stateRoot: string, checkout: string, run: string, inLab: boolean, env: NodeJS.ProcessEnv): boolean {
-  let phys = checkout;
-  try { phys = fs.realpathSync(checkout); } catch {}
-  const slug = slugFromEnvironment(stateRoot, phys, { scope: 'repository', env });
-  if (!slug || slug === '.' || slug === '..') return true;
-  const project = path.join(stateRoot, 'projects', slug);
-  for (const file of files(path.join(project, 'review-rounds'), '.json')) {
-    const led = json(file);
-    if (!led) return true;
-    const stops: any[] = Array.isArray(led.stops) ? led.stops : [];
-    if (stops.some(s => isLabOriginatedRecord(s) === inLab && s?.run === run)) return true;
-    const rounds: any[] = Array.isArray(led.rounds) ? led.rounds : [];
-    for (const r of rounds) {
-      if (!r || isLabOriginatedRecord(r) !== inLab || r.run !== run) continue;
-      if (r.status === 'stopped' || r.status === 'issues_found' || r.unlocated_blocking || (Array.isArray(r.blocking_open) && r.blocking_open.length > 0)) return true;
-    }
-  }
-  for (const logFile of files(project, '-reviews.jsonl')) {
-    try {
-      const st = fs.lstatSync(logFile);
-      if (st.isSymbolicLink() || !st.isFile()) return true;
-      for (const line of fs.readFileSync(logFile, 'utf8').split('\n')) {
-        if (!line.trim()) continue;
-        const row = JSON.parse(line);
-        if (row && isLabOriginatedRecord(row) === inLab && row.run === run && (row.status === 'stopped' || row.status === 'issues_found' || row.status === 'issues_open' || row.completed === false || row.converged === false)) return true;
-      }
-    } catch { return true; }
-  }
-  return false;
-}
-
 export function endClosedRun(checkout: string, stateRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const inLab = isLabSession(env);
   const read = readRunRecord(checkout, undefined, env);
   if (read.kind !== 'record' || read.record.state !== 'open') return null;
   const run = read.record.run;
-  const ledgers = shipLedgers(stateRoot);
-  const mine = ledgers.find(x => isLabOriginatedRecord(x.l) === inLab && sameCheckoutPath(x.l.checkout, checkout) && x.l.ship_run === run && x.l.closed_at);
-  if (mine) {
-    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
-    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(mine.file))} closed at ${mine.l.closed_at})` : null;
-  }
-  const hasOpenLedger = ledgers.some(x => isLabOriginatedRecord(x.l) === inLab && sameCheckoutPath(x.l.checkout, checkout) && !x.l.closed_at && !x.l.superseded_by && (x.l.ship_run === run || !x.l.ship_run));
-  if (ownerGone(read.record.owner) && !read.record.stop && !read.record.claim && !hasOpenLedger && !deadRunHasRecordedWork(stateRoot, checkout, run, inLab, env)) {
-    const done = changeRunRecord(checkout, 'close', run, { ended_by: 'auto-close:dead-run' }, { env });
-    return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=auto-close:dead-run (owner process ${read.record.owner?.pid ?? 'unknown'} exited with zero open ledgers or recorded blockers)` : null;
-  }
-  return null;
+  const mine = shipLedgers(stateRoot).find(x => isLabOriginatedRecord(x.l) === inLab && x.l.checkout === checkout && x.l.ship_run === run && x.l.closed_at);
+  if (!mine) return null;
+  const done = changeRunRecord(checkout, 'close', run, { ended_by: 'gstack-ship-budget close' }, { env });
+  return done.ok ? `RUN_ENDED: run=${run} state=finished ended_by=gstack-ship-budget close (its budget ledger ${path.basename(path.dirname(mine.file))} closed at ${mine.l.closed_at})` : null;
 }
 
 /** The first run that still holds upgrades, as "<kind> run <id> (<file>)", or undefined; ended lists what no longer holds and why. */

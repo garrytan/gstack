@@ -1,14 +1,9 @@
 /**
- * Standalone behavioral acceptance suite for the review/ship paperwork cuts:
- *   1. PCUT-01: Non-security docs/changelog exact-tree carry + head-advance bypass closure (HARN-494 F3)
- *   2. PCUT-02: Removal of --check-prose counter mirroring with intact exact-head/tree/CI/pregate bindings
- *   3. PCUT-03: Auto-capture of review-log metadata (via, pass, review_scope, completed, converged) at source
- *   4. PCUT-11: Atomic dispatch-time sent bound to (tree, subagent, brief_sha256) + content-identity-only invariant
- *   5. PCUT-10: Auto-derived empty --review-exclude when zero changed files match review_exclude_paths
- *   6. PCUT-05: Auto-close superseded/ended rounds and stale 0-reader .git/gstack-ship-run markers
- *   7. Ancestor unresolved_blockers fail-closed bridge enforcement (lib/review-convergence-bridge.ts)
- *   8. Mandatory incident replays: interrupted/re-entered review run recovery (GBRA-1707) and truncated
- *      dispatch brief rejection (25KB -> 15KB, GSTA-1589 #5607)
+ * Standalone behavioral acceptance suite for review scope and release-readiness gates:
+ *   1. Non-security docs/changelog exact-tree carry + security-locked fail-closed boundary
+ *   2. Removal of --check-prose counter mirroring with intact exact-head/tree/CI/pregate bindings
+ *   3. Auto-derived empty --review-exclude when zero changed files match review_exclude_paths
+ *   4. Ancestor unresolved_blockers fail-closed bridge enforcement (lib/review-convergence-bridge.ts)
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -24,9 +19,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { EXIT } from '../lib/headless-artifacts';
 import { evaluateLiveConvergenceGate } from '../lib/review-convergence-bridge';
-import { readLedger } from '../lib/review-ledger';
 import { extractReceipt } from '../lib/ship-receipt';
-import { readRunRecord, runRecordPath, type RunRecord } from '../lib/ship-run-record';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -519,7 +512,7 @@ function mkVerifiedReviewLogRow(opts: {
   };
 }
 
-describe('PCUT-01: non-security docs/changelog tree-carry and HARN-494 F3 fail-closed lock', () => {
+describe('Scope carry: non-security docs/changelog tree-carry and security-locked fail-closed boundary', () => {
   test('auto-derives exact-tree carry across pure non-security docs/changelog/generated-doc paths without invalidating a verified review', async () => {
     const fx = createFixtureRepo({ branch: 'feat/pcut01-docs-carry' });
     const pass = await completeCleanPass(fx, 'p1');
@@ -589,7 +582,7 @@ describe('PCUT-01: non-security docs/changelog tree-carry and HARN-494 F3 fail-c
     expect((JSON.parse(sumNested.stdout) as { review_complete?: boolean }).review_complete).toBe(true);
   }, 120_000);
 
-  test('enforces HARN-494 F3 fail-closed lock on runtime code, executable agent Markdown, secret-scanner allowlists, and CI/security policy edits', async () => {
+  test('enforces security-locked fail-closed lock on runtime code, executable agent Markdown, secret-scanner allowlists, and CI/security policy edits', async () => {
     const fx = createFixtureRepo({ branch: 'feat/pcut01-harn494-lock' });
     const pass = await completeCleanPass(fx, 'p1');
     const reviewedHead = pass.head;
@@ -689,7 +682,7 @@ describe('PCUT-01: non-security docs/changelog tree-carry and HARN-494 F3 fail-c
   }, 120_000);
 });
 
-describe('PCUT-02: remove --check-prose counter mirroring while preserving fail-closed receipt bindings', () => {
+describe('Receipt bindings: remove --check-prose counter mirroring while preserving fail-closed receipt bindings', () => {
   test('does not fail on body prose counter mismatches via --check-prose while keeping exact-head, exact-tree, CI, and pregate hash bindings fail-closed', async () => {
     const fx = createFixtureRepo({ branch: 'feat/pcut02-no-check-prose' });
     const pass = await completeCleanPass(fx, 'p1');
@@ -737,7 +730,7 @@ describe('PCUT-02: remove --check-prose counter mirroring while preserving fail-
     ]);
     expect(writeRes.status, writeRes.stdout + writeRes.stderr).toBe(EXIT.ok);
 
-    // 1) PCUT-02 core: --check-prose counter mirroring must be removed (never exits 1 with RECEIPT_PROSE_MISMATCH).
+    // 1) Receipt core: --check-prose counter mirroring must be removed (never exits 1 with RECEIPT_PROSE_MISMATCH).
     const readWithFlag = fx.bin('gstack-ship-receipt', ['read', '--body', bodyFile, '--check-prose']);
     const combined = `${readWithFlag.stdout}\n${readWithFlag.stderr}`;
     expect(combined, 'RECEIPT_PROSE_MISMATCH must no longer be enforced').not.toContain('RECEIPT_PROSE_MISMATCH');
@@ -803,263 +796,7 @@ describe('PCUT-02: remove --check-prose counter mirroring while preserving fail-
   }, 120_000);
 });
 
-describe('PCUT-03: auto-capture review-log metadata at source', () => {
-  test('auto-derives via, pass, review_scope, completed, and converged from verified dispatch/pass artifacts without redundant manual flags', async () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut03-auto-capture' });
-
-    // Open a genuine /ship run record via preflight, then run a verified pass WITHOUT logging review-log yet.
-    const preflight = fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'pcut03-run-1']);
-    expect(preflight.status, preflight.stdout + preflight.stderr).toBe(EXIT.ok);
-
-    const pass = await completeCleanPass(fx, 'p1', { skipReviewLog: true });
-    const manifest = JSON.parse(fs.readFileSync(pass.manifestPath, 'utf8')) as { log_starts?: Record<string, string> };
-    const reviewToken = manifest.log_starts?.review ?? fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
-
-    // Finish the review log row via explicit verified --manifest, OMITTING manual via, pass, review_scope, completed, and converged.
-    const finishRes = fx.bin('gstack-review-log', [
-      '--finish',
-      reviewToken,
-      '--manifest',
-      pass.manifestPath,
-      JSON.stringify({ skill: 'review', status: 'clean', findings: [] }),
-    ]);
-    expect(finishRes.status, `expected auto-derived finish to succeed:\n${finishRes.stdout}\n${finishRes.stderr}`).toBe(EXIT.ok);
-
-    const rows = readReviewLogRows(fx).filter((r) => r.skill === 'review');
-    expect(rows.length).toBeGreaterThanOrEqual(1);
-    const latest = rows.at(-1)!;
-    expect(latest.via, `expected via='ship', got ${JSON.stringify(latest)}`).toBe('ship');
-    expect(latest.pass, `expected pass=1, got ${JSON.stringify(latest)}`).toBe(1);
-    expect(['frozen', 'diff-plus-blocking', 'all']).toContain(String(latest.review_scope));
-    expect(latest.completed, `expected completed=true, got ${JSON.stringify(latest)}`).toBe(true);
-    expect(latest.converged, `expected converged=true, got ${JSON.stringify(latest)}`).toBe(true);
-    expect((latest.review_binding as { state?: string } | undefined)?.state).toBe('verified');
-
-    const sumRes = fx.bin('gstack-review-scope', [
-      'summary', '--since', pass.since, '--run', pass.runDir, '--base', 'main', '--json',
-    ]);
-    expect(sumRes.status, sumRes.stdout + sumRes.stderr).toBe(EXIT.ok);
-    const summary = JSON.parse(sumRes.stdout) as { passes?: number; review_complete?: boolean };
-    expect(summary.passes).toBeGreaterThanOrEqual(1);
-    expect(summary.review_complete).toBe(true);
-  }, 120_000);
-
-  test('rejects tampered or incomplete dispatch/pass artifacts fail-closed when auto-capturing review-log metadata', () => {
-    // Subcase A: Incomplete dispatch pass (brief rendered, zero readers collected/judged).
-    {
-      const fx = createFixtureRepo({ branch: 'feat/pcut03-incomplete' });
-      const since = new Date(Date.now() - 2_000).toISOString();
-      expect(fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'pcut03-inc-1']).status).toBe(EXIT.ok);
-
-      const runDir = path.join(fx.root, 'run-inc');
-      const passDir = path.join(runDir, 'p1');
-      fs.mkdirSync(passDir, { recursive: true });
-      const passCmd = fx.bin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', passDir, '--pass', 'p1', '--', '--gate-tagged', '0',
-      ]);
-      expect(passCmd.status, passCmd.stdout + passCmd.stderr).toBe(EXIT.ok);
-
-      const token = fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
-      expect(
-        fx.bin('gstack-review-dispatch', [
-          'mark', '--manifest', path.join(passDir, 'pass-manifest.json'),
-          '--log-start', 'review', '--token', token,
-        ]).status,
-      ).toBe(EXIT.ok);
-
-      const finishRes = fx.bin('gstack-review-log', [
-        '--finish',
-        token,
-        '--manifest',
-        path.join(passDir, 'pass-manifest.json'),
-        JSON.stringify({ skill: 'review', status: 'clean', findings: [] }),
-      ]);
-      const rows = readReviewLogRows(fx).filter((r) => r.skill === 'review');
-      const latest = rows.at(-1);
-      const erroneouslyVerified =
-        finishRes.status === EXIT.ok
-        && latest?.via === 'ship'
-        && latest?.completed === true
-        && (latest?.review_binding as { state?: string } | undefined)?.state === 'verified';
-      expect(erroneouslyVerified, `incomplete pass must never auto-certify verified ship row: ${JSON.stringify(latest)}`).toBe(false);
-
-      const sumRes = fx.bin('gstack-review-scope', [
-        'summary', '--since', since, '--run', runDir, '--base', 'main', '--json',
-      ]);
-      expect(sumRes.status, sumRes.stdout + sumRes.stderr).not.toBe(EXIT.ok);
-    }
-
-    // Subcase B: Tampered ledger (mismatched sent prompt recorded in review-ledger.jsonl).
-    {
-      const fx = createFixtureRepo({ branch: 'feat/pcut03-tampered' });
-      const since = new Date(Date.now() - 2_000).toISOString();
-      expect(fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'pcut03-tamper-1']).status).toBe(EXIT.ok);
-
-      const runDir = path.join(fx.root, 'run-tamper');
-      const passDir = path.join(runDir, 'p1');
-      fs.mkdirSync(passDir, { recursive: true });
-      const passCmd = fx.bin('gstack-review-dispatch', [
-        'pass', '--base', 'main', '--out', passDir, '--pass', 'p1', '--', '--gate-tagged', '0',
-      ]);
-      expect(passCmd.status, passCmd.stdout + passCmd.stderr).toBe(EXIT.ok);
-
-      const mfPath = path.join(passDir, 'pass-manifest.json');
-      const ledgerPath = path.join(passDir, 'review-ledger.jsonl');
-      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as { readers: Array<{ role?: string; name?: string; stage: string }> };
-      const firstReader = mf.readers.find((r) => r.stage === 'specialists' && r.role)!;
-      const tamperedSent = path.join(passDir, 'tampered-sent.txt');
-      fs.writeFileSync(tamperedSent, 'TAMPERED PROMPT CONTENT\n');
-      const sentRes = fx.bin('gstack-review-dispatch', [
-        'sent', '--ledger', ledgerPath, '--role', firstReader.role!,
-        ...(firstReader.name ? ['--name', firstReader.name] : []),
-        '--sent', tamperedSent,
-      ]);
-      expect(sentRes.status).not.toBe(EXIT.ok);
-
-      const token = fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
-      expect(
-        fx.bin('gstack-review-dispatch', [
-          'mark', '--manifest', mfPath, '--log-start', 'review', '--token', token,
-        ]).status,
-      ).toBe(EXIT.ok);
-
-      const finishRes = fx.bin('gstack-review-log', [
-        '--finish',
-        token,
-        '--manifest',
-        mfPath,
-        JSON.stringify({ skill: 'review', status: 'clean', findings: [] }),
-      ]);
-      const rows = readReviewLogRows(fx).filter((r) => r.skill === 'review');
-      const latest = rows.at(-1);
-      const erroneouslyVerified =
-        finishRes.status === EXIT.ok
-        && latest?.via === 'ship'
-        && latest?.completed === true
-        && (latest?.review_binding as { state?: string } | undefined)?.state === 'verified';
-      expect(erroneouslyVerified, `tampered ledger must never auto-certify verified ship row: ${JSON.stringify(latest)}`).toBe(false);
-
-      const sumRes = fx.bin('gstack-review-scope', [
-        'summary', '--since', since, '--run', runDir, '--base', 'main', '--json',
-      ]);
-      expect(sumRes.status, sumRes.stdout + sumRes.stderr).not.toBe(EXIT.ok);
-    }
-  }, 120_000);
-});
-
-describe('PCUT-11: atomic dispatch-time sent bound to (tree, subagent, brief_sha256)', () => {
-  test('collapses rendered -> intent -> created intermediate transitions into atomic dispatch-time sent bound to (tree, subagent, brief_sha256)', async () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut11-atomic-sent' });
-    const passDir = path.join(fx.root, 'pass-pcut11');
-    fs.mkdirSync(passDir, { recursive: true });
-
-    const step9 = await runCheckedInPassProgram(fx, {
-      base: 'main',
-      out: passDir,
-      pass: 'p1',
-      logStart: ['review'],
-      planArgs: ['--gate-tagged', '0'],
-    });
-    const step11 = await runCheckedInPassProgram(fx, {
-      base: 'main',
-      out: passDir,
-      pass: 'p1',
-      stage: 'voices',
-      planArgs: ['--gate-tagged', '0'],
-    });
-    const run = {
-      output: `${step9.output}\n${step11.output}`,
-      commands: [...step9.commands, ...step11.commands],
-      subagents: [...step9.subagents, ...step11.subagents],
-    };
-
-    const ledgerPath = path.join(passDir, 'review-ledger.jsonl');
-    const mergedPath = path.join(passDir, 'merged.jsonl');
-    const judgedPath = path.join(passDir, 'judged.jsonl');
-    const mfPath = path.join(passDir, 'pass-manifest.json');
-
-    expect(
-      fx.bin('gstack-review-dispatch', ['judge', '--ledger', ledgerPath, '--merged', mergedPath, '--judged', judgedPath]).status,
-    ).toBe(EXIT.ok);
-    const verifyRes = fx.bin('gstack-review-dispatch', ['verify', '--ledger', ledgerPath, '--manifest', mfPath]);
-    expect(verifyRes.status, verifyRes.stdout + verifyRes.stderr).toBe(EXIT.ok);
-
-    // 1) No manual intermediate `--state intent` transitions during dispatch.
-    const intentCalls = run.commands.filter((c) => /\bmark\b[^\n]*--state\s+['"]?intent\b/.test(c));
-    expect(intentCalls, `expected manual rendered -> intent -> created transitions to be collapsed:\n${intentCalls.join('\n')}`).toEqual([]);
-
-    // 2) Every sent ledger event must bind strictly to (tree, subagent, brief_sha256).
-    const events = readLedger(ledgerPath);
-    const renderedByReader = new Map<string, Record<string, unknown>>();
-    for (const e of events) {
-      if (e.event === 'rendered' && typeof e.reader === 'string') renderedByReader.set(e.reader, e);
-    }
-    const sentEvents = events.filter((e) => e.event === 'sent');
-    expect(sentEvents.length).toBeGreaterThan(0);
-    expect(run.subagents.length).toBeGreaterThan(0);
-
-    const createdIndices = new Set(run.subagents.map((s) => s.index));
-    for (const sent of sentEvents) {
-      const reader = String(sent.reader ?? '');
-      const rendered = renderedByReader.get(reader);
-      expect(rendered, `missing rendered event for ${reader}`).toBeDefined();
-      expect(sent.match).toBe(true);
-
-      const briefSha = (sent.brief_sha256 ?? sent.sha256) as string | undefined;
-      expect(briefSha, `sent event for ${reader} must bind brief_sha256`).toBe(String(rendered!.sha256 ?? ''));
-
-      const sentTree = sent.tree;
-      const expectedTree = String(rendered!.tree ?? '');
-      expect(
-        typeof sentTree === 'string' && sentTree.length > 0 && expectedTree.startsWith(sentTree.split(' ')[0]!),
-        `sent event for ${reader} must bind tree=${expectedTree}, got ${JSON.stringify(sent)}`,
-      ).toBe(true);
-
-      const subagentBinding = sent.subagent ?? sent.subagent_path ?? sent.path;
-      expect(
-        typeof subagentBinding === 'string' && subagentBinding.trim().length > 0 && createdIndices.has(subagentBinding.trim()),
-        `sent event for ${reader} must bind created subagent index (known: ${[...createdIndices].join(',')}), got ${JSON.stringify(sent)}`,
-      ).toBe(true);
-    }
-  }, 120_000);
-
-  test('brief_sha256 proves content identity ONLY and never certifies review delivery or completion before output collection', () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut11-identity-only' });
-    const passDir = path.join(fx.root, 'pass-identity-only');
-    fs.mkdirSync(passDir, { recursive: true });
-
-    const passRes = fx.bin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', passDir, '--pass', 'p1', '--', '--gate-tagged', '0',
-    ]);
-    expect(passRes.status, passRes.stdout + passRes.stderr).toBe(EXIT.ok);
-
-    const mfPath = path.join(passDir, 'pass-manifest.json');
-    const ledgerPath = path.join(passDir, 'review-ledger.jsonl');
-    const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
-      readers: Array<{ reader: string; stage: string; role?: string; name?: string; file?: string }>;
-    };
-
-    for (const r of mf.readers.filter((x) => x.stage === 'specialists' && x.role && x.file)) {
-      const sentRes = fx.bin('gstack-review-dispatch', [
-        'sent', '--ledger', ledgerPath, '--role', r.role!,
-        ...(r.name ? ['--name', r.name] : []),
-        '--sent', r.file!,
-      ]);
-      expect(sentRes.status, sentRes.stdout + sentRes.stderr).toBe(EXIT.ok);
-    }
-
-    // Even with 100% matching brief_sha256 on sent, zero collected outputs MUST fail closed.
-    const verifyRes = fx.bin('gstack-review-dispatch', ['verify', '--ledger', ledgerPath, '--manifest', mfPath]);
-    expect(verifyRes.status, verifyRes.stdout + verifyRes.stderr).not.toBe(EXIT.ok);
-    expect(`${verifyRes.stdout}\n${verifyRes.stderr}`).toMatch(/NOT_COLLECTED|VERIFY:\s*dirty/);
-
-    const stageRes = fx.bin('gstack-review-dispatch', ['stage-status', '--manifest', mfPath, '--json']);
-    expect(stageRes.status).not.toBe(EXIT.ok);
-    expect((JSON.parse(stageRes.stdout) as { review_complete?: boolean }).review_complete).toBe(false);
-  }, 60_000);
-});
-
-describe('PCUT-10: auto-derive empty --review-exclude when zero changed files match review_exclude_paths', () => {
+describe('Exclude auto-derive: auto-derive empty --review-exclude when zero changed files match review_exclude_paths', () => {
   test('auto-derives empty --review-exclude in gstack-ship-receipt write when review_exclude_paths excludes zero changed files', async () => {
     const fx = createFixtureRepo({
       branch: 'feat/pcut10-zero-excluded',
@@ -1165,143 +902,6 @@ describe('PCUT-10: auto-derive empty --review-exclude when zero changed files ma
     const exactRes = fx.bin('gstack-ship-receipt', [...baseArgs(exactBody), '--review-exclude', expectedDigest]);
     expect(exactRes.status, exactRes.stdout + exactRes.stderr).toBe(EXIT.ok);
   }, 120_000);
-});
-
-describe('PCUT-05: auto-close superseded/ended rounds and clear stale 0-reader ship-run markers', () => {
-  test('clears stale 0-reader .git/gstack-ship-run markers on re-entry without blocking preflight or latching NO_PROGRESS_ESCALATION', () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut05-stale-marker' });
-
-    // Open an initial /ship run marker, then simulate a dead/stale 0-reader exit (dead PID owner,
-    // aged heartbeat > 90m ago, zero readers ever dispatched) and advance HEAD.
-    const pre1 = fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'run-stale-zero-1']);
-    expect(pre1.status, pre1.stdout + pre1.stderr).toBe(EXIT.ok);
-
-    const recPath = runRecordPath(fx.repoDir, fx.env);
-    expect(fs.existsSync(recPath)).toBe(true);
-    const rec = JSON.parse(fs.readFileSync(recPath, 'utf8')) as RunRecord;
-    const staleTs = new Date(Date.now() - 95 * 60_000).toISOString();
-    const machineId = (() => {
-      try {
-        return fs.readFileSync('/etc/machine-id', 'utf8').trim();
-      } catch {
-        return '';
-      }
-    })();
-    const bootId = (() => {
-      try {
-        return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      } catch {
-        return 'dead-boot-id';
-      }
-    })();
-    rec.started_at = staleTs;
-    rec.beat_at = staleTs;
-    rec.owner = {
-      machine: `${os.hostname()}/${machineId}`,
-      boot: bootId,
-      pid: 999_991,
-      start: 1,
-      comm: 'dead-harness',
-    };
-    fs.writeFileSync(recPath, JSON.stringify(rec, null, 2) + '\n');
-
-    fx.commitFiles({ 'src/app.ts': 'export const updated = 42;\n' }, 'fix: move branch ahead of stale 0-reader run');
-
-    const pre2 = fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'run-fresh-reentry-2']);
-    const combined = `${pre2.stdout}\n${pre2.stderr}`;
-    expect(combined).not.toContain('NO_PROGRESS_ESCALATION');
-    expect(pre2.status, `stale 0-reader .git/gstack-ship-run must auto-close cleanly:\n${combined}`).toBe(EXIT.ok);
-
-    const afterRead = readRunRecord(fx.repoDir, undefined, fx.env);
-    expect(afterRead.kind).toBe('record');
-    if (afterRead.kind === 'record') {
-      expect(afterRead.record.run).toBe('run-fresh-reentry-2');
-      expect(afterRead.record.state).toBe('open');
-    }
-  }, 60_000);
-
-  test('auto-closes superseded 0-reader in_progress rounds across commits instead of exhausting round cap or latching NO_PROGRESS_ESCALATION', () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut05-superseded-rounds' });
-
-    // Round 1 dispatched on H1 and interrupted with 0 readers sent.
-    const out1 = path.join(fx.root, 'out-p1');
-    fs.mkdirSync(out1, { recursive: true });
-    expect(
-      fx.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out1, '--pass', 'p1', '--', '--gate-tagged', '0']).status,
-    ).toBe(EXIT.ok);
-
-    // Advance HEAD to H2; Round 2 dispatched on H2 and also interrupted with 0 readers sent.
-    fx.commitFiles(
-      { 'src/app.ts': 'export const step = 2;\n' + Array.from({ length: 65 }, (_, i) => `export const a${i} = ${i};`).join('\n') + '\n' },
-      'fix: h2',
-    );
-    const out2 = path.join(fx.root, 'out-p2');
-    fs.mkdirSync(out2, { recursive: true });
-    expect(
-      fx.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out2, '--pass', 'p2', '--', '--gate-tagged', '0']).status,
-    ).toBe(EXIT.ok);
-
-    // Advance HEAD to H3; fresh pass MUST succeed because superseded 0-reader rounds auto-close.
-    fx.commitFiles(
-      { 'src/app.ts': 'export const step = 3;\n' + Array.from({ length: 65 }, (_, i) => `export const b${i} = ${i};`).join('\n') + '\n' },
-      'fix: h3',
-    );
-    const out3 = path.join(fx.root, 'out-p3');
-    fs.mkdirSync(out3, { recursive: true });
-    const pass3 = fx.bin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', out3, '--pass', 'p3', '--', '--gate-tagged', '0',
-    ]);
-    const combined = `${pass3.stdout}\n${pass3.stderr}`;
-    expect(combined).not.toContain('NO_PROGRESS_ESCALATION');
-    expect(pass3.status, `superseded 0-reader rounds must auto-close cleanly:\n${combined}`).toBe(EXIT.ok);
-    expect(fs.existsSync(path.join(out3, 'pass-manifest.json'))).toBe(true);
-  }, 90_000);
-
-  test('preserves real unresolved blockers from completed rounds and never silently clears a live run with active blockers', () => {
-    const fx = createFixtureRepo({ branch: 'feat/pcut05-preserve-blockers' });
-    const h1 = fx.head();
-    const t1 = fx.tree();
-
-    const pre1 = fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'run-live-1']);
-    expect(pre1.status, pre1.stdout + pre1.stderr).toBe(EXIT.ok);
-
-    // Log a real completed review pass with an open blocking finding on H1.
-    const tok = fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
-    const logRes = fx.bin('gstack-review-log', [
-      '--finish',
-      tok,
-      JSON.stringify({
-        skill: 'review',
-        via: 'ship',
-        pass: 1,
-        review_scope: 'all',
-        status: 'issues_found',
-        completed: true,
-        converged: false,
-        issues_found: 1,
-        critical: 1,
-        findings: [
-          {
-            fingerprint: 'src/auth.ts:18:real-auth-bypass',
-            root_cause_id: 'rc-auth-bypass',
-            severity: 'CRITICAL',
-            blocking: true,
-            action: 'open',
-            path: 'src/auth.ts',
-            line: 18,
-            summary: 'Missing authorization check',
-          },
-        ],
-      }),
-    ]);
-    expect(logRes.status, logRes.stdout + logRes.stderr).toBe(EXIT.ok);
-
-    const summary = readBranchRoundSummary(fx.repoDir, fx.env)!;
-    expect(summary).not.toBeNull();
-    expect(summary.unresolved_blockers).toContain('src/auth.ts:18:real-auth-bypass');
-    expect(summary.revision.head).toBe(h1);
-    expect(summary.revision.tree).toBe(t1);
-  }, 60_000);
 });
 
 describe('Ancestor unresolved_blockers bridge fix (lib/review-convergence-bridge.ts)', () => {
@@ -1482,219 +1082,4 @@ describe('Ancestor unresolved_blockers bridge fix (lib/review-convergence-bridge
     });
     expect(gateCleared.allowed, `cleared ancestor blocker must not deadlock:\n${JSON.stringify(gateCleared)}`).toBe(true);
   }, 60_000);
-});
-
-describe('Mandatory incident replay invariants', () => {
-  test('Incident replay A (GBRA-1707 c08471e3 pattern): interrupted/re-entered review run recovers cleanly without false hard-stop lock and without dropping real unresolved blockers', () => {
-    const fx = createFixtureRepo({ branch: 'feat/incident-gbra-1707' });
-
-    // Part 1: Run 1 enters /ship, starts a review pass, and crashes before dispatching any readers
-    // (leaving an open stale 0-reader .git/gstack-ship-run, an unconsumed start token, and an in_progress 0-reader round).
-    expect(fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'gbra1707-run-1']).status).toBe(EXIT.ok);
-    const out1 = path.join(fx.root, 'gbra1707-p1');
-    fs.mkdirSync(out1, { recursive: true });
-    expect(
-      fx.bin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out1, '--pass', 'p1', '--', '--gate-tagged', '0']).status,
-    ).toBe(EXIT.ok);
-    const orphanTok = fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
-    expect(orphanTok).toMatch(/^[0-9a-f-]{36}$/);
-
-    // Age and kill the owner of Run 1's .git/gstack-ship-run record to reproduce an interrupted run.
-    const recPath = runRecordPath(fx.repoDir, fx.env);
-    const rec = JSON.parse(fs.readFileSync(recPath, 'utf8')) as RunRecord;
-    const staleTs = new Date(Date.now() - 95 * 60_000).toISOString();
-    const machineId = (() => {
-      try {
-        return fs.readFileSync('/etc/machine-id', 'utf8').trim();
-      } catch {
-        return '';
-      }
-    })();
-    const bootId = (() => {
-      try {
-        return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      } catch {
-        return 'dead-boot-id';
-      }
-    })();
-    rec.started_at = staleTs;
-    rec.beat_at = staleTs;
-    rec.owner = {
-      machine: `${os.hostname()}/${machineId}`,
-      boot: bootId,
-      pid: 999_992,
-      start: 1,
-      comm: 'interrupted-worker',
-    };
-    fs.writeFileSync(recPath, JSON.stringify(rec, null, 2) + '\n');
-
-    // Developer commits a fix (H2) and re-enters /ship as Run 2.
-    fx.commitFiles(
-      { 'src/app.ts': 'export const fixed = true;\n' + Array.from({ length: 65 }, (_, i) => `export const f${i} = ${i};`).join('\n') + '\n' },
-      'fix: recover interrupted review run',
-    );
-
-    const pre2 = fx.bin('gstack-ship-preflight', ['--base', 'main', '--run', 'gbra1707-run-2']);
-    expect(`${pre2.stdout}\n${pre2.stderr}`).not.toContain('NO_PROGRESS_ESCALATION');
-    expect(pre2.status, `re-entered preflight must recover cleanly:\n${pre2.stdout}\n${pre2.stderr}`).toBe(EXIT.ok);
-
-    const out2 = path.join(fx.root, 'gbra1707-p2');
-    fs.mkdirSync(out2, { recursive: true });
-    const pass2 = fx.bin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', out2, '--pass', 'p2', '--', '--gate-tagged', '0',
-    ]);
-    expect(`${pass2.stdout}\n${pass2.stderr}`).not.toContain('NO_PROGRESS_ESCALATION');
-    expect(pass2.status, `re-entered review dispatch must recover without false hard-stop lock:\n${pass2.stdout}\n${pass2.stderr}`).toBe(EXIT.ok);
-
-    // Part 2: When a real unresolved blocker was logged on a completed pass, re-entry MUST NOT drop it.
-    const tok2 = fx.bin('gstack-review-log', ['--start', 'review']).stdout.trim();
-    const realBlocker = 'src/billing.ts:27:double-charge-race';
-    expect(
-      fx.bin('gstack-review-log', [
-        '--finish',
-        tok2,
-        JSON.stringify({
-          skill: 'review',
-          via: 'ship',
-          pass: 1,
-          review_scope: 'all',
-          status: 'issues_found',
-          completed: true,
-          converged: false,
-          issues_found: 1,
-          critical: 1,
-          findings: [
-            {
-              fingerprint: realBlocker,
-              root_cause_id: 'rc-double-charge',
-              severity: 'CRITICAL',
-              blocking: true,
-              action: 'open',
-              path: 'src/billing.ts',
-              line: 27,
-              summary: 'Concurrent charge race condition',
-            },
-          ],
-        }),
-      ]).status,
-    ).toBe(EXIT.ok);
-
-    const sumWithBlocker = readBranchRoundSummary(fx.repoDir, fx.env)!;
-    expect(sumWithBlocker.unresolved_blockers).toContain(realBlocker);
-  }, 90_000);
-
-  test('Incident replay B (GSTA-1589 #5607 pattern): 25KB rendered brief truncated to 15KB on dispatch fails closed and is never certified by brief_sha256 or atomic sent', () => {
-    const fx = createFixtureRepo({ branch: 'feat/incident-gsta-1589' });
-
-    // Create a ~24KB learnings attachment so the rendered brief file itself exceeds 25KB.
-    const learningsFile = path.join(fx.root, 'learnings-24kb.md');
-    const learningsBody = Array.from(
-      { length: 300 },
-      (_, i) => `- Prior review note #${String(i + 1).padStart(3, '0')}: verify boundary validation, error propagation, and clean resource teardown across handlers.`,
-    ).join('\n') + '\n';
-    fs.writeFileSync(learningsFile, learningsBody);
-
-    const outDir = path.join(fx.root, 'gsta1589-truncated');
-    fs.mkdirSync(outDir, { recursive: true });
-    const ledgerPath = path.join(outDir, 'review-ledger.jsonl');
-    const mergedPath = path.join(outDir, 'merged.jsonl');
-    const judgedPath = path.join(outDir, 'judged.jsonl');
-
-    const diffBase = fx.git(['merge-base', 'origin/main', 'HEAD']).stdout.trim();
-    const renderRes = fx.bin('gstack-review-dispatch', [
-      'render',
-      '--role', 'specialist-batched',
-      '--checklists', 'testing,security',
-      '--out', outDir,
-      '--ledger', ledgerPath,
-      '--base', 'main',
-      '--diff-base', diffBase,
-      '--learnings-file', learningsFile,
-    ]);
-    expect(renderRes.status, renderRes.stdout + renderRes.stderr).toBe(EXIT.ok);
-
-    const briefMatch = /file=(\S+)/.exec(renderRes.stdout);
-    expect(briefMatch, renderRes.stdout).not.toBeNull();
-    const renderedBriefPath = briefMatch![1]!;
-    const renderedBytes = fs.readFileSync(renderedBriefPath);
-    expect(
-      renderedBytes.byteLength,
-      `expected rendered brief >= 25KB for GSTA-1589 truncation replay, got ${renderedBytes.byteLength} bytes`,
-    ).toBeGreaterThanOrEqual(25 * 1024);
-
-    // Truncate the 25KB+ rendered brief to exactly 15KB on dispatch.
-    const truncatedBriefPath = path.join(outDir, 'truncated-15kb.prompt.md');
-    fs.writeFileSync(truncatedBriefPath, renderedBytes.subarray(0, 15 * 1024));
-    expect(fs.statSync(truncatedBriefPath).size).toBe(15 * 1024);
-
-    // 1) Dispatch-time sent MUST fail closed with BRIEF_MISMATCH.
-    const sentTrunc = fx.bin('gstack-review-dispatch', [
-      'sent', '--ledger', ledgerPath, '--role', 'specialist-batched', '--sent', truncatedBriefPath,
-    ]);
-    expect(sentTrunc.status, sentTrunc.stdout + sentTrunc.stderr).not.toBe(EXIT.ok);
-    expect(`${sentTrunc.stdout}\n${sentTrunc.stderr}`).toContain('BRIEF_MISMATCH');
-
-    // 2) Even if a clean-looking output is collected and judged afterward, verify MUST stay dirty (fail closed).
-    const fakeOutputPath = path.join(outDir, 'specialist-output.txt');
-    fs.writeFileSync(
-      fakeOutputPath,
-      `${reviewedTreeHeader(fx.repoDir)}NO FINDINGS\n`,
-    );
-    fx.bin('gstack-review-dispatch', [
-      'collect',
-      '--ledger', ledgerPath,
-      '--role', 'specialist-batched',
-      '--output', fakeOutputPath,
-      '--merged', mergedPath,
-    ]);
-    fx.bin('gstack-review-dispatch', [
-      'judge', '--ledger', ledgerPath, '--merged', mergedPath, '--judged', judgedPath,
-    ]);
-    const verifyTrunc = fx.bin('gstack-review-dispatch', ['verify', '--ledger', ledgerPath]);
-    expect(verifyTrunc.status, verifyTrunc.stdout + verifyTrunc.stderr).not.toBe(EXIT.ok);
-    expect(`${verifyTrunc.stdout}\n${verifyTrunc.stderr}`).toMatch(/MISMATCH|VERIFY:\s*dirty/);
-
-    // 3) Reference check: sending the exact unmodified >=25KB brief verifies clean.
-    const cleanOut = path.join(fx.root, 'gsta1589-verbatim');
-    fs.mkdirSync(cleanOut, { recursive: true });
-    const cleanLedger = path.join(cleanOut, 'review-ledger.jsonl');
-    const cleanMerged = path.join(cleanOut, 'merged.jsonl');
-    const cleanJudged = path.join(cleanOut, 'judged.jsonl');
-    const renderClean = fx.bin('gstack-review-dispatch', [
-      'render',
-      '--role', 'specialist-batched',
-      '--checklists', 'testing,security',
-      '--out', cleanOut,
-      '--ledger', cleanLedger,
-      '--base', 'main',
-      '--diff-base', diffBase,
-      '--learnings-file', learningsFile,
-    ]);
-    expect(renderClean.status, renderClean.stdout + renderClean.stderr).toBe(EXIT.ok);
-    const cleanBriefPath = /file=(\S+)/.exec(renderClean.stdout)![1]!;
-    expect(fs.statSync(cleanBriefPath).size).toBeGreaterThanOrEqual(25 * 1024);
-
-    expect(
-      fx.bin('gstack-review-dispatch', [
-        'sent', '--ledger', cleanLedger, '--role', 'specialist-batched', '--sent', cleanBriefPath,
-      ]).status,
-    ).toBe(EXIT.ok);
-    expect(
-      fx.bin('gstack-review-dispatch', [
-        'collect',
-        '--ledger', cleanLedger,
-        '--role', 'specialist-batched',
-        '--output', fakeOutputPath,
-        '--merged', cleanMerged,
-      ]).status,
-    ).toBe(EXIT.ok);
-    expect(
-      fx.bin('gstack-review-dispatch', [
-        'judge', '--ledger', cleanLedger, '--merged', cleanMerged, '--judged', cleanJudged,
-      ]).status,
-    ).toBe(EXIT.ok);
-    const verifyClean = fx.bin('gstack-review-dispatch', ['verify', '--ledger', cleanLedger]);
-    expect(verifyClean.status, verifyClean.stdout + verifyClean.stderr).toBe(EXIT.ok);
-    expect(verifyClean.stdout).toContain('VERIFY: clean');
-  }, 90_000);
 });

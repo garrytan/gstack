@@ -11,6 +11,7 @@ import { ARTIFACT_SCHEMAS, checkSchema, ciBindingProblem, type ShipReceipt, type
 import { agentNotesOrBody, splitAgentNotes, withAgentNotes } from './agent-notes';
 import { approvalSummary } from './approval-citations';
 import { FRAGMENT_README } from './changelog-fragments';
+import { isDeniedDocOrFragmentPath } from './ship-policy-docs-only';
 import { renderIssueLines } from './issue-links';
 import { matchesAny } from './ship-policy';
 import { fingerprintAliases, INTERNAL_ID, ruledNoteText } from './ruled-notes';
@@ -78,12 +79,11 @@ export function orderReceipt(input: Partial<ShipReceipt> & { docs?: unknown; run
 export function validateReceipt(receipt: unknown): ValidationError[] {
   const errors: ValidationError[] = [];
   checkSchema(receipt, ARTIFACT_SCHEMAS['ship-receipt'], '', errors, 'ship-receipt');
-  const ciIssue = receipt && typeof receipt === 'object' ? ciBindingProblem((receipt as Record<string, unknown>).ci) : undefined; if (ciIssue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.ci', message: ciIssue });
-  const issue = receipt && typeof receipt === 'object' ? receiptReviewProblem(receipt) : undefined;
-  if (issue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: issue });
-  const voice = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).outside_voice : undefined;
-  const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice);
-  if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });
+  const rec = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>) : undefined;
+  const ciIssue = rec ? ciBindingProblem(rec.ci, { head: rec.head, head_tree: rec.head_tree }) : undefined; if (ciIssue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.ci', message: ciIssue });
+  const issue = rec ? receiptReviewProblem(rec) : undefined; if (issue) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: issue });
+  const voice = rec?.outside_voice;
+  const problem = voice === undefined || errors.some(e => e.path.includes('outside_voice')) ? undefined : outsideVoiceProblem(voice); if (problem) errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.outside_voice', message: problem });
   const manifest = receipt && typeof receipt === 'object' ? (receipt as Record<string, unknown>).run_manifest : undefined;
   if (manifest !== undefined) {
     for (const msg of validateRunManifest(manifest).errors) {
@@ -535,10 +535,10 @@ export function stampOnlyText(change: CarryChange): boolean {
  * the tree receipt. `change` carries the texts; a caller without them gets the
  * list-only answer.
  */
-export function classifyCarryPath(rel: string, extra: { metadata?: readonly string[]; outputs?: readonly string[]; fragments?: string; fragmentsAllowNested?: boolean } = {}, change?: CarryChange): CarryClass {
+export function classifyCarryPath(rel: string, extra: { metadata?: readonly string[]; outputs?: readonly string[]; fragments?: string } = {}, change?: CarryChange): CarryClass {
   const stamp = () => !change || (stampFileKind(rel) ? versionStampOnly(rel, change.before, change.after).stampOnly : stampOnlyText(change));
   if (matchesAny(CARRY_METADATA_GLOBS, rel)) return !change || !stampFileKind(rel) || versionStampOnly(rel, change.before, change.after).stampOnly ? 'metadata' : 'product';
-  if (extra.fragments && (rel.split('/').at(-1) ?? '').toLowerCase() !== FRAGMENT_README.toLowerCase() && matchesAny(extra.fragmentsAllowNested ? [`${extra.fragments}/*.md`, `${extra.fragments}/**/*.md`] : [`${extra.fragments}/*.md`], rel)) return 'metadata';
+  if (extra.fragments && (rel.split('/').at(-1) ?? '').toLowerCase() !== FRAGMENT_README.toLowerCase() && !isDeniedDocOrFragmentPath(rel) && matchesAny([`${extra.fragments}/*.md`], rel)) return 'metadata';
   if (matchesAny(extra.outputs ?? [], rel)) return 'generated';
   if (matchesAny(extra.metadata ?? [], rel)) return stamp() ? 'metadata' : 'product';
   if (matchesAny(CARRY_TEST_GLOBS, rel)) return 'test';

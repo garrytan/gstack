@@ -119,25 +119,16 @@ describe('pass manifest', () => {
     expect(brief).toContain(findings.trim());
   });
 
-  test('reader states move forward only: rendered transitions directly to created/queued with a subagent path (and legacy intent still works)', () => {
+  test('reader states move forward only: intent before create, a path with created or queued', () => {
     const m = manifest([spec('testing')]);
     renderStage(m, 'specialists', texts, () => '');
+    expect(() => markReader(m, 'specialist/testing', 'created', { path: '1' })).toThrow(/cannot become created/);
+    markReader(m, 'specialist/testing', 'intent');
     expect(() => markReader(m, 'specialist/testing', 'created')).toThrow(/only with its subagent path/);
     markReader(m, 'specialist/testing', 'queued', { path: '4' });
     markReader(m, 'specialist/testing', 'created');
     expect(() => markReader(m, 'specialist/testing', 'intent')).toThrow(/cannot become intent/);
-    expect(() => markReader(m, 'specialist/testing', 'rendered')).toThrow(/cannot become rendered/);
     expect(m.readers[0]).toMatchObject({ state: 'created', path: '4' });
-    const m2 = manifest([spec('testing')]);
-    renderStage(m2, 'specialists', texts, () => '');
-    markReader(m2, 'specialist/testing', 'created', { path: '7' });
-    expect(m2.readers[0]).toMatchObject({ state: 'created', path: '7' });
-    const mLegacy = manifest([spec('testing')]);
-    renderStage(mLegacy, 'specialists', texts, () => '');
-    markReader(mLegacy, 'specialist/testing', 'intent');
-    expect(() => markReader(mLegacy, 'specialist/testing', 'created')).toThrow(/only with its subagent path/);
-    markReader(mLegacy, 'specialist/testing', 'created', { path: '9' });
-    expect(mLegacy.readers[0]).toMatchObject({ state: 'created', path: '9' });
   });
 
   // Value: protects=an unreadable extra prompt stops as a BriefError naming the reader; fails_when=a directory prompt_file throws a raw

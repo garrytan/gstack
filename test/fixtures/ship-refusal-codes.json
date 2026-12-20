@@ -144,8 +144,6 @@
     "DOCS_BROAD_AUDIT_CAP_REACHED": "R56: a safety guard (exempt from evidence): Step 14.5 broad documentation audits cap at 1 pass per PR/ship cycle via gstack-docs-candidate broad-cap, preventing recursive broad docs-audit sweeps while permitting bounded direct verification of named findings (GST-6852).",
     "REVIEW_FINISH_TOKEN_MISSING": "R56: a safety guard (exempt from evidence): gstack-review-log refuses completed /ship review rows logged without --finish <token> so uncaptured review bindings fail immediately instead of poisoning convergence verification.",
     "QUEUE_WAVE_UNKNOWN": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses wave branches with missing wave records or empty constituent lists instead of silently skipping shipping-hold checks.",
-    "QUEUE_WAVE_MOVED": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses superseded, released, conflicted, settled, closed, retargeted, or moved wave constituents before merge.",
-    "ARTIFACT_SCHEMA": "R56: a safety guard (exempt from evidence): review-log auto-capture refuses malformed, incomplete, cross-channel, or tampered dispatch manifests and review ledgers fail-closed instead of certifying invalid review metadata.",
-    "ARTIFACT_PATH_ESCAPE": "R56: a safety guard (exempt from evidence): review-log auto-capture refuses symlinked or out-of-directory dispatch artifacts so path escapes cannot spoof verified review ledgers or findings files."
+    "QUEUE_WAVE_MOVED": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses superseded, released, conflicted, settled, closed, retargeted, or moved wave constituents before merge."
   }
 }

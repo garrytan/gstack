@@ -36,6 +36,11 @@ import { citationClearance } from '../lib/review-citation';
 import { ledgerBlockers, type LedgerBlocker } from '../lib/review-ledger';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
 import { isSecurityLockedCarryPath } from '../lib/ship-receipt-depth';
+import { FRAGMENT_README } from '../lib/changelog-fragments';
+import { versionStampOnly } from '../lib/pregate/stamp-only';
+import { isAgentProse } from '../lib/review-depth';
+import { AGENT_SKILL_PROMPT_PATH, DOC_SECRET_LINE } from '../lib/review-risk';
+import { DOCS_ONLY_DENY } from '../lib/ship-policy-docs-only';
 import { evaluateRunStages, formatStageStatusLines } from '../lib/review-stages';
 import { parsePassQualifiedLedgerId } from '../lib/review-ledger-id';
 import { unresolvedCapStopAt } from '../lib/branch-review-rounds';
@@ -232,17 +237,60 @@ function cmdSummary(rest: string[], json: boolean): number {
   const resolvedBase = resolveBaseBranch(process.cwd(), flag(rest, '--base'));
   const rawReviewedTree = flag(rest, '--reviewed-tree');
   if (rawReviewedTree !== undefined && !/^[0-9a-f]{40,64}$/.test(rawReviewedTree)) return refuse('summary', 'REVIEW_SCOPE_INPUT', '--reviewed-tree needs a 40-64 hex tree sha');
+  const inspectDirtyReleaseOnly = (root: string): { ok: boolean; clean: boolean; releaseOnly: boolean } => {
+    const stRes = git(['status', '--porcelain', '-uall', '-z'], root);
+    if (!stRes.ok) return { ok: false, clean: false, releaseOnly: false };
+    if (!stRes.out) return { ok: true, clean: true, releaseOnly: true };
+    const entries = stRes.out.split('\0');
+    for (const entry of entries) {
+      if (!entry) continue;
+      const x = entry[0] ?? ' ', y = entry[1] ?? ' ';
+      if (x === 'R' || y === 'R' || x === 'C' || y === 'C' || x === 'D' || y === 'D' || x === 'U' || y === 'U') {
+        return { ok: true, clean: false, releaseOnly: false };
+      }
+      const p = entry.slice(3).replace(/\\/g, '/');
+      if (!p || p.includes('\0') || p.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
+        return { ok: true, clean: false, releaseOnly: false };
+      }
+      if (isSecurityLockedCarryPath(p) || isAgentProse(p) || AGENT_SKILL_PROMPT_PATH.test(p) || DOCS_ONLY_DENY.some(([re]) => re.test(p))) {
+        return { ok: true, clean: false, releaseOnly: false };
+      }
+      const abs = path.join(root, p);
+      let stat: fs.Stats;
+      try { stat = fs.lstatSync(abs); } catch { return { ok: true, clean: false, releaseOnly: false }; }
+      if (stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 0o111) !== 0) {
+        return { ok: true, clean: false, releaseOnly: false };
+      }
+      let after: string;
+      try { after = fs.readFileSync(abs, 'utf8'); } catch { return { ok: true, clean: false, releaseOnly: false }; }
+      if (after.split('\n').some(line => DOC_SECRET_LINE.some(re => re.test(line)))) return { ok: true, clean: false, releaseOnly: false };
+      if (p === 'VERSION' || p === 'package.json') {
+        const hasAtHead = git(['cat-file', '-e', `HEAD:${p}`], root).ok;
+        const beforeRes = hasAtHead ? git(['show', `HEAD:${p}`], root) : { ok: true, out: '' };
+        if (!beforeRes.ok || !versionStampOnly(p, hasAtHead ? beforeRes.out : null, after).stampOnly) {
+          return { ok: true, clean: false, releaseOnly: false };
+        }
+        continue;
+      }
+      if (p === 'CHANGELOG.md') continue;
+      if (p.startsWith('changelog.d/')) {
+        const restName = p.slice('changelog.d/'.length);
+        if (!restName || restName.includes('/') || restName.toLowerCase() === FRAGMENT_README.toLowerCase() || !restName.endsWith('.md')) {
+          return { ok: true, clean: false, releaseOnly: false };
+        }
+        continue;
+      }
+      return { ok: true, clean: false, releaseOnly: false };
+    }
+    return { ok: true, clean: false, releaseOnly: true };
+  };
   let reviewedTree: string | undefined;
   if (rawReviewedTree !== undefined) {
     const curTree = scopeRoot ? git(['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], scopeRoot).out.trim() : '';
-    const dirtyLines = scopeRoot ? git(['status', '--porcelain', '-uall'], scopeRoot).out.split('\n').filter(Boolean) : [];
-    const dirtyReleaseOnly = dirtyLines.every(l => {
-      const p = l.slice(3).trim().replace(/^"(.*)"$/, '$1').replace(/^.* -> /, '');
-      return Boolean(p) && !isSecurityLockedCarryPath(p) && (p === 'VERSION' || p === 'CHANGELOG.md' || p === 'package.json' || (p.startsWith('changelog.d/') && p.endsWith('.md')));
-    });
-    const okCarry = Boolean(curTree) && (
-      (rawReviewedTree.toLowerCase() === curTree.toLowerCase() && (dirtyLines.length === 0 || dirtyReleaseOnly))
-      || (dirtyLines.length === 0 && checkStageTreeCarry({ recordedTree: rawReviewedTree, expectedTree: curTree, workdir: scopeRoot, head: scopeHead, base: resolvedBase, workdirClean: true }).ok)
+    const dirtyState = scopeRoot ? inspectDirtyReleaseOnly(scopeRoot) : { ok: false, clean: false, releaseOnly: false };
+    const okCarry = Boolean(curTree) && dirtyState.ok && (
+      (rawReviewedTree.toLowerCase() === curTree.toLowerCase() && (dirtyState.clean || dirtyState.releaseOnly))
+      || (dirtyState.clean && checkStageTreeCarry({ recordedTree: rawReviewedTree, expectedTree: curTree, workdir: scopeRoot, head: scopeHead, base: resolvedBase, workdirClean: true }).ok)
     );
     if (!okCarry) {
       process.stderr.write(resultLineWithDocs('gstack-review-scope summary', 'REVIEW_SCOPE_RANGE', `--reviewed-tree ${rawReviewedTree.slice(0, 12)} cannot carry across non-docs or security-locked edits to HEAD (${curTree.slice(0, 12) || 'unknown'})`) + '\n');

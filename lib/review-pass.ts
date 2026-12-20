@@ -27,7 +27,6 @@ import { citationInstructions, recheckCitation, type CitationProof } from './rev
 import type { EffectiveReaders } from './ship-policy-readers';
 import type { StageSweep } from './review-sweep';
 import type { Slice } from './review-slices';
-import { stampToolProvenance } from './lab-provenance';
 
 export const STAGES = ['first', 'specialists', 'red-team', 'voices'] as const;
 export type Stage = typeof STAGES[number];
@@ -63,13 +62,13 @@ export interface PassReader {
   docs_only?: true;
   /** Set when the stage's sweep found a fetch: the reply's new home under <out>/quarantine/; it is never merged, judged or returned. */
   quarantined?: { file: string; at: string };
-  path?: string; output?: string; error?: string; state_at?: string; sent_tree?: string; sent_brief_sha256?: string;
+  path?: string; output?: string; error?: string; state_at?: string;
   /** One slice of a reader whose kept diff is over the review ceiling (lib/review-slices.ts): reader R#i/k, its exclude, keep and excerpt cut to the slice. */
   slice?: Slice;
 }
 export interface Manifest {
   citation?: CitationProof;
-  version: 1; pass: string; out: string; ledger: string; merged: string; base: string; diff_base: string; via?: string; review_scope?: 'frozen' | 'diff-plus-blocking' | 'all';
+  version: 1; pass: string; out: string; ledger: string; merged: string; base: string; diff_base: string;
   stack: string; test_fw: string; learnings: string | null; checklist_root: string;
   next: string; plan_lines: string[]; readers: PassReader[]; before?: { tokens: number; credits: number };
   /** Step 11's own reading at its first dispatch, so its note never counts the pass's readers again. */
@@ -89,10 +88,6 @@ export interface Manifest {
   round_id?: string;
   bound_head?: string;
   bound_tree?: string;
-  /** Subagent paths retired by single-stage resume so rerun title adoption never binds a stale subagent. */
-  retired_paths?: string[];
-  tool_channel?: 'stable' | 'lab';
-  tool_origin?: string;
   /** True when admitted as a Captain-authorized read-only final verification pass at rounds >= cap. */
   read_only?: true;
   /** Convergence continuation metadata when admitted past the default 2-round cap. */
@@ -177,7 +172,7 @@ export function assertPassLedgerDir(out: string, ledger: string): void {
 export function buildManifest(o: {
   pass: string; out: string; ledger: string; base: string; diffBase: string; root: string; checklistRoot: string;
   dispatches: Array<Dispatch & { excerpt?: string[] }>; next: string; planLines: string[]; learnings?: string | null; extras?: Extra[];
-  targetedClasses?: readonly string[]; mergeBase?: string; rangeBase?: string; voiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean; outsideDocsOnly?: boolean; reviewScope?: 'frozen' | 'diff-plus-blocking' | 'all';
+  targetedClasses?: readonly string[]; mergeBase?: string; rangeBase?: string; voiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean; outsideDocsOnly?: boolean;
 }): Manifest {
   assertPassLedgerDir(o.out, o.ledger);
   if (o.voices && o.extras?.length) throw new BriefError(`Step 11's voices pass sends no audit reader, so it takes no --extras: ${o.extras.map(e => e.name).join(', ')}`);
@@ -216,11 +211,10 @@ export function buildManifest(o: {
   if (new Set(readers.map(r => r.reader)).size !== readers.length) throw new BriefError('two readers share a key in this pass');
   const out = path.resolve(o.out);
   return {
-    version: 1, pass: o.pass, out, ledger: path.resolve(o.ledger), merged: path.join(out, 'merged.jsonl'), base: o.base, diff_base: o.diffBase, via: 'ship', review_scope: o.reviewScope ?? 'frozen',
+    version: 1, pass: o.pass, out, ledger: path.resolve(o.ledger), merged: path.join(out, 'merged.jsonl'), base: o.base, diff_base: o.diffBase,
     stack: detectStack(o.root), test_fw: detectTestFw(o.root), learnings: o.learnings ?? null, checklist_root: o.checklistRoot,
     next: o.next, plan_lines: o.planLines, readers, ...(o.voices ? { voices_only: true as const } : {}), ...(o.reviewExclude ? { review_exclude: o.reviewExclude } : {}), ...(o.disclosure ? { disclosure: o.disclosure } : {}), ...(o.readers ? { fetch_policy: o.readers } : {}),
     ...(o.fixCheck ? { fix_check: Object.fromEntries(Object.entries(o.fixCheck).filter(([, v]) => v).map(([k, v]) => [k, path.resolve(v as string)])) as unknown as FixCheckFiles } : {}),
-    ...stampToolProvenance(process.env),
   };
 }
 
@@ -419,7 +413,7 @@ export function planCyberRetry(
   const reader = readerKey('outside-voice', step.name);
   const existing = m.readers.find(x => x.reader === reader);
   if (existing) return existing.quarantined ? null : existing;
-  const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, attempt: _at, superseded_by: _sb, model: _m, cross_family: _cf, read_only: _ro, sent_tree: _st, sent_brief_sha256: _sbs, ...plan } = refused;
+  const { file: _f, sha256: _s, bytes: _b, chunks: _c, findings_sha256: _fs, tree: _t, path: _p, output: _o, error: _e, state_at: _a, quarantined: _q, fetch_audit: _fa, attempt: _at, superseded_by: _sb, model: _m, cross_family: _cf, read_only: _ro, ...plan } = refused;
   const useReadOnly = Boolean(step.read_only && !refused.docs_only);
   const next: PassReader = { ...plan, reader, name: step.name, title: `ship ${m.pass} ${reader}`, state: 'planned', model: { ...step.model }, retry_of: refused.reader, ...(useReadOnly ? { read_only: true as const } : {}) };
   refused.superseded_by = reader;
@@ -434,24 +428,16 @@ export function chunkOf(text: string, index: number): string {
 }
 
 const NEXT_STATE: Record<ReaderState, ReaderState[]> = {
-  planned: [], rendered: ['intent', 'created', 'queued', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['collected', 'failed'], collected: [], failed: [],
+  planned: [], rendered: ['intent', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['collected', 'failed'], collected: [], failed: [],
 };
 
-/** Record one transition: rendered moves directly to created/queued on atomic dispatch (intent kept for legacy manifests), requiring a subagent path with created or queued, never backward. */
-export function markReader(m: Manifest, reader: string, to: ReaderState, extra: { path?: string; output?: string; error?: string; sent_tree?: string; sent_brief_sha256?: string } = {}): PassReader {
+/** Record one transition: intent before create, a subagent path with created or queued, never backward. */
+export function markReader(m: Manifest, reader: string, to: ReaderState, extra: { path?: string; output?: string; error?: string } = {}): PassReader {
   const r = m.readers.find(x => x.reader === reader);
   if (!r) throw new BriefError(`no reader ${reader} in pass ${m.pass}`);
   if (!NEXT_STATE[r.state].includes(to)) throw new BriefError(`${reader} is ${r.state}; it cannot become ${to}`);
   if ((to === 'created' || to === 'queued') && !extra.path && !r.path) throw new BriefError(`${reader} becomes ${to} only with its subagent path`);
-  Object.assign(
-    r,
-    { state: to, state_at: new Date().toISOString() },
-    extra.path ? { path: extra.path } : {},
-    extra.output ? { output: extra.output } : {},
-    extra.error ? { error: extra.error } : {},
-    extra.sent_tree ? { sent_tree: extra.sent_tree } : {},
-    extra.sent_brief_sha256 ? { sent_brief_sha256: extra.sent_brief_sha256 } : {},
-  );
+  Object.assign(r, { state: to, state_at: new Date().toISOString() }, extra.path ? { path: extra.path } : {}, extra.output ? { output: extra.output } : {}, extra.error ? { error: extra.error } : {});
   return r;
 }
 

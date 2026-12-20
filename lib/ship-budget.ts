@@ -590,31 +590,8 @@ export function reviewPaths(cwd: string, env: NodeJS.ProcessEnv): { marker: stri
 
 export function pointMarker(marker: string | undefined, l: Ledger): void {
   if (!marker) return;
-  const retained: string[] = [];
-  try {
-    const st = fs.lstatSync(marker);
-    if (st.isSymbolicLink() || !st.isFile()) throw budgetError('BUDGET_LEDGER_INVALID', `${marker}: budget marker must be a regular file`);
-    const p = JSON.parse(fs.readFileSync(marker, 'utf8')) as { ledger?: unknown; retained?: unknown };
-    if (!p || typeof p !== 'object' || typeof p.ledger !== 'string') throw budgetError('BUDGET_LEDGER_INVALID', `${marker}: malformed budget marker`);
-    const candidates = [p.ledger, ...(Array.isArray(p.retained) ? p.retained.filter((x): x is string => typeof x === 'string') : [])];
-    for (const c of candidates) {
-      if (path.resolve(c) === path.resolve(l.file) || retained.some(r => path.resolve(r) === path.resolve(c))) continue;
-      try {
-        const ex = readLedger(c);
-        if (!ex.closed_at && !ex.superseded_by && ex.cap !== null && ex.mode !== 'observe' && !ex.stopped) retained.push(c);
-      } catch {}
-    }
-  } catch (e: any) { if (e?.code !== 'ENOENT') { if (e instanceof BudgetError) throw e; } }
-  if (l.cap === null || l.mode === 'observe') {
-    if (retained.length > 0) {
-      const next = readLedger(retained[0]!);
-      writePrivate(marker, JSON.stringify({ run: next.run, ledger: next.file, ...(retained.length > 1 ? { retained: retained.slice(1) } : {}) }) + '\n');
-    } else {
-      try { fs.unlinkSync(marker); } catch {}
-    }
-    return;
-  }
-  writePrivate(marker, JSON.stringify({ run: l.run, ledger: l.file, ...(retained.length ? { retained } : {}) }) + '\n');
+  if (l.cap === null || l.mode === 'observe') { try { fs.unlinkSync(marker); } catch {} return; }
+  writePrivate(marker, JSON.stringify({ run: l.run, ledger: l.file }) + '\n');
 }
 
 function activeLedger(marker: string): Ledger | undefined {

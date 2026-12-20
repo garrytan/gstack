@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
-import { ledgerBlockers, mayBeUnavailable, readerKey, verify as verifyReviewLedger } from './review-ledger';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, readJsonl } from './headless-artifacts';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
@@ -334,156 +333,7 @@ export function isCrossChannelReviewToken(token: string | undefined, env: NodeJS
   }
 }
 
-function deriveFromVerifiedManifest(
-  rec: Record<string, any>,
-  env: NodeJS.ProcessEnv,
-  derivedRows: Record<string, any>[] | undefined,
-  manifestPath: string,
-): Record<string, any> {
-  const mfAbs = resolve(manifestPath);
-  const mfDir = dirname(mfAbs);
-  const isRegIn = (filePath: string, dir: string): boolean => {
-    try {
-      const st = lstatSync(filePath);
-      if (st.isSymbolicLink() || !st.isFile()) return false;
-      const dReal = realpathSync(dir), fReal = realpathSync(filePath);
-      return fReal === dReal || fReal.startsWith(dReal + sep);
-    } catch { return false; }
-  };
-  if (!isRegIn(mfAbs, mfDir)) {
-    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `--manifest ${manifestPath} must be a regular non-symlink file`));
-  }
-  let mf: Record<string, any>;
-  try { mf = JSON.parse(readFileSync(mfAbs, 'utf8')); }
-  catch (e: any) { throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `--manifest ${manifestPath}: invalid JSON (${e.message})`)); }
-  if (!record(mf) || mf.version !== 1 || typeof mf.pass !== 'string' || !Array.isArray(mf.readers)) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `--manifest ${manifestPath}: expected pass-manifest v1 with pass and readers`));
-  }
-  const passMatch = /^p([1-9]\d*)(?:-[a-z0-9-]+)?$/i.exec(mf.pass.trim());
-  const passNum = passMatch ? Number(passMatch[1]) : NaN;
-  if (!Number.isInteger(passNum) || passNum < 1) {
-    throw new ReviewLogError('ARTIFACT_SCHEMA', resultLine('review-log', 'ARTIFACT_SCHEMA', `--manifest ${manifestPath}: invalid pass ${JSON.stringify(mf.pass)}`));
-  }
-  const outDir = typeof mf.out === 'string' && mf.out.trim() ? resolve(mf.out) : mfDir;
-  if (!isRegIn(mfAbs, outDir)) {
-    throw new ReviewLogError('ARTIFACT_PATH_ESCAPE', resultLine('review-log', 'ARTIFACT_PATH_ESCAPE', `--manifest ${manifestPath} escapes manifest out directory ${outDir}`));
-  }
-  const ledgerFile = typeof mf.ledger === 'string' && mf.ledger.trim() ? resolve(mf.ledger) : join(outDir, 'review-ledger.jsonl');
-  if (!isRegIn(ledgerFile, outDir)) {
-    throw new ReviewLogError('ARTIFACT_MISSING', resultLine('review-log', 'ARTIFACT_MISSING', `--manifest ${manifestPath}: review ledger ${ledgerFile} missing or escapes out directory`));
-  }
-  const verified = verifyReviewLedger(ledgerFile);
-  if (!verified.clean || verified.briefs === 0 || verified.blocked.length > 0) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} is not verified clean (briefs=${verified.briefs}, blocked=${verified.blocked.length})`));
-  }
-  if (verified.rows.some(r => r.kind === 'BRIEF' && (r.status === 'CANCELLED' || (r.status === 'UNAVAILABLE' && !mayBeUnavailable(r.reader))))) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has cancelled or disallowed unavailable reader`));
-  }
-  const events = readFileSync(ledgerFile, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
-  const latestBrief = new Map<string, string>();
-  for (const r of verified.rows) if (r.kind === 'BRIEF') latestBrief.set(r.reader.replace(/@\d+$/, ''), r.status);
-  const latestRend = new Map<string, Record<string, any>>();
-  for (const ev of events) if (ev?.event === 'rendered' && typeof ev.reader === 'string') latestRend.set(ev.reader, ev);
-  const active = mf.readers.filter((x: any) => record(x) && !x.quarantined && !x.superseded_by && x.stage !== 'voices' && !x.prompt_file);
-  if (!active.length) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `--manifest ${manifestPath} has zero active readers`));
-  }
-  const liveTree = (env.GSTACK_STAMP_WTREE || env.GSTACK_STAMP_TREE || '').trim().toLowerCase();
-  const boundTree = typeof mf.bound_tree === 'string' && mf.bound_tree ? mf.bound_tree.trim().toLowerCase() : '';
-  if (boundTree && liveTree && boundTree !== liveTree) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `--manifest ${manifestPath} bound_tree ${boundTree.slice(0, 12)} disagrees with current tree ${liveTree.slice(0, 12)}`));
-  }
-  let matched = 0;
-  for (const x of active) {
-    if (x.state !== 'collected') {
-      throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `reader ${String(x.reader ?? x.role)} is ${String(x.state ?? 'unknown')}, not collected`));
-    }
-    const key = typeof x.reader === 'string' && x.reader ? x.reader : readerKey(String(x.role ?? ''), typeof x.name === 'string' ? x.name : undefined, x.slice);
-    const st = latestBrief.get(key) ?? (typeof x.role === 'string' ? latestBrief.get(x.role) : undefined);
-    if (st === 'MATCH') matched += 1;
-    else if (!(st === 'UNAVAILABLE' && (mayBeUnavailable(key) || x.role === 'outside-voice'))) {
-      throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `reader ${key} ledger status is ${st ?? 'missing'}`));
-    }
-    const rend = latestRend.get(key);
-    if (!rend || (typeof x.sha256 === 'string' && x.sha256 && rend.sha256 !== x.sha256)) {
-      throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `reader ${key} rendered sha256 disagrees with manifest`));
-    }
-  }
-  if (matched === 0) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `--manifest ${manifestPath}: zero readers matched in ledger`));
-  }
-  let lastJudgeIdx = -1;
-  for (let i = events.length - 1; i >= 0; i -= 1) if (events[i]?.event === 'judge') { lastJudgeIdx = i; break; }
-  const lastJudge = lastJudgeIdx >= 0 ? events[lastJudgeIdx] : undefined;
-  if (!lastJudge || lastJudge.ok !== true || events.slice(lastJudgeIdx + 1).some((e: any) => e?.event === 'output')) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has no current verified judge event`));
-  }
-  const openBlockers = ledgerBlockers(ledgerFile);
-  const rows = derivedRows ?? (Array.isArray(rec.findings) ? rec.findings : []);
-  const matchedLedgerRows = new Set<unknown>();
-  if (openBlockers.length > 0) {
-    const rowMatchesBlocker = (r: Record<string, unknown>, b: (typeof openBlockers)[number]): boolean => {
-      for (const k of ['ledger_id', 'id']) {
-        const v = typeof r[k] === 'string' ? r[k].trim() : '';
-        if (v && (v === b.id || v === `${mf.pass}/${b.id}` || (b.key && v === b.key))) return true;
-      }
-      if (!b.locus) return false;
-      const bLocus = b.locus.replace(/^\.\//, '').toLowerCase();
-      if (typeof r.fingerprint === 'string' && r.fingerprint.trim()) {
-        const fp = r.fingerprint.trim().toLowerCase();
-        if (fp === bLocus) return true;
-        const m = /^(.+?:\d+)(?::|$)/.exec(fp);
-        if (m && m[1]!.replace(/^\.\//, '') === bLocus) return true;
-      }
-      if (typeof r.path === 'string' && r.path.trim() && typeof r.line === 'number') {
-        if (`${r.path.trim().replace(/^\.\//, '')}:${r.line}`.toLowerCase() === bLocus) return true;
-      }
-      return false;
-    };
-    const missing = openBlockers.filter(b => {
-      let matched = false;
-      for (const r of rows) {
-        if (record(r) && rowMatchesBlocker(r, b)) { matched = true; matchedLedgerRows.add(r); }
-      }
-      return !matched;
-    });
-    if (missing.length > 0) {
-      throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch ledger ${ledgerFile} has ${missing.length} unaccounted open blocker(s): ${missing.map(b => b.id).join(', ')}`));
-    }
-  }
-  const hasRejectedCrit = rows.some((r: any) => record(r) && String(r.disposition ?? '').toLowerCase() === 'rejected' && (r.blocking === true || matchedLedgerRows.has(r) || isCriticalFinding(r)));
-  if (hasRejectedCrit) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', 'cannot reject a CRITICAL or blocking finding via disposition:"rejected" without an owner ruling'));
-  }
-  const hasFixed = rows.some((r: any) => record(r) && ['fixed', 'auto-fixed', 'closed', 'resolved'].includes(String(r.action ?? r.disposition ?? r.status ?? '').toLowerCase()));
-  if (hasFixed && boundTree && liveTree && boundTree === liveTree) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `cannot mark findings fixed on unchanged tree ${boundTree.slice(0, 12)}`));
-  }
-  const hasOpen = rows.some((r: any) => !record(r) || isOpenFinding(matchedLedgerRows.has(r) ? { ...r, blocking: true } : r));
-  const out = { ...rec };
-  if (typeof out.skill !== 'string' || !out.skill.trim()) out.skill = 'review';
-  const derivedMeta: Record<string, unknown> = {
-    via: typeof mf.via === 'string' && mf.via.trim() ? mf.via.trim() : 'ship',
-    pass: passNum,
-    review_scope: typeof mf.review_scope === 'string' && ['frozen', 'diff-plus-blocking', 'all'].includes(mf.review_scope) ? mf.review_scope : 'frozen',
-    completed: true,
-    converged: !hasOpen && !hasFixed,
-  };
-  const conflicts: string[] = [];
-  for (const [k, val] of Object.entries(derivedMeta)) {
-    if (out[k] !== undefined && out[k] !== val) conflicts.push(`${k} claimed=${JSON.stringify(out[k])} verified=${JSON.stringify(val)}`);
-    else out[k] = val;
-  }
-  const expectedStatus = derivedRows ? (hasOpen ? 'issues_open' : 'clean') : ((hasOpen || hasFixed) ? 'issues_found' : 'clean');
-  if (out.status !== undefined && out.status !== expectedStatus) conflicts.push(`status claimed=${JSON.stringify(out.status)} verified=${JSON.stringify(expectedStatus)}`);
-  else if (out.status === undefined) out.status = expectedStatus;
-  if (conflicts.length) {
-    throw new ReviewLogError('REVIEW_STATUS_MISMATCH', resultLine('review-log', 'REVIEW_STATUS_MISMATCH', `dispatch manifest disagrees with claimed metadata: ${conflicts.join('; ')}`));
-  }
-  return out;
-}
-
-export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string, manifestPath?: string): Record<string, any> {
+export function bindReview(rec: Record<string, any>, token: string, env = process.env, findingsPath?: string): Record<string, any> {
   if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
     throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
   }
@@ -496,8 +346,6 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   // is consumed below: a rejected row must leave the token for the retry.
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
-  const effManifest = manifestPath ?? (env.GSTACK_REVIEW_MANIFEST || undefined);
-  if (effManifest) rec = deriveFromVerifiedManifest(rec, env, derived?.rows, effManifest);
   validateFindingLedgerIds(rec.findings, rec);
   validateShipRow(rec, derived?.rows);
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
@@ -681,37 +529,16 @@ export function withCollectedFindings(rows: Record<string, any>[]): void {
   for (const rec of rows) {
     delete rec.findings_from;
     delete rec.findings_unread;
-    if (rec.status_source !== 'derived' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
-    const emptyDerivedClean = rec.status === 'clean' && Number(rec.findings_total ?? 0) === 0 && Number(rec.findings_open ?? 0) === 0;
-    const hasExpectedSha = Object.prototype.hasOwnProperty.call(rec, 'findings_sha256') && rec.findings_sha256 !== undefined;
-    let rawBuf: Buffer;
-    try {
-      const st = lstatSync(rec.findings_file);
-      if (st.isSymbolicLink() || !st.isFile()) { rec.findings_unread = `its findings file ${rec.findings_file} must be a regular non-symlink file`; continue; }
-      rawBuf = readFileSync(rec.findings_file);
-    } catch (e: any) {
-      if (emptyDerivedClean && !hasExpectedSha && e?.code === 'ENOENT') continue;
-      rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`;
-      continue;
-    }
+    if (rec.status_source !== 'derived' || rec.status === 'clean' || typeof rec.findings_file !== 'string' || !listsNone(rec)) continue;
     let read;
     try { read = readJsonl(rec.findings_file); }
     catch (e: any) { rec.findings_unread = `its findings file ${rec.findings_file} is unreadable (${e.code ?? e.message})`; continue; }
     stampGateFindings(read.rows, 'unattended');
     const derived: Record<string, any> = deriveReviewStatus(read.rows);
-    const mismatch = emptyDerivedClean
-      ? ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== undefined && rec[key] !== derived[key])
-      : ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key]);
-    if (read.errors.length || mismatch || (emptyDerivedClean && read.rows.length > 0)) {
+    if (read.errors.length || ([...DERIVED_KEYS, 'findings_total', 'findings_open'] as const).some(key => rec[key] !== derived[key])) {
       rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (${read.errors.length ? 'malformed' : `${derived.findings_open} open of ${derived.findings_total} now, ${rec.findings_open} of ${rec.findings_total} logged`})`;
       continue;
     }
-    if (rec.status === 'clean' && hasExpectedSha) {
-      const exp = typeof rec.findings_sha256 === 'string' ? rec.findings_sha256.trim().toLowerCase() : '';
-      const act = createHash('sha256').update(rawBuf).digest('hex');
-      if (!/^[0-9a-f]{64}$/.test(exp) || act !== exp) { rec.findings_unread = `its findings file ${rec.findings_file} no longer holds what the row recorded (sha256 mismatch)`; continue; }
-    }
-    if (rec.status === 'clean') continue;
     rec.findings = read.rows;
     rec.findings_from = rec.findings_file;
   }
@@ -787,9 +614,6 @@ export function reviewFreshness(rec: Record<string, any>, currentWtree: string, 
   if ((binding?.state !== 'verified' && !ruledStop) || rec.completed !== true || (rec.converged !== true && !ruledStop) ||
       !wtree || binding.start_wtree !== wtree || binding.end_wtree !== wtree) {
     return { status: 'UNVERIFIED', reason: 'missing start capture or incomplete/nonconverged pass' };
-  }
-  if (rec.findings_unread) {
-    return { status: 'UNVERIFIED', reason: `review findings unreadable or tampered: ${rec.findings_unread}` };
   }
   let merged: string | undefined;
   if (!currentWtree || currentWtree === 'unknown' || wtree !== currentWtree) {

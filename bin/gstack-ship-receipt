@@ -644,8 +644,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         }
       }
     }
-    const writeRunArg = flag(rest, '--run');
-    const allowLegacyNewRunAncestorStop = writeRunArg && reviewLoop && reviewLoop.passes >= 1 && reviewLoop.blocking_found === 0 && !(reviewLoop.open?.length) && flag(rest, '--review-stages') === undefined && flag(rest, '--review-ledger') === undefined && flag(rest, '--review-manifest') === undefined ? { run: writeRunArg } : undefined;
     const stopCheckBase = {
       ...(liveBranchForStop ? { branch: liveBranchForStop } : {}),
       requireBranch: liveHasHeadRefName,
@@ -658,7 +656,6 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       productPatchId: product.product_patch_id ?? 'none',
       excluded: review.exclude.state === 'active' ? review.exclude.excluded : undefined,
       scoped: scoped?.ok ? scoped.review.paths : undefined,
-      ...(allowLegacyNewRunAncestorStop ? { allowLegacyNewRunAncestorStop } : {}),
     };
     const capStop = unresolvedCapStopAt(repoRoot, process.env, { ...stopCheckBase, body: bodyText });
     if (capStop.blocked) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${capStop.reason}; nothing written`) + '\n'); return EXIT.refused; }
@@ -2498,6 +2495,14 @@ function cmdVerify(rest: string[], json: boolean): number {
     process.stderr.write('gstack-ship-receipt verify: pass --pr <n> or --body <file>, not both\n');
     return EXIT.usage;
   }
+  let explicitHead: string | undefined;
+  if (headArg !== undefined) {
+    if (!/^[0-9a-f]{12,64}$/i.test(headArg.trim())) {
+      process.stderr.write(`gstack-ship-receipt verify: --head must be a 12-64 hex commit SHA\n`);
+      return EXIT.usage;
+    }
+    explicitHead = headArg.trim().toLowerCase();
+  }
   let body: string;
   let requestedPr: number | undefined;
   let liveHead: string | undefined;
@@ -2508,13 +2513,7 @@ function cmdVerify(rest: string[], json: boolean): number {
       process.stderr.write(`gstack-ship-receipt verify: ${bodyFile} is unreadable (${e?.message?.split('\n')[0] ?? String(e)}); fix: pass a readable --body file\n`);
       return EXIT.fail;
     }
-    if (headArg !== undefined) {
-      if (!/^[0-9a-f]{12,64}$/i.test(headArg.trim())) {
-        process.stderr.write(`gstack-ship-receipt verify: --head must be a 12-64 hex commit SHA\n`);
-        return EXIT.usage;
-      }
-      liveHead = headArg.trim().toLowerCase();
-    }
+    if (explicitHead !== undefined) liveHead = explicitHead;
   } else if (prArg !== undefined && /^[1-9]\d*$/.test(prArg)) {
     requestedPr = Number(prArg);
     const repo = flag(rest, '--repo');
@@ -2567,9 +2566,18 @@ function cmdVerify(rest: string[], json: boolean): number {
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];
+  const shaMatch = (a: string, b: string) => Boolean(a && b) && (a === b || (a.length >= 12 && b.startsWith(a)) || (b.length >= 12 && a.startsWith(b)));
+  if (requestedPr !== undefined && explicitHead !== undefined && liveHead !== undefined && !shaMatch(explicitHead, liveHead)) {
+    liveHeadMismatch.push({
+      field: 'head',
+      expected: explicitHead,
+      actual: liveHead,
+      reason: `PR #${requestedPr} live head (${liveHead.slice(0, 12)}) does not match --head (${explicitHead.slice(0, 12)})`,
+    });
+  }
   if (liveHead !== undefined) {
-    const recHead = typeof receiptObj.head === 'string' ? receiptObj.head.toLowerCase() : '';
-    const matchesLive = recHead === liveHead || (recHead.length >= 12 && liveHead.startsWith(recHead));
+    const recHead = typeof receiptObj.head === 'string' ? receiptObj.head.trim().toLowerCase() : '';
+    const matchesLive = shaMatch(recHead, liveHead);
     if (!matchesLive) {
       liveHeadMismatch.push({
         field: 'head',

@@ -634,13 +634,23 @@ export interface DerivedReviewStatus {
   status: 'clean' | 'issues_open'; unresolved: number; issues_found: number; critical_gaps: number;
   findings_total: number; findings_open: number; findings_resolved: number;
 }
-export function ciBindingProblem(ci: unknown): string | undefined {
+export function ciBindingProblem(ci: unknown, binding?: { head?: unknown; head_tree?: unknown }): string | undefined {
   if (ci === undefined || ci === null) return undefined;
   if (typeof ci !== 'object' || Array.isArray(ci)) return 'ci must be an object';
   const rec = ci as Record<string, unknown>;
   const SHA = /^[0-9a-fA-F]{40,64}$/;
   if (rec.tree !== undefined && (typeof rec.tree !== 'string' || !SHA.test(rec.tree.trim()))) return 'ci.tree must be a 40-64 hex SHA';
   if (rec.head !== undefined && (typeof rec.head !== 'string' || !SHA.test(rec.head.trim()))) return 'ci.head must be a 40-64 hex SHA';
+  if (typeof rec.head === 'string' && typeof binding?.head === 'string' && binding.head.trim()) {
+    const ch = rec.head.trim().toLowerCase(), rh = binding.head.trim().toLowerCase();
+    if (!(ch === rh || (rh.length >= 12 && ch.startsWith(rh)) || (ch.length >= 12 && rh.startsWith(ch)))) {
+      return `ci.head (${ch.slice(0, 12)}) does not match receipt.head (${rh.slice(0, 12)})`;
+    }
+  }
+  if (typeof rec.tree === 'string' && typeof binding?.head_tree === 'string' && binding.head_tree.trim()) {
+    const ct = rec.tree.trim().toLowerCase(), rt = binding.head_tree.trim().toLowerCase();
+    if (ct !== rt) return `ci.tree (${ct.slice(0, 12)}) does not match receipt.head_tree (${rt.slice(0, 12)})`;
+  }
   for (const k of ['passed', 'failed', 'fail', 'skipped', 'pending'] as const) {
     if (rec[k] !== undefined && (typeof rec[k] !== 'number' || !Number.isInteger(rec[k]) || (rec[k] as number) < 0)) return `ci.${k} must be a non-negative integer`;
   }
