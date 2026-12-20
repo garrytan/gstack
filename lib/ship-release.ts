@@ -532,7 +532,7 @@ async function finishStages(argv: readonly string[], cwd: string): Promise<Repor
   const base = flag('--base')!;
   const r = new Report();
   const list = lanes(argv) as { label: string; command: string }[];
-  if (flag('--review-loop-exception') !== undefined) return r.stop('--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an edit after the review bound is behavior, so keep it and run /gstack-ship again, or the lane\'s Captain rules it a note (docs/ship-policy.md#ruled-edits)');
+  if (has('--review-loop-exception') || argv.some(a => a.startsWith('--review-loop-exception='))) return r.stop('--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an edit after the review bound is behavior, so route it to the lane\'s Captain to rule as a note or park (docs/ship-policy.md#ruled-edits)');
   const policy = shipPolicy(cwd, base);
   if (!commitRelease(cwd, releasePaths(policy, cwd, 'HEAD', base), flag('--trailer'), r)) return r;
   for (const cmd of all('--build')) {

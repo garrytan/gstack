@@ -1828,8 +1828,6 @@
     "test/telemetry.test.ts": 10369,
     "test/template-context-parity.test.ts": 15,
     "test/terse-build.test.ts": 19,
-    "test/test-changes-report.test.ts": 784,
-    "test/test-changes-workflow-safety.test.ts": 14,
     "test/test-fixture-root.test.ts": 434,
     "test/test-free-shards-capture.test.ts": 1248,
     "test/test-free-shards-files-from.test.ts": 139,

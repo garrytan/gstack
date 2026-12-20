@@ -1,1 +1,1 @@
-{"blob":"5c9061f8b4cd8e1d9e31fcd4b9274ceea3677446","since":10,"nonBehavioral":"Remove retired workflows from FREE_ONLY_PR_FILES"}
+{"blob":"8ce877576ea956c8b16ae92598b190a16ea05d45","since":10,"nonBehavioral":"Remove retired workflow entry from FREE_ONLY_PR_FILES; no eval selection or verdict can change"}
