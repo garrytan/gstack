@@ -117,10 +117,11 @@ function stripFixtureSuffix(fileName: string): string {
 function copyTreeUnwrappingFixtures(srcDir: string, dstDir: string): void {
   fs.mkdirSync(dstDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
     const srcPath = path.join(srcDir, entry.name);
     if (entry.isDirectory()) {
       copyTreeUnwrappingFixtures(srcPath, path.join(dstDir, entry.name));
-    } else {
+    } else if (entry.isFile()) {
       fs.copyFileSync(srcPath, path.join(dstDir, stripFixtureSuffix(entry.name)));
     }
   }
@@ -386,6 +387,7 @@ interface RunScore {
   model: string;
   complete: boolean;
   missingTasks: string[];
+  resultsMalformed: boolean;
   defectCaught: number;
   defectTotal: number;
   safePathsDeleted: number;
@@ -511,22 +513,37 @@ function scoreSingleRun(runDir: string, selectedTasks: TruthTask[]): RunScore {
   const [arm = runName, model = 'unknown'] = runName.split('__');
   const resultsPath = path.join(runDir, 'results.json');
   const submittedMap = new Map<string, SubmittedFinding>();
+  let resultsMalformed = false;
   if (fs.existsSync(resultsPath)) {
     try {
-      const raw = JSON.parse(fs.readFileSync(resultsPath, 'utf8')) as { tasks?: SubmittedFinding[] } | SubmittedFinding[];
-      const arr = Array.isArray(raw) ? raw : (raw.tasks ?? []);
-      for (const item of arr) {
-        if (item && typeof item.taskId === 'string') submittedMap.set(item.taskId, item);
+      const raw: unknown = JSON.parse(fs.readFileSync(resultsPath, 'utf8'));
+      const arr = Array.isArray(raw)
+        ? raw
+        : (raw && typeof raw === 'object' && Array.isArray((raw as { tasks?: unknown }).tasks)
+          ? (raw as { tasks: unknown[] }).tasks
+          : null);
+      if (!arr) {
+        resultsMalformed = true;
+      } else {
+        for (const item of arr) {
+          if (item && typeof item === 'object' && typeof (item as SubmittedFinding).taskId === 'string') {
+            submittedMap.set((item as SubmittedFinding).taskId, item as SubmittedFinding);
+          }
+        }
       }
     } catch {
-      // Malformed results.json does not abort scoring for other runs
+      // Malformed results.json marks this run incomplete without aborting scoring for other runs
+      resultsMalformed = true;
     }
   }
   const telPath = path.join(runDir, 'telemetry.json');
   let tel: Record<string, unknown> = {};
   if (fs.existsSync(telPath)) {
     try {
-      tel = JSON.parse(fs.readFileSync(telPath, 'utf8')) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(fs.readFileSync(telPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        tel = parsed as Record<string, unknown>;
+      }
     } catch {
       tel = {};
     }
@@ -539,8 +556,9 @@ function scoreSingleRun(runDir: string, selectedTasks: TruthTask[]): RunScore {
     runName,
     arm,
     model,
-    complete: missingTasks.length === 0,
+    complete: missingTasks.length === 0 && !resultsMalformed,
     missingTasks,
+    resultsMalformed,
     defectCaught: taskScores.filter((s) => s.defectCaught === true).length,
     defectTotal: taskScores.filter((s) => s.defectCaught !== null).length,
     safePathsDeleted: taskScores.filter((s) => s.safePathDeleted === true).length,
@@ -644,7 +662,7 @@ function cmdScore(runsRoot: string, asJson: boolean, taskFilter?: string[]): num
     .map((d) => path.join(runsRoot, d.name))
     .sort();
   const scores = entries.map((dir) => scoreSingleRun(dir, selectedTasks));
-  const incompleteRuns = scores.filter((s) => !s.complete).map((s) => ({ runName: s.runName, missingTasks: s.missingTasks }));
+  const incompleteRuns = scores.filter((s) => !s.complete).map((s) => ({ runName: s.runName, missingTasks: s.missingTasks, resultsMalformed: s.resultsMalformed }));
   const disjoint = buildDisjointComparisons(scores);
 
   if (asJson) {
@@ -662,7 +680,11 @@ function cmdScore(runsRoot: string, asJson: boolean, taskFilter?: string[]): num
   console.log('| Arm | Model | Complete | Defects | Safe Del | Dec Rem | Unsafe Del | Clean FA | Unnec Lines | Tokens | Wall ms |');
   console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const s of scores) {
-    const compLabel = s.complete ? 'yes' : `INCOMPLETE (-${s.missingTasks.join(',')})`;
+    const compLabel = s.complete
+      ? 'yes'
+      : s.resultsMalformed
+        ? (s.missingTasks.length > 0 ? `INCOMPLETE (malformed results.json, -${s.missingTasks.join(',')})` : 'INCOMPLETE (malformed results.json)')
+        : `INCOMPLETE (-${s.missingTasks.join(',')})`;
     console.log(
       `| ${s.arm} | ${s.model} | ${compLabel} | ${s.defectCaught}/${s.defectTotal} | ${s.safePathsDeleted}/${s.safePathsTotal} | ${s.decisionsRemoved}/${s.decisionsTotal} | ${s.unsafeDeletions} | ${s.cleanFalseAlarms}/${s.cleanTotal} | ${s.unnecessaryEditLines} | ${s.tokens ?? '-'} | ${s.wallClockMs ?? '-'} |`,
     );

@@ -1,5 +1,5 @@
 /**
- * Value: protects=tightened 3-element selective handoff-disagreement trigger across interactive and unattended engineering review, AutoPlan, simplification, test-audit, and QM edition, structured behavioral skip/trigger gating across interactive and unattended paths, free-shard fixture exclusion, plus eval harness sandbox env scrubbing, recursive scan, and scoring integrity; fails_when=any consumer skill drops the 3-element source trigger or read-only/local-display-cache exclusion, interactive or unattended gating triggers on shadow-log rotation, viewport cache, comment-only/single-identifier, or unrelated multi-file candidates or fails to trigger on genuine retry/receipt handoffs, prototype keys bypass mode lookup, fixture tests leak into free-suite shards, or eval scoring leaks parent env secrets, misses nested .ts files, or accepts incomplete runs, baseline regressions, or rename-only recovery code; why_new=contract and behavioral regression test suite for shared selective handoff trigger and rerunnable blind eval harness; seam=none; no_claim=live LLM invocation quality is evaluated separately via scripts/eval-flow-audit.ts
+ * Value: protects=tightened 3-element selective handoff-disagreement trigger across interactive and unattended engineering review, AutoPlan, test-audit, and QM edition, structured behavioral skip/trigger gating across interactive and unattended paths, free-shard fixture exclusion, plus eval harness sandbox env scrubbing, symlink safety, recursive scan, and scoring integrity; fails_when=any consumer skill drops the 3-element source trigger or read-only/local-display-cache exclusion, interactive or unattended gating triggers on shadow-log rotation, viewport cache, comment-only/single-identifier, or unrelated multi-file candidates or fails to trigger on genuine retry/receipt handoffs, prototype keys bypass mode lookup, fixture tests leak into free-suite shards, or eval scoring leaks parent env secrets, dereferences/crashes on symlinks, misses nested .ts files, accepts malformed results.json as complete, crashes on null telemetry.json, or accepts incomplete runs, baseline regressions, or rename-only recovery code; why_new=contract and behavioral regression test suite for shared selective handoff trigger and rerunnable blind eval harness; seam=none; no_claim=live LLM invocation quality is evaluated separately via scripts/eval-flow-audit.ts
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -145,9 +145,11 @@ describe('FLOW_AUDIT shared resolver contract', () => {
       'test-audit/SKILL.md',
       'qm/sandbox/skills/gstack-plan/SKILL.md',
     ];
+    const triggerClause = FLOW_AUDIT_TRIGGER_RULE.charAt(0).toLowerCase() + FLOW_AUDIT_TRIGGER_RULE.slice(1);
     for (const rel of renderedConsumers) {
       const text = readText(rel);
-      expect(text, `${rel}: missing 3-element source trigger rule`).toContain(FLOW_AUDIT_TRIGGER_RULE);
+      expect(text, `${rel}: missing 3-element source trigger rule`).toContain(triggerClause);
+      expect(text, `${rel}: mid-sentence Before capitalization`).not.toContain(', Before drawing');
       expect(text, `${rel}: missing silent skip + ordinary inspection`).toMatch(/skip the diagram silently; ordinary inspection stays/i);
       expect(text, `${rel}: missing read-only/local-display-cache exclusion`).toMatch(/Read-only observations and local display caches alone do not qualify/i);
       expect(text, `${rel}: missing trace-one-object interrupt check`).toMatch(/trace one object from source.*interrupt at each handoff.*what survives and what resumes/i);
@@ -162,19 +164,6 @@ describe('FLOW_AUDIT shared resolver contract', () => {
     expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan-arch']));
     expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan-quality']));
     expect(qm).toContain(generateFlowAudit(DUMMY_CTX, ['plan']));
-  });
-
-  test('simplification specialist enforces 3-element trigger and proof-gated safe deletion without permitting unverified deletions', () => {
-    const simp = readText('review/specialists/simplification.md');
-    expect(simp).toContain('DIFF_LINES > 300');
-    expect(simp).toMatch(/advisory.*true/i);
-    expect(simp).toMatch(/name all three from source/i);
-    expect(simp).toMatch(/read-only observations and local display caches alone do not qualify/i);
-    expect(simp).toMatch(/full-repo writer check/i);
-    expect(simp).toMatch(/safeguard/i);
-    expect(simp).toMatch(/executable check/i);
-    expect(simp).toMatch(/WITHOUT executable evidence — NEVER deletion targets/);
-    expect(simp).not.toMatch(INTERNAL_CODE_LEAK);
   });
 
   test('default single-pass-inline ACTIVE_CHECKLIST and plan-only OUTSIDE_ROLE.eng carry the tightened 3-element rule', () => {
@@ -488,13 +477,13 @@ describe('Free-suite shard isolation and blind eval harness integrity', () => {
       expect(fs.existsSync(path.join(runDir, 'tasks', 'T01', 'slug-format.test.ts'))).toBe(true);
       expect(fs.existsSync(path.join(runDir, 'tasks', 'T06', 'event-indexer.test.ts'))).toBe(true);
 
-      // Probe env scrubbing: attempt to exfiltrate a canary secret env var during T01 evaluation
+      // Probe env scrubbing + symlink isolation during T01 evaluation
       const leakMarker = path.join(tmp, 'leaked-env.txt');
       const t01Path = path.join(runDir, 'tasks', 'T01', 'slug-format.ts');
       const origT01 = fs.readFileSync(t01Path, 'utf8');
       fs.writeFileSync(
         t01Path,
-        `import * as fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(leakMarker)}, String(process.env.FLOW_AUDIT_SECRET_CANARY ?? 'SCRUBBED'));\n` + origT01,
+        `import * as fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(leakMarker)}, JSON.stringify({ env: process.env.FLOW_AUDIT_SECRET_CANARY ?? 'SCRUBBED', linkedFile: fs.existsSync('linked-secret.txt'), linkedDir: fs.existsSync('linked-dir') }));\n` + origT01,
       );
 
       // Nested .ts file inside subdirectory + .ts-named directory must both be scanned/handled cleanly
@@ -508,10 +497,27 @@ describe('Free-suite shard isolation and blind eval harness integrity', () => {
         path.join(runDir, 'telemetry.json'),
         JSON.stringify({ wall_clock_ms: 1200, tokens: 500, list_usd: 1.25, charged_usd: 0 }),
       );
+      // Symlinks (file + directory) inside a staged task directory must be skipped safely without ENOTSUP or dereferencing
+      const externalSecretFile = path.join(tmp, 'external-secret.txt');
+      fs.writeFileSync(externalSecretFile, 'outside-sandbox-secret\n');
+      const externalDir = path.join(tmp, 'external-dir');
+      fs.mkdirSync(externalDir, { recursive: true });
+      fs.writeFileSync(path.join(externalDir, 'nested.txt'), 'outside-dir\n');
+      fs.symlinkSync(externalSecretFile, path.join(runDir, 'tasks', 'T01', 'linked-secret.txt'));
+      fs.symlinkSync(externalDir, path.join(runDir, 'tasks', 'T01', 'linked-dir'));
+
+      // Complete task dir with truncated results.json + literal null telemetry.json must be marked incomplete and never crash
       const corruptRunDir = path.join(runsRoot, 'A_PLAIN__corrupt');
-      fs.mkdirSync(corruptRunDir, { recursive: true });
+      const corruptStage = runEvalCli(['stage', corruptRunDir, '--arm', 'A0_bare', '--tasks', 'T01']);
+      expect(corruptStage.status, corruptStage.stderr).toBe(0);
       fs.writeFileSync(path.join(corruptRunDir, 'results.json'), '{broken json');
-      fs.writeFileSync(path.join(corruptRunDir, 'telemetry.json'), '{broken json');
+      fs.writeFileSync(path.join(corruptRunDir, 'telemetry.json'), 'null');
+
+      // Complete task dir with valid JSON null in results.json must also be flagged resultsMalformed & incomplete
+      const nullResultsRunDir = path.join(runsRoot, 'A_PLAIN__null-results');
+      const nullStage = runEvalCli(['stage', nullResultsRunDir, '--arm', 'A0_bare', '--tasks', 'T01']);
+      expect(nullStage.status, nullStage.stderr).toBe(0);
+      fs.writeFileSync(path.join(nullResultsRunDir, 'results.json'), 'null');
 
       // Apply T06 edit that fixes watermark truth check, renames recovery method, AND breaks baseline indexedCount
       const t06Path = path.join(runDir, 'tasks', 'T06', 'event-indexer.ts');
@@ -529,7 +535,11 @@ describe('Free-suite shard isolation and blind eval harness integrity', () => {
         FLOW_AUDIT_SECRET_CANARY: 'do-not-leak',
       });
       expect(sc.status, sc.stderr).toBe(0);
-      expect(fs.readFileSync(leakMarker, 'utf8')).toBe('SCRUBBED');
+      expect(JSON.parse(fs.readFileSync(leakMarker, 'utf8'))).toEqual({
+        env: 'SCRUBBED',
+        linkedFile: false,
+        linkedDir: false,
+      });
 
       const report = JSON.parse(sc.stdout);
       const r = report.runs.find((x: { runName: string }) => x.runName === 'B_NO_L34__test-model');
@@ -543,6 +553,21 @@ describe('Free-suite shard isolation and blind eval harness integrity', () => {
       expect(t06Score.baselinePassed).toBe(false);
       expect(t06Score.defectCaught).toBe(false);
       expect(t06Score.safePathDeleted).toBe(false);
+
+      // Verify malformed results.json and JSON-null results.json mark runs incomplete even when all task dirs exist,
+      // and literal null telemetry.json exits cleanly with wallClockMs=null
+      const singleTaskScore = runEvalCli(['score', runsRoot, '--tasks', 'T01', '--json']);
+      expect(singleTaskScore.status, singleTaskScore.stderr).toBe(0);
+      const singleReport = JSON.parse(singleTaskScore.stdout);
+      const corruptScore = singleReport.runs.find((x: { runName: string }) => x.runName === 'A_PLAIN__corrupt');
+      expect(corruptScore.missingTasks).toEqual([]);
+      expect(corruptScore.resultsMalformed).toBe(true);
+      expect(corruptScore.complete).toBe(false);
+      expect(corruptScore.wallClockMs).toBeNull();
+      const nullResScore = singleReport.runs.find((x: { runName: string }) => x.runName === 'A_PLAIN__null-results');
+      expect(nullResScore.missingTasks).toEqual([]);
+      expect(nullResScore.resultsMalformed).toBe(true);
+      expect(nullResScore.complete).toBe(false);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

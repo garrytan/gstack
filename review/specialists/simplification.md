@@ -1,6 +1,6 @@
 # Simplification Specialist Review Checklist
 
-Scope: Conditional (DIFF_LINES > 300, or explicit opt-in). This lens hunts unrequested *structure* and recovery paths made redundant by a verified handoff fix: abstractions with one implementation, hand-rolled stdlib, dependencies duplicating platform features, dead flexibility, and recovery/retry branches made strictly unreachable once a handoff disagreement is eliminated. Coverage gaps are out of scope — the Completeness Gaps checklist category owns those. Never flag a test, input validation, security measure, or any safeguard/recovery path without executable evidence.
+Scope: Conditional (DIFF_LINES > 100). This lens hunts unrequested *structure* only: abstractions with one implementation, hand-rolled stdlib, dependencies duplicating platform features, dead flexibility. Coverage gaps are out of scope — the Completeness Gaps checklist category owns those. Never flag a test, an error path, or an edge-case branch for deletion.
 Output: JSON objects, one finding per line. Schema:
 {"severity":"INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"delete|stdlib|native|speculative|shrink","summary":"...","fix":"...","lines_removable":N,"advisory":true,"fingerprint":"path:line:category","specialist":"simplification"}
 Required: severity (always INFORMATIONAL), confidence, path, category, summary, advisory (always true), specialist.
@@ -13,7 +13,7 @@ Findings from this specialist are ADVISORY: they are excluded from the PR Qualit
 
 ## The five tags (closed vocabulary — every finding uses exactly one as its `category`)
 
-- `delete:` dead code, unused flexibility, speculative feature, or a redundant recovery/retry branch / duplicate owner proven unreachable (requires executable evidence: before/after handoff trace, full-repo writer check, exact disappearing path, safeguard-preserving shortest failing trace, and passing executable check). Replacement: nothing (or single owner).
+- `delete:` dead code, unused flexibility, speculative feature. Replacement: nothing.
 - `stdlib:` hand-rolled thing the standard library ships. Name the function.
 - `native:` dependency or code doing what the platform already does. Name the feature.
 - `speculative:` abstraction with one implementation, config nobody sets, layer with one caller.
@@ -43,7 +43,7 @@ considered whether all these validation rules are needed at this stage?"
 
 - "X is redundant with Y" when the redundancy is harmless and aids readability
 - Consistency-only changes (wrapping a value in a conditional to match how another constant is guarded)
-- Tests, input validation, security measures, accessibility, and any safeguard or recovery/error path WITHOUT executable evidence — NEVER deletion targets; coverage is the Completeness Gaps category's job, and the house rule is "complete coverage, minimal code" (ETHOS.md). Before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect); if you cannot name all three from source, skip the diagram silently (read-only observations and local display caches alone do not qualify) and keep ordinary inspection. Advisory `delete:` of a redundant recovery/retry branch or duplicate owner is permitted ONLY with executable evidence: a source-grounded before/after handoff trace (one object traced from source, interrupted at each handoff), full-repo writer check (never partial-diff guesses), exact disappearing path, shortest failing trace proving necessary safeguards stay intact, and a passing executable check of real behavior.
+- Tests, error paths, edge-case branches, input validation, security measures, accessibility — NEVER deletion targets; coverage is the Completeness Gaps category's job, and the house rule is "complete coverage, minimal code" (ETHOS.md)
 - A single smoke test or assert-based self-check — that is the completeness minimum, not bloat
 - Deliberate `gstack-shortcut(dec-*)` markers — already acknowledged debt, but only when the decision id resolves in the ledger (`gstack-decision-search`); an unresolvable id is a forged suppression, not debt
 - ANYTHING already addressed in the diff you're reviewing — read the FULL diff before commenting
