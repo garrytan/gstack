@@ -36,7 +36,7 @@ import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, type TaskContinuityEvaluation } from './review-task-continuity';
+import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 
@@ -516,7 +516,7 @@ function resolveCommit(cwd: string, commit: string, fallbackTree: string): { hea
   return { head, tree: resolvedTree && SHA40.test(resolvedTree) ? resolvedTree : fallbackTree };
 }
 
-function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string, env: Env = process.env) {
+function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: string, rev: ExactRevision, stateRoot: string, base?: string, env: Env = process.env, targetHead: string = rev.head) {
   const baseRecords = ledger.rounds.map(r => ({
     ...r, blocking_open: [...r.blocking_open], evidence_paths: [...r.evidence_paths],
   }));
@@ -531,8 +531,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }
   const expectedBranchId = createHash('sha256').update(rev.branch).digest('hex');
   const extPrior = Math.max(0, ledger.external_prior_rounds ?? 0);
-  const outsideDiff = makeLazyOutsideDiff(cwd, base, env);
-  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env, branchId: expectedBranchId })) {
+  const outsideDiff = makeLazyOutsideDiff(cwd, base, env, targetHead);
+  for (const row of readShipReviewRows(reviewLogPath, { dispatchedCommits, dispatchedTrees, stateRoot, cwd, base, env, branchId: expectedBranchId, targetHead })) {
     const rawCommit = typeof row.commit_full === 'string' && SHA40.test(row.commit_full) ? row.commit_full : String(row.commit ?? '');
     const rowTree = typeof row.tree === 'string' && SHA40.test(row.tree) ? row.tree.toLowerCase() : '';
     const { head: commitFull, tree } = resolveCommit(cwd, rawCommit, rowTree || rev.tree);
@@ -1123,7 +1123,8 @@ export function readBranchRoundSummary(
   if (!rev) return null;
   const loc = branchRoundsPath(cwd, env, rev.branch);
   const ledger = readBranchRoundLedger(loc.file, rev.branch, rev.slug);
-  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env);
+  const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
+  const { records } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
@@ -1159,7 +1160,6 @@ export function readBranchRoundSummary(
   for (let i = (latestSubstantive ? authCompleted.lastIndexOf(latestSubstantive) + 1 : 0); i < authCompleted.length; i++) {
     for (const b of authCompleted[i]!.blocking_open) if (b && b !== '?::') blockerCandidates.add(b);
   }
-  const targetHead = opts.head && SHA40.test(opts.head) ? opts.head.toLowerCase() : rev.head;
   const optTree = opts.tree && SHA40.test(opts.tree) ? opts.tree.toLowerCase() : '';
   const targetTree = targetHead === rev.head
     ? rev.tree
@@ -2881,7 +2881,7 @@ export function recordDispatchedRound(
     | { code: string; message: string }
     | null = null;
   try {
-    held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => {
+    held = withGateLock(cwd, () => withBranchLedgerLock(cwd, env, opts.branch, () => withContinuityProjectLock(cwd, env, () => {
     const gate = evaluateDispatchGate(cwd, env, {
       kind: 'pass', out: opts.out, passId: opts.passId,
       voicesOnly: opts.voicesOnly, auditOnly: opts.auditOnly, postReview: opts.postReview, nextStep: opts.nextStep, readOnly: opts.readOnly, blockingOpen: opts.blockingOpen, branch: opts.branch, base: opts.base,
@@ -2976,7 +2976,7 @@ export function recordDispatchedRound(
     ledger.rounds.push(round);
     writeBranchRoundLedger(summary.file, ledger, env);
     return { ok: true as const, gate, round };
-  }, opts.lockOpts));
+  }, opts.lockOpts), opts.lockOpts));
   } catch (e: unknown) {
     caughtError = (e as Error)?.message ?? String(e);
   }
