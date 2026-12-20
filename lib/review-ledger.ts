@@ -351,7 +351,7 @@ type GroupMode = 'none' | 'bullets' | 'attrs';
 const ATTR_NAME = '[A-Za-z][A-Za-z0-9 _/()-]{0,30}';
 const KEY_ATTR = new RegExp(`^(?:[-*+]\\s+)?(?:\\*\\*(${ATTR_NAME})(?::\\*\\*|\\*\\*:|:(?=[^*\\n]*\\*\\*$))|__(${ATTR_NAME})(?::__|__:)|\\*(${ATTR_NAME})(?::\\*|\\*:)|(${ATTR_NAME}):)(?:\\s+(.*)|$)`);
 const CLASSIFICATION_ATTR_KEYS = new Set(['classification', 'category', 'class', 'type', 'tag', 'disposition']);
-const CLASS_HEADER_VALUE = /^[*\`_\s]*(?:FIXABLE|INVESTIGATE|High|HIGH|Medium|MEDIUM|Low|LOW|P[1-3]|INFORMATIONAL|Informational)(?:\s*\([^)\n]{1,40}\))?[*\`_\s.]*$/;
+const CLASS_HEADER_VALUE = /^[*\`_\s]*(?:FIXABLE|INVESTIGATE|High|HIGH|Medium|MEDIUM|Low|LOW|P[1-3]|INFORMATIONAL|Informational)(?:[*\`_]*\s*\([^)\n]{1,40}\))?[*\`_\s.]*$/;
 const FIELD_ATTR_KEYS = new Set([
   'location', 'file', 'files', 'line', 'lines', 'where', 'path', 'locus', 'symbol', 'function',
   'problem', 'issue', 'finding', 'bug', 'defect', 'detail', 'details', 'description', 'summary', 'what', 'why', 'cause', 'root cause', 'mechanism', 'behavior', 'observed', 'expected', 'trigger', 'repro', 'reproduction', 'scenario', 'failure mode',
@@ -378,7 +378,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   let gap = false;
   let prev = '';
   let treeSeen = false;
-  let prevAttrKeys: string[] | null = null;
+  let prevAttrKeys: string[] = [];
   let prevAttrHasLocus = false;
   const groupBullets = groupMode !== 'none';
   const groupAttrs = groupMode === 'attrs';
@@ -403,14 +403,14 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   const push = (label: string, raw: string, fields: string[] = [], lead?: string): Finding => { const f = { label, raw, fields: new Set(fields), list: LIST_ITEM.test(raw), lead }; out.push(f); return f; };
   for (const line of output.replace(/\r\n/g, '\n').split('\n')) {
     const t = line.trim();
-    if (!t) { gap = true; prev = ''; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
+    if (!t) { gap = true; prev = ''; prevAttrKeys = []; prevAttrHasLocus = false; continue; }
     if (!treeSeen && isReviewedTreeLine(t)) { treeSeen = true; continue; }
     const afterGap = gap;
     const continued = !!prev && !HEADING.test(prev) && (EXCEPTION.test(prev) || !/[.!?…}]["'”’)\]*_`]*$/.test(prev));
     const before = prev;
     prev = t;
     gap = false;
-    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
+    if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevAttrKeys = []; prevAttrHasLocus = false; continue; }
     const indented = line !== line.trimStart();
     const label = labelOf(t, continued);
     const blocks = BLOCKS_YES.test(t);
@@ -422,7 +422,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       const field = meta[1]!.toLowerCase();
       const hasSev = fieldOf(t) !== undefined;
       const hasBlk = blocks || !!t.match(BLOCKS_FIELD);
-      prevAttrKeys = null; prevAttrHasLocus = false;
+      prevAttrKeys = []; prevAttrHasLocus = false;
       const canAttach = !!current && !current.fields.has(field)
         && !(hasSev && current.fields.has('severity'))
         && !(hasBlk && current.fields.has('blocks') && (blocks || BLOCKS_YES.test(current.raw)));
@@ -441,8 +441,8 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       continue;
     }
     const heading = LABEL_HEADING.exec(t);
-    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
-    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevAttrKeys = null; prevAttrHasLocus = false; continue; }
+    if (heading) { section = fixableRaises ? named(heading[1]!) : heading[1]!; sound = false; current = null; head = ''; prevAttrKeys = []; prevAttrHasLocus = false; continue; }
+    if (!indented && HEADING.test(t) && (sound = SOUND_HEADING.test(t))) { section = null; current = null; head = ''; prevAttrKeys = []; prevAttrHasLocus = false; continue; }
     if (sound && !indented && !/^[-*+]\s/.test(t)) sound = false;
     if (sound && !(LEAD_LABEL.test(t) || SEVERITY_TAG.test(t) || !!t.match(STATED_SEVERITY) || BLOCKS_YES.test(t) || t.startsWith('{'))) { current = null; head = t; continue; }
     const field = fieldOf(t);
@@ -470,10 +470,11 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       && !LEAD_LABEL.test(t) && !t.startsWith('{') && !t.startsWith('**') && !quietSummary(t)
       && (field !== undefined || !!t.match(BLOCKS_FIELD) || blocks || !label)
       && !(current.hasLocus && hasPathLocus);
+    const prevFieldAttr = groupAttrs && !current && !afterGap && aKey !== null && FIELD_ATTR_KEYS.has(aKey) && !!attr!.value && !prevAttrKeys.includes(aKey);
     if (!indented && HEADING.test(t) && !isFieldAttr) {
       section = null; current = null;
-      if (!(groupAttrs && aKey !== null && CLASSIFICATION_ATTR_KEYS.has(aKey) && CLASS_HEADER_VALUE.test(attr!.value))) {
-        prevAttrKeys = null; prevAttrHasLocus = false;
+      if (!(groupAttrs && aKey !== null && CLASSIFICATION_ATTR_KEYS.has(aKey) && CLASS_HEADER_VALUE.test(attr!.value)) && !prevFieldAttr) {
+        prevAttrKeys = []; prevAttrHasLocus = false;
       }
     }
     if (t.startsWith('{')) {
@@ -533,27 +534,27 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
       const hasCritWord = [...t.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
       if (aKey && CLASSIFICATION_ATTR_KEYS.has(aKey) && !blocks && !(groupAttrs ? hasPathLocus : locus) && !hasCritWord && field === undefined && !t.match(BLOCKS_FIELD)
         && (!groupAttrs || CLASS_HEADER_VALUE.test(attr!.value))) {
-        current.attrKeys = new Set([aKey, ...(!afterGap && prevAttrKeys ? prevAttrKeys : [])]);
+        current.attrKeys = new Set([aKey, ...(!afterGap ? prevAttrKeys : [])]);
         if (groupAttrs && !afterGap && prevAttrHasLocus) current.hasLocus = true;
       }
-      prevAttrKeys = null; prevAttrHasLocus = false;
+      prevAttrKeys = []; prevAttrHasLocus = false;
       if (!indented) head = t;
       continue;
     }
     if (blocks && !t.startsWith('{')) {
-      prevAttrKeys = null; prevAttrHasLocus = false;
+      prevAttrKeys = []; prevAttrHasLocus = false;
       if (current) { current.label = 'CRITICAL'; current.raw += ` | ${t}`; continue; }
       current = push('CRITICAL', head && head !== t ? `${head} | ${t}` : t);
       continue;
     }
     if (!current && aKey !== null && (!groupAttrs || !!attr!.value) && !afterGap) {
-      (prevAttrKeys ??= []).push(aKey);
+      prevAttrKeys.push(aKey);
       if (hasPathLocus) prevAttrHasLocus = true;
     } else if (!current && aKey !== null && (!groupAttrs || !!attr!.value)) {
       prevAttrKeys = [aKey];
       prevAttrHasLocus = hasPathLocus;
     } else if (!current) {
-      prevAttrKeys = null; prevAttrHasLocus = false;
+      prevAttrKeys = []; prevAttrHasLocus = false;
     }
     if (!fresh && !current && (!LIST_ITEM.test(head) || locus)) head = t;
   }

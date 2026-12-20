@@ -249,6 +249,18 @@ describe('standalone Classification header parsing in review-dispatch collect', 
         '**Problem: Trailing whitespace causes avoidable cache misses.**',
         '**Severity: Low, Blocks: no**',
       ].join('\n'), 'Low'],
+
+      ['backticked Classification value with parenthetical note', [
+        '**Classification:** `FIXABLE` (non-blocking)',
+        '**Location:** `src/query.ts:42`',
+        'Severity: Low, Blocks: no',
+      ].join('\n'), 'Low'],
+
+      ['bold Classification value with parenthetical note', [
+        '**Classification:** **FIXABLE** (non-blocking)',
+        '**Location:** `src/query.ts:42`',
+        'Severity: Low, Blocks: no',
+      ].join('\n'), 'Low'],
     ];
 
     for (const [name, body, wantSeverity] of cases) {
@@ -1188,9 +1200,25 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       expect([line, parsed.verdict]).toEqual([line, { state: 'valid', parsed: 0, declared: 0, agrees: true }]);
     }
 
-    // 6. Unclosed pre-Classification Location + FIXABLE and multi-line unclosed FIXABLE stay anchored against REVIEW_VERDICT: blocking=0 and judge() refuses downgrade
+    // 6. Whole-line bold pre-Classification Problem preserves prior Location key and locus anchor (both split and anchoring)
+    {
+      const split = parseFindings('adversarial-native', [
+        '**Location: src/auth.ts:74**',
+        '**Problem: Auth bypass.**',
+        '**Classification: FIXABLE**',
+        '**Location: src/log.ts:19**',
+        '**Severity: Low, Blocks: no**',
+      ].join('\n'), true);
+      expect(split.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+        ['CRITICAL', false],
+        ['Low', true],
+      ]);
+    }
+
+    // 7. Unclosed pre-Classification Location (+ whole-line bold Problem) + FIXABLE and multi-line unclosed FIXABLE stay anchored against REVIEW_VERDICT: blocking=0 and judge() refuses downgrade
     for (const body of [
       ['**Location:** `src/auth.ts:74`', '**Classification:** FIXABLE'].join('\n'),
+      ['**Location: src/auth.ts:74**', '**Problem: Auth bypass.**', '**Classification: FIXABLE**'].join('\n'),
       ['**Classification:** FIXABLE', '**Location:** `src/auth.ts:74`', '**Problem:** Bypass.'].join('\n'),
     ]) {
       const raw = [`REVIEWED_TREE: ${TREE_A}`, 'REVIEW_VERDICT: blocking=0', '', body].join('\n');
