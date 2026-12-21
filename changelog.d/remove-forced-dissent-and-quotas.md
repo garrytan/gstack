@@ -1,1 +1,2 @@
-- Removed forced-dissent rhetoric, synthetic finding quotas, and speculation-reporting prompts from review, planning, and diagnostic skills in favor of evidence-backed checks where zero findings is valid; preserved mandatory reviews, safety gates, review-depth thresholds, and explicit user-requested challenge mode.
+### Changed
+- Removed forced-dissent rhetoric and synthetic finding quotas from review, planning, spec, and consult prompts, using evidence-backed prompts with zero findings as a valid outcome on code-review and startup-diagnostic sites while keeping pure deletion on plan-review and explicit-challenge sites.

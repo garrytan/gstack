@@ -1051,7 +1051,7 @@ describe('CEO complete question persistence before dispatch', () => {
     expect(built).toMatch(/D counts questions; ROW-ID identifies the pending choice/i);
     expect(built).toContain('`(recommended)`');
     expect(built).toContain("| Each option's `description` |");
-    expect(built).toContain('✅ pros and ❌ real tradeoffs (state "None" rather than padding a synthetic con)');
+    expect(built).toContain('at least 2 ✅ pros and 1 ❌ con');
     expect(built).toMatch(/within host limits/i);
     expect(built).toMatch(/destructive-choice exception/i);
     expect(checkpoint).toMatch(/fetch continuations/i);
