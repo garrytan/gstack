@@ -528,6 +528,33 @@ describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
       { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted' }] },
     ], '2026-12-13T01:00:00Z');
     expect(esc.blocking_found).toBe(1);
+    for (const f of [
+      { path: 'test/a.test.ts', line: 5, category: 'testing', severity: 'CRITICAL', action: 'open' },
+      { path: 'src/a.ts', line: 5, category: 'correctness', severity: 'CRITICAL', advisory: true, action: 'open' },
+    ]) {
+      const s = summarizeReviewLoop([
+        { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [f] },
+      ], '2026-12-13T01:00:00Z');
+      expect(s.blocking_found).toBe(1);
+      expect(s.open?.length).toBe(1);
+    }
+    const secDef = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/sec#1', severity: 'low', action: 'deferred' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(secDef.open).toContain('p1/sec#1');
+    expect(secDef.deferred).toBe(0);
+    const owSkip = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/ow#1', one_way: true, severity: 'HIGH', action: 'open' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/ow#1', severity: 'HIGH', action: 'skipped' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(owSkip.open).toContain('p1/ow#1');
+    const gateFix = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/gt#1', gate: 'ci', severity: 'HIGH', action: 'open' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/gt#1', severity: 'low', action: 'fixed' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(gateFix.open).toContain('p1/gt#1');
+    expect(gateFix.unrecorded).toBe(1);
   });
 
   test('scopeFindings never downgrades protected one_way/malformed rows to note and recognizes P0/severity_tier state-matrix blockers', () => {

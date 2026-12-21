@@ -436,10 +436,13 @@ describe('single-owner review policy helper ratchet', () => {
     expect(isProtectedBlocker({ category: 'security', severity: 'INVESTIGATE', status: 'open' })).toBe(true);
     expect(hasInvalidSeverity({ category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational' })).toBe(true);
     expect(hasInvalidSeverity({ category: 'correctness', severity: 'low', severity_tier: null, blocking: false })).toBe(true);
-    // red-team#1: advisory:true with CRITICAL severity and action:noted (without blocking:false) is not an authorized non-blocking note
-    const advCritNoted = { category: 'correctness', advisory: true, severity: 'CRITICAL', action: 'noted' };
-    expect(isAuthorizedNonBlockingNote(advCritNoted)).toBe(false);
-    expect(findingBlocks(advCritNoted)).toBe(true);
+    // advisory:true with action:open or severity_tier:CRITICAL fails closed across all predicates
+    const advCritOpen = { category: 'correctness', advisory: true, severity: 'CRITICAL', action: 'open' };
+    expect(isAuthorizedNonBlockingNote(advCritOpen)).toBe(false);
+    expect(findingBlocks(advCritOpen)).toBe(true);
+    const advTierCrit = { category: 'correctness', advisory: true, severity: 'INFORMATIONAL', severity_tier: 'CRITICAL', action: 'noted' };
+    expect(isAuthorizedNonBlockingNote(advTierCrit)).toBe(false);
+    expect(findingBlocks(advTierCrit)).toBe(true);
     // Negative controls: ordinary non-security rows (including non-security FIXABLE) stay non-blocking
     expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(false);
     expect(findingBlocks({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(false);
@@ -480,6 +483,11 @@ describe('single-owner review policy helper ratchet', () => {
     expect(resolveFindingBlockingAndSeverity({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'open' }).isBlocking).toBe(true);
     expect(isOpenByAction({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'deferred' })).toBe(true);
     expect(isOpenByAction({ category: 'correctness', severity: 'BLOCKER', blocking: false, action: 'deferred' })).toBe(true);
+    const taglessGateDef = { ledger_id: 'p1/s#1', fingerprint: 'outside.ts:1:gate-integrity', path: 'outside.ts', line: 1, category: 'gate-integrity', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer' };
+    expect(classifyFindingState(taglessGateDef, { mode: 'disposition', outsideDiff: p => p === 'outside.ts' }).isVerifiedOutsideDeferred).toBe(false);
+    expect(classifyFindingState(taglessGateDef, { mode: 'disposition', outsideDiff: p => p === 'outside.ts' }).isOpen).toBe(true);
+    expect(isOpenFinding({ category: 'gate-integrity', severity: 'CRITICAL', disposition: 'deferred' })).toBe(true);
+    expect(isOpenFinding({ category: 'prereg-with-results', severity: 'CRITICAL', disposition: 'rejected' })).toBe(true);
     // validateShipRow accepts critical:1 backed by severity_tier:critical
     expect(() => validateShipRow({
       skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true,

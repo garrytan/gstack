@@ -2444,7 +2444,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       ['severity_tier bogus', { id: 's#1', severity: 'high', severity_tier: 'bogus', action: 'noted' }],
       ['security FIXABLE without blocking:false', { id: 's#1', category: 'security', severity: 'FIXABLE', action: 'noted' }],
       ['judged security FIXABLE', { id: 'specialist/security#1', severity: 'FIXABLE' }],
-      ['advisory CRITICAL noted without blocking:false', { id: 's#1', advisory: true, severity: 'CRITICAL', action: 'noted' }],
+      ['advisory severity_tier CRITICAL noted without blocking:false', { id: 's#1', advisory: true, severity: 'INFORMATIONAL', severity_tier: 'CRITICAL', action: 'noted' }],
+      ['advisory CRITICAL open', { id: 's#1', advisory: true, severity: 'CRITICAL', action: 'open' }],
       ['security INVESTIGATE', { id: 's#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
       ['prototype key constructor', { id: 's#1', category: 'security', severity: 'constructor', blocking: false, action: 'noted' }],
     ];
@@ -2550,7 +2551,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       ['security INVESTIGATE', { ledger_id: 'p1/sec#1', category: 'security', severity: 'INVESTIGATE', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['severity_tier critical', { ledger_id: 'p1/tier#1', severity: 'high', severity_tier: 'critical', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['security FIXABLE', { ledger_id: 'p1/fix#1', category: 'security', severity: 'FIXABLE', action: 'open', path: 'src/auth.ts', line: 1 }],
-      ['advisory CRITICAL noted', { ledger_id: 'p1/adv#1', advisory: true, severity: 'CRITICAL', action: 'noted', path: 'src/auth.ts', line: 1 }],
+      ['advisory severity_tier CRITICAL noted', { ledger_id: 'p1/adv#1', advisory: true, severity: 'INFORMATIONAL', severity_tier: 'CRITICAL', action: 'noted', path: 'src/auth.ts', line: 1 }],
+      ['advisory CRITICAL open', { ledger_id: 'p1/adv#2', advisory: true, severity: 'CRITICAL', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['catastrophic high', { ledger_id: 'p1/cat#1', catastrophic: true, severity: 'high', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['malformed BLOCKER', { ledger_id: 'p1/mal#1', severity: 'BLOCKER', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['unrated security', { ledger_id: 'p1/unr#1', category: 'security', action: 'open', path: 'src/auth.ts', line: 1 }],
@@ -2610,6 +2612,28 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     const secJudged = path.join(work, 'sec-investigate.jsonl');
     fs.writeFileSync(secJudged, JSON.stringify({ id: 'specialist/security#1', severity: 'INVESTIGATE' }) + '\n');
     expect(hasZeroBlockersInFindingsFile(secJudged, undefined, work)).toBe(false);
+    // Colocated merged.jsonl metadata (one_way:true, reopened, blocking:true) hydrates canonical judged.jsonl and resists judged.jsonl overwrites
+    const colDir = path.join(runRoot, 'fc-coloc');
+    fs.mkdirSync(colDir, { recursive: true });
+    const colMerged = path.join(colDir, 'merged.jsonl');
+    const colJudged = path.join(colDir, 'judged.jsonl');
+    fs.writeFileSync(colMerged, JSON.stringify({ id: 'fix-check#1', reader: 'fix-check', label: 'HIGH', raw: JSON.stringify({ severity: 'HIGH', one_way: true, path: 'src/auth.ts', line: 1 }) + ' | - detail', output_sha256: 'c1' }) + '\n');
+    const colJRaw = JSON.stringify({ id: 'fix-check#1', severity: 'HIGH', one_way: false, action: 'noted', blocking: false }) + '\n';
+    fs.writeFileSync(colJudged, colJRaw);
+    const colJSha = crypto.createHash('sha256').update(colJRaw).digest('hex');
+    expect(hasZeroBlockersInFindingsFile(colJudged, colJSha, runRoot), 'colocated merged one_way blocks judged overwrite').toBe(false);
+    expect(isVerifiedCleanPassRow({
+      ...p2Row, status_source: 'derived', findings_file: colJudged, findings_sha256: colJSha,
+      issues_found: 1, findings_total: 1, findings_open: 0, unresolved: 0, critical_gaps: 0, findings_resolved: 1,
+    }, runRoot), 'isVerifiedCleanPassRow rejects colocated merged one_way').toBe(false);
+    const p1BlkTrue = mkPass('p1', t1Full, [{ id: 'specialist-batched#1', severity: 'HIGH', blocking: true, path: 'src/auth.ts', line: 1 }], baseSha);
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1BlkTrue.ledger, p2.ledger],
+      rows: [{ ...p1Base, findings: [{ ledger_id: 'p1/specialist-batched#1', severity: 'HIGH', blocking: false, action: 'noted', path: 'src/auth.ts', line: 1 }] }, p2Row],
+      ledgers: [[{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/auth.ts:1' }], []],
+      ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'blocking:true cannot be stripped by priorRow noted').toBe(0);
     // Untrusted priorRow.findings noted+blocking:false must NOT strip SHA-256-verified protected/malformed judged.jsonl blockers
     for (const [label, judgedRow] of [
       ['judged security CRITICAL', { id: 'specialist-batched#1', category: 'security', severity: 'CRITICAL', path: 'src/auth.ts', line: 1 }],

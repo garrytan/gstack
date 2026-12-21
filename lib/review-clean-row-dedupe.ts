@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readJsonl } from './headless-artifacts';
-import { classifyFindingState, findingBlocks, hasGateTag, hasInvalidSeverity, hydrateRowFindings, isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag, hasInvalidSeverity, hydrateRowFindings, isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, normalizeDerivedClosedAction } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 
 export { isEnforcedGateFinding, isGateFinding, isReopenedFinding };
 import { classifyPath } from './review-depth';
 import { forbiddenPath } from './review-fetch';
-import { rank, type LedgerBlocker } from './review-ledger';
+import { hydrateJudgedMonotonic, mergedFindingAttrsFromEvents, parseRawFindingAttrs, quarantinedIds, rank, readLedger, type LedgerBlocker } from './review-ledger';
 import { parsePassQualifiedLedgerId } from './review-ledger-id';
 import type { Manifest } from './review-pass';
 import { spawnSync } from './spawn-sync';
@@ -124,9 +124,61 @@ function isZeroBlockerDiskRow(f: unknown): f is Row {
   return r !== null && r < 4;
 }
 
+const JUDGED_BASENAME_RE = /^judged(?:-voices)?\.jsonl$/;
+
+/** Hydrate colocated review-ledger.jsonl / merged.jsonl metadata for a judged*.jsonl file; fails closed on unreadable/escaped colocated artifacts. */
+export function colocatedMergedContext(
+  findingsFileReal: string,
+  runDirReal?: string,
+): { ok: boolean; attrs?: Map<string, Record<string, unknown>>; hasReopenedOrGate: boolean } {
+  if (!JUDGED_BASENAME_RE.test(path.basename(findingsFileReal))) return { ok: true, hasReopenedOrGate: false };
+  const dir = path.dirname(findingsFileReal);
+  const ledgerPath = path.join(dir, 'review-ledger.jsonl');
+  if (fs.existsSync(ledgerPath)) {
+    const ledgerReal = resolveSafeFile(ledgerPath, runDirReal ?? dir);
+    if (!ledgerReal) return { ok: false, hasReopenedOrGate: true };
+    try {
+      const events = readLedger(ledgerReal);
+      const res = mergedFindingAttrsFromEvents(events, dir);
+      if (!res.ok) return { ok: false, hasReopenedOrGate: true };
+      const qIds = quarantinedIds(events);
+      const mergedPaths = new Set<string>();
+      for (const e of events) if (e.event === 'output' && typeof e.merged === 'string') mergedPaths.add(path.isAbsolute(e.merged) ? e.merged : path.resolve(dir, e.merged));
+      const colocatedMerged = path.join(dir, 'merged.jsonl');
+      if (fs.existsSync(colocatedMerged)) mergedPaths.add(colocatedMerged);
+      for (const mf of mergedPaths) if (mergedFileHasReopenedOrGate(mf, qIds, dir)) return { ok: true, attrs: res.attrs, hasReopenedOrGate: true };
+      return { ok: true, attrs: res.attrs, hasReopenedOrGate: false };
+    } catch { return { ok: false, hasReopenedOrGate: true }; }
+  }
+  const mergedPath = path.join(dir, 'merged.jsonl');
+  if (fs.existsSync(mergedPath)) {
+    const mergedReal = resolveSafeFile(mergedPath, runDirReal ?? dir);
+    if (!mergedReal) return { ok: false, hasReopenedOrGate: true };
+    try {
+      if (fs.lstatSync(mergedReal).size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) return { ok: false, hasReopenedOrGate: true };
+      const read = readJsonl(mergedReal);
+      if (read.errors.length) return { ok: false, hasReopenedOrGate: true };
+      const attrs = new Map<string, Record<string, unknown>>();
+      for (const row of read.rows) {
+        if (!row || typeof row !== 'object' || typeof row.id !== 'string') continue;
+        const a = parseRawFindingAttrs(row.raw);
+        if (a) attrs.set(row.id, a);
+      }
+      return { ok: true, attrs, hasReopenedOrGate: mergedFileHasReopenedOrGate(mergedReal, undefined, dir) };
+    } catch { return { ok: false, hasReopenedOrGate: true }; }
+  }
+  return { ok: true, hasReopenedOrGate: false };
+}
+
 function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirReal?: string, mergedAttrs?: ReadonlyMap<string, Record<string, unknown>>): Row[] | null {
   const real = resolveSafeFile(file, runDirReal);
   if (!real) return null;
+  let attrs = mergedAttrs;
+  if (attrs === undefined) {
+    const ctx = colocatedMergedContext(real, runDirReal);
+    if (!ctx.ok || ctx.hasReopenedOrGate) return null;
+    attrs = ctx.attrs;
+  }
   try {
     const buf = fs.readFileSync(real);
     if (expectedSha && crypto.createHash('sha256').update(buf).digest('hex') !== expectedSha.toLowerCase()) return null;
@@ -135,8 +187,8 @@ function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirR
       const line = raw.trim();
       if (!line) continue;
       const f = JSON.parse(line);
-      const merged = mergedAttrs && f && typeof f === 'object' && !Array.isArray(f) && typeof f.id === 'string' && mergedAttrs.has(f.id)
-        ? { ...mergedAttrs.get(f.id)!, ...f } : f;
+      const merged = attrs && f && typeof f === 'object' && !Array.isArray(f) && typeof f.id === 'string' && attrs.has(f.id)
+        ? hydrateJudgedMonotonic(f, attrs.get(f.id)) : f;
       if (!isZeroBlockerDiskRow(merged)) return null;
       rows.push(f);
     }
@@ -151,10 +203,15 @@ export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string
 export function fileHasReopenedOrGate(file: string, runDirReal?: string): boolean {
   const real = resolveSafeFile(file, runDirReal);
   if (!real) return true;
+  const ctx = colocatedMergedContext(real, runDirReal);
+  if (!ctx.ok || ctx.hasReopenedOrGate) return true;
   try {
     const read = readJsonl(real);
     if (read.errors.length) return true;
-    return read.rows.some((f: Row) => isReopenedFinding(f) || isGateFinding(f));
+    return read.rows.some((f: Row) => {
+      const h = ctx.attrs && f && typeof f === 'object' && typeof f.id === 'string' && ctx.attrs.has(f.id) ? hydrateJudgedMonotonic(f, ctx.attrs.get(f.id)) : f;
+      return isReopenedFinding(h) || isGateFinding(h);
+    });
   } catch {
     return true;
   }
@@ -199,9 +256,14 @@ export function mergedFileHasReopenedOrGate(file: string, quarantined?: Readonly
 export function isVerifiedDerivedZeroBlockerRow(row: Row, runDirReal?: string): boolean {
   if (!isZeroCount(row.critical) || !isZeroCount(row.blocking_found) || !isZeroCount(row.unrecorded)) return false;
   if (row.findings !== undefined && !Array.isArray(row.findings)) return false;
-  if (typeof row.findings_file !== 'string' || !resolveSafeFile(row.findings_file, runDirReal)) return false;
+  const realFile = typeof row.findings_file === 'string' ? resolveSafeFile(row.findings_file, runDirReal) : null;
+  if (!realFile) return false;
+  const ctx = colocatedMergedContext(realFile, runDirReal);
+  if (!ctx.ok || ctx.hasReopenedOrGate) return false;
   const h = hydrateRowFindings(row, { stateRoot: resolveStateRoot(process.env), cwd: runDirReal || process.cwd(), allowHydratedFrom: true, requireSha256: true });
-  if (!h.ok || h.derived.critical_gaps !== 0 || !h.findings.every(isZeroBlockerDiskRow)) return false;
+  if (!h.ok || h.derived.critical_gaps !== 0) return false;
+  const hydrated = ctx.attrs?.size ? h.findings.map(f => (f && typeof f === 'object' && typeof f.id === 'string' && ctx.attrs!.has(f.id) ? hydrateJudgedMonotonic(f, ctx.attrs!.get(f.id)) : f)) : h.findings;
+  if (!hydrated.every(isZeroBlockerDiskRow)) return false;
   if (Array.isArray(row.findings) && typeof row.findings_from === 'string' && row.findings_from === row.findings_file) {
     return row.findings.length === h.findings.length && h.findings.every((f, i) => {
       const rf = row.findings[i];

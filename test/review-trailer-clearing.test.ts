@@ -3250,6 +3250,25 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
     expect(clearByReview(f.dir, {
       head: f.h2, baseRef: 'main', rows: [missingRaiseRow, openRow, validCleanAtH2], open: WHOLE_OPEN,
     })).toEqual([]);
+    // 4. Tagless gate-integrity, one_way:true, and catastrophic/sql-injection findings refuse clearByTrailer; clearByReview refuses tagless gate-integrity and non-opaque catastrophic findings.
+    for (const [label, patch, fp] of [
+      ['one_way:true', { one_way: true }, 'src/app.ts:1:logic'],
+      ['category:data-loss', { category: 'data-loss' }, 'src/app.ts:1:data-loss'],
+      ['category:sql-injection', { category: 'sql-injection' }, 'src/app.ts:1:sql-injection'],
+      ['tagless gate-integrity', { category: 'gate-integrity' }, 'src/app.ts:1:gate-integrity'],
+    ] as const) {
+      const protOpenRow = {
+        ...openRow,
+        findings: [{ ledger_id: 'p1/specialist#1', fingerprint: fp, severity: 'CRITICAL', blocking: true, action: 'open', ...patch }],
+      };
+      const protOpen = [{ id: 'p1/specialist#1', fingerprint: fp }];
+      expect(clearByTrailer(f.dir, { head: f.h2, baseRef: 'main', rows: [protOpenRow, validCleanAtH2], open: protOpen }), 'clearByTrailer ' + label).toEqual([]);
+      const rawOpenRow = { ...openRow, findings: [{ fingerprint: fp, severity: 'CRITICAL', blocking: true, action: 'open', ...patch }] };
+      expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [rawOpenRow, validCleanAtH2], open: [{ id: fp, fingerprint: fp }] }), 'clearByReview raw ' + label).toEqual([]);
+      if (label === 'tagless gate-integrity') {
+        expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [protOpenRow, validCleanAtH2], open: protOpen }), 'clearByReview ledger gate-integrity').toEqual([]);
+      }
+    }
   });
 });
 

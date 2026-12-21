@@ -23,7 +23,8 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
-import { findingBlocks, isAuthorizedNonBlockingNote, isCriticalFinding } from './review-finding-state';
+import { findingBlocks, hasGateTag, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isRank4Severity, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES } from './review-finding-state';
+import { isSecurityFinding, isSecurityRaiser } from './security-findings';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -1170,11 +1171,14 @@ export function judge(merged: MergedLine[], judged: JudgedLine[]): Judgment {
     const target = j.duplicate_of ? byId.get(j.duplicate_of) : j;
     // A duplicate folds into a different line that stands on its own; a self-fold, a cycle or a chain keeps no survivor.
     if (!target || (j.duplicate_of && (j.duplicate_of === j.id || target.duplicate_of))) { res.dropped.push(m.id); continue; }
-    const from = rank(m.label) ?? 0;
+    const rawRank = rank(m.label);
+    const from = rawRank ?? 4;
     const to = rank(target.severity);
     if (to === null) continue;
+    const mAttrs = parseRawFindingAttrs(m.raw);
+    const mergedUnratedBlocker = rawRank === 0 && findingBlocks({ ...(mAttrs ?? {}), id: m.id, severity: m.label });
     if (to < from) (!j.duplicate_of && j.reason?.trim() && (m.summary_candidate === true || summaryCandidate(m.raw) || statedLowering(m.reader, m.raw, to)) ? res.dismissed : res.downgraded).push(m.id);
-    else if (j.duplicate_of) res.folded.push(m.id);
+    else if (j.duplicate_of) { res.folded.push(m.id); if (mergedUnratedBlocker && to < 4 && !j.reason?.trim()) res.unexplained.push(m.id); }
     else if (to > from) { res.promoted.push(m.id); if (!j.reason?.trim()) res.unexplained.push(m.id); }
   }
   for (const j of judged) if (!mergedIds.has(j.id) && !j.duplicate_of) { res.added.push(j.id); if (!j.reason?.trim()) res.unexplained.push(j.id); }
@@ -1244,54 +1248,97 @@ function legacyLineLocus(raw: string): string | null {
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
 const MERGED_CARRY_KEYS = [
-  'category', 'kind', 'specialist', 'fingerprint', 'path', 'file', 'line', 'raised_by', 'ledger_id',
+  'category', 'kind', 'specialist', 'fingerprint', 'path', 'file', 'line', 'raised_by',
   'gate', 'gate_id', 'reopened', 'is_regression', 'catastrophic', 'one_way', 'reversibility',
   'consequence', 'harm', 'severity_tier', 'stated', 'blocking',
 ] as const;
 
-/** Extract semantic finding attributes from a merged.jsonl JSON raw line (ignores prose lines). */
+/** Extract semantic finding attributes from a merged.jsonl JSON raw line (including ` | ` continuation-suffixed JSON; ignores prose lines). */
 export function parseRawFindingAttrs(raw: unknown): Record<string, unknown> | null {
   if (typeof raw !== 'string') return null;
   const t = raw.trim();
   if (!t.startsWith('{')) return null;
-  try {
-    const o = JSON.parse(t);
-    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
-    const out: Record<string, unknown> = {};
-    for (const k of MERGED_CARRY_KEYS) if (Object.hasOwn(o, k) && o[k] !== undefined) out[k] = o[k];
-    return Object.keys(out).length ? out : null;
-  } catch { return null; }
+  let o: any = null;
+  try { o = JSON.parse(t); } catch {
+    for (let sep = t.lastIndexOf(' | '); sep > 0 && o === null; sep = t.lastIndexOf(' | ', sep - 1)) {
+      try { o = JSON.parse(t.slice(0, sep)); } catch { o = null; }
+    }
+  }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  const out: Record<string, unknown> = {};
+  for (const k of MERGED_CARRY_KEYS) if (Object.hasOwn(o, k) && o[k] !== undefined) out[k] = o[k];
+  if (isReopenedFinding(o)) out.reopened = true;
+  return Object.keys(out).length ? out : null;
 }
 
-/** Collect verified parsed raw-JSON finding attributes keyed by merged id for a ledger's non-quarantined outputs. */
-export function mergedFindingAttrsFromEvents(events: readonly LedgerEvent[], allowedDir?: string): Map<string, Record<string, unknown>> {
-  const out = new Map<string, Record<string, unknown>>();
+/** Monotonically hydrate a judged row with SHA-verified merged.jsonl attributes so judged.jsonl can only strengthen, never erase, protection or redirect locus. */
+export function hydrateJudgedMonotonic<T extends Record<string, unknown>>(
+  j: T,
+  attrs?: Record<string, unknown> | null,
+  opts?: { stripBlocking?: boolean },
+): T & Record<string, unknown> {
+  if (!attrs) return j;
+  const out: Record<string, unknown> = { ...attrs, ...j };
+  if (opts?.stripBlocking && !Object.hasOwn(j, 'blocking')) delete out.blocking;
+  if (attrs.one_way === true) out.one_way = true;
+  if (attrs.catastrophic === true) out.catastrophic = true;
+  if (attrs.reopened === true) out.reopened = true;
+  if (attrs.is_regression === true) out.is_regression = true;
+  if (isEnforcedGateFinding(attrs)) out.gate = attrs.gate;
+  if (hasGateTag(attrs) && typeof attrs.gate_id === 'string' && attrs.gate_id.trim()) out.gate_id = attrs.gate_id;
+  if (isCatastrophicOrOneWayFinding(attrs)) {
+    for (const k of ['reversibility', 'consequence', 'harm'] as const) if (attrs[k] !== undefined) out[k] = attrs[k];
+  }
+  if (isGateFinding(attrs) || isSecurityFinding(attrs) || isCatastrophicOrOneWayFinding({ ...attrs, severity: 'CRITICAL' }) || isSecurityRaiser(attrs.raised_by)) {
+    for (const k of ['category', 'kind', 'specialist', 'fingerprint', 'raised_by'] as const) if (attrs[k] !== undefined) out[k] = attrs[k];
+  }
+  if (isRank4Severity(attrs.severity_tier) || hasInvalidSeverity({ severity_tier: attrs.severity_tier })) out.severity_tier = attrs.severity_tier;
+  if (attrs.blocking === true && !opts?.stripBlocking) out.blocking = true;
+  for (const k of ['path', 'file', 'line'] as const) if (attrs[k] !== undefined) out[k] = attrs[k];
+  if (attrs.path !== undefined && attrs.file === undefined) delete out.file;
+  if (attrs.file !== undefined && attrs.path === undefined) delete out.path;
+  return out as T & Record<string, unknown>;
+}
+
+/** Collect verified parsed raw-JSON finding attributes keyed by merged id for a ledger's non-quarantined outputs; fails closed (ok=false) on containment, size, or parse errors. */
+export function mergedFindingAttrsFromEvents(
+  events: readonly LedgerEvent[],
+  allowedDir?: string,
+): { ok: boolean; attrs: Map<string, Record<string, unknown>> } {
+  const attrs = new Map<string, Record<string, unknown>>();
   const gone = quarantinedIds(events as LedgerEvent[]);
-  const dirReal = allowedDir ? (() => { try { return fs.realpathSync(allowedDir); } catch { return null; } })() : null;
+  let dirReal: string | null = null;
+  if (allowedDir !== undefined) {
+    try { dirReal = fs.realpathSync(allowedDir); } catch { return { ok: false, attrs }; }
+  }
   const cache = new Map<string, MergedLine[]>();
   for (const o of events) {
     if (o.event !== 'output' || typeof o.merged !== 'string') continue;
     const ids = idsOf(o).filter(id => !gone.has(id));
     if (!ids.length) continue;
-    let lines = cache.get(o.merged);
+    const resolvedInput = !path.isAbsolute(o.merged) && dirReal ? path.resolve(dirReal, o.merged) : o.merged;
+    let lines = cache.get(resolvedInput);
     if (!lines) {
       try {
-        const rp = fs.realpathSync(o.merged);
+        const st = fs.lstatSync(resolvedInput);
+        if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) return { ok: false, attrs };
+        const rp = fs.realpathSync(resolvedInput);
         if (dirReal) {
           const rel = path.relative(dirReal, rp);
-          if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+          if (rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, attrs };
         }
         lines = fs.readFileSync(rp, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as MergedLine);
-      } catch { continue; }
-      cache.set(o.merged, lines);
+      } catch { return { ok: false, attrs }; }
+      cache.set(resolvedInput, lines);
     }
     for (const id of ids) {
       const line = lines.find(l => l.id === id);
-      const attrs = line ? parseRawFindingAttrs(line.raw) : null;
-      if (attrs) out.set(id, attrs);
+      const a = line ? parseRawFindingAttrs(line.raw) : null;
+      const badLabel = line && rank(line.label) === null ? line.label : undefined;
+      if (a || badLabel !== undefined) attrs.set(id, { ...(a ?? {}), ...(badLabel !== undefined ? { severity_tier: badLabel } : {}) });
     }
   }
-  return out;
+  return { ok: true, attrs };
 }
 
 function lineLocus(raw: string): string | null {
@@ -1391,20 +1438,14 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       }
       return lineLocus(typeof j.reason === 'string' ? j.reason : '');
     };
-    const hydrateJudged = (j: JudgedLine & Record<string, unknown>, stripBlocking = false): Record<string, unknown> => {
-      const base = rawAttrs.get(j.id);
-      if (!base) return j;
-      if (stripBlocking) {
-        const { blocking: _b, ...rest } = base;
-        return { ...rest, ...j };
-      }
-      return { ...base, ...j };
-    };
+    const hydrateJudged = (j: JudgedLine & Record<string, unknown>, stripBlocking = false): Record<string, unknown> =>
+      hydrateJudgedMonotonic(j, rawAttrs.get(j.id), { stripBlocking });
     const judgedRowBlocks = (j: Record<string, unknown>, mergedNo: boolean): boolean => {
       if (rank(j.severity) === null) return true;
       const obj = mergedNo && j.stated === undefined ? { ...j, stated: { blocks: 'no' } } : j;
       return findingBlocks(obj) || (!isAuthorizedNonBlockingNote(obj) && isCriticalFinding(obj) && !mergedNo);
     };
+    for (const j of judgedRows) forcedBlockers.delete(j.id);
     for (const j of judgedRows) {
       const jr = rank(j.severity);
       if (j.duplicate_of) {
@@ -1448,7 +1489,6 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       }
       const unblk = unblocking.get(j.id);
       const mergedNo = !promotedByFold.has(j.id) && unblk !== undefined && jr !== null && jr <= unblk;
-      if (dismissed) forcedBlockers.delete(j.id);
       if (judgedRowBlocks(jHyd, mergedNo)) {
         forcedBlockers.add(j.id);
         if (!loci.get(j.id)) {

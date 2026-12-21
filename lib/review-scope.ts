@@ -700,23 +700,25 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
       const statusTok = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const dispTok = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+      const hasActionToken = DISPOSITIONS.includes(f.action);
+      const hasAnyStateToken = Boolean(actTok || statusTok || dispTok);
+      const hasGateNow = cs.hasGate || Boolean(prior?.gate) || isGateFinding(f);
       const wasProtected = Boolean(prior?.protected || prior?.gate || prior?.reopened);
       const isProtNow = wasProtected || isProtectedBlocker(f);
-      const protDowngrade = wasProtected && !verifiedGateClosed && (actTok === 'noted' || (f.blocking === false && actTok !== 'fixed' && actTok !== 'auto-fixed' && actTok !== 'restored'));
+      const protClosedLegit = verifiedGateClosed || (!hasGateNow && f.blocking !== false && ((((actTok === 'fixed' || actTok === 'auto-fixed') || (hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed)) && !cs.isOpen) || cs.isVerifiedOutsideDeferred));
+      const protDowngrade = wasProtected && actTok !== 'open' && !protClosedLegit;
       const isCrit = isCriticalFinding(f);
       const isNotedRepeat = actTok === 'noted' && (!statusTok || statusTok === 'noted') && (!dispTok || dispTok === 'noted');
       const nonEscRepeat = !classified && Boolean(prior?.classified && !prior.blocks) && !isProtNow && !hasInvalidSeverity(f) && isNotedRepeat && (!isCrit || Boolean(prior?.critical));
-      const blocksCanonical = !nonEscRepeat && (isBlocking(f) || protDowngrade);
+      const blocksCanonical = !nonEscRepeat && (findingBlocks(f) || protDowngrade);
       const entryBlocks = blocksCanonical || (!classified && f.severity === undefined && Boolean(prior?.blocks || (!prior?.classified && prior?.action === 'fixed')));
-      const hasActionToken = DISPOSITIONS.includes(f.action);
-      const hasAnyStateToken = Boolean(actTok || statusTok || dispTok);
       const isOpenNow = (entryBlocks && cs.isOpen && !verifiedGateClosed) || protDowngrade;
-      const hydratedInitialOpen = Boolean(hydratedFile && !prior?.disposed && f.action === undefined && !csReopened && !cs.hasGate && !protDowngrade && (statusTok === 'open' || dispTok === 'open'));
+      const hydratedInitialOpen = Boolean(hydratedFile && !prior?.disposed && f.action === undefined && !csReopened && !hasGateNow && !protDowngrade && (statusTok === 'open' || dispTok === 'open'));
       const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && isOpenNow && !hydratedInitialOpen);
       const reopenedNow = (entryBlocks && !verifiedGateClosed && csReopened) || reopenedPreviouslyClosed;
-      const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || cs.hasGate || protDowngrade || hasAnyStateToken);
+      const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || hasGateNow || protDowngrade || hasAnyStateToken);
       const closedWithoutAction = Boolean(hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed && !protDowngrade);
-      const disposedNow = verifiedGateClosed || (!protDowngrade && (hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
+      const disposedNow = verifiedGateClosed || (!protDowngrade && (hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(hasGateNow && isOpenNow));
       const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
       const unrecordedOpen = !disposedNow && (openForSummary || reopenedNow || undisposedAnonAfterClosed);
       const isBlockingEntry = entryBlocks || reopenedNow;
@@ -745,7 +747,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(legacy ? { legacy } : {}),
       });
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
-      if (f.action === 'deferred') deferred.add(id);
+      if (f.action === 'deferred' && !protDowngrade) deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);
       if ((f.action === 'fixed' || f.action === 'auto-fixed' || closedWithoutAction) && !openForSummary) fixed.add(id);
     }

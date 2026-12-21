@@ -16,8 +16,11 @@ import { promptHash } from '../lib/review-brief';
 import {
   appendEvent,
   collect,
+  hydrateJudgedMonotonic,
   judge,
   ledgerBlockers,
+  mergedFindingAttrsFromEvents,
+  parseRawFindingAttrs,
   parseFindings,
   parseReply,
   readJsonl,
@@ -2817,5 +2820,28 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
       [{ id: 'outside-voice#2', severity: 'HIGH', severity_tier: 'CRITICAL', blocking: false, action: 'noted' }],
       [{ id: 'outside-voice#2', reader: 'outside-voice', label: 'CRITICAL', raw: '1. Minor note in a.ts:2. Severity: Critical. Blocks: no.' }],
     )).toEqual([]);
+    // Continuation-suffixed JSON (including embedded ' | '), status:reopened, monotonic hydration, judge() rank-0 inversion, and triaged security INVESTIGATE
+    const rawCont = JSON.stringify({ severity: 'HIGH', one_way: true, category: 'security', summary: 'a | b', path: 'src/db.ts', line: 10 }) + ' | - drops table | - detail 2';
+    expect(parseRawFindingAttrs(rawCont)).toMatchObject({ one_way: true, category: 'security', path: 'src/db.ts', line: 10 });
+    expect(parseRawFindingAttrs(JSON.stringify({ severity: 'HIGH', status: 'reopened', path: 'src/a.ts', line: 5 }))).toMatchObject({ reopened: true });
+    expect(withJudged(
+      [{ id: 'specialist-batched#1', severity: 'HIGH', one_way: false, category: 'logic', path: 'src/other.ts', reason: 'attempted overwrite' }],
+      [{ id: 'specialist-batched#1', reader: 'specialist-batched', label: 'HIGH', raw: rawCont }],
+    )).toEqual([{ id: 'specialist-batched#1', locus: 'src/db.ts:10' }]);
+    expect(withJudged(
+      [{ id: 'specialist-batched#2', severity: 'HIGH', reason: 'reopened via status' }],
+      [{ id: 'specialist-batched#2', reader: 'specialist-batched', label: 'HIGH', raw: JSON.stringify({ severity: 'HIGH', status: 'reopened', path: 'src/re.ts', line: 7 }) }],
+    )).toEqual([{ id: 'specialist-batched#2', locus: 'src/re.ts:7' }]);
+    expect(withJudged(
+      [{ id: 'red-team#1', severity: 'Low', reason: 'verified tenant-scoped' }],
+      [{ id: 'red-team#1', reader: 'red-team', label: 'INVESTIGATE', raw: 'INVESTIGATE: verify cache key scoping in src/cache.ts:12' }],
+    )).toEqual([]);
+    expect(judge([{ id: 's#1', reader: 'specialist-batched', label: 'SEV0', raw: '{"severity":"SEV0"}', output_sha256: 'h' }], [{ id: 's#1', severity: 'Low', reason: 'down' }]).ok).toBe(false);
+    expect(judge(
+      [{ id: 'red-team#1', reader: 'red-team', label: 'INVESTIGATE', raw: 'INVESTIGATE: check auth', output_sha256: 'h' }, { id: 'lead#1', reader: 'outside-voice', label: 'Low', raw: 'Low: nit', output_sha256: 'h' }],
+      [{ id: 'red-team#1', severity: 'Low', duplicate_of: 'lead#1' }, { id: 'lead#1', severity: 'Low' }],
+    ).ok).toBe(false);
+    expect(hydrateJudgedMonotonic({ id: 's#1', severity: 'HIGH', one_way: false, file: 'src/other.ts' }, { one_way: true, path: 'src/auth.ts', line: 1 })).toMatchObject({ one_way: true, path: 'src/auth.ts', line: 1 });
+    expect(mergedFindingAttrsFromEvents([], '/nonexistent-dir-gstack-test-0000').ok).toBe(false);
   });
 });

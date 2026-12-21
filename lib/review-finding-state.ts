@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { isVerifiedOutsideDeferred } from './review-outside-defer';
+import { GATE_CATEGORIES, isVerifiedOutsideDeferred } from './review-outside-defer';
 import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
 
@@ -18,7 +18,6 @@ export interface DerivedReviewStatus { status: 'clean' | 'issues_open'; unresolv
 const DERIVED_CHECK_KEYS = ['status', 'issues_found', 'findings_open', 'unresolved', 'critical_gaps', 'findings_total'] as const;
 const NUMERIC_COUNT_KEYS = ['issues_found', 'issues_open', 'findings_open', 'findings_fixed', 'unresolved', 'critical', 'critical_gaps', 'informational', 'findings_total', 'blocking_count'] as const;
 const GATE_STAMP_KINDS = new Set(['unattended', 'spawned', 'headless']);
-const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
 const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'dataloss', 'data-corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'auth-bypass', 'authority', 'authority-breach', 'privacy', 'privacy-breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential-leak', 'token-leak', 'rce', 'injection', 'sql-injection', 'sqli', 'command-injection', 'xss', 'ssrf', 'csrf', 'idor', 'xxe', 'path-traversal', 'deserialization', 'prototype-pollution', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way', 'irreversible']);
 const NON_SECURITY_CATEGORIES = new Set(['logic', 'testing', 'test-gap', 'state-matrix', 'docs', 'doc', 'style', 'naming', 'typo', 'cosmetic', 'nit', 'perf', 'performance', 'readability', 'maintainability', 'clarity']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
@@ -59,7 +58,7 @@ export const isAuthorizedNonBlockingNote = (f: unknown): boolean => {
   if (!isPlainObj(f) || isProtectedBlocker(f) || f.blocking === true || hasInvalidSeverity(f)) return false;
   const act = tok(f.action), st = tok(f.status), disp = tok(f.disposition);
   if (act === 'open' || st === 'open' || disp === 'open') return false;
-  if ((f.blocking === false || (f.advisory === true && !isCriticalFinding(f))) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
+  if ((f.blocking === false || (f.advisory === true && !isRank4Severity(f.severity_tier))) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
   return tok(f.severity) === 'informational' && !isRank4Severity(f.severity_tier) && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
 };
 export const isVisibleNonBlockingNote = (f: unknown): boolean => isAuthorizedNonBlockingNote(f);
@@ -169,7 +168,7 @@ export function classifyFindingState(
       && (!disp || okSet.has(disp)) && (!st || (mode === 'disposition' ? CLOSED_DISP.has(st) : stClosed));
     return { isOpen: !closed, isClosed: closed, isReopened, isReg, hasGate: true, isVerifiedOutsideDeferred: false };
   }
-  const outsideDef = act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(item, opts.outsideDiff);
+  const outsideDef = !isGateFinding(item) && act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(item, opts.outsideDiff);
   const closed = !isReopened && !isReg && !explicitOpen && (
     outsideDef || (mode === 'disposition'
       ? ((p => p.length ? p.every(t => CLOSED_DISP.has(t)) : !isOpenFinding(item))([act, st, disp].filter(Boolean)))
@@ -191,7 +190,7 @@ export function isOpenFinding(row: Record<string, unknown>): boolean {
   if (row.action === 'open' || isReopenedFinding(row)) return true;
   if (hasGateTag(row)) return isOpenByAction(row);
   if (row.blocking === false && tok(row.action) === 'noted' && isAuthorizedNonBlockingNote(row)) return false;
-  if (typeof row.disposition === 'string') return !RESOLVED_DISPOSITIONS.has(row.disposition);
+  if (typeof row.disposition === 'string') return isGateFinding(row) ? !CLOSED_DISP.has(tok(row.disposition)) : !RESOLVED_DISPOSITIONS.has(row.disposition);
   if (typeof row.status === 'string') return !CLOSED_STATUSES.has(row.status);
   return isOpenByAction(row);
 }
