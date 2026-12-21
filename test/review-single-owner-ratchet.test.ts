@@ -421,6 +421,9 @@ describe('single-owner review policy helper ratchet', () => {
       { label: 'cat4: bare CRITICAL with unilateral prose Blocks:no (no authorization) blocks', finding: { fingerprint: 'src/app.ts:61:logic', path: 'src/app.ts', line: 61, severity: 'CRITICAL', stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: open CRITICAL with unilateral prose Blocks:no blocks', finding: { fingerprint: 'src/app.ts:62:logic', path: 'src/app.ts', line: 62, severity: 'CRITICAL', stated: { blocks: 'no' }, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: in-diff deferred CRITICAL with blocking:false and prose Blocks:no blocks', finding: { fingerprint: 'src/app.ts:63:logic', path: 'src/app.ts', line: 63, severity: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unclassified open finding omitting severity and blocking fails closed', finding: { fingerprint: 'src/app.ts:64:logic', path: 'src/app.ts', line: 64, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: open finding omitting severity even with blocking:false fails closed', finding: { fingerprint: 'src/app.ts:65:logic', path: 'src/app.ts', line: 65, blocking: false, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrecognized severity open finding fails closed', finding: { fingerprint: 'src/app.ts:66:logic', path: 'src/app.ts', line: 66, severity: 'urgent', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
     ];
     for (const tc of unifiedCases) {
       const f = tc.finding;

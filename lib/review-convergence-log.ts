@@ -386,7 +386,7 @@ function mapLogFindingsForRound(
       }
     }
     if (sev === null) {
-      if (isBlocking) return { ok: false, reason: "unknown_blocking_severity" };
+      if (isBlocking || prevOpenIds.has(rootCauseId) || [...prevOpenIds.values()].some((m) => m.aliases.includes(rootCauseId))) return { ok: false, reason: "unknown_blocking_severity" };
       continue;
     }
     if (!isBlocking) {

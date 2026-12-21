@@ -4675,6 +4675,34 @@ EOF`);
       expect(found?.classification, item.root_cause_id + ": convergence classification").toBe("substantive_blocker");
       expect(found?.status, item.root_cause_id + ": convergence status").not.toBe("verified_closed");
     }
+
+    // Missing or unrecognized severity repeating an open prior blocker on a changed tree MUST fail closed
+    // with unknown_blocking_severity and halt dispatch instead of fabricating implicit verified_closed progress.
+    for (const [slug, malformedRepeat, expectedReason] of [
+      ["missing-sev-open", { action: "open" }, "unknown_blocking_severity"],
+      ["missing-sev-bfalse-open", { blocking: false, action: "open" }, "unknown_blocking_severity"],
+      ["unknown-sev-open", { severity: "urgent", action: "open" }, "unknown_blocking_severity"],
+    ] as const) {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-unknown-" + slug,
+        (h1) => makeFindings(2, "unk", h1, { severities: ["high", "high"] }),
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/unk-1.ts", revision_sha: h2 } },
+          { root_cause_id: r1[1]!.root_cause_id, fingerprint: r1[1]!.fingerprint, path: r1[1]!.path, line: r1[1]!.line, summary: r1[1]!.summary, ...malformedRepeat } as any,
+        ],
+        { r2RowOverrides: { blockingCountOverride: 1 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, slug + ": derive must fail closed").toBe(false);
+      expect(der.reason, slug + ": derive reason").toBe(expectedReason);
+      const disp = fx.runDispatch(["pass", "--base", "main", "--out", path.join(fx.root, "out-p3-" + slug), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+      expect(disp.status, slug + ": dispatch must refuse").toBe(3);
+      expect(String(disp.stdout ?? "") + String(disp.stderr ?? ""), slug + ": dispatch PR_ROUND_CAP").toContain("PR_ROUND_CAP:");
+    }
   }, 90_000);
 });
 
