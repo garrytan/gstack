@@ -4800,7 +4800,54 @@ EOF`);
       expect(fpDer.ok, fpDer.reason).toBe(true);
       expect(fpDer.input!.rounds[1]!.findings.some(f => f.root_cause_id === "rc-auth" && f.status === "verified_closed")).toBe(true);
     }
-  }, 60_000);
+    // Pass 3 fail-closed convergence regressions: security bad/unrated severity, symmetric rawFp alias, multi-fp root_cause_id, and title-matched unrated notes
+    for (const [slug, r1Findings, r2Finding, sameTree, expectReason] of [
+      ["sec-null-closed", [{ root_cause_id: "sec-1", fingerprint: "app.ts:1:sec", path: "app.ts", line: 1, category: "security", severity: "CRITICAL", blocking: true, action: "open", summary: "sec bug", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }], { root_cause_id: "sec-1", path: "app.ts", line: 1, category: "security", severity: null, status: "verified_closed", summary: "sec bug" }, false, "unknown_blocking_severity"],
+      ["sec-fixable-nb-closed", [{ root_cause_id: "sec-1", fingerprint: "app.ts:1:sec", path: "app.ts", line: 1, category: "security", severity: "CRITICAL", blocking: true, action: "open", summary: "sec bug", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }], { root_cause_id: "sec-1", path: "app.ts", line: 1, category: "security", severity: "fixable", blocking: false, status: "verified_closed", summary: "sec bug" }, false, "unknown_blocking_severity"],
+      ["sec-unrated-outside-defer", [{ root_cause_id: "sec-1", fingerprint: "app.ts:1:sec", path: "app.ts", line: 1, category: "security", severity: "CRITICAL", blocking: true, action: "open", summary: "sec bug", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }], { root_cause_id: "sec-out", path: "package.json", line: 1, category: "security", locus: "outside", scope: "defer", action: "deferred", summary: "unrated outside sec" }, false, "unknown_blocking_severity"],
+      ["sym-rawfp-to-rcid", [{ root_cause_id: "rc-1", fingerprint: "app.ts:1:corr", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "corr bug", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }], { root_cause_id: "app.ts:1:corr", path: "app.ts", line: 1, blocking: false, status: "verified_closed", summary: "corr bug" }, false, "unknown_blocking_severity"],
+      ["sym-rawfp-same-tree", [{ root_cause_id: "rc-1", fingerprint: "app.ts:1:corr", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "corr bug", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }], { root_cause_id: "app.ts:1:corr", path: "app.ts", line: 1, blocking: false, status: "verified_closed", summary: "corr bug" }, true, "same_tree_closure_unverified"],
+      ["multi-fp-second", [{ root_cause_id: "rc-1", fingerprint: "app.ts:1:fp1", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "bug one", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }, { root_cause_id: "rc-1", fingerprint: "app.ts:2:fp2", path: "app.ts", line: 2, severity: "CRITICAL", blocking: true, action: "open", summary: "bug two", evidence: { reproducer_type: "test_case", reference: "test/s2.ts", revision_sha: "HEAD1" } }], { fingerprint: "app.ts:2:fp2", path: "app.ts", line: 2, blocking: false, action: "noted", summary: "bug two" }, false, "unknown_blocking_severity"],
+      ["title-matched-unrated-note", [{ root_cause_id: "rc-null", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "null dereference on empty input", evidence: { reproducer_type: "test_case", reference: "test/s1.ts", revision_sha: "HEAD1" } }], { path: "app.ts", line: 1, blocking: false, action: "noted", summary: "null dereference on empty input" }, false, "unknown_blocking_severity"],
+    ] as const) {
+      const fxP3 = makeLiveRepo("feat/conv-p3-" + slug);
+      const o1 = fxP3.commitFile("app.ts", "export const x = 1;\n", "round 1");
+      const o2 = sameTree ? o1 : fxP3.commitFile("app.ts", "export const x = 2;\n", "round 2");
+      const r1List = r1Findings.map(f => ({ ...f, evidence: { ...f.evidence, revision_sha: o1.head } }));
+      const row1 = {
+        skill: "review", via: "ship", pass: 1, timestamp: t1,
+        commit: o1.head.slice(0, 7), commit_full: o1.head, tree: o1.tree,
+        status: "issues_found", completed: true, issues_found: r1List.length, blocking_count: r1List.length,
+        review_binding: { state: "verified", start_head: o1.head, start_tree: o1.tree, start_wtree: o1.tree, end_head: o1.head, end_tree: o1.tree, end_wtree: o1.tree },
+        findings: r1List,
+      };
+      const row2 = {
+        skill: "review", via: "ship", pass: 2, timestamp: t2,
+        commit: o2.head.slice(0, 7), commit_full: o2.head, tree: o2.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 0,
+        review_binding: { state: "verified", start_head: o2.head, start_tree: o2.tree, start_wtree: o2.tree, end_head: o2.head, end_tree: o2.tree, end_wtree: o2.tree },
+        findings: [r2Finding],
+      };
+      fs.mkdirSync(path.dirname(fxP3.reviewLogPath()), { recursive: true });
+      fs.writeFileSync(fxP3.reviewLogPath(), [row1, row2].map(r => JSON.stringify(r)).join("\n") + "\n");
+      fs.mkdirSync(path.dirname(fxP3.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fxP3.ledgerPath(), JSON.stringify({
+        v: 1, branch: fxP3.branch, slug: fxP3.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: o1.head, tree: o1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: [r1Findings[0]!.root_cause_id], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: o2.head, tree: o2.tree, started_at: t2, completed_at: t2, status: "issues_found", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      const p3Der = deriveAuthoritativeConvergenceInput(fxP3.repoDir, fxP3.env, {
+        summary: branchRounds.readBranchRoundSummary(fxP3.repoDir, fxP3.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fxP3.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(p3Der.ok, slug).toBe(false);
+      expect(p3Der.reason, slug).toBe(expectReason);
+    }
+  }, 90_000);
 });
 
 

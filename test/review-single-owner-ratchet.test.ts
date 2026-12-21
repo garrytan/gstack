@@ -483,9 +483,21 @@ describe('single-owner review policy helper ratchet', () => {
       const auth = resolveAuthoritativeRowFindings({ status: 'issues_found', issues_found: 1, blocking_count: 1, findings: [f] }, '/tmp', '/tmp');
       expect(auth.ok, f.fingerprint).toBe(true);
     }
-    // Unrecognized raw severity with below-floor severity_tier resolves severity:null (fail-closed in convergence); lowercase critical security stays critical
+    // Unrecognized/malformed severities and unrated category-only security resolve severity:null (fail-closed in convergence); lowercase critical security stays critical
     expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:82:bad', path: 'src/app.ts', line: 82, severity: 'BLOCKER', severity_tier: 'informational', action: 'open' })).toEqual({ isBlocking: true, severity: null });
     expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:83:sec', path: 'src/app.ts', line: 83, category: 'security', severity: 'critical', severity_tier: 'low', action: 'open' })).toEqual({ isBlocking: true, severity: 'critical' });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:84:sec-bad', path: 'src/app.ts', line: 84, category: 'security', severity: 'BLOCKER', severity_tier: 'informational', action: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:85:sec-null', path: 'src/app.ts', line: 85, category: 'security', severity: null, status: 'verified_closed' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:86:bad-tier', path: 'src/app.ts', line: 86, severity: 'informational', severity_tier: 'BLOCKER', action: 'noted' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:87:null-tier', path: 'src/app.ts', line: 87, severity: 'low', severity_tier: null, blocking: false, action: 'noted' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:88:sec-fixable', path: 'src/app.ts', line: 88, category: 'security', severity: 'fixable', severity_tier: 'low', blocking: false, status: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:89:sec-unrated', path: 'src/app.ts', line: 89, category: 'security', status: 'verified_closed' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:90:oneway-unrated', path: 'src/app.ts', line: 90, one_way: true, status: 'open' })).toEqual({ isBlocking: true, severity: 'critical' });
+    // advisory:true with malformed/tier-masked severity blocks across both review-scope.isBlocking and findingBlocks
+    const badAdv = { fingerprint: 'src/app.ts:91:bad-adv', path: 'src/app.ts', line: 91, category: 'correctness', advisory: true, severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' };
+    expect(findingBlocks(badAdv)).toBe(true);
+    expect(scopeIsBlocking(badAdv)).toBe(true);
+    expect(resolveFindingBlockingAndSeverity(badAdv)).toEqual({ isBlocking: true, severity: null });
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

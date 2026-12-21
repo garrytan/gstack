@@ -340,7 +340,7 @@ export function scanAuthoritativeReviewLog(
 const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
 interface PrevOpenMeta {
   severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
-  rawRcId: string; aliases: string[]; rawFp?: string; defectFingerprint?: string;
+  rawRcId: string; aliases: string[]; rawFps: string[]; defectFingerprint?: string;
   replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string;
 }
 
@@ -377,8 +377,9 @@ function mapLogFindingsForRound(
     const pathExact = rawFile ? rawFile.replace(/^\.\//, "") : "";
     const pathNorm = normText(pathExact);
     const categoryNorm = normText(raw.category);
+    const isUnrated = raw.severity === undefined && raw.severity_tier === undefined;
     let matchedPrevByTitle = false;
-    if ((isBlocking || sev === null) && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
+    if ((isBlocking || sev === null || isUnrated) && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
       for (const [prevId, meta] of prevOpenIds.entries()) {
         if (directIds.has(prevId)) continue;
         const pathsCompat = pathExact && meta.pathExact ? pathExact === meta.pathExact : (!pathNorm || pathNorm === "?" || !meta.pathNorm || meta.pathNorm === "?" || pathNorm === meta.pathNorm);
@@ -388,8 +389,8 @@ function mapLogFindingsForRound(
     const rawFp = typeof raw.fingerprint === "string" && raw.fingerprint.trim() && raw.fingerprint.trim() !== "?::" ? raw.fingerprint.trim() : null;
     const allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
     const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
-    const matchesPriorUnrated = matchesPriorOpen || Boolean(rawFp && [...prevOpenIds.values()].some((m) => m.rawFp === rawFp || m.aliases.includes(rawFp)));
-    if (sev === null || (matchesPriorUnrated && raw.severity === undefined && raw.severity_tier === undefined)) {
+    const matchesPriorUnrated = matchesPriorOpen || allAliases.some((a) => [...prevOpenIds.values()].some((m) => m.rawFps.includes(a))) || Boolean(rawFp && (prevOpenIds.has(rawFp) || [...prevOpenIds.values()].some((m) => m.rawFps.includes(rawFp) || m.aliases.includes(rawFp))));
+    if (sev === null || (matchesPriorUnrated && isUnrated)) {
       if (matchesPriorUnrated && roundNumber > 1 && !treeChangedFromPrev && !isVerifiedInteractiveGateAcceptance(raw)) return { ok: false, reason: "same_tree_closure_unverified" };
       if (isBlocking || raw.blocking !== false || matchesPriorUnrated || classifyFindingOpenState(raw, outsideDiff).isOpen) return { ok: false, reason: "unknown_blocking_severity" };
       continue;
@@ -434,7 +435,7 @@ function mapLogFindingsForRound(
       nextOpen.set(rootCauseId, {
         severity: maxSev, ref: prev?.ref ?? fallbackRef, titleNorm: titleNorm || prev?.titleNorm || "",
         pathNorm: pathNorm || prev?.pathNorm || "", pathExact: pathExact || prev?.pathExact || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
-        rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, rawFp: prev?.rawFp ?? rawFp ?? undefined, defectFingerprint: prev?.defectFingerprint ?? fp,
+        rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, rawFps: [...new Set([...(prev?.rawFps ?? []), ...(rawFp ? [rawFp] : [])])], defectFingerprint: prev?.defectFingerprint ?? fp,
         replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom,
       });
     }

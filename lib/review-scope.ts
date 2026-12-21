@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
 import { collapseVerifiedCleanPassRowsInPlace } from './review-exact-head-clearing';
-import { classifyFindingState, findingBlocks, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isGateFinding, isProtectedBlocker } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isGateFinding, isProtectedBlocker } from './review-finding-state';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -138,7 +138,7 @@ export function kindOf(finding: ScopeFinding, diffHunks?: HunkMap): Kind {
  */
 export const statesNoBlock = (f: Record<string, any>) => String(f.stated?.blocks ?? '').toLowerCase() === 'no';
 export function isBlocking(finding: ScopeFinding, kind = kindOf(finding)): boolean {
-  if (isProtectedBlocker(finding)) return true;
+  if (isProtectedBlocker(finding) || hasInvalidSeverity(finding)) return true;
   if (kind !== 'defect') return false;
   return findingBlocks(finding);
 }
