@@ -390,7 +390,16 @@ export function readShallowHistoryState(
   return { isShallow: true, shallowBoundaryEpoch: newestGraft, cutsIntoWindow, reason: cutsIntoWindow ? 'shallow history cuts into window' : null };
 }
 
-function measureProdFileLocs(repoRoot: string, commits: readonly RawCommit[]): Map<string, number> {
+function countBufferLines(buf: Buffer, start: number, len: number): number {
+  if (len <= 0) return 0;
+  let lines = 0;
+  const end = start + len;
+  for (let i = start; i < end; i++) if (buf[i] === 10) lines += 1;
+  if (buf[end - 1] !== 10) lines += 1;
+  return lines;
+}
+
+function measureProdFileLocs(repoRoot: string, ref: string, commits: readonly RawCommit[]): Map<string, number> {
   const uniqueFiles = new Set<string>();
   for (const c of commits) {
     if (c.isMerge) continue;
@@ -400,18 +409,50 @@ function measureProdFileLocs(repoRoot: string, commits: readonly RawCommit[]): M
     }
   }
   const map = new Map<string, number>();
-  for (const rel of uniqueFiles) {
-    try {
-      const abs = path.join(repoRoot, rel);
-      const st = fs.lstatSync(abs);
-      if (!st.isFile() || st.size > 4 * 1024 * 1024) continue;
-      const buf = fs.readFileSync(abs);
-      let lines = 0;
-      for (let i = 0; i < buf.length; i++) if (buf[i] === 10) lines += 1;
-      if (buf.length > 0 && buf[buf.length - 1] !== 10) lines += 1;
-      map.set(rel, lines);
-    } catch {
-      // File deleted or renamed since commit; omit LOC gracefully.
+  if (uniqueFiles.size === 0) return map;
+
+  const tree = runGit(repoRoot, ['ls-tree', '-r', '-z', '-l', ref]);
+  if (!tree.ok || !tree.stdout) return map;
+
+  const blobs: Array<{ path: string; oid: string; size: number }> = [];
+  for (const rec of tree.stdout.split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    if (tab === -1) continue;
+    const norm = normalizePosixPath(rec.slice(tab + 1));
+    if (!uniqueFiles.has(norm)) continue;
+    const meta = rec.slice(0, tab).trim().split(/\s+/);
+    if (meta.length < 4 || meta[1] !== 'blob' || (meta[0] !== '100644' && meta[0] !== '100755')) continue;
+    const size = Number(meta[3]);
+    if (!Number.isFinite(size) || size < 0 || size > 4 * 1024 * 1024) continue;
+    if (size === 0) map.set(norm, 0);
+    else blobs.push({ path: norm, oid: meta[2]!, size });
+  }
+
+  for (let i = 0; i < blobs.length; ) {
+    const chunk: typeof blobs = [];
+    let chunkBytes = 0;
+    while (i < blobs.length && chunk.length < 256 && (chunk.length === 0 || chunkBytes + blobs[i]!.size <= 8 * 1024 * 1024)) {
+      chunk.push(blobs[i]!);
+      chunkBytes += blobs[i]!.size;
+      i += 1;
+    }
+    const batch = runGitBuffer(repoRoot, ['cat-file', '--batch'], {
+      input: Buffer.from(`${chunk.map((b) => b.oid).join('\n')}\n`),
+    });
+    if (!batch.ok) continue;
+    const buf = batch.stdout;
+    let pos = 0;
+    for (const item of chunk) {
+      const nl = buf.indexOf(10, pos);
+      if (nl === -1) break;
+      const header = buf.subarray(pos, nl).toString('utf8');
+      pos = nl + 1;
+      if (header.endsWith(' missing')) continue;
+      const byteLen = Number(header.slice(header.lastIndexOf(' ') + 1));
+      if (!Number.isFinite(byteLen) || byteLen < 0 || pos + byteLen > buf.length) break;
+      map.set(item.path, countBufferLines(buf, pos, byteLen));
+      pos += byteLen + 1;
     }
   }
   return map;
@@ -425,7 +466,8 @@ export interface ConcentrateOptions {
   sinceEpoch?: number;
   untilEpoch?: number;
   limit?: number;
-  maxCommits?: number;
+  /** Maximum commits to scan; pass `null` for uncapped full-window scans (used by `--retro`). */
+  maxCommits?: number | null;
   paths?: string[];
   minCommits?: number;
   minClusterIncidents?: number;
@@ -434,7 +476,7 @@ export interface ConcentrateOptions {
 export interface ConcentrateResult {
   repoRoot: string;
   ref: string;
-  window: { since: string | null; until: string | null; maxCommits: number; limit: number; paths: string[] };
+  window: { since: string | null; until: string | null; maxCommits: number | null; limit: number; paths: string[] };
   shallow: ShallowHistoryState;
   scannedCommits: number;
   analysis: ConcentrationAnalysis;
@@ -444,7 +486,7 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
   const repoRoot = resolveRepoRoot(options.repo);
   const ref = options.ref ? assertSafeGitRef(options.ref, '--ref') : 'HEAD';
   const limit = options.limit ?? 10;
-  const maxCommits = options.maxCommits ?? DEFAULT_MINE_MAX_COMMITS;
+  const maxCommits = options.maxCommits === undefined ? DEFAULT_MINE_MAX_COMMITS : options.maxCommits;
   const paths = (options.paths ?? []).filter((p) => p.trim().length > 0);
   const windowMeta = {
     since: options.since ?? (options.sinceEpoch !== undefined ? `@${options.sinceEpoch}` : null),
@@ -465,10 +507,9 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
     };
   }
 
-  const gitArgs = [
-    '-c', 'log.showSignature=false', 'log', ref, '-n', String(maxCommits),
-    '--format=%x1e%H%x1f%aI%x1f%P%x1f%s%x1f%b%x1d', '--numstat', '-z',
-  ];
+  const gitArgs = ['-c', 'log.showSignature=false', 'log', ref];
+  if (maxCommits !== null) gitArgs.push('-n', String(maxCommits));
+  gitArgs.push('--format=%x1e%H%x1f%aI%x1f%P%x1f%s%x1f%b%x1d', '--numstat', '-z');
 
   let windowSinceEpoch: number | null = options.sinceEpoch ?? null;
   if (options.sinceEpoch !== undefined) {
@@ -497,7 +538,7 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
   const shallow = readShallowHistoryState(repoRoot, ref, windowSinceEpoch);
   const analysis = analyzeDefectConcentrations(rawCommits, {
     limit,
-    fileLocMap: measureProdFileLocs(repoRoot, rawCommits),
+    fileLocMap: measureProdFileLocs(repoRoot, ref, rawCommits),
     shallow,
     minCommits: options.minCommits,
     minClusterIncidents: options.minClusterIncidents,

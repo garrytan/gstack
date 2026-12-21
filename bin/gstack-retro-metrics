@@ -192,6 +192,7 @@ _BM_BIN="$_SCRIPT_DIR/gstack-bug-mine"
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) command -v cygpath >/dev/null 2>&1 && _BM_BIN="$(cygpath -m "$_BM_BIN")" ;;
 esac
+_BM_SCANNED=""
 _BM_COMMIT_TYPES=""
 _BM_FIX_RATIO=""
 _BM_FIX_RATIO_CLASSIFIED=""
@@ -204,10 +205,11 @@ elif [ ! -f "$_SCRIPT_DIR/gstack-bug-mine" ]; then
   _BM_CONC_LINES="DEFECT_CONCENTRATIONS: unavailable (bug-mine helper missing)"
 else
   _BM_OUT=$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$_BM_BIN" \
-    concentrate --retro --ref "$REF" --max-commits 20000 \
+    concentrate --retro --ref "$REF" \
     --since-epoch "$_FR_SINCE" ${_FR_UNTIL:+--until-epoch "$_FR_UNTIL"} 2>/dev/null) || _BM_OUT=""
   case "$_BM_OUT" in
-    *COMMIT_TYPES:*FIX_RATIO:*FIX_RATIO_CLASSIFIED:*DEFECT_CONCENTRATIONS:*)
+    *SCANNED_COMMITS:*COMMIT_TYPES:*FIX_RATIO:*FIX_RATIO_CLASSIFIED:*DEFECT_CONCENTRATIONS:*)
+      _BM_SCANNED=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^SCANNED_COMMITS: //p' | head -1)
       _BM_COMMIT_TYPES=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^COMMIT_TYPES: //p' | head -1)
       _BM_FIX_RATIO=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^FIX_RATIO: //p' | head -1)
       _BM_FIX_RATIO_CLASSIFIED=$(printf '%s\n' "$_BM_OUT" | sed -n 's/^FIX_RATIO_CLASSIFIED: //p' | head -1)
@@ -230,6 +232,7 @@ fi
 # #2809, #2037).
 git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     --format='C|%h|%aN|%at|%ad|%P|%s' --numstat 2>/dev/null | awk \
+    -v ext_scanned="$_BM_SCANNED" \
     -v ext_commit_types="$_BM_COMMIT_TYPES" \
     -v ext_fix_ratio="$_BM_FIX_RATIO" \
     -v ext_fix_ratio_cls="$_BM_FIX_RATIO_CLASSIFIED" '
@@ -337,14 +340,15 @@ git log "$REF" "$_S" ${_U:+"$_U"} --date=format-local:'%Y-%m-%d %H:%M' \
     printf "AVG_SESSION_MINUTES: %d\n", (sess > 0 ? total_mins / sess : 0)
     if (total_mins >= 5) printf "LOC_PER_SESSION_HOUR: %d\n", int(ins / (total_mins / 60) / 50 + 0.5) * 50
     else printf "LOC_PER_SESSION_HOUR: n/a (too little session time)\n"
-    if (ext_commit_types != "") {
+    ext_matches_window = (ext_scanned ~ /^[0-9]+$/ && (ext_scanned + 0) == commits)
+    if (ext_matches_window && ext_commit_types != "") {
       printf "COMMIT_TYPES: %s\n", ext_commit_types
     } else {
       line = ""
       for (t in types) line = line (line == "" ? "" : " ") t "=" types[t]
       printf "COMMIT_TYPES: %s\n", (line == "" ? "none" : line)
     }
-    if (ext_fix_ratio != "") {
+    if (ext_matches_window && ext_fix_ratio != "") {
       printf "FIX_RATIO: %s\n", ext_fix_ratio
       if (ext_fix_ratio_cls != "") printf "FIX_RATIO_CLASSIFIED: %s\n", ext_fix_ratio_cls
     } else {

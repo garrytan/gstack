@@ -1337,4 +1337,48 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
     expect(res.analysis.status).toBe('abstain');
     expect(res.analysis.abstainReason).toBe('shallow_history');
   });
+
+  test('reads file LOC from git blobs at --ref rather than the checked-out working tree, and supports uncapped maxCommits: null', () => {
+    const repo = initFixtureRepo('gstack-bm-ref-loc-');
+    for (let i = 0; i < 16; i++) {
+      commitFiles(
+        repo,
+        { 'src/reg.ts': `export const r = ${i};\n` },
+        `Add registry entry ${i}`,
+        `2026-12-${String(1 + Math.floor(i / 2)).padStart(2, '0')}T${String(9 + (i % 2) * 3).padStart(2, '0')}:00:00Z`,
+      );
+    }
+    commitFiles(repo, { 'src/hot.ts': 'export const h = 0;\nexport const x = 1;\n' }, 'Add hot module', '2026-12-01T08:00:00Z');
+    commitFiles(repo, { 'src/hot.ts': 'export const h = 1;\nexport const x = 1;\n' }, 'Fix hot module crash', '2026-12-04T08:00:00Z');
+    commitFiles(repo, { 'src/hot.ts': 'export const h = 2;\nexport const x = 1;\n' }, 'Fix hot module timeout leak', '2026-12-09T08:00:00Z');
+    commitFiles(repo, { 'src/hot.ts': 'export const h = 3;\nexport const x = 1;\n' }, 'Fix hot module deadlock', '2026-12-14T08:00:00Z');
+    commitFiles(repo, { 'src/hot.ts': 'export const h = 4;\nexport const x = 1;\n' }, 'Fix hot module corruption', '2026-12-19T08:00:00Z');
+
+    const baseline = concentrateBugHistory({ repo, ref: 'main', since: '2026-12-01T00:00:00Z', maxCommits: null });
+    expect(baseline.window.maxCommits).toBeNull();
+    expect(baseline.scannedCommits).toBe(21);
+    expect(baseline.analysis.status).toBe('ok');
+    expect(baseline.analysis.files[0]!.file).toBe('src/hot.ts');
+    const baselineKloc = baseline.analysis.files[0]!.incidentsPerKloc;
+    const baselineScore = baseline.analysis.files[0]!.score;
+    expect(baselineKloc).not.toBeNull();
+
+    // Switch to a feature branch with massive committed + uncommitted working-tree bloat and deleted files.
+    gitIn(repo, ['checkout', '-q', '-b', 'feature-work']);
+    const bloated = Array.from({ length: 4000 }, (_, i) => `export const pad${i} = ${i};`).join('\n') + '\n';
+    commitFiles(repo, { 'src/hot.ts': bloated }, 'feat: unrelated branch expansion', '2026-12-20T08:00:00Z');
+    fs.writeFileSync(path.join(repo, 'src/hot.ts'), bloated + bloated);
+    fs.unlinkSync(path.join(repo, 'src/reg.ts'));
+
+    const fromFeature = concentrateBugHistory({ repo, ref: 'main', since: '2026-12-01T00:00:00Z', maxCommits: null });
+    expect(fromFeature.scannedCommits).toBe(21);
+    expect(fromFeature.analysis.files[0]!.file).toBe('src/hot.ts');
+    expect(fromFeature.analysis.files[0]!.incidentsPerKloc).toBe(baselineKloc);
+    expect(fromFeature.analysis.files[0]!.score).toBe(baselineScore);
+
+    // --retro CLI emits SCANNED_COMMITS and scans uncapped by default.
+    const retroCli = runCli(['concentrate', '--retro', '--repo', repo, '--ref', 'main', '--since', '2026-12-01T00:00:00Z']);
+    expect(retroCli.status).toBe(0);
+    expect(retroCli.stdout).toMatch(/^SCANNED_COMMITS: 21$/m);
+  });
 });

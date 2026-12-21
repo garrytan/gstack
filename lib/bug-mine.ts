@@ -178,6 +178,7 @@ export function formatRetroConcentration(result: ConcentrateResult): string {
   const { analysis } = result;
   const { intentSummary: intent, dedupe } = analysis;
   const lines = [
+    `SCANNED_COMMITS: ${result.scannedCommits}`,
     `COMMIT_TYPES: ${intent.commitTypesDisplay}`,
     `FIX_RATIO: ${intent.fixRatioDisplay}`,
     `FIX_RATIO_CLASSIFIED: ${intent.fixRatioClassifiedDisplay}`,
@@ -331,8 +332,8 @@ function parseEpochInt(raw: string, flag: string): number {
 }
 
 function handleConcentrate(args: string[], io: IoStreams): number {
-  const opts: { repo: string; ref?: string; since?: string; until?: string; sinceEpoch?: number; untilEpoch?: number; limit?: number; maxCommits: number; paths: string[] } = {
-    repo: process.cwd(), maxCommits: DEFAULT_MINE_MAX_COMMITS, paths: [],
+  const opts: { repo: string; ref?: string; since?: string; until?: string; sinceEpoch?: number; untilEpoch?: number; limit?: number; maxCommits?: number | null; paths: string[] } = {
+    repo: process.cwd(), paths: [],
   };
   let retro = false;
   let json = false;
@@ -357,7 +358,7 @@ function handleConcentrate(args: string[], io: IoStreams): number {
     else if (a === '--path') opts.paths.push(need(++i, a));
     else throw new Error(`Unknown flag for concentrate: ${a}`);
   }
-  const result = concentrateBugHistory({ ...opts, limit: opts.limit ?? (retro ? 3 : 10) });
+  const result = concentrateBugHistory({ ...opts, limit: opts.limit ?? (retro ? 3 : 10), maxCommits: opts.maxCommits === undefined ? (retro ? null : DEFAULT_MINE_MAX_COMMITS) : opts.maxCommits });
   io.out(json ? `${JSON.stringify(result, null, 2)}\n` : retro ? formatRetroConcentration(result) : formatConcentrationTable(result));
   return 0;
 }

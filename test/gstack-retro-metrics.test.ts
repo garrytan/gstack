@@ -592,6 +592,17 @@ describe('gstack-retro-metrics defect concentrations: plain-English FIX_RATIO, u
       const concLines = out.split('\n').filter((l) => /^DEFECT_CONCENTRATIONS?: /.test(l));
       expect(concLines.length).toBeLessThanOrEqual(4);
       expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
+
+      // Feature-branch checkout + uncommitted working-tree bloat must NOT alter main's DEFECT_CONCENTRATION line.
+      const baseStateLine = out.split('\n').find((l) => l.startsWith('DEFECT_CONCENTRATION: lib/state.ts|'))!;
+      git(dir, ['checkout', '-q', '-b', 'feature-edit']);
+      const bloat = Array.from({ length: 3000 }, (_, i) => `export const b${i} = ${i};`).join('\n') + '\n';
+      write(dir, 'lib/state.ts', bloat);
+      commit(dir, 'feat: unrelated feature bloat', '2026-03-25T12:00:00');
+      fs.writeFileSync(path.join(dir, 'lib/state.ts'), bloat + bloat);
+      const featureOut = runMetrics(['--base', 'main', '--since', '2026-03-01T00:00:00'], dir);
+      expect(featureOut.split('\n').find((l) => l.startsWith('DEFECT_CONCENTRATION: lib/state.ts|'))).toBe(baseStateLine);
+      expect(featureOut).not.toMatch(/^SCANNED_COMMITS:/m);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
