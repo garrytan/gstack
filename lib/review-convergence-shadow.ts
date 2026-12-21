@@ -326,7 +326,7 @@ function bindShadowDecisionInput(
   const costEnvClamped = costParseErrors.length > 0;
   if (!costCap.ok) return { ok: false, reason: costCap.reason };
   if (!elapsedCap.ok) return { ok: false, reason: elapsedCap.reason };
-  if (costEnvClamped) return { ok: false, reason: "invalid_cost_env" };
+  if (costEnvClamped && costCap.maxCostUsd !== null) return { ok: false, reason: "invalid_cost_env" };
   const effectiveReviewUsd = costs.reviewUsd;
   const boundCaptainAuth = raw.captain_authorization
     ? { ...raw.captain_authorization, target_head_sha: raw.captain_authorization.target_head_sha.trim().toLowerCase() }
