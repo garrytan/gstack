@@ -4588,6 +4588,51 @@ EOF`);
     const unattGate = unattDer.input!.rounds[1]!.findings.find(f => f.root_cause_id === "rc-gate-r2");
     expect(unattGate?.status).toBe("open");
   });
+
+  test("convergence preserves origin/main downgrade protection while failing closed on security INVESTIGATE and handling unrated one_way:true", () => {
+    const t1 = "2026-12-20T01:00:00.000Z";
+    const t2 = "2026-12-20T01:05:00.000Z";
+    const runCase = (slug: string, r1F: Record<string, unknown>, r2F: Record<string, unknown>, sameTree: boolean) => {
+      const fx = makeLiveRepo(slug);
+      const o1 = fx.commitFile("app.ts", "export const x = 1;\n", "round 1");
+      const o2 = sameTree ? o1 : fx.commitFile("app.ts", "export const x = 2;\n", "round 2");
+      const r1 = { skill: "review", via: "ship", pass: 1, timestamp: t1, commit: o1.head.slice(0, 7), commit_full: o1.head, tree: o1.tree, status: "issues_found", completed: true, issues_found: 1, blocking_count: 1, review_binding: { state: "verified", start_head: o1.head, start_tree: o1.tree, start_wtree: o1.tree, end_head: o1.head, end_tree: o1.tree, end_wtree: o1.tree }, findings: [{ ...r1F, evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: o1.head } }] };
+      const r2 = { skill: "review", via: "ship", pass: 2, timestamp: t2, commit: o2.head.slice(0, 7), commit_full: o2.head, tree: o2.tree, status: "issues_found", completed: true, issues_found: 1, blocking_count: 0, review_binding: { state: "verified", start_head: o2.head, start_tree: o2.tree, start_wtree: o2.tree, end_head: o2.head, end_tree: o2.tree, end_wtree: o2.tree }, findings: [{ ...r2F, evidence: { reproducer_type: "test_case", reference: "test/r2.ts", revision_sha: o2.head } }] };
+      fs.mkdirSync(path.dirname(fx.reviewLogPath()), { recursive: true });
+      fs.writeFileSync(fx.reviewLogPath(), [r1, r2].map(r => JSON.stringify(r)).join("\n") + "\n");
+      fs.mkdirSync(path.dirname(fx.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fx.ledgerPath(), JSON.stringify({
+        v: 1, branch: fx.branch, slug: fx.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: o1.head, tree: o1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: [String(r1F.root_cause_id)], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: o2.head, tree: o2.tree, started_at: t2, completed_at: t2, status: "issues_found", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      return deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+    };
+    // 1. R1 CRITICAL security -> R2 severity:'high', action:'open' stays open substantive_blocker (never fabricated verified_closed)
+    const highOpen = runCase("feat/conv-p1a-high-open", { root_cause_id: "rc-sec", path: "app.ts", line: 1, category: "security", severity: "CRITICAL", blocking: true, action: "open", summary: "sec bug" }, { root_cause_id: "rc-sec", path: "app.ts", line: 1, category: "security", severity: "high", action: "open", summary: "sec bug" }, false);
+    expect(highOpen.ok, highOpen.reason).toBe(true);
+    expect(highOpen.input!.rounds[1]!.findings.some(f => f.root_cause_id === "rc-sec" && f.classification === "substantive_blocker" && f.status === "open")).toBe(true);
+    expect(highOpen.input!.rounds[1]!.findings.some(f => f.root_cause_id === "rc-sec" && f.status === "verified_closed")).toBe(false);
+    // 2. R1 CRITICAL -> R2 severity:'high', status:'resolved' on same tree fails closed with same_tree_closure_unverified
+    const sameTreeHigh = runCase("feat/conv-p1a-same-tree-high", { root_cause_id: "rc-1", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "bug" }, { root_cause_id: "rc-1", path: "app.ts", line: 1, severity: "high", status: "resolved", summary: "bug" }, true);
+    expect(sameTreeHigh.ok).toBe(false);
+    expect(sameTreeHigh.reason).toBe("same_tree_closure_unverified");
+    // 3. R2 security INVESTIGATE fails closed with unknown_blocking_severity
+    const secInv = runCase("feat/conv-p1a-sec-inv", { root_cause_id: "rc-sec", path: "app.ts", line: 1, category: "security", severity: "CRITICAL", blocking: true, action: "open", summary: "sec bug" }, { root_cause_id: "rc-sec", path: "app.ts", line: 1, category: "security", severity: "INVESTIGATE", status: "open", summary: "sec bug" }, false);
+    expect(secInv.ok).toBe(false);
+    expect(secInv.reason).toBe("unknown_blocking_severity");
+    // 4. Unrated explicit one_way:true resolves to critical and closes cleanly on a new tree with verified_closed + evidence
+    const owClosed = runCase("feat/conv-p1a-oneway-closed", { root_cause_id: "rc-ow", path: "app.ts", line: 1, one_way: true, action: "open", summary: "irreversible drop" }, { root_cause_id: "rc-ow", path: "app.ts", line: 1, one_way: true, status: "verified_closed", summary: "irreversible drop" }, false);
+    expect(owClosed.ok, owClosed.reason).toBe(true);
+    expect(owClosed.input!.rounds[1]!.findings.some(f => f.root_cause_id === "rc-ow" && f.status === "verified_closed")).toBe(true);
+  }, 60_000);
 });
 
 

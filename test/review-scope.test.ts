@@ -505,6 +505,23 @@ describe('GSTA-167 part 4b: untested state-matrix cells map below the floor per 
 describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
   // Value: protects=a results PR whose branch diff passes 64 MB still gets its findings placed; fails_when=classify reads git diff
   //   through a bounded pipe again and refuses harness-evals #320's 67 MB diff with an empty reason; seam=gstack-review-scope classify
+  test('scopeFindings never downgrades protected one_way/malformed rows to note and recognizes P0/severity_tier state-matrix blockers', () => {
+    const hunks = parseHunks('diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1,2 +1,3 @@\n+export const x = 1;\n');
+    const scoped = scopeFindings([
+      { path: 'src/auth.ts', line: 1, category: 'correctness', severity: 'low', one_way: true, advisory: true, summary: 'irreversible drop' },
+      { path: 'src/auth.ts', line: 1, category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational', advisory: true, summary: 'malformed severity' },
+      { path: 'src/auth.ts', line: 1, category: 'state-matrix', state_matrix: 'untested-cell', severity: 'P0', summary: 'untested p0 cell' },
+      { path: 'src/auth.ts', line: 1, category: 'state-matrix', state_matrix: 'untested-cell', severity: 'high', severity_tier: 'CRITICAL', summary: 'tier-escalated cell' },
+      { path: 'src/auth.ts', line: 1, category: 'security', severity: 'INVESTIGATE', advisory: true, summary: 'unrated security investigate' },
+    ] as any, { policy: 'frozen', pass: 2, diffHunks: hunks, rangeHunks: hunks });
+    for (const s of scoped) {
+      expect(s.blocking, s.summary).toBe(true);
+      expect(s.scope, s.summary).toBe('fix');
+    }
+    expect(kindOf({ state_matrix: 'untested-cell', severity: 'P0' } as any)).toBe('defect');
+    expect(kindOf({ state_matrix: 'untested-cell', severity: 'high', severity_tier: 'CRITICAL' } as any)).toBe('defect');
+  });
+
   test('classify places findings in a 70 MB branch diff', () => {
     const repo = fixture();
     const src = path.join(repo.work, 'src');

@@ -11,7 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
-import { findingBlocks, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isReopenedFinding } from './review-finding-state';
+import { findingBlocks, hasInvalidSeverity, isProtectedBlocker } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
@@ -594,9 +594,10 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
       const blocksNow = findingBlocks(f);
+      const isNotedRepeat = typeof f.action === 'string' && f.action.trim().toLowerCase() === 'noted' && ![f.status, f.disposition].some(v => typeof v === 'string' && v.trim().toLowerCase() === 'open');
       const blocks = classified
         ? blocksNow
-        : (prior?.classified && !isEnforcedGateFinding(f) && !isCatastrophicOrOneWayFinding(f) && !isReopenedFinding(f) ? prior.blocks : (!!prior?.blocks || blocksNow));
+        : (prior?.classified && !isProtectedBlocker(f) && !hasInvalidSeverity(f) && isNotedRepeat ? prior.blocks : (!!prior?.blocks || blocksNow));
       seen.set(id, { classified: classified || !!prior?.classified, blocks });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);

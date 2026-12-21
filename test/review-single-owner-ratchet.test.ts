@@ -15,18 +15,24 @@ import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, reviewFreshness, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { isOpenFindingEntry, isVerifiedCleanPassRow } from '../lib/review-clean-row-dedupe';
 import { stopReviewLoop } from '../lib/pr-review-history';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { isBlocking as scopeIsBlocking, summarizeReviewLoop } from '../lib/review-scope';
 import {
   classifyFindingState,
+  deriveReviewStatus,
   findingBlocks,
   hasGateTag,
+  hasInvalidSeverity,
   hydrateRowFindings,
   isAuthorizedNonBlockingNote,
   isCatastrophicOrOneWayFinding,
+  isCriticalFinding,
   isEnforcedGateFinding,
+  isNonBlockingBelowFloor,
   isOpenFinding,
+  isProtectedBlocker,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
+  resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
 } from '../lib/review-finding-state';
@@ -392,6 +398,53 @@ describe('single-owner review policy helper ratchet', () => {
         expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(tc.expectLoopBlocks ? 1 : 0);
       }
     }
+  });
+
+  test('single-row blocking unification fails closed on protected, malformed, severity_tier, FIXABLE, and security INVESTIGATE rows without regressing convergence resolver', () => {
+    // Protected & malformed severities block across findingBlocks, review-scope.isBlocking, and isOpenFindingEntry
+    const blockingCases: Array<[string, Record<string, unknown>]> = [
+      ['security INVESTIGATE open', { category: 'security', severity: 'INVESTIGATE', status: 'open' }],
+      ['security INVESTIGATE blocking:false noted', { category: 'security', severity: 'INVESTIGATE', blocking: false, action: 'noted' }],
+      ['security FIXABLE blocking:false noted', { category: 'security', severity: 'FIXABLE', blocking: false, action: 'noted' }],
+      ['security unrated open', { category: 'security', status: 'open' }],
+      ['security unrated blocking:false noted', { category: 'security', blocking: false, action: 'noted' }],
+      ['security null severity fixed', { category: 'security', severity: null, action: 'fixed' }],
+      ['security BLOCKER masked by informational tier', { category: 'security', severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
+      ['ordinary BLOCKER masked by informational tier', { category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
+      ['ordinary informational with BLOCKER tier', { category: 'correctness', severity: 'informational', severity_tier: 'BLOCKER', action: 'noted' }],
+      ['ordinary low with null tier and blocking:false noted', { category: 'correctness', severity: 'low', severity_tier: null, blocking: false, action: 'noted' }],
+      ['ordinary FIXABLE without blocking:false', { category: 'correctness', severity: 'FIXABLE', action: 'noted' }],
+      ['ordinary advisory:true with malformed severity', { category: 'correctness', advisory: true, severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
+      ['ordinary informational with CRITICAL severity_tier without blocking:false', { category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', action: 'noted' }],
+      ['one_way:true with advisory:true and low severity', { category: 'correctness', one_way: true, advisory: true, severity: 'low', action: 'noted' }],
+    ];
+    for (const [label, f] of blockingCases) {
+      expect(findingBlocks(f), label + ': findingBlocks').toBe(true);
+      expect(scopeIsBlocking(f as any), label + ': review-scope.isBlocking').toBe(true);
+      expect(isAuthorizedNonBlockingNote(f), label + ': isAuthorizedNonBlockingNote').toBe(false);
+      expect(isNonBlockingBelowFloor(f), label + ': isNonBlockingBelowFloor').toBe(false);
+    }
+    expect(isProtectedBlocker({ category: 'security', severity: 'INVESTIGATE', status: 'open' })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational' })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'low', severity_tier: null, blocking: false })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', blocking: false, action: 'noted' })).toBe(false);
+    // Negative controls: ordinary non-security rows stay non-blocking where expected
+    expect(findingBlocks({ category: 'correctness', severity: 'INVESTIGATE', action: 'noted' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'FIXABLE', blocking: false, action: 'noted' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'P1', action: 'open' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', blocking: false, action: 'noted' })).toBe(false);
+    expect(isAuthorizedNonBlockingNote({ category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', blocking: false, action: 'noted' })).toBe(true);
+    // isCriticalFinding and deriveReviewStatus honor rank-4 severity_tier
+    expect(isCriticalFinding({ severity: 'high', severity_tier: 'critical' })).toBe(true);
+    expect(deriveReviewStatus([{ severity: 'high', severity_tier: 'critical', action: 'open' }]).critical_gaps).toBe(1);
+    // Convergence resolver preserves origin/main semantics for rated below-floor rows while failing closed on security INVESTIGATE / malformed severities
+    expect(resolveFindingBlockingAndSeverity({ severity: 'high', action: 'open' })).toEqual({ isBlocking: true, severity: 'high' });
+    expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'high', action: 'open' })).toEqual({ isBlocking: true, severity: 'high' });
+    expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'INVESTIGATE', status: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'BLOCKER', severity_tier: 'informational' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ one_way: true, status: 'verified_closed' })).toEqual({ isBlocking: true, severity: 'critical' });
+    expect(resolveFindingBlockingAndSeverity({ one_way: true, severity: 'BLOCKER', status: 'open' })).toEqual({ isBlocking: true, severity: null });
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

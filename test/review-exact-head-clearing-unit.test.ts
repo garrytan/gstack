@@ -11,6 +11,7 @@ import {
   isOpenFindingEntry,
   hasRealCodeChangeSincePriorPass,
   isRealInside,
+  hasZeroBlockersInFindingsFile,
   isVerifiedCleanPassRow,
   mergedFileHasReopenedOrGate,
 } from '../lib/review-clean-row-dedupe';
@@ -2426,4 +2427,32 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
     })).toBe(true);
   }, 30_000);
+
+  test('hasZeroBlockersInFindingsFile and isVerifiedCleanPassRow reject severity_tier, FIXABLE, and security INVESTIGATE blockers', () => {
+    const dir = mkTmp('clean-row-tier-');
+    const blockingRows: Array<[string, Record<string, unknown>]> = [
+      ['severity_tier critical', { id: 's#1', severity: 'high', severity_tier: 'critical', action: 'noted' }],
+      ['severity_tier bogus', { id: 's#1', severity: 'high', severity_tier: 'bogus', action: 'noted' }],
+      ['FIXABLE without blocking:false', { id: 's#1', severity: 'FIXABLE', action: 'noted' }],
+      ['judged FIXABLE', { id: 's#1', severity: 'FIXABLE' }],
+      ['security INVESTIGATE', { id: 's#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
+    ];
+    for (const [label, rowObj] of blockingRows) {
+      const fPath = path.join(dir, label.replace(/[^a-z0-9]+/gi, '_') + '.jsonl');
+      const raw = JSON.stringify(rowObj) + '\n';
+      fs.writeFileSync(fPath, raw);
+      const sha = crypto.createHash('sha256').update(raw).digest('hex');
+      expect(hasZeroBlockersInFindingsFile(fPath, sha, dir), label + ': hasZeroBlockers').toBe(false);
+      expect(isVerifiedCleanPassRow({
+        skill: 'review', via: 'ship', pass: 2, completed: true, status: 'clean', status_source: 'derived',
+        findings_file: fPath, findings_sha256: sha, commit_full: 'b'.repeat(40), tree: '2'.repeat(40), wtree: '2'.repeat(40),
+        review_binding: { state: 'verified', start_wtree: '2'.repeat(40), end_wtree: '2'.repeat(40) },
+      }, dir), label + ': isVerifiedCleanPassRow').toBe(false);
+    }
+    // Positive control: authorized non-blocking FIXABLE note (non-security, blocking:false) still qualifies as zero-blocker
+    const okPath = path.join(dir, 'ok_fixable.jsonl');
+    const okRaw = JSON.stringify({ id: 's#1', severity: 'FIXABLE', blocking: false, action: 'noted' }) + '\n';
+    fs.writeFileSync(okPath, okRaw);
+    expect(hasZeroBlockersInFindingsFile(okPath, crypto.createHash('sha256').update(okRaw).digest('hex'), dir)).toBe(true);
+  });
 });

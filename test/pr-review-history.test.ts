@@ -319,6 +319,19 @@ describe('prReviewHistory', () => {
       ],
     };
     expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 1, noted: 2 });
+    // Unclassified follow-up escalations (open CRITICAL, malformed severity, protected security INVESTIGATE) must not be suppressed by prior blocking:false
+    for (const [label, row2Finding] of [
+      ['open CRITICAL', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'open' }],
+      ['malformed severity', { ledger_id: 'p1/s#1', severity: 'bogus', action: 'noted' }],
+      ['security INVESTIGATE', { ledger_id: 'p1/s#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
+      ['CRITICAL fixed', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'fixed' }],
+    ] as const) {
+      const escalated = [
+        { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/s#1', severity: 'high', blocking: false, action: 'noted' }] },
+        { ...rows[1]!, pass: 2, findings: [row2Finding] },
+      ];
+      expect(stopReviewLoop(escalated, since).blocking_found, label).toBe(1);
+    }
   });
 
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {

@@ -1,0 +1,1 @@
+- **Fixed**: Unified single-row review blocking predicates across `review-finding-state`, `review-scope`, `review-hunks`, `review-clean-row-dedupe`, and `pr-review-history`, failing closed on malformed, unrated, and non-severity security/catastrophic labels (including `INVESTIGATE` and `FIXABLE`), `severity_tier` blockers, and one-way/advisory overrides.
