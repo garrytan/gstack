@@ -546,6 +546,166 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     expect(h2.head).toHaveLength(40);
   }, 90_000);
 
+  test('(d-regression) historical --minor-note cannot close newer blocking/reopened findings and cannot bind to ancestor HEAD or be forged via add', () => {
+    const fx = makeRepo('minor-note-temporal-guard');
+    const h1 = fx.commit({
+      'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? x + 1 : 0; }\n',
+    }, 'feat: h1 baseline');
+    const fp = 'src/app.ts:1:edge-check';
+    logReview(fx.repo, fx.env, 'review', {
+      pass: 1,
+      status: 'clean',
+      findings: [{ fingerprint: fp, severity: 'LOW', action: 'noted', blocking: false, summary: 'Minor edge case note at h1' }],
+    });
+
+    // Legitimately record --minor-note at current HEAD H1
+    const recH1 = runBin('gstack-approvals', [
+      'rule', '--minor-note', '--finding', fp, '--head', h1.head,
+      '--reason', 'Minor non-blocking polish tracked at h1',
+      '--words', 'Track minor polish note at h1', '--by', 'lane',
+    ], fx.repo, fx.env);
+    expect(recH1.status, recH1.stderr || recH1.stdout).toBe(0);
+    const listRows = JSON.parse(runBin('gstack-approvals', ['list', '--json'], fx.repo, fx.env).stdout).rows as Array<{ scope: string; source?: string }>;
+    expect(listRows.some(r => r.scope === `minor_note ${fp} ${h1.head}`)).toBe(true);
+    // Must NEVER be stored under owner ruled_note scope
+    expect(listRows.some(r => r.scope.startsWith('ruled_note '))).toBe(false);
+
+    // Forging minor_note via gstack-approvals add must refuse
+    const forgeAdd = runBin('gstack-approvals', [
+      'add', '--ask', 'forged minor note', '--scope', `minor_note ${fp} ${h1.head}`,
+      '--words', 'forged', '--by', 'lane', '--outcome', 'approved',
+    ], fx.repo, fx.env);
+    expect(forgeAdd.status).toBe(EXIT.usage);
+    expect(forgeAdd.stderr).toContain('gstack-approvals rule --minor-note');
+
+    // Now advance to H2 and log the SAME fingerprint as a blocking/reopened finding
+    const h2 = fx.commit({
+      'src/app.ts': 'export function calc(x: number): number { return x + 1; }\n',
+    }, 'refactor: accidentally regress edge check');
+    logReview(fx.repo, fx.env, 'review', {
+      pass: 2,
+      status: 'issues_found',
+      issues_found: 1,
+      blocking_count: 1,
+      findings: [{
+        fingerprint: fp,
+        root_cause_id: fp,
+        severity: 'HIGH',
+        action: 'open',
+        blocking: true,
+        reopened: true,
+        path: 'src/app.ts',
+        line: 1,
+        summary: 'Edge check regressed into blocking defect',
+        evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: h2.head },
+      }],
+    });
+
+    // 1. Attempting rule --minor-note --head H1 while checkout is at H2 MUST refuse
+    const staleHead = runBin('gstack-approvals', [
+      'rule', '--minor-note', '--finding', fp, '--head', h1.head,
+      '--reason', 'Attempt historical minor note on ancestor h1',
+      '--words', 'approve h1', '--by', 'lane',
+    ], fx.repo, fx.env);
+    expect(staleHead.status).toBe(EXIT.usage);
+    expect(staleHead.stderr).toContain('current checkout HEAD');
+
+    // 2. Attempting rule --minor-note --head H2 MUST refuse (reopened/blocking)
+    const curHead = runBin('gstack-approvals', [
+      'rule', '--minor-note', '--finding', fp, '--head', h2.head,
+      '--reason', 'Attempt minor note on reopened blocker at h2',
+      '--words', 'approve h2', '--by', 'lane',
+    ], fx.repo, fx.env);
+    expect(curHead.status).toBe(EXIT.usage);
+    expect(curHead.stderr).toMatch(/reopened|blocking/i);
+
+    // 3. Crucially, the legitimate H1 minor_note MUST NOT close the newer H2 blocking finding
+    //    in branch round summary OR gstack-ship-receipt write!
+    const sum = readBranchRoundSummary(fx.repo, fx.env)!;
+    expect(sum.unresolved_blockers).toContain(fp);
+
+    const prBody = path.join(fx.work, 'pr-body-h2.md');
+    fs.writeFileSync(prBody, '## Pre-Landing Review\n\nTest body.\n');
+    const receiptBlocked = runBin('gstack-ship-receipt', [
+      'write', '--pr', '992', '--base', 'main', '--version', '1.0.0',
+      '--session-kind', 'unattended', '--body', prBody,
+    ], fx.repo, fx.env);
+    expect(receiptBlocked.status).toBe(EXIT.refused);
+    expect(receiptBlocked.stderr).toContain('RECEIPT_BLOCKER_OPEN');
+  }, 90_000);
+
+  test('(c-regression) docs-carried stage resume at round 2/2 advances cleanly through stage --stage red-team and stage --stage voices while preserving original evidence bindings', () => {
+    const fx = makeRepo('stage-carry-at-cap');
+    const h1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x * 2; }\n' }, 'feat: round 1');
+    logReview(fx.repo, fx.env, 'review', {
+      pass: 1,
+      status: 'issues_found',
+      issues_found: 1,
+      blocking_count: 1,
+      findings: [{
+        fingerprint: 'src/app.ts:1:r1-bug',
+        root_cause_id: 'src/app.ts:1:r1-bug',
+        severity: 'HIGH',
+        action: 'open',
+        blocking: true,
+        path: 'src/app.ts',
+        line: 1,
+        summary: 'Multiply bug',
+        evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: h1.head },
+      }],
+    });
+    const h2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? x * 2 : 0; }\n' }, 'fix: round 1');
+
+    // Start round 2 (reaches 2/2 cap) at H2 / T2
+    const p2Out = path.join(fx.work, 'p2');
+    const p2 = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', p2Out, '--pass', 'p2',
+      '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', h1.head, '--gate-tagged', '0', '--depth-floor', 'full',
+    ], fx.repo, fx.env);
+    expect(p2.status, p2.stderr || p2.stdout).toBe(0);
+    const mfPath = path.join(p2Out, 'pass-manifest.json');
+    const mf0 = readManifest(mfPath);
+    const tree2 = checkoutTree(fx.repo)!;
+    expect(mf0.bound_head).toBe(h2.head);
+    expect(mf0.bound_tree).toBe(h2.tree);
+
+    // Complete specialist-batched at T2
+    const spec = mf0.readers.find(r => r.stage === 'specialists')!;
+    expect(runBin('gstack-review-dispatch', ['sent', '--ledger', mf0.ledger, '--role', spec.role!, ...(spec.name ? ['--name', spec.name] : []), '--sent', spec.file!], fx.repo, fx.env).status).toBe(0);
+    const specOut = path.join(p2Out, 'out', `${spec.reader}.txt`);
+    fs.mkdirSync(path.dirname(specOut), { recursive: true });
+    fs.writeFileSync(specOut, `REVIEWED_TREE: ${tree2}\nNO FINDINGS\n`);
+    expect(runBin('gstack-review-dispatch', ['collect', '--ledger', mf0.ledger, '--role', spec.role!, ...(spec.name ? ['--name', spec.name] : []), '--output', specOut, '--merged', mf0.merged], fx.repo, fx.env).status).toBe(0);
+    expect(runBin('gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'intent'], fx.repo, fx.env).status).toBe(0);
+    expect(runBin('gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'created', '--path', '2'], fx.repo, fx.env).status).toBe(0);
+    expect(runBin('gstack-review-dispatch', ['mark', '--manifest', mfPath, '--reader', spec.reader, '--state', 'collected'], fx.repo, fx.env).status).toBe(0);
+
+    // Commit a 2-line plain-docs edit -> H3 / T3
+    fs.appendFileSync(path.join(fx.repo, 'docs/guide.md'), 'Plain documentation clarification at round 2.\n');
+    fx.git(['add', 'docs/guide.md']);
+    fx.git(['commit', '-m', 'docs: clarify guide during round 2']);
+    expect(checkoutTree(fx.repo)).not.toBe(tree2);
+
+    // Subsequent stage --stage red-team and stage --stage voices at 2/2 MUST succeed while keeping original bound_head/bound_tree
+    const stRed = runBin('gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'red-team'], fx.repo, fx.env);
+    expect(stRed.status, stRed.stderr || stRed.stdout).toBe(0);
+    expect(stRed.stdout).toContain('STAGE: red-team rendered=');
+
+    const stVoices = runBin('gstack-review-dispatch', ['stage', '--manifest', mfPath, '--stage', 'voices'], fx.repo, fx.env);
+    expect(stVoices.status, stVoices.stderr || stVoices.stdout).toBe(0);
+    expect(stVoices.stdout).toContain('STAGE: voices rendered=');
+
+    const mfAfter = readManifest(mfPath);
+    expect(mfAfter.bound_head).toBe(h2.head);
+    expect(mfAfter.bound_tree).toBe(h2.tree);
+
+    // Negative control: committing a runtime code edit at 2/2 causes resume AND stage to refuse fail-closed
+    fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? x * 3 : 0; }\n' }, 'feat: runtime mutation at cap');
+    const codeResume = runBin('gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', 'red-team'], fx.repo, fx.env);
+    expect(codeResume.status).toBe(EXIT.refused);
+    expect(codeResume.stderr).toContain('STAGE_RESUME_STALE_TREE');
+  }, 90_000);
+
   test('(b) positive: verified in-scope blocker fixes past round 2 and post-convergence new-HEAD fixes self-proceed via live convergence without Captain pause', () => {
     const fx = buildTwoRoundBranch('conv-fix-past-r2');
     // H2 closed clean at round 2 -> H3 fixes a CI/review defect -> pass 3 enters live convergence (post_convergence_new_head)

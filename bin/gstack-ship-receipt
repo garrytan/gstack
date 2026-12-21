@@ -81,7 +81,7 @@ import { checkStageTreeCarry, stageTreeCarry } from '../lib/review-stage-carry';
 import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
 import { readPause, receiptBaseRed } from '../lib/base-red';
 import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
-import { renderMode, repoVisibility } from '../lib/approval-record';
+import { locate, readRecord, renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
 import { laneExceptionBodyLines } from '../lib/test-lane-exception';
@@ -623,6 +623,21 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
           if (seenNotes.has(note)) continue;
           seenNotes.add(note);
           process.stderr.write(`NONBLOCKING_NOTE: ${note}\n`);
+        }
+      }
+      const minorLoc = locate({ cwd: repoRoot, env: process.env });
+      if (!('code' in minorLoc)) {
+        const MINOR_SCOPE_RE = /^minor_note (\S+) ([0-9a-f]{40})$/;
+        const MINOR_ASK_RE = /^minor_note (\S+) at ([0-9a-f]{40}): (.+)$/;
+        for (const mr of readRecord(minorLoc).rows) {
+          if (!isAuthoritativeForChannel(mr, process.env) || mr.outcome !== 'approved') continue;
+          const sm = MINOR_SCOPE_RE.exec(mr.scope);
+          const am = MINOR_ASK_RE.exec(mr.ask);
+          if (!sm || !am || sm[1] !== am[1] || sm[2] !== am[2] || sm[2]!.toLowerCase() !== at.toLowerCase()) continue;
+          const label = `${sm[1]} (minor_note by ${mr.by}: ${am[3]})`;
+          if (seenNotes.has(label)) continue;
+          seenNotes.add(label);
+          process.stderr.write(`NONBLOCKING_NOTE: ${label}\n`);
         }
       }
     }

@@ -360,7 +360,7 @@ function evaluateFromSources(opts: {
     if (!opts.currentTree || !renderTree || renderTree !== opts.currentTree) {
       const carried = opts.carry && opts.currentTree && renderTree ? checkCarry(renderTree, role) : null;
       if (!carried?.ok) {
-        const staleReason = renderTree ? (carried?.reason ?? 'tree_changed') : 'missing_tree_binding';
+        const staleReason = renderTree ? 'tree_changed' : 'missing_tree_binding';
         const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'stale', tree: renderTree, reason: staleReason, ...(briefProfile ? { brief_profile: briefProfile } : {}), ...(renderedSha ? { rendered_sha256: renderedSha } : {}) };
         stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
         continue;

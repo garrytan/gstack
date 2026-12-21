@@ -2142,11 +2142,12 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     ? meta.ledger
     : path.join(mfDir, 'review-ledger.jsonl');
   const isRetiredZero = !meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta));
-  const resumeCarryRev = (() => {
-    if (opts.kind !== 'stage' || !opts.isResume || rev.dirty || rev.wtree !== rev.tree) return null;
+  const stageCarryRev = (() => {
+    if (opts.kind !== 'stage' || meta.read_only || rev.dirty || rev.wtree !== rev.tree) return null;
     const bt = meta.bound_tree?.toLowerCase();
     const bh = meta.bound_head?.toLowerCase();
     if (!bt || bt === rev.tree) return null;
+    if (bh && SHA40.test(bh) && !isAncestor(cwd, bh, rev.head)) return null;
     const rootReal = canonicalPath(cwd);
     const carried = checkStageTreeCarry({
       workdir: cwd,
@@ -2162,7 +2163,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   })();
   const matchesBoundRev = (h: string, t: string) =>
     (h === rev.head && t === rev.tree)
-    || (resumeCarryRev !== null && t === resumeCarryRev.tree && (!resumeCarryRev.head || h === resumeCarryRev.head));
+    || (stageCarryRev !== null && t === stageCarryRev.tree && (!stageCarryRev.head || h === stageCarryRev.head));
   const matched = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLab && matchesBoundRev(r.head, r.tree) && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
   const matchedRecord = matched ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && r.id === matched.id) : undefined;
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at), env, createHash('sha256').update(summary.branch).digest('hex'));
@@ -2172,8 +2173,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const matchesHeadOrUnchangedPred = (h: string, t: string) => t === rev.tree && (h === rev.head || (Boolean(unchangedPredHead) && h === unchangedPredHead));
   const sameHeadConvStep9Early = summary.records.some(r => isAuthoritativeForChannel(r, env) && matchesHeadOrUnchangedPred(r.head, r.tree) && !r.voices_only && r.convergence_mode === true);
   const boundCleanEarly = !rev.dirty && rev.wtree === rev.tree
-    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head || (resumeCarryRev !== null && meta.bound_head.toLowerCase() === resumeCarryRev.head))
-    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree || (resumeCarryRev !== null && meta.bound_tree.toLowerCase() === resumeCarryRev.tree));
+    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head || (stageCarryRev !== null && meta.bound_head.toLowerCase() === stageCarryRev.head))
+    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree || (stageCarryRev !== null && meta.bound_tree.toLowerCase() === stageCarryRev.tree));
   const preservedManifestStop = summary.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
   if (preservedManifestStop) {
     return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
@@ -2216,10 +2217,10 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   }
   const isVoicesCall = (opts.kind === 'pass' && opts.voicesOnly === true) || (opts.kind === 'stage' && opts.stage === 'voices');
   const cleanUnchangedTree = !rev.dirty && rev.wtree === rev.tree
-    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head || (resumeCarryRev !== null && meta.bound_head.toLowerCase() === resumeCarryRev.head))
-    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree || (resumeCarryRev !== null && meta.bound_tree.toLowerCase() === resumeCarryRev.tree))
-    && (!matched?.wtree || matched.wtree === rev.wtree || (resumeCarryRev !== null && matched.wtree === resumeCarryRev.tree))
-    && (!matchedRecord?.wtree || matchedRecord.wtree === rev.wtree || (resumeCarryRev !== null && matchedRecord.wtree === resumeCarryRev.tree));
+    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head || (stageCarryRev !== null && meta.bound_head.toLowerCase() === stageCarryRev.head))
+    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree || (stageCarryRev !== null && meta.bound_tree.toLowerCase() === stageCarryRev.tree))
+    && (!matched?.wtree || matched.wtree === rev.wtree || (stageCarryRev !== null && matched.wtree === stageCarryRev.tree))
+    && (!matchedRecord?.wtree || matchedRecord.wtree === rev.wtree || (stageCarryRev !== null && matchedRecord.wtree === stageCarryRev.tree));
   const otherSharedStarted = ledger.rounds.some(r =>
     isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out
     && !matchesAdmittedOut(mfDir, r.out)

@@ -157,9 +157,48 @@ function importStack(cmd: string, flags: Record<string, string>, json: boolean):
 
 const planText = (line: string) => (/^\s*Plan:/i.test(line) ? line.trim().replace(/^plan:/i, 'Plan:') : `Plan: ${line.trim()}`);
 
+const MINOR_NOTE_SCOPE = /^\s*minor_note\b/;
+const minorNoteRow = (finding: string, head: string, reason: string) => ({
+  scope: `minor_note ${finding} ${head}`,
+  ask: `minor_note ${finding} at ${head}: ${reason}`,
+});
 const HARD_BLOCK_FP_CATEGORY = /:(?:gate|gate-integrity|prereg-with-results|money|billing|payment|data-loss|data_loss|dataloss|data-corruption|data_corruption|privacy|privacy-breach|authority|authority-breach|intrusion|rce|injection|sql-injection|command-injection|xss|ssrf|path-traversal|privilege-escalation|catastrophic|one-way|one_way|irreversible)(?:$|[^a-z0-9])/i;
 const BARE_MINOR_REASON = /^(?:kept|keep|ok|okay|fine|skip|skipped|ignore|ignored|waive|waived|note|noted|minor|n\/a|na|none|pass|lgtm|done)$/i;
 const HARD_BLOCK_TEXT = /\b(?:data[\s_-]?loss|data[\s_-]?corrupt(?:ion)?|drop\s+table|destructive|irreversible|one[\s_-]?way|intrusion|privacy[\s_-]?breach|authority[\s_-]?breach|security[\s_-]?breach|privilege[\s_-]?escalation|auth(?:n|z)?[\s_-]?bypass|secret[\s_-]?leak|credential[\s_-]?leak|token[\s_-]?leak|sql[\s_-]?injection|command[\s_-]?injection|rce|xss|ssrf|path[\s_-]?traversal|tests?\s+fail(?:s|ed|ing)?|failing\s+tests?|broken\s+prod|prod(?:uction)?\s+outage|wrong\s+published\s+numbers?)\b/i;
+
+function checkSingleMinorNoteCandidate(rec: Record<string, unknown>): { ok: true } | { ok: false; message: string } {
+  if (hasGateTag(rec) || isGateFinding(rec)) {
+    return { ok: false, message: 'gate findings require gstack-approvals gate, never --minor-note' };
+  }
+  if (isSecurityFinding(rec) || isCatastrophicOrOneWayFinding(rec)) {
+    return { ok: false, message: 'security, catastrophic, or one-way findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  if (isReopenedFinding(rec)) {
+    return { ok: false, message: 'reopened findings or regressions stay visible and cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  if (isRank4Severity(rec.severity) || isRank4Severity(rec.severity_tier)) {
+    return { ok: false, message: 'CRITICAL/P0 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  const rawSev = typeof rec.severity === 'string' ? rec.severity.trim().replace(/^\[|\]$/g, '') : '';
+  if (rec.blocking === true || String(rec.action ?? '').trim().toLowerCase() === 'open') {
+    return { ok: false, message: 'blocking or open findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  const isBelowFloor = isKnownBelowFloorSeverity(rawSev) || /^(?:minor|advisory|info|nit|p2|p3)$/i.test(rawSev);
+  const isNonBlockingHigh = /^(?:high|p1)$/i.test(rawSev) && rec.blocking === false && isAuthorizedNonBlockingNote(rec);
+  if (/^(?:high|p1)$/i.test(rawSev) && !isNonBlockingHigh) {
+    return { ok: false, message: 'blocking HIGH/P1 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  if (!isBelowFloor && !isNonBlockingHigh) {
+    return { ok: false, message: 'unknown or missing finding severity cannot be recorded with --minor-note; obtain an owner ruling' };
+  }
+  const entryText = [rec.summary, rec.title, rec.category, rec.consequence, rec.harm]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ');
+  if (entryText && HARD_BLOCK_TEXT.test(entryText)) {
+    return { ok: false, message: 'finding details indicate hard-block harm (data loss, intrusion, privacy/authority/security breach, test failure, broken prod, or wrong published numbers); fix or obtain an owner ruling' };
+  }
+  return { ok: true };
+}
 
 function verifyMinorNoteEligible(
   cwd: string,
@@ -186,11 +225,20 @@ function verifyMinorNoteEligible(
   if (HARD_BLOCK_TEXT.test(`${reason} ${words}`)) {
     return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot waive hard-block harm (data loss, intrusion, privacy/authority/security breach, test failure, broken prod, or wrong published numbers)' };
   }
+  const curHeadRes = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd, encoding: 'utf8', timeout: 10_000 });
+  const currentHead = curHeadRes.status === 0 ? curHeadRes.stdout.trim().toLowerCase() : '';
+  if (!currentHead || headSha.toLowerCase() !== currentHead) {
+    return {
+      ok: false,
+      code: 'APPROVAL_RECORD_INVALID',
+      message: `--minor-note must bind to current checkout HEAD (${currentHead ? currentHead.slice(0, 12) : 'unknown'}), not historical commit ${headSha.slice(0, 12)}`,
+    };
+  }
   const aliases = new Set(fingerprintAliases(finding).map(a => a.toLowerCase()));
   const loc = branchRoundsPath(cwd, env, branch);
   const stateRoot = resolveStateRoot(env);
-  const rows = readShipReviewRows(loc.reviewLog, { stateRoot, cwd, env, targetHead: headSha });
-  let matched: Record<string, unknown> | null = null;
+  const rows = readShipReviewRows(loc.reviewLog, { stateRoot, cwd, env, targetHead: currentHead });
+  const matches: Array<{ rec: Record<string, unknown>; atHead: boolean }> = [];
   for (const row of rows) {
     if (!isAuthoritativeForChannel(row, env) || row.completed === false) continue;
     const rawCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
@@ -198,9 +246,10 @@ function verifyMinorNoteEligible(
       : (typeof row.commit === 'string' ? row.commit.trim() : '');
     if (!rawCommit) continue;
     const resolvedRowCommit = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${rawCommit}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000 });
-    const rowSha = resolvedRowCommit.status === 0 ? resolvedRowCommit.stdout.trim() : '';
+    const rowSha = resolvedRowCommit.status === 0 ? resolvedRowCommit.stdout.trim().toLowerCase() : '';
     if (!rowSha) continue;
-    if (rowSha !== headSha && spawnSync('git', ['merge-base', '--is-ancestor', rowSha, headSha], { cwd, encoding: 'utf8', timeout: 10_000 }).status !== 0) continue;
+    const atHead = rowSha === currentHead;
+    if (!atHead && spawnSync('git', ['merge-base', '--is-ancestor', rowSha, currentHead], { cwd, encoding: 'utf8', timeout: 10_000 }).status !== 0) continue;
     const hydrated = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
     const findings = hydrated.ok ? hydrated.findings : (Array.isArray(row.findings) ? row.findings : []);
     for (const f of findings) {
@@ -209,45 +258,35 @@ function verifyMinorNoteEligible(
       const id = findingId(rec).toLowerCase();
       const fp = typeof rec.fingerprint === 'string' ? rec.fingerprint.trim().toLowerCase() : '';
       if ((id && aliases.has(id)) || (fp && aliases.has(fp))) {
-        matched = rec;
+        matches.push({ rec, atHead });
       }
     }
   }
-  if (!matched) {
+  if (matches.length === 0) {
     if (openLine) {
-      return { ok: false, code: 'APPROVAL_RULING_RUN_OPEN', message: `${openLine}, and --minor-note found no completed branch review-log entry for ${finding} at or before ${headSha.slice(0, 12)}: unknown or unlogged findings require --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` };
+      return { ok: false, code: 'APPROVAL_RULING_RUN_OPEN', message: `${openLine}, and --minor-note found no completed branch review-log entry for ${finding} at or before ${currentHead.slice(0, 12)}: unknown or unlogged findings require --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` };
     }
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: `--minor-note requires a matching completed finding in the branch review log at or before ${headSha.slice(0, 12)}; unknown or unlogged findings require a standard owner ruling` };
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: `--minor-note requires a matching completed finding in the branch review log at or before ${currentHead.slice(0, 12)}; unknown or unlogged findings require a standard owner ruling` };
   }
-  if (hasGateTag(matched) || isGateFinding(matched)) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'gate findings require gstack-approvals gate, never --minor-note' };
+  // Never downgrade any finding that was ever classified as gate, security, catastrophic, or reopened on this lineage.
+  for (const m of matches) {
+    if (hasGateTag(m.rec) || isGateFinding(m.rec)) {
+      return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'gate findings require gstack-approvals gate, never --minor-note' };
+    }
+    if (isSecurityFinding(m.rec) || isCatastrophicOrOneWayFinding(m.rec)) {
+      return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'security, catastrophic, or one-way findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+    }
+    if (isReopenedFinding(m.rec)) {
+      return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'reopened findings or regressions stay visible and cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+    }
   }
-  if (isSecurityFinding(matched) || isCatastrophicOrOneWayFinding(matched)) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'security, catastrophic, or one-way findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
-  }
-  if (isReopenedFinding(matched)) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'reopened findings or regressions stay visible and cannot be recorded with --minor-note; fix or obtain an owner ruling' };
-  }
-  if (isRank4Severity(matched.severity) || isRank4Severity(matched.severity_tier)) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'CRITICAL/P0 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
-  }
-  const rawSev = typeof matched.severity === 'string' ? matched.severity.trim().replace(/^\[|\]$/g, '') : '';
-  if (matched.blocking === true) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'blocking findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
-  }
-  const isBelowFloor = isKnownBelowFloorSeverity(rawSev) || /^(?:minor|advisory|info|nit|p2|p3)$/i.test(rawSev);
-  const isNonBlockingHigh = /^(?:high|p1)$/i.test(rawSev) && matched.blocking === false && isAuthorizedNonBlockingNote(matched);
-  if (/^(?:high|p1)$/i.test(rawSev) && !isNonBlockingHigh) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'blocking HIGH/P1 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
-  }
-  if (!isBelowFloor && !isNonBlockingHigh) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'unknown or missing finding severity cannot be recorded with --minor-note; obtain an owner ruling' };
-  }
-  const entryText = [matched.summary, matched.title, matched.category, matched.consequence, matched.harm]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .join(' ');
-  if (entryText && HARD_BLOCK_TEXT.test(entryText)) {
-    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'finding details indicate hard-block harm (data loss, intrusion, privacy/authority/security breach, test failure, broken prod, or wrong published numbers); fix or obtain an owner ruling' };
+  // Validate the latest occurrence AND every occurrence at current HEAD against all blocking/severity/floor guards.
+  const toCheck = matches.filter(m => m.atHead);
+  const latest = matches.at(-1)!;
+  if (!toCheck.includes(latest)) toCheck.push(latest);
+  for (const m of toCheck) {
+    const verdict = checkSingleMinorNoteCandidate(m.rec);
+    if (!verdict.ok) return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: verdict.message };
   }
   return { ok: true };
 }
@@ -310,7 +349,8 @@ function main(argv: string[]): number {
       }
       const baseSource = ruledNoteSource({ ownerRef, notSecurity });
       const ruleSource = minorNote ? [baseSource, 'minor-note'].filter(Boolean).join(' ') : baseSource;
-      const built = buildRow({ ...ruledNoteRow(finding, resolvedHead, reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruleSource }, loc.branch);
+      const notePayload = minorNote ? minorNoteRow(finding, resolvedHead, reason) : ruledNoteRow(finding, resolvedHead, reason);
+      const built = buildRow({ ...notePayload, words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruleSource }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
     } else if (cmd === 'gate') {
@@ -331,6 +371,7 @@ function main(argv: string[]): number {
       return res.mirrorError ? fail(cmd, res.mirrorError) : EXIT.ok;
     } else if (cmd === 'add') {
       if (RULED_NOTE_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a ruled_note scope is recorded with gstack-approvals rule' });
+      if (MINOR_NOTE_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a minor_note scope is recorded with gstack-approvals rule --minor-note' });
       if (GATE_DISPOSITION_SCOPE.test(flags['--scope'] ?? '') || (flags['--source'] ?? '').trim() === GATE_SOURCE) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a gate_disposition scope is recorded with gstack-approvals gate' });
       if (/^autoplan:/i.test((flags['--source'] ?? '').trim())) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'an autoplan: source is reserved for gstack-approvals import --autoplan' });
       if (TEST_LANE_EXCEPTION_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a test_lane_exception scope is recorded with gstack-approvals lane-exception' });
