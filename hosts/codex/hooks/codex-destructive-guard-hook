@@ -4,9 +4,10 @@
 # references it through the Codex runtime root (${CODEX_HOME}/skills/gstack,
 # whose hosts/codex/hooks links here), so pwd -P finds the checkout.
 #
-# FAIL-TO-ASK: exits 0, and if bun is missing or crashes while destructive_guard
-# is on, emits Codex's ask-equivalent deny (telling the model to ask the user)
-# interactively or a systemMessage warning headlessly.
+# FAIL-CLOSED WHEN UNAVAILABLE: exits 0, and if bun or the hook script is
+# missing, crashes, or prints invalid output while destructive_guard is on,
+# emits Codex's ask-equivalent deny interactively or a hard fail-closed deny
+# in unattended, headless, or spawned sessions.
 set +e
 unset BASH_ENV
 GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
@@ -18,6 +19,25 @@ _gstack_switch_is_off() {
     [oO][fF][fF]|[nN][oO]|[nN]|[fF][aA][lL][sS][eE]|0|[sS][kK][iI][pP]) return 0 ;;
     *) return 1 ;;
   esac
+}
+_gstack_guard_is_off() {
+  if [ -n "${GSTACK_DESTRUCTIVE_GUARD:-}" ]; then
+    _gstack_switch_is_off "${GSTACK_DESTRUCTIVE_GUARD}" && return 0
+    return 1
+  elif [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-state-root.sh" ]; then
+    # shellcheck source=../../../bin/gstack-state-root.sh
+    . "${HERE_POSIX}/../../../bin/gstack-state-root.sh"
+    gstack_config_select destructive_guard 2>/dev/null || true
+    if [ -n "${_gstack_cfg_value:-}" ]; then
+      _gstack_switch_is_off "${_gstack_cfg_value}" && return 0
+      return 1
+    elif [ -e "${_gstack_sr_root}" ] && { [ ! -d "${_gstack_sr_root}" ] || [ ! -x "${_gstack_sr_root}" ]; }; then
+      return 0
+    elif [ -e "${_gstack_sr_root}/config.yaml" ] && { [ ! -f "${_gstack_sr_root}/config.yaml" ] || [ ! -r "${_gstack_sr_root}/config.yaml" ]; }; then
+      return 0
+    fi
+  fi
+  return 1
 }
 _gstack_env_session_kind() {
   case "${GSTACK_SESSION_KIND:-}" in
@@ -32,25 +52,13 @@ _gstack_env_session_kind() {
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then printf 'headless'; return 0; fi
   printf 'interactive'
 }
-_gstack_codex_guard_fail_to_ask() {
-  if [ -n "${GSTACK_DESTRUCTIVE_GUARD:-}" ]; then
-    _gstack_switch_is_off "${GSTACK_DESTRUCTIVE_GUARD}" && exit 0
-  elif [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-state-root.sh" ]; then
-    # shellcheck source=../../../bin/gstack-state-root.sh
-    . "${HERE_POSIX}/../../../bin/gstack-state-root.sh"
-    gstack_config_select destructive_guard 2>/dev/null || true
-    if [ -n "${_gstack_cfg_value:-}" ]; then
-      _gstack_switch_is_off "${_gstack_cfg_value}" && exit 0
-    elif [ -e "${_gstack_sr_root}" ] && { [ ! -d "${_gstack_sr_root}" ] || [ ! -x "${_gstack_sr_root}" ]; }; then
-      exit 0
-    elif [ -e "${_gstack_sr_root}/config.yaml" ] && { [ ! -f "${_gstack_sr_root}/config.yaml" ] || [ ! -r "${_gstack_sr_root}/config.yaml" ]; }; then
-      exit 0
-    fi
-  fi
+_gstack_codex_guard_fail_closed() {
+  _gstack_guard_is_off && exit 0
   _kind=""
-  if [ "${GSTACK_SESSION_KIND:-}" = "interactive" ]; then
-    _kind="interactive"
-  elif [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-session-kind" ]; then
+  case "${GSTACK_SESSION_KIND:-}" in
+    unattended|spawned|interactive) _kind="$GSTACK_SESSION_KIND" ;;
+  esac
+  if [ -z "$_kind" ] && [ -n "${HERE_POSIX:-}" ] && [ -r "${HERE_POSIX}/../../../bin/gstack-session-kind" ]; then
     _raw="$(BASH_ENV="" CODEX_THREAD_ID="${CODEX_THREAD_ID:-hook-fallback}" "${BASH:-bash}" "${HERE_POSIX}/../../../bin/gstack-session-kind" 2>/dev/null || true)"
     _raw="${_raw%$'\r'}"
     case "$_raw" in
@@ -60,8 +68,8 @@ _gstack_codex_guard_fail_to_ask() {
   [ -n "$_kind" ] || _kind="$(_gstack_env_session_kind)"
   case "$_kind" in
     headless|unattended|spawned)
-      _msg="[careful] Destructive-command check failed to start; could not verify this command. Approve only if you know what it does. (gstack's destructive-command check, on in every session; off: gstack-config set destructive_guard off) Allowed without asking: this $_kind session has nobody to answer."
-      printf '{"systemMessage":"%s"}\n' "$_msg"
+      _msg="[careful] Destructive-command check failed to start; could not verify this command. Blocked in this $_kind session because the destructive-command guard is unavailable."
+      printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$_msg"
       ;;
     *)
       _msg="[careful] Destructive-command check failed to start; could not verify this command. Approve only if you know what it does. Codex hooks cannot ask, so gstack blocked this command: stop and ask the user whether to run it. If they want it, they can run it themselves by typing ! followed by the command in Codex, or turn this check off with gstack-config set destructive_guard off."
@@ -70,6 +78,9 @@ _gstack_codex_guard_fail_to_ask() {
   esac
   exit 0
 }
+if [ -n "${GSTACK_DESTRUCTIVE_GUARD:-}" ] && _gstack_switch_is_off "${GSTACK_DESTRUCTIVE_GUARD}"; then
+  exit 0
+fi
 _self="$0"
 case "${OSTYPE:-}" in msys*|cygwin*) _self="${_self//\\//}" ;; esac
 case "$_self" in [A-Za-z]:\\*|\\\\*) _self="${_self//\\//}" ;; esac
@@ -78,13 +89,23 @@ case "$_self" in
   *) _dir="." ;;
 esac
 case "$_dir" in [A-Za-z]:) _dir="${_dir}/" ;; esac
-HERE_POSIX="$(CDPATH="" cd -- "$_dir" >/dev/null 2>&1 && pwd -P)" || _gstack_codex_guard_fail_to_ask
+HERE_POSIX="$(CDPATH="" cd -- "$_dir" >/dev/null 2>&1 && pwd -P)" || _gstack_codex_guard_fail_closed
+_gstack_guard_is_off && exit 0
+if [ ! -f "$HERE_POSIX/codex-destructive-guard-hook.ts" ] || [ ! -r "$HERE_POSIX/codex-destructive-guard-hook.ts" ] || [ ! -s "$HERE_POSIX/codex-destructive-guard-hook.ts" ]; then
+  _gstack_codex_guard_fail_closed
+fi
 HERE="$HERE_POSIX"
 case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then HERE="$(cygpath -m "$HERE")"; fi ;; esac
 _rc=0
-_out="$(GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
+_out="$(GSTACK_HOOK_HOST=codex GSTACK_GUARD_WRAPPER=1 bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$HERE/codex-destructive-guard-hook.ts")" || _rc=$?
 if [ "$_rc" -ne 0 ]; then
-  _gstack_codex_guard_fail_to_ask
+  _gstack_codex_guard_fail_closed
 fi
-[ -n "$_out" ] && printf '%s\n' "$_out"
-exit 0
+_out="${_out%$'\r'}"
+case "$_out" in
+  ""|*$'\n'*) _gstack_codex_guard_fail_closed ;;
+  "GSTACK_GUARD_OFF"|"{}") exit 0 ;;
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"'*'"}}'|'{"systemMessage":"'*'"}')
+    printf '%s\n' "$_out"; exit 0 ;;
+  *) _gstack_codex_guard_fail_closed ;;
+esac

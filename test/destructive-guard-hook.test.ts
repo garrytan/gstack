@@ -15,6 +15,7 @@ import {
   ASK_NOTE,
   MAX_STDIN_BYTES,
   STDIN_TIMEOUT_MS,
+  isUnverifiedClassifierAsk,
   readBoundedStdin,
   stdinReadBudgetMs,
 } from '../hosts/claude/hooks/destructive-guard-hook.ts';
@@ -99,8 +100,21 @@ describe('destructive-guard hook', () => {
   });
 });
 
-describe('destructive-guard hook fail-to-ask on errors and malformed input', () => {
+describe('destructive-guard hook fail-to-ask interactively and fail-closed unattended on errors and malformed input', () => {
   const CODEX_SHIM = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
+  const expectUnattendedDeny = (stdout: string, expectedKind: string, expectedDetail?: string) => {
+    const parsed = JSON.parse(stdout);
+    expect(parsed.systemMessage).toBeUndefined();
+    expect(Object.keys(parsed)).toEqual(['hookSpecificOutput']);
+    expect(Object.keys(parsed.hookSpecificOutput).sort()).toEqual(['hookEventName', 'permissionDecision', 'permissionDecisionReason']);
+    expect(parsed.hookSpecificOutput.hookEventName).toBe('PreToolUse');
+    expect(parsed.hookSpecificOutput.permissionDecision).toBe('deny');
+    const reason: string = parsed.hookSpecificOutput.permissionDecisionReason;
+    expect(reason).toContain(`Blocked in this ${expectedKind} session because the destructive-command guard is unavailable.`);
+    expect(reason).not.toContain('destructive_guard');
+    expect(reason).not.toContain('Approve only if you know what it does');
+    if (expectedDetail) expect(reason).toContain(expectedDetail);
+  };
 
   /** Isolated temporary checkout copy with a stubbed careful/bin/check-careful.sh for testing classifier failure modes. */
   function makeStubbedCheckout(checkBody: string) {
@@ -129,7 +143,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     };
   }
 
-  test('malformed stdin JSON asks interactively and warns headlessly on both Claude Code and Codex', () => {
+  test('malformed stdin JSON asks interactively and fails closed (deny) in unattended/headless sessions on both Claude Code and Codex', () => {
     for (const bad of ['{not valid json', '[{"broken":', 'plain text command']) {
       const claudeInteractive = run(SHIM, bad, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
       expect(claudeInteractive.code).toBe(0);
@@ -138,7 +152,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
       const claudeHeadless = run(SHIM, bad, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
       expect(claudeHeadless.code).toBe(0);
-      expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('Allowed without asking: this headless session');
+      expectUnattendedDeny(claudeHeadless.stdout, 'headless', 'Could not parse the tool payload');
+
+      const claudeUnattended = run(SHIM, bad, { GSTACK_SESSION_KIND: 'unattended' });
+      expect(claudeUnattended.code).toBe(0);
+      expectUnattendedDeny(claudeUnattended.stdout, 'unattended', 'Could not parse the tool payload');
 
       const codexInteractive = run(CODEX_SHIM, bad);
       expect(codexInteractive.code).toBe(0);
@@ -147,11 +165,15 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
       const codexHeadless = run(CODEX_SHIM, bad, { CI: '1' });
       expect(codexHeadless.code).toBe(0);
-      expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('Allowed without asking: this headless session');
+      expectUnattendedDeny(codexHeadless.stdout, 'headless', 'Could not parse the tool payload');
+
+      const codexUnattended = run(CODEX_SHIM, bad, { GSTACK_SESSION_KIND: 'unattended' });
+      expect(codexUnattended.code).toBe(0);
+      expectUnattendedDeny(codexUnattended.stdout, 'unattended', 'Could not parse the tool payload');
     }
   });
 
-  test('classifier exit error, empty output, and malformed output fail to ask on Claude Code and Codex', () => {
+  test('classifier exit error, empty output, and malformed output ask interactively and fail closed unattended on Claude Code and Codex', () => {
     const cases: Array<[string, string, string]> = [
       ['non-zero exit', '#!/usr/bin/env bash\nexit 1\n', 'classifier exited with error'],
       ['empty output', '#!/usr/bin/env bash\nexit 0\n', 'classifier produced empty output'],
@@ -173,7 +195,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
         const claudeHeadless = run(fx.claudeShim, input, { GSTACK_HEADLESS: '1' });
         expect(claudeHeadless.code).toBe(0);
-        expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain(expectedDetail);
+        expectUnattendedDeny(claudeHeadless.stdout, 'headless', expectedDetail);
+
+        const claudeUnattended = run(fx.claudeShim, input, { GSTACK_SESSION_KIND: 'unattended' });
+        expect(claudeUnattended.code).toBe(0);
+        expectUnattendedDeny(claudeUnattended.stdout, 'unattended', expectedDetail);
 
         const codex = run(fx.codexShim, input);
         expect({ label, code: codex.code, dec: decision(codex.stdout).permissionDecision }).toEqual({ label, code: 0, dec: 'deny' });
@@ -182,18 +208,24 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
         const codexHeadless = run(fx.codexShim, input, { CI: '1' });
         expect(codexHeadless.code).toBe(0);
-        expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain(expectedDetail);
+        expectUnattendedDeny(codexHeadless.stdout, 'headless', expectedDetail);
 
-        // Guard explicitly off stays silent even when the classifier is broken.
+        const codexUnattended = run(fx.codexShim, input, { GSTACK_SESSION_KIND: 'unattended' });
+        expect(codexUnattended.code).toBe(0);
+        expectUnattendedDeny(codexUnattended.stdout, 'unattended', expectedDetail);
+
+        // Guard explicitly off stays silent even when the classifier is broken (interactive and unattended).
         expect(run(fx.claudeShim, input, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+        expect(run(fx.claudeShim, input, { GSTACK_DESTRUCTIVE_GUARD: 'off', GSTACK_SESSION_KIND: 'unattended' }).stdout).toBe('');
         expect(run(fx.codexShim, input, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
+        expect(run(fx.codexShim, input, { GSTACK_DESTRUCTIVE_GUARD: 'off', GSTACK_SESSION_KIND: 'unattended' }).stdout).toBe('');
       } finally {
         fx.cleanup();
       }
     }
   });
 
-  test('missing bun binary in outer bash shims fails to ask interactively, warns headlessly, and honors off switch', () => {
+  test('missing bun binary in outer bash shims fails to ask interactively, fails closed unattended/headlessly, and honors off switch', () => {
     const emptyBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-nobun-'));
     try {
       // Minimal PATH containing POSIX tools (dirname, grep, printf) but no bun.
@@ -217,7 +249,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
       const claudeSdk = run(SHIM, input, { PATH: noBunPath, CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
       expect(claudeSdk.code).toBe(0);
-      expect(JSON.parse(claudeSdk.stdout).systemMessage).toContain('failed to start');
+      expectUnattendedDeny(claudeSdk.stdout, 'headless', 'failed to start');
+
+      const claudeUnattended = run(SHIM, input, { PATH: noBunPath, GSTACK_SESSION_KIND: 'unattended', CLAUDE_CODE_ENTRYPOINT: 'cli' });
+      expect(claudeUnattended.code).toBe(0);
+      expectUnattendedDeny(claudeUnattended.stdout, 'unattended', 'failed to start');
 
       const codex = run(CODEX_SHIM, input, { PATH: noBunPath });
       expect(codex.code).toBe(0);
@@ -227,7 +263,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
       const codexCi = run(CODEX_SHIM, input, { PATH: noBunPath, CI: '1' });
       expect(codexCi.code).toBe(0);
-      expect(JSON.parse(codexCi.stdout).systemMessage).toContain('failed to start');
+      expectUnattendedDeny(codexCi.stdout, 'headless', 'failed to start');
+
+      const codexUnattended = run(CODEX_SHIM, input, { PATH: noBunPath, GSTACK_SESSION_KIND: 'unattended' });
+      expect(codexUnattended.code).toBe(0);
+      expectUnattendedDeny(codexUnattended.stdout, 'unattended', 'failed to start');
 
       // Explicit interactive override outranks sdk-* and CI=1 in both shell fallbacks.
       const claudeSdkInteractive = run(SHIM, input, { PATH: noBunPath, CLAUDE_CODE_ENTRYPOINT: 'sdk-py', GSTACK_SESSION_KIND: 'interactive' });
@@ -243,7 +283,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       expect(decision(codexCiInteractive.stdout).permissionDecision).toBe('deny');
       expect(decision(codexCiInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
 
-      // Local codex exec ancestor without CODEX_THREAD_ID or CI still degrades to headless warning.
+      // Local codex exec ancestor without CODEX_THREAD_ID or CI fails closed (deny) when bun is missing.
       if (process.platform === 'linux') {
         const fakeCodex = path.join(emptyBin, 'codex');
         fs.writeFileSync(fakeCodex, `#!/usr/bin/env bash\nbash ${JSON.stringify(CODEX_SHIM)}\n`, { mode: 0o755 });
@@ -253,10 +293,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
         }
         const execRun = spawnSync(fakeCodex, ['exec', 'do something'], { input, encoding: 'utf8', env, timeout: 10000 });
         expect(execRun.status).toBe(0);
-        const parsed = JSON.parse(execRun.stdout.trim());
-        expect(parsed.hookSpecificOutput).toBeUndefined();
-        expect(parsed.systemMessage).toContain('failed to start');
-        expect(parsed.systemMessage).toContain('headless');
+        expectUnattendedDeny(execRun.stdout.trim(), 'headless', 'failed to start');
       }
 
       // Explicit off switch (env or config.yaml, matching normalizeSwitch aliases/casing) remains silent.
@@ -277,7 +314,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     }
   });
 
-  test('empty and whitespace-only stdin fail to ask interactively, warn headlessly, and stay silent when off', () => {
+  test('empty and whitespace-only stdin fail to ask interactively, fail closed unattended/headlessly, and stay silent when off', () => {
     for (const empty of ['', '\n', '   \t\n']) {
       const claude = run(SHIM, empty, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
       expect(claude.code).toBe(0);
@@ -286,7 +323,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
       const claudeHeadless = run(SHIM, empty, { GSTACK_HEADLESS: '1' });
       expect(claudeHeadless.code).toBe(0);
-      expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('empty hook input');
+      expectUnattendedDeny(claudeHeadless.stdout, 'headless', 'empty hook input');
+
+      const claudeUnattended = run(SHIM, empty, { GSTACK_SESSION_KIND: 'unattended' });
+      expect(claudeUnattended.code).toBe(0);
+      expectUnattendedDeny(claudeUnattended.stdout, 'unattended', 'empty hook input');
 
       const codex = run(CODEX_SHIM, empty);
       expect(codex.code).toBe(0);
@@ -295,7 +336,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
       const codexHeadless = run(CODEX_SHIM, empty, { CI: '1' });
       expect(codexHeadless.code).toBe(0);
-      expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('empty hook input');
+      expectUnattendedDeny(codexHeadless.stdout, 'headless', 'empty hook input');
+
+      const codexUnattended = run(CODEX_SHIM, empty, { GSTACK_SESSION_KIND: 'unattended' });
+      expect(codexUnattended.code).toBe(0);
+      expectUnattendedDeny(codexUnattended.stdout, 'unattended', 'empty hook input');
 
       expect(run(SHIM, empty, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
       expect(run(CODEX_SHIM, empty, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
@@ -417,11 +462,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
     const unattendedClaude = runStripped(SHIM, { GSTACK_SESSION_KIND: 'unattended' });
     expect(unattendedClaude.code).toBe(0);
-    expect(JSON.parse(unattendedClaude.stdout).systemMessage).toContain('unattended');
+    expectUnattendedDeny(unattendedClaude.stdout, 'unattended', 'failed to start');
 
     const ciCodex = runStripped(CODEX_SHIM, { CI: '1' });
     expect(ciCodex.code).toBe(0);
-    expect(JSON.parse(ciCodex.stdout).systemMessage).toContain('headless');
+    expectUnattendedDeny(ciCodex.stdout, 'headless', 'failed to start');
 
     // Never executes an attacker-planted script in $PWD when dirname is missing from PATH.
     const decoyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-decoy-'));
@@ -456,7 +501,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     }
   });
 
-  test('codex exec with Bun present degrades to headless warning on malformed stdin and broken classifier; missing gstack-session-kind falls back cleanly to env', () => {
+  test('codex exec with Bun present fails closed (deny) on malformed stdin and broken classifier; missing gstack-session-kind falls back cleanly to env', () => {
     const fx = makeStubbedCheckout('#!/usr/bin/env bash\nexit 1\n');
     const execDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-exec-'));
     try {
@@ -467,19 +512,15 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
         for (const k of ['CI', 'GITHUB_ACTIONS', 'CLAUDE_CODE_ENTRYPOINT', 'CONDUCTOR_WORKSPACE_PATH', 'CONDUCTOR_PORT', 'GSTACK_HEADLESS', 'GSTACK_SESSION_KIND', 'GSTACK_DESTRUCTIVE_GUARD', 'OPENCLAW_SESSION', 'CODEX_THREAD_ID']) {
           delete cleanEnv[k];
         }
-        // Malformed stdin under real Bun + codex exec ancestor -> headless warning, not deny.
+        // Malformed stdin under real Bun + codex exec ancestor -> fail-closed deny.
         const malformedExec = spawnSync(fakeCodex, ['exec', CODEX_SHIM], { input: '{bad', encoding: 'utf8', env: cleanEnv, timeout: 15_000 });
         expect(malformedExec.status).toBe(0);
-        const malformedParsed = JSON.parse(malformedExec.stdout.trim());
-        expect(malformedParsed.hookSpecificOutput).toBeUndefined();
-        expect(malformedParsed.systemMessage).toContain('headless');
+        expectUnattendedDeny(malformedExec.stdout.trim(), 'headless', 'Could not parse the tool payload');
 
-        // Broken classifier under real Bun + codex exec ancestor -> headless warning, not deny.
+        // Broken classifier under real Bun + codex exec ancestor -> fail-closed deny.
         const brokenExec = spawnSync(fakeCodex, ['exec', fx.codexShim], { input: payload('python3 -c "print(1)"'), encoding: 'utf8', env: cleanEnv, timeout: 15_000 });
         expect(brokenExec.status).toBe(0);
-        const brokenParsed = JSON.parse(brokenExec.stdout.trim());
-        expect(brokenParsed.hookSpecificOutput).toBeUndefined();
-        expect(brokenParsed.systemMessage).toContain('headless');
+        expectUnattendedDeny(brokenExec.stdout.trim(), 'headless', 'classifier exited with error');
       }
 
       // Missing bin/gstack-session-kind falls back cleanly to env markers (replace bin symlink with an isolated empty dir first).
@@ -489,7 +530,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
       const input = payload('python3 -c "print(1)"');
       const ciFallback = run(fx.claudeShim, input, { CI: '1' });
       expect(ciFallback.code).toBe(0);
-      expect(JSON.parse(ciFallback.stdout).systemMessage).toContain('headless');
+      expectUnattendedDeny(ciFallback.stdout, 'headless', 'classifier exited with error');
 
       const interactiveWins = run(fx.claudeShim, input, { CI: '1', GSTACK_SESSION_KIND: 'interactive' });
       expect(interactiveWins.code).toBe(0);
@@ -918,17 +959,13 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     expect(decision(claudeInteractive.stdout).permissionDecisionReason).toContain('timed out reading hook input');
     expect(decision(claudeInteractive.stdout).permissionDecisionReason).toContain(ASK_NOTE);
 
-    expect(JSON.parse(claudeHeadless.stdout).hookSpecificOutput).toBeUndefined();
-    expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('timed out reading hook input');
-    expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain('Allowed without asking: this headless session');
+    expectUnattendedDeny(claudeHeadless.stdout, 'headless', 'timed out reading hook input');
 
     expect(decision(codexInteractive.stdout).permissionDecision).toBe('deny');
     expect(decision(codexInteractive.stdout).permissionDecisionReason).toContain('timed out reading hook input');
     expect(decision(codexInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
 
-    expect(JSON.parse(codexHeadless.stdout).hookSpecificOutput).toBeUndefined();
-    expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('timed out reading hook input');
-    expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain('Allowed without asking: this headless session');
+    expectUnattendedDeny(codexHeadless.stdout, 'headless', 'timed out reading hook input');
 
     expect(decision(claudePartial.stdout).permissionDecision).toBe('ask');
     expect(decision(claudePartial.stdout).permissionDecisionReason).toContain('timed out reading hook input');
@@ -941,7 +978,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     expect(decision(codexOverOpen.stdout).permissionDecision).toBe('deny');
     expect(decision(codexOverOpen.stdout).permissionDecisionReason).toContain(`hook input exceeded ${MAX_STDIN_BYTES} bytes`);
 
-    // On Linux, codex exec ancestor still resolves to headless warning after a stdin timeout.
+    // On Linux, codex exec ancestor fails closed (deny) after a stdin timeout.
     if (process.platform === 'linux') {
       const execDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-codex-exec-stdin-'));
       try {
@@ -965,10 +1002,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
           expect(code).toBe(0);
           // gstack-timing-ok: open stdin pipe under codex exec must exit inside the hook deadline
           expect(performance.now() - t0).toBeLessThan(maxElapsedMs);
-          const parsed = JSON.parse(out);
-          expect(parsed.hookSpecificOutput).toBeUndefined();
-          expect(parsed.systemMessage).toContain('timed out reading hook input');
-          expect(parsed.systemMessage).toContain('headless');
+          expectUnattendedDeny(out, 'headless', 'timed out reading hook input');
         } finally {
           clearTimeout(killer);
           try { child.stdin.end(); } catch { /* already closed */ }
@@ -980,7 +1014,7 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
     }
   }, 20_000);
 
-  test('oversized (>2 MiB) closed stdin fails to ask without EPIPE crash and stays silent when off', () => {
+  test('oversized (>2 MiB) closed stdin asks interactively, fails closed unattended/headlessly without EPIPE crash, and stays silent when off', () => {
     const oversized = 'x'.repeat(MAX_STDIN_BYTES + 128);
     const expected = `hook input exceeded ${MAX_STDIN_BYTES} bytes`;
 
@@ -992,7 +1026,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
     const claudeHeadless = run(SHIM, oversized, { GSTACK_HEADLESS: '1' });
     expect(claudeHeadless.code).toBe(0);
-    expect(JSON.parse(claudeHeadless.stdout).systemMessage).toContain(expected);
+    expectUnattendedDeny(claudeHeadless.stdout, 'headless', expected);
+
+    const claudeUnattended = run(SHIM, oversized, { GSTACK_SESSION_KIND: 'unattended' });
+    expect(claudeUnattended.code).toBe(0);
+    expectUnattendedDeny(claudeUnattended.stdout, 'unattended', expected);
 
     const codex = run(CODEX_SHIM, oversized);
     expect(codex.code).toBe(0);
@@ -1002,7 +1040,11 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
 
     const codexHeadless = run(CODEX_SHIM, oversized, { CI: '1' });
     expect(codexHeadless.code).toBe(0);
-    expect(JSON.parse(codexHeadless.stdout).systemMessage).toContain(expected);
+    expectUnattendedDeny(codexHeadless.stdout, 'headless', expected);
+
+    const codexUnattended = run(CODEX_SHIM, oversized, { GSTACK_SESSION_KIND: 'unattended' });
+    expect(codexUnattended.code).toBe(0);
+    expectUnattendedDeny(codexUnattended.stdout, 'unattended', expected);
 
     expect(run(SHIM, oversized, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
     expect(run(CODEX_SHIM, oversized, { GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout).toBe('');
@@ -1024,5 +1066,440 @@ describe('destructive-guard hook fail-to-ask on errors and malformed input', () 
         expect(decision((r.stdout ?? '').trim()).permissionDecisionReason).toContain(expected);
       }
     }
+  });
+
+  test('missing, empty, corrupt, or unreadable hook/classifier files fail closed in unattended sessions and ask interactively on Claude Code and Codex', () => {
+    const destructive = payload('rm -rf /var/data');
+    const catastrophic = payload('rm -rf /');
+    const nonPrefilteredBenign = payload('npm test');
+    const makeCopy = () => {
+      const fx = makeStubbedCheckout(fs.readFileSync(CHECK, 'utf8'));
+      fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'hook-extract.sh'), path.join(fx.tmp, 'careful', 'bin', 'hook-extract.sh'));
+      fs.copyFileSync(path.join(ROOT, 'careful', 'bin', 'mask-commit-message.awk'), path.join(fx.tmp, 'careful', 'bin', 'mask-commit-message.awk'));
+      return fx;
+    };
+
+    const scenarios: Array<{
+      name: string;
+      corrupt: (tmp: string) => void;
+      restore?: (tmp: string) => void;
+      detail: string;
+      skipOnWinOrRoot?: boolean;
+    }> = [
+      {
+        name: 'missing TS hook scripts',
+        corrupt: (tmp) => {
+          fs.unlinkSync(path.join(tmp, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts'));
+          fs.unlinkSync(path.join(tmp, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts'));
+        },
+        detail: 'failed to start',
+      },
+      {
+        name: 'empty 0-byte TS hook scripts',
+        corrupt: (tmp) => {
+          fs.writeFileSync(path.join(tmp, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts'), '');
+          fs.writeFileSync(path.join(tmp, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts'), '');
+        },
+        detail: 'failed to start',
+      },
+      {
+        name: 'syntax-broken TS hook scripts',
+        corrupt: (tmp) => {
+          fs.writeFileSync(path.join(tmp, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts'), 'export const broken = (((');
+          fs.writeFileSync(path.join(tmp, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts'), 'export const broken = (((');
+        },
+        detail: 'failed to start',
+      },
+      {
+        name: 'comment-only silent-exit-0 TS hook scripts',
+        corrupt: (tmp) => {
+          fs.writeFileSync(path.join(tmp, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts'), '// truncated no-op\n');
+          fs.writeFileSync(path.join(tmp, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts'), '// truncated no-op\n');
+        },
+        detail: 'failed to start',
+      },
+      {
+        name: 'unreadable TS hook scripts',
+        corrupt: (tmp) => {
+          fs.chmodSync(path.join(tmp, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts'), 0o000);
+          fs.chmodSync(path.join(tmp, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts'), 0o000);
+        },
+        restore: (tmp) => {
+          fs.chmodSync(path.join(tmp, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts'), 0o644);
+          fs.chmodSync(path.join(tmp, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts'), 0o644);
+        },
+        detail: 'failed to start',
+        skipOnWinOrRoot: true,
+      },
+      {
+        name: 'missing check-careful.sh classifier',
+        corrupt: (tmp) => {
+          fs.unlinkSync(path.join(tmp, 'careful', 'bin', 'check-careful.sh'));
+        },
+        detail: 'classifier could not start',
+      },
+      {
+        name: 'unreadable check-careful.sh classifier',
+        corrupt: (tmp) => {
+          fs.chmodSync(path.join(tmp, 'careful', 'bin', 'check-careful.sh'), 0o000);
+        },
+        restore: (tmp) => {
+          fs.chmodSync(path.join(tmp, 'careful', 'bin', 'check-careful.sh'), 0o755);
+        },
+        detail: 'classifier could not start',
+        skipOnWinOrRoot: true,
+      },
+      {
+        name: 'missing hook-extract.sh helper',
+        corrupt: (tmp) => {
+          fs.unlinkSync(path.join(tmp, 'careful', 'bin', 'hook-extract.sh'));
+        },
+        detail: 'Hook helpers unavailable',
+      },
+      {
+        name: 'unreadable hook-extract.sh helper',
+        corrupt: (tmp) => {
+          fs.chmodSync(path.join(tmp, 'careful', 'bin', 'hook-extract.sh'), 0o000);
+        },
+        restore: (tmp) => {
+          fs.chmodSync(path.join(tmp, 'careful', 'bin', 'hook-extract.sh'), 0o644);
+        },
+        detail: 'Hook helpers unavailable',
+        skipOnWinOrRoot: true,
+      },
+      {
+        name: 'classifier internal error caught by check-careful EXIT trap',
+        corrupt: (tmp) => {
+          fs.writeFileSync(
+            path.join(tmp, 'careful', 'bin', 'check-careful.sh'),
+            '#!/usr/bin/env bash\nprintf \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[careful] The destructive-command check failed on this command (exit 127), so it could not be checked. Approve only if you know what it does."}}\\n\'\n',
+            { mode: 0o755 },
+          );
+        },
+        detail: 'The destructive-command check failed on this command',
+      },
+      {
+        name: 'classifier disk-redirect probe cap overflow',
+        corrupt: (tmp) => {
+          fs.writeFileSync(
+            path.join(tmp, 'careful', 'bin', 'check-careful.sh'),
+            '#!/usr/bin/env bash\nprintf \'{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"[careful] This command writes to more than 64 folders under disk-like names, more than the destructive-command check looks up, so it could not be fully checked. Approve only if you know what it does."}}\\n\'\n',
+            { mode: 0o755 },
+          );
+        },
+        detail: 'more than 64 folders under disk-like names',
+      },
+    ];
+
+    const nonRootPosix = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+    for (const sc of scenarios) {
+      if (sc.skipOnWinOrRoot && !nonRootPosix) continue;
+      const fx = makeCopy();
+      try {
+        sc.corrupt(fx.tmp);
+
+        // Unattended + runtime unavailable -> FAIL CLOSED (deny) on both Claude Code and Codex.
+        for (const cmdPayload of [catastrophic, destructive, nonPrefilteredBenign]) {
+          const claudeUnattended = run(fx.claudeShim, cmdPayload, { GSTACK_SESSION_KIND: 'unattended' });
+          expect({ scenario: sc.name, code: claudeUnattended.code }).toEqual({ scenario: sc.name, code: 0 });
+          expectUnattendedDeny(claudeUnattended.stdout, 'unattended', sc.detail);
+
+          const codexUnattended = run(fx.codexShim, cmdPayload, { GSTACK_SESSION_KIND: 'unattended' });
+          expect({ scenario: sc.name, code: codexUnattended.code }).toEqual({ scenario: sc.name, code: 0 });
+          expectUnattendedDeny(codexUnattended.stdout, 'unattended', sc.detail);
+        }
+
+        // Interactive + runtime unavailable -> interactive ask (Claude) / ask-deny (Codex) preserved.
+        const claudeInteractive = run(fx.claudeShim, destructive, { CLAUDE_CODE_ENTRYPOINT: 'cli' });
+        expect(claudeInteractive.code).toBe(0);
+        expect(decision(claudeInteractive.stdout).permissionDecision).toBe('ask');
+        expect(decision(claudeInteractive.stdout).permissionDecisionReason).toContain(ASK_NOTE);
+
+        const codexInteractive = run(fx.codexShim, destructive);
+        expect(codexInteractive.code).toBe(0);
+        expect(decision(codexInteractive.stdout).permissionDecision).toBe('deny');
+        expect(decision(codexInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
+
+        // Explicit opt-out (env and config) stays silent even when runtime is unavailable.
+        expect(run(fx.claudeShim, destructive, { GSTACK_DESTRUCTIVE_GUARD: 'off', GSTACK_SESSION_KIND: 'unattended' })).toEqual({ code: 0, stdout: '', stderr: '' });
+        expect(run(fx.codexShim, destructive, { GSTACK_DESTRUCTIVE_GUARD: 'off', GSTACK_SESSION_KIND: 'unattended' })).toEqual({ code: 0, stdout: '', stderr: '' });
+        fs.writeFileSync(path.join(state, 'config.yaml'), 'destructive_guard: off\n');
+        expect(run(fx.claudeShim, destructive, { GSTACK_SESSION_KIND: 'unattended' }).stdout).toBe('');
+        expect(run(fx.codexShim, destructive, { GSTACK_SESSION_KIND: 'unattended' }).stdout).toBe('');
+        // Env on overrides config off and still fails closed unattended.
+        expectUnattendedDeny(
+          run(fx.claudeShim, destructive, { GSTACK_DESTRUCTIVE_GUARD: 'on', GSTACK_SESSION_KIND: 'unattended' }).stdout,
+          'unattended',
+          sc.detail,
+        );
+        expectUnattendedDeny(
+          run(fx.codexShim, destructive, { GSTACK_DESTRUCTIVE_GUARD: 'on', GSTACK_SESSION_KIND: 'unattended' }).stdout,
+          'unattended',
+          sc.detail,
+        );
+        fs.rmSync(path.join(state, 'config.yaml'), { force: true });
+      } finally {
+        sc.restore?.(fx.tmp);
+        fx.cleanup();
+      }
+    }
+  });
+
+  test('broken bun wrappers (silent exit 0, multi-line stdout, non-zero exit, non-executable) fail closed unattended and ask interactively on Claude Code and Codex', () => {
+    const input = payload('rm -rf /');
+    const brokenBuns: Array<[string, string, number]> = [
+      ['silent exit 0', '#!/usr/bin/env bash\nexit 0\n', 0o755],
+      ['multi-line stdout exit 0', `#!/usr/bin/env bash\nprintf '{}\\n{}\\n'\nexit 0\n`, 0o755],
+      ['non-zero exit with partial stdout', `#!/usr/bin/env bash\nprintf '{}\\n'\nexit 2\n`, 0o755],
+      ['non-zero exit with crash message', '#!/usr/bin/env bash\necho "bun crashed" >&2\nexit 134\n', 0o755],
+      ['non-executable bun binary', '#!/usr/bin/env bash\nexit 0\n', 0o644],
+    ];
+
+    for (const [label, body, mode] of brokenBuns) {
+      const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-badbun-'));
+      try {
+        fs.writeFileSync(path.join(fakeBin, 'bun'), body, { mode });
+        const pathWithFake = `${fakeBin}:/usr/bin:/bin`;
+
+        // Unattended -> FAIL CLOSED (deny) on both Claude Code and Codex.
+        const claudeUnattended = run(SHIM, input, { PATH: pathWithFake, GSTACK_SESSION_KIND: 'unattended' });
+        expect({ label, code: claudeUnattended.code }).toEqual({ label, code: 0 });
+        expectUnattendedDeny(claudeUnattended.stdout, 'unattended', 'failed to start');
+
+        const codexUnattended = run(CODEX_SHIM, input, { PATH: pathWithFake, GSTACK_SESSION_KIND: 'unattended' });
+        expect({ label, code: codexUnattended.code }).toEqual({ label, code: 0 });
+        expectUnattendedDeny(codexUnattended.stdout, 'unattended', 'failed to start');
+
+        // Interactive -> ask (Claude) / ask-deny (Codex) preserved.
+        const claudeInteractive = run(SHIM, input, { PATH: pathWithFake, CLAUDE_CODE_ENTRYPOINT: 'cli' });
+        expect({ label, code: claudeInteractive.code, dec: decision(claudeInteractive.stdout).permissionDecision }).toEqual({ label, code: 0, dec: 'ask' });
+
+        const codexInteractive = run(CODEX_SHIM, input, { PATH: pathWithFake });
+        expect({ label, code: codexInteractive.code, dec: decision(codexInteractive.stdout).permissionDecision }).toEqual({ label, code: 0, dec: 'deny' });
+        expect(decision(codexInteractive.stdout).permissionDecisionReason).toContain('stop and ask the user');
+
+        // Explicit opt-out stays silent even with broken bun wrapper.
+        expect(run(SHIM, input, { PATH: pathWithFake, GSTACK_DESTRUCTIVE_GUARD: 'off', GSTACK_SESSION_KIND: 'unattended' }).stdout).toBe('');
+        expect(run(CODEX_SHIM, input, { PATH: pathWithFake, GSTACK_DESTRUCTIVE_GUARD: 'off', GSTACK_SESSION_KIND: 'unattended' }).stdout).toBe('');
+      } finally {
+        fs.rmSync(fakeBin, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('every unattended/headless/spawned marker fails closed on runtime unavailable while healthy non-destructive commands stay allowed on both hosts', () => {
+    const fx = makeStubbedCheckout('#!/usr/bin/env bash\nexit 1\n');
+    const bashBin = Bun.which('bash') ?? (process.platform === 'win32' ? 'bash' : '/bin/bash');
+    const runNoBun = (file: string, input: string, extra: Record<string, string>) => {
+      const r = spawnSync(bashBin, [file], {
+        input,
+        env: { PATH: '/nonexistent', HOME: state, GSTACK_STATE_ROOT: state, ...extra },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      return { code: r.status, stdout: (r.stdout ?? '').trim() };
+    };
+    try {
+      const destructive = payload('rm -rf /var/data');
+      const claudeKinds: Array<[Record<string, string>, string]> = [
+        [{ GSTACK_SESSION_KIND: 'unattended' }, 'unattended'],
+        [{ GSTACK_SESSION_KIND: 'unattended', CLAUDE_CODE_ENTRYPOINT: 'cli' }, 'unattended'],
+        [{ GSTACK_SESSION_KIND: 'unattended', CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }, 'unattended'],
+        [{ GSTACK_SESSION_KIND: 'unattended', CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CONDUCTOR_WORKSPACE_PATH: '/tmp/ws' }, 'unattended'],
+        [{ GSTACK_SESSION_KIND: 'spawned' }, 'spawned'],
+        [{ OPENCLAW_SESSION: '1' }, 'spawned'],
+        [{ GSTACK_HEADLESS: '1' }, 'headless'],
+        [{ CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }, 'headless'],
+        [{ CLAUDE_CODE_ENTRYPOINT: 'sdk-py' }, 'headless'],
+        [{ CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' }, 'headless'],
+        [{ CI: '1' }, 'headless'],
+        [{ GITHUB_ACTIONS: 'true' }, 'headless'],
+      ];
+      for (const [env, expectedKind] of claudeKinds) {
+        const tsErr = run(fx.claudeShim, destructive, env);
+        expect(tsErr.code).toBe(0);
+        expectUnattendedDeny(tsErr.stdout, expectedKind, 'classifier exited with error');
+
+        const noBunErr = runNoBun(SHIM, destructive, env);
+        expect(noBunErr.code).toBe(0);
+        expectUnattendedDeny(noBunErr.stdout, expectedKind, 'failed to start');
+
+        // Healthy guard runtime still allows normal non-destructive commands (both prefiltered and non-prefiltered).
+        const safeFast = run(SHIM, payload('git status'), env);
+        expect(safeFast.code).toBe(0);
+        expect(JSON.parse(safeFast.stdout)).toEqual({});
+        const safeChecked = run(SHIM, payload('npm test'), env);
+        expect(safeChecked.code).toBe(0);
+        expect(JSON.parse(safeChecked.stdout)).toEqual({});
+      }
+
+      const codexKinds: Array<[Record<string, string>, string]> = [
+        [{ GSTACK_SESSION_KIND: 'unattended' }, 'unattended'],
+        [{ GSTACK_SESSION_KIND: 'spawned' }, 'spawned'],
+        [{ OPENCLAW_SESSION: '1' }, 'spawned'],
+        [{ GSTACK_HEADLESS: '1' }, 'headless'],
+        [{ CI: '1' }, 'headless'],
+        [{ GITHUB_ACTIONS: 'true' }, 'headless'],
+      ];
+      for (const [env, expectedKind] of codexKinds) {
+        const tsErr = run(fx.codexShim, destructive, env);
+        expect(tsErr.code).toBe(0);
+        expectUnattendedDeny(tsErr.stdout, expectedKind, 'classifier exited with error');
+
+        const noBunErr = runNoBun(CODEX_SHIM, destructive, env);
+        expect(noBunErr.code).toBe(0);
+        expectUnattendedDeny(noBunErr.stdout, expectedKind, 'failed to start');
+
+        // Healthy guard runtime still allows normal non-destructive commands (empty stdout on Codex).
+        const safeFast = run(CODEX_SHIM, payload('git status'), env);
+        expect(safeFast.code).toBe(0);
+        expect(safeFast.stdout).toBe('');
+        const safeChecked = run(CODEX_SHIM, payload('npm test'), env);
+        expect(safeChecked.code).toBe(0);
+        expect(safeChecked.stdout).toBe('');
+      }
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  test('classifier timeout fails closed in unattended sessions on both Claude Code and Codex', async () => {
+    const slowFx = makeStubbedCheckout('#!/usr/bin/env bash\nsleep 12\n');
+    try {
+      const destructive = payload('rm -rf /var/data');
+      const runSlow = async (label: string, shimPath: string) => {
+        const t0 = Date.now();
+        const child = Bun.spawn(['bash', shimPath], {
+          stdin: new TextEncoder().encode(destructive),
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { PATH: process.env.PATH ?? '', HOME: state, GSTACK_STATE_ROOT: state, GSTACK_SESSION_KIND: 'unattended' },
+        });
+        let killed = false;
+        const killer = setTimeout(() => { killed = true; child.kill('SIGKILL'); }, 9_500);
+        try {
+          const code = await child.exited;
+          const stdout = (await new Response(child.stdout).text()).trim();
+          return { label, killed, code, ms: Date.now() - t0, stdout };
+        } finally {
+          clearTimeout(killer);
+        }
+      };
+      const results = await Promise.all([
+        runSlow('claude', slowFx.claudeShim),
+        runSlow('codex', slowFx.codexShim),
+      ]);
+      for (const r of results) {
+        expect({ label: r.label, killed: r.killed, code: r.code }).toEqual({ label: r.label, killed: false, code: 0 });
+        // gstack-timing-ok: classifier timeout must fail closed inside the 10s hook budget
+        expect(r.ms).toBeLessThan(9_500);
+        expectUnattendedDeny(r.stdout, 'unattended', 'timed out');
+      }
+    } finally {
+      slowFx.cleanup();
+    }
+  }, 20_000);
+
+  test('single-line non-JSON, truncated JSON, and unrecognized JSON exit-0 stdout from a broken bun shim fail closed on Claude Code and Codex', () => {
+    const input = payload('rm -rf /');
+    const badOutputs = [
+      ['plain warning', 'bun shim warning: runtime unavailable'],
+      ['truncated JSON', '{"hookSpecificOutput":{"permissionDec'],
+      ['unrecognized JSON', '{"foo":"bar"}'],
+      ['whitespace only', '   '],
+    ] as const;
+
+    for (const [label, line] of badOutputs) {
+      const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-badout-bun-'));
+      try {
+        const fakeBun = path.join(fakeBin, 'bun');
+        const sq = line.replace(/'/g, "'\\''");
+        fs.writeFileSync(fakeBun, `#!/usr/bin/env bash\nprintf '%s\\n' '${sq}'\nexit 0\n`, { mode: 0o755 });
+        const fakePath = fakeBin + path.delimiter + (process.env.PATH ?? '');
+
+        for (const [kind, modeEnv] of [
+          ['unattended', { GSTACK_SESSION_KIND: 'unattended' }],
+          ['headless', { GSTACK_HEADLESS: '1' }],
+          ['spawned', { GSTACK_SESSION_KIND: 'spawned' }],
+        ] as const) {
+          const claudeUnatt = run(SHIM, input, { PATH: fakePath, ...modeEnv });
+          expect(claudeUnatt.code, `${label} ${kind}`).toBe(0);
+          expectUnattendedDeny(claudeUnatt.stdout, kind, 'failed to start');
+
+          const codexUnatt = run(CODEX_SHIM, input, { PATH: fakePath, ...modeEnv });
+          expect(codexUnatt.code, `${label} ${kind}`).toBe(0);
+          expectUnattendedDeny(codexUnatt.stdout, kind, 'failed to start');
+        }
+
+        const claudeInter = run(SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'interactive' });
+        expect(claudeInter.code, label).toBe(0);
+        expect(JSON.parse(claudeInter.stdout).hookSpecificOutput.permissionDecision).toBe('ask');
+
+        const codexInter = run(CODEX_SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'interactive' });
+        expect(codexInter.code, label).toBe(0);
+        expect(JSON.parse(codexInter.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+        expect(JSON.parse(codexInter.stdout).hookSpecificOutput.permissionDecisionReason).toContain('Codex hooks cannot ask');
+
+        expect(run(SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'unattended', GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout, label).toBe('');
+        expect(run(CODEX_SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'unattended', GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout, label).toBe('');
+      } finally {
+        fs.rmSync(fakeBin, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('direct TS hook invocation fails closed unattended when no JSON parser or tr is on PATH', () => {
+    const claudeTs = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
+    const codexTs = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts');
+    const input = payload('rm -rf /');
+
+    for (const includeTr of [true, false]) {
+      const minBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-minpath-'));
+      try {
+        const tools = includeTr ? ['bash', 'sh', 'cat', 'tr', 'grep', 'sed', 'awk', 'head'] : ['bash', 'sh', 'cat', 'grep', 'sed', 'awk', 'head'];
+        for (const tool of tools) {
+          const found = Bun.which(tool);
+          if (found) fs.symlinkSync(found, path.join(minBin, tool));
+        }
+        const env: NodeJS.ProcessEnv = {
+          HOME: state,
+          GSTACK_STATE_ROOT: state,
+          PATH: minBin,
+          GSTACK_SESSION_KIND: 'unattended',
+        };
+        for (const [label, script] of [['claude', claudeTs], ['codex', codexTs]] as const) {
+          const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+            input,
+            encoding: 'utf8',
+            env,
+            timeout: 15_000,
+          });
+          expect(r.status, `${label} includeTr=${includeTr} stderr=${r.stderr}`).toBe(0);
+          expectUnattendedDeny(r.stdout.trim(), 'unattended');
+        }
+      } finally {
+        fs.rmSync(minBin, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('isUnverifiedClassifierAsk stays pinned to check-careful.sh unverified asks (bracketed, bracket-stripped, and blank)', () => {
+    const checkSrc = fs.readFileSync(CHECK, 'utf8');
+    const expectedPhrases = [
+      'Hook helpers unavailable',
+      'Could not parse the tool payload',
+      'The destructive-command check failed on this command',
+      'This command writes to more than 64 folders under disk-like names',
+    ];
+    for (const phrase of expectedPhrases) {
+      expect(checkSrc).toContain(`[careful] ${phrase}`);
+      expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `[careful] ${phrase}.` } })).toBe(true);
+      expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `careful ${phrase}.` } })).toBe(true);
+    }
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '' } })).toBe(true);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '   ' } })).toBe(true);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } })).toBe(true);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '[careful] Recursive delete of non-temp directory.' } })).toBe(false);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '' } })).toBe(false);
   });
 });

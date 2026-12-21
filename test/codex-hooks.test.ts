@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { codexDecision, CODEX_ASK_NOTE } from '../hosts/codex/hooks/codex-destructive-guard-hook.ts';
-import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
+import { ASK_NOTE, failToAskDecision } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 import { hintLine, routePrompt, scanCodexSkills, type RouteCandidate } from '../lib/skill-route';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -551,6 +551,18 @@ describe('the destructive-command check on Codex', () => {
     for (const kind of ['interactive', 'headless']) {
       expect(codexDecision(deny, kind)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '[careful][HIGH] no.' } });
     }
+    // Guard runtime failure fails closed (deny) in non-interactive sessions and keeps interactive ask-deny.
+    for (const kind of ['unattended', 'headless', 'spawned']) {
+      const out = codexDecision(failToAskDecision('classifier timed out'), kind) as any;
+      expect(out.systemMessage).toBeUndefined();
+      expect(out.hookSpecificOutput.permissionDecision).toBe('deny');
+      expect(out.hookSpecificOutput.permissionDecisionReason).toContain('classifier timed out');
+      expect(out.hookSpecificOutput.permissionDecisionReason).toContain(`Blocked in this ${kind} session because the destructive-command guard is unavailable.`);
+      expect(out.hookSpecificOutput.permissionDecisionReason).not.toContain('destructive_guard');
+    }
+    const interactiveErr = codexDecision(failToAskDecision('classifier timed out'), 'interactive') as any;
+    expect(interactiveErr.hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(interactiveErr.hookSpecificOutput.permissionDecisionReason).toContain(CODEX_ASK_NOTE);
   });
 
   test('any ask category, including ones check-careful.sh adds later, takes the same path; everything else prints nothing', () => {
