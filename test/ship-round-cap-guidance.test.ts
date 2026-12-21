@@ -14,7 +14,8 @@ import * as path from 'node:path';
 import { nextStep, type History } from '../lib/review-depth';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
 import { branchPreflightLines, branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordCapRefusal } from '../lib/branch-review-rounds';
-import { placeRunEntry, runStub } from '../lib/pr-review-history';
+import { placeRunEntry, prExternalPriorRounds, priorMarker, runStub } from '../lib/pr-review-history';
+import { changeRunRecord } from '../lib/ship-run-record';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings } from '../lib/review-convergence-bridge';
 import { EXIT } from '../lib/headless-artifacts';
@@ -2037,7 +2038,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const ledBefore = JSON.parse(fs.readFileSync(locB1.file, 'utf8'));
       for (const r of ledBefore.rounds) r.run = 'ship-run-1';
       fs.writeFileSync(locB1.file, JSON.stringify(ledBefore, null, 2) + '\n');
-      fs.writeFileSync(path.join(fx.repo, '.git', 'gstack-ship-run'), 'ship-run-1\n');
+      expect(changeRunRecord(fx.repo, 'preflight', 'ship-run-1', {}, { env: fx.env }).ok).toBe(true);
 
       const recSame = reconcileExternalPrHistoryFromBody(fx.repo, fx.env, stubBodySame, { activeRun: 'ship-run-1', authoritative: true });
       expect(recSame.ok).toBe(true);
@@ -2057,7 +2058,8 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const roEntry = ledFresh.rounds.find((r: { read_only?: boolean }) => r.read_only === true);
       roEntry.run = 'ship-run-2';
       fs.writeFileSync(locB1.file, JSON.stringify(ledFresh, null, 2) + '\n');
-      fs.writeFileSync(path.join(fx.repo, '.git', 'gstack-ship-run'), 'ship-run-2\n');
+      expect(changeRunRecord(fx.repo, 'finish', 'ship-run-1', {}, { env: fx.env }).ok).toBe(true);
+      expect(changeRunRecord(fx.repo, 'preflight', 'ship-run-2', {}, { env: fx.env }).ok).toBe(true);
       const bodyR1 = placeRunEntry('PR body', runStub({
         head: fx.h2.head, run: 'ship-run-1', status: 'started',
         loop: { passes: 2, rounds: 2, blocking_found: 0, deferred: 0 },
@@ -2155,6 +2157,84 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const approvedPlan = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'voices', blockingOpen: true, postReview: false })!;
       expect(approvedPlan.allowed, approvedPlan.reason).toBe(true);
       expect(approvedPlan.mode).toBe('non-round');
+    }
+
+    // Bug 1a & 1b (prExternalPriorRounds strict read_only isolation):
+    // 1a: run-less local read_only on H3 MUST NOT erase an external run on H3
+    {
+      const h1 = '1'.repeat(40), h2 = '2'.repeat(40), h3 = '3'.repeat(40);
+      const localBody = placeRunEntry('PR', runStub({ head: h2, run: 'local-run-1', status: 'started', loop: { passes: 2, rounds: 2, blocking_found: 0, deferred: 0 } }));
+      const extBody = placeRunEntry(localBody, runStub({ head: h3, run: 'ext-other-host', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }));
+      const extRes = prExternalPriorRounds(extBody, {
+        localRecords: [
+          { run: 'local-run-1', head: h1, round_kind: 'full' },
+          { run: 'local-run-1', head: h2, round_kind: 'full' },
+          { head: h3, round_kind: 'full', read_only: true },
+        ],
+        isAncestor: (a, d) => (a === h1 && (d === h2 || d === h3)) || (a === h2 && d === h3),
+      });
+      expect(extRes.unmatchedRounds).toBe(1);
+      expect(extRes.matchedReadOnlyRounds).toBeUndefined();
+
+      // 1b: same-run 2-pass stub on H3 + priorMarker(H2, rounds=1) with [fix1, fix2, ro3] MUST consume fix1+fix2 first so priorMarker stays unmatched
+      const bStub = placeRunEntry('PR', runStub({ head: h3, run: 'run-1', status: 'started', loop: { passes: 2, rounds: 2, blocking_found: 0, deferred: 0 } }));
+      const bPrior = placeRunEntry(bStub, priorMarker({ head: h2, rounds: 1, full: 1 }));
+      const priorRes = prExternalPriorRounds(bPrior, {
+        localRecords: [
+          { run: 'run-1', head: h1, round_kind: 'full' },
+          { run: 'run-1', head: h2, round_kind: 'full' },
+          { run: 'run-1', head: h3, round_kind: 'full', read_only: true },
+        ],
+        isAncestor: (a, d) => (a === h1 && (d === h2 || d === h3)) || (a === h2 && d === h3),
+      });
+      expect(priorRes.unmatchedRounds).toBe(1);
+      expect(priorRes.matchedReadOnlyRounds).toBeUndefined();
+    }
+
+    // Bug 2 (excess-only roStep9InRun deduction): 2 local fix + 1 local read_only in same run with --prior-rounds 1 --prior-full 1 --pass 2 --last full MUST keep rounds=3 and has_external_rounds=true
+    {
+      const fx = buildTwoRoundBranch('ro-bug2-excess-only');
+      const roOut = path.join(fx.work, 'ro-b2');
+      const disp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '0',
+      ], fx.repo, fx.env);
+      expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const sumBug2 = readBranchRoundSummary(fx.repo, fx.env, { base: 'main', priorRounds: 1, priorFull: 1, pass: 2, last: 'full' })!;
+      expect(sumBug2.rounds).toBe(3);
+      expect(sumBug2.has_external_rounds).toBe(true);
+      const gateBug2 = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'voices', priorRounds: 1, priorFull: 1, pass: 2, last: 'full' })!;
+      expect(gateBug2.allowed).toBe(false);
+    }
+
+    // Bug 3 (gstack-ship-receipt history cmdHistory): subtracts matched local read_only Step 9 from PR_REVIEW_FLAGS while preserving genuine unmatched external rounds
+    {
+      const fx = buildTwoRoundBranch('ro-bug3-cmd-history');
+      expect(changeRunRecord(fx.repo, 'preflight', 'ship-b3-run-2', {}, { env: fx.env }).ok).toBe(true);
+      const roOut = path.join(fx.work, 'ro-b3');
+      const disp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '0',
+      ], fx.repo, fx.env);
+      expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+
+      const bodyR1 = placeRunEntry('PR body', runStub({ head: fx.h2.head, run: 'ship-b3-run-1', status: 'started', loop: { passes: 2, rounds: 2, blocking_found: 0, deferred: 0 } }));
+      const bodyR2 = placeRunEntry(bodyR1, runStub({ head: fx.h3.head, run: 'ship-b3-run-2', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }));
+      const bodyFileOk = path.join(fx.work, 'pr-body-b3-ok.md');
+      fs.writeFileSync(bodyFileOk, bodyR2);
+      const histOk = runBin('gstack-ship-receipt', ['history', '--body', bodyFileOk], fx.repo, fx.env);
+      expect(histOk.status, histOk.stderr || histOk.stdout).toBe(0);
+      expect(histOk.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
+
+      // Negative control: genuine unmatched external round on another host still yields --prior-rounds 3 --prior-full 3
+      const bodyExt = placeRunEntry(bodyR2, runStub({ head: 'b'.repeat(40), run: 'ext-other-host', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }));
+      const bodyFileExt = path.join(fx.work, 'pr-body-b3-ext.md');
+      fs.writeFileSync(bodyFileExt, bodyExt);
+      const histExt = runBin('gstack-ship-receipt', ['history', '--body', bodyFileExt], fx.repo, fx.env);
+      expect(histExt.status, histExt.stderr || histExt.stdout).toBe(0);
+      expect(histExt.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3');
     }
   }, 120_000);
 });

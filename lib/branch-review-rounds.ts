@@ -843,7 +843,7 @@ function isFullSupersedingRound(r: BranchReviewRound): boolean {
   return !isStandaloneVoiceRow(r) && !r.fix_range && r.round_kind !== 'scoped';
 }
 
-function isCompletedLocalReadOnlyStep9(r: BranchReviewRound, env: Env): boolean {
+export function isCompletedLocalReadOnlyStep9(r: BranchReviewRound, env: Env): boolean {
   return Boolean(
     r.read_only === true
     && !r.voices_only
@@ -1658,14 +1658,24 @@ export function readBranchRoundSummary(
   const targetTreeRo = targetHead === rev.head
     ? rev.tree
     : (optTreeRo || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
-  const activeRunRo = activeOpenRunId(cwd, env);
+  const openRunRec = readRunRecord(cwd, undefined, env);
+  const activeRunRo = openRunRec.kind === 'record' && openRunRec.record.state === 'open' ? openRunRec.record.run : undefined;
+  const activeRunStartMs = openRunRec.kind === 'record' && openRunRec.record.state === 'open' ? Date.parse(openRunRec.record.started_at ?? '') : NaN;
   const roStep9InRun = roStep9Records.filter(r =>
     activeRunRo
       ? ((r.run && sameRun(r.run, activeRunRo)) || (!r.run && r.head === targetHead && r.tree === targetTreeRo))
       : (r.head === targetHead && r.tree === targetTreeRo),
   ).length;
+  const fixInRun = fixRecords.filter(r => {
+    if (isStandaloneVoiceRow(r) || r.fix_range) return false;
+    if (!activeRunRo) return true;
+    if (r.run) return sameRun(r.run, activeRunRo);
+    const tMs = Date.parse(r.started_at ?? '');
+    return Number.isFinite(activeRunStartMs) && Number.isFinite(tMs) && tMs >= activeRunStartMs;
+  }).length;
   const rawPassedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
-  const passedInRun = Math.max(0, rawPassedInRun - Math.min(rawPassedInRun, roStep9InRun));
+  const roDeduct = Math.min(roStep9InRun, Math.max(0, rawPassedInRun - fixInRun));
+  const passedInRun = rawPassedInRun - roDeduct;
   const flagPriorR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0);
   const flagPriorF = Math.max(opts.priorFull ?? 0);
   const fromHistR = flagPriorR > 0 || opts.includeRunPasses ? flagPriorR + passedInRun : 0;
