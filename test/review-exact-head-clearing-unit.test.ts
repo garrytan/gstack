@@ -2565,6 +2565,23 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       rows: [{ ...p1Base, findings: [{ ledger_id: 'p1/specialist-batched#1', category: 'security', severity: 'INVESTIGATE', blocking: false, action: 'noted', path: 'src/auth.ts', line: 1 }] }, p2Row],
       ledgers: [p1LedAuth, []], ledgerPasses: lp, runStages: stages,
     }).clearedPassNumbers.size, 'spoofed security INVESTIGATE noted').toBe(0);
+    // Deferred-outside security ledger blocker must NEVER suppress a sibling open blocker on the same untouched file
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2.ledger],
+      rows: [{
+        ...p1Base,
+        findings: [
+          { ledger_id: 'p1/specialist-batched#1', category: 'security', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/auth.ts', line: 1 },
+          { ledger_id: 'p1/other#2', category: 'correctness', severity: 'CRITICAL', action: 'open', path: 'src/auth.ts', line: 20 },
+        ],
+      }, p2Row],
+      ledgers: [p1LedAuth, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'deferred-outside security + sibling open blocker').toBe(0);
+    // Security reader id in judged.jsonl with INVESTIGATE severity rejects hasZeroBlockersInFindingsFile
+    const secJudged = path.join(work, 'sec-investigate.jsonl');
+    fs.writeFileSync(secJudged, JSON.stringify({ id: 'specialist/security#1', severity: 'INVESTIGATE' }) + '\n');
+    expect(hasZeroBlockersInFindingsFile(secJudged, undefined, work)).toBe(false);
     // clearByReview accepts sibling fixed severity_tier:critical rows with critical:1 (review-trailer-clearing parity)
     const tierClear = clearByReview(work, {
       head: c2, baseRef: 'main',

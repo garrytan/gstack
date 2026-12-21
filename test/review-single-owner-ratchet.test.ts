@@ -477,6 +477,23 @@ describe('single-owner review policy helper ratchet', () => {
       status: 'issues_found', issues_found: 1, critical: 1,
       findings: [{ ledger_id: 'p1/s#1', severity: 'high', severity_tier: 'critical', action: 'fixed' }],
     })).not.toThrow();
+    // Security raised_by, ledger_id, and judged id fail closed even when category/specialist/fingerprint are omitted
+    for (const secRow of [
+      { id: 'specialist/security#1', severity: 'INVESTIGATE' },
+      { id: 'red-team#1', severity: 'INVESTIGATE' },
+      { id: 'targeted/auth#1', severity: 'INVESTIGATE' },
+      { id: 'targeted/secret#1', severity: 'INVESTIGATE' },
+      { raised_by: 'security', ledger_id: 'p1/specialist/security#1', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { raised_by: 'red-team', category: 'logic', severity: 'INVESTIGATE', blocking: false, action: 'noted' },
+      { raised_by: 'security', status: 'open' },
+    ]) {
+      expect(isCatastrophicOrOneWayFinding(secRow), JSON.stringify(secRow) + ': isCatastrophic').toBe(true);
+      expect(findingBlocks(secRow), JSON.stringify(secRow) + ': findingBlocks').toBe(true);
+      expect(isAuthorizedNonBlockingNote(secRow), JSON.stringify(secRow) + ': isAuthorizedNonBlockingNote').toBe(false);
+    }
+    // Negative controls: non-security reader ids and file paths stay non-security
+    expect(isCatastrophicOrOneWayFinding({ id: 'specialist/testing#1', severity: 'INVESTIGATE' })).toBe(false);
+    expect(isCatastrophicOrOneWayFinding({ raised_by: 'src/security.ts:10', severity: 'INVESTIGATE' })).toBe(false);
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

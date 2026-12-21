@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isVerifiedOutsideDeferred } from './review-outside-defer';
-import { isSecurityFinding } from './security-findings';
+import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
 
 export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
@@ -48,7 +48,7 @@ export const hasGateTag = (f: unknown): boolean => isPlainObj(f) && (isEnforcedG
 export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || GATE_CATEGORIES.has(tok(f.category)) || GATE_CATEGORIES.has(tok(f.kind)));
 export const isReopenedFinding = (f: unknown): boolean => isPlainObj(f) && (f.reopened === true || f.is_regression === true || REOPENED_VALUES.has(tok(f.status)) || REOPENED_VALUES.has(tok(f.action)) || REOPENED_VALUES.has(tok(f.disposition)));
 export const isCatastrophicOrOneWayFinding = (f: unknown): boolean =>
-  isPlainObj(f) && (hasExplicitCatastrophicAttr(f) || ((isRank4Severity(f.severity) || isRank4Severity(f.severity_tier) || hasMalformedSev(f) || hasUnratedOpenSev(f)) && (isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint)))));
+  isPlainObj(f) && (hasExplicitCatastrophicAttr(f) || ((isRank4Severity(f.severity) || isRank4Severity(f.severity_tier) || hasMalformedSev(f) || hasUnratedOpenSev(f)) && (isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint)) || ((isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id) || isSecurityLedgerId(f.id)) && (hasMalformedSev(f) || hasUnratedOpenSev(f) || !(tok(f.category) || tok(f.kind) || fpCategory(f.fingerprint)))))));
 export const isProtectedBlocker = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || isGateFinding(f) || isReopenedFinding(f) || isCatastrophicOrOneWayFinding(f));
 export const hasInvalidSeverity = (f: unknown): boolean => { if (!isPlainObj(f)) return false; const nb = f.blocking === false && !isProtectedBlocker(f); return badSev(f.severity, nb) || badSev(f.severity_tier, nb); };
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>

@@ -289,11 +289,11 @@ function hasJudgedBlockers(judgedFile: string): boolean {
   }
   return read.rows.some(j => {
     const r = rank(j.severity);
-    if (r === null || r >= 4 || findingBlocks(j)) return true;
+    if (r === null || r >= 4 || isCriticalFinding(j) || findingBlocks(j)) return true;
     if (j.duplicate_of !== undefined && j.duplicate_of !== null) {
       if (typeof j.duplicate_of !== 'string') return true;
       const target = byId.get(j.duplicate_of);
-      return !target || Boolean(target.duplicate_of) || j.duplicate_of === j.id || (rank(target.severity) ?? 4) >= 4 || target.blocking === true;
+      return !target || Boolean(target.duplicate_of) || j.duplicate_of === j.id || (rank(target.severity) ?? 4) >= 4 || isCriticalFinding(target) || target.blocking === true || findingBlocks(target);
     }
     return false;
   });

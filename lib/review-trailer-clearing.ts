@@ -21,7 +21,7 @@ import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-le
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { readRuledNotes, traceFinding, type RuledNote } from './ruled-notes';
-import { isSecurityFinding, SECURITY_CATEGORIES } from './security-findings';
+import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
 import { resolveStateRoot } from './state-root';
 
 type Row = Record<string, any>;
@@ -43,7 +43,6 @@ const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
 const RULABLE_ACTIONS = new Set(['open', 'skipped', 'noted', 'deferred']);
 
-const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/;
 const OPAQUE_PASS_DIR = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
 const OPAQUE_READER_ROLE = '(?:specialist-batched|specialist|red-team|cross-cutting|adversarial-native|outside-voice|fix-check|targeted|audit)';
@@ -147,23 +146,6 @@ function isOpaqueSecurityLedgerId(id: string): boolean {
   const parsed = parsePassQualifiedLedgerId(id);
   if (parsed) return OPAQUE_PASS_DIR.test(parsed.passDir) && OPAQUE_BARE_READER_ID.test(parsed.bareId);
   return OPAQUE_BARE_READER_ID.test(id);
-}
-
-function isSecurityRaiser(v: unknown): boolean {
-  if (typeof v !== 'string' || v.includes(':') || v.includes('.')) return false;
-  const norm = v.trim().replace(/#.*$/, '').toLowerCase().replace(/[\s_]+/g, '-');
-  return norm.length > 0 && norm.split('/').some(seg => SECURITY_CATS.has(seg));
-}
-
-function isSecurityLedgerId(id: unknown): boolean {
-  if (typeof id !== 'string') return false;
-  const trimmed = id.trim();
-  if (OPAQUE_SECURITY_HASH_ID.test(trimmed)) return true;
-  if (!trimmed.includes('#') || trimmed.includes(':')) return false;
-  const parsed = parsePassQualifiedLedgerId(trimmed);
-  const effective = parsed && OPAQUE_PASS_DIR.test(parsed.passDir) ? parsed.bareId : trimmed;
-  const prefix = effective.split('#')[0] ?? '';
-  return prefix.split('/').some(seg => SECURITY_CATS.has(seg.trim().toLowerCase().replace(/[\s_]+/g, '-')));
 }
 
 const isSecurityClassFinding = (f: Row): boolean =>

@@ -557,9 +557,9 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   if (!Array.isArray(findings)) return { deferredOutsideIds, notedNonBlockingIds };
   const addExact = (set: Set<string>, raw: unknown) => { if (typeof raw === 'string' && raw.trim()) set.add(raw.trim()); };
   for (const f of findings) {
-    if (!f || typeof f !== 'object' || isProtectedBlocker(f)) continue;
+    if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
     const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true) && extractFindingFilePath(f) !== null;
-    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && !findingBlocks(f) && isAuthorizedNonBlockingNote(f) && !isCriticalFinding(f);
+    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && !isProtectedBlocker(f) && !findingBlocks(f) && isAuthorizedNonBlockingNote(f) && !isCriticalFinding(f);
     if (isDefOut) addExact(deferredOutsideIds, f.ledger_id);
     else if (isNotedNonBlk) addExact(notedNonBlockingIds, f.ledger_id);
   }
@@ -589,7 +589,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const qKey = rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId;
       if (keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
       const fp = extractFindingFilePath(f);
-      const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
+      const isFrozenDefOut = fp !== null && !isGateFinding(f) && !isReopenedFinding(f) && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
       const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
       const isBlocker = findingBlocks(f) || (!isAuthorizedNonBlockingNote(f) && isCriticalFinding(f));
       if (!isBlocker && !defOutEntry) continue;
