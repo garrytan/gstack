@@ -207,6 +207,7 @@ the new defaults.
 | I want to… | Command | Cost / time | Needs |
 |---|---|---|---|
 | Check an ordinary edit quickly | `bun run test:quick` | Free, about a minute | Bun 1.4.2 |
+| Run fast targeted behavioral regression checks | `bun run test:regression-fast` (add `--list`, a filter like `4995`, or `--root <dir>`) | Free, ~17 s (6 contract files, 24 tests; targeted feedback only — not equivalent to `bun run test` or CI) | Bun 1.4.2 |
 | Run one free test file while repairing | `bun test <file>` | Free, seconds | Never bare `bun test` for the suite |
 | Run full free acceptance before publishing | `bun run test` | Free, a few minutes | Bun 1.4.2 |
 | Run the full free suite from a small machine | `bun run test:ubicloud` | Free suite on a billed 16-vCPU VM, about 5 minutes | `UBICLOUD_API_KEY`, `UBI_OWNER` |
@@ -234,6 +235,8 @@ the new defaults.
 | Measure main's flakiest gate cases (the weekly sweep) | `gh workflow run eval-sweep.yml --ref main [-f k=5] [-f cap_usd=150] [-f dry_run=true]`, or locally `bun run scripts/ship-measure.ts sweep --dry-run` ([sweep](docs/TESTING_INTERNALS.md#ship-measure-sweep)) | API spend up to $150 per 7 days (`ship_measure_sweep_budget_usd`); `--dry-run` is free | `gh` with repo read access; CI dispatch needs workflow rights |
 | Replay what the paid gate costs and what each selection or train policy would have cost ([replay](docs/TESTING_INTERNALS.md#replay-gate-cost)) | `bun run crew/scripts/gate-cost-replay.ts --runs <full-gate run ids> --since <date> --until <date>` (screening figures print as screen-provisional, heuristic until T2 lands) | Free; `gh` reads, cached in `.context/gate-cost-cache` | `gh` with repo read access |
 | See the audit success metrics and weekly health | `bun run test:health [--since-days 7] [--json] [--enforce]` | Free; 5–20 minutes of `gh` reads | `gh` with repo read access |
+
+**Targeted behavioral regression checks (`bun run test:regression-fast`):** The six focused behavioral contract suites in `test/behavioral-regression/` (`#4223->#4284`, `#4522->#4526`, `#4830->#4849`, `#4877->#4882`, `#4995->#5005`, `#5099->#5109`) run as part of the default free suite (`bun run test` and hosted CI), and `bun run test:regression-fast` provides an opt-in standalone local runner for just those six files strictly offline with external API keys stripped (~17 s for 24 contract tests vs ~233 s for the 432 broader tests across the 9 existing subsystem files on a 4-core Linux host). Pass `--list` to list the contract files, positional filters (for example, `bun run test:regression-fast 4830 4995`) to run a subset, or `--root <dir>` (or `GSTACK_REGRESSION_ROOT=<dir>`) to evaluate the exact contracts against another checkout. Running `bun run test:regression-fast` provides fast local feedback only and does **not** provide equivalent coverage to `bun run test:quick`, `bun run test`, or hosted CI, all of which remain unchanged and required.
 
 Old command names are listed under [Retired commands](#retired-commands).
 
