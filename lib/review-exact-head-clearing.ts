@@ -785,3 +785,10 @@ export function computeExactHeadClearedPasses(input: ExactHeadClearingInput): Ex
   }
   return { clearedFileIndices, clearedFindingFiles, clearedPassNumbers, runDirReal };
 }
+
+export {
+  verifyNarrowRecheckManifest,
+  type NarrowRecheckManifestInput,
+  type NarrowRecheckManifestResult,
+  type NarrowRecheckManifestShape,
+} from './gate-review-dead-removal';

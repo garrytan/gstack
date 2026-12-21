@@ -27,7 +27,7 @@ describe('prose voices carry the blocking floor (GSTA-167 part 1)', () => {
   for (const skill of ['ship', 'review'] as const) for (const host of ['claude', 'codex'] as const) {
     test(`${skill} on ${host}: both prompts end with the floor, Severity and Blocks; the structured review prompt names the base-branch diff`, () => {
       const text = render(skill, host);
-      const native = prompt(text, 'Review as a defensive-security and chaos engineer. Your job');
+      const native = prompt(text, 'Review as a defensive-security and chaos engineer. Check whether');
       const outside = prompt(text, 'Review the changes on this branch against the base branch as a read-only defensive engineering check.');
       for (const p of [native, outside]) expect(p).toContain(BLOCKS);
       expect(native).toContain('classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment).');

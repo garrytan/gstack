@@ -647,8 +647,6 @@ For each finding: threat, likelihood (High/Med/Low), impact (High/Med/Low), and 
 **Decision gate.** Complete Analyze → Resolve → Apply above for this section before continuing.
 
 ### Section 4: Data Flow & Interaction Edge Cases
-Trace data and user interactions adversarially.
-
 **Data Flow Tracing:** For every new data flow, produce an ASCII diagram showing:
 `INPUT -> VALIDATION -> TRANSFORM -> PERSIST -> OUTPUT`, with shadow paths for
 nil/empty/wrong type, invalid/too long, exception/timeout/OOM, conflict/dup/lock,
@@ -739,7 +737,6 @@ Evaluate:
 ### Section 9: Deployment & Rollout Review
 Evaluate:
 * Migration safety. For every new DB migration: backward-compatible? Zero-downtime? Table locks?
-* Feature flags. Should any part be behind a feature flag?
 * Rollout order. Correct sequence: migrate first, deploy second?
 * Rollback plan. Explicit step-by-step.
 * Deploy-time risk window. Old code and new code running simultaneously — what breaks?
