@@ -272,6 +272,20 @@ describe('bug-mine pure classification and parsing', () => {
     expect(parsedNameOnly[1]?.sha).toBe(sha256);
     expect(parsedNameOnly[1]?.isMerge).toBe(false);
     expect(parsedNameOnly[1]?.files.map((f) => f.path)).toEqual(['src/a b.ts', 'src/route[id].ts']);
+
+    expect(parseGitLogNameOnlyZ('')).toEqual([]);
+    const malformed =
+      `\x1e${sha1}\x1f2026-06-01T00:00:00Z\x1fno-group-sep` +
+      `\x1e${sha1}\x1f2026-06-01T00:00:00Z\x1ftoo-few\x1d\0` +
+      `\x1enot-a-sha\x1f2026-06-01T00:00:00Z\x1f\x1fsubj\x1fbody\x1d\0`;
+    expect(parseGitLogNameOnlyZ(malformed)).toEqual([]);
+
+    const noParentsCrlf = `\x1e${sha1}\x1f2026-06-03T00:00:00Z\x1ffix: crlf\x1fbody\x1fpart2\x1d\0\r\nsrc/crlf.ts\0`;
+    const parsedNoParents = parseGitLogNameOnlyZ(noParentsCrlf, false);
+    expect(parsedNoParents).toHaveLength(1);
+    expect(parsedNoParents[0]?.isMerge).toBeUndefined();
+    expect(parsedNoParents[0]?.body).toBe('body\x1fpart2');
+    expect(parsedNoParents[0]?.files.map((f) => f.path)).toEqual(['src/crlf.ts']);
   });
 
   test('isValidSinceDate accepts valid dates and relative windows while rejecting bogus dates and ref typos', () => {
@@ -1779,6 +1793,19 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
       expect(retroCli.stdout).toContain('DEFECT_CONCENTRATION: src/clamp.ts|');
       expect(hasLocalBlob(partial1, `${bugFixSha}^:src/clamp.ts`)).toBe(false);
       expect(hasLocalBlob(partial1, `${oldHelperSha}:src/old-helper.ts`)).toBe(false);
+
+      // Even with log.follow=true and a single --path on a renamed file, concentrate must not lazy-fetch blobs.
+      gitIn(partial1, ['config', 'log.follow', 'true']);
+      const singlePathConc = concentrateBugHistory({
+        repo: partial1,
+        ref: 'main',
+        since: '2026-12-01T00:00:00Z',
+        maxCommits: null,
+        paths: ['src/new-helper.ts'],
+      });
+      expect(singlePathConc.scannedCommits).toBe(1);
+      expect(hasLocalBlob(partial1, `${oldHelperSha}:src/old-helper.ts`)).toBe(false);
+      gitIn(partial1, ['config', '--unset', 'log.follow']);
 
       const otherConc = concentrateBugHistory({ repo: partial1, ref: 'origin/other', since: '2026-12-01T00:00:00Z', maxCommits: null });
       expect(otherConc.analysis.status).toBe('ok');

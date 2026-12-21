@@ -567,7 +567,7 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
     };
   }
 
-  const gitArgs = ['-c', 'core.quotePath=false', '-c', 'log.showSignature=false', 'log', ref];
+  const gitArgs = ['-c', 'core.quotePath=false', '-c', 'log.showSignature=false', '-c', 'log.follow=false', 'log', ref];
   if (maxCommits !== null) gitArgs.push('-n', String(maxCommits));
   gitArgs.push('--format=%x1e%H%x1f%aI%x1f%P%x1f%s%x1f%b%x1d', '--no-renames', '--name-only', '-z');
 
