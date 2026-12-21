@@ -257,11 +257,13 @@ type LocalObjectMap = Map<string, LocalObjectBinding>;
 interface CjsState {
   topLevelCjs: Set<string>;
   nestedCjs: Set<string>;
+  deferredCjs: Set<string>;
   topExportedBindings: Set<LocalObjectBinding>;
   nestedExportedBindings: Set<LocalObjectBinding>;
   liveExportsRef: { current: LocalObjectBinding };
   exportsDetached: boolean;
 }
+const DEFERRED_BODY_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod']);
 const SCOPE_NODE_TYPES = new Set([
   'BlockStatement', 'SwitchCase', 'FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression',
   'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement',
@@ -637,12 +639,13 @@ function recordCjsNode(
 
 function walkCjsSubtree(
   node: unknown, code: string, target: Set<string>, localObjects: LocalObjectMap,
-  exportedBindings: Set<LocalObjectBinding>, state: CjsState, depth = 0,
+  exportedBindings: Set<LocalObjectBinding>, state: CjsState, depth = 0, inDeferred = false,
 ): void {
   if (!node || typeof node !== 'object' || depth > 256) return;
-  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, state, depth + 1); return; }
+  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, state, depth + 1, inDeferred); return; }
   const ast = node as AstNode;
   if (typeof ast.type !== 'string') return;
+  const nextDeferred = inDeferred || DEFERRED_BODY_TYPES.has(ast.type);
   const scopeObjs = SCOPE_NODE_TYPES.has(ast.type) ? new Map(localObjects) : localObjects;
   if (ast.type === 'FunctionDeclaration' || ast.type === 'FunctionExpression' || ast.type === 'ArrowFunctionExpression') {
     if (ast.type === 'FunctionDeclaration') {
@@ -659,10 +662,10 @@ function walkCjsSubtree(
   } else {
     recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings, state);
   }
-  recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings, state);
+  recordCjsNode(ast, code, nextDeferred ? state.deferredCjs : target, false, scopeObjs, exportedBindings, state);
   for (const [k, v] of Object.entries(ast)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue;
-    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, state, depth + 1);
+    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, state, depth + 1, nextDeferred);
   }
 }
 
@@ -673,6 +676,7 @@ export function extractJsTsExports(filePath: string, code: string): { ok: true; 
   const state: CjsState = {
     topLevelCjs: new Set(),
     nestedCjs: new Set(),
+    deferredCjs: new Set(),
     topExportedBindings: new Set(),
     nestedExportedBindings: new Set(),
     liveExportsRef: { current: { props: new Set<string>(), resolved: false } },
@@ -707,8 +711,10 @@ export function extractJsTsExports(filePath: string, code: string): { ok: true; 
       if (expr && (expr.type === 'AssignmentExpression' || expr.type === 'CallExpression')) {
         recordLocalObjectUpdate(expr, code, localObjects, state.topExportedBindings, state);
         recordCjsNode(expr, code, state.topLevelCjs, true, localObjects, state.topExportedBindings, state);
-        if (expr.type === 'AssignmentExpression' && !isModuleExportsReplacement(expr).replaces) {
-          walkCjsSubtree(expr.right, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
+        if (expr.type === 'AssignmentExpression') {
+          const repl = isModuleExportsReplacement(expr);
+          const rhs = repl.replaces ? repl.rhs : (expr.right as AstNode | undefined);
+          if (rhs) walkCjsSubtree(rhs, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
         } else if (expr.type === 'CallExpression') {
           walkCjsSubtree(expr.callee, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
           for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
@@ -720,6 +726,7 @@ export function extractJsTsExports(filePath: string, code: string): { ok: true; 
   }
   for (const k of state.topLevelCjs) exportsSet.add(k);
   for (const k of state.nestedCjs) exportsSet.add(k);
+  for (const k of state.deferredCjs) exportsSet.add(k);
   for (const b of state.topExportedBindings) for (const k of b.props) exportsSet.add(k);
   for (const b of state.nestedExportedBindings) for (const k of b.props) exportsSet.add(k);
   return { ok: true, exports: exportsSet };

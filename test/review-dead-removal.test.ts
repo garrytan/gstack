@@ -1005,6 +1005,22 @@ describe('computeExactHeadClearedPasses full-pass-only invariant (non-vacuous co
     expect(hoistedFn.allowScoped).toBe(false);
     expect(hoistedFn.reasons.some(r => r.includes('cjs:a'))).toBe(true);
 
+    const deferredFnWrite = evaluateScopedDeletionGuard({
+      paths: ['src/routes.js'],
+      beforeText: { 'src/routes.js': 'function addRoutes() { module.exports.health = () => true; }\nmodule.exports = {};\naddRoutes();\n' },
+      afterText: { 'src/routes.js': 'function addRoutes() {}\nmodule.exports = {};\naddRoutes();\n' },
+    });
+    expect(deferredFnWrite.allowScoped).toBe(false);
+    expect(deferredFnWrite.reasons.some(r => r.includes('cjs:health'))).toBe(true);
+
+    const chainedMethodWrite = evaluateScopedDeletionGuard({
+      paths: ['src/chained.js'],
+      beforeText: { 'src/chained.js': 'exports = module.exports = { run() { module.exports.hidden = 1; } };\n' },
+      afterText: { 'src/chained.js': 'exports = module.exports = { run() {} };\n' },
+    });
+    expect(chainedMethodWrite.allowScoped).toBe(false);
+    expect(chainedMethodWrite.reasons.some(r => r.includes('cjs:hidden'))).toBe(true);
+
     expect(isSensitiveDeletionPath('src/secretStore.ts', [])).toBe(true);
     expect(isSensitiveDeletionPath('src/sessionManager.ts', [])).toBe(true);
     expect(isSensitiveDeletionPath('src/paymentService.ts', [])).toBe(true);
