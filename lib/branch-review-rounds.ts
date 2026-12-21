@@ -40,6 +40,7 @@ import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuit
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
+import { isVerifiedOutsideDeferred } from './review-outside-defer';
 
 /** Legacy fixed two-round cap retained for explicit opt-out and legacy history migration; live convergence uses zero numeric cap. */
 export const BRANCH_ROUND_CAP = LEGACY_FIXED_ROUND_CAP;
@@ -842,6 +843,12 @@ const isCleanWithoutOpen = (r: BranchReviewRound): boolean =>
  * row with zero blocking findings. Fails closed (undefined) on any blocker, gate/catastrophic/reopened
  * finding, open-action finding, missing/corrupt/scalar/empty/unlocated evidence, or count mismatch.
  */
+const CERT_NON_BLOCKING_COUNT_KEYS = [
+  'unrecorded', 'blocking_found', 'blocking_count', 'critical', 'critical_gaps',
+  'findings_open', 'issues_open', 'unresolved', 'issues_found', 'findings_total',
+] as const;
+const RULABLE_NON_BLOCKING_ACTIONS = new Set(['noted', 'deferred', 'skipped']);
+
 function extractCertifiableNonBlockingOpen(
   rawRow: Record<string, any>,
   effectiveRow: Record<string, any>,
@@ -858,16 +865,17 @@ function extractCertifiableNonBlockingOpen(
   },
 ): string[] | undefined {
   if (
-    ctx.status !== 'issues_found'
-    || !ctx.rowRuledCertifiable
-    || ctx.hasUnlocatedBlocking
-    || ctx.derivedFileFailed
-    || ctx.scalarUnlocatedBlocking
-    || ctx.mergedOpen.length > 0
+    ctx.status !== 'issues_found' || !ctx.rowRuledCertifiable || ctx.hasUnlocatedBlocking
+    || ctx.derivedFileFailed || ctx.scalarUnlocatedBlocking || ctx.mergedOpen.length > 0
   ) return undefined;
-  if (Number(rawRow.critical_gaps ?? 0) > 0 || Number(rawRow.blocking_count ?? 0) > 0) return undefined;
   if (typeof rawRow.gate === 'string' && /^(?:fail|failed)$/i.test(rawRow.gate.trim())) return undefined;
-  const isFileBackedOrDerived = rawRow.status_source === 'derived'
+  for (const k of CERT_NON_BLOCKING_COUNT_KEYS) {
+    const v = rawRow[k];
+    if (v !== undefined && v !== null && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) return undefined;
+  }
+  if ((typeof rawRow.unrecorded === 'number' && rawRow.unrecorded > 0) || (typeof rawRow.blocking_count === 'number' && rawRow.blocking_count > 0)) return undefined;
+  const isDerived = rawRow.status_source === 'derived';
+  const isFileBackedOrDerived = isDerived
     || (rawRow.findings_file !== undefined && rawRow.findings_file !== null)
     || (rawRow.findings_sha256 !== undefined && rawRow.findings_sha256 !== null);
   let resolvedFindings: unknown[];
@@ -879,34 +887,56 @@ function extractCertifiableNonBlockingOpen(
     if (!validatedInline.ok || validatedInline.findings.length === 0) return undefined;
     resolvedFindings = validatedInline.findings;
   }
-  if (typeof rawRow.critical === 'number' && rawRow.critical > resolvedFindings.filter(f => Boolean(f && typeof f === 'object' && (isRank4Severity((f as Record<string, unknown>).severity) || isRank4Severity((f as Record<string, unknown>).severity_tier)))).length) return undefined;
-  const RULABLE_NON_BLOCKING_ACTIONS = new Set(['noted', 'deferred', 'skipped']);
   const ids = new Set<string>();
-  let openCount = 0;
-  for (const rawItem of resolvedFindings) {
+  const seenAllBlocking = new Set<string>();
+  const seenAllCrit = new Set<string>();
+  const seenOutsideOpen = new Set<string>();
+  const seenOutsideCrit = new Set<string>();
+  let allNonBlocking = 0;
+  let openNonBlocking = 0;
+  for (let idx = 0; idx < resolvedFindings.length; idx++) {
+    const rawItem = resolvedFindings[idx];
     if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return undefined;
     const f = rawItem as Record<string, any>;
-    const state = classifyFindingState(f, { mode: 'disposition', outsideDiff: ctx.outsideDiff });
-    if (!state.isOpen && !isOpenFinding(f)) continue;
-    openCount++;
-    if (findingBlocks(f) || isGateFindingRow(f) || isCatastrophicOrOneWayFinding(f) || isReopenedFinding(f)) return undefined;
+    if ((f.blocking !== undefined && typeof f.blocking !== 'boolean') || (f.status !== undefined && typeof f.status !== 'string') || (f.disposition !== undefined && typeof f.disposition !== 'string')) return undefined;
+    const blocks = findingBlocks(f) || isGateFindingRow(f) || isCatastrophicOrOneWayFinding(f) || isReopenedFinding(f);
+    const crit = isRank4Severity(f.severity) || isRank4Severity(f.severity_tier);
+    const rawFid = findingId(f);
+    const fid = rawFid || `__idx:${idx}`;
+    if (crit) seenAllCrit.add(fid);
     const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
     const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
     const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
-    if (act === 'open' || st === 'open' || disp === 'open') return undefined;
+    if (blocks) {
+      seenAllBlocking.add(fid);
+      if (classifyFindingState(f, { mode: 'disposition', outsideDiff: ctx.outsideDiff }).isOpen) return undefined;
+      if (isDerived && act === 'deferred' && (!disp || disp === 'deferred') && (!st || st === 'deferred') && isVerifiedOutsideDeferred(f, ctx.outsideDiff)) {
+        seenOutsideOpen.add(fid);
+        if (crit) seenOutsideCrit.add(fid);
+      }
+      continue;
+    }
+    allNonBlocking++;
+    if (!isOpenFinding(f)) continue;
+    openNonBlocking++;
+    if (crit || act === 'open' || st === 'open' || disp === 'open') return undefined;
     const consistentState = (!st || st === act) && (!disp || disp === act);
-    const eligible = isAuthorizedNonBlockingNote(f) || (isNonBlockingBelowFloor(f) && RULABLE_NON_BLOCKING_ACTIONS.has(act) && consistentState);
-    if (!eligible) return undefined;
-    const fid = findingId(f);
-    if (!fid || fid === '?::' || fid.startsWith('?:')) return undefined;
-    ids.add(fid);
+    if (!(isAuthorizedNonBlockingNote(f) || (isNonBlockingBelowFloor(f) && RULABLE_NON_BLOCKING_ACTIONS.has(act) && consistentState))) return undefined;
+    if (!rawFid || rawFid === '?::' || rawFid.startsWith('?:')) return undefined;
+    ids.add(rawFid);
   }
-  const expectedOpen = Math.max(
-    Number.isFinite(Number(rawRow.findings_open)) ? Number(rawRow.findings_open) : 0,
-    Number.isFinite(Number(rawRow.issues_open)) ? Number(rawRow.issues_open) : 0,
-    Number.isFinite(Number(rawRow.unresolved)) ? Number(rawRow.unresolved) : 0,
-  );
-  if (openCount === 0 || openCount < expectedOpen || ids.size === 0) return undefined;
+  const distinctFindings = seenAllBlocking.size + allNonBlocking;
+  if (
+    openNonBlocking === 0 || ids.size === 0
+    || (typeof rawRow.issues_found === 'number' && rawRow.issues_found > distinctFindings)
+    || (typeof rawRow.findings_total === 'number' && rawRow.findings_total > distinctFindings)
+    || (typeof rawRow.blocking_found === 'number' && rawRow.blocking_found > seenAllBlocking.size)
+    || (typeof rawRow.critical === 'number' && rawRow.critical > seenAllCrit.size)
+    || (typeof rawRow.critical_gaps === 'number' && rawRow.critical_gaps > seenOutsideCrit.size)
+    || (typeof rawRow.findings_open === 'number' && rawRow.findings_open > openNonBlocking + seenOutsideOpen.size)
+    || (typeof rawRow.unresolved === 'number' && rawRow.unresolved > openNonBlocking + seenOutsideOpen.size)
+    || (typeof rawRow.issues_open === 'number' && rawRow.issues_open > openNonBlocking)
+  ) return undefined;
   return [...ids];
 }
 
@@ -919,14 +949,10 @@ function isNoteRuledForRound(
   ruled: readonly RuledNote[],
 ): boolean {
   if (!SHA40.test(r.head)) return false;
-  const aliases = new Set(fingerprintAliases(finding));
   const roundHead = r.head.toLowerCase();
-  return ruled.some(n =>
-    SHA40.test(n.head)
-    && n.head.toLowerCase() === roundHead
-    && isAncestor(cwd, n.head, targetHead)
-    && aliases.has(n.finding),
-  );
+  if (roundHead !== targetHead.toLowerCase() && !isAncestor(cwd, roundHead, targetHead)) return false;
+  const aliases = new Set(fingerprintAliases(finding));
+  return ruled.some(n => SHA40.test(n.head) && n.head.toLowerCase() === roundHead && aliases.has(n.finding));
 }
 
 /** True ONLY when an issues_found round had concrete blocking findings (all closed by verified owner rulings/gate dispositions) OR verified non-blocking informational findings (all closed by exact-head owner rulings). */
@@ -1668,6 +1694,7 @@ export function readBranchRoundSummary(
   );
   const foldedCarriedRecords = carried ? carried.records.map(r => ({ ...r, blocking_open: [...r.blocking_open], ...(r.non_blocking_open ? { non_blocking_open: [...r.non_blocking_open] } : {}), evidence_paths: [...r.evidence_paths] })) : [];
   const foldedByLocalVoice = new Set<BranchReviewRound>();
+  const foldedWithLocalMutation = new Set<BranchReviewRound>();
   if (carried) {
     for (const r of records) {
       if (!isAuthoritativeForChannel(r, env) || isSharedLogDup(r) || !isLocalVoiceOnCarried(r)) continue;
@@ -1675,6 +1702,7 @@ export function readBranchRoundSummary(
       if (!target) continue;
       foldedByLocalVoice.add(target);
       if (r.blocking_open.length > 0 || r.unlocated_blocking || r.status === 'issues_found' || r.status === 'stopped') {
+        foldedWithLocalMutation.add(target);
         const targetPrevUncertifiableEmpty = target.status === 'issues_found' && target.blocking_open.length === 0 && !target.non_blocking_open?.length;
         target.blocking_open = [...new Set([...target.blocking_open, ...r.blocking_open])];
         if (r.unlocated_blocking) target.unlocated_blocking = true;
@@ -1719,9 +1747,17 @@ export function readBranchRoundSummary(
     : [];
   const latestCarriedSub = [...foldedCarriedRecords].reverse().find(r => !r.read_only && !isStandaloneVoiceRow(r));
   const checkedCarried = [...new Set([...foldedByLocalVoice, ...(latestCarriedSub ? [latestCarriedSub] : [])])];
+  let predRuledCache: RuledNote[] | undefined;
+  let predGatedCache: GateDisposition[] | undefined;
+  const predCanCheckApprovals = Boolean(verifiedCarried?.predecessor_branch && hasApprovalsSource(resolveStateRoot(env), rev.slug, verifiedCarried.predecessor_branch, env));
+  const getPredRuled = () => (predRuledCache ??= verifiedCarried?.predecessor_branch ? readRuledNotes(cwd, env, verifiedCarried.predecessor_branch) : []);
+  const getPredGated = () => (predGatedCache ??= verifiedCarried?.predecessor_branch ? readGateDispositions(cwd, env, verifiedCarried.predecessor_branch) : []);
+  const isCarriedBlockerClosed = (b: string, unmodifiedCarried: boolean) => Boolean(
+    unmodifiedCarried && verifiedCarried?.latest_certified && predCanCheckApprovals && isFindingClosed(cwd, targetHead, b, getPredRuled(), getPredGated(), gateBlockerIds),
+  );
   const sameTreeExtraBlockers = isUnchangedReuseCheck
     ? [
-        ...checkedCarried.filter(r => r.tree === targetTree).flatMap(r => r.blocking_open),
+        ...checkedCarried.filter(r => r.tree === targetTree).flatMap(r => r.blocking_open.filter(b => !isCarriedBlockerClosed(b, !foldedWithLocalMutation.has(r)))),
         ...localUniqueRecords.filter(r => isAuthoritativeForChannel(r, env) && r.tree === targetTree).flatMap(r => r.blocking_open),
         ...readVoiceOpenBlockersAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'tree'),
       ].filter(isOpenBlocker)
@@ -1729,19 +1765,22 @@ export function readBranchRoundSummary(
   const effBlockers = (openCarriedBlockers.length > 0 || sameTreeExtraBlockers.length > 0)
     ? [...new Set([...openCarriedBlockers, ...sameTreeExtraBlockers, ...unresolved_blockers])].sort()
     : unresolved_blockers;
-  const sameTreeRecUnhealthy = (r: BranchReviewRound) => Boolean(
+  const sameTreeRecUnhealthy = (r: BranchReviewRound, unmodifiedCarried = false) => Boolean(
     r.tree === targetTree && (
       r.status === 'stopped'
       || r.unlocated_blocking
-      || r.blocking_open.some(isOpenBlocker)
-      || (r.status === 'issues_found' && !(canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds)))
+      || r.blocking_open.some(b => isOpenBlocker(b) && !isCarriedBlockerClosed(b, unmodifiedCarried))
+      || (r.status === 'issues_found' && !(
+        (canCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getRuled(), getGated(), gateBlockerIds))
+        || (unmodifiedCarried && Boolean(verifiedCarried?.latest_certified) && predCanCheckApprovals && isRuledDispositionedRound(cwd, targetHead, r, getPredRuled(), getPredGated(), gateBlockerIds))
+      ))
     ),
   );
   const hasSameTreeUnchangedFail = Boolean(
     isUnchangedReuseCheck && (
       hasUnlocatedVoiceBlockerAt(loc.reviewLog, { head: targetHead, tree: targetTree }, c => resolveCommit(cwd, c, ''), fCtx, env, branchIdHex, 'tree')
-      || checkedCarried.some(sameTreeRecUnhealthy)
-      || localUniqueRecords.some(r => isAuthoritativeForChannel(r, env) && sameTreeRecUnhealthy(r))
+      || checkedCarried.some(r => sameTreeRecUnhealthy(r, !foldedWithLocalMutation.has(r)))
+      || localUniqueRecords.some(r => isAuthoritativeForChannel(r, env) && sameTreeRecUnhealthy(r, false))
     ),
   );
   const carriedUnlocatedActive = Boolean(carried?.unlocated_blocking && !localFullCleanAtHead);
