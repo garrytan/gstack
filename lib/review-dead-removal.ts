@@ -264,26 +264,57 @@ function stripLineComments(raw: string): string {
   return s;
 }
 
-function stripBlockAndLineComments(src: string): string {
+const REGEX_PREV_CHAR = /[([{},;:=!?&|^~+\-*%<>]$/;
+const REGEX_PREV_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield',
+  'await', 'in', 'instanceof', 'of', 'new', 'else', 'do',
+]);
+
+function skipRegexLiteral(src: string, slashIdx: number): number | null {
+  if (src[slashIdx] !== '/' || src[slashIdx + 1] === '/' || src[slashIdx + 1] === '*') return null;
+  let inClass = false;
+  for (let i = slashIdx + 1; i < src.length; i++) {
+    const ch = src[i]!;
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') { inClass = true; continue; }
+    if (ch === ']') { inClass = false; continue; }
+    if (ch === '/' && !inClass) {
+      let end = i + 1;
+      while (end < src.length && /[a-z]/i.test(src[end]!)) end++;
+      return end;
+    }
+  }
+  return null;
+}
+
+/** Strip comments and mask regex literals to /(?:)/ so quotes/braces/commas inside regexes never desync scanners. */
+function stripCommentsAndMaskRegex(src: string): string {
   let out = '';
   let i = 0;
   let quote = '';
+  let prevChar = '';
+  let prevWord = '';
+  let curWord = '';
+  const flushWord = () => { if (curWord) { prevWord = curWord; curWord = ''; } };
   while (i < src.length) {
     const ch = src[i]!;
     const next = src[i + 1];
     if (quote) {
       out += ch;
       if (ch === '\\' && next !== undefined) { out += next; i += 2; continue; }
-      if (ch === quote) quote = '';
+      if (ch === quote) { quote = ''; prevChar = ch; prevWord = ''; }
       i++;
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; out += ch; i++; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { flushWord(); quote = ch; out += ch; i++; continue; }
     if (ch === '/' && next === '/') {
+      flushWord();
       while (i < src.length && src[i] !== '\n') i++;
       continue;
     }
     if (ch === '/' && next === '*') {
+      flushWord();
       i += 2;
       while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
         if (src[i] === '\n') out += '\n';
@@ -291,6 +322,30 @@ function stripBlockAndLineComments(src: string): string {
       }
       i += 2;
       continue;
+    }
+    if (ch === '/') {
+      flushWord();
+      const canRegex = !prevChar || REGEX_PREV_CHAR.test(prevChar) || REGEX_PREV_KEYWORDS.has(prevWord);
+      if (canRegex) {
+        const reEnd = skipRegexLiteral(src, i);
+        if (reEnd !== null) {
+          out += '/(?:)/';
+          prevChar = ')';
+          prevWord = '';
+          i = reEnd;
+          continue;
+        }
+      }
+    }
+    if (/[$A-Za-z0-9_]/.test(ch)) {
+      curWord += ch;
+      prevChar = ch;
+    } else if (!/\s/.test(ch)) {
+      flushWord();
+      prevChar = ch;
+      prevWord = '';
+    } else {
+      flushWord();
     }
     out += ch;
     i++;
@@ -427,7 +482,9 @@ function scanExportVarStatement(src: string, start: number, out: Set<string>): n
     let seenEq = false;
     let quote = '';
     let lastNonWs = '';
+    let lastTwo = '';
     let nextDeclarator = false;
+    const recordSig = (c: string) => { lastNonWs = c; lastTwo = (lastTwo + c).slice(-2); };
     while (i < src.length) {
       const c = src[i]!;
       if (quote) {
@@ -436,26 +493,26 @@ function scanExportVarStatement(src: string, start: number, out: Set<string>): n
         i++;
         continue;
       }
-      if (c === "'" || c === '"' || c === '`') { quote = c; lastNonWs = c; i++; continue; }
-      if (c === '(' || c === '[' || c === '{') { depth++; lastNonWs = c; i++; continue; }
-      if (c === ')' || c === ']' || c === '}') { depth = Math.max(0, depth - 1); lastNonWs = c; i++; continue; }
+      if (c === "'" || c === '"' || c === '`') { quote = c; recordSig(c); i++; continue; }
+      if (c === '(' || c === '[' || c === '{') { depth++; recordSig(c); i++; continue; }
+      if (c === ')' || c === ']' || c === '}') { depth = Math.max(0, depth - 1); recordSig(c); i++; continue; }
       if (depth === 0 && inType) {
-        if (c === '<') { angle++; i++; continue; }
-        if (c === '>' && angle > 0) { angle--; i++; continue; }
+        if (c === '<') { angle++; recordSig(c); i++; continue; }
+        if (c === '>' && angle > 0) { angle--; recordSig(c); i++; continue; }
       }
       if (depth === 0 && angle === 0) {
-        if (c === ':' && !seenEq) { inType = true; lastNonWs = ':'; i++; continue; }
-        if (c === '=' && src[i + 1] !== '=' && src[i + 1] !== '>') { seenEq = true; inType = false; lastNonWs = '='; i++; continue; }
+        if (c === ':' && !seenEq) { inType = true; recordSig(':'); i++; continue; }
+        if (c === '=' && src[i + 1] !== '=' && src[i + 1] !== '>') { seenEq = true; inType = false; recordSig('='); i++; continue; }
         if (c === ';') return i + 1;
         if (c === ',') { i++; nextDeclarator = true; break; }
         if (c === '\n') {
           let j = i + 1;
           while (j < src.length && /\s/.test(src[j]!)) j++;
           if (src[j] === ',') { i = j + 1; nextDeclarator = true; break; }
-          if (!CONTINUES_LINE_PREV.test(lastNonWs) && !CONTINUES_LINE_NEXT.test(src.slice(j))) return i + 1;
+          if (!CONTINUES_LINE_PREV.test(lastNonWs) && lastTwo !== '=>' && !CONTINUES_LINE_NEXT.test(src.slice(j))) return i + 1;
         }
       }
-      if (!/\s/.test(c)) lastNonWs = c;
+      if (!/\s/.test(c)) recordSig(c);
       i++;
     }
     if (!nextDeclarator) return i;
@@ -466,7 +523,7 @@ function scanExportVarStatement(src: string, start: number, out: Set<string>): n
 /** Extract top-level export lists, CommonJS object exports, and multiline exported variable declarations from full text. */
 function extractFullTextExports(source: string): Set<string> {
   const out = new Set<string>();
-  const clean = stripBlockAndLineComments(source);
+  const clean = stripCommentsAndMaskRegex(source);
   let braceDepth = 0;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -628,9 +685,10 @@ function loadJsTsTexts(
   commit: Collected,
   classRoot: string | readonly string[],
   excluded: ReadonlySet<string>,
-): { beforeText: Record<string, string>; afterText: Record<string, string> } {
+): { beforeText: Record<string, string>; afterText: Record<string, string>; unreadable: string[] } {
   const beforeText: Record<string, string> = {};
   const afterText: Record<string, string> = {};
+  const unreadable: string[] = [];
   const deletedSet = new Set(commit.deleted);
   for (const p of commit.paths) {
     if (deletedSet.has(p) || excluded.has(p)) continue;
@@ -641,9 +699,11 @@ function loadJsTsTexts(
     if (before !== null && after !== null) {
       beforeText[p] = before;
       afterText[p] = after;
+    } else {
+      unreadable.push(p);
     }
   }
-  return { beforeText, afterText };
+  return { beforeText, afterText, unreadable };
 }
 
 /** Shared range verifier for both planner and verifier paths using anchor-head policy and the deletion guard. */
@@ -714,7 +774,8 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   ) {
     reasons.push('runtime_lines_over_limit');
   }
-  const { beforeText, afterText } = loadJsTsTexts(input.root, input.rangeBase, input.rangeHead, input.commit, classRoot, combinedExcluded);
+  const { beforeText, afterText, unreadable } = loadJsTsTexts(input.root, input.rangeBase, input.rangeHead, input.commit, classRoot, combinedExcluded);
+  if (unreadable.length) reasons.push(`unreadable_js_ts_text: ${unreadable.slice(0, 3).join(', ')}`);
   const deletionGuard = evaluateScopedDeletionGuard({
     paths: input.commit.paths,
     deleted: input.commit.deleted,

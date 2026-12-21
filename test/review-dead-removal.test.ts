@@ -359,6 +359,30 @@ describe('evaluateScopedDeletionGuard unit contracts', () => {
         'class Widget {}\nexport { Widget };\n',
         'class Widget {}\nexport type { Widget };\n',
       ],
+      [
+        'lone quote inside regex literal before multiline export block',
+        'src/a.ts',
+        ['  dropMe,'],
+        [],
+        "const strip = (s: string) => s.match(/[^']+/)?.[0] ?? s.replace(/'/g, '');\nexport {\n  keep,\n  dropMe,\n};\n",
+        "const strip = (s: string) => s.match(/[^']+/)?.[0] ?? s.replace(/'/g, '');\nexport {\n  keep,\n};\n",
+      ],
+      [
+        'regex with brace and quote inside module.exports before removed member',
+        'src/a.js',
+        ['  dropMe,'],
+        [],
+        "module.exports = {\n  re: /['/}]/g,\n  dropMe,\n};\n",
+        "module.exports = {\n  re: /['/}]/g,\n};\n",
+      ],
+      [
+        'multiline export const breaking line right after arrow =>',
+        'src/a.ts',
+        ['  dropMe = 2;'],
+        [],
+        'export const fn = (x: number) =>\n  x + 1,\n  dropMe = 2;\n',
+        'export const fn = (x: number) =>\n  x + 1;\n',
+      ],
     ];
     for (const [label, p, removed, added, beforeText, afterText] of cases) {
       const res = evaluateScopedDeletionGuard({
@@ -666,5 +690,20 @@ describe('planner vs verifier parity on real git repos', () => {
     }, 'feat: touch policy risk path');
     const riskRes = fx.assertParity(h1.head, hRisk.head, false);
     expect(riskRes.verified.riskPaths).toEqual(['src/critical/**']);
+
+    // D. Base merge after rangeBase fails closed in BOTH planner (sameMergeBase) and verifier (merge_base_mismatch)
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, 'docs-main.md'), '# Main update\n');
+    fx.git(['add', 'docs-main.md']);
+    fx.git(['commit', '-qm', 'docs: main update after range base']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/policy-parity']);
+    fx.git(['merge', '-q', '--no-edit', 'origin/main']);
+    const hAfterBaseMerge = fx.commitFiles({
+      'src/formatter.ts': makeModule().replace('return trimmed.toLowerCase();', 'return trimmed.toUpperCase();'),
+    }, 'fix: narrow edit after base merge');
+    const mergeRes = fx.assertParity(h1.head, hAfterBaseMerge.head, false);
+    expect(mergeRes.verified.reasons).toContain('merge_base_mismatch');
   }, 180_000);
 });
