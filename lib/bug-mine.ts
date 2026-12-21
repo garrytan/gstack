@@ -4,6 +4,7 @@
  * production hunks inside an isolated scratch git worktree.
  */
 import * as path from 'node:path';
+import { sanitizeRetroField } from './bug-mine-concentrate';
 import {
   concentrateBugHistory,
   DEFAULT_MINE_LIMIT,
@@ -179,12 +180,12 @@ export function formatRetroConcentration(result: ConcentrateResult): string {
   const { intentSummary: intent, dedupe } = analysis;
   const lines = [
     `SCANNED_COMMITS: ${result.scannedCommits}`,
-    `COMMIT_TYPES: ${intent.commitTypesDisplay}`,
-    `FIX_RATIO: ${intent.fixRatioDisplay}`,
-    `FIX_RATIO_CLASSIFIED: ${intent.fixRatioClassifiedDisplay}`,
+    `COMMIT_TYPES: ${sanitizeRetroField(intent.commitTypesDisplay)}`,
+    `FIX_RATIO: ${sanitizeRetroField(intent.fixRatioDisplay)}`,
+    `FIX_RATIO_CLASSIFIED: ${sanitizeRetroField(intent.fixRatioClassifiedDisplay)}`,
   ];
   if (analysis.status === 'abstain') {
-    lines.push(`DEFECT_CONCENTRATIONS: ABSTAIN (${analysis.abstainReason}: ${analysis.abstainDetail})`);
+    lines.push(`DEFECT_CONCENTRATIONS: ABSTAIN (${analysis.abstainReason}: ${sanitizeRetroField(analysis.abstainDetail ?? '')})`);
     return `${lines.join('\n')}\n`;
   }
   lines.push(
@@ -193,7 +194,7 @@ export function formatRetroConcentration(result: ConcentrateResult): string {
   for (const f of analysis.files.slice(0, 3)) {
     const kloc = f.incidentsPerKloc !== null ? f.incidentsPerKloc.toFixed(1) : 'n/a';
     lines.push(
-      `DEFECT_CONCENTRATION: ${f.file}|incidents=${f.distinctIncidents}/${f.rawDefectCommits}raw|touches=${f.totalTouches}|fix_share=${Math.round(f.defectShare * 100)}%(${f.enrichment.toFixed(1)}x)|inc_per_kloc=${kloc}`,
+      `DEFECT_CONCENTRATION: ${sanitizeRetroField(f.file)}|incidents=${f.distinctIncidents}/${f.rawDefectCommits}raw|touches=${f.totalTouches}|fix_share=${Math.round(f.defectShare * 100)}%(${f.enrichment.toFixed(1)}x)|inc_per_kloc=${kloc}`,
     );
   }
   return `${lines.join('\n')}\n`;
@@ -351,8 +352,8 @@ function handleConcentrate(args: string[], io: IoStreams): number {
     else if (a === '--ref') opts.ref = need(++i, a);
     else if (a === '--since') opts.since = need(++i, a);
     else if (a === '--until') opts.until = need(++i, a);
-    else if (a === '--since-epoch') { const v = args[++i]; if (v) opts.sinceEpoch = parseEpochInt(v, a); }
-    else if (a === '--until-epoch') { const v = args[++i]; if (v) opts.untilEpoch = parseEpochInt(v, a); }
+    else if (a === '--since-epoch') opts.sinceEpoch = parseEpochInt(need(++i, a), a);
+    else if (a === '--until-epoch') opts.untilEpoch = parseEpochInt(need(++i, a), a);
     else if (a === '--limit') opts.limit = parsePositiveInt(need(++i, a), a, 200);
     else if (a === '--max-commits') opts.maxCommits = parsePositiveInt(need(++i, a), a, 20_000);
     else if (a === '--path') opts.paths.push(need(++i, a));

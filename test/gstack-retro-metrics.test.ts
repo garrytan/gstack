@@ -732,4 +732,29 @@ describe('gstack-retro-metrics defect concentrations: plain-English FIX_RATIO, u
       fs.rmSync(cloneParent, { recursive: true, force: true });
     }
   });
+
+  test('guards custom GIT_DIR/GIT_WORK_TREE without analyzing the wrong working directory', () => {
+    const repoA = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-gitdir-a-'));
+    const repoB = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-gitdir-b-'));
+    try {
+      for (const [d, name] of [[repoA, 'a.ts'], [repoB, 'b.ts']] as const) {
+        git(d, ['init', '-b', 'main']);
+        git(d, ['config', 'user.email', 'dev@example.com']);
+        git(d, ['config', 'user.name', 'Dev']);
+        write(d, name, 'export const v = 1;\n');
+        commit(d, 'feat: initial commit', '2026-03-10T09:00:00');
+      }
+      const out = execFileSync(SCRIPT, ['--base', 'main', '--since', '2026-03-09T00:00:00'], {
+        encoding: 'utf-8',
+        cwd: repoA,
+        env: { ...hermeticEnv(), GIT_DIR: path.join(repoB, '.git'), GIT_WORK_TREE: repoB },
+        timeout: 30_000,
+      });
+      expect(out).toMatch(/^DEFECT_CONCENTRATIONS: unavailable \(custom GIT_DIR\/GIT_WORK_TREE\)$/m);
+      expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
+    } finally {
+      fs.rmSync(repoA, { recursive: true, force: true });
+      fs.rmSync(repoB, { recursive: true, force: true });
+    }
+  });
 });

@@ -25,7 +25,30 @@ export const MIN_KLOC_FLOOR_LINES = 50;
 export const KLOC_SMOOTHING_PRIOR_LINES = 500;
 export const TOUCH_SMOOTHING_PRIOR = 3;
 const FOLLOWUP_CHAIN_MS = 72 * 3600 * 1000;
+const MAX_FOLLOWUP_SPAN_MS = 14 * 24 * 3600 * 1000;
 const MERGE_SUBJECT_RE = /^Merge\s/i;
+const PAIRED_REVERT_TITLE_RE = /^revert\s+(?:"(.+)"|'(.+)'|\u201c(.+)\u201d)(?:\s+\([#!\d]+\))?\s*$/i;
+const TRIVIAL_REVERT_TITLE_RE = /^(?:(?:feat|fix|refactor|test|chore|docs|perf|style|build|ci|revert|wip)(?:\([^)]+\))?!?:?|\S+)$/i;
+
+function normalizeSubjectForMatch(subject: string): string {
+  return stripLeadingVersionPrefix(subject)
+    .replace(/\s+\(#\d+(?:,\s*#\d+)*\)\s*$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function extractRevertTargetTitle(subject: string): string | null {
+  const m = PAIRED_REVERT_TITLE_RE.exec(stripLeadingVersionPrefix(subject).trim());
+  const raw = (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+  if (!raw) return null;
+  const norm = normalizeSubjectForMatch(raw);
+  if (norm.length < 8 || TRIVIAL_REVERT_TITLE_RE.test(norm)) return null;
+  return norm;
+}
+
+export function sanitizeRetroField(value: string): string {
+  return value.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').replace(/\|/g, '/').trim();
+}
 const CONVENTIONAL_PREFIX_RE =
   /^(?:feat|fix|refactor|test|chore|docs|perf|style|build|ci|revert|wip)(?:\([^)]+\))?!?:\s/i;
 
@@ -158,64 +181,95 @@ export function dedupeDefectIncidents(
   const isEligible = (p: string) => isConcentrationProdFile(p) && !derivedFiles?.has(p);
   const items = commits
     .filter((c) => !c.isMerge && !MERGE_SUBJECT_RE.test(c.subject.trim()) && classifyCommitIntent(c.subject, c.body).isDefectFix)
-    .map((c) => ({
-      commit: c,
-      prodFiles: [...new Set(c.files.map((f) => normalizePosixPath(f.path)).filter(isEligible))],
-      ts: Number.isFinite(Date.parse(c.date)) ? Date.parse(c.date) : 0,
-      issueRefs: extractSharedIssueRefs(c.subject, c.body),
-      revertShas: [...c.body.matchAll(/\bthis reverts commit ([0-9a-f]{7,64})\b/gi)].map((m) => m[1]!.toLowerCase()),
-      revertTitle: /^revert\s+["'](.+?)["']/i.exec(stripLeadingVersionPrefix(c.subject))?.[1]?.trim().toLowerCase() ?? null,
-      tokens: domainTokens(c.subject),
-    }))
+    .map((c) => {
+      const parsedTs = Date.parse(c.date);
+      return {
+        commit: c,
+        shaLower: c.sha.toLowerCase(),
+        normSubj: normalizeSubjectForMatch(c.subject),
+        prodFiles: [...new Set(c.files.map((f) => normalizePosixPath(f.path)).filter(isEligible))],
+        ts: Number.isFinite(parsedTs) ? parsedTs : null,
+        issueRefs: extractSharedIssueRefs(c.subject, c.body),
+        revertShas: [...c.body.matchAll(/\bthis reverts commit ([0-9a-f]{7,64})\b/gi)].map((m) => m[1]!.toLowerCase()),
+        revertTitle: extractRevertTargetTitle(c.subject),
+        tokens: domainTokens(c.subject),
+      };
+    })
     .filter((item) => item.prodFiles.length > 0);
 
   const n = items.length;
   if (n === 0) return { incidents: [], rawDefectCommits: 0, distinctIncidents: 0, collapsedChains: 0, dedupRatio: 1 };
 
   const parent = Array.from({ length: n }, (_, i) => i);
+  const compMinTs = items.map((it) => it.ts);
+  const compMaxTs = items.map((it) => it.ts);
   const reasons = Array.from({ length: n }, () => new Set<string>());
   const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x]!)));
-  const union = (a: number, b: number, reason: string) => {
+  const union = (a: number, b: number, reason: string, maxSpanMs?: number) => {
     const ra = find(a);
     const rb = find(b);
     if (ra === rb) { reasons[ra]!.add(reason); return; }
+    const lo = compMinTs[ra] === null ? compMinTs[rb]! : compMinTs[rb] === null ? compMinTs[ra]! : Math.min(compMinTs[ra]!, compMinTs[rb]!);
+    const hi = compMaxTs[ra] === null ? compMaxTs[rb]! : compMaxTs[rb] === null ? compMaxTs[ra]! : Math.max(compMaxTs[ra]!, compMaxTs[rb]!);
+    if (maxSpanMs !== undefined && lo !== null && hi !== null && hi - lo > maxSpanMs) return;
     const [keep, drop] = ra < rb ? [ra, rb] : [rb, ra];
     parent[drop] = keep;
+    compMinTs[keep] = lo;
+    compMaxTs[keep] = hi;
     for (const r of reasons[drop]!) reasons[keep]!.add(r);
     reasons[keep]!.add(reason);
   };
 
   const issueOwner = new Map<string, number>();
+  const shaPrefixIndex = new Map<string, number[]>();
+  const subjIndex = new Map<string, number[]>();
+  const fileIndex = new Map<string, number[]>();
+  const pushIndex = (map: Map<string, number[]>, key: string, idx: number) => {
+    const list = map.get(key);
+    if (list) list.push(idx);
+    else map.set(key, [idx]);
+  };
   for (let i = 0; i < n; i++) {
-    for (const ref of items[i]!.issueRefs) {
+    const it = items[i]!;
+    for (const ref of it.issueRefs) {
       const prev = issueOwner.get(ref);
       if (prev !== undefined) union(prev, i, `issue:${ref}`);
       else issueOwner.set(ref, i);
+    }
+    if (it.shaLower.length >= 7) pushIndex(shaPrefixIndex, it.shaLower.slice(0, 7), i);
+    if (it.normSubj) pushIndex(subjIndex, it.normSubj, i);
+    if (it.ts !== null) {
+      for (const f of it.prodFiles) pushIndex(fileIndex, f, i);
     }
   }
 
   for (let i = 0; i < n; i++) {
     const a = items[i]!;
-    const aFiles = new Set(a.prodFiles);
-    const aSha = a.commit.sha.toLowerCase();
-    const aSubj = stripLeadingVersionPrefix(a.commit.subject).toLowerCase();
-    for (let j = i + 1; j < n; j++) {
-      const b = items[j]!;
-      const bSha = b.commit.sha.toLowerCase();
-      const bSubj = stripLeadingVersionPrefix(b.commit.subject).toLowerCase();
-      if (
-        a.revertShas.some((s) => bSha.startsWith(s)) ||
-        b.revertShas.some((s) => aSha.startsWith(s)) ||
-        (a.revertTitle && bSubj.startsWith(a.revertTitle)) ||
-        (b.revertTitle && aSubj.startsWith(b.revertTitle))
-      ) {
-        union(i, j, 'revert-link');
-      } else if (
-        Math.abs(a.ts - b.ts) <= FOLLOWUP_CHAIN_MS &&
-        b.prodFiles.some((f) => aFiles.has(f)) &&
-        shareStrongSubjectOverlap(a.tokens, b.tokens)
-      ) {
-        union(i, j, '72h-file-stem-chain');
+    for (const s of a.revertShas) {
+      for (const j of shaPrefixIndex.get(s.slice(0, 7)) ?? []) {
+        if (j !== i && items[j]!.shaLower.startsWith(s)) union(i, j, 'revert-link');
+      }
+    }
+    if (a.revertTitle) {
+      for (const j of subjIndex.get(a.revertTitle) ?? []) {
+        if (j !== i) union(i, j, 'revert-link');
+      }
+    }
+  }
+
+  for (const list of fileIndex.values()) {
+    if (list.length < 2) continue;
+    list.sort((x, y) => (items[x]!.ts ?? 0) - (items[y]!.ts ?? 0));
+    for (let k = 0; k < list.length; k++) {
+      const i = list[k]!;
+      const a = items[i]!;
+      for (let m = k + 1; m < list.length; m++) {
+        const j = list[m]!;
+        const b = items[j]!;
+        if (b.ts! - a.ts! > FOLLOWUP_CHAIN_MS) break;
+        if (shareStrongSubjectOverlap(a.tokens, b.tokens)) {
+          union(i, j, '72h-file-stem-chain', MAX_FOLLOWUP_SPAN_MS);
+        }
       }
     }
   }
@@ -393,7 +447,7 @@ export function analyzeDefectConcentrations(
     excludedNoiseTouches,
   };
   const abstain = (abstainReason: AbstainReason, abstainDetail: string): ConcentrationAnalysis => ({
-    status: 'abstain', abstainReason, abstainDetail, ...base, files: [], modules: [],
+    status: 'abstain', abstainReason, abstainDetail: sanitizeRetroField(abstainDetail), ...base, files: [], modules: [],
   });
 
   if (options.shallow?.cutsIntoWindow) {

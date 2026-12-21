@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   analyzeDefectConcentrations,
+  buildCleanGitEnv,
   classifyCommitIntent,
   classifyPath,
   classifyRunFailure,
@@ -13,6 +14,8 @@ import {
   dedupeDefectIncidents,
   detectBugSignals,
   detectPbt,
+  formatConcentrationTable,
+  formatRetroConcentration,
   inferTestRunnerForFile,
   hasGeneratedFileHeader,
   isConcentrationProdFile,
@@ -20,6 +23,7 @@ import {
   mineBugHistory,
   parseCommandArgv,
   parseGitLogNumstatZ,
+  readShallowHistoryState,
   summarizeCommitIntents,
   verifyBugTest,
   type RawCommit,
@@ -1484,5 +1488,144 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
     expect(rankedFiles).not.toContain('plugins/context-engine/index.js');
     expect(rankedFiles).not.toContain('scripts/query-audit-baseline.tsv');
     expect(rankedFiles).not.toContain('scripts/warnings-baseline.tsv');
+  });
+
+  test('avoids false-positive defect classification on non-fix noun phrases, regression suites, and squash bullets', () => {
+    const nonFixes: Array<[string, string, 'feat' | 'refactor']> = [
+      ['Surface recurring defect concentrations and transparent fix ratios in /retro', '', 'feat'],
+      ['Remove forced-dissent rhetoric and fixed issue quota from review skill (#5711)', '', 'refactor'],
+      ['Add opt-in fast targeted behavioral regression suite and runner (#5693)', '', 'feat'],
+      ['Add advisory review convergence guidance', '* fix: handle stale lock during branch work\nReview-Finding: p1/r#1', 'feat'],
+      ['Consolidate finding classification into one source of truth', '* fix(parser): clean up edge case\nFixes #1234', 'refactor'],
+      ['Harden cross-branch continuity guards', 'Includes regression tests for renamed branches.', 'feat'],
+      ['Report non-scoring runs and failure causes in weekly report', 'Tracks failure rates and regression suite timing.', 'feat'],
+    ];
+    for (const [subj, body, expectedKind] of nonFixes) {
+      const intent = classifyCommitIntent(subj, body);
+      expect(intent.isDefectFix).toBe(false);
+      expect(intent.kind).toBe(expectedKind);
+    }
+
+    expect(classifyCommitIntent('Fix Windows argument list too long in hook (#5631)', '')).toMatchObject({
+      kind: 'fix',
+      isDefectFix: true,
+    });
+    expect(classifyCommitIntent('Fix checks failing on stale cache', '')).toMatchObject({
+      kind: 'fix',
+      isDefectFix: true,
+    });
+  });
+
+  test('dedupe uses exact paired-quote revert matching and caps 72h follow-up chains at 14 days', () => {
+    const revertCommits: RawCommit[] = [
+      mkCommit(1, "fix: don't crash on empty auth token (#401)", ['src/auth.ts'], { date: '2026-12-01T10:00:00Z' }),
+      mkCommit(2, 'Revert "fix: don\'t crash on empty auth token (#401)"', ['src/auth.ts'], { date: '2026-12-01T12:00:00Z' }),
+      mkCommit(3, 'fix: handle socket timeout in http client', ['src/http.ts'], { date: '2026-12-05T10:00:00Z' }),
+      mkCommit(4, 'fix: prevent null dereference in parser', ['src/parser.ts'], { date: '2026-12-09T10:00:00Z' }),
+    ];
+    const revertDed = dedupeDefectIncidents(revertCommits);
+    expect(revertDed.rawDefectCommits).toBe(4);
+    expect(revertDed.distinctIncidents).toBe(3);
+    expect(revertDed.collapsedChains).toBe(1);
+
+    const snowball: RawCommit[] = Array.from({ length: 8 }, (_, idx) => {
+      const ts = Date.UTC(2026, 11, 1, 0, 0, 0) + idx * 60 * 3600 * 1000;
+      return mkCommit(10 + idx, `Fix cache eviction stall in worker pool variant ${idx}`, ['src/pool.ts'], {
+        date: new Date(ts).toISOString(),
+      });
+    });
+    const chainDed = dedupeDefectIncidents(snowball);
+    expect(chainDed.rawDefectCommits).toBe(8);
+    expect(chainDed.distinctIncidents).toBeGreaterThanOrEqual(2);
+  });
+
+  test('sets GIT_NO_LAZY_FETCH=1, fails closed on unreadable/empty shallow state, and handles bracket paths', () => {
+    expect(buildCleanGitEnv({}).GIT_NO_LAZY_FETCH).toBe('1');
+
+    const nonGit = makeTempDir('gstack-bm-nongit-');
+    const badShallow = readShallowHistoryState(nonGit, 'HEAD', 0);
+    expect(badShallow.isShallow).toBe(true);
+    expect(badShallow.cutsIntoWindow).toBe(true);
+
+    const originRepo = initFixtureRepo('gstack-bm-empty-shallow-src-');
+    commitFiles(originRepo, { 'src/a.ts': 'export const a = 1;\n' }, 'fix: init', '2026-12-01T10:00:00Z');
+    commitFiles(originRepo, { 'src/a.ts': 'export const a = 2;\n' }, 'fix: two', '2026-12-02T10:00:00Z');
+    const shallowParent = makeTempDir('gstack-bm-empty-shallow-dst-');
+    gitIn(shallowParent, ['clone', '-q', '--depth', '1', `file://${originRepo}`, 'checkout']);
+    const checkout = path.join(shallowParent, 'checkout');
+    fs.writeFileSync(path.join(checkout, '.git', 'shallow'), '');
+    const emptyShallow = readShallowHistoryState(checkout, 'HEAD', 0);
+    expect(emptyShallow.isShallow).toBe(true);
+    expect(emptyShallow.cutsIntoWindow).toBe(true);
+
+    const bracketRepo = initFixtureRepo('gstack-bm-bracket-path-');
+    for (let i = 0; i < 16; i++) {
+      commitFiles(
+        bracketRepo,
+        { 'src/other.ts': `export const o = ${i};\n` },
+        `Add feature ${i}`,
+        `2026-12-${String(1 + Math.floor(i / 2)).padStart(2, '0')}T${String(9 + (i % 2) * 3).padStart(2, '0')}:00:00Z`,
+      );
+    }
+    commitFiles(bracketRepo, { 'src/route[id].ts': 'export const r = 0;\n' }, 'Add bracket route', '2026-12-01T08:00:00Z');
+    commitFiles(bracketRepo, { 'src/route[id].ts': 'export const r = 1;\n' }, 'Fix route crash', '2026-12-05T08:00:00Z');
+    commitFiles(bracketRepo, { 'src/route[id].ts': 'export const r = 2;\n' }, 'Fix route deadlock', '2026-12-10T08:00:00Z');
+    commitFiles(bracketRepo, { 'src/route[id].ts': 'export const r = 3;\n' }, 'Fix route leak', '2026-12-15T08:00:00Z');
+    commitFiles(bracketRepo, { 'src/route[id].ts': 'export const r = 4;\n' }, 'Fix route corruption', '2026-12-20T08:00:00Z');
+    const brRes = concentrateBugHistory({ repo: bracketRepo, ref: 'main', since: '2026-12-01T00:00:00Z', maxCommits: null });
+    expect(brRes.analysis.status).toBe('ok');
+    expect(brRes.analysis.files[0]!.file).toBe('src/route[id].ts');
+    expect(brRes.analysis.files[0]!.loc).toBe(1);
+  });
+
+  test('formatConcentrationTable, formatRetroConcentration sanitization, and --since-epoch/--until-epoch validation', () => {
+    const commits: RawCommit[] = [
+      ...Array.from({ length: 16 }, (_, i) =>
+        mkCommit(i + 1, `Add entry ${i}`, ['src/reg.ts'], { date: new Date(Date.UTC(2026, 11, 1 + i)).toISOString() }),
+      ),
+      mkCommit(20, 'Fix crash in pipe path', ['src/a|b\nc.ts'], { date: '2026-12-02T10:00:00Z' }),
+      mkCommit(21, 'Fix deadlock in pipe path', ['src/a|b\nc.ts'], { date: '2026-12-07T10:00:00Z' }),
+      mkCommit(22, 'Fix memory leak in pipe path', ['src/a|b\nc.ts'], { date: '2026-12-12T10:00:00Z' }),
+      mkCommit(23, 'Fix timeout corruption in pipe path', ['src/a|b\nc.ts'], { date: '2026-12-17T10:00:00Z' }),
+    ];
+    const okAnalysis = analyzeDefectConcentrations(commits, { fileLocMap: new Map([['src/a|b\nc.ts', 200]]) });
+    const fakeOk = {
+      repoRoot: '/tmp/fake',
+      ref: 'main',
+      window: { since: '2026-12-01', until: null, limit: 10, maxCommits: null, paths: [] },
+      scannedCommits: commits.length,
+      shallow: { isShallow: false, shallowBoundaryEpoch: null, cutsIntoWindow: false, reason: null },
+      analysis: okAnalysis,
+    };
+
+    const tableOk = formatConcentrationTable(fakeOk);
+    expect(tableOk).toContain('BUG_MINE_CONCENTRATE: status=ok');
+    expect(tableOk).toContain('SCORE');
+    expect(tableOk).toContain('INC/KLOC');
+    expect(tableOk).toContain('src/a|b\nc.ts');
+
+    const retroOk = formatRetroConcentration(fakeOk);
+    const concLine = retroOk.split('\n').find((l) => l.startsWith('DEFECT_CONCENTRATION: '))!;
+    expect(concLine).toBeDefined();
+    expect(concLine.slice('DEFECT_CONCENTRATION: '.length).split('|')).toHaveLength(5);
+    expect(concLine).toContain('src/a/b c.ts');
+
+    const abstainAnalysis = analyzeDefectConcentrations(commits.slice(0, 5), {
+      shallow: { isShallow: true, cutsIntoWindow: true, reason: 'bad|reason\nwith\rnewline' },
+    });
+    const fakeAbstain = { ...fakeOk, analysis: abstainAnalysis };
+    const tableAbstain = formatConcentrationTable(fakeAbstain);
+    expect(tableAbstain).toContain('BUG_MINE_CONCENTRATE: status=abstain');
+    expect(tableAbstain).toContain('ABSTAIN (shallow_history): bad/reason with newline');
+    const retroAbstain = formatRetroConcentration(fakeAbstain);
+    expect(retroAbstain).toContain('DEFECT_CONCENTRATIONS: ABSTAIN (shallow_history: bad/reason with newline)');
+
+    const missingSince = runCli(['concentrate', '--since-epoch']);
+    expect(missingSince.status).not.toBe(0);
+    expect(missingSince.stderr).toContain('--since-epoch requires a value');
+
+    const missingUntil = runCli(['concentrate', '--until-epoch']);
+    expect(missingUntil.status).not.toBe(0);
+    expect(missingUntil.stderr).toContain('--until-epoch requires a value');
   });
 });

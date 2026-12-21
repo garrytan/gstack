@@ -44,6 +44,7 @@ export function buildCleanGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): Node
     if (GIT_ENV_OVERRIDES.has(k)) continue;
     env[k] = v;
   }
+  env.GIT_NO_LAZY_FETCH = '1';
   return env;
 }
 
@@ -366,7 +367,8 @@ export function readShallowHistoryState(
   const notShallow: ShallowHistoryState = { isShallow: false, shallowBoundaryEpoch: null, cutsIntoWindow: false, reason: null };
   const unreadable: ShallowHistoryState = { isShallow: true, shallowBoundaryEpoch: null, cutsIntoWindow: true, reason: 'shallow clone boundary unreadable' };
   const shallowRes = runGit(repoRoot, ['rev-parse', '--is-shallow-repository']);
-  if (!shallowRes.ok || shallowRes.stdout.trim() !== 'true') return notShallow;
+  if (!shallowRes.ok) return unreadable;
+  if (shallowRes.stdout.trim() !== 'true') return notShallow;
   const pathRes = runGit(repoRoot, ['rev-parse', '--git-path', 'shallow']);
   const shallowFile = pathRes.ok && pathRes.stdout.trim() ? path.resolve(repoRoot, pathRes.stdout.trim()) : '';
   if (!shallowFile || !fs.existsSync(shallowFile)) return unreadable;
@@ -376,7 +378,7 @@ export function readShallowHistoryState(
   } catch {
     return unreadable;
   }
-  if (grafts.size === 0) return notShallow;
+  if (grafts.size === 0) return unreadable;
   const rootsRes = runGit(repoRoot, ['-c', 'log.showSignature=false', 'log', ref, '--max-parents=0', '--format=%H%x00%ct']);
   if (!rootsRes.ok) return unreadable;
   let newestGraft: number | null = null;
@@ -417,22 +419,25 @@ function inspectProdFileBlobs(
   const derivedFiles = new Set<string>();
   if (uniqueFiles.size === 0) return { fileLocMap, derivedFiles };
 
-  const tree = runGit(repoRoot, ['ls-tree', '-r', '-z', '-l', ref]);
-  if (!tree.ok || !tree.stdout) return { fileLocMap, derivedFiles };
-
   const blobs: Array<{ path: string; oid: string; size: number }> = [];
-  for (const rec of tree.stdout.split('\0')) {
-    if (!rec) continue;
-    const tab = rec.indexOf('\t');
-    if (tab === -1) continue;
-    const norm = normalizePosixPath(rec.slice(tab + 1));
-    if (!uniqueFiles.has(norm)) continue;
-    const meta = rec.slice(0, tab).trim().split(/\s+/);
-    if (meta.length < 4 || meta[1] !== 'blob' || (meta[0] !== '100644' && meta[0] !== '100755')) continue;
-    const size = Number(meta[3]);
-    if (!Number.isFinite(size) || size < 0 || size > 4 * 1024 * 1024) continue;
-    if (size === 0) fileLocMap.set(norm, 0);
-    else blobs.push({ path: norm, oid: meta[2]!, size });
+  const fileList = [...uniqueFiles];
+  for (let offset = 0; offset < fileList.length; offset += 256) {
+    const pathChunk = fileList.slice(offset, offset + 256);
+    const tree = runGit(repoRoot, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '-l', ref, '--', ...pathChunk]);
+    if (!tree.ok || !tree.stdout) continue;
+    for (const rec of tree.stdout.split('\0')) {
+      if (!rec) continue;
+      const tab = rec.indexOf('\t');
+      if (tab === -1) continue;
+      const norm = normalizePosixPath(rec.slice(tab + 1));
+      if (!uniqueFiles.has(norm)) continue;
+      const meta = rec.slice(0, tab).trim().split(/\s+/);
+      if (meta.length < 4 || meta[1] !== 'blob' || (meta[0] !== '100644' && meta[0] !== '100755')) continue;
+      const size = Number(meta[3]);
+      if (!Number.isFinite(size) || size < 0 || size > 4 * 1024 * 1024) continue;
+      if (size === 0) fileLocMap.set(norm, 0);
+      else blobs.push({ path: norm, oid: meta[2]!, size });
+    }
   }
 
   for (let i = 0; i < blobs.length; ) {

@@ -156,7 +156,11 @@ const RELEASE_BUMP_RE =
   /^(?:v?\d+\.\d+\.\d+(?:\.\d+)?(?:\s+release\b|\s*$|\s*\([#!]\d+\)\s*$)|bump version\b|release\s+v?\d+\.\d+)/i;
 
 const EXPLICIT_BUG_WORD_RE =
-  /\b(?:bug|bugfix|hotfix|regression|crash(?:es|ed|ing)?|panic|race condition|deadlock|memory leak|null pointer|off-by-one|infinite loop|corrupt(?:ion|ed)?|double[- ]free|use[- ]after[- ]free|overflow|underflow)\b/i;
+  /(?<![a-z0-9-])(?:bug|bugfix|hotfix|regression(?!\s+(?:tests?|suites?|coverage|checks?|harness|runners?|guards?)\b|[-_](?:tests?|suites?|checks?|guards?)\b)|crash(?:es|ed|ing)?|panic|race condition|deadlock|memory leak|null pointer|off-by-one|infinite loop|corrupt(?:ion|ed)?|double[- ]free|use[- ]after[- ]free|overflow|underflow)\b/i;
+const REGRESSION_DEFECT_RE =
+  /(?<![a-z0-9-])regression\b(?!\s+(?:tests?|suites?|coverage|checks?|harness|runners?|guards?)\b|[-_](?:tests?|suites?|checks?|guards?)\b)/i;
+const NON_VERB_FIX_PHRASE_RE =
+  /(?:(?<!^)\bfix(?:es)?[-_\s]+(?:ratios?|rates?|shares?|counts?|commits?|history)|\bfixed[-_\s]+(?:issues?|quotas?|caps?|limits?|panels?|sizes?|widths?|heights?|lengths?|offsets?|orders?|seeds?|ports?|timeouts?|delays?|intervals?|thresholds?|costs?|prices?|rates?|counts?|sets?|lists?|versions?|paths?|formats?|placeholders?|headers?|columns?|rows?|windows?|budgets?|numbers?|values?|steps?|\d+|two|three|four|five))\b/gi;
 const GENERAL_FIX_SUBJECT_RE =
   /\b(?:fix(?:es|ed|ing)?|broken|repair(?:s|ed|ing)?|prevent(?:s|ed|ing)?\s+(?:[a-z0-9_-]+\s+){0,3}(?:crash|panic|hang|leak|corruption|loss|lockout|deadlock|regression|duplicate|overwrite|drift|ambigu\w+|loop|stale|false)|stop\s+\S+(?:\s+\S+){0,5}\s+from\s+(?:failing|crashing|dropping|blocking|rejecting|hanging|leaking|corrupting|overwriting|deleting|breaking|losing|missing|skipping|truncating)|keep\s+\S+(?:\s+\S+){0,5}\s+from\s+(?:failing|crashing|dropping|blocking|rejecting|hanging|leaking|corrupting|overwriting|deleting|breaking|losing|missing|skipping|truncating)|unblock(?:s|ed|ing)?\s+(?:stale|false|blocked)|no\s+longer\s+(?:fails?|breaks?|blocks?|drops?|crashes?|hangs?|leaks?|rejects?|silently))\b/i;
 const ISSUE_FIX_REF_RE = /\b(?:fix(?:es|ed)?|bug)\s+#\d+\b/i;
@@ -209,10 +213,6 @@ export function classifyPath(filePath: string): FileCategory {
   if (dirParts.some((seg) => TEST_DIR_SEGMENTS.has(seg))) return 'test';
 
   return 'production';
-}
-
-export function isGeneratedOrNoisePath(filePath: string): boolean {
-  return classifyPath(filePath) === 'noise';
 }
 
 export function isConcentrationProdFile(filePath: string): boolean {
@@ -284,34 +284,50 @@ export function stripLeadingVersionPrefix(subject: string): string {
   return subject.trim().replace(SQUASH_VERSION_PREFIX_RE, '').trim();
 }
 
+function stripSquashBullets(body: string): string {
+  return body
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\*\s+/.test(line) && !/^\s*Review-Finding:/i.test(line))
+    .join('\n');
+}
+
+function matchPlainNonFixIntent(cleanSubject: string): CommitIntentKind | null {
+  for (const [kind, re] of PLAIN_INTENT_RULES) {
+    if (re.test(cleanSubject)) return kind;
+  }
+  return null;
+}
+
 export function detectBugSignals(subject: string, body: string): string[] {
   const rawSubject = subject.trim();
   if (!rawSubject || RELEASE_BUMP_RE.test(rawSubject)) return [];
   const cleanSubject = stripLeadingVersionPrefix(rawSubject);
   if (!cleanSubject || RELEASE_BUMP_RE.test(cleanSubject)) return [];
 
+  const cleanBody = stripSquashBullets(body);
+  const subjectForFixVerb = cleanSubject.replace(NON_VERB_FIX_PHRASE_RE, ' ');
   const signals: string[] = [];
   const isNonFixConventional = NON_FIX_CONVENTIONAL_RE.test(cleanSubject);
 
   if (CONVENTIONAL_FIX_RE.test(cleanSubject)) signals.push('conventional-fix');
-  if (REVERT_SUBJECT_RE.test(cleanSubject) || REVERT_BODY_RE.test(body)) signals.push('revert');
+  if (REVERT_SUBJECT_RE.test(cleanSubject) || REVERT_BODY_RE.test(cleanBody)) signals.push('revert');
   if (EXPLICIT_BUG_WORD_RE.test(cleanSubject)) signals.push('bug-keyword');
 
   if (isNonFixConventional) {
     return signals.filter((s) => s === 'revert' || s === 'bug-keyword');
   }
 
-  if (GENERAL_FIX_SUBJECT_RE.test(cleanSubject) && !signals.includes('conventional-fix')) {
+  if (GENERAL_FIX_SUBJECT_RE.test(subjectForFixVerb) && !signals.includes('conventional-fix')) {
     signals.push('fix-subject');
   }
-  if (ISSUE_FIX_REF_RE.test(cleanSubject) || ISSUE_FIX_REF_RE.test(body)) {
+  if (ISSUE_FIX_REF_RE.test(cleanSubject) || ISSUE_FIX_REF_RE.test(cleanBody)) {
     signals.push('issue-fix-ref');
   } else if (
-    (ISSUE_CLOSE_REF_RE.test(cleanSubject) || ISSUE_CLOSE_REF_RE.test(body)) &&
-    (signals.length > 0 || EXPLICIT_BUG_WORD_RE.test(body))
+    (ISSUE_CLOSE_REF_RE.test(cleanSubject) || ISSUE_CLOSE_REF_RE.test(cleanBody)) &&
+    (signals.length > 0 || EXPLICIT_BUG_WORD_RE.test(cleanBody))
   ) {
     signals.push('issue-close-ref');
-  } else if (signals.length === 0 && /\bregression\b/i.test(body)) {
+  } else if (signals.length === 0 && REGRESSION_DEFECT_RE.test(cleanBody)) {
     signals.push('regression-body');
   }
 
@@ -573,10 +589,12 @@ export function classifyCommitIntent(subject: string, body: string, isMerge = fa
   }
 
   if (signals.includes('revert')) return { kind: 'revert', isDefectFix: true, isClassified: true, signals };
-  if (signals.length > 0) return { kind: 'fix', isDefectFix: true, isClassified: true, signals };
-  for (const [kind, re] of PLAIN_INTENT_RULES) {
-    if (re.test(clean)) return { kind, isDefectFix: false, isClassified: true, signals: [] };
+  const plainKind = matchPlainNonFixIntent(clean);
+  if (plainKind) {
+    const strongDefect = plainKind !== 'test' && plainKind !== 'docs' && signals.includes('bug-keyword');
+    return { kind: plainKind, isDefectFix: strongDefect, isClassified: true, signals: strongDefect ? signals : [] };
   }
+  if (signals.length > 0) return { kind: 'fix', isDefectFix: true, isClassified: true, signals };
   return { kind: 'unclassifiable', isDefectFix: false, isClassified: false, signals: [] };
 }
 
