@@ -28,6 +28,7 @@ import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFu
 import { bindReview } from '../lib/review-evidence';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
+import { verifyNarrowRecheckManifest } from '../lib/review-exact-head-clearing';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PLAN_BIN = path.join(ROOT, 'bin', 'gstack-review-plan');
@@ -1892,4 +1893,96 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const plan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
     expect(plan.next.step).toBe('full');
   }, 60_000);
+
+  test('deletion guard & verifier parity: private helper removal stays scoped while removed export, sensitive/non-JS pure delete, and risk/excluded policy mismatches fail closed across planner and verifyNarrowRecheckManifest', () => {
+    const fx = makeRepo('feat/deletion-guard-parity');
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+      review: { risk_paths: ['src/critical/**'] },
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: add policy exclusions and risk paths']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/deletion-guard-parity']);
+    fx.git(['merge', '-q', '--no-edit', 'main']);
+
+    const baseSrc = [
+      'function deadLocalHelper(n: number): number {',
+      '  return n + 1;',
+      '}',
+      bigModule('export function publicApi(x: number): number { return x * 2; }'),
+    ].join('\n');
+    fx.commitFile('generated/summary.md', '# generated\n', 'chore: add generated file');
+    fx.commitFile('scripts/util.sh', 'echo "one"\necho "two"\n', 'chore: add shell util');
+    const h1 = fx.commitFile('src/formatter.ts', baseSrc, 'feat: formatter with private helper and export');
+    fx.seedReviewHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
+
+    const verifyAt = (head: string) => verifyNarrowRecheckManifest({
+      workdir: fx.dir,
+      head,
+      base: 'main',
+      env: fx.env,
+      manifest: {
+        version: 1,
+        pass: 'p2',
+        out: path.join(fx.workDir, 'parity'),
+        ledger: path.join(fx.workDir, 'parity', 'review-ledger.jsonl'),
+        merged: path.join(fx.workDir, 'parity', 'merged.jsonl'),
+        base: 'main',
+        diff_base: h1.head,
+        stack: 'node',
+        test_fw: 'bun',
+        learnings: null,
+        checklist_root: fx.dir,
+        next: 'scoped',
+        plan_lines: [],
+        readers: [],
+        narrow_recheck: true,
+        range_base: h1.head,
+        merge_base: fx.git(['merge-base', 'origin/main', head]),
+        base_sha: fx.git(['rev-parse', 'origin/main']),
+        bound_head: head,
+        bound_tree: fx.git(['rev-parse', `${head}^{tree}`]),
+      },
+    });
+
+    // 1. Removing unreferenced private helper stays NEXT: scoped in both planner and verifier
+    const hPriv = fx.commitFile('src/formatter.ts', bigModule('export function publicApi(x: number): number { return x * 2; }'), 'refactor: drop private helper');
+    const privPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const privVer = verifyAt(hPriv.head);
+    expect(privPlan.next.step).toBe('scoped');
+    expect(privVer.ok).toBe(true);
+    expect(privVer.excluded).toEqual(['generated/summary.md']);
+    expect(privVer.riskPaths).toEqual(['src/critical/**']);
+
+    // 2. Removing an exported function fails closed in both planner and verifier
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hExp = fx.commitFile('src/formatter.ts', baseSrc.replace('export function publicApi(x: number): number { return x * 2; }', ''), 'refactor: remove public export');
+    const expPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const expVer = verifyAt(hExp.head);
+    expect(expPlan.next.step).toBe('full');
+    expect(expVer.ok).toBe(false);
+    expect(expVer.reasons.some(r => r.startsWith('removed_export:'))).toBe(true);
+
+    // 3. Non-JS/TS pure deletion (.sh) fails closed in both planner and verifier
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hSh = fx.commitFile('scripts/util.sh', 'echo "one"\n', 'refactor: drop shell line');
+    const shPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const shVer = verifyAt(hSh.head);
+    expect(shPlan.next.step).toBe('full');
+    expect(shVer.ok).toBe(false);
+    expect(shVer.reasons.some(r => r.startsWith('non_js_ts_pure_delete:'))).toBe(true);
+
+    // 4. Policy risk_paths edit fails closed in both planner and verifier
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hRisk = fx.commitFile('src/critical/core.ts', 'export const CORE = 1;\n', 'feat: add risk path file');
+    const riskPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const riskVer = verifyAt(hRisk.head);
+    expect(riskPlan.next.step).toBe('full');
+    expect(riskVer.ok).toBe(false);
+    expect(riskVer.riskPaths).toEqual(['src/critical/**']);
+  }, 90_000);
 });
