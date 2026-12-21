@@ -325,6 +325,23 @@ describe('prReviewHistory', () => {
       { ...rows[1]!, pass: 2, findings: [{ fingerprint: 'a.ts:5:reraise', severity: 'CRITICAL', action: 'open', stated: { blocks: 'no' } }] },
     ];
     expect(stopReviewLoop(reraisedOpen, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 1, noted: 1 });
+    const reraisedUnresolved = [
+      { ...rows[0]!, pass: 1, findings: [{ fingerprint: 'a.ts:6:unres', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] },
+      { ...rows[1]!, pass: 2, findings: [{ fingerprint: 'a.ts:6:unres', status: 'unresolved' }] },
+    ];
+    expect(stopReviewLoop(reraisedUnresolved, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 1 });
+    const escalatedCrit = [
+      { ...rows[0]!, pass: 1, findings: [{ fingerprint: 'a.ts:7:esc', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }] },
+      { ...rows[1]!, pass: 2, findings: [{ fingerprint: 'a.ts:7:esc', severity: 'CRITICAL', action: 'deferred' }] },
+    ];
+    expect(stopReviewLoop(escalatedCrit, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 1, deferred: 1 });
+    for (const prot of [{ gate: 'ci-check', gate_id: 'g1' }, { catastrophic: true }, { reopened: true }]) {
+      const downgradeProtected = [
+        { ...rows[0]!, pass: 1, findings: [{ fingerprint: 'a.ts:8:prot', severity: 'CRITICAL', action: 'open', ...prot }] },
+        { ...rows[1]!, pass: 2, findings: [{ fingerprint: 'a.ts:8:prot', severity: 'CRITICAL', blocking: false, action: 'noted' }] },
+      ];
+      expect(stopReviewLoop(downgradeProtected, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 1 });
+    }
   });
 
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {

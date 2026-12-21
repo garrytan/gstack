@@ -4983,6 +4983,31 @@ EOF`);
       expect(der.ok, slug).toBe(false);
       expect(der.reason, slug).toBe("unknown_blocking_severity");
     }
+    // Category-only gate-integrity finding without a gate tag closes cleanly on Round 2 verified_closed on a changed tree,
+    // while still refusing blocking:false/noted downgrade.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-cat-gate-close",
+        (h1) => [{
+          root_cause_id: "rc-gi", fingerprint: "app.ts:10:gate-integrity", path: "app.ts", line: 10,
+          severity: "CRITICAL" as any, category: "gate-integrity", action: "open", status: "open", summary: "Category-only gate finding",
+          evidence: { reproducer_type: "test_case", reference: "test/gi.ts", revision_sha: h1 },
+        }],
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/gi.ts", revision_sha: h2 } },
+          ...makeFindings(1, "gi-open", h2, { severities: ["medium"] }),
+        ],
+        { commitRound3Fix: false },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, der.reason).toBe(true);
+      const r2Gi = der.input!.rounds[1]!.findings.find((f) => f.root_cause_id === "rc-gi");
+      expect(r2Gi?.status).toBe("verified_closed");
+    }
   }, 90_000);
 });
 

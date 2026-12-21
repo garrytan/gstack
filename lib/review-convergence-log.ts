@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeLazyOutsideDiff } from "./branch-review-starts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
-import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isOpenFinding, isReopenedFinding, isVerifiedInteractiveGateAcceptance } from "./review-finding-state";
+import { hasGateTag, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isOpenFinding, isReopenedFinding, isVerifiedInteractiveGateAcceptance } from "./review-finding-state";
 import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
@@ -340,7 +340,7 @@ export function scanAuthoritativeReviewLog(
 const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
 interface PrevOpenMeta {
   severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
-  rawRcId: string; aliases: string[]; defectFingerprint?: string; catastrophic?: boolean; gate?: boolean; reopened?: boolean;
+  rawRcId: string; aliases: string[]; defectFingerprint?: string; catastrophic?: boolean; gate?: boolean; gateTag?: boolean; reopened?: boolean;
   replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string;
 }
 
@@ -394,7 +394,7 @@ function mapLogFindingsForRound(
       }
     }
     for (const { key, meta } of allMatched) allAliases = [...new Set([...allAliases, key, ...meta.aliases])];
-    const anyCat = allMatched.some(({ meta }) => Boolean(meta.catastrophic)), anyGate = allMatched.some(({ meta }) => Boolean(meta.gate)), anyReopened = allMatched.some(({ meta }) => Boolean(meta.reopened));
+    const anyCat = allMatched.some(({ meta }) => Boolean(meta.catastrophic)), anyGate = allMatched.some(({ meta }) => Boolean(meta.gate)), anyGateTag = allMatched.some(({ meta }) => Boolean(meta.gateTag)), anyReopened = allMatched.some(({ meta }) => Boolean(meta.reopened));
     const maxPrevSev = allMatched.reduce<Severity | null>((acc, { meta }) => (!acc || SEV_ORDER[meta.severity] > SEV_ORDER[acc] ? meta.severity : acc), null);
     if (sev === null) { if (isBlocking || classifyFindingOpenState(raw, outsideDiff).isOpen || allMatched.length > 0) return { ok: false, reason: "unknown_blocking_severity" }; continue; }
     const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
@@ -416,7 +416,7 @@ function mapLogFindingsForRound(
     const matchesPriorOpen = allMatched.length > 0, verifiedInteractiveGate = isVerifiedInteractiveGateAcceptance(raw);
     if (rawIsClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen && !verifiedInteractiveGate) return { ok: false, reason: "same_tree_closure_unverified" };
     const explicitVerifiedClose = rawSt === "verified_closed" || rawAct === "closed";
-    const gateClosedOk = !anyGate || verifiedInteractiveGate || (rawAct === "restored" && typeof raw.gate === "string" && raw.gate.trim().length > 0 && raw.actor === "interactive");
+    const gateClosedOk = !anyGateTag || verifiedInteractiveGate || (rawAct === "restored" && typeof raw.gate === "string" && raw.gate.trim().length > 0 && raw.actor === "interactive");
     const canVerifyClose = gateClosedOk && ((rawIsClosed && (rawAct === "restored" || rawAct === "deferred" || verifiedInteractiveGate))
       || (explicitVerifiedClose ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen)) : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed")));
     const isOpen = rawIsOpen || !rawIsClosed || !canVerifyClose;
@@ -433,7 +433,7 @@ function mapLogFindingsForRound(
         pathNorm: pathNorm || prev?.pathNorm || "", pathExact: pathExact || prev?.pathExact || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
         rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, defectFingerprint: prev?.defectFingerprint ?? fp,
         catastrophic: Boolean(prev?.catastrophic) || anyCat || isCatastrophicOrOneWayFinding(raw),
-        gate: Boolean(prev?.gate) || anyGate || isGateFinding(raw),
+        gate: Boolean(prev?.gate) || anyGate || isGateFinding(raw), gateTag: Boolean(prev?.gateTag) || anyGateTag || hasGateTag(raw),
         reopened: Boolean(prev?.reopened) || anyReopened || isReopenedFinding(raw),
         replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom,
       });

@@ -11,7 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
-import { findingBlocks, isProtectedBlocker } from './review-finding-state';
+import { findingBlocks, isCatastrophicOrOneWayFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
@@ -583,7 +583,7 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
   const passes = loopRows.filter(r => r.skill === 'review');
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
-  const seen = new Map<string, { classified: boolean; blocks: boolean }>();
+  const seen = new Map<string, { classified: boolean; blocks: boolean; protected: boolean }>();
   const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: string | undefined;
   for (const row of loopRows) {
@@ -593,12 +593,15 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const id = stopFindingId(f);
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
+      const priorProtected = Boolean(prior?.protected);
+      const isProt = priorProtected || isGateFinding(f) || isCatastrophicOrOneWayFinding(f) || isReopenedFinding(f);
       const blocksNow = findingBlocks(f);
-      const explicitOpen = [f.action, f.status, f.disposition].some(v => typeof v === 'string' && v.trim().toLowerCase() === 'open');
+      const explicitOpen = [f.action, f.status, f.disposition].some(v => { const t = typeof v === 'string' ? v.trim().toLowerCase() : ''; return t === 'open' || t === 'unresolved'; });
+      const reRaisedNonNote = blocksNow && (typeof f.action !== 'string' || f.action.trim().toLowerCase() !== 'noted');
       const blocks = classified
-        ? blocksNow
-        : (prior?.classified && !isProtectedBlocker(f) && !explicitOpen ? prior.blocks : (!!prior?.blocks || blocksNow));
-      seen.set(id, { classified: classified || !!prior?.classified, blocks });
+        ? (blocksNow || priorProtected)
+        : (prior?.classified && !isProt && !explicitOpen && !reRaisedNonNote ? prior.blocks : (!!prior?.blocks || blocksNow));
+      seen.set(id, { classified: classified || !!prior?.classified, blocks, protected: isProt });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);
       if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);

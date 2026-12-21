@@ -24,6 +24,7 @@ import {
   isAuthorizedNonBlockingNote,
   isCatastrophicOrOneWayFinding,
   isEnforcedGateFinding,
+  isNonBlockingBelowFloor,
   isOpenFinding,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
@@ -426,8 +427,12 @@ describe('single-owner review policy helper ratchet', () => {
       { label: 'cat4: unrecognized severity open finding fails closed', finding: { fingerprint: 'src/app.ts:66:logic', path: 'src/app.ts', line: 66, severity: 'urgent', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: null-severity blocking:false deferred finding fails closed across every consumer', finding: { fingerprint: 'src/app.ts:67:logic', path: 'src/app.ts', line: 67, severity: null, blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: unrated blocking:false unresolved status finding fails closed across every consumer', finding: { fingerprint: 'src/app.ts:67:logic', path: 'src/app.ts', line: 67, blocking: false, status: 'unresolved' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated bare action:kept without blocking fails closed without polarity inversion', finding: { fingerprint: 'src/app.ts:67:logic', path: 'src/app.ts', line: 67, action: 'kept' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated bare action:skipped without blocking fails closed without polarity inversion', finding: { fingerprint: 'src/app.ts:67:logic', path: 'src/app.ts', line: 67, action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: unrated blocking:false bare action:kept finding fails closed across every consumer', finding: { fingerprint: 'src/app.ts:67:logic', path: 'src/app.ts', line: 67, blocking: false, action: 'kept' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: unrated blocking:false action:skipped finding fails closed across every consumer', finding: { fingerprint: 'src/app.ts:67:logic', path: 'src/app.ts', line: 67, blocking: false, action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: deferred blocking:false with severity_tier:critical stays open and blocking', finding: { fingerprint: 'src/app.ts:67:tier', path: 'src/app.ts', line: 67, severity_tier: 'critical', blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: deferred blocking:false with category:gate-integrity stays open and blocking', finding: { fingerprint: 'src/app.ts:67:gatecat', path: 'src/app.ts', line: 67, category: 'gate-integrity', blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: prototype-key severity constructor fails closed instead of hitting Object.prototype', finding: { fingerprint: 'src/app.ts:68:logic', path: 'src/app.ts', line: 68, severity: 'constructor', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: prototype-key severity __proto__ fails closed instead of hitting Object.prototype', finding: { fingerprint: 'src/app.ts:69:logic', path: 'src/app.ts', line: 69, severity: '__proto__', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
       { label: 'cat4: unclassified FIXABLE open finding without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:70:logic', path: 'src/app.ts', line: 70, severity: 'FIXABLE', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
@@ -446,6 +451,7 @@ describe('single-owner review policy helper ratchet', () => {
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {
+    expect(isNonBlockingBelowFloor({ severity: 'high', severity_tier: 'critical', action: 'open' })).toBe(false);
     expect(lineCount('lib/review-finding-state.ts')).toBeLessThanOrEqual(300);
   });
 });

@@ -613,4 +613,23 @@ describe('gstack-review-scope classify unified blocking parity across all 4 disp
       'src/app.ts:5:cat4-bare-kept-gate': { blocking: true, scope: 'fix' },
     });
   }, 60_000);
+
+  test('summarizeReviewLoop refuses Pass 2 blocking:false/noted downgrade of prior protected blockers (gate, catastrophic, reopened)', () => {
+    const since = '2026-10-26T09:30:00Z';
+    for (const [label, prot] of [
+      ['enforced-gate', { gate: 'ci-check', gate_id: 'g1' }],
+      ['catastrophic', { catastrophic: true, category: 'data-loss' }],
+      ['reopened', { reopened: true }],
+    ] as const) {
+      const rows = [
+        { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: '2026-10-26T10:00:00Z', findings: [{ ledger_id: 'p1/f1', fingerprint: 'scripts/gate.ts:10:sec', severity: 'CRITICAL', action: 'open', ...prot }] },
+        { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: '2026-10-26T10:10:00Z', findings: [{ ledger_id: 'p1/f1', fingerprint: 'scripts/gate.ts:10:sec', severity: 'CRITICAL', blocking: false, action: 'noted' }] },
+      ];
+      const s = summarizeReviewLoop(rows, since, [[{ id: 'f1', key: 'p1/f1', locus: 'scripts/gate.ts:10' }]], [{ name: 'p1', ids: ['p1/f1'], started: 0, fixCheck: false }]);
+      expect(s.blocking_found, label).toBe(1);
+      expect(s.unrecorded, label).toBe(1);
+      expect(s.open, label).toHaveLength(1);
+      expect(s.noted, label).toBe(0);
+    }
+  });
 });

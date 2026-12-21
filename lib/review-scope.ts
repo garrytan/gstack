@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
 import { collapseVerifiedCleanPassRowsInPlace } from './review-exact-head-clearing';
-import { classifyFindingState, findingBlocks, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isGateFinding, isProtectedBlocker } from './review-finding-state';
+import { classifyFindingState, findingBlocks, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isVerifiedInteractiveGateAcceptance } from './review-finding-state';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -402,7 +402,7 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  */
 type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
-  disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
+  disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; catastrophic?: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fromClearedHydrated?: boolean; fromUnhydratedClearedPass?: boolean; fromUncleanRow?: boolean;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
@@ -699,19 +699,24 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const priorFp = prior?.fingerprint && prior.fingerprint !== '?::' && !(prior.legacy && qualifiedLedgerId && curFp) ? prior.fingerprint : undefined;
       const fingerprint = priorFp ?? curFp;
       const fallbackLabel = unboundBareId && !fingerprint ? `unbound:${rowPass !== undefined ? `p${rowPass}` : `r${rowIdx + 1}`}:${unboundBareId}` : prior?.fallbackLabel;
-      const blocksCanonical = findingBlocks(f);
+      const priorProtected = Boolean(prior?.catastrophic || prior?.gate || prior?.enforcedGate || prior?.reopened);
+      const priorEnforcedGate = Boolean(prior?.enforcedGate);
+      const isGateNow = cs.hasGate || priorEnforcedGate;
+      const priorProtectedDowngrade = priorProtected && !verifiedGateClosed && (actTok === 'noted' || actTok === 'deferred' || actTok === 'skipped' || actTok === 'kept');
+      const priorGateUnverifiedClose = priorEnforcedGate && !verifiedGateClosed && !isVerifiedInteractiveGateAcceptance(f) && !(actTok === 'restored' && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive');
+      const blocksCanonical = findingBlocks(f) || priorProtectedDowngrade || priorGateUnverifiedClose;
       const entryBlocks = blocksCanonical || (!classified && f.severity === undefined && Boolean(prior?.blocks || (!prior?.classified && prior?.action === 'fixed')));
       const statusTok = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const dispTok = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
       const hasActionToken = DISPOSITIONS.includes(f.action);
       const hasAnyStateToken = Boolean(actTok || statusTok || dispTok);
-      const isOpenNow = entryBlocks && cs.isOpen && !verifiedGateClosed;
-      const hydratedInitialOpen = Boolean(hydratedFile && !prior?.disposed && f.action === undefined && !csReopened && !cs.hasGate && (statusTok === 'open' || dispTok === 'open'));
+      const isOpenNow = entryBlocks && (cs.isOpen || priorProtectedDowngrade || priorGateUnverifiedClose) && !verifiedGateClosed;
+      const hydratedInitialOpen = Boolean(hydratedFile && !prior?.disposed && f.action === undefined && !csReopened && !isGateNow && (statusTok === 'open' || dispTok === 'open'));
       const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && isOpenNow && !hydratedInitialOpen);
       const reopenedNow = (entryBlocks && !verifiedGateClosed && csReopened) || reopenedPreviouslyClosed;
-      const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || cs.hasGate || hasAnyStateToken);
-      const closedWithoutAction = Boolean(hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed);
-      const disposedNow = verifiedGateClosed || ((hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
+      const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || isGateNow || hasAnyStateToken);
+      const closedWithoutAction = Boolean(hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed && !priorProtectedDowngrade && !priorGateUnverifiedClose);
+      const disposedNow = verifiedGateClosed || (!priorProtectedDowngrade && (hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(isGateNow && isOpenNow));
       const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
       const unrecordedOpen = !disposedNow && (openForSummary || reopenedNow || undisposedAnonAfterClosed);
       const isBlockingEntry = entryBlocks || reopenedNow;
@@ -719,12 +724,13 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         locus: rowLocus(f) ?? prior?.locus ?? null,
         raiser: prior?.raiser ?? raiserOf(f.raised_by),
         classified: classified || !!prior?.classified,
-        blocks: (blocksCanonical || (classified ? false : prior?.classified ? prior.blocks : !!prior?.blocks)) || reopenedNow,
+        blocks: (blocksCanonical || (classified ? priorProtected : prior?.classified ? prior.blocks : !!prior?.blocks)) || reopenedNow,
         candidate: !!prior?.candidate || f.severity === undefined || rank(f.severity) === 4 || rank(f.raw_severity) === 4 || f.blocking === true || blocksCanonical || reopenedNow,
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
         action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),
         gate: !!prior?.gate || isGateFinding(f),
         enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
+        catastrophic: !!prior?.catastrophic || isCatastrophicOrOneWayFinding(f),
         ...(prior?.fromClearedHydrated || rowIsClearedHydrated ? { fromClearedHydrated: true } : {}),
         ...(prior?.fromUnhydratedClearedPass || (rowInClearedPass && !rowIsClearedHydrated && !disposedNow && isBlockingEntry) ? { fromUnhydratedClearedPass: true } : {}),
         ...(prior?.fromUncleanRow || (!rowInClearedPass && !disposedNow && isBlockingEntry) ? { fromUncleanRow: true } : {}),
