@@ -1,0 +1,2 @@
+### Fixed
+- **make-pdf keeps the start of a document that opens with a `---` rule:** a markdown file starting with a `---` thematic break lost everything up to the next `---` (a whole first chapter, with the title taken from the second one), with exit 0, because that span was taken for YAML frontmatter. A leading block is now treated as frontmatter only when the line after the opening `---` is a `key:` line, so real frontmatter is still removed, CRLF included. Contributed by @Barack-zero-to-one
