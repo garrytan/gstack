@@ -1699,10 +1699,11 @@ Windows allows the binaries, re-run `./setup`; the message goes away.
 **Meaning.** Windows does not let setup replace an `.exe` that is running, such
 as the design board's background `design.exe`, or that another program, such as
 an antivirus, has open. setup moves the old file aside and compiles again, so an
-`EPERM` line in a setup that finishes needs nothing from you. A later setup
-deletes the old file, `.gstack/design.exe.old.<number>`, once nothing runs from
-it. The `error:` line means the other program did not allow the move either; the
-old `.exe` stays in place.
+`EPERM` line in a setup that finishes needs nothing from you. The old file waits
+as `.gstack/design.exe.old.<number>`. setup deletes it the next time it compiles,
+normally at your next update, if nothing runs from it by then. The `error:` line
+means the other program did not allow the move either; the old `.exe` stays in
+place.
 
 **Fix.** Re-run `./setup` after a minute: a virus scan ends by itself. If the
 `error:` line comes back, close the program that has the file open. Resource
