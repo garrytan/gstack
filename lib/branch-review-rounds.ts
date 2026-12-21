@@ -39,7 +39,7 @@ import { readRunRecord, withGateLock } from './ship-run-record';
 import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
-import { BELOW_FLOOR_ACTIONS, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isReopenedFinding } from './review-finding-state';
+import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
 
 /** Legacy fixed two-round cap retained for explicit opt-out and legacy history migration; live convergence uses zero numeric cap. */
 export const BRANCH_ROUND_CAP = LEGACY_FIXED_ROUND_CAP;
@@ -879,7 +879,8 @@ function extractCertifiableNonBlockingOpen(
     if (!validatedInline.ok || validatedInline.findings.length === 0) return undefined;
     resolvedFindings = validatedInline.findings;
   }
-  if (typeof rawRow.critical === 'number' && rawRow.critical > resolvedFindings.filter(f => Boolean(f && typeof f === 'object' && findingBlocks(f as Record<string, any>))).length) return undefined;
+  if (typeof rawRow.critical === 'number' && rawRow.critical > resolvedFindings.filter(f => Boolean(f && typeof f === 'object' && (isRank4Severity((f as Record<string, unknown>).severity) || isRank4Severity((f as Record<string, unknown>).severity_tier)))).length) return undefined;
+  const RULABLE_NON_BLOCKING_ACTIONS = new Set(['noted', 'deferred', 'skipped']);
   const ids = new Set<string>();
   let openCount = 0;
   for (const rawItem of resolvedFindings) {
@@ -893,7 +894,8 @@ function extractCertifiableNonBlockingOpen(
     const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
     const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
     if (act === 'open' || st === 'open' || disp === 'open') return undefined;
-    const eligible = isAuthorizedNonBlockingNote(f) || (isNonBlockingBelowFloor(f) && BELOW_FLOOR_ACTIONS.has(act));
+    const consistentState = (!st || st === act) && (!disp || disp === act);
+    const eligible = isAuthorizedNonBlockingNote(f) || (isNonBlockingBelowFloor(f) && RULABLE_NON_BLOCKING_ACTIONS.has(act) && consistentState);
     if (!eligible) return undefined;
     const fid = findingId(f);
     if (!fid || fid === '?::' || fid.startsWith('?:')) return undefined;
@@ -1676,14 +1678,23 @@ export function readBranchRoundSummary(
         const targetPrevUncertifiableEmpty = target.status === 'issues_found' && target.blocking_open.length === 0 && !target.non_blocking_open?.length;
         target.blocking_open = [...new Set([...target.blocking_open, ...r.blocking_open])];
         if (r.unlocated_blocking) target.unlocated_blocking = true;
-        if (target.status !== 'issues_found') target.status = r.status === 'stopped' ? 'stopped' : 'issues_found';
-        if (target.blocking_open.length > 0 || r.unlocated_blocking || r.status === 'stopped' || targetPrevUncertifiableEmpty) {
+        if (r.status === 'stopped') {
+          target.status = 'stopped';
+          delete target.ruled_certifiable;
           delete target.non_blocking_open;
-        } else if (r.status === 'issues_found') {
-          if (r.non_blocking_open?.length) {
-            target.non_blocking_open = [...new Set([...(target.non_blocking_open ?? []), ...r.non_blocking_open])];
-          } else {
+        } else if (target.status === 'stopped') {
+          delete target.ruled_certifiable;
+          delete target.non_blocking_open;
+        } else {
+          if (target.status !== 'issues_found') target.status = 'issues_found';
+          if (target.blocking_open.length > 0 || r.unlocated_blocking || targetPrevUncertifiableEmpty) {
             delete target.non_blocking_open;
+          } else if (r.status === 'issues_found') {
+            if (r.non_blocking_open?.length) {
+              target.non_blocking_open = [...new Set([...(target.non_blocking_open ?? []), ...r.non_blocking_open])];
+            } else {
+              delete target.non_blocking_open;
+            }
           }
         }
       }

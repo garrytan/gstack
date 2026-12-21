@@ -42,7 +42,7 @@ import {
   recordCapRefusal,
   unresolvedCapStopAt,
 } from '../lib/branch-review-rounds';
-import { evaluateTaskContinuity } from '../lib/review-task-continuity';
+import { evaluateTaskContinuity, recordTaskBranchTransition, recordTaskSnapshot } from '../lib/review-task-continuity';
 import { gitArgvIn } from './helpers/scratch-repo';
 
 const ROOT = path.resolve(import.meta.dir, '..');
@@ -486,18 +486,42 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     expect(qRes.lines.join('\n')).toContain(`READY #999 ${finalRev.head}`);
     expect(qRes.lines.join('\n')).not.toContain('CAP_STOP:');
 
-    // Task continuity does not flag localHasOpen on a ruled informational-only round
-    const cont = evaluateTaskContinuity(f.dir, f.env, { base: 'main', branch });
-    expect(cont?.active_holds.blocking_ship).toBe(false);
+    // Bound task continuity state-matrix verification (origin localState.recFail :433 and transitioned predecessor unloc :382)
+    const fCont = makeFixture('fix/info-continuity-origin');
+    logDerivedReviewRow(fCont, 'review', { pass: 1 }, [FIVE_INFO_NOTES[0]!], 'p1.jsonl');
+    const snapBefore = recordTaskSnapshot(fCont.dir, fCont.env, { taskId: 'TASK-INFO-1', base: 'main', branch: 'fix/info-continuity-origin' });
+    expect(snapBefore.ok).toBe(true);
+    // Cell 1: continuity_bound_round x unruled_or_invalid_ruling -> localState.recFail blocks ship on bound origin
+    const contOriginUnruled = evaluateTaskContinuity(fCont.dir, fCont.env, { base: 'main', branch: 'fix/info-continuity-origin' });
+    expect(contOriginUnruled?.active_holds.blocking_ship).toBe(true);
+    // Transitioned successor branch inherits unlocated_blocking=true while predecessor informational round is unruled
+    fCont.git('checkout', '-qb', 'fix/info-continuity-unruled-succ');
+    const trUnruled = recordTaskBranchTransition(fCont.dir, fCont.env, { taskId: 'TASK-INFO-1', fromBranch: 'fix/info-continuity-origin', toBranch: 'fix/info-continuity-unruled-succ', base: 'main' });
+    expect(trUnruled.ok).toBe(true);
+    const contSuccUnruled = evaluateTaskContinuity(fCont.dir, fCont.env, { base: 'main', branch: 'fix/info-continuity-unruled-succ' });
+    expect(contSuccUnruled?.carried_history?.unlocated_blocking).toBe(true);
+    expect(contSuccUnruled?.active_holds.blocking_ship).toBe(true);
+
+    // Cell 2: continuity_bound_round x rule_exact_head -> exact-head ruling clears origin blocking_ship (:433) and successor unlocated_blocking (:382)
+    fCont.git('checkout', '-q', 'fix/info-continuity-origin');
+    ruleFinding(fCont, FIVE_INFO_NOTES[0]!.fingerprint, fCont.head());
+    const contOriginRuled = evaluateTaskContinuity(fCont.dir, fCont.env, { base: 'main', branch: 'fix/info-continuity-origin' });
+    expect(contOriginRuled?.active_holds.blocking_ship).toBe(false);
+    const contSuccRuled = evaluateTaskContinuity(fCont.dir, fCont.env, { base: 'main', branch: 'fix/info-continuity-unruled-succ' });
+    expect(contSuccRuled?.carried_history?.unlocated_blocking).toBe(false);
+
+    // Also verify foldedCarriedRecords does not let a later informational voice row overwrite a stopped voice status
+    fCont.git('checkout', '-q', 'fix/info-continuity-unruled-succ');
+    logDerivedReviewRow(fCont, 'codex-review', { pass: 1, status: 'stopped', completed: false, converged: false, findings: [] });
+    logDerivedReviewRow(fCont, 'adversarial-review', { pass: 2 }, [FIVE_INFO_NOTES[0]!], 'succ-adv.jsonl');
+    const succSum = readBranchRoundSummary(fCont.dir, fCont.env, { branch: 'fix/info-continuity-unruled-succ', base: 'main' })!;
+    expect(succSum.evidence.valid).toBe(false);
+    expect(succSum.records.some(r => r.status === 'stopped')).toBe(true);
 
     // Also verify a non-read-only Pass 2 with informational-only notes (including :red-team alias matching :cross-cutting)
     const fNorm = makeFixture('fix/info-normal-p2');
-    const np1 = path.join(fNorm.workDir, 'p1');
-    expect(runBin(fNorm, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', np1, '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logDerivedReviewRow(fNorm, 'review', { pass: 1 }, [{ fingerprint: 'src/app.ts:1:bug', severity: 'CRITICAL', action: 'fixed' }], 'p1.jsonl');
     const h2 = fNorm.commitFile('src/app.ts', fs.readFileSync(path.join(fNorm.dir, 'src/app.ts'), 'utf8') + 'export const ok = 1;\n', 'fix: r1');
-    const np2 = path.join(fNorm.workDir, 'p2');
-    expect(runBin(fNorm, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', np2, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logDerivedReviewRow(fNorm, 'review', { pass: 2 }, [
       { fingerprint: 'src/app.ts:5:cross-cutting', severity: 'INFORMATIONAL', action: 'skipped', reason: 'Visible follow-up note.' },
     ], 'p2.jsonl');
@@ -533,7 +557,6 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
       ['reopened', { fingerprint: 'src/app.ts:9:testing', severity: 'INFORMATIONAL', action: 'skipped', reopened: true, reason: 'Reopened harm.' }],
     ] as const) {
       const fBad = makeFixture(`fix/blocker-${label}`);
-      expect(runBin(fBad, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fBad.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
       logDerivedReviewRow(fBad, 'review', { pass: 1 }, [finding], `p1-${label}.jsonl`);
       ruleFinding(fBad, finding.fingerprint, fBad.head());
       expect(readBranchRoundSummary(fBad.dir, fBad.env)!.evidence.valid, `${label} must stay refused`).toBe(false);
@@ -541,7 +564,6 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
 
     // 2c: Catastrophic finding even with INFORMATIONAL severity is a genuine blocker (cannot be bypassed by ruling other notes)
     const fCat = makeFixture('fix/blocker-catastrophic');
-    expect(runBin(fCat, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fCat.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logDerivedReviewRow(fCat, 'review', { pass: 1 }, [
       { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'skipped', reason: 'Informational note.' },
       { fingerprint: 'src/app.ts:7:data-loss', severity: 'INFORMATIONAL', action: 'skipped', catastrophic: true, reason: 'Data-loss risk.' },
@@ -552,10 +574,9 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     expect(sumCat.unresolved_blockers).toEqual(['src/app.ts:7:data-loss']);
   }, 120_000);
 
-  test('3. Missing, corrupted, scalar, unlocated, incomplete, empty, open-action, count-mismatched, and spoofed evidence stay strictly refused', () => {
+  test('3. Missing, corrupted, scalar, unlocated, incomplete, empty, and spoofed evidence stay strictly refused', () => {
     // 3a: Deleted or corrupted findings_file (derivedFileFailed) -> refused even when ruled
     const fCorrupt = makeFixture('fix/corrupt-findings-file');
-    expect(runBin(fCorrupt, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fCorrupt.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     const logged = logDerivedReviewRow(fCorrupt, 'review', { pass: 1 }, [FIVE_INFO_NOTES[0]!], 'p1.jsonl');
     ruleFinding(fCorrupt, FIVE_INFO_NOTES[0]!.fingerprint, fCorrupt.head());
     expect(readBranchRoundSummary(fCorrupt.dir, fCorrupt.env)!.evidence.valid).toBe(true);
@@ -569,7 +590,6 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
 
     // 3b: Scalar numeric findings: 5 -> refused
     const fScalar = makeFixture('fix/scalar-findings');
-    expect(runBin(fScalar, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fScalar.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logDerivedReviewRow(fScalar, 'review', { pass: 1, status: 'issues_open', findings: 5, findings_open: 5, unresolved: 5 });
     expect(readBranchRoundSummary(fScalar.dir, fScalar.env)!.evidence.valid).toBe(false);
 
@@ -580,14 +600,12 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
       ['unlocated-line', { line: 10, category: 'testing', severity: 'INFORMATIONAL', action: 'skipped', reason: 'missing path' }],
     ] as const) {
       const fAnon = makeFixture(`fix/unloc-${tag}`);
-      expect(runBin(fAnon, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fAnon.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
       logDerivedReviewRow(fAnon, 'review', { pass: 1 }, [badFinding], `p1-${tag}.jsonl`);
       expect(readBranchRoundSummary(fAnon.dir, fAnon.env)!.evidence.valid, `${tag} must fail closed`).toBe(false);
     }
 
     // 3d: Incomplete round (completed: false) -> refused even when all informational notes are ruled
     const fInc = makeFixture('fix/incomplete-info');
-    expect(runBin(fInc, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fInc.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logDerivedReviewRow(fInc, 'review', { pass: 1, completed: false, converged: false }, [FIVE_INFO_NOTES[0]!], 'p1.jsonl');
     ruleFinding(fInc, FIVE_INFO_NOTES[0]!.fingerprint, fInc.head());
     expect(readBranchRoundSummary(fInc.dir, fInc.env)!.evidence.valid).toBe(false);
@@ -603,15 +621,43 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     rawLedger.rounds[0].non_blocking_open = ['src/app.ts:5:testing'];
     fs.writeFileSync(locEmpty.file, JSON.stringify(rawLedger, null, 2) + '\n');
     expect(readBranchRoundSummary(fEmpty.dir, fEmpty.env)!.evidence.valid).toBe(false);
+  }, 120_000);
 
-    // 3f: Non-blocking finding with action='open' (not skipped/noted/deferred/kept) stays refused even if ruled
-    const fOpenAct = makeFixture('fix/info-action-open');
-    expect(runBin(fOpenAct, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fOpenAct.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    logDerivedReviewRow(fOpenAct, 'review', { pass: 1 }, [
-      { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'open', reason: 'Unclassified open item.' },
-    ], 'p1.jsonl');
-    ruleFinding(fOpenAct, 'src/app.ts:5:testing', fOpenAct.head());
-    expect(readBranchRoundSummary(fOpenAct.dir, fOpenAct.env)!.evidence.valid).toBe(false);
+  test('3b. Disallowed actions/states, rank-4 critical mismatch, duplicate-pass union, and contradictory counts stay fail-closed', () => {
+    // 3f: Non-blocking finding with action='open', action='kept', or unexpected status/disposition stays refused even when ruled
+    for (const [actTag, badItem] of [
+      ['open', { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'open', reason: 'Unclassified open item.' }],
+      ['kept', { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'kept', reason: 'Bare kept on non-gate finding.' }],
+      ['bad-status', { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'skipped', status: 'pending', reason: 'Unexpected status token.' }],
+      ['bad-disp', { fingerprint: 'src/app.ts:5:testing', severity: 'INFORMATIONAL', action: 'skipped', disposition: 'unresolved', reason: 'Unexpected disposition token.' }],
+    ] as const) {
+      const fAct = makeFixture(`fix/info-action-${actTag}`);
+      logDerivedReviewRow(fAct, 'review', { pass: 1 }, [badItem], `p1-${actTag}.jsonl`);
+      ruleFinding(fAct, 'src/app.ts:5:testing', fAct.head());
+      expect(readBranchRoundSummary(fAct.dir, fAct.env)!.evidence.valid, `${actTag} must stay refused`).toBe(false);
+    }
+
+    // 3f2: Derived row with critical: 1 alongside closed HIGH blocking=true + ruled informational note stays refused (critical counts rank-4 only)
+    const fCritHigh = makeFixture('fix/derived-critical-vs-high');
+    logDerivedReviewRow(fCritHigh, 'review', { pass: 1 }, [
+      { fingerprint: 'src/app.ts:1:bug', severity: 'HIGH', blocking: true, action: 'fixed', reason: 'Fixed high issue.' },
+      FIVE_INFO_NOTES[0]!,
+    ], 'p1-high.jsonl');
+    const critLogFile = branchRoundsPath(fCritHigh.dir, fCritHigh.env).reviewLog;
+    const critRows = fs.readFileSync(critLogFile, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    critRows[critRows.length - 1]!.critical = 1;
+    fs.writeFileSync(critLogFile, critRows.map(r => JSON.stringify(r)).join('\n') + '\n');
+    ruleFinding(fCritHigh, FIVE_INFO_NOTES[0]!.fingerprint, fCritHigh.head());
+    expect(readBranchRoundSummary(fCritHigh.dir, fCritHigh.env)!.evidence.valid).toBe(false);
+
+    // 3f3: Duplicate same-pass informational rows union non_blocking_open (both must be ruled), and an uncertifiable empty row keeps dupPass refused
+    const fDup = makeFixture('fix/dup-pass-info-merge');
+    logDerivedReviewRow(fDup, 'review', { pass: 1 }, [FIVE_INFO_NOTES[0]!], 'p1a.jsonl');
+    logDerivedReviewRow(fDup, 'review', { pass: 1 }, [FIVE_INFO_NOTES[1]!], 'p1b.jsonl');
+    ruleFinding(fDup, FIVE_INFO_NOTES[0]!.fingerprint, fDup.head());
+    expect(readBranchRoundSummary(fDup.dir, fDup.env)!.evidence.valid).toBe(false);
+    ruleFinding(fDup, FIVE_INFO_NOTES[1]!.fingerprint, fDup.head());
+    expect(readBranchRoundSummary(fDup.dir, fDup.env)!.evidence.valid).toBe(true);
 
     // 3g: Contradictory blocker/open counts (findings_open, blocking_count, critical) on inline or derived rows stay refused even when all listed notes are ruled
     for (const [label, extraPayload, useFindingsFile, patchRow] of [
@@ -621,7 +667,6 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
       ['derived-blocking-count', { blocking_count: 1 }, true, null],
     ] as const) {
       const fMismatch = makeFixture(`fix/count-${label}`);
-      expect(runBin(fMismatch, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fMismatch.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
       logDerivedReviewRow(
         fMismatch,
         'review',
