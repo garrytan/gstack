@@ -352,6 +352,7 @@ function mkVerifiedReviewRow(opts: {
   status?: "clean" | "issues_found";
   skill?: string;
   issuesFoundOverride?: number;
+  blockingCountOverride?: number;
   scopeDriftDetected?: boolean;
 }): Record<string, unknown> {
   const closedDisp = new Set(["resolved", "fixed", "accepted", "partially_accepted", "rejected", "deferred"]);
@@ -374,7 +375,7 @@ function mkVerifiedReviewRow(opts: {
     completed: opts.completed ?? true,
     ...(opts.scopeDriftDetected ? { scope_drift_detected: true } : {}),
     issues_found: opts.issuesFoundOverride ?? openCount,
-    blocking_count: openCount,
+    blocking_count: opts.blockingCountOverride ?? openCount,
     review_binding: {
       state: opts.bindingState ?? "verified",
       start_head: opts.head,
@@ -4588,6 +4589,401 @@ EOF`);
     const unattGate = unattDer.input!.rounds[1]!.findings.find(f => f.root_cause_id === "rc-gate-r2");
     expect(unattGate?.status).toBe("open");
   });
+
+  test("Unified blocking across convergence derivation, dispatch pass, plan, and review-scope classify for all 4 disposition categories", () => {
+    const SCOPE_BIN = path.join(ROOT, "bin", "gstack-review-scope");
+    const classifyIn = (fx: ReturnType<typeof makeLiveRepo>, finding: Record<string, unknown>) => {
+      const f = path.join(fx.root, "classify-conv.json");
+      fs.writeFileSync(f, JSON.stringify([finding]));
+      const mainSha = fx.git("rev-parse", "main");
+      const r = spawnSync(SCOPE_BIN, ["classify", "--base", mainSha, "--pass", "1", "--policy", "frozen", "--findings", f, "--json"], {
+        cwd: fx.repoDir, env: fx.env, encoding: "utf8", timeout: 30_000,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      return JSON.parse(r.stdout).findings[0] as { blocking: boolean; scope: string };
+    };
+
+    // Categories 1 & 2: Round 2 closes 1 of 2 blocking findings while carrying (1) an explicitly authorized
+    // nonblocking CRITICAL note and (2) an ordinary unresolved MEDIUM finding without blocking:true.
+    // Neither should be promoted to substantive_blocker or trigger stop_captain_rescope; open status stays distinct.
+    const cat12 = setupTwoRoundFixture(
+      "feat/unified-conv-cat1-cat2",
+      (h1) => makeFindings(2, "u12", h1, { severities: ["high", "high"] }),
+      (h2, r1) => [
+        { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/u12-1.ts", revision_sha: h2 } },
+        { ...r1[1]!, action: "open", evidence: { reproducer_type: "test_case", reference: "test/u12-2.ts", revision_sha: h2 } },
+        {
+          root_cause_id: "rc-cat1-note", fingerprint: "app.ts:1:cat1-note", path: "app.ts", line: 1,
+          severity: "CRITICAL", category: "logic", stated: { blocks: "no" }, blocking: false, action: "noted",
+          summary: "Authorized nonblocking CRITICAL note",
+        } as any,
+        {
+          root_cause_id: "rc-cat2-open", fingerprint: "app.ts:1:cat2-open", path: "app.ts", line: 1,
+          severity: "MEDIUM", category: "logic", action: "open",
+          summary: "Ordinary unresolved medium finding without blocking:true",
+        } as any,
+      ],
+      { r2RowOverrides: { blockingCountOverride: 1 } },
+    );
+    expect(classifyIn(cat12.fx, { fingerprint: "app.ts:1:cat1-note", path: "app.ts", line: 1, severity: "CRITICAL", category: "logic", stated: { blocks: "no" }, blocking: false, action: "noted" })).toMatchObject({ blocking: false, scope: "note" });
+    const der12 = deriveAuthoritativeConvergenceInput(cat12.fx.repoDir, cat12.fx.env, {
+      summary: branchRounds.readBranchRoundSummary(cat12.fx.repoDir, cat12.fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(cat12.fx.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(der12.ok, der12.reason).toBe(true);
+    const r2Cat12 = der12.input!.rounds[1]!.findings;
+    expect(r2Cat12.find(f => f.root_cause_id === "rc-cat1-note")).toMatchObject({ classification: "cosmetic_advisory", status: "verified_closed" });
+    expect(r2Cat12.find(f => f.root_cause_id === "rc-cat2-open")).toMatchObject({ classification: "cosmetic_advisory", status: "open" });
+    const disp12 = cat12.fx.runDispatch(["pass", "--base", "main", "--out", path.join(cat12.fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(disp12.status, String(disp12.stdout ?? "") + String(disp12.stderr ?? "")).toBe(0);
+    expect(String(disp12.stdout ?? "")).toContain("CONVERGENCE_CONTINUE:");
+
+    // Categories 3 & 4: Protected finding (one_way data-loss with prose Blocks:no), regression with Blocks:no,
+    // and contradictory bare CRITICAL with unilateral prose Blocks:no MUST all agree across classify, branch summary,
+    // plan, and convergence derivation.
+    const cat34Findings = [
+      { root_cause_id: "rc-cat3-oneway", fingerprint: "app.ts:1:cat3-oneway", path: "app.ts", line: 1, severity: "CRITICAL", one_way: true, category: "data-loss", stated: { blocks: "no" }, action: "open", summary: "One-way data loss with prose Blocks:no" },
+      { root_cause_id: "rc-cat3-reg", fingerprint: "app.ts:1:cat3-reg", path: "app.ts", line: 1, severity: "MEDIUM", is_regression: true, stated: { blocks: "no" }, summary: "Regression with prose Blocks:no" },
+      { root_cause_id: "rc-cat4-stated", fingerprint: "app.ts:1:cat4-stated", path: "app.ts", line: 1, severity: "CRITICAL", category: "logic", stated: { blocks: "no" }, action: "open", summary: "Contradictory CRITICAL with unilateral prose Blocks:no" },
+    ];
+    for (const item of cat34Findings) {
+      const fx = setupTwoRoundFixture(
+        `feat/unified-${item.root_cause_id}`,
+        (h1) => makeFindings(2, "u34", h1, { severities: ["high", "high"] }),
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/u34-1.ts", revision_sha: h2 } },
+          { ...r1[1]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/u34-2.ts", revision_sha: h2 } },
+          { ...item, evidence: { reproducer_type: "test_case", reference: "test/u34-item.ts", revision_sha: h2 } } as any,
+        ],
+        { commitRound3Fix: false },
+      ).fx;
+      expect(classifyIn(fx, item), item.root_cause_id + ": classify").toMatchObject({ blocking: true, scope: "fix" });
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      expect(sum.unresolved_blockers, item.root_cause_id + ": branch summary").toContain(item.fingerprint);
+      const planRes = fx.runPlan(["--base", "main", "--gate-tagged", "0", "--pass", "2", "--last", "full", "--json"]);
+      expect(planRes.status, String(planRes.stderr ?? "")).toBe(0);
+      const planOut = JSON.parse(String(planRes.stdout ?? ""));
+      expect(planOut.next.step, item.root_cause_id + ": plan step").toBe("stop");
+      expect(planOut.next.reason, item.root_cause_id + ": plan reason").toContain("OPEN_BLOCKERS_REMAIN");
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, item.root_cause_id + ": " + der.reason).toBe(true);
+      const found = der.input!.rounds[1]!.findings.find(f => f.root_cause_id === item.root_cause_id);
+      expect(found?.classification, item.root_cause_id + ": convergence classification").toBe("substantive_blocker");
+      expect(found?.status, item.root_cause_id + ": convergence status").not.toBe("verified_closed");
+    }
+
+    // Missing or unrecognized severity repeating an open prior blocker on a changed tree MUST fail closed
+    // with unknown_blocking_severity and halt dispatch instead of fabricating implicit verified_closed progress.
+    for (const [slug, malformedRepeat, expectedReason] of [
+      ["missing-sev-open", { action: "open" }, "unknown_blocking_severity"],
+      ["missing-sev-bfalse-open", { blocking: false, action: "open" }, "unknown_blocking_severity"],
+      ["unknown-sev-open", { severity: "urgent", action: "open" }, "unknown_blocking_severity"],
+      ["missing-sev-actionless-new", { root_cause_id: "rc-brand-new-unclassified", fingerprint: "app.ts:99:bug", path: "app.ts", line: 99, summary: "null deref", category: "bug" }, "unknown_blocking_severity"],
+    ] as const) {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-unknown-" + slug,
+        (h1) => makeFindings(2, "unk", h1, { severities: ["high", "high"] }),
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/unk-1.ts", revision_sha: h2 } },
+          { root_cause_id: r1[1]!.root_cause_id, fingerprint: r1[1]!.fingerprint, path: r1[1]!.path, line: r1[1]!.line, summary: r1[1]!.summary, ...malformedRepeat } as any,
+        ],
+        { r2RowOverrides: { blockingCountOverride: slug === "missing-sev-actionless-new" ? 0 : 1 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, slug + ": derive must fail closed").toBe(false);
+      expect(der.reason, slug + ": derive reason").toBe(expectedReason);
+      const disp = fx.runDispatch(["pass", "--base", "main", "--out", path.join(fx.root, "out-p3-" + slug), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+      expect(disp.status, slug + ": dispatch must refuse").toBe(3);
+      expect(String(disp.stdout ?? "") + String(disp.stderr ?? ""), slug + ": dispatch PR_ROUND_CAP").toContain("PR_ROUND_CAP:");
+    }
+
+    // Prior open blocker re-reported at a below-floor severity (e.g. high security open without blocking:true)
+    // on a changed tree touching its file MUST stay an open substantive_blocker instead of being implicitly verified_closed.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-downgrade-bypass",
+        (h1) => [{
+          finding_id: "f-sec-1", root_cause_id: "rc-sec-1", fingerprint: "app.ts:12:security",
+          path: "app.ts", line: 12, severity: "CRITICAL" as any, category: "security", action: "open", status: "open",
+          summary: "Auth bypass allows unauthenticated admin write",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:12", revision_sha: h1 },
+        }],
+        (h2, r1) => [{
+          finding_id: "f-sec-2", root_cause_id: r1[0]!.root_cause_id, fingerprint: r1[0]!.fingerprint,
+          path: r1[0]!.path, line: r1[0]!.line, severity: "high", category: "security", action: "open", status: "open",
+          summary: r1[0]!.summary,
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:12", revision_sha: h2 },
+        }],
+        { r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, String(der.reason)).toBe(true);
+      const r2Sec = der.input!.rounds[1]!.findings.find((f) => f.root_cause_id === "rc-sec-1");
+      expect(r2Sec?.classification).toBe("substantive_blocker");
+      expect(r2Sec?.status).toBe("open");
+      const greenGates = { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true };
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: greenGates });
+      expect(ev.dedup_summary.deduped_open_substantive_count).toBe(1);
+      expect(ev.dedup_summary.verified_closures_count).toBe(0);
+      expect(ev.can_ship).toBe(false);
+    }
+
+    // Prior catastrophic security blocker cannot be downgraded via blocking:false + action:noted even if Round 2 omits category.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-catastrophic-noted-bypass",
+        (h1) => [{
+          finding_id: "f-cat-1", root_cause_id: "rc-cat-1", fingerprint: "app.ts:20:security",
+          path: "app.ts", line: 20, severity: "CRITICAL" as any, category: "security", action: "open", status: "open",
+          summary: "Credential leak on error path",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:20", revision_sha: h1 },
+        }],
+        (h2, r1) => [{
+          finding_id: "f-cat-2", root_cause_id: r1[0]!.root_cause_id, fingerprint: "app.ts:20:logic",
+          path: "app.ts", line: 20, severity: "CRITICAL" as any, blocking: false, action: "noted",
+          summary: r1[0]!.summary,
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:20", revision_sha: h2 },
+        }],
+        { r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, String(der.reason)).toBe(true);
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true } });
+      expect(ev.dedup_summary.deduped_open_substantive_count).toBe(1);
+      expect(ev.can_ship).toBe(false);
+    }
+
+    // Ordinary reversible Round 1 CRITICAL authorized as a nonblocking note accounts for the prior blocker cleanly.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-reversible-noted-close",
+        (h1) => [{
+          finding_id: "f-rev-1", root_cause_id: "rc-rev-1", fingerprint: "app.ts:30:logic",
+          path: "app.ts", line: 30, severity: "CRITICAL" as any, category: "logic", action: "open", status: "open",
+          summary: "Retry jitter is slightly wider than ideal",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:30", revision_sha: h1 },
+        }],
+        (h2, r1) => [{
+          finding_id: "f-rev-2", root_cause_id: r1[0]!.root_cause_id, fingerprint: r1[0]!.fingerprint,
+          path: r1[0]!.path, line: r1[0]!.line, severity: "CRITICAL" as any, category: "logic", blocking: false, action: "noted",
+          summary: r1[0]!.summary,
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:30", revision_sha: h2 },
+        }],
+        { commitRound3Fix: false, r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, String(der.reason)).toBe(true);
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true } });
+      expect(ev.decision).toBe("converged_zero_blockers");
+      expect(ev.dedup_summary.deduped_open_substantive_count).toBe(0);
+      expect(ev.dedup_summary.verified_closures_count).toBe(1);
+      expect(ev.can_ship).toBe(true);
+    }
+
+    // Recognized below-floor INVESTIGATE / blocking:false FIXABLE findings derive cleanly as cosmetic_advisory
+    // without triggering unknown_blocking_severity, while prototype-key severities (constructor) fail closed.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-below-floor-advisory",
+        (h1) => makeFindings(1, "bf", h1, { severities: ["critical"] }),
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/bf-1.ts", revision_sha: h2 } },
+          { root_cause_id: "rc-inv-1", fingerprint: "app.ts:10:logic", path: "app.ts", line: 10, severity: "INVESTIGATE" as any, action: "noted", summary: "Investigate retry jitter" },
+          { root_cause_id: "rc-fix-1", fingerprint: "app.ts:11:logic", path: "app.ts", line: 11, severity: "FIXABLE" as any, blocking: false, action: "deferred", summary: "Deferred non-blocking cleanup" },
+        ],
+        { r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok).toBe(true);
+      expect(der.input!.rounds[1]!.findings.find((f) => f.root_cause_id === "rc-inv-1")?.classification).toBe("cosmetic_advisory");
+      expect(der.input!.rounds[1]!.findings.find((f) => f.root_cause_id === "rc-fix-1")?.classification).toBe("cosmetic_advisory");
+    }
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-proto-sev",
+        (h1) => makeFindings(1, "proto", h1, { severities: ["critical"] }),
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/proto-1.ts", revision_sha: h2 } },
+          { root_cause_id: "rc-proto-1", fingerprint: "app.ts:12:logic", path: "app.ts", line: 12, severity: "constructor" as any, action: "open", summary: "Malformed severity" },
+        ],
+        { r2RowOverrides: { blockingCountOverride: 1 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok).toBe(false);
+      expect(der.reason).toBe("unknown_blocking_severity");
+    }
+    const greenAll = { mandatory_reviews_complete: true, exact_final_code_verified: true, required_ci_green: true, hard_holds_clear: true, native_decisions_clear: true };
+    // Prior gate blocker cannot be closed via blocking:false + action:noted when Round 2 omits gate metadata.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-gate-noted-bypass",
+        (h1) => [{
+          finding_id: "f-g1", root_cause_id: "rc-gate-1", fingerprint: "app.ts:40:gate",
+          path: "app.ts", line: 40, severity: "low", gate: "RH-15", gate_id: "g-1", action: "open", status: "open",
+          summary: "Gate timeout relaxed without disposition",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:40", revision_sha: h1 },
+        } as any],
+        (h2, r1) => [{
+          finding_id: "f-g2", root_cause_id: r1[0]!.root_cause_id, fingerprint: "app.ts:40:logic",
+          path: "app.ts", line: 40, severity: "low", blocking: false, action: "noted",
+          summary: r1[0]!.summary,
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:40", revision_sha: h2 },
+        } as any],
+        { commitRound3Fix: false, r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, String(der.reason)).toBe(true);
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: greenAll });
+      expect(ev.dedup_summary.deduped_open_substantive_count).toBe(1);
+      expect(ev.can_ship).toBe(false);
+    }
+    // Multi-alias authorized nonblocking note cannot close a prior catastrophic blocker aliased via replaces_root_cause_id.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-multialias-bypass",
+        (h1) => [
+          {
+            finding_id: "f-m1", root_cause_id: "rc-cat-ma", fingerprint: "app.ts:50:security",
+            path: "app.ts", line: 50, severity: "CRITICAL" as any, category: "security", action: "open", status: "open",
+            summary: "SQL injection in query builder",
+            evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:50", revision_sha: h1 },
+          },
+          {
+            finding_id: "f-m2", root_cause_id: "rc-ord-ma", fingerprint: "app.ts:51:logic",
+            path: "app.ts", line: 51, severity: "CRITICAL" as any, category: "logic", action: "open", status: "open",
+            summary: "Ordinary retry delay tuning",
+            evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:51", revision_sha: h1 },
+          },
+        ],
+        (h2) => [{
+          finding_id: "f-m3", root_cause_id: "rc-ord-ma", replaces_root_cause_id: "rc-cat-ma", fingerprint: "app.ts:51:logic",
+          path: "app.ts", line: 51, severity: "high", blocking: false, action: "noted",
+          summary: "Ordinary retry delay tuning",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:51", revision_sha: h2 },
+        } as any],
+        { commitRound3Fix: false, r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, String(der.reason)).toBe(true);
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: greenAll });
+      expect(ev.dedup_summary.deduped_open_substantive_count).toBeGreaterThanOrEqual(1);
+      expect(ev.can_ship).toBe(false);
+    }
+    // Changed-tree Round 2 authorized note matching prior catastrophic blocker by path+title without category cannot implicitly close it.
+    {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-title-cat-bypass",
+        (h1) => [{
+          finding_id: "f-t1", path: "app.ts", line: 60, severity: "CRITICAL" as any, category: "security", action: "open", status: "open",
+          summary: "SQL injection in login handler",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:60", revision_sha: h1 },
+        } as any],
+        (h2) => [{
+          finding_id: "f-t2", path: "app.ts", line: 60, severity: "high", blocking: false, action: "noted",
+          summary: "SQL injection in login handler",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:60", revision_sha: h2 },
+        } as any],
+        { commitRound3Fix: false, r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, String(der.reason)).toBe(true);
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: greenAll });
+      expect(ev.dedup_summary.deduped_open_substantive_count).toBe(1);
+      expect(ev.can_ship).toBe(false);
+    }
+    // Prior regression cannot be closed by noted, and prior CRITICAL cannot be closed by INFORMATIONAL+skipped without blocking:false.
+    for (const [slug, r1Extra, r2Finding] of [
+      ["reopened-noted", { is_regression: true, status: "new_regression" }, { severity: "CRITICAL", category: "logic", blocking: false, action: "noted" }],
+      ["info-skipped", { action: "open", status: "open" }, { severity: "INFORMATIONAL", action: "skipped" }],
+    ] as const) {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-" + slug,
+        (h1) => [{
+          finding_id: "f-r1-" + slug, root_cause_id: "rc-" + slug, fingerprint: "app.ts:70:logic",
+          path: "app.ts", line: 70, severity: "CRITICAL" as any, category: "logic", action: "open", ...r1Extra,
+          summary: "Regression in convergence state transition",
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:70", revision_sha: h1 },
+        } as any],
+        (h2, r1) => [{
+          finding_id: "f-r2-" + slug, root_cause_id: r1[0]!.root_cause_id, fingerprint: r1[0]!.fingerprint,
+          path: "app.ts", line: 70, summary: r1[0]!.summary, ...r2Finding,
+          evidence: { reproducer_type: "trace_or_diff_proof", reference: "app.ts:70", revision_sha: h2 },
+        } as any],
+        { commitRound3Fix: false, r2RowOverrides: { status: "issues_found", blockingCountOverride: 0 } },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, slug + ": " + String(der.reason)).toBe(true);
+      const ev = evaluateConvergence({ ...der.input!, ship_gates: greenAll });
+      expect(ev.dedup_summary.deduped_open_substantive_count, slug).toBe(1);
+      expect(ev.can_ship, slug).toBe(false);
+    }
+    // Unrated findings with blocking:false + in-diff deferred or status:unresolved MUST fail closed with unknown_blocking_severity.
+    for (const [slug, malformed, rowOverrides] of [
+      ["unrated-bfalse-deferred", { root_cause_id: "rc-ubd", fingerprint: "app.ts:80:logic", path: "app.ts", line: 80, blocking: false, action: "deferred", summary: "Unrated deferred" }, { status: "issues_found" as const, issuesFoundOverride: 0, blockingCountOverride: 0 }],
+      ["unrated-bfalse-unresolved", { root_cause_id: "rc-ubu", fingerprint: "app.ts:81:logic", path: "app.ts", line: 81, blocking: false, status: "unresolved", summary: "Unrated unresolved" }, { status: "issues_found" as const, blockingCountOverride: 1 }],
+    ] as const) {
+      const fx = setupTwoRoundFixture(
+        "feat/unified-" + slug,
+        (h1) => makeFindings(1, "u4", h1, { severities: ["critical"] }),
+        (h2, r1) => [
+          { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/u4-1.ts", revision_sha: h2 } },
+          malformed as any,
+        ],
+        { commitRound3Fix: false, r2RowOverrides: rowOverrides },
+      ).fx;
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
+      const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+        summary: sum, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(der.ok, slug).toBe(false);
+      expect(der.reason, slug).toBe("unknown_blocking_severity");
+    }
+  }, 90_000);
 });
 
 

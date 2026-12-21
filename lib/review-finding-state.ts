@@ -59,9 +59,11 @@ export const isAuthorizedNonBlockingNote = (f: unknown): boolean => {
   if ((f.blocking === false || f.advisory === true) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
   return tok(f.severity) === 'informational' && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
 };
+export const isProtectedBlocker = (f: unknown): boolean =>
+  isPlainObj(f) && (isGateFinding(f) || f.blocking === true || isCatastrophicOrOneWayFinding(f) || isReopenedFinding(f));
 export const isVisibleNonBlockingNote = (f: unknown): boolean => isAuthorizedNonBlockingNote(f);
 export const isNonBlockingBelowFloor = (f: unknown): boolean =>
-  isPlainObj(f) && (isAuthorizedNonBlockingNote(f) || (!isCatastrophicOrOneWayFinding(f) && !hasGateTag(f) && !isReopenedFinding(f) && ((f.blocking === false && isNonBlockingAllowedSeverity(f.severity)) || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity)))));
+  isPlainObj(f) && (isAuthorizedNonBlockingNote(f) || (!isProtectedBlocker(f) && ((f.blocking === false && isNonBlockingAllowedSeverity(f.severity)) || isKnownBelowFloorSeverity(f.severity))));
 export const normalizeDerivedClosedAction = (action: unknown, disposition: unknown): string =>
   typeof action === 'string' && action !== 'open' ? action : (NORMALIZE_DERIVED_ACTIONS.has(tok(disposition)) ? tok(disposition) : 'noted');
 export const isPathContainedIn = (rootDir: string, candidate: string): boolean => {
@@ -131,25 +133,27 @@ export function visibleNonBlockingNotes(rec: Record<string, any>, ruled?: Readon
 export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
   const src = typeof tierOverride === 'string' && tierOverride.trim() ? [tierOverride, false] as const : (typeof raw === 'string' ? [raw, true] as const : null);
   if (!src) return null;
-  const trimmed = src[0].trim().replace(/^\[|\]$/g, '');
-  return src[1] && trimmed === 'CRITICAL' ? 'high' : (SEV_MAP[trimmed.toLowerCase()] ?? null);
+  const trimmed = src[0].trim().replace(/^\[|\]$/g, ''), low = trimmed.toLowerCase();
+  return src[1] && trimmed === 'CRITICAL' ? 'high' : (Object.hasOwn(SEV_MAP, low) ? SEV_MAP[low]! : null);
 }
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (hasGateTag(f) || f.blocking === true || isCatastrophicOrOneWayFinding(f)) return true;
+  if (isProtectedBlocker(f)) return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
-  return (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+  if (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) return true;
+  const sev = typeof f.severity_tier === 'string' && f.severity_tier.trim() ? f.severity_tier : f.severity;
+  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open' || tok(v) === 'unresolved') || (f.blocking === false && [f.action, f.status, f.disposition].some(v => tok(v) === 'skipped' || tok(v) === 'kept'));
+  return mapSeverity(f.severity, f.severity_tier) === null && !((f.blocking === false && isNonBlockingAllowedSeverity(sev)) || isKnownBelowFloorSeverity(sev));
 }
-
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
   const mapped = mapSeverity(item.severity, item.severity_tier);
+  const isBlocking = findingBlocks(item);
+  if (!isBlocking) return { isBlocking: false, severity: mapped ?? (isAuthorizedNonBlockingNote(item) || isKnownBelowFloorSeverity(item.severity) || isKnownBelowFloorSeverity(item.severity_tier) || (item.blocking === false && typeof item.severity === 'string' && isNonBlockingAllowedSeverity(item.severity)) || (item.blocking === false && typeof item.severity_tier === 'string' && isNonBlockingAllowedSeverity(item.severity_tier)) ? 'advisory' : null) };
   if (isCatastrophicOrOneWayFinding(item)) return { isBlocking: true, severity: mapped === 'advisory' || mapped === null ? 'critical' : mapped };
-  if (isAuthorizedNonBlockingNote(item)) return { isBlocking: false, severity: mapped ?? 'advisory' };
   const rawTrim = typeof item.severity === 'string' ? item.severity.trim().replace(/^\[|\]$/g, '') : '', rawLow = rawTrim.toLowerCase();
   if (rawLow === 'p0' || (rawLow === 'critical' && rawTrim !== 'CRITICAL') || mapped === 'critical') return { isBlocking: true, severity: 'critical' };
-  const isRawCrit = rawLow === 'critical', isBlocking = item.blocking === true || hasGateTag(item) || isRawCrit || (item.blocking !== false && mapped !== 'advisory');
-  return { isBlocking, severity: isRawCrit && mapped === 'advisory' ? 'high' : (isBlocking && mapped === 'advisory' ? 'medium' : mapped) };
+  const isRawCrit = rawLow === 'critical';
+  return { isBlocking: true, severity: isRawCrit && mapped === 'advisory' ? 'high' : (mapped === 'advisory' ? 'medium' : mapped) };
 }
-
 export function classifyFindingState(
   item: Record<string, unknown>,
   opts: { mode?: 'disposition' | 'convergence_verified'; outsideDiff?: (p: string) => boolean } = {},
@@ -179,7 +183,7 @@ export function isOpenByAction(row: Record<string, unknown>): boolean {
   if (hasGateTag(row)) return classifyFindingState(row, { mode: 'disposition' }).isOpen;
   if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
   if (row.action === 'noted') return !isAuthorizedNonBlockingNote(row) || row.blocking !== false;
-  if (row.action === 'deferred') return row.blocking !== false || isCriticalFinding(row) || isCatastrophicOrOneWayFinding(row);
+  if (row.action === 'deferred') return row.blocking !== false || (row.severity !== undefined ? findingBlocks(row) : isCriticalFinding(row) || isCatastrophicOrOneWayFinding(row));
   return true;
 }
 
@@ -196,7 +200,6 @@ export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedRevi
   const open = rows.filter(isOpenFinding);
   return { status: open.length === 0 ? 'clean' : 'issues_open', unresolved: open.length, issues_found: rows.length, critical_gaps: open.filter(isCriticalFinding).length, findings_total: rows.length, findings_open: open.length, findings_resolved: rows.length - open.length };
 }
-
 export const classifyFindingOpenState = (item: Record<string, unknown>, outsideDiff?: (p: string) => boolean) => classifyFindingState(item, { mode: 'convergence_verified', outsideDiff });
 const isOpenDisp = (f: any, out?: (p: string) => boolean) => Boolean(f && typeof f === 'object' && findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff: out }).isOpen);
 export const rowHasOpenBlockingFinding = (row: Record<string, any>, out?: (p: string) => boolean): boolean => (Array.isArray(row.findings) ? row.findings : []).some(f => isOpenDisp(f, out));
