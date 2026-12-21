@@ -4627,6 +4627,48 @@ EOF`);
     });
     expect(der.ok).toBe(false);
     expect(der.reason).toBe("unknown_blocking_severity");
+
+    // Negative control: unrated closed/fixed and non-blocking deferred rows do not abort convergence
+    for (const [slug, r2Finding] of [
+      ["fixed", { fingerprint: "app.ts:1:unrated-fixed", path: "app.ts", line: 1, action: "fixed", summary: "unrated fixed row" }],
+      ["nb-fixed", { fingerprint: "app.ts:1:unrated-nb-fixed", path: "app.ts", line: 1, blocking: false, action: "fixed", summary: "unrated non-blocking fixed row" }],
+      ["nb-deferred", { fingerprint: "app.ts:1:unrated-nb-deferred", path: "app.ts", line: 1, blocking: false, action: "deferred", summary: "unrated non-blocking deferred row" }],
+    ] as const) {
+      const fxOk = makeLiveRepo("feat/conv-unrated-" + slug);
+      const o1 = fxOk.commitFile("app.ts", "export const x = 1;\n", "round 1");
+      const o2 = fxOk.commitFile("app.ts", "export const x = 2;\n", "round 2");
+      const row1 = {
+        skill: "review", via: "ship", pass: 1, timestamp: t1,
+        commit: o1.head.slice(0, 7), commit_full: o1.head, tree: o1.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 1,
+        review_binding: { state: "verified", start_head: o1.head, start_tree: o1.tree, start_wtree: o1.tree, end_head: o1.head, end_tree: o1.tree, end_wtree: o1.tree },
+        findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, severity: "high", blocking: true, action: "open", summary: "r1 blocker", evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: o1.head } }],
+      };
+      const row2 = {
+        skill: "review", via: "ship", pass: 2, timestamp: t2,
+        commit: o2.head.slice(0, 7), commit_full: o2.head, tree: o2.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 0,
+        review_binding: { state: "verified", start_head: o2.head, start_tree: o2.tree, start_wtree: o2.tree, end_head: o2.head, end_tree: o2.tree, end_wtree: o2.tree },
+        findings: [r2Finding],
+      };
+      fs.mkdirSync(path.dirname(fxOk.reviewLogPath()), { recursive: true });
+      fs.writeFileSync(fxOk.reviewLogPath(), [row1, row2].map(r => JSON.stringify(r)).join("\n") + "\n");
+      fs.mkdirSync(path.dirname(fxOk.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fxOk.ledgerPath(), JSON.stringify({
+        v: 1, branch: fxOk.branch, slug: fxOk.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: o1.head, tree: o1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["rc-r1"], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: o2.head, tree: o2.tree, started_at: t2, completed_at: t2, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      const okDer = deriveAuthoritativeConvergenceInput(fxOk.repoDir, fxOk.env, {
+        summary: branchRounds.readBranchRoundSummary(fxOk.repoDir, fxOk.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fxOk.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(okDer.ok, slug + ": " + okDer.reason).toBe(true);
+    }
   });
 });
 
