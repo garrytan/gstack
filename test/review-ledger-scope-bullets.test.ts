@@ -1696,6 +1696,47 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       expect(ledgerBlockers(ledger).map(b => b.locus)).toEqual(['lib/auth.ts:10', 'lib/other.ts:20']);
     }
 
+    // Legacy pre-upgrade ledger with repo-relative basename link [auth.ts:42](src/auth.ts:42) + REVIEW_VERDICT blocking=2 verifies clean and catches tampering
+    {
+      const { dir, ledger, merged } = mkPassDir('p-rellink-synth-legacy');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=2 at=src/auth.ts:42,src/other.ts:20',
+        '',
+        '- CRITICAL [auth.ts:42](src/auth.ts:42): auth bypass',
+      ].join('\n') + '\n';
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const rows: MergedLine[] = [
+        { id: 'adversarial-native#1', reader: 'adversarial-native', label: 'CRITICAL', raw: '- CRITICAL [auth.ts:42](src/auth.ts:42): auth bypass', output_sha256: sha },
+        { id: 'adversarial-native#v1', reader: 'adversarial-native', label: 'CRITICAL', raw: 'src/auth.ts:42: REVIEW_VERDICT declared blocking=2, but collect parsed 1 blocking finding in this reply; this declared blocker names this location', output_sha256: sha },
+      ];
+      fs.writeFileSync(merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: rows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+        verdict: { state: 'valid', parsed: 1, declared: 2, agrees: false },
+      });
+      judgeAll(ledger, merged, dir);
+      expect(verify(ledger).clean).toBe(true);
+      expect(ledgerBlockers(ledger)).toHaveLength(2);
+
+      // Tampering with the synthetic row locus still fails closed
+      rows[1]!.raw = rows[1]!.raw.replace('src/auth.ts:42', 'src/forged.ts:99');
+      fs.writeFileSync(merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      expect(verify(ledger).clean).toBe(false);
+    }
+
     // 3. Non-standalone findings keep main parity when a locus-free Fix:/Description: sits between Severity: and Blocks:
     for (const [name, body, wantLabel, wantNoBlocks, wantLocus] of [
       [

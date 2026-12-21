@@ -853,7 +853,7 @@ function parseReplyWithMode(reader: string, output: string, fixableRaises = true
   const kindOnly = (f: { raw: string; shaped: boolean }) => n === 0 && !f.shaped && /^[-*+]\s/.test(f.raw) && !f.raw.includes(' | ') && !ANY_LABEL.test(f.raw.replace(FINDING_KIND, ' '));
   const findings: ReplyFinding[] = rows.map(f => ({ label: f.label, raw: f.raw, ...((n < parsed && blockingRow(f) && !f.anchored && !BLOCKS_YES.test(f.raw)) || kindOnly(f) ? { summary: true as const } : {}) }));
   if (n > parsed) {
-    const loci = new Set(rows.filter(blockingRow).map(f => lineLocus(f.raw)));
+    const loci = new Set(rows.filter(blockingRow).map(f => (groupMode === 'attrs' ? lineLocus(f.raw) : legacyLineLocus(f.raw))));
     const unmatched = verdict.at.map(a => a.replace(/^\.\//, '')).filter(a => !loci.has(a)).slice(0, n - parsed);
     const rest = n - parsed - unmatched.length;
     const note = `REVIEW_VERDICT declared blocking=${n}, but collect parsed ${parsed} blocking finding${parsed === 1 ? '' : 's'} in this reply`;
@@ -920,6 +920,11 @@ function matchPriorParseMode(
           ghosts.set(ids[li]!, { label: c.label, raw: c.raw, legacyRank: rank(l.label) ?? 0 });
         }
       }
+      li++; ci++;
+      continue;
+    }
+    if (l.synthetic && c.synthetic && l.label === c.label && blockingRow(l) && blockingRow(c)) {
+      mergedAny = true;
       li++; ci++;
       continue;
     }
@@ -1140,6 +1145,13 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
 export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string }
+function legacyLineLocus(raw: string): string | null {
+  try {
+    const o = JSON.parse(raw);
+    if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
+  } catch { /* a prose finding */ }
+  return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
+}
 function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
