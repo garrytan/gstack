@@ -141,7 +141,7 @@ function touchedMatches(t: PregateContext['touched'][number], globs: readonly st
 }
 
 const WORKFLOW_FILE = /^\.github\/workflows\/.+\.ya?ml$/i;
-const OTHER_EXT = /^\.(?:[cm]?[jt]sx?|py|rb|go|rs|dart|bats|sh|bash|json|ya?ml|md|txt|map|snap)(?![\w-])/i;
+const OTHER_EXT = /^\.(?:[cm]?[jt]sx?|gjs|gts|py|rb|go|rs|dart|bats|sh|bash|json|ya?ml|md|txt|map|snap)(?![\w-])/i;
 const DIR_SWITCH = /\b(?:cd|pushd|workspace|workspaces)\b|--(?:cwd|prefix|dir|root|filter)(?:=|\s)|(?:^|\s)-[Cw](?:\s|$)/;
 
 function stemOf(file: string): string {
@@ -332,7 +332,7 @@ function linkedBy(ctx: PregateContext, gone: ReadonlySet<string>, file: string):
 
 
 /** Test languages whose importers the graph resolves file by file; a Go or Ruby test may define helpers its package still uses. */
-const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|py|dart)$/;
+const RESOLVED_IMPORTS = /\.(?:[cm]?[jt]sx?|gjs|gts|py|dart)$/;
 
 const shown = (files: readonly string[]) => `${files.slice(0, 8).join(' ')}${files.length > 8 ? ` … +${files.length - 8} more` : ''}`;
 
