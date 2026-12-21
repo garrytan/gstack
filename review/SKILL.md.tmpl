@@ -60,7 +60,7 @@ inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read `~/.claude/skills/gstack/
 Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-standard`,callers(inline:skip `full-workflow.md`)
 {{SECTION:full-workflow}}
 ## Step 4: Critical pass (core review)
-- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. Never downgrade a verified bug to `INFORMATIONAL`.
+- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets (blocks); reversible non-security bugs ship noted.
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err)
 - **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med(drop guesses);simplification (`advisory:true`, note-only/no edit/ASK: scope creep, moving parts, CC>10).

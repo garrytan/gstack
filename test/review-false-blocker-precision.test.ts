@@ -1621,7 +1621,7 @@ describe('/review progressive-disclosure token budget and contract invariants', 
     expect(dispatchDoc).toContain('--diff-lines <DIFF_LINES>');
     for (const doc of [skillDoc, codexDoc]) {
       expect(doc).toContain('Verified concrete behavioral defect = `CRITICAL`');
-      expect(doc).toContain('Never downgrade a verified bug to `INFORMATIONAL`');
+      expect(doc).toContain('would fail a test, break production, or lose data or secrets (blocks); reversible non-security bugs ship noted.');
       expect(doc).toContain('Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`');
       expect(doc).toContain('Broken CLI/API contract = `CRITICAL`');
       expect(doc).toContain('One root cause = one finding');

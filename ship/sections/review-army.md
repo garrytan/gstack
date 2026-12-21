@@ -12,8 +12,12 @@ Set CYCLES to 0 on first entry only, with PASS=1, `REVIEW_SINCE=$(date -u +%Y-%m
 
 ## Confidence Calibration
 
-Every finding MUST include a severity, CRITICAL (blocks shipping) or INFORMATIONAL
-(lower severity, still actioned), and a confidence score (1-10):
+Every finding MUST include a severity (`CRITICAL` or `INFORMATIONAL`) and a confidence score (1-10).
+Severity labels alone never veto release or force edits: credible catastrophic or one-way harm
+(data loss, security/privacy/authority breach, or broken tests/install/invariants) ALWAYS hard-blocks
+shipment, whereas bounded reversible non-security behavior bugs can ship with known issues and
+recorded follow-up (`blocking: false`, `action: "noted"`), and optional/informational notes stay
+note-only (never triggering edits or extra passes):
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
@@ -394,7 +398,7 @@ Light reliability specialist prompt (used automatically when `DISPATCH` carries 
 
 Required fields: severity, confidence, path, category, summary, specialist.
 Optional: line, fix, fingerprint, evidence, test_stub, advisory, evidence_paths, helper_target, cause.
-CRITICAL means a test that would fail, a production break, wrong behavior, or silent data corruption or loss; everything else is INFORMATIONAL.
+CRITICAL ALWAYS hard-blocks for credible catastrophic or one-way harm (data corruption/loss, security/privacy/authority breach, broken tests/install/invariants, or a production break); bounded reversible non-security behavior bugs ship with known issues and recorded follow-up, and optional/informational notes stay INFORMATIONAL (note-only; severity labels alone never veto release).
 Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 A defect the diff causes but that shows elsewhere (a caller broken by a changed signature, a consumer of a removed export) keeps the victim as `path` and names the changed line in `cause`: {\"cause\":{\"path\":\"file\",\"line\":N}}. Without it the finding reads as pre-existing code.
 

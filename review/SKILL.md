@@ -113,7 +113,7 @@ Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-sta
 > **STOP.** Before full, Read `~/.claude/skills/gstack/review/sections/full-workflow.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 ## Step 4: Critical pass (core review)
-- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets. Never downgrade a verified bug to `INFORMATIONAL`.
+- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets (blocks); reversible non-security bugs ship noted.
 - **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**
 - **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err)
 - **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med(drop guesses);simplification (`advisory:true`, note-only/no edit/ASK: scope creep, moving parts, CC>10).

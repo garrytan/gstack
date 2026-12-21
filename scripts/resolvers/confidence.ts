@@ -53,8 +53,12 @@ real, log it per Operational Self-Improvement.`}`;
 
   const result = `## Confidence Calibration
 
-Every finding MUST include a severity, CRITICAL (blocks shipping) or INFORMATIONAL
-(lower severity, still actioned), and a confidence score (1-10):
+Every finding MUST include a severity (\`CRITICAL\` or \`INFORMATIONAL\`) and a confidence score (1-10).
+Severity labels alone never veto release or force edits: credible catastrophic or one-way harm
+(data loss, security/privacy/authority breach, or broken tests/install/invariants) ALWAYS hard-blocks
+shipment, whereas bounded reversible non-security behavior bugs can ship with known issues and
+recorded follow-up (\`blocking: false\`, \`action: "noted"\`), and optional/informational notes stay
+note-only (never triggering edits or extra passes):
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
