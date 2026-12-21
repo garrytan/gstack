@@ -13,9 +13,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { nextStep, type History } from '../lib/review-depth';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
-import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordCapRefusal } from '../lib/branch-review-rounds';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
-import { checkExplicitConvergenceCeilings } from '../lib/review-convergence-bridge';
+import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings } from '../lib/review-convergence-bridge';
 import { EXIT } from '../lib/headless-artifacts';
 import { readManifest } from '../lib/review-pass';
 import { locate as locateApprovals } from '../lib/approval-record';
@@ -1437,5 +1437,92 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(checkExplicitConvergenceCeilings({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, sum, nowMs)).toContain('invalid GSTACK_OBJECTIVE_LIST_COST_USD');
     expect(checkExplicitConvergenceCeilings({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '50', GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '1' }, sum, nowMs)).toContain('elapsed time');
     expect(checkExplicitConvergenceCeilings({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '50', GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: 'bogus' }, sum, nowMs)).toContain('invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS');
+
+    // Active convergence guard keeps strict env-cost parsing even when uncapped (parity with evaluateLiveConvergenceGate)
+    const fxUncapped = buildTwoRoundBranch('ro-active-guard-strict-env');
+    const sumU = readBranchRoundSummary(fxUncapped.repo, fxUncapped.env)!;
+    const uEnv = { ...fxUncapped.env };
+    delete uEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+    expect(checkExplicitConvergenceCeilings({ ...uEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, sumU, nowMs)).toBeNull();
+    const actGuard = checkActiveConvergenceGuard(fxUncapped.repo, { ...uEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, {
+      summary: sumU, effectiveRound: 3, cleanUnchangedTree: true, nowMs,
+    });
+    expect(actGuard.allowed).toBe(false);
+    expect(actGuard.reason).toContain('invalid GSTACK_OBJECTIVE_LIST_COST_USD');
+  }, 60_000);
+
+  test('persisted prior_r171_stop_locked stays irrevocable across Captain read_only_review approval, and mixed external+voice rounds still require Captain approval', () => {
+    // 1. Persisted prior_r171_stop_locked cannot be downgraded to softStopOnly or unlocked by Captain read_only_review <HEAD>
+    const fxLock = buildTwoRoundBranch('ro-r171-hard-lock');
+    const sumLock = readBranchRoundSummary(fxLock.repo, fxLock.env)!;
+    const convLockPath = convergenceStatePath(fxLock.env, sumLock.slug, sumLock.branch);
+    fs.mkdirSync(path.dirname(convLockPath), { recursive: true });
+    fs.writeFileSync(convLockPath, JSON.stringify({
+      lineage: { prior_r171_stop_locked: true },
+    }) + '\n');
+    const gateBefore = evaluateDispatchGate(fxLock.repo, fxLock.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+    })!;
+    expect(gateBefore.allowed).toBe(false);
+    expect(gateBefore.softStopOnly).toBeUndefined();
+    expect(gateBefore.reason).toContain('prior_r171_stop_locked');
+    expect(gateBefore.reason).toContain('stop_retroactive_unlock_forbidden');
+    recordCapRefusal(fxLock.repo, fxLock.env, {
+      reason: gateBefore.reason, softStopOnly: gateBefore.softStopOnly === true, base: 'main',
+    });
+    const locLock = branchRoundsPath(fxLock.repo, fxLock.env, sumLock.branch);
+    const persistedLedger = JSON.parse(fs.readFileSync(locLock.file, 'utf8'));
+    expect(persistedLedger.stops.at(-1)?.soft_stop_refusal).toBeUndefined();
+    // Explicit Captain read_only_review <HEAD> approval still cannot unlock prior_r171_stop_locked
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', 'Attempt unlock', '--scope', `read_only_review ${fxLock.h3.head}`,
+      '--words', 'Approve read-only', '--by', 'Captain', '--outcome', 'approved',
+    ], fxLock.repo, fxLock.env).status).toBe(0);
+    const gateAfter = evaluateDispatchGate(fxLock.repo, fxLock.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+    })!;
+    expect(gateAfter.allowed).toBe(false);
+    expect(gateAfter.reason).toContain('prior_r171_stop_locked');
+
+    // 2. Mixed external prior rounds + standalone review-log voice row never self-authorize read_only_review
+    const fxMix = buildTwoRoundBranch('ro-mixed-ext-voice');
+    const locMix = branchRoundsPath(fxMix.repo, fxMix.env, fxMix.branch);
+    const mixSum = readBranchRoundSummary(fxMix.repo, fxMix.env)!;
+    // Reduce to 1 local clean round + 1 standalone voice row in review-log
+    const origRows = fs.readFileSync(locMix.reviewLog, 'utf8').trim().split('\n');
+    fs.writeFileSync(locMix.reviewLog, origRows[0] + '\n' + JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+      issues_found: 0, critical: 0, informational: 0, completed: true, converged: true,
+      commit: fxMix.h1.head.slice(0, 7), commit_full: fxMix.h1.head, tree: fxMix.h1.tree, findings: [],
+    }) + '\n');
+    // 2a. External prior rounds passed via --prior-rounds/--prior-full flags
+    const gateFlagExt = evaluateDispatchGate(fxMix.repo, fxMix.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+      priorRounds: 1, priorFull: 1, pass: 1, last: 'full',
+    })!;
+    expect(gateFlagExt.allowed).toBe(false);
+    // 2b. External prior rounds persisted on ledger
+    fs.mkdirSync(path.dirname(locMix.file), { recursive: true });
+    fs.writeFileSync(locMix.file, JSON.stringify({
+      v: 1, branch: mixSum.branch, slug: mixSum.slug, updated_at: new Date().toISOString(),
+      rounds: [], stops: [], external_prior_rounds: 1, external_prior_full: 1,
+    }, null, 2) + '\n');
+    const gateLedExt = evaluateDispatchGate(fxMix.repo, fxMix.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+    })!;
+    expect(gateLedExt.allowed).toBe(false);
+    // 2c. Positive control: removing external_prior_rounds with 2 local rounds + standalone voice row still self-verifies
+    const fxPos = buildTwoRoundBranch('ro-local-plus-voice');
+    const locPos = branchRoundsPath(fxPos.repo, fxPos.env, fxPos.branch);
+    fs.appendFileSync(locPos.reviewLog, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+      issues_found: 0, critical: 0, informational: 0, completed: true, converged: true,
+      commit: fxPos.h2.head.slice(0, 7), commit_full: fxPos.h2.head, tree: fxPos.h2.tree, findings: [],
+    }) + '\n');
+    const gatePos = evaluateDispatchGate(fxPos.repo, fxPos.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+    })!;
+    expect(gatePos.allowed).toBe(true);
+    expect(gatePos.mode).toBe('read-only-verify');
   }, 60_000);
 });

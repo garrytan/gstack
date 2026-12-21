@@ -567,6 +567,7 @@ function checkActiveConvergenceCeilings(
   effectiveRound: number,
   nowMs: number,
   extraRecords?: readonly ShadowBranchRound[],
+  allowBestEffortUncappedCost = false,
 ): string | null {
   const val = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (val && !val.ok) return `invalid persisted convergence state (${val.reason}); halting active convergence round`;
@@ -614,9 +615,8 @@ function checkActiveConvergenceCeilings(
       ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
       : "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
   }
-  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
-  if (costPolicy.maxCostUsd !== null) {
-    let envCost = 0;
+  let envCost = 0;
+  if (costPolicy.maxCostUsd !== null || !allowBestEffortUncappedCost) {
     for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
       const raw = env[k];
       if (raw === undefined || raw.trim() === "") continue;
@@ -624,6 +624,9 @@ function checkActiveConvergenceCeilings(
       if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
       if (n > envCost) envCost = n;
     }
+  }
+  const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
+  if (costPolicy.maxCostUsd !== null) {
     const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0) + cRev;
     const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0) + cImpl;
     const totalCost = Math.max(envCost, dedupPredCost + curRev + curImpl, predListCost);
@@ -657,7 +660,7 @@ export function checkExplicitConvergenceCeilings(
   if (persisted.active) return persisted.reason ?? "persisted_rollback_active";
   const predRb = findPredecessorPersistedRollback(env, summary, nowMs);
   if (predRb) return `predecessor ${predRb}`;
-  return checkActiveConvergenceCeilings(env, summary, persisted.state, Math.max(summary.rounds, LEGACY_FIXED_ROUND_CAP), nowMs);
+  return checkActiveConvergenceCeilings(env, summary, persisted.state, Math.max(summary.rounds, LEGACY_FIXED_ROUND_CAP), nowMs, undefined, true);
 }
 
 export function checkActiveConvergenceGuard(

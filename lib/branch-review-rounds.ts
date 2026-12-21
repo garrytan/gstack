@@ -97,7 +97,7 @@ export interface ExactRevisionEvidence {
 export interface BranchRoundSummary {
   branch: string; slug: string; file: string; review_log: string; revision: ExactRevision;
   cap: number; rounds: number; full: number; scoped: number; runs: number;
-  external_prior_rounds?: number; external_prior_full?: number; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
+  external_prior_rounds?: number; external_prior_full?: number; has_external_rounds?: boolean; external_prior_stop_locked?: true; external_prior_hard_stop_locked?: boolean;
   records: BranchReviewRound[]; stops: BranchRoundStop[];
   preserved_evidence: string[]; unresolved_blockers: string[];
   gate_blocker_ids?: string[];
@@ -1050,10 +1050,24 @@ function checkPersistedConvergenceRefusal(env: Env, summary: BranchRoundSummary)
     if (persisted.state) {
       const val = validatePersistedConvergenceState(persisted.state, Date.now());
       if (!val.ok) return 'convergence fail-closed: persisted convergence state invalid';
-      if (val.data.priorStopLocked) return 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+      if (val.data.priorStopLocked) return 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)';
     }
   }
   return null;
+}
+
+function hasPersistedPriorStopLock(env: Env, summary: BranchRoundSummary): boolean {
+  const checkBranches = summary.task_continuity?.predecessor_branch && summary.task_continuity.predecessor_branch !== summary.branch
+    ? [summary.branch, summary.task_continuity.predecessor_branch]
+    : [summary.branch];
+  for (const checkBranch of checkBranches) {
+    const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
+    if (persisted.state) {
+      const val = validatePersistedConvergenceState(persisted.state, Date.now());
+      if (val.ok && val.data.priorStopLocked) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -1082,6 +1096,9 @@ function evaluateReadOnlyReviewAuth(
   }
   if (rejAtHead.rejectedAtHead) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review for this HEAD', suppressHint: true };
+  }
+  if (hasPersistedPriorStopLock(env, summary)) {
+    return { ok: false, refusalReason: 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)', suppressHint: true };
   }
   const explicit = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
   if (explicit) return { ok: true, auth: { kind: 'approved', ...explicit } };
@@ -1138,6 +1155,11 @@ function evaluateReadOnlyReviewAuth(
     if (hasAnyReadOnlyRound) return { ok: false };
   }
   const carriedIds = new Set(summary.carried_record_ids ?? []);
+  if (
+    summary.has_external_rounds
+    || (summary.external_prior_rounds ?? 0) > 0
+    || (summary.task_continuity?.carried_history?.external_prior_rounds ?? 0) > 0
+  ) return { ok: false };
   const nonReadOnlyAuthCount = authRecs.filter(r => !r.read_only).length;
   if (summary.rounds > nonReadOnlyAuthCount) return { ok: false };
   const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range && !carriedIds.has(r.id));
@@ -1824,6 +1846,7 @@ export function readBranchRoundSummary(
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds: effRounds, full: effFull, scoped: effScoped, runs: runIds.size || (effRecords.some(r => isAuthoritativeForChannel(r, env)) ? 1 : 0),
     external_prior_rounds: effExtR, external_prior_full: effExtF,
+    ...(effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0 || flagPriorR > 0 || flagPriorF > 0 || (opts.includeRunPasses === true && (fromHistR > localUniqueFixRecords.length || fromHistF > localUniqueFixRecords.filter(r => r.round_kind === 'full').length)) || (prh?.rounds ?? 0) > ((carried ? carried.rounds : 0) + localUniqueFixRecords.length) ? { has_external_rounds: true } : {}),
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
@@ -2554,10 +2577,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   const hardExternalStop = isExternalStopLocked(summary, ledger, opts, true, env);
   const hardLocalStop = summary.stops.findLast(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env));
-  if (hardExternalStop || hardLocalStop) {
+  const hardPersistedStop = hasPersistedPriorStopLock(env, summary);
+  if (hardExternalStop || hardLocalStop || hardPersistedStop) {
     const why = hardExternalStop
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
-      : `prior permanent stop lock (${hardLocalStop!.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`;
+      : hardLocalStop
+        ? `prior permanent stop lock (${hardLocalStop.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`
+        : 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)';
     const lines = formatCapEscalation(summary, why, env);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
