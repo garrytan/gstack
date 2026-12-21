@@ -15,7 +15,7 @@ import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, reviewFreshness, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { isOpenFindingEntry, isVerifiedCleanPassRow } from '../lib/review-clean-row-dedupe';
 import { stopReviewLoop } from '../lib/pr-review-history';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { isBlocking as scopeIsBlocking, summarizeReviewLoop } from '../lib/review-scope';
 import {
   classifyFindingState,
   findingBlocks,
@@ -24,9 +24,11 @@ import {
   isAuthorizedNonBlockingNote,
   isCatastrophicOrOneWayFinding,
   isEnforcedGateFinding,
+  isNonBlockingBelowFloor,
   isOpenFinding,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
+  resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
 } from '../lib/review-finding-state';
@@ -72,6 +74,11 @@ describe('single-owner review policy helper ratchet', () => {
     const scopeSrc = read('lib/review-scope.ts');
     expect(scopeSrc).not.toContain('const rowBlocks =');
     expect(scopeSrc).not.toContain('!s.enforcedGate');
+    expect(scopeSrc).not.toMatch(/!statesNoBlock\(finding\)/);
+    expect(scopeSrc).toContain('isProtectedBlocker(finding)');
+    const rfsSrc = read('lib/review-finding-state.ts');
+    expect(rfsSrc).not.toMatch(/stated\?\.blocks/);
+    expect(rfsSrc).toContain('const isBlocking = findingBlocks(item);');
     const receiptSrc = read('bin/gstack-ship-receipt');
     expect(receiptSrc).toContain('foldAuthoritativeReviewLogBlockers(');
 
@@ -388,9 +395,71 @@ describe('single-owner review policy helper ratchet', () => {
       }
       if (tc.expectLoopBlocks !== undefined) {
         expect(findingBlocks(f), tc.label + ': findingBlocks').toBe(tc.expectLoopBlocks);
+        expect(resolveFindingBlockingAndSeverity(f).isBlocking, tc.label + ': resolveFindingBlockingAndSeverity.isBlocking').toBe(tc.expectLoopBlocks);
+        expect(scopeIsBlocking(f), tc.label + ': review-scope.isBlocking').toBe(tc.expectLoopBlocks);
         const loop = stopReviewLoop([row], '2026-12-20T00:00:00.000Z');
         expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(tc.expectLoopBlocks ? 1 : 0);
       }
+    }
+
+    // Unified single-row blocking authority across all 4 disposition categories (openness stays decoupled from blocking)
+    const unifiedCases: Array<{ label: string; finding: Record<string, unknown>; expectBlocks: boolean; expectOpen: boolean; expectVisibleNote: boolean; expectBelowFloor?: boolean }> = [
+      // Category 1: ordinary, explicitly authorized nonblocking notes
+      { label: 'cat1: authorized nonblocking CRITICAL note with reviewer prose Blocks:no', finding: { fingerprint: 'src/app.ts:50:logic', path: 'src/app.ts', line: 50, severity: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'noted' }, expectBlocks: false, expectOpen: false, expectVisibleNote: true, expectBelowFloor: true },
+      { label: 'cat1: authorized nonblocking CRITICAL note without stated field', finding: { fingerprint: 'src/app.ts:51:logic', path: 'src/app.ts', line: 51, severity: 'CRITICAL', blocking: false, action: 'noted' }, expectBlocks: false, expectOpen: false, expectVisibleNote: true, expectBelowFloor: true },
+      // Category 2: ordinary below-floor unresolved findings (open & visible without blocking)
+      { label: 'cat2: open MEDIUM finding without blocking flag remains open but non-blocking', finding: { fingerprint: 'src/app.ts:52:logic', path: 'src/app.ts', line: 52, severity: 'MEDIUM', action: 'open' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: open HIGH finding without blocking flag remains open but non-blocking', finding: { fingerprint: 'src/app.ts:53:logic', path: 'src/app.ts', line: 53, severity: 'HIGH', action: 'open' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: open LOW finding without blocking flag remains open but non-blocking', finding: { fingerprint: 'src/app.ts:54:logic', path: 'src/app.ts', line: 54, severity: 'LOW', action: 'open' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: severity_tier MEDIUM noted finding is below floor', finding: { fingerprint: 'src/app.ts:54:tier-med', path: 'src/app.ts', line: 54, severity_tier: 'MEDIUM', action: 'noted' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: recognized below-floor INVESTIGATE noted finding resolves advisory non-blocking', finding: { fingerprint: 'src/app.ts:71:logic', path: 'src/app.ts', line: 71, severity: 'INVESTIGATE', action: 'noted' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: FIXABLE with blocking:false deferred resolves advisory non-blocking', finding: { fingerprint: 'src/app.ts:72:logic', path: 'src/app.ts', line: 72, severity: 'FIXABLE', blocking: false, action: 'deferred' }, expectBlocks: false, expectOpen: false, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: unrated blocking:false deferred finding stays below floor and closed', finding: { fingerprint: 'src/app.ts:73:nb', path: 'src/app.ts', line: 73, blocking: false, action: 'deferred' }, expectBlocks: false, expectOpen: false, expectVisibleNote: false, expectBelowFloor: true },
+      { label: 'cat2: unrated noted finding stays non-blocking while remaining open', finding: { fingerprint: 'src/app.ts:74:noted', path: 'src/app.ts', line: 74, action: 'noted' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat2: unrated fixed finding stays non-blocking and closed', finding: { fingerprint: 'src/app.ts:75:fixed', path: 'src/app.ts', line: 75, action: 'fixed' }, expectBlocks: false, expectOpen: false, expectVisibleNote: false, expectBelowFloor: false },
+      // Category 3: protected blockers (one_way, gate, explicit blocking:true, reopened, regression) ignoring Blocks:no
+      { label: 'cat3: protected one_way data-loss CRITICAL with reviewer prose Blocks:no hard-blocks', finding: { fingerprint: 'src/db.ts:55:data-loss', path: 'src/db.ts', line: 55, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: protected one_way data-loss CRITICAL with Blocks:no + blocking:false + noted hard-blocks', finding: { fingerprint: 'src/db.ts:56:data-loss', path: 'src/db.ts', line: 56, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' }, blocking: false, action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: protected one_way HIGH marked advisory with prose Blocks:no hard-blocks', finding: { fingerprint: 'src/db.ts:56:oneway-adv', path: 'src/db.ts', line: 56, severity: 'HIGH', one_way: true, advisory: true, category: 'schema', stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: gate-tagged LOW finding with reviewer prose Blocks:no hard-blocks', finding: { fingerprint: 'src/app.ts:57:gate', path: 'src/app.ts', line: 57, severity: 'LOW', gate: 'RH-15', gate_id: 'g-57', stated: { blocks: 'no' }, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: gate-integrity category LOW finding hard-blocks via isProtectedBlocker', finding: { fingerprint: 'src/app.ts:57:gate-cat', path: 'src/app.ts', line: 57, severity: 'LOW', category: 'gate-integrity', stated: { blocks: 'no' }, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: explicit blocking:true MEDIUM finding hard-blocks', finding: { fingerprint: 'src/app.ts:58:logic', path: 'src/app.ts', line: 58, severity: 'MEDIUM', blocking: true, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: reopened LOW finding with reviewer prose Blocks:no hard-blocks', finding: { fingerprint: 'src/app.ts:59:logic', path: 'src/app.ts', line: 59, severity: 'LOW', reopened: true, stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: regression MEDIUM finding with reviewer prose Blocks:no hard-blocks', finding: { fingerprint: 'src/app.ts:60:logic', path: 'src/app.ts', line: 60, severity: 'MEDIUM', is_regression: true, stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      // Category 4: unauthorized CRITICAL Blocks:no, missing/contradictory disposition, unrecognized/prototype severities, rank-4 severity_tier
+      { label: 'cat4: bare CRITICAL with unilateral prose Blocks:no (no authorization) blocks', finding: { fingerprint: 'src/app.ts:61:logic', path: 'src/app.ts', line: 61, severity: 'CRITICAL', stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: open CRITICAL with unilateral prose Blocks:no blocks', finding: { fingerprint: 'src/app.ts:62:logic', path: 'src/app.ts', line: 62, severity: 'CRITICAL', stated: { blocks: 'no' }, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: in-diff deferred CRITICAL with blocking:false and prose Blocks:no blocks', finding: { fingerprint: 'src/app.ts:63:logic', path: 'src/app.ts', line: 63, severity: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: HIGH severity with CRITICAL severity_tier fails closed on below-floor and blocking', finding: { fingerprint: 'src/app.ts:63:tier-crit', path: 'src/app.ts', line: 63, severity: 'HIGH', severity_tier: 'CRITICAL', blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: INFORMATIONAL skipped with CRITICAL severity_tier is not an authorized note', finding: { fingerprint: 'src/app.ts:63:info-tier-crit', path: 'src/app.ts', line: 63, severity: 'INFORMATIONAL', severity_tier: 'CRITICAL', action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unclassified open finding omitting severity and blocking fails closed', finding: { fingerprint: 'src/app.ts:64:logic', path: 'src/app.ts', line: 64, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: open finding omitting severity even with blocking:false fails closed', finding: { fingerprint: 'src/app.ts:65:logic', path: 'src/app.ts', line: 65, blocking: false, action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unrecognized severity open finding fails closed', finding: { fingerprint: 'src/app.ts:66:logic', path: 'src/app.ts', line: 66, severity: 'urgent', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: null-severity blocking:false deferred finding fails closed across every consumer', finding: { fingerprint: 'src/app.ts:67:null-sev', path: 'src/app.ts', line: 67, severity: null, blocking: false, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unrated blocking:false unresolved status finding fails closed', finding: { fingerprint: 'src/app.ts:67:unres', path: 'src/app.ts', line: 67, blocking: false, status: 'unresolved' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated blocking:false bare action:kept finding fails closed', finding: { fingerprint: 'src/app.ts:67:kept-nb', path: 'src/app.ts', line: 67, blocking: false, action: 'kept' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated bare action:kept finding without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:67:kept', path: 'src/app.ts', line: 67, action: 'kept' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated blocking:false action:skipped finding fails closed', finding: { fingerprint: 'src/app.ts:67:skip-nb', path: 'src/app.ts', line: 67, blocking: false, action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated action:skipped finding without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:67:skip', path: 'src/app.ts', line: 67, action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated non-closed status:pending finding fails closed', finding: { fingerprint: 'src/app.ts:67:pending', path: 'src/app.ts', line: 67, blocking: false, status: 'pending' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false },
+      { label: 'cat4: unrated action:deferred without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:67:def', path: 'src/app.ts', line: 67, action: 'deferred' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: prototype-key severity constructor fails closed instead of hitting Object.prototype', finding: { fingerprint: 'src/app.ts:68:logic', path: 'src/app.ts', line: 68, severity: 'constructor', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: prototype-key severity __proto__ fails closed instead of hitting Object.prototype', finding: { fingerprint: 'src/app.ts:69:logic', path: 'src/app.ts', line: 69, severity: '__proto__', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unclassified FIXABLE open finding without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:70:logic', path: 'src/app.ts', line: 70, severity: 'FIXABLE', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+    ];
+    for (const tc of unifiedCases) {
+      const f = tc.finding;
+      const blocks = findingBlocks(f);
+      expect(blocks, tc.label + ': findingBlocks').toBe(tc.expectBlocks);
+      expect(resolveFindingBlockingAndSeverity(f).isBlocking, tc.label + ': resolveFindingBlockingAndSeverity.isBlocking').toBe(blocks);
+      expect(scopeIsBlocking(f), tc.label + ': review-scope.isBlocking').toBe(blocks);
+      expect(isOpenFinding(f), tc.label + ': isOpenFinding').toBe(tc.expectOpen);
+      expect(isAuthorizedNonBlockingNote(f), tc.label + ': isAuthorizedNonBlockingNote').toBe(tc.expectVisibleNote);
+      if (tc.expectBelowFloor !== undefined) {
+        expect(isNonBlockingBelowFloor(f), tc.label + ': isNonBlockingBelowFloor').toBe(tc.expectBelowFloor);
+      }
+      const loop = stopReviewLoop([cleanRow(f)], '2026-12-20T00:00:00.000Z');
+      expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(blocks ? 1 : 0);
     }
   });
 

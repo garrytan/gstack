@@ -316,9 +316,10 @@ describe('prReviewHistory', () => {
         { fingerprint: 'a.ts:2:crit-no', severity: 'CRITICAL', stated: { blocks: 'no' }, action: 'noted' },
         { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', blocking: false, action: 'noted' },
         { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', action: 'noted' },
+        { fingerprint: 'a.ts:4:crit-no-auth', severity: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'noted' },
       ],
     };
-    expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 1, noted: 2 });
+    expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 2, noted: 3 });
   });
 
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {

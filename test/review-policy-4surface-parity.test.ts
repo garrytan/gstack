@@ -837,4 +837,115 @@ describe('Both-outcomes workflow proof: hard-block vs ship-with-known-issues + v
     expect(receipt2).toBeTruthy();
     expect(receipt2!.review_loop).toMatchObject({ passes: 1 });
   }, 60_000);
+
+  const classifyInRepo = (p: ParityRepo, finding: Record<string, unknown>, pass = 1) => {
+    const f = path.join(p.repo.root, `classify-p${pass}.json`);
+    fs.writeFileSync(f, JSON.stringify([finding]));
+    const args = ['classify', '--base', 'main', '--pass', String(pass), '--policy', 'frozen', '--findings', f, '--json'];
+    if (pass > 1) args.push('--range-base', p.c1);
+    const res = runBin(p.repo, 'gstack-review-scope', args);
+    expect(res.status, res.err).toBe(EXIT.ok);
+    return JSON.parse(res.out).findings[0] as { blocking: boolean; scope: string };
+  };
+
+  test('Unified blocking parity (Category 1): authorized nonblocking notes stay visible without blocking across classify, review-read, plan, summary, and receipt', () => {
+    for (const [label, finding] of [
+      ['authorized nonblocking CRITICAL note', { fingerprint: 'src/app.ts:1:cat1-note', path: 'src/app.ts', line: 1, severity: 'CRITICAL', category: 'logic', blocking: false, action: 'noted', raised_by: 'specialist' }],
+      ['authorized nonblocking CRITICAL note with stated Blocks:no', { fingerprint: 'src/app.ts:1:cat1-note-stated', path: 'src/app.ts', line: 1, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, blocking: false, action: 'noted', raised_by: 'specialist' }],
+    ] as const) {
+      const p = setupRepo('unified-cat1-');
+      expect(classifyInRepo(p, finding, 1), label + ': classify p1').toMatchObject({ blocking: false, scope: 'note' });
+      const st1 = runBin(p.repo, 'gstack-review-log', ['--start', 'review']);
+      expect(st1.status, st1.err).toBe(EXIT.ok);
+      const lg1 = runBin(p.repo, 'gstack-review-log', [
+        JSON.stringify({ skill: 'review', via: 'ship', pass: 1, status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: true, review_scope: 'frozen', timestamp: TS1, findings: [finding] }),
+        '--finish', st1.out.trim(),
+      ]);
+      expect(lg1.status, lg1.err).toBe(EXIT.ok);
+      const readRow = JSON.parse(runBin(p.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+      expect(readRow.review_freshness?.status, label + ': review-read').toBe('CURRENT');
+      expect(readRow.nonblocking_notes, label + ': visible nonblocking_notes').toContain(`${finding.fingerprint} (CRITICAL, noted)`);
+      const r = runFourSurfaces(p);
+      expect(r.planNoRangeJson.next.step, label + ': plan').toBe('done');
+      expect(r.scopeJson, label + ': scope summary').toMatchObject({ blocking_found: 0, noted: 1 });
+      expect(r.scopeJson?.open, label + ': scope open').toBeUndefined();
+      expect(r.writeReal.status, label + ': receipt write').toBe(EXIT.ok);
+      expect(r.summaryAfterStop?.stops.at(-1)?.unresolved_blockers ?? [], label + ': stop blockers').toEqual([]);
+    }
+  }, 60_000);
+
+  test('Unified blocking parity (Category 2): ordinary unresolved findings remain visible/open without blocking shipment across all CLI commands', () => {
+    for (const sev of ['MEDIUM', 'HIGH'] as const) {
+      const p = setupRepo(`unified-cat2-${sev.toLowerCase()}-`);
+      const fp = `src/app.ts:1:cat2-${sev.toLowerCase()}`;
+      const finding = { fingerprint: fp, path: 'src/app.ts', line: 1, severity: sev, category: 'logic', action: 'open', summary: 'Bounded reversible open finding' };
+      expect(classifyInRepo(p, finding, 2), sev + ': classify p2').toMatchObject({ blocking: false, scope: 'note' });
+      writeLog(p, [makeReviewRow(p, { status: 'issues_found', issues_found: 1, findings: [finding] })]);
+      const readRow = JSON.parse(runBin(p.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+      expect(readRow.findings.some((f: any) => f.fingerprint === fp && f.action === 'open'), sev + ': stays visible open').toBe(true);
+      const r = runFourSurfaces(p);
+      expect(r.planNoRangeJson.next.step, sev + ': plan does not block').toBe('done');
+      expect(r.scopeJson, sev + ': scope summary').toMatchObject({ blocking_found: 0 });
+      expect(r.scopeJson?.open, sev + ': scope open').toBeUndefined();
+      expect(r.writeReal.status, sev + ': receipt write succeeds').toBe(EXIT.ok);
+      expect(r.summaryAfterStop?.stops.at(-1)?.unresolved_blockers ?? [], sev + ': stop blockers').toEqual([]);
+    }
+  }, 60_000);
+
+  test('Unified blocking parity (Category 3): protected blockers, regressions, and reopened findings hard-block across classify and all 4 CLI surfaces even with Blocks:no', () => {
+    const cases: Array<{ label: string; fp: string; finding: Record<string, unknown> }> = [
+      { label: 'one_way data-loss CRITICAL with prose Blocks:no', fp: 'src/app.ts:1:cat3-oneway', finding: { fingerprint: 'src/app.ts:1:cat3-oneway', path: 'src/app.ts', line: 1, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' }, action: 'open' } },
+      { label: 'gate-tagged LOW with prose Blocks:no', fp: 'src/app.ts:1:cat3-gate', finding: { fingerprint: 'src/app.ts:1:cat3-gate', path: 'src/app.ts', line: 1, severity: 'LOW', gate: 'RH-15', gate_id: 'g-cat3', stated: { blocks: 'no' }, action: 'open' } },
+      { label: 'reopened LOW with prose Blocks:no', fp: 'src/app.ts:1:cat3-reopen', finding: { fingerprint: 'src/app.ts:1:cat3-reopen', path: 'src/app.ts', line: 1, severity: 'LOW', reopened: true, stated: { blocks: 'no' } } },
+      { label: 'regression MEDIUM with prose Blocks:no', fp: 'src/app.ts:1:cat3-reg', finding: { fingerprint: 'src/app.ts:1:cat3-reg', path: 'src/app.ts', line: 1, severity: 'MEDIUM', is_regression: true, stated: { blocks: 'no' } } },
+    ];
+    for (const tc of cases) {
+      const p = setupRepo('unified-cat3-');
+      expect(classifyInRepo(p, tc.finding, 1), tc.label + ': classify p1').toMatchObject({ blocking: true, scope: 'fix' });
+      expect(classifyInRepo(p, tc.finding, 2), tc.label + ': classify p2').toMatchObject({ blocking: true, scope: 'fix' });
+      writeLog(p, [makeReviewRow(p, { status: 'issues_found', issues_found: 1, findings: [tc.finding] })]);
+      const readRow = JSON.parse(runBin(p.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+      expect(readRow.review_freshness?.status, tc.label + ': review-read').toBe('UNVERIFIED');
+      const r = runFourSurfaces(p);
+      expect(r.planNoRangeJson.next.step, tc.label + ': plan').toBe('stop');
+      expect(r.planNoRangeJson.next.reason, tc.label + ': plan reason').toContain('OPEN_BLOCKERS_REMAIN');
+      expect(r.scopeJson?.blocking_found, tc.label + ': scope blocking_found').toBeGreaterThanOrEqual(1);
+      const openIds = (r.scopeJson?.open ?? []).map((x: any) => (typeof x === 'string' ? x : x.fingerprint ?? x.id));
+      expect(openIds, tc.label + ': scope open[]').toContain(tc.fp);
+      expect(r.writeReal.status, tc.label + ': receipt write real').toBe(EXIT.refused);
+      expect(r.writeForged.status, tc.label + ': receipt write forged').toBe(EXIT.refused);
+      expect(r.writeForged.err, tc.label + ': RECEIPT_BLOCKER_OPEN').toContain('RECEIPT_BLOCKER_OPEN');
+      expect(r.summaryAfterStop?.stops.at(-1)?.unresolved_blockers, tc.label + ': stop blockers').toContain(tc.fp);
+    }
+  }, 90_000);
+
+  test('Unified blocking parity (Category 4): missing or contradictory disposition evidence agrees across classify and all 4 CLI surfaces', () => {
+    const cases: Array<{ label: string; fp: string; finding: Record<string, unknown>; checkOpenInSummary: boolean }> = [
+      { label: 'bare CRITICAL with unilateral prose Blocks:no (no authorization)', fp: 'src/app.ts:1:cat4-bare', finding: { fingerprint: 'src/app.ts:1:cat4-bare', path: 'src/app.ts', line: 1, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' } }, checkOpenInSummary: false },
+      { label: 'open CRITICAL with unilateral prose Blocks:no', fp: 'src/app.ts:1:cat4-open', finding: { fingerprint: 'src/app.ts:1:cat4-open', path: 'src/app.ts', line: 1, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, action: 'open' }, checkOpenInSummary: true },
+      { label: 'in-diff deferred CRITICAL with blocking:false and prose Blocks:no', fp: 'src/app.ts:1:cat4-def', finding: { fingerprint: 'src/app.ts:1:cat4-def', path: 'src/app.ts', line: 1, severity: 'CRITICAL', category: 'logic', stated: { blocks: 'no' }, blocking: false, action: 'deferred' }, checkOpenInSummary: true },
+    ];
+    for (const tc of cases) {
+      const p = setupRepo('unified-cat4-');
+      expect(classifyInRepo(p, tc.finding, 1), tc.label + ': classify p1').toMatchObject({ blocking: true, scope: 'fix' });
+      expect(classifyInRepo(p, tc.finding, 2), tc.label + ': classify p2').toMatchObject({ blocking: true, scope: 'fix' });
+      writeLog(p, [makeReviewRow(p, { status: 'issues_found', issues_found: 1, findings: [tc.finding] })]);
+      const readRow = JSON.parse(runBin(p.repo, 'gstack-review-read', []).out.split('---CONFIG---')[0]!.trim().split('\n').at(-1)!);
+      expect(readRow.review_freshness?.status, tc.label + ': review-read').toBe('UNVERIFIED');
+      const r = runFourSurfaces(p);
+      expect(r.planNoRangeJson.next.step, tc.label + ': plan').toBe('stop');
+      expect(r.planNoRangeJson.next.reason, tc.label + ': plan reason').toContain('OPEN_BLOCKERS_REMAIN');
+      expect(r.scopeJson?.blocking_found, tc.label + ': scope blocking_found').toBeGreaterThanOrEqual(1);
+      if (tc.checkOpenInSummary) {
+        const openIds = (r.scopeJson?.open ?? []).map((x: any) => (typeof x === 'string' ? x : x.fingerprint ?? x.id));
+        expect(openIds, tc.label + ': scope open[]').toContain(tc.fp);
+      } else {
+        expect(r.scopeJson?.unrecorded, tc.label + ': scope unrecorded').toBeGreaterThanOrEqual(1);
+      }
+      expect(r.writeReal.status, tc.label + ': receipt write real').toBe(EXIT.refused);
+      expect(r.writeForged.status, tc.label + ': receipt write forged').toBe(EXIT.refused);
+      expect(r.writeForged.err, tc.label + ': RECEIPT_BLOCKER_OPEN').toContain('RECEIPT_BLOCKER_OPEN');
+      expect(r.summaryAfterStop?.stops.at(-1)?.unresolved_blockers, tc.label + ': stop blockers').toContain(tc.fp);
+    }
+  }, 90_000);
 });

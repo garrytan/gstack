@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import { SPECIALISTS } from './review-depth';
 import { collapseVerifiedCleanPassRowsInPlace } from './review-exact-head-clearing';
-import { classifyFindingState, findingBlocks, isEnforcedGateFinding, isGateFinding, isReopenedFinding } from './review-finding-state';
+import { classifyFindingState, findingBlocks, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isGateFinding, isProtectedBlocker } from './review-finding-state';
 import { quarantinedIds, rank, readLedger, roleOf, type LedgerBlocker } from './review-ledger';
 import { holdsVoicesFindings, isWellFormedBareLedgerId, parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import { isSecurityFinding, opaqueFindingId, REDACTED_REASON } from './security-findings';
@@ -61,7 +61,7 @@ export type ScopeAction = 'fix' | 'defer' | 'note';
 export interface ScopeFinding {
   fingerprint?: string; path?: string; line?: number; severity?: string; category?: string; summary?: string;
   problem?: string; fix?: string; specialist?: string; advisory?: boolean; test_stub?: string;
-  /** The severity and Blocks the reviewer's own text stated, from its merged.jsonl line (GST-766); `Blocks: no` keeps a CRITICAL below the floor (GST-1031). */
+  /** The severity and Blocks the reviewer's own text stated, from its merged.jsonl line; unilateral prose never replaces explicit nonblocking release authorization. */
   stated?: { severity?: string; blocks?: string };
   /** The changed line that causes a defect reported elsewhere (a broken caller, a consumer of a removed export); the locus follows it. */
   cause?: { path?: string; line?: number };
@@ -131,14 +131,16 @@ export function kindOf(finding: ScopeFinding, diffHunks?: HunkMap): Kind {
 }
 
 /**
- * The blocking floor: a CRITICAL defect (a test that would fail, a production
- * break, a security or data-loss defect) its reviewer did not mark `Blocks: no`
- * (GST-1031). Advisories, test gaps, wording and INFORMATIONAL items are below
- * it and never trigger another pass.
+ * Authoritative single-row blocking check for scope classification, delegated to
+ * lib/review-finding-state.ts: protected blockers (gate, catastrophic/one-way,
+ * reopened/regression, explicit blocking:true) always block; ordinary advisories
+ * and test gaps stay below the floor; defects follow findingBlocks().
  */
 export const statesNoBlock = (f: Record<string, any>) => String(f.stated?.blocks ?? '').toLowerCase() === 'no';
 export function isBlocking(finding: ScopeFinding, kind = kindOf(finding)): boolean {
-  return kind === 'defect' && String(finding.severity ?? '').toUpperCase() === 'CRITICAL' && !statesNoBlock(finding);
+  if (isProtectedBlocker(finding)) return true;
+  if (kind !== 'defect') return false;
+  return findingBlocks(finding);
 }
 
 export interface ScopeInput { policy: ReviewScopePolicy; pass: number; diffHunks: HunkMap; rangeHunks: HunkMap | null; context?: number }
@@ -157,7 +159,7 @@ export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInp
     const blocking = isBlocking(finding, kind);
     const raised = raisedBy(finding);
     const placed = typeof finding.path === 'string' || fingerprintPath(finding.fingerprint) !== undefined;
-    const noteOnly = kind === 'advisory' || (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) || (!blocking && isOptionalNitCategory(finding.category));
+    const noteOnly = !blocking && (kind === 'advisory' || isAuthorizedNonBlockingNote(finding) || (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) || isOptionalNitCategory(finding.category));
     let scope: ScopeAction;
     if (input.policy === 'all') scope = 'fix';
     else if (noteOnly) scope = 'note';

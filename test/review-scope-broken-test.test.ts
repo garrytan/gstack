@@ -25,7 +25,8 @@ describe('HARN-92: a CRITICAL testing finding on a test the diff breaks', () => 
     expect(kindOf(HARN_92, {})).toBe('defect');
     expect(isBlocking(HARN_92, kindOf(HARN_92, {}))).toBe(true);
     for (const pass of [1, 2]) expect(shape(scopeFindings([HARN_92], { policy: 'frozen', pass, diffHunks: diff, rangeHunks: range })[0]!)).toEqual({ locus: 'outside', kind: 'defect', blocking: true, scope: 'fix' });
-    expect(scopeFindings([{ ...HARN_92, stated: { blocks: 'no' } }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range })[0]!.scope).toBe('note');
+    expect(scopeFindings([{ ...HARN_92, stated: { blocks: 'no' } }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range })[0]!).toMatchObject({ blocking: true, scope: 'fix' });
+    expect(scopeFindings([{ ...HARN_92, stated: { blocks: 'no' }, blocking: false, action: 'noted' }], { policy: 'frozen', pass: 2, diffHunks: diff, rangeHunks: range })[0]!).toMatchObject({ blocking: false, scope: 'note' });
     expect(kindOf({ ...HARN_92, path: undefined, fingerprint: 'test/a.test.ts:9:testing' }, {})).toBe('defect');
     const caused = { ...HARN_92, cause: { path: 'src/export.ts', line: 12 } };
     for (const pass of [1, 2]) expect(shape(scopeFindings([caused], { policy: 'frozen', pass, diffHunks: diff, rangeHunks: range })[0]!)).toMatchObject({ kind: 'defect', blocking: true, scope: 'fix' });
