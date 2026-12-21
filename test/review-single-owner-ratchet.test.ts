@@ -14,6 +14,8 @@ import { isSupersededCapRefusal } from '../lib/branch-review-starts';
 import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, reviewFreshness, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { isOpenFindingEntry, isVerifiedCleanPassRow } from '../lib/review-clean-row-dedupe';
+import { validateShipRow } from '../lib/review-eligibility';
+import { rank } from '../lib/review-ledger';
 import { stopReviewLoop } from '../lib/pr-review-history';
 import { isBlocking as scopeIsBlocking, summarizeReviewLoop } from '../lib/review-scope';
 import {
@@ -28,10 +30,12 @@ import {
   isCriticalFinding,
   isEnforcedGateFinding,
   isNonBlockingBelowFloor,
+  isOpenByAction,
   isOpenFinding,
   isProtectedBlocker,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
+  mapSeverity,
   resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
@@ -445,6 +449,34 @@ describe('single-owner review policy helper ratchet', () => {
     expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'BLOCKER', severity_tier: 'informational' })).toEqual({ isBlocking: true, severity: null });
     expect(resolveFindingBlockingAndSeverity({ one_way: true, status: 'verified_closed' })).toEqual({ isBlocking: true, severity: 'critical' });
     expect(resolveFindingBlockingAndSeverity({ one_way: true, severity: 'BLOCKER', status: 'open' })).toEqual({ isBlocking: true, severity: null });
+    // Prototype-key severities fail closed in mapSeverity and rank
+    for (const badKey of ['constructor', '__proto__', '[CONSTRUCTOR]']) {
+      expect(mapSeverity(badKey), badKey + ': mapSeverity').toBeNull();
+      expect(rank(badKey), badKey + ': rank').toBeNull();
+      const protoFinding = { category: 'security', severity: badKey, blocking: false, action: 'noted' };
+      expect(hasInvalidSeverity(protoFinding), badKey + ': hasInvalidSeverity').toBe(true);
+      expect(isCatastrophicOrOneWayFinding(protoFinding), badKey + ': isCatastrophic').toBe(true);
+      expect(findingBlocks(protoFinding), badKey + ': findingBlocks').toBe(true);
+      expect(isOpenFindingEntry(protoFinding), badKey + ': isOpenFindingEntry').toBe(true);
+      expect(resolveFindingBlockingAndSeverity(protoFinding), badKey + ': resolver').toEqual({ isBlocking: true, severity: null });
+    }
+    // Unrated security closed+blocking:false fails closed while #3841 fixed unrated security stays exempt
+    const closedSecFalse = { category: 'security', status: 'resolved', blocking: false };
+    expect(isCatastrophicOrOneWayFinding(closedSecFalse)).toBe(true);
+    expect(findingBlocks(closedSecFalse)).toBe(true);
+    expect(resolveFindingBlockingAndSeverity(closedSecFalse)).toEqual({ isBlocking: true, severity: null });
+    expect(isCatastrophicOrOneWayFinding({ fingerprint: 'lib/pregate-clear.ts:140:security', action: 'fixed', raised_by: 'adversarial-native' })).toBe(false);
+    // Non-catastrophic malformed severity and non-tag protected blockers fail closed in resolver and isOpenByAction
+    expect(resolveFindingBlockingAndSeverity({ category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational', action: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'open' }).isBlocking).toBe(true);
+    expect(isOpenByAction({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'deferred' })).toBe(true);
+    expect(isOpenByAction({ category: 'correctness', severity: 'BLOCKER', blocking: false, action: 'deferred' })).toBe(true);
+    // validateShipRow accepts critical:1 backed by severity_tier:critical
+    expect(() => validateShipRow({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true,
+      status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ ledger_id: 'p1/s#1', severity: 'high', severity_tier: 'critical', action: 'fixed' }],
+    })).not.toThrow();
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

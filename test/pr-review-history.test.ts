@@ -322,12 +322,24 @@ describe('prReviewHistory', () => {
     // Unclassified follow-up escalations (open CRITICAL, malformed severity, protected security INVESTIGATE) must not be suppressed by prior blocking:false
     for (const [label, row2Finding] of [
       ['open CRITICAL', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'open' }],
+      ['noted CRITICAL escalation from low', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted' }],
+      ['noted severity_tier CRITICAL escalation', { ledger_id: 'p1/s#1', severity: 'HIGH', severity_tier: 'CRITICAL', action: 'noted' }],
       ['malformed severity', { ledger_id: 'p1/s#1', severity: 'bogus', action: 'noted' }],
       ['security INVESTIGATE', { ledger_id: 'p1/s#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
       ['CRITICAL fixed', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'fixed' }],
     ] as const) {
       const escalated = [
         { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/s#1', severity: 'high', blocking: false, action: 'noted' }] },
+        { ...rows[1]!, pass: 2, findings: [row2Finding] },
+      ];
+      expect(stopReviewLoop(escalated, since).blocking_found, label).toBe(1);
+    }
+    for (const [label, row2Finding] of [
+      ['noted with disposition:deferred', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted', disposition: 'deferred' }],
+      ['noted with status:deferred', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted', status: 'deferred' }],
+    ] as const) {
+      const escalated = [
+        { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/s#1', severity: 'CRITICAL', blocking: false, action: 'noted' }] },
         { ...rows[1]!, pass: 2, findings: [row2Finding] },
       ];
       expect(stopReviewLoop(escalated, since).blocking_found, label).toBe(1);

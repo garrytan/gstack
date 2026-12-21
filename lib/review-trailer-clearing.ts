@@ -15,7 +15,7 @@ import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDispo
 import {
   BELOW_FLOOR_ACTIONS, classifyFindingState, CLOSED_DERIVED_ACTIONS, findingBlocks, hasGateTag,
   hydrateRowFindings, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isNonBlockingBelowFloor,
-  isOpenFinding, isRank4Severity,
+  isCriticalFinding, isOpenFinding,
 } from './review-finding-state';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -342,7 +342,7 @@ function derivedFindingsOpenOrUnreadable(
   const h = hydrateRowFindings(r, { stateRoot: resolveStateRoot(process.env), cwd: repoRoot, allowHydratedFrom: hydratedInline !== undefined, verifySha256: true });
   if (!h.ok) return true;
   const stamped = h.findings as Row[];
-  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4Severity(f.severity)).length) return true;
+  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isCriticalFinding(f)).length) return true;
   const verifiedGates = resolveGateDisps?.(stamped);
   if (hydratedInline !== undefined && (hydratedInline.length !== stamped.length
     || !stamped.every((stampedRow, i) => hydratedMatchesStampedRow(hydratedInline[i]!, stampedRow, verifiedGates)))) return true;
@@ -392,7 +392,7 @@ function rowHasOpenBlocker(
       && !isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps))
     : [];
   const approvedCount = approvedItems.length;
-  const approvedCritCount = approvedItems.filter(f => isRank4Severity(f.severity)).length;
+  const approvedCritCount = approvedItems.filter(f => isCriticalFinding(f)).length;
   if (typeof r.findings_open === 'number' && r.findings_open > approvedCount) return true;
   if (Number(r.unresolved ?? 0) > approvedCount || Number(r.critical_gaps ?? 0) > approvedCritCount) return true;
   const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
@@ -403,7 +403,7 @@ function rowHasOpenBlocker(
     if (typeof r.issues_found === 'number' && r.issues_found > fixed) return true;
   } else {
     if (typeof r.issues_found === 'number' && r.issues_found > ownFindings.length) return true;
-    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isRank4Severity(f.severity)).length) return true;
+    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isCriticalFinding(f)).length) return true;
   }
   if (st === 'issues_found' && ownFindings.length === 0) return true;
   return false;

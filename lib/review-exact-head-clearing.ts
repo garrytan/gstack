@@ -17,7 +17,8 @@ import {
 import { familyOf, unprovenCoverage } from './outside-voice-record';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
-import { canonicalPath, classifyLedgerEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
+import { findingBlocks, isAuthorizedNonBlockingNote, isCriticalFinding, isProtectedBlocker } from './review-finding-state';
+import { canonicalPath, classifyLedgerEvents, quarantinedIds, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
 import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
 import { verifySlices } from './review-slices';
@@ -556,10 +557,9 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   if (!Array.isArray(findings)) return { deferredOutsideIds, notedNonBlockingIds };
   const addExact = (set: Set<string>, raw: unknown) => { if (typeof raw === 'string' && raw.trim()) set.add(raw.trim()); };
   for (const f of findings) {
-    if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
-    const sev = rank(f.severity);
+    if (!f || typeof f !== 'object' || isProtectedBlocker(f)) continue;
     const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true) && extractFindingFilePath(f) !== null;
-    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
+    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && !findingBlocks(f) && isAuthorizedNonBlockingNote(f) && !isCriticalFinding(f);
     if (isDefOut) addExact(deferredOutsideIds, f.ledger_id);
     else if (isNotedNonBlk) addExact(notedNonBlockingIds, f.ledger_id);
   }
@@ -588,11 +588,10 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const rawId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
       const qKey = rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId;
       if (keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
-      const sev = rank(f.severity);
       const fp = extractFindingFilePath(f);
       const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
       const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
-      const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
+      const isBlocker = findingBlocks(f) || (!isAuthorizedNonBlockingNote(f) && isCriticalFinding(f));
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
       if (fp) {
