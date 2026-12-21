@@ -409,6 +409,7 @@ test('review confidence uses its severity labels without an undefined P0 excepti
     /\| 5-6 \|[^|]*\| Show with caveat/, /\| 3-4 \|[^|]*\| Suppress from main report/,
     /\| 1-2 \|[^|]*\| Suppress\. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting\./,
   ]) expect(flat).toMatch(row);
+  expect(flat).not.toMatch(/explicitly speculative/i);
   expect(flat).toMatch(/the finding is unverified/i);
   expect(flat).toContain('file:line');
   expect(flat).toMatch(/force its confidence to 4-5/i);
