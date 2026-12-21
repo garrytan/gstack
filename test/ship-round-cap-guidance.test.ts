@@ -1438,17 +1438,21 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(checkExplicitConvergenceCeilings({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '50', GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '1' }, sum, nowMs)).toContain('elapsed time');
     expect(checkExplicitConvergenceCeilings({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: '50', GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: 'bogus' }, sum, nowMs)).toContain('invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS');
 
-    // Active convergence guard keeps strict env-cost parsing even when uncapped (parity with evaluateLiveConvergenceGate)
+    // Active convergence guard matches evaluateLiveConvergenceGate: best-effort when uncapped, fail-closed under an explicit cap
     const fxUncapped = buildTwoRoundBranch('ro-active-guard-strict-env');
     const sumU = readBranchRoundSummary(fxUncapped.repo, fxUncapped.env)!;
     const uEnv = { ...fxUncapped.env };
     delete uEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
     expect(checkExplicitConvergenceCeilings({ ...uEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, sumU, nowMs)).toBeNull();
-    const actGuard = checkActiveConvergenceGuard(fxUncapped.repo, { ...uEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, {
+    const actGuardUncapped = checkActiveConvergenceGuard(fxUncapped.repo, { ...uEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, {
       summary: sumU, effectiveRound: 3, cleanUnchangedTree: true, nowMs,
     });
-    expect(actGuard.allowed).toBe(false);
-    expect(actGuard.reason).toContain('invalid GSTACK_OBJECTIVE_LIST_COST_USD');
+    expect(actGuardUncapped.allowed).toBe(true);
+    const actGuardCapped = checkActiveConvergenceGuard(fxUncapped.repo, { ...uEnv, GSTACK_OBJECTIVE_MAX_COST_USD: '100', GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, {
+      summary: sumU, effectiveRound: 3, cleanUnchangedTree: true, nowMs,
+    });
+    expect(actGuardCapped.allowed).toBe(false);
+    expect(actGuardCapped.reason).toContain('invalid GSTACK_OBJECTIVE_LIST_COST_USD');
   }, 60_000);
 
   test('persisted prior_r171_stop_locked stays irrevocable across Captain read_only_review approval, and mixed external+voice rounds still require Captain approval', () => {
@@ -1717,5 +1721,159 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     })!;
     expect(vmExt.allowed).toBe(false);
     expect(vmExt.summary?.has_external_rounds).toBe(true);
+  }, 60_000);
+
+  test('authority invariants: persisted prior_r171_stop_locked blocks checkManifestGate, fix_range cannot advance convFloorRec, and read_only_review approval never escalates to mutating convergence-continue', () => {
+    const addRoOutcome = (repo: string, env: NodeJS.ProcessEnv, head: string, outcome: 'approved' | 'rejected') => {
+      const r = runBin('gstack-approvals', [
+        'add', '--ask', `${outcome} RO ${head.slice(0, 12)}`, '--scope', `read_only_review ${head}`,
+        '--words', `Captain ${outcome} read_only_review`, '--by', 'Captain', '--outcome', outcome,
+      ], repo, env);
+      expect(r.status, r.stderr || r.stdout).toBe(0);
+    };
+
+    // 1. Persisted prior_r171_stop_locked blocks existing manifest dispatch (stage/render/pass), including in-progress R2 and Captain-approved read_only manifests
+    {
+      const fx = makeSelfProceedRepo('auth-r171-manifest-lock');
+      const h1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 101; }\n' }, 'feat: r1');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 1, status: 'issues_found', issues_found: 1, blocking_count: 1,
+        findings: [{ fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 issue', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: h1.head } }],
+      });
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 102; }\n' }, 'feat: r2');
+      const r2Out = path.join(fx.work, 'p2');
+      const disp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', r2Out, '--pass', 'p2', '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--gate-tagged', '0',
+      ], fx.repo, fx.env);
+      expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+      const r2Manifest = path.join(r2Out, 'pass-manifest.json');
+      expect(fs.existsSync(r2Manifest)).toBe(true);
+
+      // Baseline without lock: existing R2 manifest can resume stage/render
+      const stageBefore = evaluateDispatchGate(fx.repo, fx.env, { kind: 'stage', manifestPath: r2Manifest, stage: 'red-team', base: 'main' })!;
+      expect(stageBefore.allowed).toBe(true);
+      expect(stageBefore.mode).toBe('resume');
+
+      // Persist prior_r171_stop_locked -> stage, render, and plan must all fail closed immediately
+      const sum = readBranchRoundSummary(fx.repo, fx.env)!;
+      const convPath = convergenceStatePath(fx.env, sum.slug, sum.branch);
+      fs.mkdirSync(path.dirname(convPath), { recursive: true });
+      fs.writeFileSync(convPath, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }) + '\n');
+
+      const stageLocked = evaluateDispatchGate(fx.repo, fx.env, { kind: 'stage', manifestPath: r2Manifest, stage: 'red-team', base: 'main' })!;
+      expect(stageLocked.allowed).toBe(false);
+      expect(stageLocked.reason).toContain('prior_r171_stop_locked');
+
+      const renderLocked = evaluateDispatchGate(fx.repo, fx.env, { kind: 'render', manifestPath: r2Manifest, role: 'red-team', base: 'main' })!;
+      expect(renderLocked.allowed).toBe(false);
+      expect(renderLocked.reason).toContain('prior_r171_stop_locked');
+
+      addRoOutcome(fx.repo, fx.env, sum.revision.head, 'approved');
+      const stageEvenApproved = evaluateDispatchGate(fx.repo, fx.env, { kind: 'stage', manifestPath: r2Manifest, stage: 'red-team', base: 'main' })!;
+      expect(stageEvenApproved.allowed).toBe(false);
+      expect(stageEvenApproved.reason).toContain('prior_r171_stop_locked');
+    }
+
+    // 2. Clean fix_range row cannot advance convFloorRec past a Captain read_only_review rejection; ruled-clean full round floor stays enforced
+    {
+      const fx = makeSelfProceedRepo('auth-conv-floor-fix-range');
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 10; }\n' }, 'feat: c1');
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 20; }\n' }, 'feat: c2');
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const c3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 30; }\n' }, 'feat: c3');
+      addRoOutcome(fx.repo, fx.env, c3.head, 'rejected');
+
+      // Log a clean fix_range row on c4 (strictly after c3's rejection), then advance to c5
+      const c4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 40; }\n' }, 'feat: c4');
+      const locFix = branchRoundsPath(fx.repo, fx.env, fx.branch);
+      const fixIso = new Date(Date.now() + 60_000).toISOString();
+      fs.appendFileSync(locFix.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', scope: 'fix-range', review_scope: 'fix-range', timestamp: fixIso,
+        pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, completed: true, converged: true,
+        commit: c4.head.slice(0, 7), commit_full: c4.head, tree: c4.tree,
+        review_binding: { state: 'verified', started_at: fixIso, start_wtree: c4.tree, end_wtree: c4.tree }, findings: [],
+      }) + '\n');
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 50; }\n' }, 'feat: c5');
+      const sumFix = readBranchRoundSummary(fx.repo, fx.env)!;
+      expect(sumFix.records.at(-1)?.fix_range).toBe(true);
+      expect(sumFix.records.at(-1)?.status).toBe('clean');
+
+      const roGate = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' })!;
+      expect(roGate.allowed).toBe(false);
+      expect(roGate.reason).toContain('Captain rejected read_only_review after the latest reviewed commit');
+
+      const convGate = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'scoped', postReview: false, base: 'main' })!;
+      expect(convGate.allowed).toBe(false);
+      expect(convGate.reason).toContain('Captain rejected read_only_review after the latest reviewed commit');
+    }
+
+    // 2b. Ruled-clean full round R2 remains the rejection floor so post-rejection new HEAD still blocks mutating convergence-continue
+    {
+      const fx = makeSelfProceedRepo('auth-conv-floor-ruled-full');
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 201; }\n' }, 'feat: r1');
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const c2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 202; }\n' }, 'feat: r2');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 2, status: 'issues_found', issues_found: 1, blocking_count: 1,
+        findings: [{
+          id: 'p2/red-team#1', ledger_id: 'p2/red-team#1', fingerprint: 'src/app.ts:1:testing',
+          root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true,
+          path: 'src/app.ts', line: 1, summary: 'bounded non-security note',
+        }],
+      });
+      const ruleRes = runBin('gstack-approvals', [
+        'rule', '--finding', 'src/app.ts:1:testing', '--head', c2.head,
+        '--reason', 'Ship as non-blocking note', '--words', 'Ship with known note', '--by', 'Captain',
+        '--owner-ref', 'RULE-202:2026-12-21T00:00:00Z',
+      ], fx.repo, fx.env);
+      expect(ruleRes.status, ruleRes.stderr || ruleRes.stdout).toBe(0);
+      const c3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 203; }\n' }, 'feat: c3');
+      addRoOutcome(fx.repo, fx.env, c3.head, 'rejected');
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 204; }\n' }, 'feat: c4');
+
+      const ruledConvGate = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'scoped', postReview: false, base: 'main' })!;
+      expect(ruledConvGate.allowed).toBe(false);
+      expect(ruledConvGate.reason).toContain('Captain rejected read_only_review after the latest reviewed commit');
+    }
+
+    // 3. Explicit read_only_review <H4> approval after post-floor rejection unlocks ONLY non-mutating read-only-verify, never mutating convergence-continue
+    {
+      const fx = makeSelfProceedRepo('auth-ro-approval-no-escalation');
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 301; }\n' }, 'feat: c1');
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const c2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 302; }\n' }, 'feat: c2');
+      const loc3 = branchRoundsPath(fx.repo, fx.env, fx.branch);
+      const c2Iso = new Date().toISOString();
+      fs.appendFileSync(loc3.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', scope: 'scoped', review_scope: 'frozen', timestamp: c2Iso,
+        pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, completed: true, converged: true,
+        commit: c2.head.slice(0, 7), commit_full: c2.head, tree: c2.tree,
+        review_binding: { state: 'verified', started_at: c2Iso, start_wtree: c2.tree, end_wtree: c2.tree }, findings: [],
+      }) + '\n');
+      const c3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 303; }\n' }, 'feat: c3');
+      addRoOutcome(fx.repo, fx.env, c3.head, 'rejected');
+      const c4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 304; }\n' }, 'feat: c4');
+      addRoOutcome(fx.repo, fx.env, c4.head, 'approved');
+      const sum3 = readBranchRoundSummary(fx.repo, fx.env)!;
+      expect(sum3.rounds).toBe(2);
+      expect(sum3.full).toBe(1);
+
+      // Non-mutating read-only verification IS authorized for c4
+      const roOk = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' })!;
+      expect(roOk.allowed, roOk.reason).toBe(true);
+      expect(roOk.mode).toBe('read-only-verify');
+
+      // Mutating convergence-continue (both direct gate call and CLI gstack-review-plan without --post-review) MUST stay blocked
+      const convBlocked = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'scoped', postReview: false, base: 'main' })!;
+      expect(convBlocked.allowed).toBe(false);
+      expect(convBlocked.reason).toContain('Captain rejected read_only_review after the latest reviewed commit');
+
+      const cliPlan = runBin('gstack-review-plan', ['--base', 'main', '--adversarial-ran'], fx.repo, fx.env);
+      expect(cliPlan.status).toBe(0);
+      expect(cliPlan.stdout).toContain('NEXT: stop (Captain rejected read_only_review after the latest reviewed commit');
+      expect(cliPlan.stdout).toContain('PR_ROUND_CAP:');
+      expect(cliPlan.stdout).not.toContain('CONVERGENCE_CONTINUE:');
+    }
   }, 60_000);
 });

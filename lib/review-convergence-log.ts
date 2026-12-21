@@ -525,7 +525,7 @@ export function collectMergedPredecessorAttempts(
 function mergeMonotonicLineage(
   env: Env, summary: ShadowBranchSummary, ledger: ShadowBranchLedger, persistedState: Record<string, unknown> | null,
   earliestMs: number, nowMs: number, priorStopLocked: boolean, prNumber?: number | null,
-  predOverrides?: { maxHours: number | null; startedMs: number | null; predStates?: Record<string, unknown>[] },
+  predOverrides?: { maxHours: number | null; startedMs: number | null; predStates?: Record<string, unknown>[]; requireStrictCostEnv?: boolean },
 ): { ok: true; lineage: ObjectiveLineage } | { ok: false; reason: string } {
   const persistedVal = persistedState ? validatePersistedConvergenceState(persistedState, nowMs) : null;
   if (persistedVal && !persistedVal.ok) return { ok: false, reason: persistedVal.reason };
@@ -563,7 +563,7 @@ function mergeMonotonicLineage(
   const parseErrors: string[] = [];
   const listEnvVals = [parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_LIST_COST_USD", parseErrors), parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_COST_USD", parseErrors)].filter((v): v is number => v !== null);
   const chargedEnv = parseEnvUsdStrict(env, "GSTACK_OBJECTIVE_CHARGED_COST_USD", parseErrors);
-  if (parseErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
+  if (parseErrors.length > 0 && predOverrides?.requireStrictCostEnv) return { ok: false, reason: "invalid_cost_env" };
   const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, carriedWallSec = summary.carried_costs?.elapsed_wall_seconds ?? 0;
   const rawRevUsd = Math.max(pData?.curRev ?? 0, pData?.roundsRevUsd ?? 0) + cRev, rawImplUsd = Math.max(pData?.curImpl ?? 0, pData?.roundsImplUsd ?? 0) + cImpl;
   const predCost = preds.reduce((a, p) => a + p.review_cost_usd + p.implementation_cost_usd, 0), predWall = preds.reduce((a, p) => a + p.elapsed_wall_seconds, 0);
@@ -773,10 +773,10 @@ export function deriveAuthoritativeConvergenceInput(
     if (pd.startedMs !== null) predStartedMs = predStartedMs === null ? pd.startedMs : Math.min(predStartedMs, pd.startedMs);
     if (pd.asyncAuditThresholdListUsd !== undefined && (auditThr === undefined || (pd.asyncAuditThresholdListUsd !== null && (auditThr === null || pd.asyncAuditThresholdListUsd < auditThr)))) auditThr = pd.asyncAuditThresholdListUsd;
   }
-  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates });
-  if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const costPolicy = resolveExplicitCostCap(env, maxCost); if (!costPolicy.ok) return { ok: false, reason: costPolicy.reason };
   const elapsedPolicy = resolveExplicitElapsedCap(env, maxHours); if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
+  const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates, requireStrictCostEnv: costPolicy.maxCostUsd !== null });
+  if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
   const mergedPilotConfig: PilotPolicyConfig = {
     pilot_enabled: pilotEnabled, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: capMode, max_rounds: null,
     max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,
@@ -789,7 +789,7 @@ export function deriveAuthoritativeConvergenceInput(
   };
   const costErrors: string[] = [];
   const clamped = clampLiveCosts(input, env, costErrors);
-  if (costErrors.length > 0) return { ok: false, reason: "invalid_cost_env" };
+  if (costErrors.length > 0 && costPolicy.maxCostUsd !== null) return { ok: false, reason: "invalid_cost_env" };
   input.lineage.current_pr_review_cost_usd = clamped.reviewUsd; input.lineage.current_pr_implementation_cost_usd = clamped.implUsd;
   return { ok: true, input, r4ApprovalId: null };
 }
