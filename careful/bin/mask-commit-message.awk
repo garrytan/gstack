@@ -90,6 +90,7 @@ END {
   s = cmd
   n = length(s); sq = 0; dq = 0; bs = 0; i = 1
   atword = 1; words = 0; git = 0; gh = 0; commit = 0; masked = 0; piped = 0; unsure = 0
+  search = 0; pattern = 0; expectpat = 0
   while (i <= n) {
     c = substr(s, i, 1)
     if (bs) { result = result c; bs = 0; i++; continue }
@@ -109,7 +110,7 @@ END {
     if (c == "&" && (substr(s, i - 1, 1) ~ /[<>]/ || substr(s, i + 1, 1) == ">")) { atword = 0; result = result c; i++; continue }
     if (c ~ /[;&|()\n]/) {
       if (c == "|" && masked && substr(s, i + 1, 1) != "|" && substr(s, i - 1, 1) != "|") piped = 1
-      atword = 1; words = 0; git = 0; gh = 0; commit = 0
+      atword = 1; words = 0; git = 0; gh = 0; commit = 0; search = 0; pattern = 0; expectpat = 0
       result = result c; i++; continue
     }
     if (c == " " || c == "\t") { atword = 1; result = result c; i++; continue }
@@ -121,6 +122,23 @@ END {
       else if (git && !commit && rest ~ /^commit([ \t\n;&|()]|$)/) commit = 1
       else if (gh == 1 && words == 2 && rest ~ /^(issue|pr)([ \t\n;&|()]|$)/) gh = 2
       else if (gh == 2 && words == 3 && rest ~ /^(create|comment|edit)([ \t\n;&|()]|$)/) gh = 3
+      else if (words == 1 && rest ~ /^(grep|egrep|fgrep|rg|rga|ag)([ \t\n;&|()]|$)/) search = 1
+      else if (git && words == 2 && rest ~ /^grep([ \t\n;&|()]|$)/) search = 2
+      else if (search && substr(s, i, 1) == "-" && rest ~ /^(--regexp|-e)([ \t\n;&|()]|$)/) expectpat = 1
+      else if (search && (pattern == 0 || expectpat == 1) && substr(s, i, 1) ~ /^['"]$/) {
+        # #5700: the quoted search pattern of a grep-family command is text,
+        # not a command — mask it like a commit message so its content cannot
+        # start a deletion invocation.
+        j = handle_msg(s, n, i)
+        if (j > i) {
+          masked = 1
+          if (expectpat == 1) expectpat = 0; else pattern = 1
+          atword = (j == i); i = j
+          continue
+        }
+        pattern = 1
+      }
+      else if (search && substr(s, i, 1) != "-" && pattern == 0 && expectpat == 0) pattern = 1
       else if ((commit && (len = flag(s, i)) > 0) || (gh == 3 && (len = ghflag(s, i)) > 0)) {
         result = result substr(s, i, len); i += len
         j = handle_msg(s, n, i)
