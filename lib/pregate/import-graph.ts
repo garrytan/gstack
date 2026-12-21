@@ -445,22 +445,24 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
-const GLIMMER_EXPR_PREV = /(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\b(?:return|default|yield|await))$/;
+const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|return|default|yield|await)$/;
 
 /** Replace Glimmer `<template>...</template>` blocks outside strings/comments so Bun's TSX scanner can parse `.gjs`/`.gts` imports. */
 function stripGlimmerTemplates(source: string): string {
   let out = '';
   let lastTok = '';
+  let sep = false;
   for (let i = 0; i < source.length;) {
     const c = source[i]!;
-    if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; out += source.slice(i, stop); i = stop; continue; }
-    if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; out += source.slice(i, stop); i = stop; continue; }
+    if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; out += source.slice(i, stop); sep = true; i = stop; continue; }
+    if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; out += source.slice(i, stop); sep = true; i = stop; continue; }
     if (c === '"' || c === "'" || c === '`') {
       let j = i + 1;
       while (j < source.length && source[j] !== c) j += source[j] === '\\' ? 2 : 1;
       const stop = Math.min(source.length, j + 1);
       out += source.slice(i, stop);
       lastTok = c;
+      sep = false;
       i = stop;
       continue;
     }
@@ -469,13 +471,16 @@ function stripGlimmerTemplates(source: string): string {
       const stop = close < 0 ? source.length : close + 11;
       out += GLIMMER_EXPR_PREV.test(lastTok) ? 'null' : ';';
       lastTok = ';';
+      sep = true;
       i = stop;
       continue;
     }
     out += c;
-    if (!/\s/.test(c)) {
-      if (/[A-Za-z0-9_$]/.test(c)) lastTok = /[A-Za-z0-9_$]$/.test(lastTok) ? lastTok + c : c;
-      else lastTok = (lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?') ? lastTok + c : c;
+    if (/\s/.test(c)) sep = true;
+    else {
+      if (/[A-Za-z0-9_$]/.test(c)) lastTok = !sep && /[A-Za-z0-9_$]$/.test(lastTok) ? lastTok + c : c;
+      else lastTok = !sep && ((lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?')) ? lastTok + c : c;
+      sep = false;
     }
     i++;
   }

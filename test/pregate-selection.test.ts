@@ -1559,6 +1559,20 @@ describe('Ember-style -test files (#5377)', () => {
           '',
         ].join('\n'),
         'app/utils/format.ts': 'export const format = (s: string) => s.trim();\n',
+        'app/utils/label.js': 'export const label = (s) => s.toUpperCase();\n',
+        'app/components/pill.gjs': [
+          "import { label } from '../utils/label';",
+          'export /* template-only */ default <template><em>{{label @text}}</em></template>;',
+          '',
+        ].join('\n'),
+        'tests/integration/components/pill-test.gjs': [
+          "import { module, test } from 'qunit';",
+          "import Pill from '../../../app/components/pill';",
+          "module('Integration | Component | pill', function () {",
+          "  test('it renders', async function () { await render(<template><Pill @text=\"hi\" /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
         'app/components/badge.gts': [
           "import type { TOC } from '@ember/component/template-only';",
           "import { format } from '../utils/format';",
@@ -1580,6 +1594,8 @@ describe('Ember-style -test files (#5377)', () => {
     expect(testsFor(g, 'app/components/foo.js').tests).toEqual(['tests/integration/components/foo-test.js']);
     expect(testsFor(g, 'app/components/card.gjs').tests).toEqual(['tests/integration/components/card-test.gjs']);
     expect(testsFor(g, 'app/utils/helper.js').tests).toEqual(['tests/integration/components/card-test.gjs']);
+    expect(testsFor(g, 'app/components/pill.gjs').tests).toEqual(['tests/integration/components/pill-test.gjs']);
+    expect(testsFor(g, 'app/utils/label.js').tests).toEqual(['tests/integration/components/pill-test.gjs']);
     expect(testsFor(g, 'app/components/badge.gts').tests).toEqual(['tests/integration/components/badge-test.gts']);
     expect(testsFor(g, 'app/utils/format.ts').tests).toEqual(['tests/integration/components/badge-test.gts']);
     expect(isDocsEmptyLane('app/components/card.gjs')).toBe(false);
