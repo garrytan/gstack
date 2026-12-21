@@ -528,7 +528,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const origWtree = baseRecords.map(r => r.wtree);
   const matchedIdx = new Set<number>();
   const promotableFoldIdx = new Set<number>();
-  const ownIssuesIdx = new Set<number>();
+  const ownIssuesIdx = new Set<number>(baseRecords.flatMap((r, i) => (r.status === 'issues_found' ? [i] : [])));
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
   for (const r of baseRecords) if (r.source === 'dispatch') {
     const pfx = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
@@ -728,8 +728,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         if (dupCanPromote) promotableFoldIdx.add(dupPassIdx);
         else promotableFoldIdx.delete(dupPassIdx);
         target.status = hasOwnIssues
-          || (dupCanPromote && (unionOpen.length > 0 || unionUnlocated))
-          || (baseStatus === 'clean' && unionUnlocated)
+          || ((dupCanPromote || baseStatus === 'clean') && (unionOpen.length > 0 || unionUnlocated))
           ? 'issues_found'
           : baseStatus;
         target.blocking_open = unionOpen;

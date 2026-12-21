@@ -1338,8 +1338,8 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       },
       {
         skill: 'review', via: 'ship', pass: 2, scope: 'fix-range', review_scope: 'fix-range', timestamp: new Date(bMs + 600).toISOString(),
-        status: 'clean', completed: true, converged: false, commit_full: bH2, tree: bT2, wtree: bT2,
-        review_binding: { state: 'changed', start_wtree: bT2, end_wtree: bT2 },
+        status: 'clean', completed: true, converged: false, commit_full: bH2, tree: bT2, wtree: bRev3.tree,
+        review_binding: { state: 'changed', start_wtree: bT2, end_wtree: bRev3.tree },
         findings: [],
       },
       {
@@ -1636,7 +1636,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(acMs).toISOString(),
         status: 'clean', completed: true, converged: true, commit_full: acH1, tree: acT1, wtree: acT1,
         review_binding: { state: 'verified', start_wtree: acT1, end_wtree: acT1 },
-        findings: [],
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:5:ac-fixed', severity: 'INFORMATIONAL', blocking: false, action: 'fixed' }],
       },
       {
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(acMs + 200).toISOString(),
@@ -1671,6 +1671,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       },
     ]);
     const acSum = readBranchRoundSummary(fAnonCan.dir, fAnonCan.env)!;
+    expect(readShipReviewRows(acSum.review_log, { cwd: fAnonCan.dir, env: fAnonCan.env }).filter(r => r.pass === 1 && r.skill === 'review')).toHaveLength(3);
     expect(acSum.records.map(r => r.status)).toEqual(['stopped', 'stopped']);
     expect(fAnonCan.run('gstack-approvals', [
       'add', '--ask', 'ro ' + acH3, '--scope', 'read_only_review ' + acH3,
@@ -1678,7 +1679,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     ]).status).toBe(EXIT.ok);
     expect(evaluateDispatchGate(fAnonCan.dir, fAnonCan.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
 
-    // 5l-3. changed + anonVoice -> verified clean MUST stay issues_found (not clean) and MUST NOT set ruled_certifiable.
+    // 5l-3. changed + anonVoice -> verified clean MUST enter dupPassIdx, stay issues_found (not clean), and MUST NOT set ruled_certifiable.
     const fChgClean = makeFixture('feat/dup-pass-changed-anon-to-clean');
     const ccH1 = fChgClean.head(), ccT1 = fChgClean.tree();
     dispatchStub(fChgClean, 'p1');
@@ -1690,12 +1691,12 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
         skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(ccMs).toISOString(),
         status: 'clean', completed: true, converged: false, commit_full: ccH1, tree: ccT1, wtree: ccT2,
         review_binding: { state: 'changed', start_wtree: ccT1, end_wtree: ccT2 },
-        findings: [],
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:5:cc-fixed', severity: 'INFORMATIONAL', blocking: false, action: 'fixed' }],
       },
       {
         skill: 'codex-review', via: 'ship', pass: 1, timestamp: new Date(ccMs + 200).toISOString(),
-        status: 'issues_found', completed: true, converged: false, commit_full: ccH1, tree: ccT1, wtree: ccT1,
-        review_binding: { state: 'verified', start_wtree: ccT1, end_wtree: ccT1 },
+        status: 'issues_found', completed: true, converged: false, commit_full: ccRev2.head, tree: ccT2, wtree: ccT2,
+        review_binding: { state: 'verified', start_wtree: ccT2, end_wtree: ccT2 },
         findings: [{ severity: 'CRITICAL', blocking: true, action: 'open', summary: 'Anonymous voice blocker on changed pass 1' }],
       },
       {
@@ -1706,9 +1707,75 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       },
     ]);
     const ccSum = readBranchRoundSummary(fChgClean.dir, fChgClean.env)!;
+    expect(readShipReviewRows(ccSum.review_log, { cwd: fChgClean.dir, env: fChgClean.env }).filter(r => r.pass === 1 && r.skill === 'review')).toHaveLength(2);
     expect(ccSum.records[0]?.status).toBe('issues_found');
     expect(ccSum.records[0]?.unlocated_blocking).toBe(true);
     expect(ccSum.records[0]?.ruled_certifiable).toBeUndefined();
+
+    // 5n. dupPassIdx: stopped -> verified clean + located folded voice blocker MUST record issues_found and resolve via isVerifiedResolvedRound once ruled, without setting ownIssuesIdx (a later same-pass cancelled row MUST still flip to stopped).
+    const fDupLoc = makeFixture('feat/dup-pass-clean-located-voice');
+    const dlH1 = fDupLoc.head(), dlT1 = fDupLoc.tree();
+    dispatchStub(fDupLoc, 'p1');
+    const dlRev2 = fDupLoc.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nDup located voice r2.\n', 'fix: dl2');
+    const dlH2 = dlRev2.head, dlT2 = dlRev2.tree;
+    dispatchStub(fDupLoc, 'p2');
+    const dlMs = Date.now() + 10_750;
+    fDupLoc.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(dlMs).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: dlH1, tree: dlT1, wtree: dlT1,
+        review_binding: { state: 'verified', start_wtree: dlT1, end_wtree: dlT1 },
+        findings: [],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(dlMs + 200).toISOString(),
+        status: 'cancelled', completed: false, converged: false, commit_full: dlH2, tree: dlT2, wtree: dlT2,
+        review_binding: { state: 'incomplete', start_wtree: dlT2, end_wtree: dlT2 },
+        findings: [],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(dlMs + 400).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: dlH2, tree: dlT2, wtree: dlT2,
+        review_binding: { state: 'verified', start_wtree: dlT2, end_wtree: dlT2 },
+        findings: [],
+      },
+      {
+        skill: 'codex-review', via: 'ship', pass: 2, timestamp: new Date(dlMs + 500).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: dlH2, tree: dlT2, wtree: dlT2,
+        review_binding: { state: 'verified', start_wtree: dlT2, end_wtree: dlT2 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:33:dup-loc-voice', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ]);
+    const dlSum = readBranchRoundSummary(fDupLoc.dir, fDupLoc.env)!;
+    expect(readShipReviewRows(dlSum.review_log, { cwd: fDupLoc.dir, env: fDupLoc.env }).filter(r => r.pass === 2 && r.skill === 'review')).toHaveLength(2);
+    const dlRec = dlSum.records[1]!;
+    expect(dlRec.status).toBe('issues_found');
+    expect(dlRec.ruled_certifiable).toBe(true);
+    expect(dlRec.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:33:dup-loc-voice']);
+    expect(fDupLoc.run('gstack-approvals', [
+      'rule', '--finding', 'docs/DEVICE_GUIDE.md:33:dup-loc-voice', '--head', dlH2,
+      '--reason', 'Bounded nonblocking voice note ruled at head',
+      '--words', 'Ruled nonblocking at ' + dlH2, '--by', 'Maintainer',
+    ]).status).toBe(EXIT.ok);
+    expect(isVerifiedResolvedRound(fDupLoc.dir, fDupLoc.env, 'feat/dup-pass-clean-located-voice', dlH2, dlRec)).toBe(true);
+    // Clean main-only merge at 2/2 cap relies on hasMovedHeadVerifiedStep9 -> isVerifiedResolvedRound(dlRec).
+    expect(gitArgvIn(fDupLoc.dir, ['checkout', 'main'], 30_000, fDupLoc.env).status).toBe(0);
+    fDupLoc.commitFile('docs/MAIN_ONLY_NOTE.md', '# Main only\n', 'chore: advance main');
+    expect(gitArgvIn(fDupLoc.dir, ['push', '-q', 'origin', 'main'], 30_000, fDupLoc.env).status).toBe(0);
+    expect(gitArgvIn(fDupLoc.dir, ['checkout', 'feat/dup-pass-clean-located-voice'], 30_000, fDupLoc.env).status).toBe(0);
+    expect(gitArgvIn(fDupLoc.dir, ['merge', '--no-edit', 'origin/main'], 30_000, fDupLoc.env).status).toBe(0);
+    expect(evaluateDispatchGate(fDupLoc.dir, fDupLoc.env, { kind: 'pass', voicesOnly: true, base: 'main' })?.allowed).toBe(true);
+    fDupLoc.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(dlMs + 700).toISOString(),
+        status: 'cancelled', completed: false, converged: false, commit_full: dlH2, tree: dlT2, wtree: dlT2,
+        review_binding: { state: 'incomplete', start_wtree: dlT2, end_wtree: dlT2 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:5:dl-cancel-note', severity: 'INFORMATIONAL', blocking: false, action: 'noted' }],
+      },
+    ]);
+    const dlAfterCancel = readBranchRoundSummary(fDupLoc.dir, fDupLoc.env)!;
+    expect(dlAfterCancel.records[1]?.status).toBe('stopped');
+    expect(dlAfterCancel.records[1]?.ruled_certifiable).toBeUndefined();
 
     // 5m. Pre-ledger movedCommit (no dispatchStub: changed review on H2/T2 with start_wtree=T1 + voice on pre-fix H1/T1) folds via origWtree into 1 issues_found round (not 2).
     const fPreMoved = makeFixture('feat/pre-ledger-moved-commit-orig-wtree');
