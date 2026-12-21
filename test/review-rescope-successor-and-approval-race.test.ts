@@ -1,0 +1,906 @@
+/**
+ * Bounded rescope_successor transition & fail-closed exact-head approval-race
+ * regression suite.
+ *
+ * Covers:
+ *   1. Multi-pass churning + read-only approval-race fixture shape (p1..p4
+ *      stop_captain_rescope + p5..p8 read-only passes + p9 approval race):
+ *      - Missing exact-head read_only_review approval fails closed with
+ *        READ_ONLY_APPROVAL_MISSING (ALLOW=no) WITHOUT writing a spurious
+ *        permanent cap-refusal stop.
+ *      - gstack-approvals verify --read-only-head confirms persistence/readback
+ *        and allows immediate retry once the approval lands.
+ *      - Bounded rescope_successor transition after stop_captain_rescope admits
+ *        fresh review ONLY, preserves predecessor cost/elapsed/rounds, transfers
+ *        no approval, waives no unresolved blockers, and blocks shipping until
+ *        the successor earns its own fresh clean full review.
+ *   2. Two-pass churning fixture shape (p1 1 CRITICAL fixed -> p2 2 CRITICALs
+ *      churning 1 <= 2, rounds=2, stops=[], changed binding state):
+ *      - Genuine pass-3 continuation fails closed with stop_captain_rescope and
+ *        writes a permanent stop lock as before.
+ *      - Bounded rescope_successor works both before and after the p3 stop is
+ *        persisted, carrying predecessor attempt metrics into successor
+ *        convergence without resetting cumulative counters or ceilings.
+ *   3. Comprehensive negative controls for all four policy refinements and
+ *      approval-race isolation.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {
+  branchRoundsPath,
+  evaluateDispatchGate,
+  readBranchRoundLedger,
+  readBranchRoundSummary,
+  unresolvedCapStopAt,
+  type BranchReviewRound,
+  type BranchRoundStop,
+} from '../lib/branch-review-rounds';
+import { EXIT } from '../lib/headless-artifacts';
+import { scan as scanSecrets } from '../lib/redact-engine';
+import { buildRescopeApprovalRowInput } from '../lib/review-rescope-successor';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
+import {
+  evaluateTaskContinuity,
+  recordExactHeadApproval,
+  recordTaskHold,
+  recordTaskTestReceipt,
+} from '../lib/review-task-continuity';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const BIN = (name: string) => path.join(ROOT, 'bin', name);
+
+const tmpDirs: string[] = [];
+afterEach(() => {
+  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+});
+
+function mkTmp(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+interface Fixture {
+  bare: string;
+  dir: string;
+  state: string;
+  approvalsDir: string;
+  env: NodeJS.ProcessEnv;
+  git: (...args: string[]) => string;
+  run: (binName: string, args: string[], extraEnv?: Record<string, string>) => ReturnType<typeof spawnSync>;
+  commitFile: (rel: string, content: string, msg: string) => { head: string; tree: string };
+  logReview: (row: Record<string, unknown>, skill?: string, startArgs?: string[]) => void;
+  writeRounds: (branch: string, rounds: BranchReviewRound[], stops?: BranchRoundStop[]) => void;
+  head: () => string;
+  tree: () => string;
+}
+
+function makeFixture(branch = 'fix/session-takeover-attempt-1'): Fixture {
+  const bare = mkTmp('rs-bare-');
+  const dir = mkTmp('rs-repo-');
+  const state = mkTmp('rs-state-');
+  const approvalsDir = mkTmp('rs-approvals-');
+
+  const runGit = (cwd: string, args: string[]) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 15_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+    return (r.stdout ?? '').trim();
+  };
+
+  runGit(bare, ['init', '-q', '--bare', '-b', 'main']);
+  runGit(dir, ['init', '-q', '-b', 'main']);
+  runGit(dir, ['config', 'user.email', 'test@example.com']);
+  runGit(dir, ['config', 'user.name', 'Test Author']);
+  runGit(dir, ['config', 'commit.gpgsign', 'false']);
+  runGit(dir, ['remote', 'add', 'origin', bare]);
+
+  fs.writeFileSync(path.join(dir, 'README.md'), '# rescope test repo\n');
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src', 'session-lock.ts'), 'export function acquireLock(id: string): boolean { return Boolean(id); }\n');
+  fs.writeFileSync(path.join(dir, 'src', 'queue-worker.ts'), 'export function claimJob(id: string): string { return id; }\n');
+  fs.writeFileSync(path.join(dir, 'src', 'unrelated-banner.ts'), 'export const BANNER = "v1";\n');
+  runGit(dir, ['add', '.']);
+  runGit(dir, ['commit', '-qm', 'chore: initial main']);
+  runGit(dir, ['push', '-q', '-u', 'origin', 'main']);
+  runGit(dir, ['checkout', '-qb', branch]);
+
+  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GSTACK_')),
+  );
+  const env: NodeJS.ProcessEnv = {
+    ...cleanEnv,
+    PATH: path.join(ROOT, 'bin') + path.delimiter + (process.env.PATH ?? ''),
+    GSTACK_STATE_ROOT: state,
+    GSTACK_APPROVALS_DIR: approvalsDir,
+    GSTACK_APPROVALS_MIRROR: '1',
+    GSTACK_CAPY: '',
+  };
+
+  const run = (binName: string, args: string[], extraEnv: Record<string, string> = {}) =>
+    spawnSync(BIN(binName), args, { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { ...env, ...extraEnv } });
+
+  const git = (...args: string[]) => runGit(dir, args);
+  const head = () => git('rev-parse', 'HEAD').toLowerCase();
+  const tree = () => git('rev-parse', 'HEAD^{tree}').toLowerCase();
+
+  const commitFile = (rel: string, content: string, msg: string) => {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    git('add', rel);
+    git('commit', '-qm', msg);
+    return { head: head(), tree: tree() };
+  };
+
+  const logReview = (row: Record<string, unknown>, skill = 'review', startArgs: string[] = []) => {
+    const start = run('gstack-review-log', ['--start', skill, ...startArgs]);
+    expect(start.status, String(start.stderr)).toBe(0);
+    const payload = {
+      skill,
+      timestamp: new Date().toISOString(),
+      via: 'ship',
+      ...(skill === 'review' ? { pass: 1, review_scope: 'frozen' } : {}),
+      completed: true,
+      converged: true,
+      status: 'clean',
+      issues_found: 0,
+      critical: 0,
+      informational: 0,
+      findings: [],
+      ...row,
+    };
+    const fin = run('gstack-review-log', [JSON.stringify(payload), '--finish', String(start.stdout).trim()]);
+    expect(fin.status, String(fin.stderr)).toBe(0);
+  };
+
+  const writeRounds = (targetBranch: string, rounds: BranchReviewRound[], stops: BranchRoundStop[] = []) => {
+    const loc = branchRoundsPath(dir, env, targetBranch);
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    fs.writeFileSync(loc.file, JSON.stringify({
+      v: 1,
+      branch: targetBranch,
+      slug: loc.slug,
+      rounds,
+      stops,
+    }, null, 2) + '\n');
+  };
+
+  return { bare, dir, state, approvalsDir, env, git, run, commitFile, logReview, writeRounds, head, tree };
+}
+
+function makeFinding(id: string, file: string, line: number, status: 'open' | 'fixed' = 'open') {
+  return {
+    id,
+    fingerprint: `${file}:${line}:${id}`,
+    file,
+    line,
+    severity: 'CRITICAL',
+    blocking: true,
+    category: 'correctness',
+    title: `Defect ${id}`,
+    status,
+    action: status === 'fixed' ? 'fixed' : 'open',
+    evidence: { reproducer_type: 'failing_regression_test', reproducer_ref: `test/${id}.test.ts`, verification_receipt: `repro verified for ${id}` },
+  };
+}
+
+function seedMultiPassChurnPredecessor(
+  fx: Fixture,
+  branch: string,
+  opts: { withReadOnlyP5ToP8?: boolean; withStopCaptainRescope?: boolean } = {},
+) {
+  const baseTs = Date.now() - 3600_000;
+  const iso = (offsetSec: number) => new Date(baseTs + offsetSec * 1000).toISOString();
+
+  const c1 = fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string): boolean { return id.length > 0 && owner.length > 0; }\n', 'p1: initial lock');
+  fx.logReview({
+    pass: 1, timestamp: iso(60), status: 'issues_found', converged: false, issues_found: 3, critical: 3,
+    findings: [
+      makeFinding('lock-race-1', 'src/session-lock.ts', 1),
+      makeFinding('lock-ttl-2', 'src/session-lock.ts', 1),
+      makeFinding('lock-fencing-3', 'src/session-lock.ts', 1),
+    ],
+  });
+
+  const c2 = fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string, ttlMs = 5000): boolean { return Boolean(id && owner && ttlMs > 0); }\n', 'p2: fix lock-race-1');
+  fx.logReview({
+    pass: 2, timestamp: iso(180), status: 'issues_found', converged: false, issues_found: 2, critical: 2,
+    findings: [
+      makeFinding('lock-ttl-2', 'src/session-lock.ts', 1),
+      makeFinding('lock-fencing-3', 'src/session-lock.ts', 1),
+    ],
+  });
+
+  const c3 = fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string, ttlMs = 5000): boolean { if (!id || !owner) return false; return ttlMs > 100; }\n', 'p3: fix lock-ttl-2');
+  fx.logReview({
+    pass: 3, timestamp: iso(300), status: 'issues_found', converged: false, issues_found: 1, critical: 1,
+    findings: [makeFinding('lock-fencing-3', 'src/session-lock.ts', 1)],
+  });
+
+  const c4 = fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string, epoch = 1): boolean { if (!id || !owner) return false; return epoch > 0; }\n', 'p4: fix fencing, introduce 2 new defects');
+  fx.logReview({
+    pass: 4, timestamp: iso(420), status: 'issues_found', converged: false, issues_found: 2, critical: 2,
+    findings: [
+      makeFinding('lock-stale-takeover-4', 'src/session-lock.ts', 1),
+      makeFinding('lock-split-brain-5', 'src/session-lock.ts', 1),
+    ],
+  });
+
+  const rounds: BranchReviewRound[] = [
+    { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: iso(30), completed_at: iso(60), status: 'issues_found', blocking_open: ['src/session-lock.ts:1:lock-race-1', 'src/session-lock.ts:1:lock-ttl-2', 'src/session-lock.ts:1:lock-fencing-3'], evidence_paths: [] },
+    { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2.head, tree: c2.tree, wtree: c2.tree, started_at: iso(150), completed_at: iso(180), status: 'issues_found', blocking_open: ['src/session-lock.ts:1:lock-ttl-2', 'src/session-lock.ts:1:lock-fencing-3'], evidence_paths: [] },
+    { id: 'r3', pass_id: 'p3', round_kind: 'full', source: 'dispatch', head: c3.head, tree: c3.tree, wtree: c3.tree, started_at: iso(270), completed_at: iso(300), status: 'issues_found', blocking_open: ['src/session-lock.ts:1:lock-fencing-3'], convergence_mode: true, convergence_round: 3, evidence_paths: [] },
+    { id: 'r4', pass_id: 'p4', round_kind: 'full', source: 'dispatch', head: c4.head, tree: c4.tree, wtree: c4.tree, started_at: iso(390), completed_at: iso(420), status: 'issues_found', blocking_open: ['src/session-lock.ts:1:lock-stale-takeover-4', 'src/session-lock.ts:1:lock-split-brain-5'], convergence_mode: true, convergence_round: 4, evidence_paths: [] },
+  ];
+
+  let lastCommit = c4;
+  if (opts.withReadOnlyP5ToP8) {
+    for (let idx = 5; idx <= 8; idx++) {
+      const ci = fx.commitFile('src/session-lock.ts', `export function acquireLock(id: string, owner: string, epoch = ${idx}): boolean { return Boolean(id && owner && epoch >= ${idx}); }\n`, `p${idx}: follow-up attempt`);
+      const add = fx.run('gstack-approvals', [
+        'add', '--ask', `Authorize read-only verification pass ${idx} at ${ci.head}`,
+        '--scope', `read_only_review ${ci.head}`, '--words', `Approved read-only pass ${idx} on exact head`,
+        '--by', 'Captain Lead', '--outcome', 'approved', '--branch', branch,
+      ]);
+      expect(add.status, String(add.stderr)).toBe(0);
+      const apprId = /APPROVAL_RECORDED:\s+(a-[0-9a-f]+)/.exec(String(add.stdout))?.[1] ?? `a-00000000000${idx}`;
+      rounds.push({
+        id: `r${idx}`, pass_id: `p${idx}`, round_kind: 'full', source: 'dispatch', head: ci.head, tree: ci.tree, wtree: ci.tree,
+        started_at: iso(420 + (idx - 4) * 60), completed_at: iso(450 + (idx - 4) * 60),
+        status: 'issues_found', read_only: true, read_only_approval: apprId,
+        blocking_open: [`src/session-lock.ts:1:lock-ro-${idx}`], evidence_paths: [],
+      });
+      lastCommit = ci;
+    }
+  }
+
+  const stops: BranchRoundStop[] = opts.withStopCaptainRescope
+    ? [{
+        at: iso(500), head: lastCommit.head, tree: lastCommit.tree, rounds: 4, cap: 2, source: 'cap-refusal',
+        reason: `PR_ROUND_CAP: branch=${branch} rounds=4/2 head=${lastCommit.head} tree=${lastCommit.tree} wtree=${lastCommit.tree} dirty=false (convergence stopped (stop_captain_rescope: closures_not_greater_than_new))`,
+        unresolved_blockers: ['src/session-lock.ts:1:lock-stale-takeover-4', 'src/session-lock.ts:1:lock-split-brain-5'],
+        evidence_paths: [],
+      }]
+    : [];
+
+  fx.writeRounds(branch, rounds, stops);
+  return { c1, c2, c3, c4, lastCommit };
+}
+
+function seedTwoPassChurnPredecessor(fx: Fixture, branch: string) {
+  const baseTs = Date.now() - 1800_000;
+  const iso = (offsetSec: number) => new Date(baseTs + offsetSec * 1000).toISOString();
+
+  const c1 = fx.commitFile('src/queue-worker.ts', 'export function claimJob(id: string): string { if (!id) throw new Error("empty"); return id; }\n', 'p1: add empty guard');
+  fx.logReview({
+    pass: 1, timestamp: iso(60), status: 'issues_found', converged: false, issues_found: 1, critical: 1,
+    findings: [makeFinding('queue-dup-1', 'src/queue-worker.ts', 1)],
+  });
+
+  const c2Start = fx.commitFile('src/queue-worker.ts', 'export function claimJob(id: string, lease = 1): string { return `${id}:${lease}`; }\n', 'p2: fix queue-dup-1');
+  const start2 = fx.run('gstack-review-log', ['--start', 'review']);
+  expect(start2.status, String(start2.stderr)).toBe(0);
+  const c2End = fx.commitFile('src/queue-worker.ts', 'export function claimJob(id: string, lease = 2): string { return `${id}:${lease}`; }\n', 'p2: in-pass edit');
+  const fin2 = fx.run('gstack-review-log', [JSON.stringify({
+    skill: 'review', pass: 2, review_scope: 'frozen', timestamp: iso(180), via: 'ship',
+    completed: true, converged: false, status: 'issues_found', issues_found: 2, critical: 2, informational: 0,
+    findings: [makeFinding('queue-lease-2', 'src/queue-worker.ts', 1), makeFinding('queue-retry-3', 'src/queue-worker.ts', 1)],
+  }), '--finish', String(start2.stdout).trim()]);
+  expect(fin2.status, String(fin2.stderr)).toBe(0);
+
+  fx.writeRounds(branch, [
+    { id: 'r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: c1.head, tree: c1.tree, wtree: c1.tree, started_at: iso(30), completed_at: iso(60), status: 'issues_found', blocking_open: ['src/queue-worker.ts:1:queue-dup-1'], evidence_paths: [] },
+    { id: 'r2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: c2Start.head, tree: c2Start.tree, wtree: c2Start.tree, started_at: iso(150), completed_at: iso(180), status: 'issues_found', blocking_open: ['src/queue-worker.ts:1:queue-lease-2', 'src/queue-worker.ts:1:queue-retry-3'], evidence_paths: [] },
+  ], []);
+
+  return { c1, c2Start, c2End };
+}
+
+describe.skipIf(process.platform === 'win32')('r5: exact-head approval-race correction (separate from rescope_successor)', () => {
+  test('multi-pass + read-only Pass 9 race: missing approval refuses with READ_ONLY_APPROVAL_MISSING without spurious permanent stop, then succeeds after persistence + verify', () => {
+    const branch = 'fix/session-takeover-attempt-1';
+    const fx = makeFixture(branch);
+    seedMultiPassChurnPredecessor(fx, branch, { withReadOnlyP5ToP8: true, withStopCaptainRescope: false });
+    const c9 = fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string, epoch = 9): boolean { return Boolean(id && owner && epoch >= 9); }\n', 'p9: candidate verification head');
+
+    const preVerify = fx.run('gstack-approvals', ['verify', '--read-only-head', c9.head, '--branch', branch]);
+    expect(preVerify.status).toBe(EXIT.refused);
+    expect(String(preVerify.stderr) + String(preVerify.stdout)).toContain('READ_ONLY_APPROVAL_MISSING');
+
+    const outDir9 = path.join(mkTmp('rs-out-p9-'), 'p9');
+    const raceDisp = fx.run('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', outDir9, '--pass', 'p9',
+      '--', '--adversarial-ran',
+    ]);
+    expect(raceDisp.status).toBe(EXIT.refused);
+    const raceOut = String(raceDisp.stdout) + String(raceDisp.stderr);
+    expect(raceOut).toContain('READ_ONLY_APPROVAL_MISSING');
+    expect(raceOut).toContain('ALLOW=no');
+
+    const loc = branchRoundsPath(fx.dir, fx.env, branch);
+    expect(readBranchRoundLedger(loc.file, branch, loc.slug).stops).toHaveLength(0);
+
+    const add9 = fx.run('gstack-approvals', [
+      'add', '--ask', `Authorize read-only verification pass 9 at ${c9.head}`,
+      '--scope', `read_only_review ${c9.head}`, '--words', 'Approved exact-head read-only verification pass 9',
+      '--by', 'Captain Lead', '--outcome', 'approved', '--branch', branch,
+    ]);
+    expect(add9.status, String(add9.stderr)).toBe(0);
+
+    const postVerify = fx.run('gstack-approvals', ['verify', '--read-only-head', c9.head, '--branch', branch, '--json']);
+    expect(postVerify.status, String(postVerify.stderr)).toBe(0);
+    const verifiedJson = JSON.parse(String(postVerify.stdout));
+    expect(verifiedJson.verified).toBe(true);
+    expect(verifiedJson.kind).toBe('read_only_review');
+    expect(verifiedJson.head).toBe(c9.head);
+    expect(verifiedJson.persisted_local).toBe(true);
+    expect(verifiedJson.persisted_mirror).toBe(true);
+
+    const retryGate = evaluateDispatchGate(fx.dir, fx.env, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, pass: 2, last: 'full',
+    });
+    expect(retryGate?.allowed).toBe(true);
+    expect(retryGate?.mode).toBe('read-only-verify');
+
+    // Also verify --post-review missing-approval race writes zero cap-refusal stop on a new commit
+    const c10 = fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string, epoch = 10): boolean { return Boolean(id && owner && epoch >= 10); }\n', 'p10: post-review race head');
+    const outDir10 = path.join(mkTmp('rs-out-p10-'), 'p10');
+    const postRace = fx.run('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', outDir10, '--pass', 'p10',
+      '--', '--post-review', '--adversarial-ran',
+    ], { GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    expect(postRace.status).toBe(EXIT.refused);
+    expect(String(postRace.stdout) + String(postRace.stderr)).toContain('READ_ONLY_APPROVAL_MISSING');
+    expect(readBranchRoundLedger(loc.file, branch, loc.slug).stops).toHaveLength(0);
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', `Authorize post-review pass 10 at ${c10.head}`,
+      '--scope', `read_only_review ${c10.head}`, '--words', 'Approved pass 10',
+      '--by', 'Captain Lead', '--outcome', 'approved', '--branch', branch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c10.head, '--branch', branch]).status).toBe(0);
+    const retryPostGate = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' }, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, postReview: true,
+    });
+    expect(retryPostGate?.allowed).toBe(true);
+    expect(retryPostGate?.mode).toBe('read-only-verify');
+  }, 60_000);
+
+  test('explicit --require-read-only-approval before first read-only pass fails closed without spurious stop, while normal non-read-only pass preserves genuine stop_captain_rescope lock', () => {
+    const branch = 'fix/session-takeover-p5-race';
+    const fx = makeFixture(branch);
+    seedMultiPassChurnPredecessor(fx, branch, { withReadOnlyP5ToP8: false, withStopCaptainRescope: false });
+    fx.commitFile('src/session-lock.ts', 'export function acquireLock(id: string, owner: string, epoch = 5): boolean { return Boolean(id && owner && epoch >= 5); }\n', 'p5: candidate');
+
+    const roOut = path.join(mkTmp('rs-out-p5-'), 'p5-ro');
+    const roRace = fx.run('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', roOut, '--pass', 'p5',
+      '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--require-read-only-approval',
+    ]);
+    expect(roRace.status).toBe(EXIT.refused);
+    expect(String(roRace.stdout) + String(roRace.stderr)).toContain('READ_ONLY_APPROVAL_MISSING');
+    const loc = branchRoundsPath(fx.dir, fx.env, branch);
+    expect(readBranchRoundLedger(loc.file, branch, loc.slug).stops).toHaveLength(0);
+
+    const normOut = path.join(mkTmp('rs-out-p5-norm-'), 'p5');
+    const normDisp = fx.run('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', normOut, '--pass', 'p5',
+      '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--adversarial-ran',
+    ]);
+    expect(normDisp.status).toBe(EXIT.refused);
+    expect(String(normDisp.stdout) + String(normDisp.stderr)).toContain('stop_captain_rescope');
+    const stopsAfterGenuine = readBranchRoundLedger(loc.file, branch, loc.slug).stops;
+    expect(stopsAfterGenuine.length).toBeGreaterThanOrEqual(1);
+    expect(stopsAfterGenuine.at(-1)?.reason).toContain('stop_captain_rescope');
+    expect(stopsAfterGenuine.at(-1)?.transient_refusal).toBeUndefined();
+
+    const afterLock = evaluateDispatchGate(fx.dir, fx.env, {
+      kind: 'pass', base: 'main', nextStep: 'full', readOnly: true, requireReadOnlyApproval: true,
+    });
+    expect(afterLock?.allowed).toBe(false);
+    expect(afterLock?.readOnlyApprovalMissing).not.toBe(true);
+    expect(afterLock?.reason).toContain('stop_retroactive_unlock_forbidden');
+  }, 60_000);
+
+  test('gstack-approvals verify rejects wrong-HEAD, self-actor, and rejected read_only_review approvals', () => {
+    const branch = 'fix/verify-negative';
+    const fx = makeFixture(branch);
+    const c1 = fx.commitFile('src/session-lock.ts', 'export const a = 1;\n', 'c1');
+    const c2 = fx.commitFile('src/session-lock.ts', 'export const a = 2;\n', 'c2');
+
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', 'ro c1', '--scope', `read_only_review ${c1.head}`,
+      '--words', 'approved c1', '--by', 'Captain Lead', '--outcome', 'approved', '--branch', branch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', branch]).status).toBe(EXIT.refused);
+
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', 'self ro c2', '--scope', `read_only_review ${c2.head}`,
+      '--words', 'self approved', '--by', 'gstack', '--outcome', 'approved', '--branch', branch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', branch]).status).toBe(EXIT.refused);
+
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', 'ro c2', '--scope', `read_only_review ${c2.head}`,
+      '--words', 'approved c2', '--by', 'Captain Lead', '--outcome', 'approved', '--branch', branch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', branch]).status).toBe(0);
+    expect(fx.run('gstack-approvals', [
+      'add', '--ask', 'reject ro c2', '--scope', `read_only_review ${c2.head}`,
+      '--words', 'revoked c2', '--by', 'Captain Lead', '--outcome', 'rejected', '--branch', branch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-approvals', ['verify', '--read-only-head', c2.head, '--branch', branch]).status).toBe(EXIT.refused);
+  }, 60_000);
+});
+
+describe.skipIf(process.platform === 'win32')('r5: bounded rescope_successor transition (multi-pass + two-pass + all 4 refinements)', () => {
+  test('multi-pass churning fixture: authorized substantive rescope_successor admits fresh review ONLY, preserves costs, blocks ship until local clean review', () => {
+    const predBranch = 'fix/session-takeover-attempt-1';
+    const succBranch = 'fix/session-takeover-rescope-2';
+    const taskId = 'TASK-101';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+
+    const predAppr = recordExactHeadApproval(fx.dir, fx.env, { taskId, scope: 'predecessor ship check', by: 'Release Owner' });
+    expect(predAppr.ok).toBe(true);
+
+    const snap = fx.run('gstack-review-continuity', [
+      'snapshot', '--task', taskId, '--base', 'main', '--branch', predBranch,
+      '--review-cost', '42.5', '--impl-cost', '18.25', '--elapsed-sec', '2400',
+    ]);
+    expect(snap.status, String(snap.stderr)).toBe(0);
+
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'import { expect, test } from "bun:test";\ntest("fencing prevents stale takeover", () => { expect(true).toBe(true); });\n', 'add inherited reproducer');
+    const succTip = fx.commitFile(
+      'src/session-lock.ts',
+      [
+        'export interface LeaseToken { id: string; owner: string; fencingToken: number; expiresAtMs: number; }',
+        'export function acquireFencedLock(cur: LeaseToken | null, owner: string, nowMs: number, ttlMs: number): LeaseToken | null {',
+        '  if (!owner || ttlMs <= 0) return null;',
+        '  if (cur && cur.expiresAtMs > nowMs && cur.owner !== owner) return null;',
+        '  return { id: cur?.id ?? "lock", owner, fencingToken: (cur?.fencingToken ?? 0) + 1, expiresAtMs: nowMs + ttlMs };',
+        '}',
+        '',
+      ].join('\n'),
+      'redesign: monotonic fencing token lease model',
+    );
+
+    expect(recordTaskTestReceipt(fx.dir, fx.env, {
+      taskId, base: 'main', id: 'rcpt-session-repro-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass',
+    }).ok).toBe(true);
+
+    const scopeSummary = 'Replace boolean lock check with monotonic fencing-token lease manager';
+    const rejectionReason = 'stop_captain_rescope: closures_not_greater_than_new on src/session-lock.ts stale takeover';
+
+    const appr = fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', scopeSummary,
+      '--reason', rejectionReason, '--words', 'Authorized bounded rescope successor after stop_captain_rescope with fencing-token redesign',
+      '--by', 'Captain Lead', '--branch', succBranch,
+    ]);
+    expect(appr.status, String(appr.stderr)).toBe(0);
+    expect(String(appr.stdout)).toContain('APPROVAL_RECORDED:');
+
+    const verifyAppr = fx.run('gstack-approvals', [
+      'verify', '--rescope-task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', scopeSummary,
+      '--reason', rejectionReason, '--branch', succBranch, '--json',
+    ]);
+    expect(verifyAppr.status, String(verifyAppr.stderr)).toBe(0);
+    expect(JSON.parse(String(verifyAppr.stdout)).verified).toBe(true);
+
+    const tr = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', rejectionReason, '--scope-summary', scopeSummary,
+      '--redesign-rationale', 'Boolean takeover patches churned under concurrent expiry; monotonic fencing tokens eliminate stale-owner races by construction',
+      '--architectural-delta', 'Replaced stateless acquireLock boolean with LeaseToken + acquireFencedLock monotonic epoch guard in src/session-lock.ts',
+      '--reproducer', 'repro-stale-takeover:test/session-lock.repro.test.ts:rcpt-session-repro-1',
+    ]);
+    expect(tr.status, String(tr.stderr)).toBe(0);
+
+    const evBefore = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main', branch: succBranch });
+    expect(evBefore).not.toBeNull();
+    expect(evBefore!.status).toBe('verified_changed');
+    expect(evBefore!.rescope_successor?.verified).toBe(true);
+    expect(evBefore!.rescope_successor?.fresh_review_only).toBe(true);
+    expect(evBefore!.rescope_successor?.overlapping_substantive_files).toContain('src/session-lock.ts');
+    expect(evBefore!.active_holds.blocking_dispatch).toBe(false);
+    expect(evBefore!.active_holds.blocking_ship).toBe(true);
+    expect(evBefore!.decision.review_action).toBe('full_review_required');
+    expect(evBefore!.decision.approval_transferred).toBe(false);
+    expect(evBefore!.decision.ship_allowed).toBe(false);
+    expect(evBefore!.exact_head_approval.valid).toBe(false);
+
+    const shipBefore = unresolvedCapStopAt(fx.dir, fx.env, { branch: succBranch, head: succTip.head, tree: succTip.tree, base: 'main' });
+    expect(shipBefore.blocked).toBe(true);
+    if (shipBefore.blocked) expect(shipBefore.reason).toContain('TASK_CONTINUITY_HOLD');
+
+    const sumBefore = readBranchRoundSummary(fx.dir, fx.env, { branch: succBranch, base: 'main' });
+    expect(sumBefore).not.toBeNull();
+    expect(sumBefore!.rounds).toBe(0);
+    expect(sumBefore!.carried_costs?.review_cost_usd).toBeGreaterThanOrEqual(42.5);
+    expect(sumBefore!.carried_costs?.implementation_cost_usd).toBeGreaterThanOrEqual(18.25);
+    expect(sumBefore!.carried_costs?.elapsed_wall_seconds).toBeGreaterThanOrEqual(2400);
+    expect(sumBefore!.unresolved_blockers.length).toBeGreaterThan(0);
+    expect(sumBefore!.evidence.valid).toBe(false);
+
+    const gatePass1 = evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(gatePass1?.allowed).toBe(true);
+    expect(gatePass1?.mode).toBe('normal');
+
+    fx.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fx.writeRounds(succBranch, [{
+      id: 'succ-r1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: succTip.head, tree: succTip.tree, wtree: succTip.tree,
+      started_at: new Date(Date.now() - 30_000).toISOString(), completed_at: new Date().toISOString(),
+      status: 'clean', blocking_open: [], evidence_paths: [],
+    }], []);
+
+    const shipAfterClean = unresolvedCapStopAt(fx.dir, fx.env, { branch: succBranch, head: succTip.head, tree: succTip.tree, base: 'main' });
+    expect(shipAfterClean.blocked).toBe(false);
+  }, 60_000);
+
+  test('two-pass churning fixture (stops=[], changed binding): qualifies for bounded rescope_successor and carries predecessor attempt into successor convergence', () => {
+    const predBranch = 'fix/queue-handoff-attempt-1';
+    const succBranch = 'fix/queue-handoff-rescope-2';
+    const taskId = 'TASK-202';
+    const fx = makeFixture(predBranch);
+    const { c2End: predTip } = seedTwoPassChurnPredecessor(fx, predBranch);
+
+    const predLoc = branchRoundsPath(fx.dir, fx.env, predBranch);
+    expect(readBranchRoundLedger(predLoc.file, predBranch, predLoc.slug).stops).toHaveLength(0);
+    const predPlanP3 = evaluateDispatchGate(fx.dir, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', pass: 2, last: 'full' });
+    expect(predPlanP3?.allowed).toBe(false);
+    expect(predPlanP3?.reason).toContain('stop_captain_rescope');
+
+    expect(fx.run('gstack-review-continuity', [
+      'snapshot', '--task', taskId, '--base', 'main', '--branch', predBranch,
+      '--review-cost', '25', '--impl-cost', '15', '--elapsed-sec', '1200',
+    ]).status).toBe(0);
+
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/queue-worker.repro.test.ts', 'import { expect, test } from "bun:test";\ntest("atomic lease prevents duplicate retry", () => { expect(true).toBe(true); });\n', 'add queue reproducer');
+    const succTip = fx.commitFile(
+      'src/queue-worker.ts',
+      'export interface JobLease { id: string; attempt: number; idempotencyKey: string; }\nexport function claimJobAtomically(id: string, attempt: number): JobLease { return { id, attempt, idempotencyKey: `${id}#${attempt}` }; }\n',
+      'redesign: idempotent atomic lease claim',
+    );
+
+    expect(recordTaskTestReceipt(fx.dir, fx.env, {
+      taskId, base: 'main', id: 'rcpt-queue-repro-1', command: 'bun test test/queue-worker.repro.test.ts', status: 'pass',
+    }).ok).toBe(true);
+
+    const scopeSummary = 'Redesign queue claim with atomic idempotency keys';
+    const rejectionReason = 'stop_captain_rescope: closures_not_greater_than_new on src/queue-worker.ts p2 churn';
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', scopeSummary,
+      '--reason', rejectionReason, '--words', 'Authorized bounded rescope successor for queue lease redesign',
+      '--by', 'Captain Lead', '--branch', succBranch,
+    ]).status).toBe(0);
+
+    const tr = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', rejectionReason, '--scope-summary', scopeSummary,
+      '--redesign-rationale', 'Incremental patches on mutable lease counter created retry races; idempotent claim keys remove shared state mutation',
+      '--architectural-delta', 'Replaced claimJob string concat with atomic JobLease + claimJobAtomically in src/queue-worker.ts',
+      '--reproducer', 'repro-queue-lease:test/queue-worker.repro.test.ts:rcpt-queue-repro-1',
+    ]);
+    expect(tr.status, String(tr.stderr)).toBe(0);
+
+    expect(evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' })?.allowed).toBe(true);
+    expect(unresolvedCapStopAt(fx.dir, fx.env, { branch: succBranch, head: succTip.head, tree: succTip.tree, base: 'main' }).blocked).toBe(true);
+
+    const baseTs = Date.now() - 300_000;
+    fx.logReview({
+      pass: 1, timestamp: new Date(baseTs + 30_000).toISOString(), status: 'issues_found', converged: false, issues_found: 2, critical: 2,
+      findings: [makeFinding('succ-q1', 'src/queue-worker.ts', 2), makeFinding('succ-q2', 'src/queue-worker.ts', 2)],
+    });
+    const succH2 = fx.commitFile(
+      'src/queue-worker.ts',
+      'export interface JobLease { id: string; attempt: number; idempotencyKey: string; }\nexport function claimJobAtomically(id: string, attempt: number): JobLease { if (!id || attempt < 1) throw new Error("invalid"); return { id, attempt, idempotencyKey: `${id}#${attempt}` }; }\n',
+      'p2 fix on successor',
+    );
+    expect(recordTaskTestReceipt(fx.dir, fx.env, {
+      taskId, base: 'main', id: 'rcpt-queue-repro-2', command: 'bun test test/queue-worker.repro.test.ts', status: 'pass',
+    }).ok).toBe(true);
+    fx.logReview({
+      pass: 2, timestamp: new Date(baseTs + 90_000).toISOString(), status: 'issues_found', converged: false, issues_found: 1, critical: 1,
+      findings: [makeFinding('succ-q2', 'src/queue-worker.ts', 2)],
+    });
+    fx.writeRounds(succBranch, [
+      { id: 'sr1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: succTip.head, tree: succTip.tree, wtree: succTip.tree, started_at: new Date(baseTs + 10_000).toISOString(), completed_at: new Date(baseTs + 30_000).toISOString(), status: 'issues_found', blocking_open: ['src/queue-worker.ts:2:succ-q1', 'src/queue-worker.ts:2:succ-q2'], evidence_paths: [] },
+      { id: 'sr2', pass_id: 'p2', round_kind: 'full', source: 'dispatch', head: succH2.head, tree: succH2.tree, wtree: succH2.tree, started_at: new Date(baseTs + 60_000).toISOString(), completed_at: new Date(baseTs + 90_000).toISOString(), status: 'issues_found', blocking_open: ['src/queue-worker.ts:2:succ-q2'], evidence_paths: [] },
+    ], []);
+    const succH3 = fx.commitFile(
+      'src/queue-worker.ts',
+      'export interface JobLease { id: string; attempt: number; idempotencyKey: string; }\nexport function claimJobAtomically(id: string, attempt: number): JobLease { if (!id.trim() || attempt < 1) throw new Error("invalid"); return { id: id.trim(), attempt, idempotencyKey: `${id.trim()}#${attempt}` }; }\n',
+      'p3 fix on successor',
+    );
+    expect(recordTaskTestReceipt(fx.dir, fx.env, {
+      taskId, base: 'main', id: 'rcpt-queue-repro-3', command: 'bun test test/queue-worker.repro.test.ts', status: 'pass',
+    }).ok).toBe(true);
+    expect(succH3.head).not.toBe(succH2.head);
+
+    const costCapped = evaluateDispatchGate(fx.dir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '30' }, {
+      kind: 'pass', base: 'main', nextStep: 'full', pass: 2, last: 'full',
+    });
+    expect(costCapped?.allowed).toBe(false);
+    expect(costCapped?.reason).toContain('stop_objective_cost_ceiling');
+  }, 60_000);
+
+  test('Refinement 1 negative controls: non-stop_captain_rescope permanent stops, combined reasons, persisted rollback, and stop_owner_hold NEVER qualify', () => {
+    const disqualifyingStops: Array<{ name: string; stop: Partial<BranchRoundStop>; persistedRollback?: boolean; priorR171?: boolean }> = [
+      { name: 'stop_critical_defect', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_critical_defect: unresolved_critical_defect)' } },
+      { name: 'stop_severe_regression', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_severe_regression: regression_spike)' } },
+      { name: 'stop_scope_drift', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_scope_drift: scope_drift_detected)' } },
+      { name: 'stop_anti_hindsight_violation', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_anti_hindsight_violation: anti_hindsight)' } },
+      { name: 'counter_reset_detected', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_counter_reset: counter_reset_detected)' } },
+      { name: 'cost_reset_detected', stop: { source: 'cap-refusal', reason: 'convergence stopped (cost_reset_detected)' } },
+      { name: 'elapsed_reset_detected', stop: { source: 'cap-refusal', reason: 'convergence stopped (elapsed_reset_detected)' } },
+      { name: 'stop_objective_elapsed_ceiling', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_objective_elapsed_ceiling: ceiling)' } },
+      { name: 'stop_objective_cost_ceiling', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_objective_cost_ceiling: ceiling)' } },
+      { name: 'explicit_human_stop', stop: { source: 'stop', explicit_human_stop: true, reason: 'Owner stopped PR' } },
+      { name: 'combined_smuggled_reason', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope; stop_critical_defect)' } },
+      { name: 'persisted_rollback_active', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)' }, persistedRollback: true },
+      { name: 'persisted_prior_r171_locked', stop: { source: 'cap-refusal', reason: 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)' }, priorR171: true },
+    ];
+
+    for (const tc of disqualifyingStops) {
+      const predBranch = `fix/disq-${tc.name}-1`;
+      const succBranch = `fix/disq-${tc.name}-2`;
+      const taskId = `TASK-DISQ-${tc.name.replace(/[^a-z0-9]/gi, '-')}`;
+      const fx = makeFixture(predBranch);
+      const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: false });
+      const loc = branchRoundsPath(fx.dir, fx.env, predBranch);
+      const curLed = readBranchRoundLedger(loc.file, predBranch, loc.slug);
+      fx.writeRounds(predBranch, curLed.rounds, [{
+        at: new Date().toISOString(), head: predTip.head, tree: predTip.tree, rounds: 4, cap: 2,
+        source: tc.stop.source ?? 'cap-refusal', reason: tc.stop.reason ?? 'stop_critical_defect',
+        ...(tc.stop.explicit_human_stop ? { explicit_human_stop: true as const } : {}),
+        unresolved_blockers: ['src/session-lock.ts:1:lock-stale-takeover-4'], evidence_paths: [],
+      }]);
+      if (tc.persistedRollback || tc.priorR171) {
+        const convPath = convergenceStatePath(fx.env, loc.slug, predBranch);
+        fs.mkdirSync(path.dirname(convPath), { recursive: true });
+        fs.writeFileSync(convPath, JSON.stringify({
+          schema_version: '1.0.0',
+          pilot_config: {
+            pilot_enabled: true, review_cap_mode: 'convergence',
+            rollback_state: { active: Boolean(tc.persistedRollback), triggered_reasons: tc.persistedRollback ? ['manual_rollback'] : [] },
+          },
+          lineage: { objective_id: taskId, prior_r171_stop_locked: Boolean(tc.priorR171) },
+        }));
+      }
+
+      fx.git('checkout', '-qb', succBranch, 'main');
+      fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+      const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 1; }\n', 'redesign');
+      expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+      expect(fx.run('gstack-approvals', [
+        'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+        '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Redesign lock',
+        '--reason', 'stop_captain_rescope', '--words', 'Approved rescope', '--by', 'Captain Lead', '--branch', succBranch,
+      ]).status).toBe(0);
+
+      const tr = fx.run('gstack-review-continuity', [
+        'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+        '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope', '--scope-summary', 'Redesign lock',
+        '--redesign-rationale', 'Full monotonic fencing redesign addressing lock churn',
+        '--architectural-delta', 'Replaced acquireLock with acquireFencedLock in src/session-lock.ts',
+        '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-1',
+      ]);
+      expect(tr.status, `case ${tc.name} MUST be refused`).toBe(EXIT.refused);
+    }
+
+    const predBranch = 'fix/hold-check-1';
+    const succBranch = 'fix/hold-check-2';
+    const taskId = 'TASK-HOLD-1';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+    expect(recordTaskHold(fx.dir, fx.env, { taskId, kind: 'stop_owner_hold', reason: 'Owner hold active', by: 'Release Owner' }).ok).toBe(true);
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 1; }\n', 'redesign');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-hold', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Redesign lock',
+      '--reason', 'stop_captain_rescope', '--words', 'Approved rescope', '--by', 'Captain Lead', '--branch', succBranch,
+    ]).status).toBe(0);
+    const trHold = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope', '--scope-summary', 'Redesign lock',
+      '--redesign-rationale', 'Full monotonic fencing redesign', '--architectural-delta', 'Replaced acquireLock with acquireFencedLock',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-hold',
+    ]);
+    expect(trHold.status, String(trHold.stderr)).toBe(0);
+    const evHold = evaluateTaskContinuity(fx.dir, fx.env, { base: 'main', branch: succBranch });
+    expect(evHold?.active_holds.blocking_dispatch).toBe(true);
+    expect(evHold?.decision.review_action).toBe('blocked_by_hold');
+
+    // Healthy clean predecessor (NOT stop_captain_rescope) MUST NOT qualify for rescope_successor
+    const healthyPred = 'fix/healthy-pred-1';
+    const healthySucc = 'fix/healthy-succ-2';
+    const healthyTask = 'TASK-HEALTHY-NO-RESCOPE';
+    const fxH = makeFixture(healthyPred);
+    const hTip = fxH.commitFile('src/session-lock.ts', 'export function acquireLock(id: string): boolean { return id.length > 0; }\n', 'clean commit');
+    fxH.logReview({ pass: 1, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fxH.writeRounds(healthyPred, [{
+      id: 'hr1', pass_id: 'p1', round_kind: 'full', source: 'dispatch', head: hTip.head, tree: hTip.tree, wtree: hTip.tree,
+      started_at: new Date(Date.now() - 60_000).toISOString(), completed_at: new Date().toISOString(),
+      status: 'clean', blocking_open: [], evidence_paths: [],
+    }], []);
+    fxH.git('checkout', '-qb', healthySucc, 'main');
+    fxH.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const hsTip = fxH.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 7; }\n', 'alt impl');
+    expect(recordTaskTestReceipt(fxH.dir, fxH.env, { taskId: healthyTask, base: 'main', id: 'rcpt-h', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fxH.run('gstack-approvals', [
+      'rescope-successor', '--task', healthyTask, '--from', healthyPred, '--from-head', hTip.head,
+      '--to', healthySucc, '--to-head', hsTip.head, '--scope-summary', 'Alt lock impl',
+      '--reason', 'stop_captain_rescope: attempting bypass on healthy branch', '--words', 'Approved', '--by', 'Captain Lead', '--branch', healthySucc,
+    ]).status).toBe(0);
+    expect(fxH.run('gstack-review-continuity', [
+      'transition', '--task', healthyTask, '--from', healthyPred, '--to', healthySucc, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: attempting bypass on healthy branch',
+      '--scope-summary', 'Alt lock impl', '--redesign-rationale', 'Attempting rescope without stop_captain_rescope',
+      '--architectural-delta', 'Replaced acquireLock with acquireFencedLock', '--reproducer', 'repro-h:test/session-lock.repro.test.ts:rcpt-h',
+    ]).status).toBe(EXIT.refused);
+  }, 150_000);
+
+  test('Refinement 2 negative controls: missing approval, self-certification, raw add forgery, wrong revision, and cross-branch/scope replay are rejected', () => {
+    const predBranch = 'fix/auth-neg-1';
+    const succBranch = 'fix/auth-neg-2';
+    const replayBranch = 'fix/auth-neg-replay';
+    const taskId = 'TASK-AUTH-NEG';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 2; }\n', 'redesign');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-a1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+
+    const baseTransitionArgs = [
+      'transition', '--task', taskId, '--from', predBranch, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fencing lock redesign',
+      '--redesign-rationale', 'Monotonic fencing eliminates stale takeover races',
+      '--architectural-delta', 'Replaced acquireLock with acquireFencedLock in src/session-lock.ts',
+      '--reproducer', 'repro-a1:test/session-lock.repro.test.ts:rcpt-a1',
+    ];
+
+    expect(fx.run('gstack-review-continuity', baseTransitionArgs).status).toBe(EXIT.refused);
+
+    for (const badActor of ['gstack', 'agent', 'claude', 'bot', 'self']) {
+      const bad = fx.run('gstack-approvals', [
+        'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+        '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fencing lock redesign',
+        '--reason', 'stop_captain_rescope: lock churn', '--words', 'Self approved', '--by', badActor, '--branch', succBranch,
+      ]);
+      expect(bad.status, `actor ${badActor} must be rejected`).not.toBe(0);
+    }
+
+    const forged = fx.run('gstack-approvals', [
+      'add', '--ask', 'forge', '--scope', `rescope_successor task=${taskId} from=${predTip.head} to=${succTip.head} bind=${'0123456789abcdef'.repeat(4)}`,
+      '--words', 'Forged', '--by', 'Captain Lead', '--outcome', 'approved', '--branch', succBranch,
+    ]);
+    expect(forged.status).not.toBe(0);
+
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fencing lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved exact head', '--by', 'Captain Lead', '--branch', succBranch,
+    ]).status).toBe(0);
+
+    const movedTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 99; }\n', 'unapproved post-auth edit');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-a2', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    const wrongRevTr = fx.run('gstack-review-continuity', [
+      ...baseTransitionArgs.slice(0, -1), 'repro-a1:test/session-lock.repro.test.ts:rcpt-a2',
+    ]);
+    expect(wrongRevTr.status).toBe(EXIT.refused);
+    expect(movedTip.head).not.toBe(succTip.head);
+
+    fx.git('checkout', '-qb', replayBranch, succTip.head);
+    expect(fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--to', replayBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fencing lock redesign',
+      '--redesign-rationale', 'Monotonic fencing eliminates stale takeover races',
+      '--architectural-delta', 'Replaced acquireLock with acquireFencedLock in src/session-lock.ts',
+      '--reproducer', 'repro-a1:test/session-lock.repro.test.ts:rcpt-a1',
+    ]).status).toBe(EXIT.refused);
+
+    // 6. Explicitly rejected rescope-successor approval supersedes earlier approval fail-closed
+    fx.git('checkout', '-q', succBranch);
+    fx.git('reset', '--hard', '-q', succTip.head);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fencing lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Revoking rescope authorization',
+      '--by', 'Captain Lead', '--outcome', 'rejected', '--branch', succBranch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-review-continuity', baseTransitionArgs).status).toBe(EXIT.refused);
+
+    // 7. All-digit commit SHAs must never trigger E.164 phone or wallet redaction false positives
+    const allDigitRow = buildRescopeApprovalRowInput({
+      task_id: taskId, slug: 'demo-repo',
+      from_branch: predBranch, from_head: '4868261451491234567890123456789012345678', from_tree: 'a'.repeat(40),
+      to_branch: succBranch, to_head: '1486301460821234567890123456789012345678', to_tree: 'b'.repeat(40),
+      scope_summary: 'Fencing lock redesign', rejection_reason: 'stop_captain_rescope: lock churn',
+    });
+    for (const field of [allDigitRow.ask, allDigitRow.scope, allDigitRow.source]) {
+      expect(scanSecrets(field, { processEnv: {} }).findings.filter(f => f.severity !== 'WARN')).toEqual([]);
+    }
+  }, 60_000);
+
+  test('Refinement 3 negative controls: cosmetic same-tree, comment-only failure file, unrelated runtime edit, and unverified/stale reproducers are rejected', () => {
+    const predBranch = 'fix/cosmetic-neg-1';
+    const succUnrelated = 'fix/cosmetic-neg-unrelated';
+    const succCommentOnly = 'fix/cosmetic-neg-comment';
+    const succNoRepro = 'fix/cosmetic-neg-norepro';
+    const succSameTree = 'fix/cosmetic-neg-sametree';
+    const taskId = 'TASK-COSMETIC';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+
+    const tryCase = (branch: string, setup: () => { tip: { head: string; tree: string }; reproFlag: string }) => {
+      const { tip, reproFlag } = setup();
+      expect(fx.run('gstack-approvals', [
+        'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+        '--to', branch, '--to-head', tip.head, '--scope-summary', 'Attempted redesign',
+        '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', branch,
+      ]).status).toBe(0);
+      return fx.run('gstack-review-continuity', [
+        'transition', '--task', taskId, '--from', predBranch, '--to', branch, '--base', 'main',
+        '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+        '--scope-summary', 'Attempted redesign',
+        '--redesign-rationale', 'Claimed redesign rationale',
+        '--architectural-delta', 'Claimed architectural delta',
+        '--reproducer', reproFlag,
+      ]);
+    };
+
+    const rUnrelated = tryCase(succUnrelated, () => {
+      fx.git('checkout', '-qb', succUnrelated, predTip.head);
+      fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+      const tip = fx.commitFile('src/unrelated-banner.ts', 'export const BANNER = "v2";\nexport function formatBanner(x: string): string { return BANNER + ":" + x; }\n', 'unrelated runtime edit');
+      expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-unrel', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+      return { tip, reproFlag: 'repro-1:test/session-lock.repro.test.ts:rcpt-unrel' };
+    });
+    expect(rUnrelated.status).toBe(EXIT.refused);
+    expect(String(rUnrelated.stderr)).toMatch(/unrelated|cosmetic|failure.surface/i);
+
+    const rComment = tryCase(succCommentOnly, () => {
+      fx.git('checkout', '-qb', succCommentOnly, predTip.head);
+      fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+      fx.commitFile('src/unrelated-banner.ts', 'export const BANNER = "v3";\nexport function bannerLen(): number { return BANNER.length; }\n', 'unrelated runtime edit');
+      const curLock = fs.readFileSync(path.join(fx.dir, 'src/session-lock.ts'), 'utf8');
+      const tip = fx.commitFile('src/session-lock.ts', `// cosmetic comment only\n${curLock}`, 'comment-only on failure file');
+      expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-comm', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+      return { tip, reproFlag: 'repro-1:test/session-lock.repro.test.ts:rcpt-comm' };
+    });
+    expect(rComment.status).toBe(EXIT.refused);
+    expect(String(rComment.stderr)).toMatch(/cosmetic|comment|failure.surface|unrelated/i);
+
+    const rNoRepro = tryCase(succNoRepro, () => {
+      fx.git('checkout', '-qb', succNoRepro, 'main');
+      fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+      const tip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 5; }\n', 'real redesign');
+      expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-fail', command: 'bun test test/session-lock.repro.test.ts', status: 'fail' }).ok).toBe(true);
+      return { tip, reproFlag: 'repro-1:test/session-lock.repro.test.ts:rcpt-fail' };
+    });
+    expect(rNoRepro.status).toBe(EXIT.refused);
+    expect(String(rNoRepro.stderr)).toMatch(/reproducer|receipt/i);
+
+    const rSameTree = tryCase(succSameTree, () => {
+      fx.git('checkout', '-qb', succSameTree, predTip.head);
+      const tip = { head: fx.head(), tree: fx.tree() };
+      return { tip, reproFlag: 'repro-1:test/session-lock.repro.test.ts:missing' };
+    });
+    expect(rSameTree.status).toBe(EXIT.refused);
+  }, 60_000);
+});

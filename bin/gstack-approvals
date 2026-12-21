@@ -35,6 +35,7 @@ import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
 import { GATE_DISPOSITION_SCOPE, GATE_SOURCE, gateDispositionRow, gateDispositions, gateDispositionText, ONE_LINE, recordGateDisposition, validGateId } from '../lib/gate-dispositions';
+import { buildRescopeApprovalRowInput, isValidRescopeActor, RESCOPE_SUCCESSOR_SCOPE_PREFIX_RE, RESCOPE_SUCCESSOR_SOURCE_PREFIX, verifyReadOnlyHeadApproval, verifyRescopeSuccessorApproval } from '../lib/review-rescope-successor';
 
 const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gstack/captain.md)
 
@@ -81,6 +82,13 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           resolve refuses with no output
   plan-check --plan "Plan: approved: <run id, row id, or path> | approved (record r-<id>) | exempt: <reason> | required"
           resolve a Plan line against every branch's approval record; PLAN: … and exit 0, or the refusal code and exit 3
+  rescope-successor --task <id> --from <branch> --from-head <40-hex> --to <branch> --to-head <40-hex>
+          --scope-summary <bounded scope> --reason <original rejection reason> --words <exact words> --by <Captain/owner>
+          [--outcome approved|rejected] [--date YYYY-MM-DD] [--json]
+          record an authenticated Captain/owner authorization for a bounded rescope_successor transition (refused inside an open /ship run)
+  verify  --read-only-head <40-hex> [--json]
+          | --rescope-task <id> --from <branch> --from-head <40-hex> --to <branch> --to-head <40-hex> --scope-summary <text> --reason <text> [--json]
+          confirm durable persistence and exact-head readback before dispatching
   list    [--json]
   sync                            re-mirror the record (GSTACK_APPROVALS_DIR, the Captain's drive approvals/, or the project-user Drive)
   path                            print the record and mirror paths, and which rule chose the mirror
@@ -92,7 +100,7 @@ Example:
 
 ${exitTableHelp()}`;
 
-const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref']);
+const VALUE_FLAGS = new Set(['--ask', '--words', '--by', '--scope', '--pending', '--outcome', '--date', '--source', '--branch', '--autoplan', '--stack', '--finding', '--reason', '--head', '--files', '--plan', '--gate-id', '--pr', '--kind', '--stop-run', '--findings', '--owner-ref', '--task', '--from', '--from-head', '--to', '--to-head', '--scope-summary', '--read-only-head', '--rescope-task']);
 
 function parse(args: string[]): { flags: Record<string, string>; bools: Set<string>; error?: string } {
   const flags: Record<string, string> = {};
@@ -164,12 +172,55 @@ function main(argv: string[]): number {
     process.stdout.write(`PLAN: ${res.summary}\n`);
     return EXIT.ok;
   }
-  const loc = locate({ cwd: process.cwd(), env: process.env, branch: flags['--branch'] });
+  if ((cmd === 'rescope-successor' || cmd === 'verify') && flags['--branch'] && flags['--to'] && flags['--branch'].trim() !== flags['--to'].trim()) {
+    return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: '--branch and --to must match when both are provided' });
+  }
+  const effectiveBranch = flags['--branch'] ?? ((cmd === 'rescope-successor' || cmd === 'verify') ? flags['--to'] : undefined);
+  const loc = locate({ cwd: process.cwd(), env: process.env, branch: effectiveBranch });
   if ('code' in loc) return fail(cmd, loc);
   const json = bools.has('--json');
   const recorded = (where: StoreLocation) => `${where.file}${where.mirror ? ` mirror=${where.mirror}` : ''}`;
 
-  if (cmd === 'add' || cmd === 'import' || cmd === 'rule' || cmd === 'lane-exception' || cmd === 'gate') {
+  if (cmd === 'verify') {
+    if (flags['--read-only-head']) {
+      const res = verifyReadOnlyHeadApproval(process.cwd(), process.env, loc.branch, flags['--read-only-head']);
+      if (!res.ok) return fail(cmd, { code: res.code, message: res.reason });
+      if (json) process.stdout.write(JSON.stringify({ verified: true, kind: 'read_only_review', ...res }) + '\n');
+      else process.stdout.write(`APPROVAL_VERIFIED: kind=read_only_review id=${res.id} head=${res.head} branch=${res.branch} by=${JSON.stringify(res.by)} local=${res.persisted_local} mirror=${res.persisted_mirror}\n`);
+      return EXIT.ok;
+    }
+    if (flags['--rescope-task']) {
+      const taskId = flags['--rescope-task'].trim();
+      const fromBranch = (flags['--from'] ?? '').trim();
+      const toBranch = (flags['--to'] ?? loc.branch).trim();
+      const scopeSummary = (flags['--scope-summary'] ?? '').trim();
+      const reason = (flags['--reason'] ?? '').trim();
+      const fromHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${flags['--from-head'] ?? ''}^{commit}`], { encoding: 'utf8', timeout: 10_000 });
+      const fromTree = fromHead.status === 0 ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${fromHead.stdout.trim()}^{tree}`], { encoding: 'utf8', timeout: 10_000 }) : null;
+      const toHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${flags['--to-head'] ?? ''}^{commit}`], { encoding: 'utf8', timeout: 10_000 });
+      const toTree = toHead.status === 0 ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${toHead.stdout.trim()}^{tree}`], { encoding: 'utf8', timeout: 10_000 }) : null;
+      if (!taskId || !fromBranch || !toBranch || !scopeSummary || !reason || fromHead.status !== 0 || fromTree?.status !== 0 || toHead.status !== 0 || toTree?.status !== 0) {
+        return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'verify --rescope-task needs --from, valid --from-head, --to, valid --to-head, --scope-summary, and --reason' });
+      }
+      const fH = fromHead.stdout.trim().toLowerCase(), fT = fromTree.stdout.trim().toLowerCase(), tH = toHead.stdout.trim().toLowerCase(), tT = toTree.stdout.trim().toLowerCase();
+      const res = verifyRescopeSuccessorApproval(process.cwd(), process.env, {
+        taskId, slug: loc.slug, fromBranch, fromHead: fH, fromTree: fT, toBranch, toHeadAtBind: tH, toTreeAtBind: tT,
+        liveRev: { head: tH, tree: tT, wtree: tT, dirty: false, branch: toBranch, slug: loc.slug },
+        scopeSummary, rejectionReason: reason, hasLocalRoundAtBind: false,
+      });
+      if (!res.ok) {
+        process.stderr.write(`gstack-approvals verify: ${res.reason}\n`);
+        return EXIT.refused;
+      }
+      if (json) process.stdout.write(JSON.stringify({ verified: true, kind: 'rescope_successor', task_id: taskId, approval_id: res.approvalId, approved_by: res.approvedBy, binding_sha256: res.bindingSha256 }) + '\n');
+      else process.stdout.write(`APPROVAL_VERIFIED: kind=rescope_successor id=${res.approvalId} task=${taskId} by=${JSON.stringify(res.approvedBy)} binding=${res.bindingSha256.slice(0, 16)}\n`);
+      return EXIT.ok;
+    }
+    process.stderr.write('gstack-approvals verify: pass --read-only-head <40-hex> or --rescope-task <id> ...\n');
+    return EXIT.usage;
+  }
+
+  if (cmd === 'add' || cmd === 'import' || cmd === 'rule' || cmd === 'lane-exception' || cmd === 'gate' || cmd === 'rescope-successor') {
     let rows;
     if (cmd === 'lane-exception') {
       const invalid = (message: string) => fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message });
@@ -219,11 +270,46 @@ function main(argv: string[]): number {
       if (json) process.stdout.write(JSON.stringify({ added: res.added.map(r => r.id), skipped: res.skipped, file: loc.file, mirror: loc.mirror ?? null }) + '\n');
       else process.stdout.write(`APPROVAL_RECORDED: ${built.id}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
       return res.mirrorError ? fail(cmd, res.mirrorError) : EXIT.ok;
+    } else if (cmd === 'rescope-successor') {
+      const invalid = (message: string) => fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message });
+      const taskId = (flags['--task'] ?? '').trim();
+      const fromBranch = (flags['--from'] ?? '').trim();
+      const toBranch = (flags['--to'] ?? loc.branch).trim();
+      const scopeSummary = (flags['--scope-summary'] ?? '').trim();
+      const reason = (flags['--reason'] ?? '').trim();
+      const words = (flags['--words'] ?? '').trim();
+      const by = (flags['--by'] ?? '').trim();
+      const outcome = (flags['--outcome'] ?? 'approved').trim();
+      if (!taskId || !fromBranch || !toBranch || fromBranch === toBranch || !scopeSummary || !reason || !words || !by) {
+        return invalid('rescope-successor needs --task, distinct --from/--to, --from-head, --to-head, --scope-summary, --reason, --words, and --by');
+      }
+      if (outcome !== 'approved' && outcome !== 'rejected') return invalid('--outcome for rescope-successor must be approved or rejected');
+      if (!ONE_LINE.test(scopeSummary) || !ONE_LINE.test(reason) || !ONE_LINE.test(by)) return invalid('--scope-summary, --reason, and --by must be single-line values');
+      if (!isValidRescopeActor(by)) return invalid('--by names a disallowed or self-certifying actor; rescope-successor requires independent Captain/owner authorization');
+      const open = openShipRun(process.cwd());
+      if (open) return invalid(`${open.line}: rescope-successor authorization cannot be recorded inside an open /ship run`);
+      const fromHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${flags['--from-head'] ?? ''}^{commit}`], { encoding: 'utf8', timeout: 10_000 });
+      const fromTree = fromHead.status === 0 ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${fromHead.stdout.trim()}^{tree}`], { encoding: 'utf8', timeout: 10_000 }) : null;
+      const toHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${flags['--to-head'] ?? ''}^{commit}`], { encoding: 'utf8', timeout: 10_000 });
+      const toTree = toHead.status === 0 ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${toHead.stdout.trim()}^{tree}`], { encoding: 'utf8', timeout: 10_000 }) : null;
+      if (fromHead.status !== 0 || fromTree?.status !== 0 || toHead.status !== 0 || toTree?.status !== 0) {
+        return invalid('rescope-successor needs valid git commits for --from-head and --to-head');
+      }
+      const specRow = buildRescopeApprovalRowInput({
+        task_id: taskId, slug: loc.slug,
+        from_branch: fromBranch, from_head: fromHead.stdout.trim(), from_tree: fromTree.stdout.trim(),
+        to_branch: toBranch, to_head: toHead.stdout.trim(), to_tree: toTree.stdout.trim(),
+        scope_summary: scopeSummary, rejection_reason: reason,
+      });
+      const built = buildRow({ ask: specRow.ask, scope: specRow.scope, source: specRow.source, words, by, outcome, date: flags['--date'] }, toBranch);
+      if ('code' in built) return fail(cmd, built);
+      rows = [{ ...built, digest: specRow.digest }];
     } else if (cmd === 'add') {
       if (RULED_NOTE_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a ruled_note scope is recorded with gstack-approvals rule' });
       if (GATE_DISPOSITION_SCOPE.test(flags['--scope'] ?? '') || (flags['--source'] ?? '').trim() === GATE_SOURCE) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a gate_disposition scope is recorded with gstack-approvals gate' });
       if (/^autoplan:/i.test((flags['--source'] ?? '').trim())) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'an autoplan: source is reserved for gstack-approvals import --autoplan' });
       if (TEST_LANE_EXCEPTION_SCOPE.test(flags['--scope'] ?? '')) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a test_lane_exception scope is recorded with gstack-approvals lane-exception' });
+      if (RESCOPE_SUCCESSOR_SCOPE_PREFIX_RE.test(flags['--scope'] ?? '') || (flags['--source'] ?? '').trim().startsWith(RESCOPE_SUCCESSOR_SOURCE_PREFIX)) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'a rescope_successor authorization is recorded with gstack-approvals rescope-successor' });
       if (/\breview_(round|loop)_grant\b/.test(`${flags['--ask'] ?? ''} ${flags['--scope'] ?? ''}`) || flags['--owner-ref'] !== undefined) return fail(cmd, { code: 'APPROVAL_RECORD_INVALID', message: 'fix-check and round grants were removed (GST-3562 part 4), so add records no review_loop_grant or review_round_grant row and takes no --owner-ref; a PR at a convergence or fixed2 cap stop goes to the lane\'s Captain, who ships it with notes (gstack-approvals rule) or parks it' });
       const built = buildRow({ ask: flags['--ask'] ?? '', words: flags['--words'] ?? '', by: flags['--by'] ?? '', scope: flags['--scope'] ?? '', pending: flags['--pending'], outcome: flags['--outcome'], date: flags['--date'], source: flags['--source'] }, loc.branch);
       if ('code' in built) return fail(cmd, built);

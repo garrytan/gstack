@@ -106,6 +106,16 @@ neither locally nor on origin; the line names it, and no branch's record was wri
 **Fix.** Check out the branch the work ships from, or pass `--branch <name>`. For
 `--stack`, correct or fetch the named branch and import again.
 
+<a id="read-only-approval-missing"></a>
+### `gstack-approvals verify: ... (READ_ONLY_APPROVAL_MISSING)`
+
+**Meaning.** No authoritative approved `read_only_review <HEAD>` row is durably
+persisted and readable for the exact 40-hex HEAD (or a later rejection superseded it,
+or the row was self-recorded by `gstack`). Dispatch refuses fail-closed without
+writing a spurious permanent stop lock so the approval can persist and retry cleanly.
+
+**Fix.** Record the Captain/owner approval with `gstack-approvals add --scope "read_only_review <HEAD>" --by <owner> --words "<exact words>" --outcome approved`, verify persistence with `gstack-approvals verify --read-only-head <HEAD>`, and then rerun dispatch.
+
 <a id="approval-record-unavailable"></a>
 ### `gstack-approvals: ... (APPROVAL_RECORD_UNAVAILABLE)`
 

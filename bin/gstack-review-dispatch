@@ -94,6 +94,7 @@ const shouldSkipCapRefusalRecord = (gate: DispatchGateResult | null | undefined)
   gate
   && (
     gate.liveShipHoldRefusal === true
+    || gate.readOnlyApprovalMissing === true
     || (gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? ''))
     || (
       gate.summary.evidence.valid
@@ -736,7 +737,7 @@ function pass(): number {
   const j = runPlan('gstack-review-dispatch pass', base, effectivePlanArgs, true);
   if (j.stopLine) { process.stderr.write(j.stopLine + '\n'); return EXIT.fail; }
   if (j.status !== 0) { process.stderr.write(j.stderr ?? ''); return EXIT.fail; }
-  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; scope_decision?: { mode: string; narrow_recheck: boolean; merge_base: string | null; base_sha?: string | null; range_base: string | null; diff_base: string | null; native_voice_base: string | null; outside_voice_base: string | null; voices?: { native_covered: boolean; outside_covered: boolean; reviewed_numbers: string | null } }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
+  const p = JSON.parse(j.stdout) as PlanScopeJson & { next: { step: string; readOnly?: true; narrowRecheck?: true }; scope_decision?: { mode: string; narrow_recheck: boolean; merge_base: string | null; base_sha?: string | null; range_base: string | null; diff_base: string | null; native_voice_base: string | null; outside_voice_base: string | null; voices?: { native_covered: boolean; outside_covered: boolean; reviewed_numbers: string | null } }; dispatches: Dispatch[]; targeted?: { classes: string[] }; fix_range?: { base: string } | null; review_exclude?: Record<string, unknown> & { state: string; excluded?: number; kept_files?: unknown; references?: unknown }; readers?: EffectiveReaders; branch_round_cap?: { rounds?: number; cap?: number; blocked?: boolean; reason?: string | null; lines?: string[]; head?: string; tree?: string; dirty?: boolean; unresolved_blockers?: string[]; reversible_opt_out?: boolean; transient_refusal?: boolean; soft_stop_only?: boolean; live_ship_hold_refusal?: boolean; read_only_approval_missing?: boolean }; review_evidence?: { valid?: boolean; head?: string; tree?: string }; task_continuity?: { status?: string; reason?: string; decision?: { review_action?: string } } };
   const step = p.next.step;
   if (p.citation && (!own.includes('--voices') || id !== 'p2-voices' || path.resolve(out) !== citationOut(p.citation) || !outsideDocsScopeFromPlan(p) ||
     explicitLedger || flag('--extras') || flag('--diff-base') || fs.existsSync(out)))
@@ -760,7 +761,7 @@ function pass(): number {
       && !p.branch_round_cap.dirty,
     );
     let capRefused: BranchRoundSummary | null = null;
-    if (!planValidEvidence && p.branch_round_cap.live_ship_hold_refusal !== true) {
+    if (!planValidEvidence && p.branch_round_cap.live_ship_hold_refusal !== true && p.branch_round_cap.read_only_approval_missing !== true) {
       capRefused = recordCapRefusal(root, process.env, { run: activeRunId(root), reason: p.branch_round_cap.reason ?? 'PR_ROUND_CAP', reversibleOptOut: p.branch_round_cap.reversible_opt_out === true, transientRefusal: p.branch_round_cap.transient_refusal === true, softStopOnly: p.branch_round_cap.soft_stop_only === true, base, ...planHistory });
     }
     const capSnap = capRefused ? snapshotShadowSafe(capRefused, { preserveSummaryStops: true }) : snapshotShadowSafe(hydratedPass.summary);
@@ -815,7 +816,7 @@ function pass(): number {
   const taskFlagIdx = effectivePlanArgs.indexOf('--task');
   const claimedTaskId = taskFlagIdx >= 0 && taskFlagIdx + 1 < effectivePlanArgs.length ? effectivePlanArgs[taskFlagIdx + 1] : undefined;
   const preGate = evaluateDispatchGate(root, process.env, {
-    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
+    kind: 'pass', out, passId: id, voicesOnly: own.includes('--voices'), postReview: effectivePlanArgs.includes('--post-review'), requireReadOnlyApproval: effectivePlanArgs.includes('--require-read-only-approval'), nextStep: step, readOnly: p.next.readOnly, base, ...planHistory,
     hosted: hydratedPass.hosted, prBody: hydratedPass.hosted?.prBody, claimedTaskId,
   });
   if (preGate && !preGate.allowed) {

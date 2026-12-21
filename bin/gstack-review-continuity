@@ -30,7 +30,7 @@ const HELP = `gstack-review-continuity — SHA-256 integrity-verified cross-bran
 
 Usage:
   gstack-review-continuity snapshot     --task <id> [--base <ref>] [--branch <name>] [--review-cost <usd>] [--impl-cost <usd>] [--elapsed-sec <n>] [--json]
-  gstack-review-continuity transition   --task <id> --from <branch> [--to <branch>] [--base <ref>] [--review-cost <usd>] [--impl-cost <usd>] [--elapsed-sec <n>] [--json]
+  gstack-review-continuity transition   --task <id> --from <branch> [--to <branch>] [--base <ref>] [--kind continuity|rescope_successor] [--rejection-reason <text>] [--scope-summary <text>] [--redesign-rationale <text>] [--architectural-delta <text>] [--reproducer <id:test_path:receipt_id>]... [--review-cost <usd>] [--impl-cost <usd>] [--elapsed-sec <n>] [--json]
   gstack-review-continuity receipt      --task <id> --command <cmd> --status pass|fail [--base <ref>] [--id <id>] [--json]
   gstack-review-continuity hold         --task <id> --kind ship_hold|stop_owner_hold --reason <text> --by <actor> [--clear] [--json]
   gstack-review-continuity approve-head --task <id> --scope <text> --by <actor> [--id <id>] [--json]
@@ -56,6 +56,11 @@ function main(): number {
   const flag = (f: string): string | undefined => {
     const i = rest.indexOf(f);
     return i >= 0 && i + 1 < rest.length ? rest[i + 1] : undefined;
+  };
+  const flagsAll = (f: string): string[] => {
+    const vals: string[] = [];
+    for (let i = 0; i < rest.length; i++) if (rest[i] === f && i + 1 < rest.length) vals.push(rest[++i]!);
+    return vals;
   };
   const optNum = (f: string): number | undefined => {
     const i = rest.indexOf(f);
@@ -105,17 +110,41 @@ function main(): number {
       const taskId = flag('--task');
       const fromBranch = flag('--from');
       if (!taskId || !fromBranch) { process.stderr.write('gstack-review-continuity transition: --task <id> and --from <branch> are required\n'); return EXIT.usage; }
+      const rawKind = flag('--kind');
+      if (rawKind && rawKind !== 'continuity' && rawKind !== 'rescope_successor') {
+        process.stderr.write('gstack-review-continuity transition: --kind must be continuity or rescope_successor\n');
+        return EXIT.usage;
+      }
+      const kind = (rawKind as 'continuity' | 'rescope_successor' | undefined);
+      let rescope: { original_rejection_reason: string; scope_summary: string; redesign_rationale: string; architectural_delta_summary: string; inherited_reproducers: Array<{ id: string; test_path: string; receipt_id: string }> } | undefined;
+      if (kind === 'rescope_successor') {
+        const repros = flagsAll('--reproducer').map(raw => {
+          const first = raw.indexOf(':');
+          const last = raw.lastIndexOf(':');
+          if (first <= 0 || last <= first + 1 || last >= raw.length - 1) throw new Error(`invalid --reproducer '${raw}' (expected <id>:<test_path>:<receipt_id>)`);
+          return { id: raw.slice(0, first).trim(), test_path: raw.slice(first + 1, last).trim(), receipt_id: raw.slice(last + 1).trim() };
+        });
+        rescope = {
+          original_rejection_reason: flag('--rejection-reason') ?? '',
+          scope_summary: flag('--scope-summary') ?? '',
+          redesign_rationale: flag('--redesign-rationale') ?? '',
+          architectural_delta_summary: flag('--architectural-delta') ?? '',
+          inherited_reproducers: repros,
+        };
+      }
       const res = recordTaskBranchTransition(root, process.env, {
         taskId,
         fromBranch,
         toBranch: flag('--to'),
         base: flag('--base'),
+        kind,
+        rescope,
         reviewCostUsd: optNum('--review-cost'),
         implCostUsd: optNum('--impl-cost'),
         elapsedWallSeconds: optNum('--elapsed-sec'),
       });
       if (!res.ok) { process.stderr.write(`gstack-review-continuity transition: ${res.error}\n`); return EXIT.refused; }
-      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : `TASK_TRANSITION: task=${taskId} id=${res.transition.transition_id} from=${res.transition.from_branch} to=${res.transition.to_branch} lineage=${res.transition.lineage_digest.slice(0, 16)}\n`);
+      process.stdout.write(json ? JSON.stringify(res, null, 2) + '\n' : `TASK_TRANSITION: task=${taskId} id=${res.transition.transition_id} from=${res.transition.from_branch} to=${res.transition.to_branch}${kind === 'rescope_successor' ? ' kind=rescope_successor' : ''} lineage=${res.transition.lineage_digest.slice(0, 16)}\n`);
       return EXIT.ok;
     }
     if (cmd === 'receipt') {

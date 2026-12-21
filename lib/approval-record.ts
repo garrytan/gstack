@@ -315,16 +315,56 @@ function readNonV1Lines(file: string | undefined): string[] {
   return kept;
 }
 
+function writeAtomicFsync(filePath: string, payload: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeSync(fd, payload, 0, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, filePath);
+}
+
+function appendLinesFsync(filePath: string, lines: readonly string[]): void {
+  if (!lines.length) return;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const fd = fs.openSync(filePath, 'a', 0o600);
+  try {
+    fs.writeSync(fd, lines.join('\n') + '\n', undefined, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Verify every expected row id is durably readable on disk (local store and mirror when active). */
+export function verifyPersistedRows(loc: StoreLocation, ids: readonly string[], checkMirror = false): RecordError | undefined {
+  if (!ids.length) return undefined;
+  const localIds = new Set(readRows(loc.file).map(r => r.id));
+  const missingLocal = ids.filter(id => !localIds.has(id));
+  if (missingLocal.length) {
+    return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `readback failed on ${loc.file}: missing ${missingLocal.join(', ')}` };
+  }
+  if (checkMirror && loc.mirror) {
+    const mirrorIds = new Set(readRows(loc.mirror).map(r => r.id));
+    const missingMirror = ids.filter(id => !mirrorIds.has(id));
+    if (missingMirror.length) {
+      return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `readback failed on mirror ${loc.mirror}: missing ${missingMirror.join(', ')}` };
+    }
+  }
+  return undefined;
+}
+
 function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | undefined {
   if (loc.mirror_refused) return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: loc.mirror_refused };
   if (!loc.mirror) return undefined;
   try {
     const extra = [...new Set(readNonV1Lines(loc.mirror))];
     const lines = [...rows.map(r => JSON.stringify(r)), ...extra];
-    fs.mkdirSync(path.dirname(loc.mirror), { recursive: true, mode: 0o700 });
-    const tmp = `${loc.mirror}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, lines.join('\n') + (lines.length ? '\n' : ''), { mode: 0o600 });
-    fs.renameSync(tmp, loc.mirror);
+    writeAtomicFsync(loc.mirror, lines.join('\n') + (lines.length ? '\n' : ''));
     return undefined;
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `mirror ${loc.mirror}: ${e.code ?? e.message} (the local row is kept)` }; }
 }
@@ -333,7 +373,7 @@ export interface AppendResult { added: ApprovalRow[]; skipped: number; mirrorErr
 
 const isSharedDriveMirror = (loc: StoreLocation) => loc.mirror_source === 'captain drive' || loc.mirror_source === 'project-user drive';
 
-/** Append rows not already present (by id) as single-line appends, then mirror the merged record. */
+/** Append rows not already present (by id) as fsync-flushed appends, verify readback, then mirror the merged record. */
 export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = process.env): AppendResult | RecordError {
   for (const r of rows) {
     if (!r || typeof r !== 'object' || (r as any).schema_version !== 1) {
@@ -352,15 +392,22 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
     return { ...clean, ...prov } as unknown as ApprovalRow;
   });
   try {
-    fs.mkdirSync(path.dirname(loc.file), { recursive: true, mode: 0o700 });
-    for (const r of fresh) fs.appendFileSync(loc.file, JSON.stringify(r) + '\n', { encoding: 'utf8', mode: 0o600 });
+    appendLinesFsync(loc.file, fresh.map(r => JSON.stringify(r)));
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` }; }
+  if (fresh.length) {
+    const localReadbackErr = verifyPersistedRows(loc, fresh.map(r => r.id), false);
+    if (localReadbackErr) return localReadbackErr;
+  }
   // Never mirror lab-originated rows into shared Capy Drive or outside the isolated lab state root.
   const canMirrorInLab = !inLab || (loc.mirror !== undefined && !isSharedDriveMirror(loc) && contained(resolvedTarget(resolveStateRoot(env)), resolvedTarget(loc.mirror)));
   const allRows = readRecord(loc).rows;
-  const mirrorError = !canMirrorInLab
+  let mirrorError = !canMirrorInLab
     ? undefined
     : writeMirror(loc, inLab ? allRows : allRows.filter(r => !isLabOriginatedRecord(r)));
+  if (!mirrorError && canMirrorInLab && loc.mirror && fresh.length) {
+    const mirroredIds = (inLab ? fresh : fresh.filter(r => !isLabOriginatedRecord(r))).map(r => r.id);
+    mirrorError = verifyPersistedRows(loc, mirroredIds, true);
+  }
   return { added: fresh, skipped: rows.length - fresh.length, ...(mirrorError ? { mirrorError } : {}) };
 }
 

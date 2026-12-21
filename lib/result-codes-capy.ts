@@ -40,6 +40,11 @@ export const CAPY_RESULT_CODES = {
     summary: 'the approval record or its Drive mirror could not be written',
     fix: 'check the path and permission the line names (the state root must be writable), then rerun; a failed append wrote nothing',
   },
+  READ_ONLY_APPROVAL_MISSING: {
+    anchor: 'read-only-approval-missing', doc: 'crew/docs/troubleshooting.md',
+    summary: 'no authoritative approved read_only_review row is durably persisted for the exact 40-hex HEAD',
+    fix: 'record the Captain/owner exact-head approval with gstack-approvals add --scope "read_only_review <HEAD>" and confirm persistence with gstack-approvals verify --read-only-head <HEAD> before dispatching',
+  },
   APPROVAL_IMPORT_UNANSWERED: {
     anchor: 'approval-import-unanswered', doc: 'crew/docs/troubleshooting.md',
     summary: 'the autoplan run has no answered gate to import',

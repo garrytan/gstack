@@ -920,12 +920,15 @@ function main(): number {
   }
   const hasBranchState = !!branchSummary && (branchSummary.rounds > 0 || branchSummary.unresolved_blockers.length > 0 || branchSummary.unlocated_blocking || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0 || branchSummary.stops.some(s => isAuthoritativeForChannel(s, process.env)) || hasPrHistory || branchSummary.external_prior_stop_locked === true || branchSummary.task_continuity?.active_holds.blocking_dispatch === true || persistedStateCheck?.active === true || persistedStateCheck?.state !== null || predRollbackActive);
   if (hasBranchState) {
-    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
+    branchGate = evaluateDispatchGate(root, process.env, { kind: 'plan', nextStep: plan.next.step, readOnly: plan.next.readOnly, requireReadOnlyApproval: has('--require-read-only-approval'), postReview, pass, last, priorRounds, priorFull, blockingOpen: has('--blocking-open'), base, excluded: active?.excluded, summary: branchSummary, claimedTaskId });
     if (branchGate && !branchGate.allowed) {
       if (plan.next.step !== 'stop' || branchSummary.unconsumed_starts.length > 0 || branchSummary.rejected_ship_holds.length > 0) {
         plan.next = { step: 'stop', reason: branchGate.reason ?? 'PR_ROUND_CAP: two-round branch review cap reached' };
       }
       plan.dispatches = [];
+    } else if (branchGate?.allowed && branchGate.mode === 'read-only-verify' && plan.next.step === 'stop' && has('--require-read-only-approval') && !ruledAll && !verifiedReuse) {
+      plan = planReview({ ...planBaseInput, history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 0, last: 'none', blockingOpen: false } });
+      plan.next = { step: 'full', readOnly: true, reason: branchGate.lines[0] ?? 'read-only final verification authorized' };
     } else if (branchGate?.allowed && (branchGate.mode === 'convergence-continue' || branchGate.mode === 'retry-incomplete') && branchGate.convergenceRound && !postReview && !ruledAll && !verifiedReuse) {
       const convHistory = last === 'none'
         ? { ...planHistoryInput, priorRounds: 1, priorFull: 1, fullPasses: 0 }
@@ -997,6 +1000,7 @@ function main(): number {
       transient_refusal: branchGate.transientRefusal === true,
       soft_stop_only: branchGate.softStopOnly === true,
       live_ship_hold_refusal: branchGate.liveShipHoldRefusal === true,
+      read_only_approval_missing: branchGate.readOnlyApprovalMissing === true,
       reason: branchGate.reason ?? null,
       head: branchSummary.revision.head,
       tree: branchSummary.revision.tree,

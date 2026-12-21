@@ -146,6 +146,7 @@
     "REVIEW_HYBRID_FINDINGS_REFUSED": "R56: a safety guard (exempt from evidence): gstack-review-log refuses rows combining --findings <file> with inline findings at write time so hybrid rows never poison downstream convergence or receipt verification.",
     "QUEUE_WAVE_UNKNOWN": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses wave branches with missing wave records or empty constituent lists instead of silently skipping shipping-hold checks.",
     "QUEUE_WAVE_MOVED": "R56: a safety guard (exempt from evidence): shared wave constituent hold verification refuses superseded, released, conflicted, settled, closed, retargeted, or moved wave constituents before merge.",
-    "ARTIFACT_PATH_ESCAPE": "R56: safety guard (exempt from evidence): gstack-review-log refuses out-of-root and symlinked --findings paths at write time using the shared convergence containment check so invalid paths preserve the start token and never fail late at ship time."
+    "ARTIFACT_PATH_ESCAPE": "R56: safety guard (exempt from evidence): gstack-review-log refuses out-of-root and symlinked --findings paths at write time using the shared convergence containment check so invalid paths preserve the start token and never fail late at ship time.",
+    "READ_ONLY_APPROVAL_MISSING": "R56: safety guard (exempt from evidence): exact-head read-only approval verification refuses dispatch fail-closed without writing a spurious permanent cap-refusal stop when the required read_only_review row is not yet durably persisted for HEAD."
   }
 }

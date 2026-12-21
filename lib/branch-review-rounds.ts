@@ -111,6 +111,7 @@ export interface BranchRoundSummary {
   carried_record_ids?: string[];
   carried_lineage_logs?: ReadonlyArray<{ branch: string; review_log_path: string; convergence_path: string }>;
   carried_costs?: { review_cost_usd: number; implementation_cost_usd: number; total_cost_usd: number; elapsed_wall_seconds: number };
+  rescope_predecessor_hint?: TaskContinuityEvaluation['rescope_predecessor_hint'];
 }
 
 export interface DispatchGateResult {
@@ -125,6 +126,7 @@ export interface DispatchGateResult {
   transientRefusal?: boolean;
   softStopOnly?: boolean;
   liveShipHoldRefusal?: boolean;
+  readOnlyApprovalMissing?: boolean;
   lines: string[];
   reason?: string;
 }
@@ -133,6 +135,7 @@ export interface DispatchGateOptions {
   kind: 'plan' | 'pass' | 'stage' | 'render';
   out?: string; passId?: string; manifestPath?: string; stage?: string; role?: string;
   voicesOnly?: boolean; auditOnly?: boolean; isResume?: boolean; postReview?: boolean; nextStep?: string; readOnly?: boolean;
+  requireReadOnlyApproval?: boolean;
   pass?: number; last?: 'none' | 'full'; priorRounds?: number; priorFull?: number;
   blockingOpen?: boolean; branch?: string; base?: string; excluded?: ReadonlySet<string>; scoped?: readonly string[];
   summary?: BranchRoundSummary;
@@ -2040,16 +2043,17 @@ export function readBranchRoundSummary(
       for (const p of r.evidence_paths) if (!target.evidence_paths.includes(p)) target.evidence_paths.push(p);
     }
   }
-  const localUniqueRecords = carried ? records.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r)) : records;
-  const localUniqueCompletedSub = authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r) && !isSharedLogDup(r));
+  const isVerifiedRescope = Boolean(taskContinuity?.rescope_successor?.verified === true && taskContinuity.status === 'verified_changed' && !taskContinuity.active_holds.blocking_dispatch);
+  const localUniqueRecords = carried && !isVerifiedRescope ? records.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r)) : records;
+  const localUniqueCompletedSub = isVerifiedRescope ? authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r)) : authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r) && !isSharedLogDup(r));
   const localFullCleanAtHead = isLocalSubstantiveCleanAtHead(localUniqueCompletedSub).fullClean;
   const localUniqueFixRecords = localUniqueRecords.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
-  const carriedExtR = carried?.external_prior_rounds ?? 0;
-  const carriedExtF = carried?.external_prior_full ?? 0;
-  const effRounds = carried ? Math.max(carried.rounds + localUniqueFixRecords.length, carriedExtR + localUniqueFixRecords.length, localUniqueFixRecords.length + effExtR, fromHistR, prNonRoR) : rounds;
-  const effFull = carried ? Math.max(carried.full + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, carriedExtF + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, localUniqueFixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prNonRoF) : full;
-  const effScoped = carried ? Math.max(carried.scoped + localUniqueFixRecords.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0) : scoped;
-  const effRecords = carried ? (localUniqueRecords.length > 0 ? [...foldedCarriedRecords, ...localUniqueRecords] : [...foldedCarriedRecords]) : records;
+  const carriedExtR = isVerifiedRescope ? 0 : (carried?.external_prior_rounds ?? 0);
+  const carriedExtF = isVerifiedRescope ? 0 : (carried?.external_prior_full ?? 0);
+  const effRounds = carried && !isVerifiedRescope ? Math.max(carried.rounds + localUniqueFixRecords.length, carriedExtR + localUniqueFixRecords.length, localUniqueFixRecords.length + effExtR, fromHistR, prNonRoR) : rounds;
+  const effFull = carried && !isVerifiedRescope ? Math.max(carried.full + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, carriedExtF + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, localUniqueFixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prNonRoF) : full;
+  const effScoped = carried && !isVerifiedRescope ? Math.max(carried.scoped + localUniqueFixRecords.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0) : scoped;
+  const effRecords = carried && !isVerifiedRescope ? (localUniqueRecords.length > 0 ? [...foldedCarriedRecords, ...localUniqueRecords] : [...foldedCarriedRecords]) : records;
   const effPreserved = carried ? [...new Set([...preserved_evidence, carried.review_log_path, carried.ledger_path, ...carried.lineage_logs.map(l => l.review_log_path)])].sort() : preserved_evidence;
   const isUnchangedReuseCheck = Boolean(verifiedCarried && taskContinuity?.status === 'verified_unchanged' && !localFullCleanAtHead);
   const isOpenBlocker = (b: string) => Boolean(b && b !== '?::' && !(canCheckApprovals && isFindingClosed(cwd, targetHead, b, getRuled(), getGated(), gateBlockerIds)));
@@ -2095,8 +2099,8 @@ export function readBranchRoundSummary(
     ),
   );
   const carriedUnlocatedActive = Boolean(carried?.unlocated_blocking && !localFullCleanAtHead);
-  const carriedStartsActive = Boolean(carried && (carried.unconsumed_starts?.length ?? 0) > 0 && !localFullCleanAtHead);
-  const sharedDupRemovedClean = Boolean(carried && evidence.valid && authCompleted.some(r => isSharedLogDup(r)) && !isLocalSubstantiveCleanAtHead(authCompleted.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r))).clean);
+  const carriedStartsActive = Boolean(carried && !isVerifiedRescope && (carried.unconsumed_starts?.length ?? 0) > 0 && !localFullCleanAtHead);
+  const sharedDupRemovedClean = Boolean(carried && !isVerifiedRescope && evidence.valid && authCompleted.some(r => isSharedLogDup(r)) && !isLocalSubstantiveCleanAtHead(authCompleted.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r))).clean);
   const effTaskContinuity = taskContinuity && carried && !localFullCleanAtHead && (carried.unresolved_blockers.length > 0 || carried.unlocated_blocking || (carried.unconsumed_starts?.length ?? 0) > 0 || sameTreeExtraBlockers.length > 0 || hasSameTreeUnchangedFail) && (!taskContinuity.active_holds.blocking_ship || taskContinuity.decision.review_action === 'reuse_verified_review')
     ? { ...taskContinuity, active_holds: { ...taskContinuity.active_holds, blocking_ship: true }, exact_head_approval: { ...taskContinuity.exact_head_approval, valid: false }, decision: { ...taskContinuity.decision, review_action: taskContinuity.decision.review_action === 'blocked_by_hold' ? 'blocked_by_hold' as const : 'full_review_required' as const, gratuitous_full_review_avoided: false, approval_transferred: false, ship_allowed: false } }
     : taskContinuity;
@@ -2124,8 +2128,8 @@ export function readBranchRoundSummary(
     external_prior_rounds: effExtR, external_prior_full: effExtF,
     ...((() => {
       const localSub = localUniqueFixRecords.filter(r => !isStandaloneVoiceRow(r) && !r.fix_range);
-      const knownR = (carried ? carried.rounds : 0) + localSub.length;
-      const knownF = (carried ? carried.full : 0) + localSub.filter(r => r.round_kind === 'full').length;
+      const knownR = (carried && !isVerifiedRescope ? carried.rounds : 0) + localSub.length;
+      const knownF = (carried && !isVerifiedRescope ? carried.full : 0) + localSub.filter(r => r.round_kind === 'full').length;
       const effFlagR = flagPriorR + passedInRun;
       const effFlagF = flagPriorF > 0 ? flagPriorF + passedInRun : 0;
       return effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0
@@ -2134,17 +2138,18 @@ export function readBranchRoundSummary(
         ? { has_external_rounds: true }
         : {};
     })()),
-    ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
-    ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
-    records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
+    ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || (!isVerifiedRescope && carried?.permanent_stop_locked) ? { external_prior_stop_locked: true as const } : {}),
+    ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || (!isVerifiedRescope && carried?.hard_stop_locked) ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
+    records: effRecords, stops: !isVerifiedRescope && carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
-    unconsumed_starts: carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
+    unconsumed_starts: !isVerifiedRescope && carried?.unconsumed_starts?.length ? [...unconsumed_starts, ...carried.unconsumed_starts.filter(u => !unconsumed_starts.some(lu => lu.token === u.token))] : unconsumed_starts,
     rejected_ship_holds, evidence: effEvidence,
     ...(effTaskContinuity && (effTaskContinuity.status !== 'none' || effTaskContinuity.active_holds.blocking_ship || effTaskContinuity.active_holds.blocking_dispatch) ? { task_continuity: effTaskContinuity } : {}),
     ...(carried?.lineage_logs?.length ? { carried_lineage_logs: carried.lineage_logs } : {}),
     ...(carried?.costs ? { carried_costs: carried.costs } : {}),
-    ...(carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
+    ...(!isVerifiedRescope && carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
+    ...(isVerifiedRescope && effTaskContinuity?.rescope_predecessor_hint ? { rescope_predecessor_hint: effTaskContinuity.rescope_predecessor_hint } : {}),
   };
 }
 
@@ -3075,7 +3080,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
-  const readOnlyAuthRes: ReadOnlyReviewAuthResult = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree
+  const effectiveReadOnly = opts.readOnly === true || opts.requireReadOnlyApproval === true;
+  const effectiveReadOnlyStepFull = opts.nextStep === 'full' || (opts.requireReadOnlyApproval === true && opts.nextStep === 'stop');
+  const readOnlyAuthRes: ReadOnlyReviewAuthResult = effectiveReadOnly && summary.rounds >= summary.cap && cleanTree
     ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, false)
     : { ok: false };
   const readOnlyAuthHead = readOnlyAuthRes.ok ? readOnlyAuthRes.auth : null;
@@ -3086,8 +3093,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   const shouldShowReadOnlyAuthHint = (reason?: string): boolean => {
     if (
       (opts.kind !== 'plan' && opts.kind !== 'pass')
-      || opts.readOnly !== true
-      || opts.nextStep !== 'full'
+      || !effectiveReadOnly
+      || !effectiveReadOnlyStepFull
       || summary.rounds < summary.cap
       || !cleanTree
       || opts.blockingOpen
@@ -3247,8 +3254,8 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   );
   if (
     (opts.kind === 'plan' || opts.kind === 'pass')
-    && opts.readOnly === true
-    && opts.nextStep === 'full'
+    && effectiveReadOnly
+    && effectiveReadOnlyStepFull
     && !opts.voicesOnly
     && cleanTree
     && !opts.blockingOpen
@@ -3268,6 +3275,19 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         mode: 'read-only-verify',
         summary,
         lines: [line],
+      };
+    }
+    if (opts.requireReadOnlyApproval === true && shouldShowReadOnlyAuthHint()) {
+      const why = `READ_ONLY_APPROVAL_MISSING: exact-head read_only_review approval not persisted for ${rev.head}; persist approval and confirm with gstack-approvals verify --read-only-head ${rev.head}`;
+      const esc = formatCapEscalation(summary, why, env, { readOnlyAuthEligible: true });
+      return {
+        allowed: false,
+        mode: 'blocked',
+        summary,
+        reason: esc[0],
+        lines: [...esc, `READ_ONLY_APPROVAL_MISSING: ALLOW=no head=${rev.head} branch=${summary.branch} (no permanent stop recorded; verify with gstack-approvals verify --read-only-head ${rev.head})`],
+        transientRefusal: true,
+        readOnlyApprovalMissing: true,
       };
     }
   }
@@ -3345,6 +3365,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   let convReason: string | undefined;
   let reversibleOptOut = false;
   let transientRefusal = false;
+  let readOnlyApprovalMissing = false;
   if (
     !opts.postReview
     && !failedSameRev
@@ -3386,6 +3407,20 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       .slice(lastFixConvIdx + 1)
       .some(r => r.read_only === true && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers');
     if (hasPostFixReadOnlyStep9) {
+      const canTakeReadOnly = shouldShowReadOnlyAuthHint();
+      if (canTakeReadOnly && effectiveReadOnly && effectiveReadOnlyStepFull && !opts.voicesOnly && cleanTree && !opts.blockingOpen && !summary.evidence.valid && !readOnlyAlreadyUsedHere) {
+        const why = `READ_ONLY_APPROVAL_MISSING: exact-head read_only_review approval not persisted for ${rev.head}; read-only final verification already ran after the latest fix round; no mutating fix round may follow a read-only pass without explicit Captain authorization`;
+        const esc = formatCapEscalation(summary, why, env, { readOnlyAuthEligible: true });
+        return {
+          allowed: false,
+          mode: 'blocked',
+          summary,
+          reason: esc[0],
+          lines: [...esc, `READ_ONLY_APPROVAL_MISSING: ALLOW=no head=${rev.head} branch=${summary.branch} (no permanent stop recorded; verify with gstack-approvals verify --read-only-head ${rev.head})`],
+          transientRefusal: true,
+          readOnlyApprovalMissing: true,
+        };
+      }
       const why = 'read-only final verification already ran after the latest fix round; no mutating fix round may follow a read-only pass without explicit Captain authorization';
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env, { readOnlyAuthEligible: shouldShowReadOnlyAuthHint(why) }) };
     }
@@ -3534,7 +3569,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       convReason = '--voices cannot run on NEXT: full read-only pass before Step 9 completes';
     } else {
       if (postCap.mode === 'fixed2' && postCap.source !== 'default') reversibleOptOut = true;
-      convReason = 'post-review scoped dispatch blocked at review cap';
+      if (opts.readOnly === true && opts.nextStep === 'full' && !opts.voicesOnly && shouldShowReadOnlyAuthHint()) {
+        transientRefusal = true;
+        readOnlyApprovalMissing = true;
+        convReason = `READ_ONLY_APPROVAL_MISSING: post-review scoped dispatch blocked at review cap (exact-head read_only_review approval not persisted for ${rev.head})`;
+      } else {
+        convReason = 'post-review scoped dispatch blocked at review cap';
+      }
     }
   } else {
     const fallthroughCap = resolveReviewCapMode(env);
@@ -3566,7 +3607,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !authHeadStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env)),
   );
   const lines = formatCapEscalation(summary, convReason, env, { readOnlyAuthEligible: shouldShowReadOnlyAuthHint(convReason) });
-  return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}), ...(transientRefusal ? { transientRefusal: true } : {}), ...(softStopOnly ? { softStopOnly: true } : {}) };
+  if (readOnlyApprovalMissing) {
+    lines.push(`READ_ONLY_APPROVAL_MISSING: ALLOW=no head=${rev.head} branch=${summary.branch} (no permanent stop recorded; verify with gstack-approvals verify --read-only-head ${rev.head})`);
+  }
+  return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, ...(reversibleOptOut ? { reversibleOptOut: true } : {}), ...(transientRefusal ? { transientRefusal: true } : {}), ...(softStopOnly ? { softStopOnly: true } : {}), ...(readOnlyApprovalMissing ? { readOnlyApprovalMissing: true } : {}) };
 }
 
 export function activeRunId(cwd: string, env: Env = process.env): string | undefined {
@@ -3995,7 +4039,7 @@ export function recordDispatchedRound(
           && summary.unresolved_blockers.length === 0
           && !rev.dirty);
       const reversibleOptOut = gate.reversibleOptOut === true;
-      const skipClearableContinuityHold = gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? '');
+      const skipClearableContinuityHold = (gate.transientRefusal === true && /^TASK_CONTINUITY_HOLD\b/i.test(gate.reason ?? '')) || gate.readOnlyApprovalMissing === true;
       if ((!skipPoisonOnValidHead && !skipClearableContinuityHold && appendCapRefusalStop(ledger, summary, run, gate.reason, reversibleOptOut, gate.softStopOnly === true, gate.transientRefusal === true, env)) || extDirty) {
         writeBranchRoundLedger(summary.file, ledger, env);
       }
