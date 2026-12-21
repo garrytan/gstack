@@ -2236,5 +2236,30 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(histExt.status, histExt.stderr || histExt.stdout).toBe(0);
       expect(histExt.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3');
     }
+
+    // --voices on a NEXT: full read_only_review pass must refuse without consuming the single read_only slot,
+    // so an immediate retry without --voices on the exact same HEAD still succeeds
+    {
+      const fx = buildTwoRoundBranch('ro-voices-flag-no-slot-burn');
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
+      const badOut = path.join(fx.work, 'ro-voices-bad');
+      const badDisp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', badOut, '--pass', 'p3-ro', '--voices',
+        '--', '--post-review', '--gate-tagged', '1',
+      ], fx.repo, fx.env);
+      expect(badDisp.status).toBe(3);
+      expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
+
+      const goodOut = path.join(fx.work, 'ro-full-good');
+      const goodDisp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', goodOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '1',
+      ], fx.repo, fx.env);
+      expect(goodDisp.status, goodDisp.stderr || goodDisp.stdout).toBe(0);
+      expect(goodDisp.stdout).toContain('READ_ONLY_VERIFICATION: authorized');
+      const mf = JSON.parse(fs.readFileSync(path.join(goodOut, 'pass-manifest.json'), 'utf8'));
+      expect(mf.voices_only).toBeUndefined();
+      expect(mf.read_only).toBe(true);
+    }
   }, 120_000);
 });

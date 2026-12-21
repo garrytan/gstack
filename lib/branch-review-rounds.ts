@@ -3068,6 +3068,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     (opts.kind === 'plan' || opts.kind === 'pass')
     && opts.readOnly === true
     && opts.nextStep === 'full'
+    && !opts.voicesOnly
     && cleanTree
     && !opts.blockingOpen
     && (summary.unresolved_blockers.length === 0 || descendantOfPriorBlockerCommit)
