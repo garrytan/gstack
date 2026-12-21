@@ -229,23 +229,19 @@ function isExportsRootNode(node: AstNode | null | undefined): boolean {
   return Boolean(node && ((node.type === 'Identifier' && node.name === 'exports') || isModuleExportsNode(node)));
 }
 
-type LocalObjectMap = Map<string, Set<string>>;
+interface LocalObjectBinding { props: Set<string>; resolved: boolean; }
+type LocalObjectMap = Map<string, LocalObjectBinding>;
 const SCOPE_NODE_TYPES = new Set([
   'BlockStatement', 'SwitchCase', 'FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression',
   'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement',
 ]);
 
-function cloneLocalObjects(src: LocalObjectMap): LocalObjectMap {
-  const out = new Map<string, Set<string>>();
-  for (const [k, v] of src) out.set(k, new Set(v));
-  return out;
-}
-
 function recordSpreadTarget(arg: AstNode | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap): void {
   const expr = unwrapExpr(arg);
-  if (expr?.type === 'Identifier' && typeof expr.name === 'string' && localObjects.has(expr.name)) {
-    for (const k of localObjects.get(expr.name)!) target.add(k);
-    return;
+  const binding = expr?.type === 'Identifier' && typeof expr.name === 'string' ? localObjects.get(expr.name) : undefined;
+  if (binding) {
+    for (const k of binding.props) target.add(k);
+    if (binding.resolved) return;
   }
   target.add(`cjs:dyn:spread:${normSlice(code, arg)}`);
 }
@@ -253,9 +249,11 @@ function recordSpreadTarget(arg: AstNode | undefined, code: string, target: Set<
 function collectObjectKeys(node: AstNode | null | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap): boolean {
   const cur = unwrapExpr(node);
   if (!cur) return false;
-  if (cur.type === 'Identifier' && typeof cur.name === 'string' && localObjects.has(cur.name)) {
-    for (const k of localObjects.get(cur.name)!) target.add(k);
-    return true;
+  if (cur.type === 'Identifier' && typeof cur.name === 'string') {
+    const binding = localObjects.get(cur.name);
+    if (!binding) return false;
+    for (const k of binding.props) target.add(k);
+    return binding.resolved;
   }
   const assignArgs = isObjectStaticCall(cur, ['assign']);
   if (assignArgs) {
@@ -280,14 +278,17 @@ function collectObjectKeys(node: AstNode | null | undefined, code: string, targe
 
 function extractCjsObjectProps(
   node: AstNode | null | undefined, code: string, target: Set<string>,
-  allowDefaultFallback: boolean, localObjects: LocalObjectMap, exportedAliases: Set<string>,
+  allowDefaultFallback: boolean, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
 ): void {
   let cur = unwrapExpr(node);
   while (cur?.type === 'AssignmentExpression' && cur.operator === '=' && isExportsRootNode(cur.left as AstNode | undefined)) {
     cur = unwrapExpr(cur.right as AstNode | undefined);
   }
   if (!cur) return;
-  if (allowDefaultFallback && cur.type === 'Identifier' && typeof cur.name === 'string') exportedAliases.add(cur.name);
+  if (allowDefaultFallback && cur.type === 'Identifier' && typeof cur.name === 'string') {
+    const binding = localObjects.get(cur.name);
+    if (binding) exportedBindings.add(binding);
+  }
   const beforeSize = target.size;
   if (collectObjectKeys(cur, code, target, localObjects)) {
     if (allowDefaultFallback && target.size === beforeSize) target.add('cjs:default');
@@ -342,32 +343,36 @@ function collectEsmTopLevel(stmt: AstNode, exportsSet: Set<string>): void {
 
 function collectObjectMutationArgs(
   method: string | undefined, objArgs: readonly AstNode[], code: string,
-  target: Set<string>, localObjects: LocalObjectMap, exportedAliases: Set<string>, strictFallback: boolean,
+  target: Set<string>, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>, strictFallback: boolean,
 ): void {
   if (method === 'assign') {
     for (let i = 1; i < objArgs.length; i++) {
       const arg = objArgs[i]!;
       if (arg.type === 'SpreadElement') recordSpreadTarget(arg.argument as AstNode | undefined, code, target, localObjects);
-      else if (strictFallback) extractCjsObjectProps(arg, code, target, false, localObjects, exportedAliases);
+      else if (strictFallback) extractCjsObjectProps(arg, code, target, false, localObjects, exportedBindings);
       else collectObjectKeys(arg, code, target, localObjects);
     }
   } else if (method === 'defineProperty') {
     const key = staticPropKey(objArgs[1], true);
     target.add(key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, objArgs[1])}`);
   } else if (method === 'defineProperties') {
-    if (strictFallback) extractCjsObjectProps(objArgs[1], code, target, false, localObjects, exportedAliases);
+    if (strictFallback) extractCjsObjectProps(objArgs[1], code, target, false, localObjects, exportedBindings);
     else collectObjectKeys(objArgs[1], code, target, localObjects);
   }
 }
 
 function recordLocalObjectUpdate(
-  node: AstNode, code: string, localObjects: LocalObjectMap, exportedAliases: Set<string>, target: Set<string>,
+  node: AstNode, code: string, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
 ): void {
   const bind = (name: string, expr: AstNode | undefined) => {
+    const unwrapped = unwrapExpr(expr);
+    if (unwrapped?.type === 'Identifier' && typeof unwrapped.name === 'string' && localObjects.has(unwrapped.name)) {
+      localObjects.set(name, localObjects.get(unwrapped.name)!);
+      return;
+    }
     const props = new Set<string>();
-    if (collectObjectKeys(expr, code, props, localObjects)) localObjects.set(name, props);
-    else localObjects.delete(name);
-    exportedAliases.delete(name);
+    const resolved = collectObjectKeys(expr, code, props, localObjects);
+    localObjects.set(name, { props, resolved });
   };
   if (node.type === 'VariableDeclaration') {
     for (const d of (node.declarations as AstNode[] | undefined) ?? []) {
@@ -383,38 +388,31 @@ function recordLocalObjectUpdate(
       return;
     }
     if (left?.type === 'MemberExpression' && (left.object as AstNode | undefined)?.type === 'Identifier') {
-      const objName = (left.object as { name?: string }).name ?? '';
-      if (objName && objName !== 'exports' && (localObjects.has(objName) || exportedAliases.has(objName))) {
+      const binding = localObjects.get((left.object as { name?: string }).name ?? '');
+      if (binding) {
         const key = staticPropKey(left.property as AstNode | undefined, Boolean(left.computed));
-        const tok = key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, left.property as AstNode | undefined)}`;
-        localObjects.get(objName)?.add(tok);
-        if (exportedAliases.has(objName)) target.add(tok);
+        binding.props.add(key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, left.property as AstNode | undefined)}`);
       }
     }
     return;
   }
   const objArgs = isObjectStaticCall(node, ['assign', 'defineProperty', 'defineProperties']);
   if (objArgs && objArgs.length >= 2 && objArgs[0]?.type === 'Identifier') {
-    const objName = (objArgs[0] as { name?: string }).name ?? '';
-    if (!objName || objName === 'exports' || (!localObjects.has(objName) && !exportedAliases.has(objName))) return;
-    const added = new Set<string>();
-    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, added, localObjects, exportedAliases, false);
-    for (const tok of added) {
-      localObjects.get(objName)?.add(tok);
-      if (exportedAliases.has(objName)) target.add(tok);
-    }
+    const binding = localObjects.get((objArgs[0] as { name?: string }).name ?? '');
+    if (!binding) return;
+    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, binding.props, localObjects, exportedBindings, false);
   }
 }
 
 function recordCjsNode(
   node: AstNode, code: string, target: Set<string>, isDirectTopLevelStmt: boolean,
-  localObjects: LocalObjectMap, exportedAliases: Set<string>,
+  localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
 ): void {
   if (node.type === 'AssignmentExpression' && node.operator === '=') {
     const left = node.left as AstNode | undefined;
     if (isModuleExportsNode(left)) {
-      if (isDirectTopLevelStmt) { target.clear(); exportedAliases.clear(); }
-      extractCjsObjectProps(node.right as AstNode | undefined, code, target, true, localObjects, exportedAliases);
+      if (isDirectTopLevelStmt) { target.clear(); exportedBindings.clear(); }
+      extractCjsObjectProps(node.right as AstNode | undefined, code, target, true, localObjects, exportedBindings);
       return;
     }
     if (left?.type === 'MemberExpression' && isExportsRootNode(left.object as AstNode | undefined)) {
@@ -425,24 +423,23 @@ function recordCjsNode(
   }
   const objArgs = isObjectStaticCall(node, ['assign', 'defineProperty', 'defineProperties']);
   if (objArgs && objArgs.length >= 2 && isExportsRootNode(objArgs[0])) {
-    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, target, localObjects, exportedAliases, true);
+    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, target, localObjects, exportedBindings, true);
   }
 }
 
 function walkCjsSubtree(
-  node: unknown, code: string, target: Set<string>, localObjects: LocalObjectMap, exportedAliases: Set<string>, depth = 0,
+  node: unknown, code: string, target: Set<string>, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>, depth = 0,
 ): void {
   if (!node || typeof node !== 'object' || depth > 256) return;
-  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedAliases, depth + 1); return; }
+  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, depth + 1); return; }
   const ast = node as AstNode;
   if (typeof ast.type !== 'string') return;
-  const scopeObjs = SCOPE_NODE_TYPES.has(ast.type) ? cloneLocalObjects(localObjects) : localObjects;
-  const scopeAliases = SCOPE_NODE_TYPES.has(ast.type) ? new Set(exportedAliases) : exportedAliases;
-  recordLocalObjectUpdate(ast, code, scopeObjs, scopeAliases, target);
-  recordCjsNode(ast, code, target, false, scopeObjs, scopeAliases);
+  const scopeObjs = SCOPE_NODE_TYPES.has(ast.type) ? new Map(localObjects) : localObjects;
+  recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings);
+  recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings);
   for (const [k, v] of Object.entries(ast)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue;
-    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, scopeAliases, depth + 1);
+    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, depth + 1);
   }
 }
 
@@ -453,29 +450,32 @@ export function extractJsTsExports(filePath: string, code: string): { ok: true; 
   const topLevelCjs = new Set<string>();
   const nestedCjs = new Set<string>();
   const localObjects: LocalObjectMap = new Map();
-  const exportedAliases = new Set<string>();
+  const topExportedBindings = new Set<LocalObjectBinding>();
+  const nestedExportedBindings = new Set<LocalObjectBinding>();
   const body = (parsed.program.body as AstNode[] | undefined) ?? [];
   for (const stmt of body) {
-    recordLocalObjectUpdate(stmt, code, localObjects, exportedAliases, topLevelCjs);
+    recordLocalObjectUpdate(stmt, code, localObjects, topExportedBindings);
     collectEsmTopLevel(stmt, exportsSet);
     if (stmt.type === 'ExpressionStatement') {
       const expr = stmt.expression as AstNode | undefined;
       if (expr && (expr.type === 'AssignmentExpression' || expr.type === 'CallExpression')) {
-        recordLocalObjectUpdate(expr, code, localObjects, exportedAliases, topLevelCjs);
-        recordCjsNode(expr, code, topLevelCjs, true, localObjects, exportedAliases);
+        recordLocalObjectUpdate(expr, code, localObjects, topExportedBindings);
+        recordCjsNode(expr, code, topLevelCjs, true, localObjects, topExportedBindings);
         if (expr.type === 'AssignmentExpression' && !isModuleExportsNode(expr.left as AstNode | undefined)) {
-          walkCjsSubtree(expr.right, code, nestedCjs, localObjects, exportedAliases, 1);
+          walkCjsSubtree(expr.right, code, nestedCjs, localObjects, nestedExportedBindings, 1);
         } else if (expr.type === 'CallExpression') {
-          walkCjsSubtree(expr.callee, code, nestedCjs, localObjects, exportedAliases, 1);
-          for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, nestedCjs, localObjects, exportedAliases, 1);
+          walkCjsSubtree(expr.callee, code, nestedCjs, localObjects, nestedExportedBindings, 1);
+          for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, nestedCjs, localObjects, nestedExportedBindings, 1);
         }
         continue;
       }
     }
-    walkCjsSubtree(stmt, code, nestedCjs, localObjects, exportedAliases, 1);
+    walkCjsSubtree(stmt, code, nestedCjs, localObjects, nestedExportedBindings, 1);
   }
   for (const k of topLevelCjs) exportsSet.add(k);
   for (const k of nestedCjs) exportsSet.add(k);
+  for (const b of topExportedBindings) for (const k of b.props) exportsSet.add(k);
+  for (const b of nestedExportedBindings) for (const k of b.props) exportsSet.add(k);
   return { ok: true, exports: exportsSet };
 }
 

@@ -406,6 +406,26 @@ describe('AST-backed scoped deletion guard (ESM, TS, TSX, CJS, sensitive, non-JS
     expect(spreadAlias.allowScoped).toBe(false);
     expect(spreadAlias.reasons[0]).toContain('cjs:beta');
 
+    const blockExportOuterMut = evaluateScopedDeletionGuard({
+      paths: ['src/block-outer.js'],
+      removed: { 'src/block-outer.js': ['api.beta = 2;'] },
+      added: { 'src/block-outer.js': [] },
+      beforeText: { 'src/block-outer.js': 'const api = { alpha: 1 };\nif (typeof module !== "undefined") { module.exports = api; }\napi.beta = 2;\n' },
+      afterText: { 'src/block-outer.js': 'const api = { alpha: 1 };\nif (typeof module !== "undefined") { module.exports = api; }\n' },
+    });
+    expect(blockExportOuterMut.allowScoped).toBe(false);
+    expect(blockExportOuterMut.reasons[0]).toContain('cjs:beta');
+
+    const iifeExportOuterMut = evaluateScopedDeletionGuard({
+      paths: ['src/iife-outer.js'],
+      removed: { 'src/iife-outer.js': ['api.beta = 2;'] },
+      added: { 'src/iife-outer.js': [] },
+      beforeText: { 'src/iife-outer.js': 'const api = { alpha: 1 };\n(() => { module.exports = api; })();\napi.beta = 2;\n' },
+      afterText: { 'src/iife-outer.js': 'const api = { alpha: 1 };\n(() => { module.exports = api; })();\n' },
+    });
+    expect(iifeExportOuterMut.allowScoped).toBe(false);
+    expect(iifeExportOuterMut.reasons[0]).toContain('cjs:beta');
+
     const parseFail = evaluateScopedDeletionGuard({
       paths: ['src/broken.ts'],
       removed: { 'src/broken.ts': ['x'] },
