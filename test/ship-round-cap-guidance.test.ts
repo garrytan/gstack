@@ -2237,8 +2237,8 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(histExt.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3');
     }
 
-    // --voices on a NEXT: full read_only_review pass must refuse without consuming the single read_only slot,
-    // so an immediate retry without --voices on the exact same HEAD still succeeds
+    // --voices on a NEXT: full read_only_review pass must refuse with EXIT.usage without burning the slot,
+    // both under explicit Captain approval AND under default-ON self-verification (no non-transient stop poison)
     {
       const fx = buildTwoRoundBranch('ro-voices-flag-no-slot-burn');
       addRoOutcome(fx.repo, fx.env, fx.h3.head, 'approved');
@@ -2247,7 +2247,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
         'pass', '--base', 'main', '--out', badOut, '--pass', 'p3-ro', '--voices',
         '--', '--post-review', '--gate-tagged', '1',
       ], fx.repo, fx.env);
-      expect(badDisp.status).toBe(3);
+      expect(badDisp.status).toBe(EXIT.usage);
       expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
 
       const goodOut = path.join(fx.work, 'ro-full-good');
@@ -2260,6 +2260,154 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       const mf = JSON.parse(fs.readFileSync(path.join(goodOut, 'pass-manifest.json'), 'utf8'));
       expect(mf.voices_only).toBeUndefined();
       expect(mf.read_only).toBe(true);
+    }
+
+    // Bug 1a & 1b (Pass 9): prExternalPriorRounds consumes ALL !readOnly (including run-less) before any readOnly,
+    // and never lets a full readOnly record match a scoped-only PR entry (remF=0) or inflate matchedReadOnlyFull
+    {
+      const h1 = '1'.repeat(40), h2 = '2'.repeat(40), h3 = '3'.repeat(40);
+      const isAnc = (a: string, d: string) => (a === h1 && (d === h2 || d === h3)) || (a === h2 && d === h3);
+
+      // 1a-stub: activeRun stub deduction consumes run-less !readOnly fix records before same-run read_only
+      const stubAndPrior = placeRunEntry(
+        placeRunEntry('PR', runStub({ head: h3, run: 'run-1', status: 'started', loop: { passes: 2, rounds: 2, blocking_found: 0, deferred: 0 } })),
+        priorMarker({ head: h2, rounds: 1, full: 1 }),
+      );
+      const resStub = prExternalPriorRounds(stubAndPrior, {
+        activeRun: 'run-1',
+        passedInRun: 2,
+        localRecords: [
+          { head: h1, round_kind: 'full' },
+          { head: h2, round_kind: 'full' },
+          { run: 'run-1', head: h3, round_kind: 'full', read_only: true },
+        ],
+        isAncestor: isAnc,
+      });
+      expect(resStub.unmatchedRounds).toBe(1);
+      expect(resStub.matchedReadOnlyRounds).toBeUndefined();
+
+      // 1a-completed: completed run-2 + external run-1 with run-less fix@h2 and read_only@h2 in run-2
+      const completedTwo = placeRunEntry(
+        placeRunEntry('PR', { head: h2, run: 'run-2', at: '2026-12-21T00:00:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+        { head: h2, run: 'run-1', at: '2026-12-21T00:01:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } },
+      );
+      const resComp = prExternalPriorRounds(completedTwo, {
+        localRecords: [
+          { head: h2, round_kind: 'full' },
+          { run: 'run-2', head: h2, round_kind: 'full', read_only: true },
+        ],
+        isAncestor: isAnc,
+      });
+      expect(resComp.unmatchedRounds).toBe(1);
+      expect(resComp.matchedReadOnlyRounds).toBeUndefined();
+
+      // 1b-scoped: full read_only on (run-2, h2) MUST NOT match scoped-only PR entry (rounds=1, scoped=1, full=0)
+      const scopedPr = placeRunEntry(
+        placeRunEntry('PR', { head: h1, run: 'run-1', at: '2026-12-21T00:00:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+        { head: h2, run: 'run-2', at: '2026-12-21T00:01:00Z', review_loop: { passes: 0, rounds: 1, scoped: 1, blocking_found: 0, deferred: 0 } },
+      );
+      const resScoped = prExternalPriorRounds(scopedPr, {
+        localRecords: [
+          { run: 'run-1', head: h1, round_kind: 'full' },
+          { run: 'run-2', head: h2, round_kind: 'full', read_only: true },
+        ],
+        isAncestor: isAnc,
+      });
+      expect(resScoped.unmatchedRounds).toBe(1);
+      expect(resScoped.unmatchedFull).toBe(0);
+      expect(resScoped.matchedReadOnlyRounds).toBeUndefined();
+      expect(resScoped.matchedReadOnlyFull).toBeUndefined();
+    }
+
+    // Bug 2 (Pass 9): after a self-verified read_only Step 9 pass (even on a converging R1->R2 ruled branch),
+    // omitting --post-review on H3 or H4 MUST NOT enter mutating convergence-continue Round 3
+    {
+      const fx = makeSelfProceedRepo('ro-blocks-convergence-continue');
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 701; }\n' }, 'feat: r1');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 1, status: 'issues_found', issues_found: 2, blocking_count: 2,
+        findings: [
+          { id: 'p1/r#1', ledger_id: 'p1/r#1', fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 blocker 1' },
+          { id: 'p1/r#2', ledger_id: 'p1/r#2', fingerprint: 'src/app.ts:1:security', root_cause_id: 'src/app.ts:1:security', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r1 blocker 2' },
+        ],
+      });
+      const h2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 702; }\n' }, 'feat: r2');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 2, status: 'issues_found', issues_found: 1, blocking_count: 1,
+        findings: [
+          { id: 'p2/r#1', ledger_id: 'p2/r#1', fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'r2 remaining blocker' },
+        ],
+      });
+      const ruleRes = runBin('gstack-approvals', [
+        'rule', '--finding', 'src/app.ts:1:testing', '--head', h2.head,
+        '--reason', 'Ship as disclosed note', '--words', 'Ship with known note', '--by', 'Captain',
+        '--owner-ref', 'RULE-702:2026-12-21T00:00:00Z',
+      ], fx.repo, fx.env);
+      expect(ruleRes.status, ruleRes.stderr || ruleRes.stdout).toBe(0);
+
+      fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 703; }\n' }, 'feat: h3');
+      const roOut = path.join(fx.work, 'ro-h3');
+      const roDisp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '1',
+      ], fx.repo, fx.env);
+      expect(roDisp.status, roDisp.stderr || roDisp.stdout).toBe(0);
+      expect(roDisp.stdout).toContain('READ_ONLY_VERIFICATION: self-verified');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 3, status: 'issues_found', issues_found: 1, blocking_count: 1,
+        findings: [
+          { id: 'p3-ro/rt#1', ledger_id: 'p3-ro/rt#1', fingerprint: 'src/app.ts:1:cross-cutting', root_cause_id: 'src/app.ts:1:cross-cutting', severity: 'CRITICAL', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'critical defect found in read-only pass' },
+        ],
+      });
+
+      // Omitting --post-review on H3 MUST NOT admit convergence-continue Round 3
+      const h3Conv = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
+      expect(h3Conv.allowed).toBe(false);
+      expect(h3Conv.reason).toContain('no mutating fix round may follow a read-only pass');
+
+      // Advancing to H4 and omitting --post-review MUST ALSO refuse convergence-continue Round 3
+      const h4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 704; }\n' }, 'feat: h4');
+      const h4Conv = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
+      expect(h4Conv.allowed).toBe(false);
+      expect(h4Conv.reason).toContain('no mutating fix round may follow a read-only pass');
+
+      // Explicit Captain read_only_review <H4> approval STILL unlocks non-mutating read-only-verify ONLY
+      addRoOutcome(fx.repo, fx.env, h4.head, 'approved');
+      const h4ApprovedRo = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', base: 'main', nextStep: 'full', readOnly: true, postReview: false })!;
+      expect(h4ApprovedRo.allowed, h4ApprovedRo.reason).toBe(true);
+      expect(h4ApprovedRo.mode).toBe('read-only-verify');
+    }
+
+    // Bug 3 (Pass 9): under default-ON self-verification (no explicit Captain approval),
+    // mistaken --voices on NEXT: full refuses with EXIT.usage AND direct evaluateDispatchGate returns transientRefusal: true
+    // so neither H3 nor H4 is poisoned by a non-transient cap-refusal stop
+    {
+      const fx = buildTwoRoundBranch('ro-self-verify-voices-no-poison');
+      const badOut = path.join(fx.work, 'ro-sv-voices-bad');
+      const badCli = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', badOut, '--pass', 'p3-ro', '--voices',
+        '--', '--post-review', '--gate-tagged', '1',
+      ], fx.repo, fx.env);
+      expect(badCli.status).toBe(EXIT.usage);
+      expect(fs.existsSync(path.join(badOut, 'pass-manifest.json'))).toBe(false);
+
+      // Direct evaluateDispatchGate caller with voicesOnly + postReview + readOnly + nextStep=full gets transientRefusal: true
+      const directBad = evaluateDispatchGate(fx.repo, fx.env, {
+        kind: 'pass', base: 'main', out: badOut, passId: 'p3-ro',
+        voicesOnly: true, postReview: true, readOnly: true, nextStep: 'full',
+      })!;
+      expect(directBad.allowed).toBe(false);
+      expect(directBad.transientRefusal).toBe(true);
+      recordCapRefusal(fx.repo, fx.env, { base: 'main', reason: directBad.reason, transientRefusal: directBad.transientRefusal });
+
+      // Immediate retry WITHOUT --voices on exact same H3 still self-verifies cleanly
+      const goodOut = path.join(fx.work, 'ro-sv-full-good');
+      const goodCli = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', goodOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '1',
+      ], fx.repo, fx.env);
+      expect(goodCli.status, goodCli.stderr || goodCli.stdout).toBe(0);
+      expect(goodCli.stdout).toContain('READ_ONLY_VERIFICATION: self-verified');
     }
   }, 120_000);
 });

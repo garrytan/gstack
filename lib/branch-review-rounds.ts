@@ -3199,6 +3199,15 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
           : 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required';
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
     }
+    const lastFixForConv = fixRecords.filter(r => !isStandaloneVoiceRow(r) && !r.fix_range && !r.read_only).at(-1);
+    const lastFixConvIdx = lastFixForConv ? authSummaryRecords.indexOf(lastFixForConv) : -1;
+    const hasPostFixReadOnlyStep9 = authSummaryRecords
+      .slice(lastFixConvIdx + 1)
+      .some(r => r.read_only === true && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers');
+    if (hasPostFixReadOnlyStep9) {
+      const why = 'read-only final verification already ran after the latest fix round; no mutating fix round may follow a read-only pass without explicit Captain authorization';
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env, { readOnlyAuthEligible: shouldShowReadOnlyAuthHint(why) }) };
+    }
     const conv = evaluateLiveConvergenceGate(cwd, env, {
       summary,
       ledger,
@@ -3339,6 +3348,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       convReason = `approval store unreadable or malformed (${postRej.storeError})`;
     } else if (postRej.rejectedAtHead) {
       convReason = 'Captain rejected read_only_review for this HEAD';
+    } else if (opts.voicesOnly && opts.readOnly && opts.nextStep !== 'voices') {
+      transientRefusal = true;
+      convReason = '--voices cannot run on NEXT: full read-only pass before Step 9 completes';
     } else {
       if (postCap.mode === 'fixed2' && postCap.source !== 'default') reversibleOptOut = true;
       convReason = 'post-review scoped dispatch blocked at review cap';
@@ -3350,8 +3362,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     } else if (fallthroughCap.resolved === 'invalid_fail_closed') {
       convReason = `convergence fail-closed: invalid_fail_closed (${fallthroughCap.source})`;
     } else if (opts.voicesOnly) {
-      const preservedVoiceStop = summary.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
-      convReason = preservedVoiceStop ? preservedVoiceStop.reason : 'Step 11 voices dispatch blocked at review cap';
+      if (opts.readOnly && opts.nextStep !== 'voices') {
+        transientRefusal = true;
+        convReason = '--voices cannot run on NEXT: full read-only pass before Step 9 completes';
+      } else {
+        const preservedVoiceStop = summary.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
+        convReason = preservedVoiceStop ? preservedVoiceStop.reason : 'Step 11 voices dispatch blocked at review cap';
+      }
     } else if (opts.kind === 'render') {
       convReason = 'review render dispatch blocked at review cap';
     } else if (failedSameRev) {
