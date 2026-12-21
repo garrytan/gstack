@@ -25,7 +25,6 @@ import { isUnavailable, matchesAny } from './ship-policy';
 import { loadPolicyAt } from './ship-policy-at';
 import { readersPolicy } from './ship-policy-readers';
 import { reviewPolicy } from './ship-policy-review';
-import { ownChangeSince } from './ship-receipt-depth';
 import { spawnSync } from './spawn-sync';
 
 const SHA40_RE = /^[0-9a-f]{40}$/i;
@@ -368,25 +367,156 @@ function extractLineExports(rawLine: string, isJsTs: boolean, out: Set<string>):
   }
 }
 
-/** Extract multiline `export { ... }` and `module.exports = { ... }` members from full file text. */
-function extractMultilineBlockExports(source: string): Set<string> {
-  const out = new Set<string>();
-  const clean = stripBlockAndLineComments(source);
-  const exportBlockRe = /(?:^|[;\n])\s*export\s+(type\s+)?\{([\s\S]*?)\}/g;
-  for (let m = exportBlockRe.exec(clean); m !== null; m = exportBlockRe.exec(clean)) {
-    extractBraceSpecs(m[2]!, Boolean(m[1]), out);
+function readBalanced(src: string, openIdx: number, openCh: '{' | '[' | '(', closeCh: '}' | ']' | ')'): { body: string; end: number } | null {
+  if (src[openIdx] !== openCh) return null;
+  let depth = 0;
+  let quote = '';
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i]!;
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) return { body: src.slice(openIdx + 1, i), end: i + 1 };
+    }
   }
-  const cjsObjRe = /(?:^|[;\n])\s*module\s*\.\s*exports\s*=\s*\{([\s\S]*?)\}/g;
-  for (let m = cjsObjRe.exec(clean); m !== null; m = cjsObjRe.exec(clean)) {
-    for (const part of splitTopLevel(m[1]!, ',').map(x => x.trim()).filter(Boolean)) {
-      if (part.startsWith('...') || part.startsWith('[')) {
-        out.add(`opaque:cjs-obj:${part}`);
+  return null;
+}
+
+function extractCjsObjectMembers(body: string, out: Set<string>): void {
+  for (const part of splitTopLevel(body, ',').map(x => x.trim()).filter(Boolean)) {
+    if (part.startsWith('...') || part.startsWith('[')) {
+      out.add(`opaque:cjs-obj:${part}`);
+      continue;
+    }
+    const keyMatch = /^(?:(?:async|get|set)\s+)?(?:['"]([^'"]+)['"]|([$A-Za-z_][$A-Za-z0-9_]*))(?:\s*[:(,=]|$)/.exec(part);
+    const key = keyMatch?.[1] ?? keyMatch?.[2];
+    out.add(key ? `cjs:${key}` : `opaque:cjs-obj:${part}`);
+  }
+}
+
+const CONTINUES_LINE_PREV = /[=+\-*/?:|&^!~([{]$/;
+const CONTINUES_LINE_NEXT = /^(?:\?\.|\.|\?|:|&&|\|\||\?\?|[+\-*/]|(?:as|satisfies|in|instanceof)\b)/;
+
+function scanExportVarStatement(src: string, start: number, out: Set<string>): number {
+  let i = start;
+  const skipWs = () => { while (i < src.length && /\s/.test(src[i]!)) i++; };
+  while (i < src.length) {
+    skipWs();
+    const ch = src[i];
+    if (!ch || ch === ';') return ch === ';' ? i + 1 : i;
+    if (ch === '{' || ch === '[') {
+      const bal = readBalanced(src, i, ch, ch === '{' ? '}' : ']');
+      if (!bal) { out.add(`opaque:destructure-unbalanced:${start}`); return src.length; }
+      out.add(`opaque:destructure:${ch}${bal.body.replace(/\s+/g, '')}`);
+      i = bal.end;
+    } else {
+      const id = IDENT_LEAD_RE.exec(src.slice(i))?.[1];
+      if (!id) { out.add(`opaque:var-decl:${start}`); return i; }
+      out.add(`value:${id}`);
+      i += id.length;
+    }
+    let depth = 0;
+    let angle = 0;
+    let inType = false;
+    let seenEq = false;
+    let quote = '';
+    let lastNonWs = '';
+    let nextDeclarator = false;
+    while (i < src.length) {
+      const c = src[i]!;
+      if (quote) {
+        if (c === '\\') { i += 2; continue; }
+        if (c === quote) quote = '';
+        i++;
         continue;
       }
-      const keyMatch = /^(?:(?:async|get|set)\s+)?(?:['"]([^'"]+)['"]|([$A-Za-z_][$A-Za-z0-9_]*))(?:\s*[:(,=]|$)/.exec(part);
-      const key = keyMatch?.[1] ?? keyMatch?.[2];
-      out.add(key ? `cjs:${key}` : `opaque:cjs-obj:${part}`);
+      if (c === "'" || c === '"' || c === '`') { quote = c; lastNonWs = c; i++; continue; }
+      if (c === '(' || c === '[' || c === '{') { depth++; lastNonWs = c; i++; continue; }
+      if (c === ')' || c === ']' || c === '}') { depth = Math.max(0, depth - 1); lastNonWs = c; i++; continue; }
+      if (depth === 0 && inType) {
+        if (c === '<') { angle++; i++; continue; }
+        if (c === '>' && angle > 0) { angle--; i++; continue; }
+      }
+      if (depth === 0 && angle === 0) {
+        if (c === ':' && !seenEq) { inType = true; lastNonWs = ':'; i++; continue; }
+        if (c === '=' && src[i + 1] !== '=' && src[i + 1] !== '>') { seenEq = true; inType = false; lastNonWs = '='; i++; continue; }
+        if (c === ';') return i + 1;
+        if (c === ',') { i++; nextDeclarator = true; break; }
+        if (c === '\n') {
+          let j = i + 1;
+          while (j < src.length && /\s/.test(src[j]!)) j++;
+          if (src[j] === ',') { i = j + 1; nextDeclarator = true; break; }
+          if (!CONTINUES_LINE_PREV.test(lastNonWs) && !CONTINUES_LINE_NEXT.test(src.slice(j))) return i + 1;
+        }
+      }
+      if (!/\s/.test(c)) lastNonWs = c;
+      i++;
     }
+    if (!nextDeclarator) return i;
+  }
+  return i;
+}
+
+/** Extract top-level export lists, CommonJS object exports, and multiline exported variable declarations from full text. */
+function extractFullTextExports(source: string): Set<string> {
+  const out = new Set<string>();
+  const clean = stripBlockAndLineComments(source);
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = '';
+  let atStmt = true;
+  for (let i = 0; i < clean.length; ) {
+    const ch = clean[i]!;
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = '';
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; atStmt = false; i++; continue; }
+    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && atStmt) {
+      const rest = clean.slice(i);
+      const eb = /^export\s+(type\s+)?\{/.exec(rest);
+      if (eb) {
+        const bal = readBalanced(clean, i + eb[0].length - 1, '{', '}');
+        if (!bal) { out.add(`opaque:export-block-unbalanced:${i}`); break; }
+        extractBraceSpecs(bal.body, Boolean(eb[1]), out);
+        i = bal.end;
+        atStmt = false;
+        continue;
+      }
+      const cjs = /^(?:module\s*\.\s*exports\s*=\s*|Object\s*\.\s*assign\s*\(\s*(?:module\s*\.\s*)?exports\s*,\s*)\{/.exec(rest);
+      if (cjs) {
+        const bal = readBalanced(clean, i + cjs[0].length - 1, '{', '}');
+        if (!bal) { out.add(`opaque:cjs-obj-unbalanced:${i}`); break; }
+        extractCjsObjectMembers(bal.body, out);
+        i = bal.end;
+        atStmt = false;
+        continue;
+      }
+      const ev = /^export\s+(?:declare\s+)?(?:const|let|var)\b(?!\s+enum\b)\s*/.exec(rest);
+      if (ev) {
+        i = scanExportVarStatement(clean, i + ev[0].length, out);
+        atStmt = true;
+        continue;
+      }
+    }
+    if (ch === '{') { braceDepth++; atStmt = false; }
+    else if (ch === '}') { braceDepth = Math.max(0, braceDepth - 1); atStmt = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0; }
+    else if (ch === '(') { parenDepth++; atStmt = false; }
+    else if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); }
+    else if (ch === '[') { bracketDepth++; atStmt = false; }
+    else if (ch === ']') { bracketDepth = Math.max(0, bracketDepth - 1); }
+    else if (ch === ';' || ch === '\n') { if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) atStmt = true; }
+    else if (!/\s/.test(ch)) { atStmt = false; }
+    i++;
   }
   return out;
 }
@@ -396,10 +526,7 @@ function exportPreserved(tok: string, added: ReadonlySet<string>): boolean {
   if (added.has(tok)) return true;
   if (tok.startsWith('value:')) return added.has(`export:${tok.slice(6)}`);
   if (tok.startsWith('type:')) return added.has(`export:${tok.slice(5)}`);
-  if (tok.startsWith('export:')) {
-    const name = tok.slice(7);
-    return added.has(`value:${name}`) || added.has(`type:${name}`);
-  }
+  if (tok.startsWith('export:')) return added.has(`value:${tok.slice(7)}`);
   return false;
 }
 
@@ -441,9 +568,9 @@ export function evaluateScopedDeletionGuard(input: ScopedDeletionGuardInput): Sc
       if (missing.length) reasons.push(`removed_export: ${p} (${missing[0]})`);
     }
     if (isJsTs && input.beforeText?.[p] !== undefined && input.afterText?.[p] !== undefined) {
-      const beforeBlock = extractMultilineBlockExports(input.beforeText[p]!);
+      const beforeBlock = extractFullTextExports(input.beforeText[p]!);
       if (beforeBlock.size > 0) {
-        const afterBlock = extractMultilineBlockExports(input.afterText[p]!);
+        const afterBlock = extractFullTextExports(input.afterText[p]!);
         for (const line of add) extractLineExports(line, isJsTs, afterBlock);
         const missingBlock = [...beforeBlock].filter(tok => !afterBlock.has(tok) && !exportPreserved(tok, afterBlock));
         if (missingBlock.length) reasons.push(`removed_export: ${p} (${missingBlock[0]})`);
@@ -744,18 +871,16 @@ export function verifyNarrowRecheckManifest(input: NarrowRecheckManifestInput): 
     };
   }
 
-  const own = ownChangeSince(workdir, baseRef, rangeBase, head);
-  if (!own) return fail('own_change_unavailable', policyRef);
-  const rangeCommit = collectCommit(workdir, rangeBase, own);
-  const rangeGate = runGateSummary(workdir, env, ['--commit', own]);
-  const rangeScope = scopeMap(workdir, env, [rangeBase, '--head', own]);
+  const rangeCommit = collectCommit(workdir, rangeBase, head);
+  const rangeGate = runGateSummary(workdir, env, [rangeBase, '--head', head]);
+  const rangeScope = scopeMap(workdir, env, [rangeBase, '--head', head]);
   const priorPaths = new Set((gitOut(workdir, ['diff', '--name-only', '-z', manifestMb, rangeBase]) ?? '').split('\0').filter(Boolean));
   const verified = verifyNarrowRecheckRange({
     root: workdir,
     policyRef,
     ref: base,
     rangeBase,
-    rangeHead: own,
+    rangeHead: head,
     commit: rangeCommit,
     registry: wholeCommit.registry,
     scope: rangeScope,

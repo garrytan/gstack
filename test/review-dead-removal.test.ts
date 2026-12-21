@@ -327,6 +327,38 @@ describe('evaluateScopedDeletionGuard unit contracts', () => {
         'module.exports = {\n  foo,\n  bar,\n};\n',
         'module.exports = {\n  foo,\n};\n',
       ],
+      [
+        'nested braces in module.exports before removed member',
+        'src/a.js',
+        ['  dropMe,'],
+        [],
+        'module.exports = {\n  keep: { nested: 1 },\n  fn() { return { ok: true }; },\n  dropMe,\n};\n',
+        'module.exports = {\n  keep: { nested: 1 },\n  fn() { return { ok: true }; },\n};\n',
+      ],
+      [
+        'multiline exported variable declaration member removal',
+        'src/a.ts',
+        ['  dropMe = 2,'],
+        [],
+        'export const keep = 1,\n  dropMe = 2,\n  tail = 3;\n',
+        'export const keep = 1,\n  tail = 3;\n',
+      ],
+      [
+        'multiline exported variable with ternary and generic type before removed member',
+        'src/a.ts',
+        ['  dropMe = 3;'],
+        [],
+        'export const keep: Map<string, number> = cond ? new Map() : new Map(),\n  dropMe = 3;\n',
+        'export const keep: Map<string, number> = cond ? new Map() : new Map();\n',
+      ],
+      [
+        'runtime export list downgraded to export type',
+        'src/a.ts',
+        ['export { Widget };'],
+        ['export type { Widget };'],
+        'class Widget {}\nexport { Widget };\n',
+        'class Widget {}\nexport type { Widget };\n',
+      ],
     ];
     for (const [label, p, removed, added, beforeText, afterText] of cases) {
       const res = evaluateScopedDeletionGuard({
@@ -405,6 +437,8 @@ describe('planner vs verifier parity on real git repos', () => {
     const h1 = fx.commitFiles({
       'src/formatter.ts': makeModule('export function removableExport() { return 42; }\nexport default function mainFmt() { return "ok"; }\n'),
       'src/cjs.js': 'function deadLocal() { return 0; }\nexports.keep = () => 1;\nexports.dropMe = () => 2;\n',
+      'src/cjs-nested.js': 'module.exports = {\n  keep: {},\n  dropMe() { return 2; },\n};\n',
+      'src/multi-var.ts': 'export const keep = 1,\n  dropMe = 2,\n  tail = 3;\nclass Widget {}\nexport { Widget };\n',
       'src/pr-helper.ts': 'export const prOnly = 1;\n',
       'src/security/policy.ts': 'function checkLocal() { return true; }\nexport function allow() { return checkLocal(); }\n',
       'src/data/store.ts': 'function unused() { return 1; }\nexport const STORE = 1;\n',
@@ -484,12 +518,46 @@ describe('planner vs verifier parity on real git repos', () => {
     }, 'fix: comment tweak and drop default export');
     fx.assertParity(h1.head, hMultiHunk.head, false);
 
-    // 5. Negative: CommonJS exports.* removal -> NEXT: full + verifier fail
+    // 5. Negative: CommonJS exports.*, nested module.exports, multiline export const, and export->export type downgrade -> NEXT: full + verifier fail
     fx.git(['reset', '--hard', '-q', h1.head]);
     const hCjs = fx.commitFiles({
       'src/cjs.js': 'function deadLocal() { return 0; }\nexports.keep = () => 1;\n',
     }, 'refactor: drop cjs export');
     fx.assertParity(h1.head, hCjs.head, false);
+
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hCjsNested = fx.commitFiles({
+      'src/cjs-nested.js': 'module.exports = {\n  keep: {},\n};\n',
+    }, 'refactor: drop nested cjs export');
+    const cjsNestedRes = fx.assertParity(h1.head, hCjsNested.head, false);
+    expect(cjsNestedRes.verified.reasons).toContain('removed_export: src/cjs-nested.js (cjs:dropMe)');
+
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hMultiVar = fx.commitFiles({
+      'src/multi-var.ts': 'export const keep = 1,\n  tail = 3;\nclass Widget {}\nexport { Widget };\n',
+    }, 'refactor: drop multiline exported const');
+    const multiVarRes = fx.assertParity(h1.head, hMultiVar.head, false);
+    expect(multiVarRes.verified.reasons).toContain('removed_export: src/multi-var.ts (value:dropMe)');
+
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hTypeDown = fx.commitFiles({
+      'src/multi-var.ts': 'export const keep = 1,\n  dropMe = 2,\n  tail = 3;\nclass Widget {}\nexport type { Widget };\n',
+    }, 'refactor: downgrade runtime export to export type');
+    const typeDownRes = fx.assertParity(h1.head, hTypeDown.head, false);
+    expect(typeDownRes.verified.reasons).toContain('removed_export: src/multi-var.ts (export:Widget)');
+
+  }, 180_000);
+
+  test('negative deletion-guard parity: whole-file git rm, sensitive paths, non-JS/TS pure deletes, and full-pass-only exact-head clearing', () => {
+    const fx = makeFixture('feat/parity-deletions-extra');
+    const h1 = fx.commitFiles({
+      'src/pr-helper.ts': 'export const prOnly = 1;\n',
+      'src/security/policy.ts': 'function checkLocal() { return true; }\nexport function allow() { return checkLocal(); }\n',
+      'src/data/store.ts': 'function unused() { return 1; }\nexport const STORE = 1;\n',
+      'scripts/helper.sh': 'step_a() { echo "a"; }\nstep_b() { echo "b"; }\n',
+      'scripts/helper.py': 'def dead_py():\n    return 1\n\ndef live_py():\n    return 2\n',
+    }, 'feat: initial extra files');
+    fx.seedHistory([{ pass: 1, head: h1.head, tree: h1.tree, status: 'clean', voices: true }]);
 
     // 6. Negative: whole-file git rm (PR-introduced helper AND pre-existing main file) -> NEXT: full + verifier fail
     fx.git(['reset', '--hard', '-q', h1.head]);
@@ -552,7 +620,7 @@ describe('planner vs verifier parity on real git repos', () => {
       } as any,
     });
     expect(cleared.clearedPassNumbers.size).toBe(0);
-  }, 120_000);
+  }, 180_000);
 
   test('anchor-head policy parity: planner and verifier agree on review_exclude_paths and review.risk_paths', () => {
     const fx = makeFixture('feat/policy-parity');
@@ -598,5 +666,5 @@ describe('planner vs verifier parity on real git repos', () => {
     }, 'feat: touch policy risk path');
     const riskRes = fx.assertParity(h1.head, hRisk.head, false);
     expect(riskRes.verified.riskPaths).toEqual(['src/critical/**']);
-  }, 120_000);
+  }, 180_000);
 });
