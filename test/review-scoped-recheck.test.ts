@@ -28,6 +28,7 @@ import { evaluateDispatchGate, foldAuthoritativeReviewLogBlockers, hasAnchoredFu
 import { bindReview } from '../lib/review-evidence';
 import { checkReviewSummary } from '../lib/review-eligibility';
 import { readManifest } from '../lib/review-pass';
+import { verifyNarrowRecheckManifest } from '../lib/gate-review-dead-removal';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const PLAN_BIN = path.join(ROOT, 'bin', 'gstack-review-plan');
@@ -139,6 +140,9 @@ function makeRepo(branch = 'feat/narrow-recheck') {
     status: 'clean' | 'issues_found';
     roundKind?: 'full' | 'scoped';
     mergeBase?: string | null;
+    rangeBase?: string;
+    diffBase?: string;
+    omitManifest?: boolean;
     blockers?: Array<{ id: string; fingerprint: string; path: string; line: number; category: string; summary: string }>;
     unlocated?: boolean;
     voices?: boolean | 'native-only';
@@ -151,29 +155,63 @@ function makeRepo(branch = 'feat/narrow-recheck') {
     ledger.stops = [];
     const logLines: string[] = [];
     const baseMs = Date.now() - rounds.length * 60_000;
+    let lastFullHead: string | undefined;
     for (let idx = 0; idx < rounds.length; idx++) {
       const r = rounds[idx]!;
       const ts = new Date(baseMs + idx * 10_000).toISOString();
       const blockingOpen = (r.blockers ?? []).map(b => b.fingerprint);
       if (r.unlocated) blockingOpen.push('?::');
+      const resolvedMb = r.mergeBase === null ? undefined : (r.mergeBase ?? git(['merge-base', 'main', r.head]));
+      const roundKind = r.roundKind ?? 'full';
+      let outDir: string | undefined;
+      const evidencePaths: string[] = [];
+      if (roundKind === 'scoped' && !r.omitManifest) {
+        const mfRange = r.rangeBase ?? lastFullHead;
+        const mfDiff = r.diffBase ?? mfRange;
+        if (mfRange && mfDiff) {
+          outDir = path.join(workDir, `seed-scoped-p${r.pass}-${idx}`);
+          fs.mkdirSync(outDir, { recursive: true });
+          const manifestPath = path.join(outDir, 'pass-manifest.json');
+          fs.writeFileSync(manifestPath, JSON.stringify({
+            version: 1,
+            pass: `p${r.pass}`,
+            out: outDir,
+            ledger: path.join(outDir, 'review-ledger.jsonl'),
+            merged: path.join(outDir, 'merged.jsonl'),
+            base: 'main',
+            diff_base: mfDiff,
+            next: 'scoped',
+            narrow_recheck: true,
+            range_base: mfRange,
+            merge_base: resolvedMb,
+            bound_head: r.head,
+            bound_tree: r.tree,
+            readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: mfDiff }],
+          }, null, 2) + '\n');
+          evidencePaths.push(manifestPath);
+        }
+      } else if (roundKind === 'full') {
+        lastFullHead = r.head;
+      }
       ledger.rounds.push({
         id: `dispatch:${r.head.slice(0, 12)}:${r.tree.slice(0, 12)}:${r.pass}:seed${idx}`,
-        round_kind: r.roundKind ?? 'full',
+        round_kind: roundKind,
         source: 'dispatch',
         run: 'run-seed',
         pass_id: `p${r.pass}`,
+        ...(outDir ? { out: outDir } : {}),
         head: r.head,
         tree: r.tree,
         wtree: r.tree,
         base: 'main',
-        ...(r.mergeBase === null ? {} : { merge_base: r.mergeBase ?? git(['merge-base', 'main', r.head]) }),
+        ...(resolvedMb ? { merge_base: resolvedMb } : {}),
         started_at: ts,
         completed_at: ts,
         status: r.status,
         blocking_open: blockingOpen,
         ...(r.unlocated ? { unlocated_blocking: true } : {}),
         ...(r.status === 'issues_found' && blockingOpen.length > 0 && !r.unlocated ? { ruled_certifiable: true } : {}),
-        evidence_paths: [],
+        evidence_paths: evidencePaths,
       });
       logLines.push(JSON.stringify({
         skill: 'review',
@@ -1892,4 +1930,94 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     const plan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
     expect(plan.next.step).toBe('full');
   }, 60_000);
+
+  test('scopedReuseAnchor fails closed on unreviewed gap commits, manifestless scoped rows, unresolved issues_found anchors, and stampOnly package.json escalation', () => {
+    const fx = makeRepo('feat/scoped-reuse-hardening');
+    const c1 = fx.commitFile('src/formatter.ts', bigModule('export const v = 1;'), 'feat: base formatter');
+    const c2 = fx.commitFile('src/formatter.ts', bigModule('export const v = 2; // unreviewed'), 'fix: unreviewed gap commit');
+    const c3 = fx.commitFile('src/formatter.ts', bigModule('export const v = 3; // narrow'), 'fix: narrow polish');
+
+    // 1. Mismatched scoped manifest (diff_base=c2, range_base=c2) skips c1..c2 -> MUST NOT certify NEXT: done
+    fx.seedReviewHistory([
+      { pass: 1, head: c1.head, tree: c1.tree, status: 'clean', voices: true },
+      { pass: 2, head: c3.head, tree: c3.tree, status: 'clean', roundKind: 'scoped', rangeBase: c2.head, diffBase: c2.head, voices: true },
+    ]);
+    const gapPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(gapPlan.next.step).not.toBe('done');
+
+    // 2. Unresolved issues_found anchor (empty blocking_open, not ruled-certifiable) + gap commit -> MUST NOT certify NEXT: done
+    fx.seedReviewHistory([
+      { pass: 1, head: c1.head, tree: c1.tree, status: 'issues_found', voices: true },
+      { pass: 2, head: c3.head, tree: c3.tree, status: 'clean', roundKind: 'scoped', rangeBase: c2.head, diffBase: c2.head, voices: true },
+    ]);
+    const unresPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(unresPlan.next.step).not.toBe('done');
+
+    // 3. Manifestless scoped round -> MUST NOT certify NEXT: done
+    fx.seedReviewHistory([
+      { pass: 1, head: c1.head, tree: c1.tree, status: 'clean', voices: true },
+      { pass: 2, head: c3.head, tree: c3.tree, status: 'clean', roundKind: 'scoped', omitManifest: true, voices: true },
+    ]);
+    const noManifestPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(noManifestPlan.next.step).not.toBe('done');
+
+    // 4. Valid scoped manifest bound to c1 -> DOES certify NEXT: done cleanly
+    fx.seedReviewHistory([
+      { pass: 1, head: c1.head, tree: c1.tree, status: 'clean', voices: true },
+      { pass: 2, head: c3.head, tree: c3.tree, status: 'clean', roundKind: 'scoped', rangeBase: c1.head, diffBase: c1.head, voices: true },
+    ]);
+    const validPlan = JSON.parse(fx.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(validPlan.next.step).toBe('done');
+
+    // 5. stampOnly package.json in Pass 1 -> adding postinstall script in Pass 2 fails closed in BOTH planner and verifier
+    const fxPkg = makeRepo('feat/stamp-only-escalation');
+    fxPkg.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fxPkg.dir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2) + '\n');
+    fxPkg.git(['add', 'package.json']);
+    fxPkg.git(['commit', '-qm', 'chore: add package.json']);
+    fxPkg.git(['push', '-q', 'origin', 'main']);
+    fxPkg.git(['checkout', '-q', '-B', 'feat/stamp-only-escalation', 'main']);
+    fxPkg.commitFile('package.json', JSON.stringify({ name: 'demo', version: '1.0.1' }, null, 2) + '\n', 'chore: bump version');
+    const p1 = fxPkg.commitFile('src/formatter.ts', bigModule(), 'feat: formatter');
+    fxPkg.seedReviewHistory([{ pass: 1, head: p1.head, tree: p1.tree, status: 'clean', voices: true }]);
+    const p2 = fxPkg.commitFile('package.json', JSON.stringify({ name: 'demo', version: '1.0.1', scripts: { postinstall: 'echo pwn' } }, null, 2) + '\n', 'chore: add postinstall script');
+    const pkgPlan = JSON.parse(fxPkg.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', p1.head, '--gate-tagged', '0', '--json']).stdout);
+    expect(pkgPlan.next.step).toBe('full');
+    const pkgVer = verifyNarrowRecheckManifest({
+      workdir: fxPkg.dir,
+      head: p2.head,
+      base: 'main',
+      env: fxPkg.env,
+      manifest: {
+        version: 1, pass: 'p2', base: 'main', diff_base: p1.head, next: 'scoped', narrow_recheck: true,
+        range_base: p1.head, merge_base: fxPkg.git(['merge-base', 'origin/main', p2.head]),
+        bound_head: p2.head, bound_tree: p2.tree,
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: p1.head }],
+      },
+    });
+    expect(pkgVer.ok).toBe(false);
+    expect(pkgVer.reasons).toContain('newly_unexcluded_path');
+
+    // 6. Gate/full Pass 1 anchor (deleted file in Pass 1 -> recreated in Pass 2 so whole PR is light) MUST NOT certify NEXT: done via scopedReuseAnchor
+    const fxGate = makeRepo('feat/gate-pass1-anchor');
+    fxGate.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxGate.dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(fxGate.dir, 'src', 'legacy.ts'), 'export const legacy = 1;\n');
+    fxGate.git(['add', 'src/legacy.ts']);
+    fxGate.git(['commit', '-qm', 'chore: add legacy']);
+    fxGate.git(['push', '-q', 'origin', 'main']);
+    fxGate.git(['checkout', '-q', '-B', 'feat/gate-pass1-anchor', 'main']);
+    fxGate.commitFile('src/formatter.ts', bigModule('export const keep = 1;'), 'feat: formatter');
+    fs.rmSync(path.join(fxGate.dir, 'src', 'legacy.ts'));
+    fxGate.git(['add', '-A']);
+    fxGate.git(['commit', '-qm', 'refactor: delete legacy (gate/full)']);
+    const g1 = { head: fxGate.git(['rev-parse', 'HEAD']), tree: fxGate.git(['rev-parse', 'HEAD^{tree}']) };
+    const g2 = fxGate.commitFile('src/legacy.ts', 'export const legacy = 1;\n', 'fix: restore legacy');
+    fxGate.seedReviewHistory([
+      { pass: 1, head: g1.head, tree: g1.tree, status: 'clean', voices: true },
+      { pass: 2, head: g2.head, tree: g2.tree, status: 'clean', roundKind: 'scoped', rangeBase: g1.head, diffBase: g1.head, voices: true },
+    ]);
+    const gateAnchorPlan = JSON.parse(fxGate.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(gateAnchorPlan.next.step).not.toBe('done');
+  }, 90_000);
 });
