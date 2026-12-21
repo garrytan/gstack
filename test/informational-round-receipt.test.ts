@@ -613,14 +613,31 @@ describe.skipIf(process.platform === 'win32')('informational-only review rounds 
     ruleFinding(fOpenAct, 'src/app.ts:5:testing', fOpenAct.head());
     expect(readBranchRoundSummary(fOpenAct.dir, fOpenAct.env)!.evidence.valid).toBe(false);
 
-    // 3g: Inline row claiming findings_open: 2 while only listing 1 informational finding stays refused even if that 1 is ruled
-    const fMismatch = makeFixture('fix/count-mismatch');
-    expect(runBin(fMismatch, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fMismatch.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
-    logDerivedReviewRow(fMismatch, 'review', {
-      pass: 1, status: 'issues_open', findings_open: 2, unresolved: 2, findings: [FIVE_INFO_NOTES[0]!],
-    });
-    ruleFinding(fMismatch, FIVE_INFO_NOTES[0]!.fingerprint, fMismatch.head());
-    expect(readBranchRoundSummary(fMismatch.dir, fMismatch.env)!.evidence.valid).toBe(false);
+    // 3g: Contradictory blocker/open counts (findings_open, blocking_count, critical) on inline or derived rows stay refused even when all listed notes are ruled
+    for (const [label, extraPayload, useFindingsFile, patchRow] of [
+      ['findings-open-mismatch', { status: 'issues_open', findings_open: 2, unresolved: 2, findings: [FIVE_INFO_NOTES[0]!] }, false, null],
+      ['inline-blocking-count', { status: 'issues_open', blocking_count: 1, findings_open: 1, unresolved: 1, findings: [FIVE_INFO_NOTES[0]!] }, false, null],
+      ['inline-critical-count', { status: 'issues_open', findings_open: 1, unresolved: 1, findings: [FIVE_INFO_NOTES[0]!] }, false, { critical: 1 }],
+      ['derived-blocking-count', { blocking_count: 1 }, true, null],
+    ] as const) {
+      const fMismatch = makeFixture(`fix/count-${label}`);
+      expect(runBin(fMismatch, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fMismatch.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
+      logDerivedReviewRow(
+        fMismatch,
+        'review',
+        { pass: 1, ...extraPayload },
+        useFindingsFile ? [FIVE_INFO_NOTES[0]!] : undefined,
+        useFindingsFile ? `p1-${label}.jsonl` : undefined,
+      );
+      if (patchRow) {
+        const logFile = branchRoundsPath(fMismatch.dir, fMismatch.env).reviewLog;
+        const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+        Object.assign(rows[rows.length - 1]!, patchRow);
+        fs.writeFileSync(logFile, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      }
+      ruleFinding(fMismatch, FIVE_INFO_NOTES[0]!.fingerprint, fMismatch.head());
+      expect(readBranchRoundSummary(fMismatch.dir, fMismatch.env)!.evidence.valid, `${label} must stay refused`).toBe(false);
+    }
   }, 120_000);
 
   test('4. Stale-head dispositions (ancestor commit, advanced HEAD, unrelated commit, self-actor) are strictly refused', () => {

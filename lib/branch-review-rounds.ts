@@ -610,7 +610,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       && !!startWtree && startWtree === tree
       && wtree === tree;
     const nonBlockingOpen = extractCertifiableNonBlockingOpen(row, effectiveRow, {
-      status, rowRuledCertifiable, hasUnlocatedBlocking, derivedFileFailed, scalarUnlocatedBlocking, mergedOpen, outsideDiff,
+      status, rowRuledCertifiable, hasUnlocatedBlocking, derivedFileFailed, scalarUnlocatedBlocking, mergedOpen, stateRoot, cwd, outsideDiff,
     });
     const rowAt = typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString();
     const rowAtMs = Date.parse(rowAt);
@@ -852,6 +852,8 @@ function extractCertifiableNonBlockingOpen(
     derivedFileFailed: boolean;
     scalarUnlocatedBlocking: boolean;
     mergedOpen: readonly string[];
+    stateRoot: string;
+    cwd: string;
     outsideDiff?: (p: string) => boolean;
   },
 ): string[] | undefined {
@@ -863,13 +865,26 @@ function extractCertifiableNonBlockingOpen(
     || ctx.scalarUnlocatedBlocking
     || ctx.mergedOpen.length > 0
   ) return undefined;
-  if (Number(rawRow.critical_gaps ?? 0) > 0) return undefined;
+  if (Number(rawRow.critical_gaps ?? 0) > 0 || Number(rawRow.blocking_count ?? 0) > 0) return undefined;
   if (typeof rawRow.gate === 'string' && /^(?:fail|failed)$/i.test(rawRow.gate.trim())) return undefined;
-  if (!Array.isArray(effectiveRow.findings) || effectiveRow.findings.length === 0) return undefined;
+  const isFileBackedOrDerived = rawRow.status_source === 'derived'
+    || (rawRow.findings_file !== undefined && rawRow.findings_file !== null)
+    || (rawRow.findings_sha256 !== undefined && rawRow.findings_sha256 !== null);
+  let resolvedFindings: unknown[];
+  if (isFileBackedOrDerived) {
+    if (!Array.isArray(effectiveRow.findings) || effectiveRow.findings.length === 0) return undefined;
+    resolvedFindings = effectiveRow.findings;
+  } else {
+    const validatedInline = resolveAuthoritativeRowFindings(rawRow, ctx.stateRoot, ctx.cwd);
+    if (!validatedInline.ok || validatedInline.findings.length === 0) return undefined;
+    resolvedFindings = validatedInline.findings;
+  }
+  if (typeof rawRow.critical === 'number' && rawRow.critical > resolvedFindings.filter(f => Boolean(f && typeof f === 'object' && findingBlocks(f as Record<string, any>))).length) return undefined;
   const ids = new Set<string>();
   let openCount = 0;
-  for (const f of effectiveRow.findings) {
-    if (!f || typeof f !== 'object' || Array.isArray(f)) return undefined;
+  for (const rawItem of resolvedFindings) {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return undefined;
+    const f = rawItem as Record<string, any>;
     const state = classifyFindingState(f, { mode: 'disposition', outsideDiff: ctx.outsideDiff });
     if (!state.isOpen && !isOpenFinding(f)) continue;
     openCount++;
@@ -886,6 +901,7 @@ function extractCertifiableNonBlockingOpen(
   }
   const expectedOpen = Math.max(
     Number.isFinite(Number(rawRow.findings_open)) ? Number(rawRow.findings_open) : 0,
+    Number.isFinite(Number(rawRow.issues_open)) ? Number(rawRow.issues_open) : 0,
     Number.isFinite(Number(rawRow.unresolved)) ? Number(rawRow.unresolved) : 0,
   );
   if (openCount === 0 || openCount < expectedOpen || ids.size === 0) return undefined;
