@@ -1911,7 +1911,12 @@ export function readBranchRoundSummary(
       const localSub = localUniqueFixRecords.filter(r => !isStandaloneVoiceRow(r) && !r.fix_range);
       const knownR = (carried ? carried.rounds : 0) + localSub.length;
       const knownF = (carried ? carried.full : 0) + localSub.filter(r => r.round_kind === 'full').length;
-      return effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0 || fromHistR > knownR || fromHistF > knownF || (prh?.rounds ?? 0) > knownR || (prh?.full ?? 0) > knownF
+      const knownAllR = (carried ? carried.rounds : 0) + localUniqueFixRecords.length;
+      const knownAllF = (carried ? carried.full : 0) + localUniqueFixRecords.filter(r => r.round_kind === 'full').length;
+      const flagExceeded = passedInRun > 0
+        ? (flagPriorR + passedInRun > knownR || flagPriorF > knownF)
+        : (flagPriorR > knownAllR || flagPriorF > knownAllF);
+      return effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0 || flagExceeded || (prh?.rounds ?? 0) > knownR || (prh?.full ?? 0) > knownF
         ? { has_external_rounds: true }
         : {};
     })()),
@@ -3119,14 +3124,19 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
           && !r.read_only
           && ((r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0) || isTailRoundRuled(r)),
         ).at(-1) ?? fixRecords.find(r => !isStandaloneVoiceRow(r) && !r.fix_range && !r.read_only))
-      : undefined;
+      : fixRecords.filter(r =>
+          !isStandaloneVoiceRow(r)
+          && !r.fix_range
+          && !r.read_only
+          && (r.status === 'clean' || r.status === 'issues_found'),
+        ).at(-1);
     const convFloorMs = convFloorRec ? Date.parse(convFloorRec.completed_at ?? convFloorRec.started_at ?? '') : NaN;
     const convRoRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, {
       ...(convFloorRec && SHA40.test(convFloorRec.head) ? { floorHead: convFloorRec.head } : {}),
       ...(Number.isFinite(convFloorMs) ? { floorCompletedMs: convFloorMs } : {}),
       predecessorBranch: convPredBranch,
     });
-    if (convRoRej.storeError || convRoRej.rejectedAtHead || (postConvergenceNewHead && convRoRej.rejectedSinceFloor)) {
+    if (convRoRej.storeError || convRoRej.rejectedAtHead || convRoRej.rejectedSinceFloor) {
       const why = convRoRej.storeError
         ? `approval store unreadable or malformed (${convRoRej.storeError})`
         : convRoRej.rejectedAtHead

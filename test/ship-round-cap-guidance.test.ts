@@ -1875,5 +1875,138 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(cliPlan.stdout).toContain('PR_ROUND_CAP:');
       expect(cliPlan.stdout).not.toContain('CONVERGENCE_CONTINUE:');
     }
-  }, 60_000);
+
+    // 4. Converging issues_found branch: Captain read_only_review <C3> rejection survives git commit --amend (omitting --post-review cannot bypass into convergence-continue)
+    {
+      const fx = makeSelfProceedRepo('auth-conv-issues-amend-reject');
+      const c1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 401; }\n' }, 'feat: c1');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 1, status: 'issues_found', issues_found: 2, blocking_count: 2,
+        findings: [
+          { fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'issue 1', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: c1.head } },
+          { fingerprint: 'src/app.ts:2:testing', root_cause_id: 'src/app.ts:2:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 2, summary: 'issue 2', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: c1.head } },
+        ],
+      });
+      const c2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 402; }\n' }, 'feat: c2');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 2, status: 'issues_found', issues_found: 1, blocking_count: 1,
+        findings: [
+          { fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'closed', status: 'verified_closed', blocking: true, path: 'src/app.ts', line: 1, summary: 'issue 1', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: c2.head } },
+          { fingerprint: 'src/app.ts:2:testing', root_cause_id: 'src/app.ts:2:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 2, summary: 'issue 2', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: c2.head } },
+        ],
+      });
+      const c3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 403; }\n' }, 'feat: c3');
+      // Baseline before rejection: converging branch admits convergence-continue round 3
+      const beforeRej = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'scoped', postReview: false, base: 'main' })!;
+      expect(beforeRej.allowed, beforeRej.reason).toBe(true);
+      expect(beforeRej.mode).toBe('convergence-continue');
+
+      // Captain rejects read_only_review <C3>; amending C3 -> C4 MUST still block convergence-continue
+      addRoOutcome(fx.repo, fx.env, c3.head, 'rejected');
+      const amend = sh('git', ['commit', '--amend', '-m', 'feat: c3 amended'], fx.repo, fx.env);
+      expect(amend.status, amend.stderr).toBe(0);
+      const c4Head = sh('git', ['rev-parse', 'HEAD'], fx.repo, fx.env).stdout;
+      expect(c4Head).not.toBe(c3.head);
+
+      const afterAmend = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'scoped', postReview: false, base: 'main' })!;
+      expect(afterAmend.allowed).toBe(false);
+      expect(afterAmend.reason).toContain('Captain rejected read_only_review after the latest reviewed commit');
+    }
+
+    // 5. has_external_rounds plan-vs-dispatch parity on local full+scoped (--pass 2 --last full) and local standalone-voice/fix_range PR_REVIEW_FLAGS
+    {
+      // 5a. Local Pass 1 (full) + Pass 2 (scoped) -> BOTH plan and dispatch pass self-verify with --post-review --pass 2 --last full (and --prior-rounds 1 --prior-full 1 --pass 1 --last full)
+      const fxFs = makeSelfProceedRepo('auth-local-full-scoped-parity');
+      fxFs.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 501; }\n' }, 'feat: c1');
+      logReviewRow(fxFs.repo, fxFs.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const c2Fs = fxFs.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 502; }\n' }, 'feat: c2');
+      const locFs = branchRoundsPath(fxFs.repo, fxFs.env, fxFs.branch);
+      const c2Iso = new Date().toISOString();
+      fs.appendFileSync(locFs.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', scope: 'scoped', review_scope: 'frozen', timestamp: c2Iso,
+        pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, completed: true, converged: true,
+        commit: c2Fs.head.slice(0, 7), commit_full: c2Fs.head, tree: c2Fs.tree,
+        review_binding: { state: 'verified', started_at: c2Iso, start_wtree: c2Fs.tree, end_wtree: c2Fs.tree }, findings: [],
+      }) + '\n');
+      fxFs.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 503; }\n' }, 'feat: c3');
+
+      const planFs = evaluateDispatchGate(fxFs.repo, fxFs.env, {
+        kind: 'plan', base: 'main', postReview: true, nextStep: 'full', readOnly: true, pass: 2, last: 'full',
+      })!;
+      const passFs = evaluateDispatchGate(fxFs.repo, fxFs.env, {
+        kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true, pass: 2, last: 'full',
+      })!;
+      expect(planFs.allowed, planFs.reason).toBe(true);
+      expect(planFs.mode).toBe('read-only-verify');
+      expect(passFs.allowed, passFs.reason).toBe(true);
+      expect(passFs.mode).toBe('read-only-verify');
+      expect(passFs.summary?.has_external_rounds).toBeUndefined();
+
+      const splitFs = evaluateDispatchGate(fxFs.repo, fxFs.env, {
+        kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+        priorRounds: 1, priorFull: 1, pass: 1, last: 'full',
+      })!;
+      expect(splitFs.allowed, splitFs.reason).toBe(true);
+      expect(splitFs.mode).toBe('read-only-verify');
+
+      // Negative control: genuine extra full round (--prior-rounds 2 --prior-full 2 on 1 full + 1 scoped) STILL fails closed
+      const extFullFs = evaluateDispatchGate(fxFs.repo, fxFs.env, {
+        kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+        priorRounds: 2, priorFull: 2,
+      })!;
+      expect(extFullFs.allowed).toBe(false);
+      expect(extFullFs.summary?.has_external_rounds).toBe(true);
+
+      // 5b. 2 local full rounds + 1 distinct-commit local standalone voice row + emitted PR_REVIEW_FLAGS (--prior-rounds 3 --prior-full 3) self-verifies without false has_external_rounds
+      const fxV = makeSelfProceedRepo('auth-local-voice-pr-flags');
+      fxV.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 511; }\n' }, 'feat: v1');
+      logReviewRow(fxV.repo, fxV.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      fxV.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 512; }\n' }, 'feat: v2');
+      logReviewRow(fxV.repo, fxV.env, 'review', { pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const vVoice = fxV.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 513; }\n' }, 'feat: v-voice');
+      const locV = branchRoundsPath(fxV.repo, fxV.env, fxV.branch);
+      fs.appendFileSync(locV.reviewLog, JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+        source: 'outside-voice', outside_provider: 'anthropic', outside_status: 'completed', phase: 'adversarial',
+        issues_found: 0, critical: 0, informational: 0, completed: true, converged: true,
+        commit: vVoice.head.slice(0, 7), commit_full: vVoice.head, tree: vVoice.tree, findings: [],
+      }) + '\n');
+      fxV.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 514; }\n' }, 'feat: v4');
+      const sumV = readBranchRoundSummary(fxV.repo, fxV.env)!;
+      expect(branchPreflightLines(sumV, fxV.env).join('\n')).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3');
+      const gateV = evaluateDispatchGate(fxV.repo, fxV.env, {
+        kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+        priorRounds: 3, priorFull: 3,
+      })!;
+      expect(gateV.allowed, gateV.reason).toBe(true);
+      expect(gateV.mode).toBe('read-only-verify');
+      expect(gateV.summary?.has_external_rounds).toBeUndefined();
+
+      // 5c. 2 local full rounds + 1 local fix_range round + emitted PR_REVIEW_FLAGS (--prior-rounds 3 --prior-full 2) self-verifies without false has_external_rounds
+      const fxFr = makeSelfProceedRepo('auth-local-fix-range-pr-flags');
+      fxFr.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 521; }\n' }, 'feat: f1');
+      logReviewRow(fxFr.repo, fxFr.env, 'review', { pass: 1, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      fxFr.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 522; }\n' }, 'feat: f2');
+      logReviewRow(fxFr.repo, fxFr.env, 'review', { pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const fr3 = fxFr.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 523; }\n' }, 'feat: f3');
+      const locFr = branchRoundsPath(fxFr.repo, fxFr.env, fxFr.branch);
+      const frIso = new Date().toISOString();
+      fs.appendFileSync(locFr.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', scope: 'fix-range', review_scope: 'fix-range', timestamp: frIso,
+        pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, completed: true, converged: true,
+        commit: fr3.head.slice(0, 7), commit_full: fr3.head, tree: fr3.tree,
+        review_binding: { state: 'verified', started_at: frIso, start_wtree: fr3.tree, end_wtree: fr3.tree }, findings: [],
+      }) + '\n');
+      fxFr.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 524; }\n' }, 'feat: f4');
+      const sumFr = readBranchRoundSummary(fxFr.repo, fxFr.env)!;
+      expect(branchPreflightLines(sumFr, fxFr.env).join('\n')).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 2');
+      const gateFr = evaluateDispatchGate(fxFr.repo, fxFr.env, {
+        kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+        priorRounds: 3, priorFull: 2,
+      })!;
+      expect(gateFr.allowed, gateFr.reason).toBe(true);
+      expect(gateFr.mode).toBe('read-only-verify');
+      expect(gateFr.summary?.has_external_rounds).toBeUndefined();
+    }
+  }, 120_000);
 });
