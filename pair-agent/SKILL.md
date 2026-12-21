@@ -266,11 +266,10 @@ $B pair-agent --restrict read --client TARGET_HOST            # read-only
 $B pair-agent --restrict "read,write" --client TARGET_HOST    # no JS, no cookies
 ```
 
-**CRITICAL: You MUST output the full instruction block to the user.** The command
-prints the block from its first `=====` divider line to its last. Copy the ENTIRE block verbatim,
-both of those divider lines included, into your response so the user can copy-paste it into their other agent. Do NOT summarize it,
-do NOT skip it, do NOT just say "here's the output." The user needs to SEE the block
-to copy it. Output it inside a markdown code block so it's easy to select and copy.
+**Show the user the full instruction block.** The command prints the block from its
+first `=====` divider line to its last. Copy it verbatim, both divider lines included, into
+your response inside a markdown code block: the user pastes it into their other agent, so
+a summary or a pointer to the output leaves them nothing to copy.
 
 Then tell the user:
 "Copy the block above and paste it into your other agent's chat. The setup key

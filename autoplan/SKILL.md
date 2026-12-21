@@ -105,9 +105,9 @@ sections. Read a section in full before doing its step; do not work from memory.
 - **User Challenge:** both voices challenge direction/premise; never auto-decide User Challenges — Phase 4 `uc<n>` approval, never mid-run.
 - **Concrete harm only:** never invent restrictions without concrete named harm (public exposure, public commits/posts, unauthorized send, secret leaks, authz/injection/DoS, data loss/destructive actions, spend, account risk). Authorized internal record analysis on configured AI endpoints is not public exposure; narrowing options state results/coverage cost.
 
-## Sequential Execution — MANDATORY
+## Sequential Execution
 
-Phases MUST run in strict order: CEO → Design (if UI scope) → DX (if developer-facing scope) → Eng. Eng runs LAST, always. Keep ONE phase active: native `Read` of phase + methodology, preliminary gates + snapshot, native + enabled outside results, reload `phase-close` and send completion before advancing. Pending is not unavailable. Never skip native passes/required sections or read raw agent transcripts. Compaction recovery and `autoplan-accepted:<phase>` live in `sections/intake-and-preflight.md`.
+Phases run in strict order: CEO → Design (if UI scope) → DX (if developer-facing scope) → Eng. Eng runs LAST, always. Keep ONE phase active: native `Read` of phase + methodology, preliminary gates + snapshot, native + enabled outside results, reload `phase-close` and send completion before advancing. Pending is not unavailable. Never skip native passes/required sections or read raw agent transcripts. Compaction recovery and `autoplan-accepted:<phase>` live in `sections/intake-and-preflight.md`.
 
 ## Phase 0 & 0.5: Intake & Preflight
 > **STOP.** Before starting Phase 0 (also reload on compaction recovery), Read `~/.claude/skills/gstack/autoplan/sections/intake-and-preflight.md` and execute it

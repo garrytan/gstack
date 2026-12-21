@@ -2,7 +2,7 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 ## Phase 4: Alternatives Generation
 
-**MANDATORY.** Produce 2-3 distinct implementation approaches. Never jump straight to one solution.
+Produce 2-3 distinct implementation approaches before recommending one, so the user can compare trade-offs.
 
 For each approach:
 ```
