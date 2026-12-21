@@ -437,7 +437,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (rec.skill === 'review-start-abort' || rec.via === 'abort-start') {
     throw new Error('review-log: review-start-abort rows are written only by gstack-review-log --abort-start');
   }
-  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only', 'logged_branch_id']) delete rec[key];
+  for (const key of ['commit_full', 'tree', 'wtree', 'dirty', 'review_binding', 'review_freshness', 'finish_wtree', 'shared_libs_coverage_version', 'status_source', 'findings_total', 'findings_open', 'findings_resolved', 'findings_file', 'findings_sha256', 'scope', 'fix_base', 'read_only', 'logged_branch_id', 'merge_base', 'base_sha']) delete rec[key];
   if (rec.skill === 'review') for (const key of ['outside_voice', 'outside_status', 'outside_provider']) delete rec[key];
   if (typeof rec.range_base === 'string' && rec.range_base.trim() && !/^[0-9a-f]{7,64}$/i.test(rec.range_base.trim())) {
     throw new Error('REVIEW_RANGE_BASE_INVALID: range_base must be a hex commit SHA');
@@ -531,6 +531,14 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   if (narrowed) {
     rec.scope = 'fix-range';
     if (typeof start.fix_base === 'string' && HASH.test(start.fix_base)) rec.fix_base = start.fix_base;
+  } else if (start?.scoped_recheck === true) {
+    rec.scope = 'scoped';
+  }
+  if (typeof start?.merge_base === 'string' && /^[0-9a-f]{40}$/i.test(start.merge_base)) {
+    rec.merge_base = start.merge_base.toLowerCase();
+  }
+  if (typeof start?.base_sha === 'string' && /^[0-9a-f]{40}$/i.test(start.base_sha)) {
+    rec.base_sha = start.base_sha.toLowerCase();
   }
   // A narrowed pass on unchanged content never carries start_wtree/end_wtree,
   // so Step 11.5 cannot bind it and it never becomes CURRENT; only a later full pass can.

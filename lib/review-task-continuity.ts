@@ -15,7 +15,7 @@ import { resolveBaseBranch } from './ship-policy';
 import { spawnSync } from './spawn-sync';
 import { resolveBase } from './gate-diff/git';
 import { resolveStateRoot } from './state-root';
-import { branchRoundsPath, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
+import { branchRoundsPath, hasAnchoredFullPrior, isVerifiedResolvedRound, readBranchRoundSummary, readExactRevision, type BranchReviewRound, type BranchRoundLedger, type BranchRoundStop, type ExactRevision } from './branch-review-rounds';
 
 type Env = NodeJS.ProcessEnv;
 const SHA40_RE = /^[0-9a-f]{40}$/i, SHA64_RE = /^[0-9a-f]{64}$/i, TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -337,7 +337,7 @@ function verifySnapshot(cwd: string, env: Env, stateRoot: string, slug: string, 
   const f = verifySnapshotFiles(env, stateRoot, slug, snap); if (!f.ok) return f;
   const sTree = gitOut(cwd, ['rev-parse', '--verify', '--quiet', `${snap.head}^{tree}`])?.toLowerCase(), sDiff = canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree), lDiff = snap.diff_digest_version !== 2 ? canonicalDiffSha(cwd, snap.merge_base, snap.head, snap.tree, true) : null; return sTree && sTree === snap.tree && sDiff && sDiff === snap.diff_sha256 ? { ok: true } : (sTree && sTree === snap.tree && lDiff && lDiff === snap.diff_sha256 ? { ok: true, legacyDigest: true } : { ok: false, reason: 'snapshot_git_integrity_mismatch' });
 }
-function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string, baseRef: string) {
+export function scanLogVoicesAndClosed(cwd: string, env: Env, stateRoot: string, logAbs: string, branch: string, targetHead: string, targetTree: string, baseRef: string) {
   let nativeVoice = false, outsideVoice = false, findingsClosed = 0;
   const ls = isSafeUnderRoot(stateRoot, logAbs) ? lstatSafe(logAbs) : null;
   if (!ls?.exists || ls.stat.isSymbolicLink() || !ls.stat.isFile() || ls.stat.size > MAX_VOICE_LOG_BYTES) return { nativeVoice, outsideVoice, findingsClosed };
@@ -375,9 +375,10 @@ function readPredecessorEvidence(cwd: string, env: Env, slug: string, snap: Task
   const implUsd = Math.max(vd?.curImpl ?? 0, vd?.roundsImplUsd ?? 0, snap.cost_hints?.implementation_cost_usd ?? 0), revUsd = Math.max(vd?.curRev ?? 0, vd?.roundsRevUsd ?? 0, snap.cost_hints?.review_cost_usd ?? 0, Math.max(0, (vd?.listCost ?? 0) - (vd?.predCost ?? 0) - implUsd)), wallSec = Math.max(vd?.curWall ?? 0, snap.cost_hints?.elapsed_wall_seconds ?? 0);
   const vc = scanLogVoicesAndClosed(cwd, env, paths.stateRoot, logAbs, snap.branch, snap.head, snap.tree, baseRef);
   const curVc = curTree === snap.tree ? scanLogVoicesAndClosed(cwd, env, paths.stateRoot, path.join(paths.projectDir, branchRels(curBranch).review_log_rel), curBranch, curHead, curTree, baseRef) : null;
-  const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
   const fixRecs = authRecs.filter(r => !r.read_only && !isVoiceRec(r));
-  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && lastFix.round_kind !== 'scoped' && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && (lastFix.status === 'clean' || (lastFix.status === 'issues_found' && lastFix.ruled_certifiable === true)) && lastFix.blocking_open.length === 0 && !lastFix.unlocated_blocking);
+  const snapGateIds = s?.gate_blocker_ids?.length ? new Set(s.gate_blocker_ids) : undefined;
+  const lastFix = fixRecs.at(-1), hasFullCleanAtSnap = Boolean(lastFix && (lastFix.round_kind !== 'scoped' || hasAnchoredFullPrior(cwd, fixRecs, lastFix, baseRef)) && lastFix.tree === snap.tree && (!lastFix.wtree || lastFix.wtree === snap.tree) && isVerifiedResolvedRound(cwd, env, snap.branch, snap.head, lastFix, snapGateIds) && !lastFix.unlocated_blocking && (s?.unresolved_blockers.length ?? 0) === 0 && !s?.unlocated_blocking);
+  const nativeVoice = vc.nativeVoice || Boolean(curVc?.nativeVoice), outsideVoice = vc.outsideVoice || Boolean(curVc?.outsideVoice);
   const unloc = Boolean(s && !s.evidence.valid && s.unresolved_blockers.length === 0 && authRecs.some(r => r.unlocated_blocking || (r.status === 'issues_found' && r.blocking_open.length === 0)));
   return {
     predecessor_branch: snap.branch, review_log_path: logAbs, ledger_path: ledAbs, lineage_logs: [{ branch: snap.branch, review_log_path: logAbs, convergence_path: convAbs }], rounds: fixRecs.length + (s?.external_prior_rounds ?? 0), full: fixRecs.filter(r => r.round_kind === 'full').length + (s?.external_prior_full ?? 0), scoped: fixRecs.filter(r => r.round_kind === 'scoped').length,

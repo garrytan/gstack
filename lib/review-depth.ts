@@ -271,6 +271,11 @@ const preregData = (i: ClassInput, p: string) => !i.executables?.includes(p) && 
 /** A data file whose lines are rows, not runtime lines (DATA_ROWS): a JSON elsewhere, such as a guard's allowlist, can be config and keeps counting. */
 const dataRows = (i: ClassInput, e: PathLines) => !e.binary && !i.executables?.includes(e.path) && dataCandidate(e.path, i.root) && (DATA_ROWS.test(e.path) || (/\.json$/i.test(e.path) && (RESULTS_TREE.test(e.path) || PREREG_PATH.test(e.path))));
 const pathClass = (i: ClassInput, p: string): PathClass => i.executables?.includes(p) && !i.excluded?.has(p) ? 'code' : (i.excluded?.has(p) || (i.stampOnly ?? []).includes(p) || unconsumedData(i, p) || binaryData(i, p) || preregData(i, p) ? 'docs' : classifyPath(p, i.root));
+/** Single authoritative predicate for docs/output paths excluded from specialist-batched diffs and disqualified from narrow recheck. */
+export const isDocsOrOutputExcluded = (i: ClassInput, p: string, numbersPublishes = false): boolean =>
+  !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(numbersPublishes && DOC_PATH.test(p))) || isOutput(i, p));
+/** Paths specialist-batched excludes from its diff (or unruled docs/output edits): narrow recheck must escalate these to full. */
+export const isNarrowExcludedPath = (i: ClassInput, p: string): boolean => isDocsOrOutputExcluded(i, p, false);
 
 /** The diff's class, raised to gate by any gate signal; `errors` lists every input that fails the depth closed; `runtimeLines` counts code-class lines outside the base registry's outputs. */
 export function classifyDiff(i: ClassInput): ClassResult {
@@ -904,6 +909,8 @@ export interface History {
   priorRounds?: number;
   /** The full review rounds among them (--prior-full): the PR cap compares these plus this run's full passes with FULL_PASS_CAP, so a run's own fix rounds stay as the in-run table plans them. */
   priorFull?: number;
+  /** True only when the CLI verified the follow-up commit since --range-base is a narrow repair over previously reviewed scope. */
+  narrowRepair?: boolean;
   /**
    * Replay-only (GST-3562 part 4): the fix-check and grant history main's frozen table at 0408128 reads
    * (test/fixtures/review-depth-main) for the no-loss replays. gstack-review-plan refuses the flags that set them and nextStep
@@ -928,7 +935,7 @@ export interface History {
  * thenDone (HARN-92): these voices stand where the loop was done on gate class before Step 11 ran, so once they ran the loop is
  * done; gstack-review-plan still refuses it as done when the PR has unreviewed runtime commits (review_required_no_readers).
  */
-export interface NextStep { step: Step; reason: string; keepReader?: true; readOnly?: true; rangeReaders?: true; thenDone?: true }
+export interface NextStep { step: Step; reason: string; keepReader?: true; readOnly?: true; rangeReaders?: true; thenDone?: true; narrowRecheck?: true }
 
 /**
  * The transition table (docs/review-policy.md#transitions). Pass 1 is full. A fixed
@@ -956,9 +963,24 @@ export function nextStep(h: History, depth?: Depth): NextStep {
  * A PR already at the cap gets one read-only full review of this head: no fix round, the count does not reopen, and a
  * blocker stops with PR_ROUND_CAP as the lane's Captain's decision.
  */
+const NARROW_RECHECK_REASON = 'narrow follow-up repair on previously reviewed scope: scoped recheck of changed behavior and direct dependencies';
+
+function canNarrowRecheck(h: History): boolean {
+  return h.narrowRepair === true
+    && !h.blockingOpen
+    && !h.fixedBlocking
+    && !h.touchedGate
+    && !h.postReview
+    && typeof h.rangeRuntimeLines === 'number'
+    && Number.isFinite(h.rangeRuntimeLines)
+    && h.rangeRuntimeLines >= 0
+    && h.rangeRuntimeLines <= SCOPED_RANGE_LINES;
+}
+
 function prCapped(h: History, n: NextStep): NextStep {
   const prior = h.priorFull ?? 0;
   const cap = FULL_PASS_CAP;
+  if (n.step === 'scoped' && n.narrowRecheck && !h.blockingOpen && !h.touchedGate) return n;
   if (prior >= cap) {
     if (h.last === 'none') return n.step === 'full' || n.step === 'scoped' ? { step: 'full', reason: `read-only final review (R51): this PR already had ${prior} full review rounds on earlier heads, so this head gets one full review with no fix round; a blocker goes to the lane's Captain as a decision and the count does not reopen`, keepReader: true, readOnly: true } : n;
     if (n.step === 'done') return n;
@@ -995,22 +1017,30 @@ function capStep(h: History, depth?: Depth): NextStep {
  * light diff ship as notes; capStep says what a fix after round 2 gets.
  */
 function leanStep(h: History, depth?: Depth): NextStep {
-  if (h.last === 'none') return { step: 'full', reason: 'pass 1: one reviewer reads the whole diff (R65)' };
+  if (h.last === 'none') {
+    if ((h.priorFull ?? 0) > 0 && canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
+    return { step: 'full', reason: 'pass 1: one reviewer reads the whole diff (R65)' };
+  }
   if (h.blockingOpen) return { step: 'stop', reason: 'a blocking finding is still open in fix scope: name it for the owner' };
   if (!h.fixedBlocking && !h.fixedBelow && !h.touchedGate) return { step: 'done', reason: 'the step applied no edits' };
   if (depth === 'light' && !h.fixedBlocking && !h.touchedGate && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes in the PR body and receipt (R65)' };
+  if (canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
   if (h.fullPasses >= FULL_PASS_CAP) return capStep(h, depth);
   return { step: 'full', reason: `${h.fixedBlocking ? 'a blocking finding was fixed' : h.touchedGate ? 'a fix touched a gate-class path' : depth === 'light' ? 'below-floor fixes changed runtime lines' : 'below-floor fixes on a risk-class diff'}: round 2 is the one reviewer's full pass on the range, never a fix-check (R51, GST-3562 A)`, keepReader: true };
 }
 
 function loopStep(h: History, depth?: Depth): NextStep {
-  if (h.last === 'none') return { step: 'full', reason: 'pass 1 reviews the whole diff' };
+  if (h.last === 'none') {
+    if ((h.priorFull ?? 0) > 0 && canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
+    return { step: 'full', reason: 'pass 1 reviews the whole diff' };
+  }
   const fixed = !!(h.fixedBlocking || h.fixedBelow || h.touchedGate);
   if (h.blockingOpen && h.fullPasses >= FULL_PASS_CAP) return { step: 'stop', reason: `a blocking finding is open after ${FULL_PASS_CAP} rounds: name it for the owner` };
   if (h.blockingOpen) return { step: 'stop', reason: 'a blocking finding is still open in fix scope: name it for the owner' };
   if (!fixed) return { step: 'done', reason: 'the step applied no edits' };
-  if (h.fullPasses >= FULL_PASS_CAP) return capStep(h, depth);
+  if (h.fullPasses >= FULL_PASS_CAP && !canNarrowRecheck(h)) return capStep(h, depth);
   if (!h.fixedBlocking && !h.touchedGate && depth === 'light' && h.rangeRuntimeLines === 0) return { step: 'done', reason: 'light depth: the below-floor fixes change no runtime lines, so they ship as notes without a fix-check' };
+  if (canNarrowRecheck(h)) return { step: 'scoped', reason: NARROW_RECHECK_REASON, narrowRecheck: true };
   if (h.fixedBlocking || h.touchedGate) {
     if (!h.fixedBlocking) return { step: 'full', reason: 'a fix touched a gate-class path: full pass on the range' };
     const n = h.rangeRuntimeLines;
@@ -1147,7 +1177,15 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const sh = i.shape;
   const platformNow = !!sh && sh.platform === 'on' && sh.platformReview?.head === sh.head && i.history.fullPasses === 0 && !riskClass(c, depth) && platformFits(c.class, i.paths, depth.runtimeLines, i.numbers);
   const panel = !platformNow && (!sh || sh.panel === 'all' || (sh.panel === 'risk' && riskClass(c, depth)));
-  const next = table({ ...i.history, gate: cls === 'gate', adversarialRan: !!i.adversarialRan, lean: !panel }, depth.depth);
+  const hasForce = i.force === 'all' || (Array.isArray(i.force) && i.force.length > 0);
+  const wholePrNonRisk = c.errors.length === 0
+    && cls !== 'gate'
+    && c.risk.length === 0
+    && depth.depth !== 'full'
+    && i.history.pass1Depth !== 'full'
+    && !(i.targeted?.classes.length);
+  const narrowAllowed = !!i.history.narrowRepair && wholePrNonRisk && !(i.declared?.length) && i.floor !== 'full' && !hasForce && !i.criticalFound;
+  const next = table({ ...i.history, narrowRepair: narrowAllowed, gate: cls === 'gate', adversarialRan: !!i.adversarialRan, lean: !panel }, depth.depth);
   if (!panel) return leanPlan(i, c, depth, next);
   const h = i.history;
   const raise = depth.depth === 'light' && (h.fixedBlocking || h.blockingOpen || i.criticalFound);
@@ -1158,7 +1196,7 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const x = i.exclusion;
   const add = (role: Role, name: string, effort: Effort, exclude: string[] = [], extra: Partial<Dispatch> = {}) =>
     dispatches.push({ role, name, effort, exclude: x ? [...exclude, ...x.specs] : exclude, ...extra, ...(x?.keep.length ? { keep: [...x.keep] } : {}) });
-  const docsAndOutputs = i.paths.filter(p => !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(i.numbers.publishes && DOC_PATH.test(p))) || isOutput(i, p))).map(excludeSpec);
+  const docsAndOutputs = i.paths.filter(p => isDocsOrOutputExcluded(i, p, i.numbers.publishes)).map(excludeSpec);
   const numbersChanged = i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint;
   const firstVoices = h.fullPasses === 0 || !i.adversarialRan;
   let finalAdversarial = false;
@@ -1211,6 +1249,23 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
       if (rangeAdversarial) add('adversarial-native', 'adversarial', 'full');
       skipped.push(rangeAdversarial ? 'outside-voice (run once per invocation)' : 'adversarial-native and outside-voice (run once per invocation)');
       if (numbersChanged) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+    }
+  } else if (next.step === 'scoped' && next.narrowRecheck) {
+    const checklists = (h.rangeRuntimeLines ?? 0) > 0 ? ['testing', 'reliability'] : ['testing'];
+    const narrowLightRel = isLightReliabilityScope({ reviewClass: cls, depth: depth.depth, stepDepth, risk: c.risk, errors: c.errors }) && !forcedBy(i)('security') && !i.targeted?.classes.length;
+    const narrowProfile = narrowLightRel ? { brief_profile: 'light-reliability' as const } : {};
+    add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, ...narrowProfile });
+    skipped.push('specialists beyond testing/reliability (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
+    skipped.push('red-team (narrow follow-up repair: scoped recheck carries testing and reliability checklists)');
+    const numbersUncovered = i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint);
+    const stepElevenPending = !i.adversarialRan && (cls === 'code' || cls === 'gate');
+    if (stepElevenPending) {
+      add('adversarial-native', 'adversarial', 'full');
+      add('outside-voice', 'outside-voice', 'host');
+    } else {
+      skipped.push('adversarial-native (narrow follow-up repair: voices already covered)');
+      if (numbersUncovered) add('outside-voice', 'outside-voice (numbers changed)', 'host');
+      else skipped.push('outside-voice (narrow follow-up repair: voices already covered, no numeric claim changes)');
     }
   } else if (next.step === 'scoped') {
     add('fix-check', 'fix-check', 'full');
@@ -1277,7 +1332,7 @@ function leanPlan(i: PlanInput, c: ClassResult, depth: DepthResult, next: NextSt
   const lightRel = !risky && isLightReliabilityScope({ reviewClass: c.class, depth: depth.depth, stepDepth: depth.depth, risk: c.risk, errors: c.errors }) && !forced('security') && !i.targeted?.classes.length;
   const profile = lightRel ? { brief_profile: 'light-reliability' as const } : {};
   const classes = i.targeted?.classes.length && !i.targeted.ran ? { classes: [...i.targeted.classes] } : {};
-  const docsAndOutputs = i.paths.filter(p => !i.excluded?.has(p) && ((pathClass(i, p) === 'docs' && !(i.numbers.publishes && DOC_PATH.test(p))) || isOutput(i, p))).map(excludeSpec);
+  const docsAndOutputs = i.paths.filter(p => isDocsOrOutputExcluded(i, p, i.numbers.publishes)).map(excludeSpec);
   const reader = () => risky
     ? add('adversarial-native', 'merged', 'full', [], { checklists: [...batchChecklists('gate', i, skipped), 'red-team'], model: sh.readerModel, ...classes })
     : add('adversarial-native', 'single', 'full', docsAndOutputs, { checklists: [...batchChecklists('code', i, skipped, { lightReliability: lightRel }), lightRel ? 'reliability' : 'red-team'], model: sh.readerModel, ...classes, ...profile });
@@ -1291,13 +1346,26 @@ function leanPlan(i: PlanInput, c: ClassResult, depth: DepthResult, next: NextSt
     if (depth.class !== 'docs' && !dispatches.length) add('specialist', 'batched', effort, depth.class === 'tests' ? docsAndOutputs : [], { checklists: batchChecklists(depth.class, i, skipped, { lightReliability: lightRel }), ...profile });
     if (i.numbers.publishes) add('outside-voice', 'outside-voice', 'host', [], profile);
     else skipped.push(`outside-voice (${depth.class} class, no numeric claims)`);
+  } else if (next.step === 'scoped' && next.narrowRecheck) {
+    const checklists = (i.history.rangeRuntimeLines ?? 0) > 0 ? ['testing', 'reliability'] : ['testing'];
+    const stepElevenPending = !i.adversarialRan && (c.class === 'code' || c.class === 'gate');
+    const numbersUncovered = i.numbers.publishes && (i.reviewedNumbers === undefined || i.reviewedNumbers !== i.numbers.fingerprint);
+    if (stepElevenPending) {
+      reader();
+      skipped.push('specialists beyond lean reader (narrow follow-up repair: Step 11 voices not yet covered)');
+      if (numbersUncovered) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    } else {
+      add('specialist', 'batched', ROLE_EFFORT['red-team'], docsAndOutputs, { checklists, ...profile });
+      skipped.push('specialists, red-team and voices as full-panel readers (narrow follow-up repair: scoped recheck of changed behavior and direct dependencies)');
+      if (numbersUncovered) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
+    }
   } else if (next.step === 'voices') reader();
   else if (next.step === 'fix-check') {
     add('fix-check', 'fix-check', 'full');
     if (i.numbers.publishes && i.reviewedNumbers !== undefined && i.reviewedNumbers !== i.numbers.fingerprint) add('outside-voice', 'outside-voice (numbers changed)', 'host', [], profile);
   }
   if (next.keepReader && !dispatches.some(d => d.effort === 'full' && d.exclude.length === (x?.specs.length ?? 0))) add('red-team', 'red-team', 'full');
-  if ((next.step === 'fix-check' || (next.keepReader && !dispatches.some(d => d.classes?.length))) && i.targeted?.classes.length) {
+  if ((next.step === 'fix-check' || next.step === 'scoped' || (next.keepReader && !dispatches.some(d => d.classes?.length))) && i.targeted?.classes.length) {
     if (i.targeted.ran) skipped.push('targeted (already read this product patch)');
     else add('targeted', 'targeted', ROLE_EFFORT.targeted);
   }
