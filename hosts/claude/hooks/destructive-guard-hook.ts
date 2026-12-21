@@ -15,16 +15,18 @@
  *   - The decision is check-careful.sh's: "ask" for the destructive families, "deny" for the catastrophic shapes,
  *     nothing for the rest. An "ask" reason, which the person reads, also names this hook and its off switch; a
  *     "deny" reason, which the model reads, does not.
- *   - Fail-to-ask on classifier or hook errors: if stdin times out, exceeds MAX_STDIN_BYTES, is empty/unreadable,
- *     check-careful.sh fails to start, times out, exits non-zero, prints empty/malformed/schema-invalid output, or
- *     the hook throws unexpectedly while destructive_guard is on, the hook degrades to an "ask" decision rather than
- *     silently allowing the command.
- *   - With nobody to answer an ask, an "ask" becomes a warning (systemMessage) and no decision, so the command runs as
- *     it would with no guard loaded. A "deny" stays a deny. Nobody answers in claude -p (CLAUDE_CODE_ENTRYPOINT=sdk-cli),
- *     in an Agent SDK session (sdk-py, sdk-ts), where an ask with no permission callback is denied outright (checked
- *     with a real SDK run, GST-3169), or in a session gstack-session-kind calls headless, unattended or spawned. An SDK
- *     host with a person answering says so with CONDUCTOR_* (Conductor) or GSTACK_SESSION_KIND=interactive; that
- *     marker also outranks CI=1 and the other markers gstack-session-kind reads.
+ *   - Fail-closed on guard/classifier unavailability: if stdin times out, exceeds MAX_STDIN_BYTES, is empty/unreadable,
+ *     check-careful.sh fails to start, times out, exits non-zero, prints empty/malformed/schema-invalid output, reports
+ *     missing helpers/unparseable payload/internal error, or the hook throws unexpectedly while destructive_guard is on,
+ *     the hook degrades to an "ask" interactively and hard-denies ("deny") in unattended, headless, or spawned sessions
+ *     so unverified commands never pass through silently or with warning-only output.
+ *   - For normal classifier MEDIUM-tier asks with nobody to answer, an "ask" becomes a warning (systemMessage) and no
+ *     decision, so the command runs as it would with no guard loaded. A "deny" stays a deny. Nobody answers in
+ *     claude -p (CLAUDE_CODE_ENTRYPOINT=sdk-cli), in an Agent SDK session (sdk-py, sdk-ts), where an ask with no
+ *     permission callback is denied outright, or in a session gstack-session-kind calls headless, unattended or spawned.
+ *     An SDK host with a person answering says so with CONDUCTOR_* (Conductor) or GSTACK_SESSION_KIND=interactive; that
+ *     marker also outranks CI=1 and the other markers gstack-session-kind reads. Explicit GSTACK_SESSION_KIND=unattended
+ *     or spawned outranks every ambient marker.
  *   - Always exits 0. With the switch off it prints nothing.
  * Docs: docs/skill-routing-and-contracts.md#destructive-command-check.
  */
@@ -49,6 +51,7 @@ const STDIN_POST_RESERVE_MS = 2500;
 const SESSION_KIND_MAX_MS = 2000;
 const SESSION_KIND_MIN_MS = 400;
 const NON_INTERACTIVE_KINDS = new Set(['headless', 'unattended', 'spawned']);
+const UNVERIFIED_CLASSIFIER_ASK_RE = /^(?:\[careful\]|careful) (?:Hook helpers unavailable\b|Could not parse the tool payload\b|The destructive-command check failed on this command\b|This command writes to more than 64 folders under disk-like names\b)/;
 
 export type CarefulDecision = {
   hookSpecificOutput?: {
@@ -57,13 +60,28 @@ export type CarefulDecision = {
     permissionDecisionReason?: string;
   };
 };
-export type CarefulResult = { decision: CarefulDecision } | { raw: string } | null;
+export type CarefulResult = { decision: CarefulDecision; guardUnavailable?: boolean } | { raw: string } | null;
 
 export function isNonInteractiveKind(kind: string): boolean {
   return NON_INTERACTIVE_KINDS.has(kind);
 }
 
-export function failToAskDecision(detail?: string): { decision: CarefulDecision } {
+export function stripApprovePrompt(reason: string): string {
+  return reason.replace(/\s*Approve only if you know what it does\.?$/i, '').trim();
+}
+
+export function unattendedGuardUnavailableNote(kind: string): string {
+  return `Blocked in this ${kind} session because the destructive-command guard is unavailable.`;
+}
+
+export function isUnverifiedClassifierAsk(decision: CarefulDecision): boolean {
+  const o = decision.hookSpecificOutput;
+  if (o?.permissionDecision !== 'ask') return false;
+  const reason = (o.permissionDecisionReason ?? '').trim();
+  return !reason || UNVERIFIED_CLASSIFIER_ASK_RE.test(reason);
+}
+
+export function failToAskDecision(detail?: string): { decision: CarefulDecision; guardUnavailable: true } {
   const reason = detail
     ? `[careful] Destructive-command check failed (${detail}); could not verify this command. Approve only if you know what it does.`
     : FAIL_TO_ASK_REASON;
@@ -75,6 +93,7 @@ export function failToAskDecision(detail?: string): { decision: CarefulDecision 
         permissionDecisionReason: reason,
       },
     },
+    guardUnavailable: true,
   };
 }
 
@@ -92,7 +111,7 @@ function remainingSessionKindTimeoutMs(deadlineMs?: number): number {
   return remaining >= SESSION_KIND_MIN_MS ? Math.min(SESSION_KIND_MAX_MS, remaining) : 0;
 }
 
-function fallbackSessionKindFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+export function fallbackSessionKindFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.GSTACK_SESSION_KIND ?? '';
   if (explicit === 'spawned' || explicit === 'unattended') return explicit;
   if (explicit === 'interactive') return 'interactive';
@@ -105,9 +124,22 @@ function fallbackSessionKindFromEnv(env: NodeJS.ProcessEnv = process.env): strin
   return 'interactive';
 }
 
-async function resolveClaudeSessionKind(env: NodeJS.ProcessEnv = process.env, deadlineMs?: number): Promise<string> {
+function resolveClaudeSessionKindFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.GSTACK_SESSION_KIND ?? '';
+  if (explicit === 'spawned' || explicit === 'unattended') return explicit;
   const ep = env.CLAUDE_CODE_ENTRYPOINT ?? '';
-  const saysInteractive = env.GSTACK_SESSION_KIND === 'interactive';
+  const saysInteractive = explicit === 'interactive';
+  const sdkHostAnswers = !!(env.CONDUCTOR_WORKSPACE_PATH || env.CONDUCTOR_PORT) || saysInteractive;
+  if (ep === 'sdk-cli' || (ep.startsWith('sdk-') && !sdkHostAnswers)) return 'headless';
+  if (saysInteractive) return 'interactive';
+  return fallbackSessionKindFromEnv(env);
+}
+
+async function resolveClaudeSessionKind(env: NodeJS.ProcessEnv = process.env, deadlineMs?: number): Promise<string> {
+  const explicit = env.GSTACK_SESSION_KIND ?? '';
+  if (explicit === 'spawned' || explicit === 'unattended') return explicit;
+  const ep = env.CLAUDE_CODE_ENTRYPOINT ?? '';
+  const saysInteractive = explicit === 'interactive';
   const sdkHostAnswers = !!(env.CONDUCTOR_WORKSPACE_PATH || env.CONDUCTOR_PORT) || saysInteractive;
   if (ep === 'sdk-cli' || (ep.startsWith('sdk-') && !sdkHostAnswers)) return 'headless';
   if (saysInteractive) return 'interactive';
@@ -121,7 +153,9 @@ async function resolveClaudeSessionKind(env: NodeJS.ProcessEnv = process.env, de
 }
 
 export async function resolveCodexSessionKind(env: NodeJS.ProcessEnv = process.env, deadlineMs?: number): Promise<string> {
-  if (env.GSTACK_SESSION_KIND === 'interactive') return 'interactive';
+  const explicit = env.GSTACK_SESSION_KIND ?? '';
+  if (explicit === 'spawned' || explicit === 'unattended') return explicit;
+  if (explicit === 'interactive') return 'interactive';
   const timeoutMs = remainingSessionKindTimeoutMs(deadlineMs);
   if (timeoutMs <= 0) return fallbackSessionKindFromEnv(env);
   const codexEnv: NodeJS.ProcessEnv = env.CODEX_THREAD_ID ? env : { ...env, CODEX_THREAD_ID: 'hook-fallback' };
@@ -132,19 +166,43 @@ export async function resolveCodexSessionKind(env: NodeJS.ProcessEnv = process.e
   }
 }
 
-function formatClaudeDecision(decision: CarefulDecision, kind: string): Record<string, unknown> {
+export function formatClaudeDecision(
+  decision: CarefulDecision,
+  kind: string,
+  guardUnavailable = false,
+): Record<string, unknown> {
   const o = decision.hookSpecificOutput;
   if (o?.permissionDecision === 'ask') {
-    const reason = `${o.permissionDecisionReason ?? ''} ${ASK_NOTE}`.trim();
     if (isNonInteractiveKind(kind)) {
+      if (guardUnavailable) {
+        const base = stripApprovePrompt(o.permissionDecisionReason ?? '')
+          || '[careful] Destructive-command check unavailable; could not verify this command.';
+        return {
+          hookSpecificOutput: {
+            hookEventName: o.hookEventName || 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: `${base} ${unattendedGuardUnavailableNote(kind)}`.trim(),
+          },
+        };
+      }
+      const reason = `${o.permissionDecisionReason ?? ''} ${ASK_NOTE}`.trim();
       return { systemMessage: `${reason} Allowed without asking: this ${kind} session has nobody to answer.` };
     }
+    const reason = `${o.permissionDecisionReason ?? ''} ${ASK_NOTE}`.trim();
     return {
-      ...decision,
       hookSpecificOutput: {
-        ...o,
         hookEventName: o.hookEventName || 'PreToolUse',
+        permissionDecision: 'ask',
         permissionDecisionReason: reason,
+      },
+    };
+  }
+  if (o?.permissionDecision === 'deny') {
+    return {
+      hookSpecificOutput: {
+        hookEventName: o.hookEventName || 'PreToolUse',
+        permissionDecision: 'deny',
+        ...(o.permissionDecisionReason !== undefined ? { permissionDecisionReason: o.permissionDecisionReason } : {}),
       },
     };
   }
@@ -238,7 +296,7 @@ export async function carefulDecision(
   if (!isValidClassifierDecision(parsed)) {
     return failToAskDecision('classifier returned invalid decision');
   }
-  return { decision: parsed };
+  return isUnverifiedClassifierAsk(parsed) ? { decision: parsed, guardUnavailable: true } : { decision: parsed };
 }
 
 export type BoundedStdinResult =
@@ -356,18 +414,22 @@ export function writeStdout(text: string): Promise<void> {
 }
 
 async function emitFailToAsk(detail: string, deadlineMs: number): Promise<void> {
-  const ask = failToAskDecision(detail).decision;
+  const ask = failToAskDecision(detail);
   try {
     const kind = await resolveClaudeSessionKind(process.env, deadlineMs);
-    await writeStdout(JSON.stringify(formatClaudeDecision(ask, kind)) + '\n');
+    await writeStdout(JSON.stringify(formatClaudeDecision(ask.decision, kind, true)) + '\n');
   } catch {
-    await writeStdout(JSON.stringify(formatClaudeDecision(ask, 'interactive')) + '\n');
+    const kind = resolveClaudeSessionKindFromEnv(process.env);
+    await writeStdout(JSON.stringify(formatClaudeDecision(ask.decision, kind, true)) + '\n');
   }
 }
 
-async function main(): Promise<void> {
+async function main(fromWrapper: boolean): Promise<void> {
   const deadlineMs = Date.now() + GUARD_HOOK_BUDGET_MS;
-  if (isDestructiveGuardOff()) return;
+  if (isDestructiveGuardOff()) {
+    if (fromWrapper) await writeStdout('GSTACK_GUARD_OFF\n');
+    return;
+  }
   process.stdin.on('error', () => {});
   const stdin = await readBoundedStdin(MAX_STDIN_BYTES, stdinReadBudgetMs(deadlineMs));
   if (!stdin.ok) {
@@ -375,20 +437,29 @@ async function main(): Promise<void> {
     return;
   }
   const careful = await carefulDecision(stdin.bytes, { timeoutMs: Math.min(CLASSIFIER_TIMEOUT_MS, Math.max(500, deadlineMs - Date.now() - 1500)) });
-  if (!careful) return;
-  const decision = 'raw' in careful ? failToAskDecision('classifier returned malformed output').decision : careful.decision;
+  if (!careful) {
+    if (fromWrapper) await writeStdout('GSTACK_GUARD_OFF\n');
+    return;
+  }
+  const resolved = 'raw' in careful ? failToAskDecision('classifier returned malformed output') : careful;
+  const decision = resolved.decision;
+  const guardUnavailable = Boolean(resolved.guardUnavailable);
   const kind = decision.hookSpecificOutput?.permissionDecision === 'ask'
     ? await resolveClaudeSessionKind(process.env, deadlineMs)
     : '';
-  await writeStdout(JSON.stringify(formatClaudeDecision(decision, kind)) + '\n');
+  await writeStdout(JSON.stringify(formatClaudeDecision(decision, kind, guardUnavailable)) + '\n');
 }
 
 if (import.meta.main) {
+  const fromWrapper = process.env.GSTACK_GUARD_WRAPPER === '1';
+  delete process.env.GSTACK_GUARD_WRAPPER;
   const fallbackDeadline = Date.now() + GUARD_HOOK_BUDGET_MS;
   try {
-    await main();
+    await main(fromWrapper);
   } catch {
-    if (!isDestructiveGuardOff()) {
+    if (isDestructiveGuardOff()) {
+      if (fromWrapper) await writeStdout('GSTACK_GUARD_OFF\n');
+    } else {
       await emitFailToAsk('unexpected hook error', fallbackDeadline);
     }
   } finally {

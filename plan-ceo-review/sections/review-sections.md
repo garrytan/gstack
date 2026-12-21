@@ -983,7 +983,6 @@ Evaluate:
 ### Section 9: Deployment & Rollout Review
 Evaluate:
 * Migration safety. For every new DB migration: backward-compatible? Zero-downtime? Table locks?
-* Feature flags. Should any part be behind a feature flag?
 * Rollout order. Correct sequence: migrate first, deploy second?
 * Rollback plan. Explicit step-by-step.
 * Deploy-time risk window. Old code and new code running simultaneously — what breaks?
