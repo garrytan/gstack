@@ -2239,6 +2239,166 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
     expect(boldAfterListParsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['CRITICAL', false], ['Low', true]]);
   });
 
+  test('preserves blank-line open heading/ALPH-93 ownership, unbolded META deferral, run-on prev protection, raw-identical ghost guard, CommonMark fences, and link boundary spacing', () => {
+    const singleLowReplayCases: Array<[string, string, string]> = [
+      [
+        'blank line after hash numbered heading',
+        ['### 1. FIXABLE: Missing validation', '', 'Classification: FIXABLE', 'Location: src/auth.ts:42', 'Severity: Low', 'Blocks: no'].join('\n'),
+        '### 1. FIXABLE: Missing validation | Classification: FIXABLE | Location: src/auth.ts:42 | Severity: Low | Blocks: no',
+      ],
+      [
+        'blank line after bold numbered heading',
+        ['**1. FIXABLE: Missing validation**', '', '**Classification:** FIXABLE', '**Location:** src/auth.ts:42', '**Severity:** Low', '**Blocks:** no'].join('\n'),
+        '**1. FIXABLE: Missing validation** | **Classification:** FIXABLE | **Location:** src/auth.ts:42 | **Severity:** Low | **Blocks:** no',
+      ],
+      [
+        'blank line after Finding N heading',
+        ['**Finding 1 (FIXABLE): Missing validation**', '', 'Classification: FIXABLE', 'Severity: Low', 'Blocks: no'].join('\n'),
+        '**Finding 1 (FIXABLE): Missing validation** | Classification: FIXABLE | Severity: Low | Blocks: no',
+      ],
+      [
+        'blank line after ALPH-93 nested item',
+        ['1. **FIXABLE.** Missing validation', '  - nested detail', '', 'Classification: FIXABLE', 'Severity: Low', 'Blocks: no'].join('\n'),
+        '1. **FIXABLE.** Missing validation | Classification: FIXABLE | Severity: Low | Blocks: no',
+      ],
+      [
+        'unbolded Location followed by bulleted META',
+        ['Classification: FIXABLE', 'Location: src/auth.ts:42', '- Severity: Low', '- Blocks: no'].join('\n'),
+        'Classification: FIXABLE | - Severity: Low | - Blocks: no',
+      ],
+      [
+        'unbolded Location followed by indented META',
+        ['Classification: FIXABLE', 'Location: src/auth.ts:42', '  Severity: Low', '  Blocks: no'].join('\n'),
+        'Classification: FIXABLE | Severity: Low | Blocks: no',
+      ],
+      [
+        'unbolded Location followed by Root cause and META',
+        ['Classification: FIXABLE', 'Location: src/auth.ts:42', 'Root cause: stale cache', 'Severity: Low', 'Blocks: no'].join('\n'),
+        'Classification: FIXABLE | Severity: Low | Blocks: no',
+      ],
+      [
+        'unbolded partial inMeta followed by bulleted Blocks: no',
+        ['Classification: FIXABLE', 'Location: src/auth.ts:42', 'Severity: Low', '- Blocks: no'].join('\n'),
+        'Classification: FIXABLE | Severity: Low | - Blocks: no',
+      ],
+      [
+        'unbolded partial inMeta followed by Note and Blocks: no',
+        ['Classification: FIXABLE', 'Severity: Low', 'Note: minor', 'Blocks: no'].join('\n'),
+        'Classification: FIXABLE | Severity: Low | Blocks: no',
+      ],
+    ];
+
+    for (const [name, body, legacyRaw] of singleLowReplayCases) {
+      const parsed = parseReply('adversarial-native', body, true, false);
+      expect([name, parsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([name, [['Low', true]]]);
+      const pass = mkPassDir('p2-parity-legacy');
+      renderAndSend(pass.ledger, pass.dir, 'adversarial-native', 'adversarial-native');
+      const fullReply = wrapNativeReply(body, 'REVIEW_VERDICT: blocking=0');
+      const outputFile = path.join(pass.dir, 'out', 'adversarial-native.txt');
+      fs.writeFileSync(outputFile, fullReply);
+      const outSha = promptHash(fullReply);
+      const row: MergedLine = {
+        id: 'adversarial-native#1',
+        reader: 'adversarial-native',
+        label: 'Low',
+        stated: stated(legacyRaw),
+        raw: legacyRaw,
+        output_sha256: outSha,
+      };
+      fs.writeFileSync(pass.merged, JSON.stringify(row) + '\n');
+      appendEvent(pass.ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: outSha,
+        file: path.resolve(outputFile),
+        merged: path.resolve(pass.merged),
+        ids: [row.id],
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+        verdict: { state: 'valid', parsed: 0, declared: 0, agrees: true },
+      });
+      judgeAll(pass.ledger, pass.merged, pass.dir);
+      expect([name, verify(pass.ledger).clean]).toEqual([name, true]);
+    }
+
+    // Run-on folded block preserves prev for GST-435 exception/run-on protection on the next line
+    const runOnDenial = [
+      '**Classification:** NIT',
+      '**Location:** a.ts:1',
+      '**Description:** nothing blocks, other than',
+      'No CRITICAL issues found.',
+    ].join('\n');
+    expect(parseReply('red-team', runOnDenial, true, false).findings.map(f => f.label)).toEqual(['CRITICAL']);
+
+    const runOnAdmin = [
+      '**Classification:** NIT',
+      '**Location:** a.ts:1',
+      '**Description:** nothing blocks, other than',
+      'No CRITICAL issues found. The admin route skips its auth check.',
+    ].join('\n');
+    expect(parseReply('red-team', runOnAdmin, true, false).findings.map(f => f.label)).toEqual(['CRITICAL']);
+
+    // Blocks: yes (CRITICAL impact) stays folded into 1 CRITICAL finding with locus intact
+    const blocksYesCrit = [
+      '**Classification:** FIXABLE',
+      '**Location:** src/auth.ts:42',
+      '**Blocks:** yes (CRITICAL impact)',
+    ].join('\n');
+    const yesCritParsed = parseReply('adversarial-native', blocksYesCrit, true, false);
+    expect(yesCritParsed.findings).toHaveLength(1);
+    expect(yesCritParsed.findings[0]!.label).toBe('CRITICAL');
+    expect(yesCritParsed.findings[0]!.raw).toContain('src/auth.ts:42');
+
+    // Fielded lead list item blocks unbolded Location: pre-attr from splitting the next standalone block
+    const fieldedLead = [
+      '- **FIXABLE:** Auth missing (Severity: Low)',
+      'Location: src/auth.ts:42',
+      'Classification: FIXABLE',
+      'Location: src/other.ts:99',
+      'Severity: Low',
+      'Blocks: no',
+    ].join('\n');
+    expect(parseReply('adversarial-native', fieldedLead, true, false).findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
+
+    // CommonMark §4.5: inline triple-backtick code span at column 0 does not open a code fence
+    const inlineTripleBacktick = [
+      '```foo``` inline code span',
+      '',
+      '**Classification:** FIXABLE',
+      '**Location:** src/a.ts:10',
+      '**Severity:** Low',
+      '**Blocks:** no',
+      '```',
+      'const x = 1;',
+      '```',
+    ].join('\n');
+    expect(parseReply('adversarial-native', inlineTripleBacktick, true, false).findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['Low', true]]);
+
+    // linePathLoci link normalization preserves word boundaries when Markdown links abut [\w.-]
+    const fusedMdLink = [
+      '**Classification:** FIXABLE',
+      '**Location:** foo-[a.ts:10](src/a.ts:10)',
+      '**Evidence:** Checked src/a.ts:10',
+      '**Severity:** Low',
+      '**Blocks:** no',
+    ].join('\n');
+    expect(parseReply('adversarial-native', fusedMdLink, true, false).findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['Low', true]]);
+
+    // Unlabelled Classification: NIT followed by bare Blocks: no then Severity: CRITICAL keeps blocking CRITICAL
+    const nitBlocksNoThenCrit = [
+      '**Classification:** NIT',
+      '**Blocks:** no',
+      'Severity: CRITICAL',
+    ].join('\n');
+    const nitCritParsed = parseReply('adversarial-native', nitBlocksNoThenCrit, false, false);
+    expect(nitCritParsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['CRITICAL', false]]);
+  });
+
   test('combinatorial no-loss fuzzer (448+ cases) across pre-header boundaries, intervening lines, and wrapped prose never drops a CRITICAL blocker', () => {
     const fence = '```';
     const prefixVariants: Array<[string, string[]]> = [
