@@ -332,7 +332,7 @@ branch. Review the supplied release diff (git diff <diff-base> HEAD) and the cur
 (the files this release touched, plus any docs whose claims the diff affects). Find: doc
 claims that no longer match the code, new public surface (commands, flags, config keys,
 endpoints) that shipped but is undocumented, stale examples / paths / counts / version
-numbers, and CHANGELOG entries that over- or under-sell what shipped. Be terse. Just the gaps.
+numbers, and CHANGELOG entries that over- or under-sell what shipped. Be terse.
 
 THE DOCS AND DIFF: <include current contents of each touched document, with its path, plus affected source context; the parent appends the release diff below>"
 
