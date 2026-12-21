@@ -1,1 +1,1 @@
-{"blob":"8ce877576ea956c8b16ae92598b190a16ea05d45","since":10,"nonBehavioral":"Remove retired workflow entry from FREE_ONLY_PR_FILES; no eval selection or verdict can change"}
+{"blob":"28b5e7793d03d962100779e56fec116b15eaf3d8","since":10,"nonBehavioral":"Classify standalone openclaw/skills/** as free-only in FREE_ONLY_PR_FILES; no paid eval case reads OpenClaw skills, so no case behavior or verdict can change"}
