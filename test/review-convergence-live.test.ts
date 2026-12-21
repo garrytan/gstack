@@ -4588,6 +4588,46 @@ EOF`);
     const unattGate = unattDer.input!.rounds[1]!.findings.find(f => f.root_cause_id === "rc-gate-r2");
     expect(unattGate?.status).toBe("open");
   });
+
+  test("Bare unrated finding omitting severity and state tokens fails closed with unknown_blocking_severity instead of being silently dropped", () => {
+    const fx = makeLiveRepo("feat/conv-bare-unrated");
+    const c1 = fx.commitFile("app.ts", "export const x = 1;\n", "round 1");
+    const c2 = fx.commitFile("app.ts", "export const x = 2;\n", "round 2");
+    const t1 = "2026-12-20T10:00:00.000Z";
+    const t2 = "2026-12-20T10:05:00.000Z";
+    const r1 = {
+      skill: "review", via: "ship", pass: 1, timestamp: t1,
+      commit: c1.head.slice(0, 7), commit_full: c1.head, tree: c1.tree,
+      status: "issues_found", completed: true, issues_found: 1, blocking_count: 1,
+      review_binding: { state: "verified", start_head: c1.head, start_tree: c1.tree, start_wtree: c1.tree, end_head: c1.head, end_tree: c1.tree, end_wtree: c1.tree },
+      findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, severity: "high", blocking: true, action: "open", summary: "r1 blocker", evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: c1.head } }],
+    };
+    const r2 = {
+      skill: "review", via: "ship", pass: 2, timestamp: t2,
+      commit: c2.head.slice(0, 7), commit_full: c2.head, tree: c2.tree,
+      status: "issues_found", completed: true, issues_found: 1, blocking_count: 0,
+      review_binding: { state: "verified", start_head: c2.head, start_tree: c2.tree, start_wtree: c2.tree, end_head: c2.head, end_tree: c2.tree, end_wtree: c2.tree },
+      findings: [{ fingerprint: "app.ts:1:bare", path: "app.ts", line: 1, summary: "bare unrated finding without severity or state" }],
+    };
+    fs.mkdirSync(path.dirname(fx.reviewLogPath()), { recursive: true });
+    fs.writeFileSync(fx.reviewLogPath(), [r1, r2].map(r => JSON.stringify(r)).join("\n") + "\n");
+    fs.mkdirSync(path.dirname(fx.ledgerPath()), { recursive: true });
+    fs.writeFileSync(fx.ledgerPath(), JSON.stringify({
+      v: 1, branch: fx.branch, slug: fx.slug, updated_at: t2,
+      rounds: [
+        { id: "r1", round_kind: "full", source: "dispatch", head: c1.head, tree: c1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["rc-r1"], evidence_paths: [] },
+        { id: "r2", round_kind: "full", source: "dispatch", head: c2.head, tree: c2.tree, started_at: t2, completed_at: t2, status: "issues_found", blocking_open: [], evidence_paths: [] },
+      ],
+      stops: [],
+    }, null, 2) + "\n");
+    const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
+      summary: branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!,
+      ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")),
+      persistedState: null, priorStopLocked: false,
+    });
+    expect(der.ok).toBe(false);
+    expect(der.reason).toBe("unknown_blocking_severity");
+  });
 });
 
 
