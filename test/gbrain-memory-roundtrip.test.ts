@@ -345,7 +345,7 @@ describe("Defect 1: resolver source scoping and context-load isolation from .gbr
     expect(doc).toContain('gbrain get "entities/<person>" --source default');
   });
 
-  it.skipIf(IS_WIN)("fake gbrain stub strictly rejects unsupported --all-sources on search/get/query/list and accepts --source default", () => {
+  it.skipIf(IS_WIN)("commands emitted by generateGBrainContextLoad succeed from a .gbrain-source pinned repo against strict flag validation", () => {
     const root = makeTempDir("gstack-flag-val-");
     const fakeBin = join(root, "fake-bin");
     const stateFile = join(root, "gbrain-state.json");
@@ -371,34 +371,36 @@ describe("Defect 1: resolver source scoping and context-load isolation from .gbr
     });
     expect(put.status).toBe(0);
 
-    for (const badArgs of [
-      ["search", "FLAG_VALIDATION_SENTINEL", "--all-sources"],
-      ["get", "ceo-plans/flag-check", "--all-sources"],
-      ["query", "FLAG_VALIDATION_SENTINEL", "--all-sources"],
-      ["list", "--all-sources"],
-    ]) {
-      const bad = spawnSync("gbrain", badArgs, { cwd: repoDir, encoding: "utf-8", env, timeout: 15_000 });
-      expect(bad.status).not.toBe(0);
-      expect(bad.stderr).toContain("--all-sources");
-    }
+    // Parse the exact gbrain search / get invocations emitted by production generateGBrainContextLoad.
+    const emitted = generateGBrainContextLoad(buildCtx("plan-ceo-review"));
+    const searchMatch = /`gbrain (search "[^"]+"[^`]*)`/.exec(emitted);
+    const getMatch = /`gbrain (get "[^"]+"[^`]*)`/.exec(emitted);
+    expect(searchMatch).not.toBeNull();
+    expect(getMatch).not.toBeNull();
 
-    const goodSearch = spawnSync("gbrain", ["search", "FLAG_VALIDATION_SENTINEL", "--source", "default"], {
+    const tokenize = (cmd: string, replacement: string) =>
+      cmd
+        .replace(/<keywords>|<slug>/g, replacement)
+        .match(/"[^"]*"|\S+/g)!
+        .map((t) => t.replace(/^"|"$/g, ""));
+
+    const emittedSearch = spawnSync("gbrain", tokenize(searchMatch![1], "FLAG_VALIDATION_SENTINEL"), {
       cwd: repoDir,
       encoding: "utf-8",
       env,
       timeout: 15_000,
     });
-    expect(goodSearch.status).toBe(0);
-    expect(goodSearch.stdout).toContain("FLAG_VALIDATION_SENTINEL");
+    expect(emittedSearch.status).toBe(0);
+    expect(emittedSearch.stdout).toContain("FLAG_VALIDATION_SENTINEL");
 
-    const goodGet = spawnSync("gbrain", ["get", "ceo-plans/flag-check", "--source", "default"], {
+    const emittedGet = spawnSync("gbrain", tokenize(getMatch![1], "ceo-plans/flag-check"), {
       cwd: repoDir,
       encoding: "utf-8",
       env,
       timeout: 15_000,
     });
-    expect(goodGet.status).toBe(0);
-    expect(goodGet.stdout).toContain("FLAG_VALIDATION_SENTINEL");
+    expect(emittedGet.status).toBe(0);
+    expect(emittedGet.stdout).toContain("FLAG_VALIDATION_SENTINEL");
   });
 
   it.skipIf(IS_WIN)("gstack-brain-context-load escapes .gbrain-source in process.cwd() so federated memory is recalled from a pinned repo root", () => {
@@ -1564,6 +1566,10 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
       '---\ntitle: "WIP widget"\ntype: "decision"\ntags:\n  - decision\n  - repo:other-repo\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
       '---\ntitle: "WIP widget"\ntags:\n- decision\n- spoofed\ntype: >-\n  decision\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
       '---\ntitle: "WIP widget"\n"type": decision\n\'tags\': [\n  "decision",\n  "spoofed"\n]\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags: [don\'t-merge, owner\'s-note, my "quoted" tag]\ntype: decision\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n# col-0 comment before indentless list\n- old\n- spoofed\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n  - decision\n# col-0 mid-list comment\n  - other\n# comment for status\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n  [\n    decision,\n    spoofed\n]\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
     ];
 
     for (const rawBody of overrideCases) {
@@ -1613,6 +1619,28 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     expect(onlyOwnedParsed.title).toBe(basePage.title);
     expect(onlyOwnedParsed.type).toBe("checkpoint");
     expect(onlyOwnedParsed.tags).toEqual(["checkpoint", "repo:acme-app", "date:2026-12-20"]);
+
+    // Non-owned flow array containing a mid-token apostrophe BEFORE title/type/tags must not swallow title or duplicate it.
+    const nonOwnedApostrophe = renderPageBody({
+      ...basePage,
+      body: [
+        "---",
+        "files_modified: [user's-notes.md, app.ts]",
+        'title: "Preserved Title"',
+        "type: decision",
+        "status: in-progress",
+        "---",
+        "",
+        "# Body",
+        "",
+      ].join("\n"),
+    });
+    const { fmRaw: nonOwnedFm, parsed: nonOwnedParsed } = parseFm(nonOwnedApostrophe);
+    expect((nonOwnedFm.match(/^title\s*:/gm) || []).length).toBe(1);
+    expect(nonOwnedParsed.title).toBe("Preserved Title");
+    expect(nonOwnedParsed.type).toBe("checkpoint");
+    expect(nonOwnedParsed.status).toBe("in-progress");
+    expect(nonOwnedParsed.files_modified).toEqual(["user's-notes.md", "app.ts"]);
   });
 
   it("gstack-memory-ingest preserves gstack-owned checkpoint type and tags end to end when checkpoint frontmatter sets type: decision and tags: []", () => {

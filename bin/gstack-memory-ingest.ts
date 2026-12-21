@@ -1195,7 +1195,10 @@ const TOP_LEVEL_YAML_KEY_RE = /^(?:"([^"\\]*)"|'([^']*)'|([^:\s'"#][^:]*?))[ \t]
 const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d?|\d[+-]?)?(?:[ \t]+#.*)?$/;
 const ZERO_INDENT_SEQ_ITEM_RE = /^-(?:[ \t]|$)/;
 
-function scanFlowOrQuoteBalance(line: string, state: { depth: number; quote: "'" | '"' | null }): void {
+function scanFlowOrQuoteBalance(
+  line: string,
+  state: { depth: number; quote: "'" | '"' | null; atTokenStart: boolean },
+): void {
   for (let idx = 0; idx < line.length; idx++) {
     const ch = line[idx];
     if (state.quote === '"') {
@@ -1211,15 +1214,39 @@ function scanFlowOrQuoteBalance(line: string, state: { depth: number; quote: "'"
       continue;
     }
     if (ch === "#" && (idx === 0 || line[idx - 1] === " " || line[idx - 1] === "\t")) break;
-    if (ch === '"' || ch === "'") state.quote = ch;
-    else if (ch === "[" || ch === "{") state.depth++;
-    else if ((ch === "]" || ch === "}") && state.depth > 0) state.depth--;
+    if (ch === " " || ch === "\t") continue;
+    if ((ch === '"' || ch === "'") && state.atTokenStart) {
+      state.quote = ch;
+      state.atTokenStart = false;
+    } else if (ch === "[" || ch === "{") {
+      state.depth++;
+      state.atTokenStart = true;
+    } else if (ch === "," || ch === ":") {
+      state.atTokenStart = true;
+    } else if ((ch === "]" || ch === "}") && state.depth > 0) {
+      state.depth--;
+      state.atTokenStart = false;
+    } else {
+      state.atTokenStart = false;
+    }
   }
+}
+
+function isBlankOrCommentLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed === "" || trimmed.startsWith("#");
 }
 
 function nextNonBlankLine(lines: string[], from: number): string | undefined {
   for (let j = from; j < lines.length; j++) {
     if (lines[j].trim() !== "") return lines[j];
+  }
+  return undefined;
+}
+
+function nextContentLine(lines: string[], from: number): { index: number; line: string } | undefined {
+  for (let j = from; j < lines.length; j++) {
+    if (!isBlankOrCommentLine(lines[j])) return { index: j, line: lines[j] };
   }
   return undefined;
 }
@@ -1234,16 +1261,39 @@ function stripLeadingYamlDecorators(raw: string): string {
   return rest;
 }
 
+function consumeFlowOrQuoted(lines: string[], startIdx: number, value: string): number {
+  const state: { depth: number; quote: "'" | '"' | null; atTokenStart: boolean } = {
+    depth: 0,
+    quote: null,
+    atTokenStart: true,
+  };
+  scanFlowOrQuoteBalance(value, state);
+  let i = startIdx;
+  while (i < lines.length && (state.depth > 0 || state.quote !== null)) {
+    scanFlowOrQuoteBalance(lines[i], state);
+    i++;
+  }
+  return i;
+}
+
 function topLevelYamlEntryEnd(lines: string[], startIdx: number, rawValue: string): number {
   const value = stripLeadingYamlDecorators(rawValue);
   let i = startIdx + 1;
 
   if (value === "" || value.startsWith("#")) {
+    const firstContent = nextContentLine(lines, i);
+    if (firstContent && /^[ \t]/.test(firstContent.line)) {
+      const strippedFirst = stripLeadingYamlDecorators(firstContent.line);
+      const firstCh = strippedFirst[0];
+      if (firstCh === "[" || firstCh === "{" || firstCh === '"' || firstCh === "'") {
+        i = consumeFlowOrQuoted(lines, firstContent.index + 1, strippedFirst);
+      }
+    }
     while (i < lines.length) {
       const line = lines[i];
-      if (line.trim() === "") {
-        const next = nextNonBlankLine(lines, i + 1);
-        if (next && (/^[ \t]/.test(next) || ZERO_INDENT_SEQ_ITEM_RE.test(next))) {
+      if (isBlankOrCommentLine(line)) {
+        const next = nextContentLine(lines, i + 1);
+        if (next && (/^[ \t]/.test(next.line) || ZERO_INDENT_SEQ_ITEM_RE.test(next.line))) {
           i++;
           continue;
         }
@@ -1280,19 +1330,14 @@ function topLevelYamlEntryEnd(lines: string[], startIdx: number, rawValue: strin
 
   const first = value[0];
   if (first === "[" || first === "{" || first === '"' || first === "'") {
-    const state: { depth: number; quote: "'" | '"' | null } = { depth: 0, quote: null };
-    scanFlowOrQuoteBalance(value, state);
-    while (i < lines.length && (state.depth > 0 || state.quote !== null)) {
-      scanFlowOrQuoteBalance(lines[i], state);
-      i++;
-    }
+    i = consumeFlowOrQuoted(lines, i, value);
   }
 
   while (i < lines.length) {
     const line = lines[i];
-    if (line.trim() === "") {
-      const next = nextNonBlankLine(lines, i + 1);
-      if (next && /^[ \t]/.test(next)) {
+    if (isBlankOrCommentLine(line)) {
+      const next = nextContentLine(lines, i + 1);
+      if (next && /^[ \t]/.test(next.line)) {
         i++;
         continue;
       }
