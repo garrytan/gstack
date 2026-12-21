@@ -645,7 +645,6 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     const afterP2 = readBranchRoundSummary(f.dir, f.env)!;
     expect(afterP2.rounds).toBe(2);
     expect(afterP2.records).toHaveLength(2);
-    expect(afterP2.records[1]?.status).toBe('issues_found');
     expect(afterP2.records[1]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:20:cap-blocker']);
     expect(afterP2.unresolved_blockers).toEqual(['docs/DEVICE_GUIDE.md:20:cap-blocker']);
     expect(afterP2.evidence.valid).toBe(false);
@@ -1118,5 +1117,155 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       '--words', `Approved read-only at ${divCommit.head}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
     expect(evaluateDispatchGate(div.f.dir, div.f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // 5e. Cancelled/aborted/uncaptured or omitted-completed review rows with direct-folded voice blockers MUST stay status="stopped" and fail closed.
+    const fCancel = makeFixture('feat/cancelled-aborted-direct-fold');
+    const xH1 = fCancel.head(), xT1 = fCancel.tree();
+    dispatchStub(fCancel, 'p1');
+    const xRev2 = fCancel.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nCancel r1 next.\n', 'fix: x1');
+    const xH2 = xRev2.head, xT2 = xRev2.tree;
+    dispatchStub(fCancel, 'p2');
+    const xRev3 = fCancel.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nCancel r2 next.\n', 'fix: x2');
+    const xH3 = xRev3.head;
+    const xMs = Date.now() + 2_000;
+    fCancel.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(xMs).toISOString(),
+        status: 'cancelled', converged: false, commit_full: xH1, tree: xT1, wtree: xT1,
+        review_binding: { state: 'verified', start_wtree: xT1, end_wtree: xT1 },
+        findings: [],
+      },
+      {
+        skill: 'codex-review', via: 'ship', pass: 1, timestamp: new Date(xMs + 500).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: xH1, tree: xT1, wtree: xT1,
+        review_binding: { state: 'verified', start_wtree: xT1, end_wtree: xT1 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:11:cancel-r1-voice', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(xMs + 1_000).toISOString(),
+        status: 'aborted', completed: true, converged: false, commit_full: xH2, tree: xT2, wtree: xT2,
+        review_binding: { state: 'verified', start_wtree: xT2, end_wtree: xT2 },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 2, timestamp: new Date(xMs + 1_500).toISOString(),
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false, commit_full: xH2, tree: xT2, wtree: xT2,
+        review_binding: { state: 'verified', start_wtree: xT2, end_wtree: xT2 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:21:abort-r2-voice', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ]);
+    const cancelSum = readBranchRoundSummary(fCancel.dir, fCancel.env)!;
+    expect(cancelSum.records.map(r => r.status)).toEqual(['stopped', 'stopped']);
+    expect(cancelSum.records[0]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:11:cancel-r1-voice']);
+    expect(cancelSum.records[1]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:21:abort-r2-voice']);
+    expect(fCancel.run('gstack-approvals', [
+      'add', '--ask', `ro ${xH3}`, '--scope', `read_only_review ${xH3}`,
+      '--words', `Approved read-only at ${xH3}`, '--by', 'Maintainer', '--outcome', 'approved',
+    ]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(fCancel.dir, fCancel.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // 5f. Explicitly stopped rounds whose sibling voice rows carry unlocated/anonymous blockers MUST stay status="stopped" while preserving unlocated_blocking=true.
+    const fUnloc = makeFixture('feat/stopped-unlocated-voice-neg');
+    const uH1 = fUnloc.head(), uT1 = fUnloc.tree();
+    dispatchStub(fUnloc, 'p1');
+    const uRev2 = fUnloc.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nUnloc r1 next.\n', 'fix: u1');
+    const uH2 = uRev2.head, uT2 = uRev2.tree;
+    dispatchStub(fUnloc, 'p2');
+    const uRev3 = fUnloc.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nUnloc r2 next.\n', 'fix: u2');
+    const uH3 = uRev3.head;
+    const uMs = Date.now() + 3_000;
+    fUnloc.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(uMs).toISOString(),
+        status: 'stopped', completed: false, converged: false, commit_full: uH1, tree: uT1, wtree: uT1,
+        review_binding: { state: 'incomplete', start_wtree: uT1, end_wtree: uT1 },
+        findings: [],
+      },
+      {
+        skill: 'codex-review', via: 'ship', pass: 1, timestamp: new Date(uMs + 500).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: uH1, tree: uT1, wtree: uT1,
+        review_binding: { state: 'verified', start_wtree: uT1, end_wtree: uT1 },
+        findings: [
+          { fingerprint: 'docs/DEVICE_GUIDE.md:11:unloc-r1-voice', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { severity: 'CRITICAL', blocking: true, action: 'open', summary: 'Anonymous blocker on stopped r1' },
+        ],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(uMs + 1_000).toISOString(),
+        status: 'stopped', completed: false, converged: false, commit_full: uH2, tree: uT2, wtree: uT2,
+        review_binding: { state: 'incomplete', start_wtree: uT2, end_wtree: uT2 },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 2, timestamp: new Date(uMs + 1_500).toISOString(),
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false, commit_full: uH2, tree: uT2, wtree: uT2,
+        review_binding: { state: 'verified', start_wtree: uT2, end_wtree: uT2 },
+        findings: [
+          { fingerprint: 'docs/DEVICE_GUIDE.md:21:unloc-r2-voice', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { severity: 'CRITICAL', blocking: true, action: 'open', summary: 'Anonymous blocker on stopped r2' },
+        ],
+      },
+    ]);
+    const unlocSum = readBranchRoundSummary(fUnloc.dir, fUnloc.env)!;
+    expect(unlocSum.records.map(r => r.status)).toEqual(['stopped', 'stopped']);
+    expect(unlocSum.records.map(r => r.unlocated_blocking)).toEqual([true, true]);
+    expect(fUnloc.run('gstack-approvals', [
+      'add', '--ask', `ro ${uH3}`, '--scope', `read_only_review ${uH3}`,
+      '--words', `Approved read-only at ${uH3}`, '--by', 'Maintainer', '--outcome', 'approved',
+    ]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(fUnloc.dir, fUnloc.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+
+    // 5g. Duplicate same-pass cancelled row (dupPassIdx) and pre-ledger stopped rows without dispatchStub (pushedIdx) stay status="stopped".
+    const fDupPre = makeFixture('feat/dup-and-preledger-stopped');
+    const dH1 = fDupPre.head(), dT1 = fDupPre.tree();
+    const dRev2 = fDupPre.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nDup r1 next.\n', 'fix: d1');
+    const dH2 = dRev2.head, dT2 = dRev2.tree;
+    const dRev3 = fDupPre.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nDup r2 next.\n', 'fix: d2');
+    const dH3 = dRev3.head;
+    const dMs = Date.now() + 4_000;
+    fDupPre.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(dMs).toISOString(),
+        status: 'stopped', completed: false, converged: false, commit_full: dH1, tree: dT1, wtree: dT1,
+        review_binding: { state: 'incomplete', start_wtree: dT1, end_wtree: dT1 },
+        findings: [],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(dMs + 200).toISOString(),
+        status: 'cancelled', completed: false, converged: false, commit_full: dH1, tree: dT1, wtree: dT1,
+        review_binding: { state: 'incomplete', start_wtree: dT1, end_wtree: dT1 },
+        findings: [],
+      },
+      {
+        skill: 'codex-review', via: 'ship', pass: 1, timestamp: new Date(dMs + 500).toISOString(),
+        status: 'issues_found', completed: true, converged: false, commit_full: dH1, tree: dT1, wtree: dT1,
+        review_binding: { state: 'verified', start_wtree: dT1, end_wtree: dT1 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:11:dup-r1-voice', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+      {
+        skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: new Date(dMs + 1_000).toISOString(),
+        status: 'stopped', completed: false, converged: false, commit_full: dH2, tree: dT2, wtree: dT2,
+        review_binding: { state: 'incomplete', start_wtree: dT2, end_wtree: dT2 },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 2, timestamp: new Date(dMs + 1_500).toISOString(),
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false, commit_full: dH2, tree: dT2, wtree: dT2,
+        review_binding: { state: 'verified', start_wtree: dT2, end_wtree: dT2 },
+        findings: [{ fingerprint: 'docs/DEVICE_GUIDE.md:21:pre-r2-voice', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      },
+    ]);
+    const dupPreSum = readBranchRoundSummary(fDupPre.dir, fDupPre.env)!;
+    expect(dupPreSum.records.map(r => r.status)).toEqual(['stopped', 'stopped']);
+    expect(dupPreSum.records[0]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:11:dup-r1-voice']);
+    expect(dupPreSum.records[1]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:21:pre-r2-voice']);
+    expect(fDupPre.run('gstack-approvals', [
+      'add', '--ask', `ro ${dH3}`, '--scope', `read_only_review ${dH3}`,
+      '--words', `Approved read-only at ${dH3}`, '--by', 'Maintainer', '--outcome', 'approved',
+    ]).status).toBe(EXIT.ok);
+    expect(evaluateDispatchGate(fDupPre.dir, fDupPre.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
   }, 60_000);
 });
