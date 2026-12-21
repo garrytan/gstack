@@ -30,7 +30,7 @@ fs.writeFileSync(promptFile, 'You are the outside CEO reviewer.\n');
 /** Env with no provider keys and a PATH that holds only the fake bins. */
 function cleanEnv(fakeBin: string): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC|GEMINI|GOOGLE)_/.test(k) && k !== 'GSTACK_OUTSIDE_RUNNER' && k !== 'GSTACK_OFFLINE') env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !/^(OPENAI|ANTHROPIC|GEMINI|GOOGLE|MISTRAL)_/.test(k) && k !== 'GSTACK_OUTSIDE_RUNNER' && k !== 'GSTACK_OFFLINE') env[k] = v;
   env.PATH = `${fakeBin}:${path.dirname(Bun.which('bun')!)}:/usr/bin:/bin`;
   env.GSTACK_STATE_ROOT = path.join(TMP, 'state');
   return env;
@@ -64,6 +64,7 @@ describe('model family rule', () => {
     expect(modelFamily('moonshotai/kimi-k3')).toBe('moonshot');
     expect(modelFamily('meta/muse-spark-1.3')).toBe('meta');
     expect(modelFamily('mistral/codestral')).toBe('mistral');
+    for (const id of ['mistral-large-latest', 'mistralai/devstral-medium', 'magistral-medium-latest', 'ministral-8b-latest', 'pixtral-large-latest']) expect(modelFamily(id)).toBe('mistral');
     for (const alias of ['astra', 'sol', 'luna', 'terra', 'ASTRA']) expect(modelFamily(alias)).toBe('openai');
     for (const alias of ['carbon', 'neon', 'argon', 'hydrogen', 'Carbon']) expect(modelFamily(alias)).toBe('google');
     for (const alias of ['fable', 'opus', 'sonnet', 'haiku']) expect(modelFamily(alias)).toBe('anthropic');
@@ -540,6 +541,67 @@ describe('api runner (supplied-input review)', () => {
       expect(refused.stderr).toContain(`no API adapter for model family ${fam}`);
     }
     expect(seen.length).toBe(countBeforeLocalRefusal);
+  });
+});
+
+describe('api runner: mistral', () => {
+  let server: ReturnType<typeof Bun.serve>;
+  const seen: Array<{ url: string; auth: string | null; body: any }> = [];
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        const body = await req.json();
+        seen.push({ url: url.pathname, auth: req.headers.get('authorization'), body });
+        if (url.pathname !== '/v1/chat/completions') return new Response('not found', { status: 404 });
+        if (body.model === 'mistral-broken') return new Response(JSON.stringify({ message: 'Unauthorized: bad key mk-test' }), { status: 401 });
+        if (body.model === 'mistral-cut') return Response.json({ model: body.model, choices: [{ finish_reason: 'length', message: { content: 'INPUT: ceo abc\n\nA long review cut off' } }], usage: { prompt_tokens: 10, completion_tokens: 77 } });
+        if (body.model === 'magistral-medium-latest') return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'hidden reasoning' }] }, { type: 'text', text: REVIEW }] } }], usage: { prompt_tokens: 5, completion_tokens: 9 } });
+        return Response.json({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: REVIEW } }], usage: { prompt_tokens: 700, completion_tokens: 120 } });
+      },
+    });
+  });
+  afterAll(() => server.stop(true));
+  const mistralEnv = () => ({ ...cleanEnv(emptyBin), MISTRAL_API_KEY: 'mk-test', MISTRAL_BASE_URL: `http://127.0.0.1:${server.port}/v1` });
+  const out = (name: string) => path.join(TMP, 'mistral-out', name);
+
+  test('posts to chat/completions with a Bearer key, records the model, tokens and an egress receipt', async () => {
+    const r = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', out('m.md'), '--model', 'mistral/mistral-large-latest', '--native-model', 'claude-opus-5-5', '--json'], mistralEnv());
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ runner: 'api', status: 'completed', model: 'mistral-large-latest', family: 'mistral', usage: { input_tokens: 700, output_tokens: 120 } });
+    expect(fs.readFileSync(out('m.md'), 'utf8')).toBe(REVIEW);
+    const call = seen.at(-1)!;
+    expect(call.auth).toBe('Bearer mk-test');
+    expect(call.body.model).toBe('mistral-large-latest');
+    expect(call.body.max_tokens).toBeUndefined();
+    expect(call.body.messages[0].content).toContain('OUTPUT CONTRACT');
+    const receipts = fs.readFileSync(path.join(TMP, 'state', 'security', 'egress.jsonl'), 'utf8');
+    expect(receipts).toContain('MISTRAL_API_KEY configured');
+    expect(receipts).not.toContain('mk-test');
+  });
+
+  test('--max-tokens is sent as max_tokens; finish_reason length is truncated; thinking chunks are dropped', async () => {
+    expect((await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', out('b.md'), '--model', 'codestral-latest', '--max-tokens', '4000'], mistralEnv())).status).toBe(0);
+    expect(seen.at(-1)!.body.max_tokens).toBe(4000);
+    const cut = await runAsync(['run', '--runner', 'api', '--prompt', promptFile, '--out', out('cut.md'), '--model', 'mistral-cut'], mistralEnv());
+    expect(cut.status).toBe(1);
+    expect(JSON.parse(fs.readFileSync(out('cut.md.meta.json'), 'utf8'))).toMatchObject({ status: 'unavailable', reason: 'truncated' });
+    const direct = await callModel({ model: 'magistral-medium-latest', prompt: 'p', timeoutMs: 5000, env: mistralEnv() });
+    expect(direct).toMatchObject({ provider: 'mistral', text: REVIEW, truncated: false, stop_reason: 'stop' });
+  });
+
+  test('a provider error fails with the key redacted; a missing key is unavailable and sends nothing', async () => {
+    let msg = '';
+    try { await callModel({ model: 'mistral-broken', prompt: 'p', timeoutMs: 5000, env: mistralEnv() }); } catch (e: any) { msg = String(e?.message ?? e); }
+    expect(msg).toContain('mistral 401');
+    expect(msg).not.toContain('mk-test');
+    const before = seen.length;
+    const nokey = run(['run', '--runner', 'api', '--prompt', promptFile, '--out', out('nokey.md'), '--model', 'mistral-large-latest'], cleanEnv(emptyBin));
+    expect(nokey.status).toBe(3);
+    expect(nokey.stderr).toContain('MISTRAL_API_KEY is not set');
+    await expect(callModel({ model: 'mistral-large-latest', prompt: 'p', timeoutMs: 5000, env: cleanEnv(emptyBin) })).rejects.toThrow(/set MISTRAL_API_KEY/);
+    expect(seen.length).toBe(before);
   });
 });
 

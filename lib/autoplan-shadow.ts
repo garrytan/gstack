@@ -36,7 +36,7 @@ import { FILES, RunError, allPhaseRows, journal, now, readJournal, readState, vo
 import { decisionId, recHash, ruleKept, type GateItem, type GateList } from './gate-list';
 import type { FindingRow } from './headless-artifacts';
 import { readJsonl } from './headless-artifacts';
-import { apiKeyFor, callModel, type ApiCallResult } from './outside-voice-api';
+import { apiKeyFor, apiKeyName, callModel, type ApiCallResult } from './outside-voice-api';
 import { modelFamily } from './outside-voice-runner';
 import { estimateCostUsd, hasPricing } from './pricing';
 import { readLedger, release, reserve, settle, summarize } from './spend-ledger';
@@ -92,7 +92,7 @@ export function shadowSwitch(o: { outsideEnabled: boolean; ceoOnly: boolean }, e
   if (!o.outsideEnabled) return off('--no-outside');
   const model = (readConfigKey('autoplan_shadow_model', env) ?? '').trim() || DEFAULT_SHADOW_MODEL;
   const family = modelFamily(model);
-  const keyName = family === 'openai' ? 'OPENAI_API_KEY' : family === 'anthropic' ? 'ANTHROPIC_API_KEY' : family === 'google' ? 'GEMINI_API_KEY or GOOGLE_API_KEY' : `no API transport for family ${family}`;
+  const keyName = apiKeyName(family) ?? `no API transport for family ${family}`;
   if (!apiKeyFor(family, env)) return off(`no API key for ${model} (${keyName})`);
   if (!hasPricing(model)) return off(`${model} has no price in lib/pricing.ts, so --spend-cap cannot bound it`);
   return { shadow: { enabled: true, model, source }, line: `SHADOW: on model=${model} (${label}); one hidden model call per gate page, counted against --spend-cap` };

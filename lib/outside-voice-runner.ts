@@ -7,7 +7,8 @@
  * access or supplied input only), the input digest, the actual model metadata,
  * cancellation, a terminal result and usage. Runners: `codex-cli` (today's
  * path through gstack-codex-probe and `codex exec`), `api` (a direct call via
- * lib/outside-voice-api.ts, labeled `supplied-input review`), and
+ * lib/outside-voice-api.ts with an OpenAI, Anthropic, Google or Mistral key,
+ * labeled `supplied-input review`), and
  * `host-subagent` (the host ran a cross-family subagent from the prompt file
  * and hands back its output file; spend is `unknown`). Verdicts still go
  * through lib/outside-review-result.ts. The same-family rule is enforced by
@@ -82,7 +83,7 @@ const FAMILY_RULES: Array<[ModelFamily, RegExp]> = [
   ['zai', /^(zai\/|glm)/],
   ['moonshot', /^(moonshotai\/|moonshot\/|kimi)/],
   ['meta', /^(meta\/|meta-llama\/|llama|muse-)/],
-  ['mistral', /^(mistral(ai)?\/|mistral|mixtral|codestral)/],
+  ['mistral', /^(mistral(ai)?\/|mistral|mixtral|codestral|devstral|magistral|ministral|pixtral)/],
   ['minimax', /^(minimax\/|minimax)/],
 ];
 const PROVIDER_FAMILY_MAP: Readonly<Record<string, ModelFamily>> = {
@@ -350,6 +351,8 @@ class ApiRunner implements OutsideRunner {
     if (family === 'openai' && env.OPENAI_API_KEY) return { ok: true };
     if (family === 'google' && (env.GEMINI_API_KEY || env.GOOGLE_API_KEY)) return { ok: true };
     if (family === 'google') return { ok: false, reason: 'GEMINI_API_KEY (or GOOGLE_API_KEY) is not set' };
+    if (family === 'mistral' && env.MISTRAL_API_KEY) return { ok: true };
+    if (family === 'mistral') return { ok: false, reason: 'MISTRAL_API_KEY is not set (create a key at https://console.mistral.ai/api-keys)' };
     return { ok: false, reason: family === 'anthropic' || family === 'openai' ? `${family.toUpperCase()}_API_KEY is not set` : `no API adapter for model family ${family}` };
   }
 
