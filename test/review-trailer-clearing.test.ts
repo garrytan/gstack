@@ -674,6 +674,17 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     expect(clearByReview(gInj.f.work, {
       head: injHead, baseRef: 'origin/main', rows: injNoIdRows, open: ['src/x.ts:1:injection'],
     })).toEqual([]);
+    // Hydrated judged.jsonl row carrying only id:'specialist/security#1' (no ledger_id/raised_by/:security fp) is still security-class
+    const injHydratedIdRows = injRows.map(r => r.skill === 'adversarial-review'
+      ? { ...r, findings: [{ id: 'specialist/security#1', fingerprint: 'src/x.ts:1:bug', severity: 'CRITICAL', action: 'open', blocking: true }] }
+      : r);
+    expect(clearByTrailer(gInj.f.work, {
+      head: injHead, baseRef: 'origin/main', rows: injHydratedIdRows,
+      open: [{ id: 'specialist/security#1', fingerprint: 'src/x.ts:1:bug' }],
+    })).toEqual([]);
+    expect(clearByReview(gInj.f.work, {
+      head: injHead, baseRef: 'origin/main', rows: injHydratedIdRows, open: ['src/x.ts:1:bug'],
+    })).toEqual([]);
     expect(clearByReview(gInj.f.work, {
       head: injHead, baseRef: 'origin/main', rows: injRows,
       open: [{ id: 'p1/specialist-batched/security#1', fingerprint: 'src/x.ts:1:injection' }],

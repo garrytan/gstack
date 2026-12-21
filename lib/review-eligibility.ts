@@ -6,7 +6,7 @@ import { locate, readRecord } from './approval-record';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { defaultBaseBranch } from './default-base';
 import { readJsonl } from './headless-artifacts';
-import { findingBlocks, hydrateRowFindings } from './review-finding-state';
+import { findingBlocks, hydrateRowFindings, isCriticalFinding } from './review-finding-state';
 import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
@@ -56,7 +56,7 @@ function scalarProblem(row: Row, derivedFindings?: readonly Row[]): string | und
     return claimed ? resolved.error : undefined;
   }
   const recorded = resolved.rows.filter(f => hasRecordedDisposition(f, resolved.derived));
-  const critical = recorded.filter(f => rank(f.severity) === 4);
+  const critical = recorded.filter(f => isCriticalFinding(f));
   for (const [field, count] of [['critical', critical.length], ['issues_found', recorded.length]] as const) {
     const n = row[field];
     if (n !== undefined && n !== null && (!Number.isSafeInteger(n) || n < 0 || n > count)) {
@@ -289,11 +289,11 @@ function hasJudgedBlockers(judgedFile: string): boolean {
   }
   return read.rows.some(j => {
     const r = rank(j.severity);
-    if (r === null || r >= 4 || findingBlocks(j)) return true;
+    if (r === null || r >= 4 || isCriticalFinding(j) || findingBlocks(j)) return true;
     if (j.duplicate_of !== undefined && j.duplicate_of !== null) {
       if (typeof j.duplicate_of !== 'string') return true;
       const target = byId.get(j.duplicate_of);
-      return !target || Boolean(target.duplicate_of) || j.duplicate_of === j.id || (rank(target.severity) ?? 4) >= 4 || target.blocking === true;
+      return !target || Boolean(target.duplicate_of) || j.duplicate_of === j.id || (rank(target.severity) ?? 4) >= 4 || isCriticalFinding(target) || target.blocking === true || findingBlocks(target);
     }
     return false;
   });

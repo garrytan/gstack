@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readJsonl } from './headless-artifacts';
-import { classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 
@@ -98,11 +98,8 @@ export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   if (act === 'open') return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
-  if (f.blocking === false && f.severity !== undefined && f.severity !== null) {
-    const r = rank(f.severity);
-    if (r === null || r >= 4) return true;
-  }
-  if (findingBlocks(f) || (f.blocking !== false && (rank(f.severity) === null || (rank(f.severity) ?? 4) >= 4))) {
+  if (f.blocking === false && (isCriticalFinding(f) || (f.severity !== undefined && f.severity !== null && ((rank(f.severity) ?? 4) >= 4)))) return true;
+  if (findingBlocks(f) || (f.blocking !== false && (isCriticalFinding(f) || rank(f.severity) === null || (rank(f.severity) ?? 4) >= 4))) {
     if (!fromHydratedDerived && act !== 'fixed' && act !== 'auto-fixed') return true;
     return cs.isOpen;
   }
@@ -120,9 +117,9 @@ function canonicalJson(v: unknown, stripDisp = false): string {
 function isZeroBlockerDiskRow(f: unknown): f is Row {
   if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
   const rec = f as Row, fAct = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : '';
-  if (isReopenedFinding(rec) || isGateFinding(rec) || rec.blocking === true || fAct === 'open') return false;
+  if (fAct === 'open' || findingBlocks(rec)) return false;
   if (isAuthorizedNonBlockingNote(rec)) return true;
-  if (isCatastrophicOrOneWayFinding(rec)) return false;
+  if (isCriticalFinding(rec)) return false;
   const r = rank(rec.severity);
   return r !== null && r < 4;
 }

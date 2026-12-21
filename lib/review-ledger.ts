@@ -23,6 +23,7 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
+import { findingBlocks, isAuthorizedNonBlockingNote, isCriticalFinding } from './review-finding-state';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -174,8 +175,8 @@ export function recordPreDispatchIncompatible(
 const RANKS: Record<string, number> = { critical: 4, p0: 4, high: 3, p1: 3, medium: 2, p2: 2, informational: 2, low: 1, p3: 1, fixable: 0, investigate: 0 };
 export function rank(label: unknown): number | null {
   if (typeof label !== 'string') return null;
-  const r = RANKS[label.trim().replace(/^\[|\]$/g, '').toLowerCase()];
-  return r === undefined ? null : r;
+  const k = label.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return Object.hasOwn(RANKS, k) ? RANKS[k]! : null;
 }
 const LABELS = 'CRITICAL|INFORMATIONAL|Critical|Informational|High|HIGH|Medium|MEDIUM|Low|LOW|P[0-3]|FIXABLE|INVESTIGATE';
 /** A label anywhere on a line makes it a finding, headings and table rows included: losing a finding costs more than keeping a phantom one, which the judge may fold. */
@@ -1311,38 +1312,85 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     }
   }
   const verdict = [...events].reverse().find(e => e.event === 'judge');
+  const forcedBlockers = new Set<string>();
   if (verdict?.ok === true) {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     const promotedByFold = new Set<string>();
-    for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
+    const judgedRows = jsonLines(text, String(verdict.judged)) as Array<JudgedLine & Record<string, unknown>>;
+    const judgedById = new Map(judgedRows.map(j => [j.id, j]));
+    const judgedLocus = (j: JudgedLine & Record<string, unknown>): string | null => {
+      for (const k of ['path', 'file'] as const) {
+        if (typeof j[k] === 'string' && j[k].trim()) {
+          const p = j[k].trim().replace(/^\.\//, '');
+          const ln = Number.isInteger(j.line) ? `:${j.line}` : ':1';
+          return `${p}${ln}`;
+        }
+      }
+      if (typeof j.fingerprint === 'string' && j.fingerprint.includes(':')) {
+        const m = /^([^:]+):(\d+)(?::|$)/.exec(j.fingerprint.trim());
+        if (m && m[1] !== '?') return `${m[1]!.replace(/^\.\//, '')}:${m[2]}`;
+      }
+      return lineLocus(j.reason ?? '');
+    };
+    const judgedRowBlocks = (j: JudgedLine & Record<string, unknown>, mergedNo: boolean): boolean => {
+      if (rank(j.severity) === null) return true;
+      const obj = mergedNo && j.stated === undefined ? { ...j, stated: { blocks: 'no' } } : j;
+      return findingBlocks(obj) || (!isAuthorizedNonBlockingNote(obj) && isCriticalFinding(obj) && !mergedNo);
+    };
+    for (const j of judgedRows) {
+      const jr = rank(j.severity);
       if (j.duplicate_of) {
         const srcRank = ranks.get(j.id) ?? 0;
-        if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
-          unblocking.delete(j.duplicate_of);
-          promotedByFold.add(j.duplicate_of);
-          ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, srcRank));
-          const foldedLocus = loci.get(j.id) ?? lineLocus(j.reason ?? '');
-          if (!loci.get(j.duplicate_of) && foldedLocus) loci.set(j.duplicate_of, foldedLocus);
+        const srcUnblk = unblocking.get(j.id);
+        const srcMergedNo = !ghostIds.has(j.id) && srcUnblk !== undefined && jr !== null && jr <= srcUnblk;
+        const srcBlocks = forcedBlockers.has(j.id) || (srcRank >= 4 && !(srcRank <= (srcUnblk ?? -1))) || judgedRowBlocks(j, srcMergedNo);
+        const target = typeof j.duplicate_of === 'string' ? judgedById.get(j.duplicate_of) : undefined;
+        const validTarget = Boolean(target && j.duplicate_of !== j.id && !target.duplicate_of);
+        if (srcBlocks) {
+          if (validTarget) {
+            unblocking.delete(j.duplicate_of);
+            promotedByFold.add(j.duplicate_of);
+            forcedBlockers.add(j.duplicate_of);
+            ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, Math.max(srcRank, 4)));
+            const foldedLocus = loci.get(j.id) ?? judgedLocus(j);
+            if (!loci.get(j.duplicate_of) && foldedLocus) loci.set(j.duplicate_of, foldedLocus);
+          } else {
+            unblocking.delete(j.id);
+            forcedBlockers.add(j.id);
+            ranks.set(j.id, Math.max(srcRank, 4));
+            if (!loci.get(j.id)) loci.set(j.id, judgedLocus(j));
+            continue;
+          }
         }
         ranks.delete(j.id);
+        forcedBlockers.delete(j.id);
         continue;
       }
-      const jr = rank(j.severity) ?? 0;
+      const jrNum = jr ?? 0;
       const dismissed = !promotedByFold.has(j.id) && !!j.reason?.trim()
-        && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jr));
-      if (ghostIds.has(j.id) && jr >= 4 && (candidates.has(j.id) || !!j.reason?.trim())) {
+        && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jrNum));
+      if (ghostIds.has(j.id) && jrNum >= 4 && (candidates.has(j.id) || !!j.reason?.trim())) {
         unblocking.delete(j.id);
         if (!loci.get(j.id)) {
-          const rLocus = lineLocus(j.reason ?? '');
+          const rLocus = judgedLocus(j);
           if (rLocus) loci.set(j.id, rLocus);
         }
       }
-      ranks.set(j.id, dismissed ? jr : Math.max(ranks.get(j.id) ?? 0, jr));
-      if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
+      const unblk = unblocking.get(j.id);
+      const mergedNo = !promotedByFold.has(j.id) && unblk !== undefined && jr !== null && jr <= unblk;
+      if (judgedRowBlocks(j, mergedNo)) {
+        forcedBlockers.add(j.id);
+        if (!loci.get(j.id)) {
+          const jLoc = judgedLocus(j);
+          if (jLoc) loci.set(j.id, jLoc);
+        }
+      }
+      ranks.set(j.id, dismissed ? jrNum : Math.max(ranks.get(j.id) ?? 0, jrNum));
+      if (!loci.has(j.id)) loci.set(j.id, judgedLocus(j));
     }
   }
-  return [...ranks].filter(([id, r]) => r >= 4 && !(r <= (unblocking.get(id) ?? -1))).map(([id]) => ({ id, locus: loci.get(id) ?? null }));
+  return [...ranks].filter(([id, r]) => forcedBlockers.has(id) || (r >= 4 && !(r <= (unblocking.get(id) ?? -1)))).map(([id]) => ({ id, locus: loci.get(id) ?? null }));
 }
 
 /**

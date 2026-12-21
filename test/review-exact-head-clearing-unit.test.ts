@@ -11,11 +11,13 @@ import {
   isOpenFindingEntry,
   hasRealCodeChangeSincePriorPass,
   isRealInside,
+  hasZeroBlockersInFindingsFile,
   isVerifiedCleanPassRow,
   mergedFileHasReopenedOrGate,
 } from '../lib/review-clean-row-dedupe';
 import { promptHash } from '../lib/review-brief-check';
 import { computeExactHeadClearedPasses, resolveEffectiveRunDir } from '../lib/review-exact-head-clearing';
+import { clearByReview } from '../lib/review-trailer-clearing';
 import { summarizeReviewLoop, type LedgerPass } from '../lib/review-scope';
 import { spawnSync } from '../lib/spawn-sync';
 
@@ -2426,4 +2428,221 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
     })).toBe(true);
   }, 30_000);
+
+  test('hasZeroBlockersInFindingsFile, isOpenFindingEntry, and isVerifiedCleanPassRow reject severity_tier, FIXABLE, and security INVESTIGATE blockers', () => {
+    const dir = mkTmp('clean-row-tier-');
+    const mkRow = (f: string, s: string, st: 'clean' | 'issues_open', extra: Record<string, unknown> = {}) => ({
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true,
+      status: st, status_source: 'derived', findings_file: f, findings_sha256: s,
+      commit_full: 'b'.repeat(40), tree: '2'.repeat(40), wtree: '2'.repeat(40),
+      review_binding: { state: 'verified', start_wtree: '2'.repeat(40), end_wtree: '2'.repeat(40) }, ...extra,
+    });
+    const blockingRows: Array<[string, Record<string, unknown>]> = [
+      ['severity_tier critical', { id: 's#1', severity: 'high', severity_tier: 'critical', action: 'noted' }],
+      ['severity_tier critical with stated.blocks:no', { id: 's#1', severity: 'high', severity_tier: 'CRITICAL', stated: { blocks: 'no' }, action: 'noted' }],
+      ['severity_tier critical deferred blocking:false', { id: 's#1', severity: 'high', severity_tier: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'deferred' }],
+      ['severity_tier bogus', { id: 's#1', severity: 'high', severity_tier: 'bogus', action: 'noted' }],
+      ['FIXABLE without blocking:false', { id: 's#1', severity: 'FIXABLE', action: 'noted' }],
+      ['judged FIXABLE', { id: 's#1', severity: 'FIXABLE' }],
+      ['security INVESTIGATE', { id: 's#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
+      ['prototype key constructor', { id: 's#1', category: 'security', severity: 'constructor', blocking: false, action: 'noted' }],
+    ];
+    for (const [label, rowObj] of blockingRows) {
+      const fPath = path.join(dir, label.replace(/[^a-z0-9]+/gi, '_') + '.jsonl');
+      const raw = JSON.stringify(rowObj) + '\n';
+      fs.writeFileSync(fPath, raw);
+      const sha = crypto.createHash('sha256').update(raw).digest('hex');
+      expect(hasZeroBlockersInFindingsFile(fPath, sha, dir), label + ': hasZeroBlockers').toBe(false);
+      expect(isOpenFindingEntry(rowObj, false), label + ': isOpenFindingEntry').toBe(true);
+      expect(isVerifiedCleanPassRow(mkRow(fPath, sha, 'issues_open', { findings_open: 1, unresolved: 1, issues_found: 1, findings_total: 1 }), dir), label + ': isVerifiedCleanPassRow').toBe(false);
+    }
+    // Positive control: authorized non-blocking FIXABLE note (non-security, blocking:false) qualifies as zero-blocker and verified clean row
+    const okPath = path.join(dir, 'ok_fixable.jsonl');
+    const okRaw = JSON.stringify({ id: 's#1', severity: 'FIXABLE', blocking: false, action: 'noted' }) + '\n';
+    fs.writeFileSync(okPath, okRaw);
+    const okSha = crypto.createHash('sha256').update(okRaw).digest('hex');
+    expect(hasZeroBlockersInFindingsFile(okPath, okSha, dir)).toBe(true);
+    expect(isVerifiedCleanPassRow(mkRow(okPath, okSha, 'clean', { issues_found: 1, findings_total: 1, findings_open: 0, unresolved: 0, critical_gaps: 0, findings_resolved: 1 }), dir)).toBe(true);
+  });
+
+  test('exact-head clearing and clearByReview enforce unified blocker shapes and severity_tier:critical parity', () => {
+    const work = mkTmp('exact-head-unified-');
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: work, encoding: 'utf8', timeout: 10_000 });
+      if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      return r.stdout.trim();
+    };
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test');
+    fs.mkdirSync(path.join(work, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(work, 'src', 'auth.ts'), 'export const auth = 1;\n');
+    git('add', '.');
+    git('commit', '-m', 'base');
+    const baseSha = git('rev-parse', 'HEAD');
+    git('checkout', '-b', 'feat');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 2;\n');
+    fs.writeFileSync(path.join(work, 'src', 'in-diff.ts'), 'export const indiff = 1;\n');
+    git('add', '.');
+    git('commit', '-m', 'p1');
+    const c1 = git('rev-parse', 'HEAD'), t1 = git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 3;\n');
+    git('add', '.');
+    git('commit', '-m', 'p2');
+    const c2 = git('rev-parse', 'HEAD'), t2 = git('rev-parse', 'HEAD^{tree}');
+    const runRoot = path.join(work, '.run');
+    const realWork = fs.realpathSync(work);
+    const t1Full = t1 + ' ' + realWork, t2Full = t2 + ' ' + realWork;
+    const mkPass = (name: string, treeFull: string, judged: Record<string, unknown>[], diffBase: string) => {
+      const dir = path.join(runRoot, name);
+      fs.mkdirSync(dir, { recursive: true });
+      const pr = path.join(dir, 'prompt.md'), out = path.join(dir, 'out.md');
+      const merged = path.join(dir, 'merged.jsonl'), jFile = path.join(dir, 'judged.jsonl'), ledger = path.join(dir, 'review-ledger.jsonl');
+      fs.writeFileSync(pr, 'brief');
+      const outText = 'REVIEWED_TREE: ' + treeFull + '\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n';
+      fs.writeFileSync(out, outText);
+      fs.writeFileSync(merged, '');
+      const jText = judged.map(x => JSON.stringify(x)).join('\n') + (judged.length ? '\n' : '');
+      fs.writeFileSync(jFile, jText);
+      const pSha = promptHash('brief'), oSha = promptHash(outText), jSha = promptHash(jText);
+      const ev = [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', pass: name, tree: treeFull, file: pr, sha256: pSha, diff_base: diffBase },
+        { event: 'sent', reader: 'specialist-batched', pass: name, sha256: pSha },
+        { event: 'output', reader: 'specialist-batched', pass: name, tree: treeFull, reported_tree: treeFull, tree_ok: true, file: out, sha256: oSha, review: true, ids: [], merged },
+        { event: 'judge', ok: true, judged: jFile, judged_sha256: jSha, merged, merged_ids: [] },
+      ];
+      fs.writeFileSync(ledger, ev.map(x => JSON.stringify(x)).join('\n') + '\n');
+      fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({
+        version: 1, pass: name, base: 'main', diff_base: diffBase, out: dir, ledger, merged, next: 'full',
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', checklists: ['security', 'testing'], state: 'collected', diff_base: diffBase }],
+      }));
+      return { ledger };
+    };
+    const p1 = mkPass('p1', t1Full, [], baseSha);
+    const p2 = mkPass('p2', t2Full, [], baseSha);
+    const SINCE = '2026-12-17T00:00:00Z';
+    const p1Base = {
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found',
+      commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:01:00Z', start_wtree: t1, end_wtree: t1 },
+    };
+    const p2Row = {
+      skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, status: 'clean',
+      range_base: c1, commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:00Z',
+      review_binding: { state: 'verified', started_at: '2026-12-17T00:02:00Z', start_wtree: t2, end_wtree: t2 },
+      findings: [],
+    };
+    const stages = {
+      review_complete: true, workdir_clean: true, tree: t2, incomplete: [], stale: [],
+      bound: [{ reader: 'specialist-batched', stage: 'specialists', role: 'specialist-batched', lane: 'functional', mandatory: true, status: 'bound', tree: t2 }],
+    } as any;
+    const lp = [{ name: 'p1', started: 1000, fixCheck: false }, { name: 'p2', started: 2000, fixCheck: false }];
+    const p1LedA = [{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/a.ts:1' }];
+    // Control: only src/a.ts blocker clears when src/a.ts changes
+    expect([...computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2.ledger], rows: [{ ...p1Base, findings: [] }, p2Row], ledgers: [p1LedA, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers]).toEqual([1]);
+    // All 6 unified blocker shapes on untouched src/auth.ts refuse clearing when only src/a.ts changed
+    for (const [label, extraFinding] of [
+      ['security INVESTIGATE', { ledger_id: 'p1/sec#1', category: 'security', severity: 'INVESTIGATE', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['severity_tier critical', { ledger_id: 'p1/tier#1', severity: 'high', severity_tier: 'critical', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['unclassified FIXABLE', { ledger_id: 'p1/fix#1', severity: 'FIXABLE', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['catastrophic high', { ledger_id: 'p1/cat#1', catastrophic: true, severity: 'high', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['malformed BLOCKER', { ledger_id: 'p1/mal#1', severity: 'BLOCKER', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['unrated security', { ledger_id: 'p1/unr#1', category: 'security', action: 'open', path: 'src/auth.ts', line: 1 }],
+    ] as const) {
+      expect(computeExactHeadClearedPasses({
+        workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+        files: [p1.ledger, p2.ledger], rows: [{ ...p1Base, findings: [extraFinding] }, p2Row], ledgers: [p1LedA, []], ledgerPasses: lp, runStages: stages,
+      }).clearedPassNumbers.size, label).toBe(0);
+    }
+    // Spoofed security INVESTIGATE + blocking:false + action:noted must NOT drop an untouched ledger CRITICAL in collectDisposedIds
+    const p1LedAuth = [{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/auth.ts:1' }];
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2.ledger],
+      rows: [{ ...p1Base, findings: [{ ledger_id: 'p1/specialist-batched#1', category: 'security', severity: 'INVESTIGATE', blocking: false, action: 'noted', path: 'src/auth.ts', line: 1 }] }, p2Row],
+      ledgers: [p1LedAuth, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'spoofed security INVESTIGATE noted').toBe(0);
+    // Deferred-outside security ledger blocker must NEVER suppress a sibling open blocker on the same untouched file
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2.ledger],
+      rows: [{
+        ...p1Base,
+        findings: [
+          { ledger_id: 'p1/specialist-batched#1', category: 'security', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/auth.ts', line: 1 },
+          { ledger_id: 'p1/other#2', category: 'correctness', severity: 'CRITICAL', action: 'open', path: 'src/auth.ts', line: 20 },
+        ],
+      }, p2Row],
+      ledgers: [p1LedAuth, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'deferred-outside security + sibling open blocker').toBe(0);
+    // Security reader id in judged.jsonl with INVESTIGATE severity rejects hasZeroBlockersInFindingsFile
+    const secJudged = path.join(work, 'sec-investigate.jsonl');
+    fs.writeFileSync(secJudged, JSON.stringify({ id: 'specialist/security#1', severity: 'INVESTIGATE' }) + '\n');
+    expect(hasZeroBlockersInFindingsFile(secJudged, undefined, work)).toBe(false);
+    // Untrusted priorRow.findings noted+blocking:false must NOT strip SHA-256-verified protected/malformed judged.jsonl blockers
+    for (const [label, judgedRow] of [
+      ['judged security CRITICAL', { id: 'specialist-batched#1', category: 'security', severity: 'CRITICAL', path: 'src/auth.ts', line: 1 }],
+      ['judged one_way HIGH', { id: 'specialist-batched#1', severity: 'HIGH', one_way: true, path: 'src/auth.ts', line: 1 }],
+      ['judged security-id INVESTIGATE', { id: 'specialist/security#1', severity: 'INVESTIGATE', path: 'src/auth.ts', line: 1 }],
+      ['judged unclassified FIXABLE', { id: 'specialist-batched#1', severity: 'FIXABLE', path: 'src/auth.ts', line: 1 }],
+    ] as const) {
+      const p1Prot = mkPass('p1', t1Full, [judgedRow], baseSha);
+      const qid = `p1/${judgedRow.id}`;
+      expect(computeExactHeadClearedPasses({
+        workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+        files: [p1Prot.ledger, p2.ledger],
+        rows: [{ ...p1Base, findings: [{ ledger_id: qid, severity: 'INFORMATIONAL', blocking: false, action: 'noted', path: 'src/auth.ts', line: 1 }] }, p2Row],
+        ledgers: [[{ id: String(judgedRow.id), key: qid, locus: 'src/auth.ts:1' }], []],
+        ledgerPasses: lp, runStages: stages,
+      }).clearedPassNumbers.size, `untrusted noted strip: ${label}`).toBe(0);
+    }
+    // Frozen deferred-outside on an IN-DIFF file (src/in-diff.ts, touched in p1 and untouched in p2) must still verify !priorPr.has(fp) in git
+    for (const [label, row] of [
+      ['in-diff deferred-outside severity_tier:critical', { ledger_id: 'p1/tier-out#1', severity: 'high', severity_tier: 'critical', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/in-diff.ts', line: 1 }],
+      ['in-diff deferred-outside one_way:true', { ledger_id: 'p1/ow-out#1', severity: 'high', one_way: true, action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/in-diff.ts', line: 1 }],
+      ['in-diff deferred-outside security INVESTIGATE', { ledger_id: 'p1/specialist/security#1', severity: 'INVESTIGATE', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/in-diff.ts', line: 1 }],
+    ] as const) {
+      const p1Empty = mkPass('p1', t1Full, [], baseSha);
+      expect(computeExactHeadClearedPasses({
+        workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+        files: [p1Empty.ledger, p2.ledger],
+        rows: [{ ...p1Base, findings: [row] }, p2Row],
+        ledgers: [p1LedA, []], ledgerPasses: lp, runStages: stages,
+      }).clearedPassNumbers.size, label).toBe(0);
+    }
+    // Positive control: genuinely outside-diff file (other-outside.ts, absent from priorPr) still clears cleanly
+    const p1OutOk = mkPass('p1', t1Full, [], baseSha);
+    expect([...computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1OutOk.ledger, p2.ledger],
+      rows: [{ ...p1Base, findings: [{ ledger_id: 'p1/tier-out#1', severity: 'high', severity_tier: 'critical', action: 'deferred', locus: 'outside', scope: 'defer', path: 'other-outside.ts', line: 1 }] }, p2Row],
+      ledgers: [p1LedA, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers]).toEqual([1]);
+    // duplicate_of folding a unified blocker into a HIGH target in priorJudged fails closed even when base ledgers omitted it
+    const p1Dup = mkPass('p1', t1Full, [
+      { id: 'specialist/security#1', severity: 'INVESTIGATE', duplicate_of: 'lead#1', path: 'src/auth.ts', line: 1 },
+      { id: 'lead#1', severity: 'HIGH', path: 'src/a.ts', line: 1 },
+    ], baseSha);
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1Dup.ledger, p2.ledger],
+      rows: [{ ...p1Base, findings: [] }, p2Row],
+      ledgers: [p1LedA, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'judged duplicate_of security INVESTIGATE into HIGH').toBe(0);
+    // clearByReview accepts sibling fixed severity_tier:critical rows with critical:1 (review-trailer-clearing parity)
+    const tierClear = clearByReview(work, {
+      head: c2, baseRef: 'main',
+      open: [{ id: 'p1/specialist-batched#1', fingerprint: 'src/a.ts:1:tier-bug' }],
+      rows: [
+        { ...p1Base, issues_found: 1, critical: 1, findings: [{ ledger_id: 'p1/specialist-batched#1', fingerprint: 'src/a.ts:1:tier-bug', severity: 'high', severity_tier: 'critical', action: 'open' }] },
+        { ...p2Row, range_base: null, issues_found: 0, critical: 0, findings: [] },
+        { skill: 'adversarial-review', via: 'ship', commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:02:10Z', status: 'clean', issues_found: 1, critical: 1, findings: [{ ledger_id: 'p2/adv#1', fingerprint: 'src/a.ts:2:tier-fixed', severity: 'high', severity_tier: 'critical', action: 'fixed' }] },
+      ],
+    });
+    expect(tierClear).toHaveLength(1);
+  }, 15_000);
 });

@@ -14,19 +14,29 @@ import { isSupersededCapRefusal } from '../lib/branch-review-starts';
 import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, reviewFreshness, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { isOpenFindingEntry, isVerifiedCleanPassRow } from '../lib/review-clean-row-dedupe';
+import { validateShipRow } from '../lib/review-eligibility';
+import { rank } from '../lib/review-ledger';
 import { stopReviewLoop } from '../lib/pr-review-history';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { isBlocking as scopeIsBlocking, summarizeReviewLoop } from '../lib/review-scope';
 import {
   classifyFindingState,
+  deriveReviewStatus,
   findingBlocks,
   hasGateTag,
+  hasInvalidSeverity,
   hydrateRowFindings,
   isAuthorizedNonBlockingNote,
   isCatastrophicOrOneWayFinding,
+  isCriticalFinding,
   isEnforcedGateFinding,
+  isNonBlockingBelowFloor,
+  isOpenByAction,
   isOpenFinding,
+  isProtectedBlocker,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
+  mapSeverity,
+  resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
 } from '../lib/review-finding-state';
@@ -392,6 +402,107 @@ describe('single-owner review policy helper ratchet', () => {
         expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(tc.expectLoopBlocks ? 1 : 0);
       }
     }
+  });
+
+  test('single-row blocking unification fails closed on protected, malformed, severity_tier, FIXABLE, and security INVESTIGATE rows without regressing convergence resolver', () => {
+    // Protected & malformed severities block across findingBlocks, review-scope.isBlocking, and isOpenFindingEntry
+    const blockingCases: Array<[string, Record<string, unknown>]> = [
+      ['security INVESTIGATE open', { category: 'security', severity: 'INVESTIGATE', status: 'open' }],
+      ['security INVESTIGATE blocking:false noted', { category: 'security', severity: 'INVESTIGATE', blocking: false, action: 'noted' }],
+      ['security FIXABLE blocking:false noted', { category: 'security', severity: 'FIXABLE', blocking: false, action: 'noted' }],
+      ['security unrated open', { category: 'security', status: 'open' }],
+      ['security unrated blocking:false noted', { category: 'security', blocking: false, action: 'noted' }],
+      ['security null severity fixed', { category: 'security', severity: null, action: 'fixed' }],
+      ['security BLOCKER masked by informational tier', { category: 'security', severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
+      ['ordinary BLOCKER masked by informational tier', { category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
+      ['ordinary informational with BLOCKER tier', { category: 'correctness', severity: 'informational', severity_tier: 'BLOCKER', action: 'noted' }],
+      ['ordinary low with null tier and blocking:false noted', { category: 'correctness', severity: 'low', severity_tier: null, blocking: false, action: 'noted' }],
+      ['ordinary FIXABLE without blocking:false', { category: 'correctness', severity: 'FIXABLE', action: 'noted' }],
+      ['ordinary advisory:true with malformed severity', { category: 'correctness', advisory: true, severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
+      ['ordinary informational with CRITICAL severity_tier without blocking:false', { category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', action: 'noted' }],
+      ['one_way:true with advisory:true and low severity', { category: 'correctness', one_way: true, advisory: true, severity: 'low', action: 'noted' }],
+    ];
+    for (const [label, f] of blockingCases) {
+      expect(findingBlocks(f), label + ': findingBlocks').toBe(true);
+      expect(scopeIsBlocking(f as any), label + ': review-scope.isBlocking').toBe(true);
+      expect(isAuthorizedNonBlockingNote(f), label + ': isAuthorizedNonBlockingNote').toBe(false);
+      expect(isNonBlockingBelowFloor(f), label + ': isNonBlockingBelowFloor').toBe(false);
+    }
+    expect(isProtectedBlocker({ category: 'security', severity: 'INVESTIGATE', status: 'open' })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational' })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'low', severity_tier: null, blocking: false })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(true);
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', blocking: false, action: 'noted' })).toBe(false);
+    // Negative controls: ordinary non-security rows stay non-blocking where expected
+    expect(findingBlocks({ category: 'correctness', severity: 'INVESTIGATE', action: 'noted' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'FIXABLE', blocking: false, action: 'noted' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'P1', action: 'open' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', blocking: false, action: 'noted' })).toBe(false);
+    expect(isAuthorizedNonBlockingNote({ category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', blocking: false, action: 'noted' })).toBe(true);
+    // isCriticalFinding and deriveReviewStatus honor rank-4 severity_tier
+    expect(isCriticalFinding({ severity: 'high', severity_tier: 'critical' })).toBe(true);
+    expect(deriveReviewStatus([{ severity: 'high', severity_tier: 'critical', action: 'open' }]).critical_gaps).toBe(1);
+    // Convergence resolver preserves origin/main semantics for rated below-floor rows while failing closed on security INVESTIGATE / malformed severities
+    expect(resolveFindingBlockingAndSeverity({ severity: 'high', action: 'open' })).toEqual({ isBlocking: true, severity: 'high' });
+    expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'high', action: 'open' })).toEqual({ isBlocking: true, severity: 'high' });
+    expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'INVESTIGATE', status: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ category: 'security', severity: 'BLOCKER', severity_tier: 'informational' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ one_way: true, status: 'verified_closed' })).toEqual({ isBlocking: true, severity: 'critical' });
+    expect(resolveFindingBlockingAndSeverity({ one_way: true, severity: 'BLOCKER', status: 'open' })).toEqual({ isBlocking: true, severity: null });
+    // Prototype-key severities fail closed in mapSeverity and rank
+    for (const badKey of ['constructor', '__proto__', '[CONSTRUCTOR]']) {
+      expect(mapSeverity(badKey), badKey + ': mapSeverity').toBeNull();
+      expect(rank(badKey), badKey + ': rank').toBeNull();
+      const protoFinding = { category: 'security', severity: badKey, blocking: false, action: 'noted' };
+      expect(hasInvalidSeverity(protoFinding), badKey + ': hasInvalidSeverity').toBe(true);
+      expect(isCatastrophicOrOneWayFinding(protoFinding), badKey + ': isCatastrophic').toBe(true);
+      expect(findingBlocks(protoFinding), badKey + ': findingBlocks').toBe(true);
+      expect(isOpenFindingEntry(protoFinding), badKey + ': isOpenFindingEntry').toBe(true);
+      expect(resolveFindingBlockingAndSeverity(protoFinding), badKey + ': resolver').toEqual({ isBlocking: true, severity: null });
+    }
+    // Unrated security closed+blocking:false fails closed while #3841 fixed unrated security stays exempt
+    const closedSecFalse = { category: 'security', status: 'resolved', blocking: false };
+    expect(isCatastrophicOrOneWayFinding(closedSecFalse)).toBe(true);
+    expect(findingBlocks(closedSecFalse)).toBe(true);
+    expect(resolveFindingBlockingAndSeverity(closedSecFalse)).toEqual({ isBlocking: true, severity: null });
+    expect(isCatastrophicOrOneWayFinding({ fingerprint: 'lib/pregate-clear.ts:140:security', action: 'fixed', raised_by: 'adversarial-native' })).toBe(false);
+    // Non-catastrophic malformed severity and non-tag protected blockers fail closed in resolver and isOpenByAction
+    expect(resolveFindingBlockingAndSeverity({ category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational', action: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'open' }).isBlocking).toBe(true);
+    expect(isOpenByAction({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'deferred' })).toBe(true);
+    expect(isOpenByAction({ category: 'correctness', severity: 'BLOCKER', blocking: false, action: 'deferred' })).toBe(true);
+    // validateShipRow accepts critical:1 backed by severity_tier:critical
+    expect(() => validateShipRow({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true,
+      status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ ledger_id: 'p1/s#1', severity: 'high', severity_tier: 'critical', action: 'fixed' }],
+    })).not.toThrow();
+    // Security raised_by, ledger_id, and judged id fail closed even when category/specialist/fingerprint are omitted
+    for (const secRow of [
+      { id: 'specialist/security#1', severity: 'INVESTIGATE' },
+      { id: 'red-team#1', severity: 'INVESTIGATE' },
+      { id: 'targeted/auth#1', severity: 'INVESTIGATE' },
+      { id: 'targeted/secret#1', severity: 'INVESTIGATE' },
+      { raised_by: 'security', ledger_id: 'p1/specialist/security#1', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { raised_by: 'security', kind: 'defect', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { raised_by: 'security', kind: 'advisory', category: 'xss', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { raised_by: 'security', kind: 'defect', category: 'custom-vuln', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { category: 'xss', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { id: 'specialist/security#1', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { raised_by: 'red-team', category: 'logic', severity: 'INVESTIGATE', blocking: false, action: 'noted' },
+      { raised_by: 'security', status: 'open' },
+    ]) {
+      expect(isCatastrophicOrOneWayFinding(secRow), JSON.stringify(secRow) + ': isCatastrophic').toBe(true);
+      expect(findingBlocks(secRow), JSON.stringify(secRow) + ': findingBlocks').toBe(true);
+      expect(isAuthorizedNonBlockingNote(secRow), JSON.stringify(secRow) + ': isAuthorizedNonBlockingNote').toBe(false);
+    }
+    // severity_tier:CRITICAL overrides stated.blocks:'no' directly in findingBlocks
+    expect(findingBlocks({ severity: 'MEDIUM', severity_tier: 'CRITICAL', stated: { blocks: 'no' } })).toBe(true);
+    // Negative controls: non-security reader ids, file paths, and explicit non-security :logic notes from security/red-team raisers without a security ledger id
+    expect(isCatastrophicOrOneWayFinding({ id: 'specialist/testing#1', severity: 'INVESTIGATE' })).toBe(false);
+    expect(isCatastrophicOrOneWayFinding({ raised_by: 'src/security.ts:10', severity: 'INVESTIGATE' })).toBe(false);
+    expect(isCatastrophicOrOneWayFinding({ fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' })).toBe(false);
+    expect(isCatastrophicOrOneWayFinding({ fingerprint: 'src/n.ts:8:logic', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'red-team' })).toBe(false);
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

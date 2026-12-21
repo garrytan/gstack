@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { isVerifiedOutsideDeferred } from './review-outside-defer';
-import { isSecurityFinding } from './security-findings';
+import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
 
 export const MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES = 8 * 1024 * 1024;
@@ -19,7 +19,8 @@ const DERIVED_CHECK_KEYS = ['status', 'issues_found', 'findings_open', 'unresolv
 const NUMERIC_COUNT_KEYS = ['issues_found', 'issues_open', 'findings_open', 'findings_fixed', 'unresolved', 'critical', 'critical_gaps', 'informational', 'findings_total', 'blocking_count'] as const;
 const GATE_STAMP_KINDS = new Set(['unattended', 'spawned', 'headless']);
 const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
-const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'data_loss', 'dataloss', 'data-corruption', 'data_corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'authority', 'authority-breach', 'authority_breach', 'privacy', 'privacy-breach', 'privacy_breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential-leak', 'credential_leak', 'rce', 'injection', 'sql-injection', 'command-injection', 'privilege-escalation', 'trust-boundary', 'catastrophic', 'one-way', 'one_way', 'irreversible']);
+const CATASTROPHIC_CATEGORIES = new Set(['data-loss', 'data_loss', 'dataloss', 'data-corruption', 'data_corruption', 'security', 'intrusion', 'auth', 'authn', 'authz', 'auth-bypass', 'auth_bypass', 'authority', 'authority-breach', 'authority_breach', 'privacy', 'privacy-breach', 'privacy_breach', 'secret', 'secrets', 'red-team', 'cross-cutting', 'credential-leak', 'credential_leak', 'token-leak', 'token_leak', 'rce', 'injection', 'sql-injection', 'sqli', 'command-injection', 'xss', 'ssrf', 'csrf', 'idor', 'xxe', 'path-traversal', 'path_traversal', 'deserialization', 'prototype-pollution', 'prototype_pollution', 'privilege-escalation', 'privilege_escalation', 'trust-boundary', 'trust_boundary', 'catastrophic', 'one-way', 'one_way', 'irreversible']);
+const NON_SECURITY_CATEGORIES = new Set(['logic', 'testing', 'test-gap', 'test_gap', 'state-matrix', 'state_matrix', 'docs', 'doc', 'style', 'naming', 'typo', 'cosmetic', 'nit', 'perf', 'performance', 'readability', 'maintainability', 'clarity']);
 const REOPENED_VALUES = new Set(['reopened', 'new_regression', 'regression']);
 const CLOSED_DISP = new Set(['fixed', 'auto-fixed', 'resolved', 'closed', 'verified_closed']);
 const VERIFIED_DISP = new Set(['resolved', 'fixed']);
@@ -36,32 +37,34 @@ const fpCategory = (fp: unknown): string => (typeof fp === 'string' && fp.includ
 const stripVoiceMeta = ({ _voice_class: _a, voice_class: _b, voice: _c, ...rest }: Record<string, unknown>) => rest;
 
 export const isRank4Severity = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
-export const isCriticalFinding = (row: Record<string, unknown>): boolean => isRank4Severity(row.severity);
+export const isCriticalFinding = (row: Record<string, unknown>): boolean => isRank4Severity(row.severity) || isRank4Severity(row.severity_tier);
 export const isKnownBelowFloorSeverity = (s: unknown): boolean => typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 export const isNonBlockingAllowedSeverity = (s: unknown): boolean => s === undefined || isKnownBelowFloorSeverity(s) || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
+const badSev = (v: unknown, nb: boolean): boolean => v !== undefined && !isRank4Severity(v) && !(nb ? isNonBlockingAllowedSeverity(v) : isKnownBelowFloorSeverity(v)) && mapSeverity(v) === null;
+const hasMalformedSev = (f: Record<string, unknown>): boolean => (f.severity !== undefined && mapSeverity(f.severity) === null) || (f.severity_tier !== undefined && mapSeverity(f.severity_tier) === null);
+const hasUnratedOpenSev = (f: Record<string, unknown>): boolean => f.severity === undefined && f.severity_tier === undefined && !(f.blocking !== false && (tok(f.action) === 'fixed' || tok(f.action) === 'auto-fixed') && [tok(f.status), tok(f.disposition)].filter(Boolean).every(t => CLOSED_DISP.has(t)));
+const hasExplicitCatastrophicAttr = (f: Record<string, unknown>): boolean => { const rev = tok(f.reversibility); return f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm)); };
 export const isEnforcedGateFinding = (f: unknown): boolean => isPlainObj(f) && (f.gate === true || (typeof f.gate === 'string' && f.gate.trim().length > 0));
 export const hasGateTag = (f: unknown): boolean => isPlainObj(f) && (isEnforcedGateFinding(f) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0));
 export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || GATE_CATEGORIES.has(tok(f.category)) || GATE_CATEGORIES.has(tok(f.kind)));
 export const isReopenedFinding = (f: unknown): boolean => isPlainObj(f) && (f.reopened === true || f.is_regression === true || REOPENED_VALUES.has(tok(f.status)) || REOPENED_VALUES.has(tok(f.action)) || REOPENED_VALUES.has(tok(f.disposition)));
-export const isCatastrophicOrOneWayFinding = (f: unknown): boolean => {
-  if (!isPlainObj(f)) return false;
-  const rev = tok(f.reversibility);
-  if (f.catastrophic === true || f.one_way === true || rev === 'one-way' || rev === 'one_way' || rev === 'irreversible' || CATASTROPHIC_CATEGORIES.has(tok(f.consequence)) || CATASTROPHIC_CATEGORIES.has(tok(f.harm))) return true;
-  if (!(isRank4Severity(f.severity) || isRank4Severity(f.severity_tier))) return false;
-  return isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint));
-};
+const hasExplicitNonSecurityTopic = (f: Record<string, unknown>): boolean => { const t = [tok(f.category), fpCategory(f.fingerprint)].filter(Boolean); return t.length > 0 && t.every(x => NON_SECURITY_CATEGORIES.has(x)); };
+export const isCatastrophicOrOneWayFinding = (f: unknown): boolean =>
+  isPlainObj(f) && (hasExplicitCatastrophicAttr(f) || ((isRank4Severity(f.severity) || isRank4Severity(f.severity_tier) || hasMalformedSev(f) || hasUnratedOpenSev(f)) && (isSecurityFinding(f) || CATASTROPHIC_CATEGORIES.has(tok(f.category)) || CATASTROPHIC_CATEGORIES.has(tok(f.kind)) || CATASTROPHIC_CATEGORIES.has(tok(f.specialist)) || CATASTROPHIC_CATEGORIES.has(fpCategory(f.fingerprint)) || isSecurityLedgerId(f.ledger_id) || isSecurityLedgerId(f.id) || (isSecurityRaiser(f.raised_by) && (hasMalformedSev(f) || hasUnratedOpenSev(f) || !hasExplicitNonSecurityTopic(f))))));
+export const isProtectedBlocker = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || isGateFinding(f) || isReopenedFinding(f) || isCatastrophicOrOneWayFinding(f));
+export const hasInvalidSeverity = (f: unknown): boolean => { if (!isPlainObj(f)) return false; const nb = f.blocking === false && !isProtectedBlocker(f); return badSev(f.severity, nb) || badSev(f.severity_tier, nb); };
 export const isVerifiedInteractiveGateAcceptance = (f: unknown): boolean =>
   isPlainObj(f) && typeof f.gate === 'string' && f.gate.trim().length > 0 && f.actor === 'interactive' && tok(f.action) === 'kept' && typeof f.reason === 'string' && f.reason.trim().length > 0 && !isReopenedFinding(f);
 export const isAuthorizedNonBlockingNote = (f: unknown): boolean => {
-  if (!isPlainObj(f) || hasGateTag(f) || isGateFinding(f) || f.blocking === true || isReopenedFinding(f) || isCatastrophicOrOneWayFinding(f)) return false;
+  if (!isPlainObj(f) || isProtectedBlocker(f) || f.blocking === true || hasInvalidSeverity(f)) return false;
   const act = tok(f.action), st = tok(f.status), disp = tok(f.disposition);
   if (act === 'open' || st === 'open' || disp === 'open') return false;
   if ((f.blocking === false || f.advisory === true) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
-  return tok(f.severity) === 'informational' && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
+  return tok(f.severity) === 'informational' && !isRank4Severity(f.severity_tier) && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
 };
 export const isVisibleNonBlockingNote = (f: unknown): boolean => isAuthorizedNonBlockingNote(f);
 export const isNonBlockingBelowFloor = (f: unknown): boolean =>
-  isPlainObj(f) && (isAuthorizedNonBlockingNote(f) || (!isCatastrophicOrOneWayFinding(f) && !hasGateTag(f) && !isReopenedFinding(f) && ((f.blocking === false && isNonBlockingAllowedSeverity(f.severity)) || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity)))));
+  isPlainObj(f) && (isAuthorizedNonBlockingNote(f) || (!isProtectedBlocker(f) && !hasInvalidSeverity(f) && !isRank4Severity(f.severity_tier) && ((f.blocking === false && isNonBlockingAllowedSeverity(f.severity)) || (f.blocking !== true && isKnownBelowFloorSeverity(f.severity)))));
 export const normalizeDerivedClosedAction = (action: unknown, disposition: unknown): string =>
   typeof action === 'string' && action !== 'open' ? action : (NORMALIZE_DERIVED_ACTIONS.has(tok(disposition)) ? tok(disposition) : 'noted');
 export const isPathContainedIn = (rootDir: string, candidate: string): boolean => {
@@ -131,22 +134,23 @@ export function visibleNonBlockingNotes(rec: Record<string, any>, ruled?: Readon
 export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
   const src = typeof tierOverride === 'string' && tierOverride.trim() ? [tierOverride, false] as const : (typeof raw === 'string' ? [raw, true] as const : null);
   if (!src) return null;
-  const trimmed = src[0].trim().replace(/^\[|\]$/g, '');
-  return src[1] && trimmed === 'CRITICAL' ? 'high' : (SEV_MAP[trimmed.toLowerCase()] ?? null);
+  const trimmed = src[0].trim().replace(/^\[|\]$/g, ''), low = trimmed.toLowerCase();
+  return src[1] && trimmed === 'CRITICAL' ? 'high' : (Object.hasOwn(SEV_MAP, low) ? SEV_MAP[low]! : null);
 }
 export function findingBlocks(f: Record<string, any>): boolean {
-  if (hasGateTag(f) || f.blocking === true || isCatastrophicOrOneWayFinding(f)) return true;
+  if (isProtectedBlocker(f) || f.blocking === true || hasInvalidSeverity(f)) return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
-  return (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no';
+  return isRank4Severity(f.severity_tier) || (isRank4Severity(f.severity) && String(f.stated?.blocks ?? '').toLowerCase() !== 'no');
 }
 
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
   const mapped = mapSeverity(item.severity, item.severity_tier);
-  if (isCatastrophicOrOneWayFinding(item)) return { isBlocking: true, severity: mapped === 'advisory' || mapped === null ? 'critical' : mapped };
+  if (isCatastrophicOrOneWayFinding(item)) return { isBlocking: true, severity: hasMalformedSev(item) ? null : (mapped === 'advisory' ? 'critical' : (mapped === null ? (hasExplicitCatastrophicAttr(item) ? 'critical' : null) : mapped)) };
+  if (hasInvalidSeverity(item)) return { isBlocking: true, severity: null };
   if (isAuthorizedNonBlockingNote(item)) return { isBlocking: false, severity: mapped ?? 'advisory' };
   const rawTrim = typeof item.severity === 'string' ? item.severity.trim().replace(/^\[|\]$/g, '') : '', rawLow = rawTrim.toLowerCase();
   if (rawLow === 'p0' || (rawLow === 'critical' && rawTrim !== 'CRITICAL') || mapped === 'critical') return { isBlocking: true, severity: 'critical' };
-  const isRawCrit = rawLow === 'critical', isBlocking = item.blocking === true || hasGateTag(item) || isRawCrit || (item.blocking !== false && mapped !== 'advisory');
+  const isRawCrit = rawLow === 'critical', isBlocking = item.blocking === true || isProtectedBlocker(item) || isRawCrit || (item.blocking !== false && mapped !== 'advisory');
   return { isBlocking, severity: isRawCrit && mapped === 'advisory' ? 'high' : (isBlocking && mapped === 'advisory' ? 'medium' : mapped) };
 }
 
@@ -179,7 +183,7 @@ export function isOpenByAction(row: Record<string, unknown>): boolean {
   if (hasGateTag(row)) return classifyFindingState(row, { mode: 'disposition' }).isOpen;
   if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
   if (row.action === 'noted') return !isAuthorizedNonBlockingNote(row) || row.blocking !== false;
-  if (row.action === 'deferred') return row.blocking !== false || isCriticalFinding(row) || isCatastrophicOrOneWayFinding(row);
+  if (row.action === 'deferred') return row.blocking !== false || isCriticalFinding(row) || isProtectedBlocker(row) || hasInvalidSeverity(row);
   return true;
 }
 

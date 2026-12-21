@@ -15,13 +15,13 @@ import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDispo
 import {
   BELOW_FLOOR_ACTIONS, classifyFindingState, CLOSED_DERIVED_ACTIONS, findingBlocks, hasGateTag,
   hydrateRowFindings, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isNonBlockingBelowFloor,
-  isOpenFinding, isRank4Severity,
+  isCriticalFinding, isOpenFinding,
 } from './review-finding-state';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { readRuledNotes, traceFinding, type RuledNote } from './ruled-notes';
-import { isSecurityFinding, SECURITY_CATEGORIES } from './security-findings';
+import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
 import { resolveStateRoot } from './state-root';
 
 type Row = Record<string, any>;
@@ -43,7 +43,6 @@ const LATE_DEFER_SKILL = 'review-late-defer';
 const CLEAN_STATUS = new Set(['clean', 'passed']);
 const RULABLE_ACTIONS = new Set(['open', 'skipped', 'noted', 'deferred']);
 
-const SECURITY_CATS = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
 const OPAQUE_SECURITY_HASH_ID = /^sf-[0-9a-f]{12}$/;
 const OPAQUE_PASS_DIR = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
 const OPAQUE_READER_ROLE = '(?:specialist-batched|specialist|red-team|cross-cutting|adversarial-native|outside-voice|fix-check|targeted|audit)';
@@ -149,25 +148,8 @@ function isOpaqueSecurityLedgerId(id: string): boolean {
   return OPAQUE_BARE_READER_ID.test(id);
 }
 
-function isSecurityRaiser(v: unknown): boolean {
-  if (typeof v !== 'string' || v.includes(':') || v.includes('.')) return false;
-  const norm = v.trim().replace(/#.*$/, '').toLowerCase().replace(/[\s_]+/g, '-');
-  return norm.length > 0 && norm.split('/').some(seg => SECURITY_CATS.has(seg));
-}
-
-function isSecurityLedgerId(id: unknown): boolean {
-  if (typeof id !== 'string') return false;
-  const trimmed = id.trim();
-  if (OPAQUE_SECURITY_HASH_ID.test(trimmed)) return true;
-  if (!trimmed.includes('#') || trimmed.includes(':')) return false;
-  const parsed = parsePassQualifiedLedgerId(trimmed);
-  const effective = parsed && OPAQUE_PASS_DIR.test(parsed.passDir) ? parsed.bareId : trimmed;
-  const prefix = effective.split('#')[0] ?? '';
-  return prefix.split('/').some(seg => SECURITY_CATS.has(seg.trim().toLowerCase().replace(/[\s_]+/g, '-')));
-}
-
 const isSecurityClassFinding = (f: Row): boolean =>
-  isSecurityFinding(f) || isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id);
+  isSecurityFinding(f) || isSecurityRaiser(f.raised_by) || isSecurityLedgerId(f.ledger_id) || isSecurityLedgerId(f.id);
 
 const parseFindingToken = (v: unknown): string | null => {
   if (v === undefined || v === null) return '';
@@ -342,7 +324,7 @@ function derivedFindingsOpenOrUnreadable(
   const h = hydrateRowFindings(r, { stateRoot: resolveStateRoot(process.env), cwd: repoRoot, allowHydratedFrom: hydratedInline !== undefined, verifySha256: true });
   if (!h.ok) return true;
   const stamped = h.findings as Row[];
-  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isRank4Severity(f.severity)).length) return true;
+  if (typeof r.critical === 'number' && r.critical > stamped.filter(f => isCriticalFinding(f)).length) return true;
   const verifiedGates = resolveGateDisps?.(stamped);
   if (hydratedInline !== undefined && (hydratedInline.length !== stamped.length
     || !stamped.every((stampedRow, i) => hydratedMatchesStampedRow(hydratedInline[i]!, stampedRow, verifiedGates)))) return true;
@@ -392,7 +374,7 @@ function rowHasOpenBlocker(
       && !isOpenFindingItem(f, verifiedGates, getOutsideDiff, false, ruledFps))
     : [];
   const approvedCount = approvedItems.length;
-  const approvedCritCount = approvedItems.filter(f => isRank4Severity(f.severity)).length;
+  const approvedCritCount = approvedItems.filter(f => isCriticalFinding(f)).length;
   if (typeof r.findings_open === 'number' && r.findings_open > approvedCount) return true;
   if (Number(r.unresolved ?? 0) > approvedCount || Number(r.critical_gaps ?? 0) > approvedCritCount) return true;
   const st = typeof r.status === 'string' ? r.status.trim().toLowerCase() : '';
@@ -403,7 +385,7 @@ function rowHasOpenBlocker(
     if (typeof r.issues_found === 'number' && r.issues_found > fixed) return true;
   } else {
     if (typeof r.issues_found === 'number' && r.issues_found > ownFindings.length) return true;
-    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isRank4Severity(f.severity)).length) return true;
+    if (typeof r.critical === 'number' && r.critical > ownFindings.filter(f => isCriticalFinding(f)).length) return true;
   }
   if (st === 'issues_found' && ownFindings.length === 0) return true;
   return false;

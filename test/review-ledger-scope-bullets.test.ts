@@ -2734,4 +2734,60 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
 
     expect(totalCases).toBeGreaterThanOrEqual(448);
   });
+
+  test('ledgerBlockers unifies judged.jsonl blocking predicates and duplicate_of promotion while preserving Blocks: no controls', () => {
+    const withJudged = (judgedRows: Record<string, unknown>[], mergedLines: Array<{ id: string; reader: string; label: string; raw: string }> = []) => {
+      const pass = mkPassDir('p1-unified');
+      fs.writeFileSync(pass.merged, mergedLines.map(m => JSON.stringify({ ...m, output_sha256: 'h' })).join('\n') + (mergedLines.length ? '\n' : ''));
+      if (mergedLines.length) {
+        appendEvent(pass.ledger, {
+          event: 'output',
+          reader: mergedLines[0]!.reader,
+          sha256: 'h',
+          file: path.join(pass.dir, 'out.txt'),
+          merged: pass.merged,
+          ids: mergedLines.map(m => m.id),
+          review: true,
+        });
+      }
+      const jFile = path.join(pass.dir, 'judged.jsonl');
+      const jText = judgedRows.map(r => JSON.stringify(r)).join('\n') + '\n';
+      fs.writeFileSync(jFile, jText);
+      appendEvent(pass.ledger, { event: 'judge', ok: true, judged: jFile, judged_sha256: promptHash(jText), merged: pass.merged, merged_ids: mergedLines.map(m => m.id) });
+      return ledgerBlockers(pass.ledger);
+    };
+    // Direct unified blockers in judged.jsonl with rank < 4 severities
+    for (const [label, row, wantLocus] of [
+      ['blocking:true HIGH', { id: 'lead#1', severity: 'HIGH', blocking: true, path: 'src/auth.ts', line: 12 }, 'src/auth.ts:12'],
+      ['one_way:true HIGH', { id: 'lead#1', severity: 'HIGH', one_way: true, file: 'src/db.ts', line: 9 }, 'src/db.ts:9'],
+      ['severity_tier CRITICAL', { id: 'lead#1', severity: 'MEDIUM', severity_tier: 'CRITICAL', fingerprint: 'src/pay.ts:4:logic' }, 'src/pay.ts:4'],
+      ['security INVESTIGATE', { id: 'specialist/security#1', severity: 'INVESTIGATE', reason: 'src/sec.ts:7 token leak' }, 'src/sec.ts:7'],
+      ['unclassified FIXABLE', { id: 'lead#1', severity: 'FIXABLE', path: 'src/cache.ts', line: 3 }, 'src/cache.ts:3'],
+      ['missing severity', { id: 'lead#1', path: 'src/miss.ts', line: 5 }, 'src/miss.ts:5'],
+      ['prototype key constructor', { id: 'lead#1', severity: 'constructor', path: 'src/proto.ts', line: 2 }, 'src/proto.ts:2'],
+    ] as Array<[string, Record<string, unknown>, string]>) {
+      expect([label, withJudged([row])]).toEqual([label, [{ id: String(row.id), locus: wantLocus }]]);
+    }
+    // duplicate_of folding promotes a HIGH target when the folded row is a unified blocker, in either row order
+    for (const order of ['dup-first', 'target-first'] as const) {
+      const target = { id: 'lead#1', severity: 'HIGH', reason: 'folded summary' };
+      const dup = { id: 'specialist/security#1', severity: 'INVESTIGATE', duplicate_of: 'lead#1', path: 'src/auth.ts', line: 42 };
+      const rows = order === 'dup-first' ? [dup, target] : [target, dup];
+      expect([order, withJudged(rows)]).toEqual([order, [{ id: 'lead#1', locus: 'src/auth.ts:42' }]]);
+    }
+    // Dangling/self duplicate_of on a unified blocker fails closed instead of vanishing
+    expect(withJudged([{ id: 'specialist/security#1', severity: 'INVESTIGATE', duplicate_of: 'missing#1', path: 'src/auth.ts', line: 8 }]))
+      .toEqual([{ id: 'specialist/security#1', locus: 'src/auth.ts:8' }]);
+    // Positive controls: non-security below-floor rows and non-security Blocks: no CRITICAL stay empty
+    expect(withJudged([
+      { id: 'outside-voice#1', severity: 'HIGH' },
+      { id: 'outside-voice#2', severity: 'P1' },
+      { id: 'outside-voice#3', severity: 'INVESTIGATE' },
+      { id: 'outside-voice#4', severity: 'INFORMATIONAL' },
+    ])).toEqual([]);
+    expect(withJudged(
+      [{ id: 'outside-voice#1', severity: 'CRITICAL' }],
+      [{ id: 'outside-voice#1', reader: 'outside-voice', label: 'CRITICAL', raw: '1. Minor note in a.ts:1. Severity: Critical. Blocks: no.' }],
+    )).toEqual([]);
+  });
 });
