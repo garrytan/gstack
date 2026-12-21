@@ -3,6 +3,10 @@
  * test-regression-fast — run the targeted behavioral regression contract suite
  * under test/behavioral-regression/ offline with external API keys stripped.
  *
+ * The six contract files in test/behavioral-regression/ also run inside
+ * `bun run test` and hosted free CI; this script provides an opt-in fast local
+ * standalone runner for those files.
+ *
  * Scope boundary: provides fast local behavioral regression feedback only.
  * It does NOT replace `bun run test`, `bun run test:quick`, or hosted CI.
  *
@@ -15,7 +19,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
-import { spawnSync } from '../lib/spawn-sync';
+import {
+  BunTestOutputClassifier,
+  exactTestFileSelectors,
+  forwardAndClassify,
+  runShardChild,
+  strictShardStatus,
+  type BunTestOutputSummary,
+} from './lib/shard-engine';
 
 export const REPO_ROOT = path.resolve(import.meta.dir, '..');
 export const BEHAVIORAL_REGRESSION_DIR = 'test/behavioral-regression';
@@ -46,6 +57,12 @@ export interface CliOptions {
   filters: string[];
 }
 
+export interface RegressionRunOutcome {
+  status: 'passed' | 'failed' | 'timed-out';
+  exitCode: number;
+  reason?: string;
+}
+
 const HELP = `test-regression-fast — fast offline targeted behavioral regression contract checks
 
 Usage:
@@ -59,9 +76,10 @@ Options:
   -h, --help          Show this help message
 
 Scope:
-  Runs the focused behavioral contract tests in ${BEHAVIORAL_REGRESSION_DIR}/ with external
-  API keys stripped ($0.00 API spend). This complements fast local iteration and is NOT
-  equivalent coverage to \`bun run test\` or full GitHub CI.`;
+  Opt-in fast local runner for the focused behavioral contract tests in
+  ${BEHAVIORAL_REGRESSION_DIR}/ (which also run as part of \`bun run test\` and hosted CI),
+  with external API keys stripped ($0.00 API spend). This complements fast local iteration
+  and is NOT equivalent coverage to \`bun run test\` or full GitHub CI.`;
 
 export function parseCliArgs(argv: readonly string[]): CliOptions {
   const opts: CliOptions = { list: false, help: false, timeoutMs: DEFAULT_TEST_TIMEOUT_MS, filters: [] };
@@ -139,7 +157,54 @@ export function buildOfflineTestEnv(
   return env;
 }
 
-export function main(argv: readonly string[] = process.argv.slice(2), repoRoot = REPO_ROOT): number {
+export function evaluateRegressionRun(input: {
+  timedOut: boolean;
+  evidenceComplete: boolean;
+  childExitCode: number | null;
+  summary: BunTestOutputSummary;
+  expectedFiles: number;
+}): RegressionRunOutcome {
+  const verdict = strictShardStatus({
+    timedOut: input.timedOut,
+    evidenceComplete: input.evidenceComplete,
+    exitCode: input.childExitCode,
+    summary: input.summary,
+    expectedFiles: input.expectedFiles,
+  });
+  if (verdict === 'timed-out') {
+    return { status: 'timed-out', exitCode: 124, reason: 'exceeded wall-clock timeout' };
+  }
+  const executedTests = input.summary.terminalTestCounts.reduce((acc, n) => acc + n, 0);
+  if (verdict === 'passed' && executedTests > 0) {
+    return { status: 'passed', exitCode: 0 };
+  }
+  const exitCode = input.childExitCode && input.childExitCode !== 0 ? input.childExitCode : 1;
+  if (input.childExitCode === 0) {
+    if (!input.evidenceComplete) {
+      return { status: 'failed', exitCode: 1, reason: 'incomplete stream capture before exit 0' };
+    }
+    if (input.summary.failedTests > 0 || input.summary.unhandledBetweenTests > 0) {
+      return {
+        status: 'failed',
+        exitCode: 1,
+        reason: `child exited 0 with ${input.summary.failedTests} failing test(s) and ${input.summary.unhandledBetweenTests} unhandled error(s)`,
+      };
+    }
+    if (!input.summary.terminalFileCounts.includes(input.expectedFiles)) {
+      return {
+        status: 'failed',
+        exitCode: 1,
+        reason: `incomplete run: child exited 0 without terminal summary for all ${input.expectedFiles} selected file(s) (reported: [${input.summary.terminalFileCounts.join(', ')}])`,
+      };
+    }
+    if (executedTests <= 0) {
+      return { status: 'failed', exitCode: 1, reason: 'incomplete run: terminal summary reported 0 executed tests' };
+    }
+  }
+  return { status: 'failed', exitCode };
+}
+
+export async function main(argv: readonly string[] = process.argv.slice(2), repoRoot = REPO_ROOT): Promise<number> {
   let opts: CliOptions;
   try {
     opts = parseCliArgs(argv);
@@ -178,7 +243,7 @@ export function main(argv: readonly string[] = process.argv.slice(2), repoRoot =
     return 0;
   }
 
-  const absFiles = selected.map(file => path.join(repoRoot, file));
+  const selectors = exactTestFileSelectors(selected, repoRoot);
   const childEnv = buildOfflineTestEnv(process.env, opts.root);
   const targetCwd = opts.root ?? repoRoot;
 
@@ -190,30 +255,51 @@ export function main(argv: readonly string[] = process.argv.slice(2), repoRoot =
   );
 
   const startedAt = Date.now();
-  const result = spawnSync(
-    process.execPath,
-    [...bunIsolationArgs(), 'test', `--timeout=${opts.timeoutMs}`, '--max-concurrency=1', ...absFiles],
-    {
+  const classifier = new BunTestOutputClassifier();
+  let childResult;
+  try {
+    childResult = await runShardChild({
+      command: process.execPath,
+      args: [...bunIsolationArgs(), 'test', `--timeout=${opts.timeoutMs}`, '--max-concurrency=1', ...selectors],
       cwd: targetCwd,
       env: childEnv,
-      stdio: 'inherit',
-      timeout: DEFAULT_WALL_TIMEOUT_MS,
-    },
-  );
-  const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-
-  if (result.error || result.signal) {
-    console.error(
-      `[test:regression-fast] FAIL (${result.error?.message ?? `signal ${result.signal}`}, ${elapsedSeconds}s)`,
-    );
+      timeoutMs: DEFAULT_WALL_TIMEOUT_MS,
+      hookStreams: child => {
+        const streams: Array<Promise<void>> = [];
+        if (child.stdout) streams.push(forwardAndClassify(child.stdout, process.stdout, classifier, 'stdout'));
+        if (child.stderr) streams.push(forwardAndClassify(child.stderr, process.stderr, classifier, 'stderr'));
+        return streams;
+      },
+    });
+  } catch (error) {
+    const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(2);
+    console.error(`[test:regression-fast] FAIL (${(error as Error).message}, ${elapsedSeconds}s)`);
     return 1;
   }
 
-  const exitCode = result.status ?? 1;
-  console.log(`[test:regression-fast] ${exitCode === 0 ? 'PASS' : 'FAIL'} (exit ${exitCode}, ${elapsedSeconds}s)`);
-  return exitCode;
+  const summary = classifier.end();
+  const outcome = evaluateRegressionRun({
+    timedOut: childResult.timedOut,
+    evidenceComplete: !childResult.incompleteCapture,
+    childExitCode: childResult.exitCode,
+    summary,
+    expectedFiles: selected.length,
+  });
+  const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(2);
+
+  if (outcome.status === 'timed-out') {
+    console.error(`[test:regression-fast] TIMED-OUT (exit ${outcome.exitCode}, ${elapsedSeconds}s)`);
+    return outcome.exitCode;
+  }
+  if (outcome.status === 'passed') {
+    console.log(`[test:regression-fast] PASS (exit 0, ${elapsedSeconds}s)`);
+    return 0;
+  }
+  const detail = outcome.reason ? ` — ${outcome.reason}` : '';
+  console.error(`[test:regression-fast] FAIL (exit ${outcome.exitCode}, ${elapsedSeconds}s)${detail}`);
+  return outcome.exitCode;
 }
 
 if (import.meta.main) {
-  process.exit(main());
+  main().then(code => process.exit(code));
 }

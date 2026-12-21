@@ -9,6 +9,7 @@ import {
   REPO_ROOT,
   buildOfflineTestEnv,
   discoverBehavioralRegressionFiles,
+  evaluateRegressionRun,
   parseCliArgs,
   selectBehavioralRegressionFiles,
 } from '../scripts/test-regression-fast';
@@ -108,6 +109,76 @@ describe('test:regression-fast runner and root resolution', () => {
     const badRoot = runCli(['--root', path.join(os.tmpdir(), 'missing-regression-root-99999')]);
     expect(badRoot.status).toBe(2);
     expect(badRoot.stderr).toContain('--root directory does not exist');
+  });
+
+  test('evaluateRegressionRun rejects exit-0 runs that omit or undercount the terminal summary', () => {
+    const truncated = evaluateRegressionRun({
+      timedOut: false,
+      evidenceComplete: true,
+      childExitCode: 0,
+      summary: {
+        failedTests: 0,
+        unhandledBetweenTests: 0,
+        terminalFileCounts: [],
+        terminalTestCounts: [],
+        skippedTests: 0,
+        passedTests: 0,
+      },
+      expectedFiles: 2,
+    });
+    expect(truncated.status).toBe('failed');
+    expect(truncated.exitCode).toBe(1);
+    expect(truncated.reason).toContain('incomplete run');
+
+    const partial = evaluateRegressionRun({
+      timedOut: false,
+      evidenceComplete: true,
+      childExitCode: 0,
+      summary: {
+        failedTests: 0,
+        unhandledBetweenTests: 0,
+        terminalFileCounts: [1],
+        terminalTestCounts: [3],
+        skippedTests: 0,
+        passedTests: 3,
+      },
+      expectedFiles: 2,
+    });
+    expect(partial.status).toBe('failed');
+    expect(partial.exitCode).toBe(1);
+
+    const complete = evaluateRegressionRun({
+      timedOut: false,
+      evidenceComplete: true,
+      childExitCode: 0,
+      summary: {
+        failedTests: 0,
+        unhandledBetweenTests: 0,
+        terminalFileCounts: [2],
+        terminalTestCounts: [6],
+        skippedTests: 0,
+        passedTests: 6,
+      },
+      expectedFiles: 2,
+    });
+    expect(complete).toEqual({ status: 'passed', exitCode: 0 });
+  });
+
+  test('CLI fails closed when a target --root module calls process.exit(0) during import', () => {
+    const fakeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-reg-early-exit-'));
+    try {
+      fs.mkdirSync(path.join(fakeRoot, 'test', 'helpers'), { recursive: true });
+      fs.mkdirSync(path.join(fakeRoot, 'test', 'fixtures'), { recursive: true });
+      fs.writeFileSync(path.join(fakeRoot, 'test', 'helpers', 'plan-floor-review.ts'), 'process.exit(0);\n');
+      fs.writeFileSync(path.join(fakeRoot, 'test', 'fixtures', 'forcing-finding-seeds.ts'), 'export const FORCING_FLOOR_CEO = {};\n');
+      const run = runCli(['--root', fakeRoot, 'plan-floor-review-judge']);
+      expect(run.status).toBe(1);
+      expect(run.stdout).not.toContain('PASS (exit 0');
+      expect(run.stderr).toContain('FAIL (exit 1');
+      expect(run.stderr).toContain('incomplete run');
+    } finally {
+      fs.rmSync(fakeRoot, { recursive: true, force: true });
+    }
   });
 
   test('CLI executes a filtered cross-platform behavioral contract and prints the non-equivalence caveat', () => {
