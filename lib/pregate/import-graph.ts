@@ -36,8 +36,8 @@ import { matchesAny } from '../ship-policy';
 import { djangoEdges } from './django';
 import { rustEdges } from './rust';
 
-export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|sh|bash|go|rs|dart)$/;
-export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$/;
+export const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|gjs|gts|py|rb|sh|bash|go|rs|dart)$/;
+export const TEST_FILE_RE = /(?:^|\/)(?:test|tests|spec|__tests__)\/.*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)[^/]*\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|go|rb)$|_spec\.rb$|(?:^|\/)[^/]*\.bats$|(?:^|\/)test\/(?:.*\/)?[^/]*_test\.dart$|(?:^|\/)(?:test|tests)\/.*[^/]-test\.(?:[cm]?[jt]sx?|gjs|gts)$/;
 
 export interface Edge { from: string; via: 'import' | 'literal' | 'convention' | 'declared' | 'generated' | 'framework' }
 export interface Graph {
@@ -66,7 +66,7 @@ const QUOTED = /['"`]((?:\.\.?\/)*[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)['"`]/g;
 // closing quote unconsumed, so a closing quote followed by `.method(` never eats the next literal's quote.
 const DOTFILE = /['"`]((?:\.\.?\/)*\.[A-Za-z0-9_@][A-Za-z0-9_./@()[\]+-]*)(?=['"`])/g;
 const JOIN = /\bjoin\(([^()]*)\)/g;
-const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs'];
+const RESOLVE_EXT = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.gts', '.gjs', '/index.ts', '/index.tsx', '/index.js', '/index.jsx', '/index.mjs', '/index.gts', '/index.gjs'];
 // A statement starts a line or follows `;` or a compound statement's `:`. The module spec is
 // non-empty and starts with a dot or a word character, so no two repetitions can share a dot or a space.
 const PY_IMPORT = /(?:^|[;:])[ \t\f]*(?:from[ \t]+(\.+(?:\w[\w.]*)?|\w[\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))/gm;
@@ -445,6 +445,43 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
+const GLIMMER_EXPR_PREV = /(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\b(?:return|default|yield|await))$/;
+
+/** Replace Glimmer `<template>...</template>` blocks outside strings/comments so Bun's TSX scanner can parse `.gjs`/`.gts` imports. */
+function stripGlimmerTemplates(source: string): string {
+  let out = '';
+  let lastTok = '';
+  for (let i = 0; i < source.length;) {
+    const c = source[i]!;
+    if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; out += source.slice(i, stop); i = stop; continue; }
+    if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; out += source.slice(i, stop); i = stop; continue; }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < source.length && source[j] !== c) j += source[j] === '\\' ? 2 : 1;
+      const stop = Math.min(source.length, j + 1);
+      out += source.slice(i, stop);
+      lastTok = c;
+      i = stop;
+      continue;
+    }
+    if (source.startsWith('<template>', i)) {
+      const close = source.indexOf('</template>', i + 10);
+      const stop = close < 0 ? source.length : close + 11;
+      out += GLIMMER_EXPR_PREV.test(lastTok) ? 'null' : ';';
+      lastTok = ';';
+      i = stop;
+      continue;
+    }
+    out += c;
+    if (!/\s/.test(c)) {
+      if (/[A-Za-z0-9_$]/.test(c)) lastTok = /[A-Za-z0-9_$]$/.test(lastTok) ? lastTok + c : c;
+      else lastTok = (lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?') ? lastTok + c : c;
+    }
+    i++;
+  }
+  return out;
+}
+
 function addEdge(graph: Graph, dependency: string, dependent: string, via: Edge['via']): void {
   if (dependency === dependent) return;
   const list = graph.reverse.get(dependency) ?? [];
@@ -466,12 +503,13 @@ export function referencesIn(files: Set<string>, dirs: Set<string>, rel: string,
     for (const target of targets) out.push({ target, via: 'import' });
     if (targets.length === 0 && unresolved && pathLike(config, spec) && !unresolved.includes(spec)) unresolved.push(spec);
   };
-  if (/\.[cm]?[jt]sx?$/.test(rel)) {
+  if (/\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(rel)) {
+    const scanText = /\.g[jt]s$/.test(rel) ? stripGlimmerTemplates(source) : source;
     let imports: Array<{ path: string }> = [];
-    try { imports = scanner.scanImports(source); } catch { imports = []; }
+    try { imports = scanner.scanImports(scanText); } catch { imports = []; }
     for (const { path: spec } of imports) importOf(spec);
     // The transpiler erases type-only imports; a types module still binds its importers' contracts.
-    for (const m of source.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);
+    for (const m of scanText.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);
   }
   const python = rel.endsWith('.py');
   if (python) for (const mod of pythonImports(rel, source)) for (const t of pythonModuleFiles(files, mod)) out.push({ target: t, via: 'import' });

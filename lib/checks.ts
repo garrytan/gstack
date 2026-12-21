@@ -294,8 +294,8 @@ function packageScripts(root: string): Array<[string, string]> {
 /** With no declared runner pregate picks one from lockfiles, bunfig.toml and test dependencies, so those are what trust covers. */
 function detectedRunnerInputs(root: string): string[] {
   let pkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = {};
-  try { pkg = JSON.parse(read(path.join(root, 'package.json')) ?? '{}'); } catch { /* none */ }
-  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(d => /^(vitest|jest|mocha|ava|@playwright\/test)$/.test(d)).sort();
+  try { const parsed = JSON.parse(read(path.join(root, 'package.json')) ?? '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) pkg = parsed; } catch { /* none */ }
+  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(d => /^(vitest|jest|mocha|ava|@playwright\/test|ember-cli|ember-qunit|ember-mocha)$/.test(d)).sort();
   const markers = ['bun.lock', 'bun.lockb', 'bunfig.toml', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json'].filter(f => fs.existsSync(path.join(root, f)));
   return ['detected', ...markers, ...deps];
 }
