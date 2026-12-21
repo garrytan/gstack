@@ -109,6 +109,7 @@
     "ip-address": "10.7.4",
     "proxy-addr": "2.0.8",
     "qs": "6.16.2",
+    "semver": "^7.8.6",
     "sharp": "0.35.6"
   },
   "patchedDependencies": {
