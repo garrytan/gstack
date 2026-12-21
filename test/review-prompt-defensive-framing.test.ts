@@ -276,11 +276,11 @@ describe('defensive engineering framing across Claude and Codex review prompts',
 
     const crossCutting = read('review/specialists/cross-cutting.md');
     for (const required of [
-      '### 1. Stress-Test the Happy Path',
+      '### 1. Check Concrete Failure Paths on Changed Code',
       '### 2. Find the Silent Failures',
       '### 3. Verify Trust-Boundary Assumptions',
       '### 4. Probe Boundary & Edge Cases',
-      '### 5. Find What the Other Specialists Missed',
+      '### 5. Cross-Category & Integration Boundaries',
       '"fingerprint":"path:line:cross-cutting"',
       '"specialist":"cross-cutting"',
     ]) {

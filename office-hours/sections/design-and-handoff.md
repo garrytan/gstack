@@ -285,7 +285,7 @@ Memo session: skip the spec review below and go straight to showing the memo.
 
 ## Spec Review Loop
 
-Run an adversarial review before presenting the final document to the user.
+Run an independent review before presenting the final document to the user.
 Follow the calling workflow's approval steps.
 The reviewer's saved JSON is the complete verdict. A prose summary is not a second
 finding inventory: the report helper preserves every problem/remedy and counts the

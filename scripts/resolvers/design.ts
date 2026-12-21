@@ -506,7 +506,7 @@ section silently.
 2. Apply core design principles:
    - **Information hierarchy** — what does the user see first, second, third?
    - **Interaction states** — loading, empty, error, success, partial
-   - **Edge case paranoia** — what if the name is 47 chars? Zero results? Network fails?
+   - **Edge cases** — what if the name is 47 chars? Zero results? Network fails?
    - **Subtraction default** — "as little design as possible" (Rams). Every element earns its pixels.
    - **Design for trust** — every interface element builds or erodes user trust.
 
@@ -616,7 +616,7 @@ HARD RULES — first classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, the
 - APP UI: Calm surface hierarchy, dense but readable, utility language, minimal chrome
 - UNIVERSAL: CSS variables for colors, no default font stacks, one job per section, cards earn existence
 
-For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix. Be opinionated. No hedging.`;
+For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix.`;
 
     subagentPrompt = `Read the plan file at [plan-file-path]. You are an independent senior product designer reviewing this plan. You have NOT seen any prior review. Evaluate:
 

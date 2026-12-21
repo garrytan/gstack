@@ -117,7 +117,7 @@ describe('unit contracts: gate outcomes, refusal detection, and docs-only outsid
     const baseT = sectionTexts(ROOT);
     expect(Object.keys(baseT)).toEqual(['specialist', 'framing', 'fixtures', 'redTeam', 'native', 'outside']);
     const docsText = docsOutsideSectionText(ROOT);
-    expect(createHash('sha256').update(docsText).digest('hex')).toBe('6e4901f70e90f0b85814a122487f2842a1ce8aeeded7fb24c2fb7c30d4e0b9d4');
+    expect(createHash('sha256').update(docsText).digest('hex')).toBe('186eb92ac245eb952b2342d82e5399290c1f387a32322c8b24347d0270d7847f');
     const t = sectionTextsWithDocs(ROOT);
     const baseSlots = { diff_base: SHA, diff_file: '/tmp/ov.diff', diff_bytes: '120', diff_sha256: 'b'.repeat(64) };
     const standard = renderBrief('outside-voice', baseSlots, t);
