@@ -15,6 +15,7 @@ import {
   ASK_NOTE,
   MAX_STDIN_BYTES,
   STDIN_TIMEOUT_MS,
+  isUnverifiedClassifierAsk,
   readBoundedStdin,
   stdinReadBudgetMs,
 } from '../hosts/claude/hooks/destructive-guard-hook.ts';
@@ -1390,6 +1391,7 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       ]);
       for (const r of results) {
         expect({ label: r.label, killed: r.killed, code: r.code }).toEqual({ label: r.label, killed: false, code: 0 });
+        // gstack-timing-ok: classifier timeout must fail closed inside the 10s hook budget
         expect(r.ms).toBeLessThan(9_500);
         expectUnattendedDeny(r.stdout, 'unattended', 'timed out');
       }
@@ -1397,4 +1399,107 @@ describe('destructive-guard hook fail-to-ask interactively and fail-closed unatt
       slowFx.cleanup();
     }
   }, 20_000);
+
+  test('single-line non-JSON, truncated JSON, and unrecognized JSON exit-0 stdout from a broken bun shim fail closed on Claude Code and Codex', () => {
+    const input = payload('rm -rf /');
+    const badOutputs = [
+      ['plain warning', 'bun shim warning: runtime unavailable'],
+      ['truncated JSON', '{"hookSpecificOutput":{"permissionDec'],
+      ['unrecognized JSON', '{"foo":"bar"}'],
+      ['whitespace only', '   '],
+    ] as const;
+
+    for (const [label, line] of badOutputs) {
+      const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-badout-bun-'));
+      try {
+        const fakeBun = path.join(fakeBin, 'bun');
+        const sq = line.replace(/'/g, "'\\''");
+        fs.writeFileSync(fakeBun, `#!/usr/bin/env bash\nprintf '%s\\n' '${sq}'\nexit 0\n`, { mode: 0o755 });
+        const fakePath = fakeBin + path.delimiter + (process.env.PATH ?? '');
+
+        for (const [kind, modeEnv] of [
+          ['unattended', { GSTACK_SESSION_KIND: 'unattended' }],
+          ['headless', { GSTACK_HEADLESS: '1' }],
+          ['spawned', { GSTACK_SESSION_KIND: 'spawned' }],
+        ] as const) {
+          const claudeUnatt = run(SHIM, input, { PATH: fakePath, ...modeEnv });
+          expect(claudeUnatt.code, `${label} ${kind}`).toBe(0);
+          expectUnattendedDeny(claudeUnatt.stdout, kind, 'failed to start');
+
+          const codexUnatt = run(CODEX_SHIM, input, { PATH: fakePath, ...modeEnv });
+          expect(codexUnatt.code, `${label} ${kind}`).toBe(0);
+          expectUnattendedDeny(codexUnatt.stdout, kind, 'failed to start');
+        }
+
+        const claudeInter = run(SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'interactive' });
+        expect(claudeInter.code, label).toBe(0);
+        expect(JSON.parse(claudeInter.stdout).hookSpecificOutput.permissionDecision).toBe('ask');
+
+        const codexInter = run(CODEX_SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'interactive' });
+        expect(codexInter.code, label).toBe(0);
+        expect(JSON.parse(codexInter.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+        expect(JSON.parse(codexInter.stdout).hookSpecificOutput.permissionDecisionReason).toContain('Codex hooks cannot ask');
+
+        expect(run(SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'unattended', GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout, label).toBe('');
+        expect(run(CODEX_SHIM, input, { PATH: fakePath, GSTACK_SESSION_KIND: 'unattended', GSTACK_DESTRUCTIVE_GUARD: 'off' }).stdout, label).toBe('');
+      } finally {
+        fs.rmSync(fakeBin, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('direct TS hook invocation fails closed unattended when no JSON parser or tr is on PATH', () => {
+    const claudeTs = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook.ts');
+    const codexTs = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook.ts');
+    const input = payload('rm -rf /');
+
+    for (const includeTr of [true, false]) {
+      const minBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-minpath-'));
+      try {
+        const tools = includeTr ? ['bash', 'sh', 'cat', 'tr', 'grep', 'sed', 'awk', 'head'] : ['bash', 'sh', 'cat', 'grep', 'sed', 'awk', 'head'];
+        for (const tool of tools) {
+          const found = Bun.which(tool);
+          if (found) fs.symlinkSync(found, path.join(minBin, tool));
+        }
+        const env: NodeJS.ProcessEnv = {
+          HOME: state,
+          GSTACK_STATE_ROOT: state,
+          PATH: minBin,
+          GSTACK_SESSION_KIND: 'unattended',
+        };
+        for (const [label, script] of [['claude', claudeTs], ['codex', codexTs]] as const) {
+          const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', script], {
+            input,
+            encoding: 'utf8',
+            env,
+            timeout: 15_000,
+          });
+          expect(r.status, `${label} includeTr=${includeTr} stderr=${r.stderr}`).toBe(0);
+          expectUnattendedDeny(r.stdout.trim(), 'unattended');
+        }
+      } finally {
+        fs.rmSync(minBin, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test('isUnverifiedClassifierAsk stays pinned to check-careful.sh unverified asks (bracketed, bracket-stripped, and blank)', () => {
+    const checkSrc = fs.readFileSync(CHECK, 'utf8');
+    const expectedPhrases = [
+      'Hook helpers unavailable',
+      'Could not parse the tool payload',
+      'The destructive-command check failed on this command',
+      'This command writes to more than 64 folders under disk-like names',
+    ];
+    for (const phrase of expectedPhrases) {
+      expect(checkSrc).toContain(`[careful] ${phrase}`);
+      expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `[careful] ${phrase}.` } })).toBe(true);
+      expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `careful ${phrase}.` } })).toBe(true);
+    }
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '' } })).toBe(true);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '   ' } })).toBe(true);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } })).toBe(true);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: '[careful] Recursive delete of non-temp directory.' } })).toBe(false);
+    expect(isUnverifiedClassifierAsk({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '' } })).toBe(false);
+  });
 });

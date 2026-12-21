@@ -51,7 +51,7 @@ const STDIN_POST_RESERVE_MS = 2500;
 const SESSION_KIND_MAX_MS = 2000;
 const SESSION_KIND_MIN_MS = 400;
 const NON_INTERACTIVE_KINDS = new Set(['headless', 'unattended', 'spawned']);
-const UNVERIFIED_CLASSIFIER_ASK_RE = /^\[careful\] (?:Hook helpers unavailable\b|Could not parse the tool payload\b|The destructive-command check failed on this command\b|This command writes to more than 64 folders under disk-like names\b)/;
+const UNVERIFIED_CLASSIFIER_ASK_RE = /^(?:\[careful\]|careful) (?:Hook helpers unavailable\b|Could not parse the tool payload\b|The destructive-command check failed on this command\b|This command writes to more than 64 folders under disk-like names\b)/;
 
 export type CarefulDecision = {
   hookSpecificOutput?: {
@@ -76,7 +76,9 @@ export function unattendedGuardUnavailableNote(kind: string): string {
 
 export function isUnverifiedClassifierAsk(decision: CarefulDecision): boolean {
   const o = decision.hookSpecificOutput;
-  return o?.permissionDecision === 'ask' && UNVERIFIED_CLASSIFIER_ASK_RE.test(o.permissionDecisionReason ?? '');
+  if (o?.permissionDecision !== 'ask') return false;
+  const reason = (o.permissionDecisionReason ?? '').trim();
+  return !reason || UNVERIFIED_CLASSIFIER_ASK_RE.test(reason);
 }
 
 export function failToAskDecision(detail?: string): { decision: CarefulDecision; guardUnavailable: true } {

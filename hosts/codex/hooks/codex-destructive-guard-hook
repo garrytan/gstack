@@ -105,5 +105,7 @@ _out="${_out%$'\r'}"
 case "$_out" in
   ""|*$'\n'*) _gstack_codex_guard_fail_closed ;;
   "GSTACK_GUARD_OFF"|"{}") exit 0 ;;
-  *) printf '%s\n' "$_out"; exit 0 ;;
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"'*'"}}'|'{"systemMessage":"'*'"}')
+    printf '%s\n' "$_out"; exit 0 ;;
+  *) _gstack_codex_guard_fail_closed ;;
 esac
