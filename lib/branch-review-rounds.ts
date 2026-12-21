@@ -22,7 +22,7 @@ import { gateKey, readGateDispositions, type GateDisposition } from './gate-disp
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
-import { classifyFindingState, findingBlocks, findingId, isGateFinding, resolveAuthoritativeRowFindings } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, isGateFinding, isUncertifiableBlocker, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
@@ -573,9 +573,13 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       if (!resolvedScalar.ok || resolvedScalar.findings.length > 0) scalarUnlocatedBlocking = true;
     }
     const open = rowOpenBlockers(effectiveRow, outsideDiff);
+    let hasUncertifiableBlocker = false;
     for (const f of Array.isArray(effectiveRow.findings) ? effectiveRow.findings : []) {
-      if (!f || typeof f !== 'object' || !isGateFinding(f)) continue;
+      if (!f || typeof f !== 'object') continue;
+      const reopenedOrContradictory = isUncertifiableBlocker(f);
+      if (!isGateFinding(f) && !reopenedOrContradictory) continue;
       if (classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen) {
+        if (reopenedOrContradictory) hasUncertifiableBlocker = true;
         const fid = findingId(f);
         if (fid) gateBlockerIds.add(fid);
       }
@@ -607,6 +611,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       && row.completed === true
       && baseStatus !== 'stopped'
       && !hasUnlocatedBlocking
+      && !hasUncertifiableBlocker
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
       && !isChangedStart
@@ -728,7 +733,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           if (target.status !== 'stopped' || promotableFoldIdx.has(coveredIdx)) target.status = 'issues_found';
           target.unlocated_blocking = true;
         }
-        if (hasUnlocatedBlocking || row.completed === false) {
+        if (hasUnlocatedBlocking || hasUncertifiableBlocker || row.completed === false) {
           delete target.ruled_certifiable;
           delete target.non_blocking_open;
         } else if (target.blocking_open.length > 0) {
@@ -4865,9 +4870,12 @@ export function foldAuthoritativeReviewLogBlockers(
       const st = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       if (!st.isOpen) continue;
       const fid = findingId(f);
-      if (st.hasGate) {
+      const reopenedOrContradictory = isUncertifiableBlocker(f);
+      if (st.hasGate && !reopenedOrContradictory) {
         const byRowDisp = Boolean(typeof f.disposition === 'string' && rowGateDisps.includes(f.disposition) && (f.action === 'kept' || f.action === 'restored'));
         if (byRowDisp) continue;
+        if (fid) gateIds.add(fid);
+      } else if (st.hasGate || isGateFinding(f) || reopenedOrContradictory) {
         if (fid) gateIds.add(fid);
       }
       if (fid) openIds.push(fid);

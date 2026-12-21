@@ -16,7 +16,7 @@ import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
-  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isGateFinding, isOpenFinding,
+  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isGateFinding, isOpenFinding, isUncertifiableBlocker,
   hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
@@ -721,7 +721,7 @@ export function readShipReviewRows(
         mergedVoiceBlockers.set(cov.key, set);
       }
       for (const vf of Array.isArray(vEff.row.findings) ? vEff.row.findings : []) {
-        if (!vf || typeof vf !== 'object' || !isGateFinding(vf) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        if (!vf || typeof vf !== 'object' || !(isGateFinding(vf) || isUncertifiableBlocker(vf)) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
         const fid = findingId(vf);
         if (fid && !closedInReview.has(fid)) {
           const gset = mergedVoiceGateBlockers.get(cov.key) ?? new Set<string>();
@@ -858,7 +858,7 @@ export function readVoiceOpenBlockersAt(
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
     if (gateOut && Array.isArray(eff.row.findings)) {
       for (const vf of eff.row.findings) {
-        if (!vf || typeof vf !== 'object' || !isGateFinding(vf) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        if (!vf || typeof vf !== 'object' || !(isGateFinding(vf) || isUncertifiableBlocker(vf)) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
         const fid = findingId(vf);
         if (fid) gateOut.add(fid);
       }
