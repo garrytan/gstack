@@ -1088,13 +1088,19 @@ type ReadOnlyReviewAuthResult =
   | { ok: true; auth: ReadOnlyReviewAuth }
   | { ok: false; refusalReason?: string; suppressHint?: boolean };
 
+function persistedCheckBranches(summary: BranchRoundSummary): string[] {
+  return [...new Set([
+    summary.branch,
+    ...(summary.task_continuity?.predecessor_branch ? [summary.task_continuity.predecessor_branch] : []),
+    ...(summary.carried_lineage_logs ?? []).map(p => p.branch),
+  ])];
+}
+
 function checkPersistedConvergenceRefusal(env: Env, summary: BranchRoundSummary): string | null {
   if (summary.task_continuity?.carried_history?.persisted_convergence_rollback === true) {
     return 'convergence rollback is active (persisted_rollback_active)';
   }
-  const checkBranches = summary.task_continuity?.predecessor_branch && summary.task_continuity.predecessor_branch !== summary.branch
-    ? [summary.branch, summary.task_continuity.predecessor_branch]
-    : [summary.branch];
+  const checkBranches = persistedCheckBranches(summary);
   for (const checkBranch of checkBranches) {
     const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
     if (persisted.active) {
@@ -1113,9 +1119,7 @@ function checkPersistedConvergenceRefusal(env: Env, summary: BranchRoundSummary)
 }
 
 function hasPersistedPriorStopLock(env: Env, summary: BranchRoundSummary): boolean {
-  const checkBranches = summary.task_continuity?.predecessor_branch && summary.task_continuity.predecessor_branch !== summary.branch
-    ? [summary.branch, summary.task_continuity.predecessor_branch]
-    : [summary.branch];
+  const checkBranches = persistedCheckBranches(summary);
   for (const checkBranch of checkBranches) {
     const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
     if (persisted.state) {
@@ -2612,6 +2616,12 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines, liveShipHoldRefusal: true };
   }
 
+  if (hasPersistedPriorStopLock(env, summary)) {
+    const why = 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)';
+    const lines = formatCapEscalation(summary, why, env);
+    return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+  }
+
   const manifestFile = opts.manifestPath ?? (opts.out && fs.existsSync(path.join(opts.out, 'pass-manifest.json')) ? path.join(opts.out, 'pass-manifest.json') : undefined);
   const meta = readManifestMeta(manifestFile);
   if (meta && manifestFile) return checkManifestGate(cwd, env, summary, ledger, manifestFile, meta, opts, retryable);
@@ -2638,13 +2648,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   const hardExternalStop = isExternalStopLocked(summary, ledger, opts, true, env);
   const hardLocalStop = summary.stops.findLast(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env));
-  const hardPersistedStop = hasPersistedPriorStopLock(env, summary);
-  if (hardExternalStop || hardLocalStop || hardPersistedStop) {
+  if (hardExternalStop || hardLocalStop) {
     const why = hardExternalStop
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
-      : hardLocalStop
-        ? `prior permanent stop lock (${hardLocalStop.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`
-        : 'permanent persisted convergence stop lock (prior_r171_stop_locked; stop_retroactive_unlock_forbidden)';
+      : `prior permanent stop lock (${hardLocalStop!.reason}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`;
     const lines = formatCapEscalation(summary, why, env);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }
@@ -3104,17 +3111,22 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !opts.voicesOnly
   ) {
     const convPredBranch = summary.task_continuity?.predecessor_branch ?? undefined;
-    const convFloorRec = postConvergenceNewHead ? fixRecords.at(-1) : undefined;
+    const convFloorRec = postConvergenceNewHead
+      ? (fixRecords.filter(r =>
+          r.round_kind === 'full'
+          && !isStandaloneVoiceRow(r)
+          && !r.fix_range
+          && !r.read_only
+          && ((r.status === 'clean' && !r.unlocated_blocking && r.blocking_open.length === 0) || isTailRoundRuled(r)),
+        ).at(-1) ?? fixRecords.find(r => !isStandaloneVoiceRow(r) && !r.fix_range && !r.read_only))
+      : undefined;
     const convFloorMs = convFloorRec ? Date.parse(convFloorRec.completed_at ?? convFloorRec.started_at ?? '') : NaN;
     const convRoRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, {
       ...(convFloorRec && SHA40.test(convFloorRec.head) ? { floorHead: convFloorRec.head } : {}),
       ...(Number.isFinite(convFloorMs) ? { floorCompletedMs: convFloorMs } : {}),
       predecessorBranch: convPredBranch,
     });
-    const convExplicitApproval = convRoRej.rejectedSinceFloor && !convRoRej.rejectedAtHead && !convRoRej.storeError
-      ? readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head)
-      : null;
-    if (convRoRej.storeError || convRoRej.rejectedAtHead || (postConvergenceNewHead && convRoRej.rejectedSinceFloor && !convExplicitApproval)) {
+    if (convRoRej.storeError || convRoRej.rejectedAtHead || (postConvergenceNewHead && convRoRej.rejectedSinceFloor)) {
       const why = convRoRej.storeError
         ? `approval store unreadable or malformed (${convRoRej.storeError})`
         : convRoRej.rejectedAtHead
