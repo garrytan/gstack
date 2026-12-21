@@ -976,6 +976,7 @@ function checkReadOnlyReviewRejection(
     if (!hasApprovalsSource(stateRoot, slug, b, env)) continue;
     const loc = locateWithEnvSlug(cwd, b, env);
     if ('code' in loc) return { rejectedAtHead: false, rejectedSinceFloor: false, storeError: loc.message };
+    // diff-guard-ok: bounded 1-2 branch approval mirror probe (current + optional predecessor)
     const capyMirrors = probeCapyDriveApprovalMirrors(cwd, env, loc.slug || slug, b);
     if ('error' in capyMirrors) return { rejectedAtHead: false, rejectedSinceFloor: false, storeError: capyMirrors.error };
     const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file, ...capyMirrors.files].filter((f): f is string => Boolean(f)))];
@@ -1137,9 +1138,9 @@ function evaluateReadOnlyReviewAuth(
     if (hasAnyReadOnlyRound) return { ok: false };
   }
   const carriedIds = new Set(summary.carried_record_ids ?? []);
-  const authFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range);
-  if (authFixRecs.length !== summary.rounds) return { ok: false };
-  const localFixRecs = authFixRecs.filter(r => !carriedIds.has(r.id));
+  const nonReadOnlyAuthCount = authRecs.filter(r => !r.read_only).length;
+  if (summary.rounds > nonReadOnlyAuthCount) return { ok: false };
+  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range && !carriedIds.has(r.id));
   if (localFixRecs.length === 0) return { ok: false };
   const latestLocalFix = localFixRecs.at(-1)!;
   const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;

@@ -1337,6 +1337,18 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(mixedPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     expect(mixedPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
 
+    // 4b. Unmatched standalone voice (log_skill) or fix_range row on a verified branch does NOT falsely refuse self-verify
+    const fxVoiceRec = buildTwoRoundBranch('ro-unmatched-voice-row');
+    const stVoice = runBin('gstack-review-log', ['--start', 'codex-review'], fxVoiceRec.repo, fxVoiceRec.env);
+    expect(stVoice.status).toBe(0);
+    expect(runBin('gstack-review-log', ['--finish', stVoice.stdout, JSON.stringify({
+      skill: 'codex-review', via: 'ship', review_scope: 'frozen', completed: true, converged: true,
+      pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [],
+    })], fxVoiceRec.repo, fxVoiceRec.env).status).toBe(0);
+    const voiceRecPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxVoiceRec.repo, fxVoiceRec.env);
+    expect(voiceRecPlan.status).toBe(0);
+    expect(voiceRecPlan.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxVoiceRec.h3.head.slice(0, 12)}`);
+
     // 5. Finite pre-floor timestamp rejection on H1 (< floorCompletedMs) does NOT block H3; strictly-later valid approval clears H3 and H2 rejections
     const fxTs = buildTwoRoundBranch('ro-finite-prefloor-and-clear');
     expect(runBin('gstack-approvals', [
