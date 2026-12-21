@@ -1012,4 +1012,361 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       }
     }
   }, 30_000);
+
+  test('17. prior Pass-1 fix-completion row (review_binding.state=changed, timestamp < token.started_at) does not block aborting a later zero-reader orphan start', () => {
+    // 1. Live CLI end-to-end: Pass-1 starts on c3, fixes commit c4, logs state="changed" row on c4;
+    //    later orphan start on c4 aborts cleanly and clears AMBIGUOUS_REVIEW_START.
+    {
+      const f = makeFixture('feat/prior-changed-same-head', 'empty');
+      const pass1Tok = f.startToken('review');
+      const c4 = f.commit(4, 'pass-1 fixes');
+      const fin = f.runBin(REVIEW_LOG, [
+        '--finish', pass1Tok,
+        JSON.stringify({
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean',
+          issues_found: 0, critical: 0, informational: 0,
+          completed: true, converged: false, commit: c4.head.slice(0, 7),
+        }),
+      ]);
+      expect(fin.code, fin.err).toBe(0);
+      const loggedRows = fs.readFileSync(f.reviewLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      expect(loggedRows).toHaveLength(1);
+      expect(loggedRows[0].commit_full).toBe(c4.head);
+      expect(loggedRows[0].review_binding).toMatchObject({
+        state: 'changed',
+        start_wtree: f.c3.tree,
+        end_wtree: c4.tree,
+      });
+
+      // Take a later zero-reader orphan start token on c4 (ensure strictly later ms than logged row).
+      const orphanTok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${orphanTok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      if (Date.parse(sd.started_at) <= Date.parse(loggedRows[0].timestamp)) {
+        sd.started_at = new Date(Date.parse(loggedRows[0].timestamp) + 2_000).toISOString();
+        fs.writeFileSync(sf, JSON.stringify(sd));
+      }
+
+      const blockedGate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', pass: 1, last: 'full' });
+      expect(blockedGate?.allowed).toBe(false);
+      expect(blockedGate?.reason).toContain('AMBIGUOUS_REVIEW_START');
+
+      const ab = f.runBin(REVIEW_LOG, ['--abort-start', orphanTok, '--reason', 'orphan after prior changed row']);
+      expect(ab.code, ab.err).toBe(0);
+      expect(ab.out).toContain(`REVIEW_START_ABORTED: token=${orphanTok}`);
+      expect(ab.out).toContain('readers=0');
+      expect(fs.existsSync(sf)).toBe(false);
+
+      const summaryAfter = readBranchRoundSummary(f.repo, f.env);
+      expect(summaryAfter?.unconsumed_starts).toEqual([]);
+      const unblockedGate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', pass: 1, last: 'full' });
+      expect(unblockedGate?.allowed).toBe(true);
+    }
+
+    // 2. Advancing to later commit c5 after a prior changed row + orphan start on c4 neither deadlocks
+    //    plan/dispatch on c5 nor blocks explicit --abort-start of the c4 orphan from c5.
+    {
+      const f = makeFixture('feat/prior-changed-later-head', 'empty');
+      const pass1Tok = f.startToken('review');
+      const c4 = f.commit(4, 'pass-1 fixes');
+      const fin = f.runBin(REVIEW_LOG, [
+        '--finish', pass1Tok,
+        JSON.stringify({
+          skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', status: 'clean',
+          issues_found: 0, critical: 0, informational: 0,
+          completed: true, converged: false, commit: c4.head.slice(0, 7),
+        }),
+      ]);
+      expect(fin.code, fin.err).toBe(0);
+      const loggedRow = JSON.parse(fs.readFileSync(f.reviewLog, 'utf8').trim());
+
+      const orphanTok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${orphanTok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      if (Date.parse(sd.started_at) <= Date.parse(loggedRow.timestamp)) {
+        sd.started_at = new Date(Date.parse(loggedRow.timestamp) + 2_000).toISOString();
+        fs.writeFileSync(sf, JSON.stringify(sd));
+      }
+
+      f.commit(5, 'follow-up commit');
+
+      const summaryOnC5 = readBranchRoundSummary(f.repo, f.env);
+      expect(summaryOnC5?.unconsumed_starts).toEqual([]);
+      const gateOnC5 = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', pass: 1, last: 'full' });
+      expect(gateOnC5?.allowed).toBe(true);
+
+      const abOnC5 = f.runBin(REVIEW_LOG, ['--abort-start', orphanTok, '--reason', 'stale ancestor orphan after prior changed row']);
+      expect(abOnC5.code, abOnC5.err).toBe(0);
+      expect(abOnC5.out).toContain(`aborted_head=${c4.head.slice(0, 12)}`);
+      expect(fs.existsSync(sf)).toBe(false);
+    }
+
+    // 3. Explicit numeric timezone offset strictly earlier than token.started_at also succeeds.
+    {
+      const f = makeFixture('feat/prior-changed-tz', 'empty');
+      const tok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T05:35:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+      fs.writeFileSync(f.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+        timestamp: '2026-12-20T21:32:52-08:00',
+        commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+        review_binding: {
+          state: 'changed',
+          start_wtree: f.c2.tree,
+          end_wtree: f.c3.tree,
+          started_at: '2026-12-20T21:20:00-08:00',
+        },
+      }) + '\n');
+      const res = abortZeroReaderReviewStart(f.repo, f.env, { token: tok, reason: 'tz offset prior changed' });
+      expect(res.ok, res.error).toBe(true);
+      expect(fs.existsSync(sf)).toBe(false);
+    }
+  }, 45_000);
+
+  test('18. fail-closed negative controls: same/later/malformed timestamps, non-changed bindings, matching start_wtree/token, and unpinned rows refuse with ABORT_START_REFUSED', () => {
+    const tokenStartedAt = '2026-12-21T05:35:00.000Z';
+    const cases: Array<{ name: string; buildRow: (f: Fixture, tok: string) => Record<string, unknown>; tokenStartedOverride?: string }> = [
+      {
+        name: 'equal timestamp (Z)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: tokenStartedAt, commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'equal timestamp via numeric offset (-08:00)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-20T21:35:00-08:00', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-20T21:20:00-08:00' },
+        }),
+      },
+      {
+        name: 'later timestamp after token.started_at',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:35:01.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'review_binding.started_at at/after token.started_at with backdated row.timestamp',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:30:00.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:35:00.000Z' },
+        }),
+      },
+      {
+        name: 'inverted timestamps (row.timestamp < review_binding.started_at < token.started_at)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:19:00.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'missing row.timestamp',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'unparseable row.timestamp',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: 'not-a-timestamp', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'timezone-less row.timestamp',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'calendar-rollover row.timestamp (Feb 31)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-02-31T05:32:52Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-02-20T05:20:00Z' },
+        }),
+      },
+      {
+        name: 'missing review_binding.started_at',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree },
+        }),
+      },
+      {
+        name: 'unparseable review_binding.started_at',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: 'garbage' },
+        }),
+      },
+      {
+        name: 'malformed token.started_at',
+        tokenStartedOverride: 'not-an-iso-timestamp',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'review_binding.state === verified (prior timestamp still refuses)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: true,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'verified', start_wtree: f.c3.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'review_binding.state === incomplete (prior timestamp still refuses)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'issues_found', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'incomplete', start_wtree: f.c3.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row whose start_wtree matches HEAD tree',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c3.tree, end_wtree: f.c2.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row with start_wtree === end_wtree (invalid changed binding)',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c2.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row with missing start_wtree',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row with malformed start_wtree',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: 'not-a-sha', end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row citing matching review_token',
+        buildRow: (f, tok) => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          review_token: tok,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row citing matching review_binding.start_token',
+        buildRow: (f, tok) => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z', start_token: tok.toUpperCase() },
+        }),
+      },
+      {
+        name: 'unpinned changed row without commit_full/commit',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', tree: f.c3.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+      {
+        name: 'changed row with mismatched tree on HEAD',
+        buildRow: f => ({
+          skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+          timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c1.tree,
+          review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+        }),
+      },
+    ];
+
+    const f = makeFixture('feat/prior-changed-negatives', 'empty');
+    const tok = f.startToken('review');
+    const sf = path.join(f.startsDir, `${tok}.json`);
+    const baseStart = JSON.parse(fs.readFileSync(sf, 'utf8'));
+
+    for (const tc of cases) {
+      fs.writeFileSync(sf, JSON.stringify({ ...baseStart, started_at: tc.tokenStartedOverride ?? tokenStartedAt }));
+      fs.writeFileSync(f.reviewLog, JSON.stringify(tc.buildRow(f, tok)) + '\n');
+      const res = abortZeroReaderReviewStart(f.repo, f.env, { token: tok, reason: tc.name });
+      expect(res.ok, tc.name).toBe(false);
+      expect(res.error, tc.name).toContain('ABORT_START_REFUSED:');
+      expect(fs.existsSync(sf), tc.name).toBe(true);
+    }
+
+    // Mixed review log: a valid prior changed row followed by a real verified row on HEAD MUST still refuse.
+    {
+      fs.writeFileSync(sf, JSON.stringify({ ...baseStart, started_at: tokenStartedAt }));
+      const priorChanged = {
+        skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+        timestamp: '2026-12-21T05:32:52.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+        review_binding: { state: 'changed', start_wtree: f.c2.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:20:00.000Z' },
+      };
+      const verifiedRow = {
+        skill: 'review', via: 'ship', status: 'clean', completed: true, converged: true,
+        timestamp: '2026-12-21T05:33:10.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+        review_binding: { state: 'verified', start_wtree: f.c3.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T05:33:00.000Z' },
+      };
+      fs.writeFileSync(f.reviewLog, JSON.stringify(priorChanged) + '\n' + JSON.stringify(verifiedRow) + '\n');
+      const mixedRes = abortZeroReaderReviewStart(f.repo, f.env, { token: tok, reason: 'mixed log should refuse' });
+      expect(mixedRes.ok).toBe(false);
+      expect(mixedRes.error).toContain('ABORT_START_REFUSED:');
+      expect(fs.existsSync(sf)).toBe(true);
+    }
+
+    // Cross-commit negative control: a review that started on c3.tree and finished as state="changed" on c4
+    // at/after tok.started_at MUST refuse aborting tok from c4 and keep tok unconsumed on c4.
+    {
+      const f2 = makeFixture('feat/cross-commit-start-wtree', 'empty');
+      const tokC3 = f2.startToken('review');
+      const sfC3 = path.join(f2.startsDir, `${tokC3}.json`);
+      const sdC3 = JSON.parse(fs.readFileSync(sfC3, 'utf8'));
+      sdC3.started_at = tokenStartedAt;
+      fs.writeFileSync(sfC3, JSON.stringify(sdC3));
+
+      const c4 = f2.commit(4, 'moved after c3 review');
+      fs.writeFileSync(f2.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', status: 'clean', completed: true, converged: false,
+        timestamp: '2026-12-21T05:36:00.000Z',
+        commit: c4.head.slice(0, 7), commit_full: c4.head, tree: c4.tree,
+        review_binding: { state: 'changed', start_wtree: f2.c3.tree, end_wtree: c4.tree, started_at: '2026-12-21T05:35:10.000Z' },
+      }) + '\n');
+
+      const summaryC4 = readBranchRoundSummary(f2.repo, f2.env);
+      expect(summaryC4?.unconsumed_starts.map(s => s.token)).toEqual([tokC3]);
+      const resC4 = abortZeroReaderReviewStart(f2.repo, f2.env, { token: tokC3, reason: 'should refuse cross-commit start_wtree' });
+      expect(resC4.ok).toBe(false);
+      expect(resC4.error).toContain('ABORT_START_REFUSED:');
+      expect(fs.existsSync(sfC3)).toBe(true);
+    }
+  }, 45_000);
 });

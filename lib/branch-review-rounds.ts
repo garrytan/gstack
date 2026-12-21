@@ -528,6 +528,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }));
   const origWtree = baseRecords.map(r => r.wtree);
   const matchedIdx = new Set<number>();
+  const promotableFoldIdx = new Set<number>();
+  const ownIssuesIdx = new Set<number>(baseRecords.flatMap((r, i) => (r.status === 'issues_found' ? [i] : [])));
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
   for (const r of baseRecords) if (r.source === 'dispatch') {
     const pfx = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
@@ -579,11 +581,26 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       ? rawVoiceOpen.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x !== '?::')
       : [];
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
-    const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || (row as Record<string | symbol, unknown>)[VOICE_UNLOCATED_BLOCKING_SYM] === true;
+    const hasOwnUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff);
+    const hasVoiceUnlocatedBlocking = (row as Record<string | symbol, unknown>)[VOICE_UNLOCATED_BLOCKING_SYM] === true;
+    const hasUnlocatedBlocking = hasOwnUnlocatedBlocking || hasVoiceUnlocatedBlocking;
     const isFixRangeRow = row.scope === 'fix-range' || row.review_scope === 'fix-range' || bindingState === 'fix-range';
-    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
+    const rawRowStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+    const canPromoteFoldedVoiceBlocker = !isFixRangeRow
+      && !isVoiceRow
+      && row.completed === true
+      && (rawRowStatus === 'clean' || rawRowStatus === 'passed' || rawRowStatus === 'issues_found' || rawRowStatus === 'issues_open')
+      && bindingState === 'changed'
+      && !!startWtree && startWtree !== wtree;
+    const baseStatus = hasOwnUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
+    const rowHasOwnIssues = baseStatus === 'issues_found';
+    const status = baseStatus === 'stopped' && canPromoteFoldedVoiceBlocker && (mergedOpen.length > 0 || hasVoiceUnlocatedBlocking)
+      ? 'issues_found'
+      : (baseStatus === 'clean' && hasVoiceUnlocatedBlocking ? 'issues_found' : baseStatus);
     const rowRuledCertifiable = !isFixRangeRow
       && row.completed === true
+      && baseStatus !== 'stopped'
+      && !hasUnlocatedBlocking
       && (bindingState === 'verified' || bindingState === 'incomplete')
       && branchBindingOk
       && !isChangedStart
@@ -644,6 +661,10 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
 
     if (match >= 0) {
       matchedIdx.add(match);
+      if (canPromoteFoldedVoiceBlocker) promotableFoldIdx.add(match);
+      else promotableFoldIdx.delete(match);
+      if (rowHasOwnIssues) ownIssuesIdx.add(match);
+      else ownIssuesIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
       target.blocking_open = mergedOpen;
@@ -652,7 +673,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       if (rowRuledCertifiable) target.ruled_certifiable = true;
       else delete target.ruled_certifiable;
       target.completed_at = rowAt;
-      target.wtree = wtree;
+      target.wtree = isChangedStart && startWtree && wtree === target.tree ? startWtree : wtree;
       if (!target.base_sha && typeof row.base_sha === 'string' && SHA40.test(row.base_sha)) target.base_sha = row.base_sha.toLowerCase();
       Object.assign(target, extractRoundProvenance(row));
       if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
@@ -688,9 +709,12 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         : -1;
       if (coveredIdx >= 0) {
         const target = baseRecords[coveredIdx]!;
-        if (mergedOpen.length) target.blocking_open = [...new Set([...target.blocking_open, ...mergedOpen])];
+        if (mergedOpen.length) {
+          target.blocking_open = [...new Set([...target.blocking_open, ...mergedOpen])];
+          if (target.status === 'stopped' && promotableFoldIdx.has(coveredIdx)) target.status = 'issues_found';
+        }
         if (hasUnlocatedBlocking) {
-          target.status = 'issues_found';
+          if (target.status !== 'stopped' || promotableFoldIdx.has(coveredIdx)) target.status = 'issues_found';
           target.unlocated_blocking = true;
         }
         if (hasUnlocatedBlocking || row.completed === false) delete target.ruled_certifiable;
@@ -699,13 +723,21 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         const target = baseRecords[dupPassIdx]!;
         const unionOpen = [...new Set([...target.blocking_open, ...mergedOpen])];
         const unionUnlocated = Boolean(target.unlocated_blocking || hasUnlocatedBlocking);
-        target.status = unionOpen.length > 0 || unionUnlocated || target.status === 'issues_found' ? 'issues_found' : status;
+        const dupCanPromote = canPromoteFoldedVoiceBlocker;
+        const hasOwnIssues = ownIssuesIdx.has(dupPassIdx) || rowHasOwnIssues;
+        if (hasOwnIssues) ownIssuesIdx.add(dupPassIdx);
+        if (dupCanPromote) promotableFoldIdx.add(dupPassIdx);
+        else promotableFoldIdx.delete(dupPassIdx);
+        target.status = hasOwnIssues
+          || ((dupCanPromote || baseStatus === 'clean') && (unionOpen.length > 0 || unionUnlocated))
+          ? 'issues_found'
+          : baseStatus;
         target.blocking_open = unionOpen;
         if (unionUnlocated) target.unlocated_blocking = true;
-        if (rowRuledCertifiable) target.ruled_certifiable = true;
+        if (rowRuledCertifiable && !unionUnlocated) target.ruled_certifiable = true;
         else delete target.ruled_certifiable;
         target.completed_at = rowAt;
-        target.wtree = wtree;
+        target.wtree = isChangedStart && startWtree && wtree === target.tree ? startWtree : wtree;
         if (!target.base_sha && typeof row.base_sha === 'string' && SHA40.test(row.base_sha)) target.base_sha = row.base_sha.toLowerCase();
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else {
@@ -718,7 +750,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           pass_id: passTag ?? (typeof row.skill === 'string' && row.skill !== 'review' ? row.skill : undefined),
           head: commitFull,
           tree,
-          wtree,
+          wtree: isChangedStart && startWtree && wtree === tree ? startWtree : wtree,
           ...(typeof row.merge_base === 'string' && SHA40.test(row.merge_base) ? { merge_base: row.merge_base.toLowerCase() } : {}),
           ...(typeof row.base_sha === 'string' && SHA40.test(row.base_sha) ? { base_sha: row.base_sha.toLowerCase() } : {}),
           started_at: typeof row.review_binding?.started_at === 'string' ? row.review_binding.started_at : rowAt,
@@ -730,7 +762,11 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ...extractRoundProvenance(row),
           evidence_paths: [reviewLogPath],
         });
-        matchedIdx.add(baseRecords.length - 1);
+        const pushedIdx = baseRecords.length - 1;
+        origWtree.push(isChangedStart && startWtree ? startWtree : wtree);
+        matchedIdx.add(pushedIdx);
+        if (canPromoteFoldedVoiceBlocker) promotableFoldIdx.add(pushedIdx);
+        if (rowHasOwnIssues) ownIssuesIdx.add(pushedIdx);
       }
     }
   }
@@ -1417,8 +1453,9 @@ export function readBranchRoundSummary(
         ? [...blockerCandidates].filter(b => !isFindingClosed(cwd, targetHead, b, getRuled(), getGated(), gateBlockerIds)).sort()
         : [...blockerCandidates].sort())
     : [];
-  const isStaleZeroReaderStart = (start: { token: string; skill: string; head: string; tree: string; wtree: string }): boolean => {
+  const isStaleZeroReaderStart = (start: { token: string; skill: string; head: string; tree: string; wtree: string; started_at: string }): boolean => {
     if (!ABORTABLE_START_SKILLS.has(start.skill)) return false;
+    if (parseStrictAbortIsoMs(start.started_at) === null) return false;
     if (rev.dirty || rev.wtree !== rev.tree || start.head === rev.head || start.tree === rev.tree || start.wtree === rev.tree) return false;
     if (!isAncestor(cwd, start.head, rev.head)) return false;
     const actualStartTree = git(cwd, ['rev-parse', '--verify', '--quiet', `${start.head}^{tree}`])?.toLowerCase();
@@ -1439,7 +1476,7 @@ export function readBranchRoundSummary(
     const isDetachedHead = !opts.branch && !git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const detachedLog = isDetachedHead ? path.join(resolveStateRoot(env), 'projects', rev.slug, 'HEAD-reviews.jsonl') : undefined;
     for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedLog])) {
-      if (!scanReviewLogForAbort(rlPath, tokenLower, startRev, cwd).ok) return false;
+      if (!scanReviewLogForAbort(rlPath, tokenLower, startRev, cwd, start.started_at).ok) return false;
     }
     return true;
   };
@@ -3557,7 +3594,7 @@ export function unresolvedCapStopAt(
       }
       const allStopBlockersDispositioned = stopRealBlockers.length > 0 && openFromStop.length === 0
         && summary.unresolved_blockers.length === 0 && !summary.revision.dirty
-        && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === head && (!tree || r.tree === tree) && (r.status === 'clean' || r.status === 'issues_found'));
+        && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === head && (!tree || r.tree === tree) && (!r.wtree || r.wtree === r.tree) && (r.status === 'clean' || r.status === 'issues_found'));
       const exactEvidenceValid = summary.evidence.valid && summary.evidence.head.toLowerCase() === head;
       if (latestIsPermanent) {
         return {
@@ -3793,9 +3830,68 @@ function inspectAttemptZeroReadersForAbort(
   return { ok: true };
 }
 
-function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: ExactRevision, cwd: string): { ok: true; alreadyAborted: boolean; needsLeadingNewline: boolean } | { ok: false; reason: string } {
+const STRICT_ABORT_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
+
+function parseStrictAbortIsoMs(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const m = STRICT_ABORT_ISO_RE.exec(raw.trim());
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const h = Number(m[4]), mi = Number(m[5]), s = Number(m[6]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return null;
+  const cal = new Date(Date.UTC(y, mo - 1, d));
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== mo - 1 || cal.getUTCDate() !== d) return null;
+  let offsetMs = 0;
+  if (m[8] !== 'Z') {
+    const offH = Number(m[9]), offM = Number(m[10]);
+    if (offH > 23 || offM > 59) return null;
+    offsetMs = (m[8]!.startsWith('-') ? -1 : 1) * (offH * 60 + offM) * 60_000;
+  }
+  const fracMs = m[7] ? Number(m[7].slice(0, 3).padEnd(3, '0')) : 0;
+  const utcMs = Date.UTC(y, mo - 1, d, h, mi, s, fracMs) - offsetMs;
+  return Number.isFinite(utcMs) ? utcMs : null;
+}
+
+function rowCitesStartToken(row: Record<string, unknown>, tokenLower: string): boolean {
+  const binding = isPlainRecord(row.review_binding) ? row.review_binding : null;
+  for (const cand of [row.review_token, row.start_token, row.token, binding?.review_token, binding?.start_token, binding?.token]) {
+    if (typeof cand === 'string' && cand.trim().toLowerCase() === tokenLower) return true;
+  }
+  return false;
+}
+
+function isStrictlyPriorChangedTimestamps(row: Record<string, unknown>, tokenStartedMs: number | null): boolean {
+  if (tokenStartedMs === null || !isPlainRecord(row.review_binding)) return false;
+  const rowTsMs = parseStrictAbortIsoMs(row.timestamp);
+  const bindingStartedMs = parseStrictAbortIsoMs(row.review_binding.started_at);
+  return rowTsMs !== null && bindingStartedMs !== null && bindingStartedMs <= rowTsMs && rowTsMs < tokenStartedMs;
+}
+
+function isPriorChangedFixCompletionRow(
+  row: Record<string, unknown>,
+  rawCommitFull: string,
+  rawCommitShort: string,
+  rawTree: string,
+  rawStartWtree: string,
+  rawEndWtree: string,
+  rev: ExactRevision,
+  tokenStartedMs: number | null,
+): boolean {
+  if (!isPlainRecord(row.review_binding)) return false;
+  if (rawCommitFull && rawCommitShort && !rawCommitFull.startsWith(rawCommitShort)) return false;
+  if (rawTree && rawTree !== rev.tree) return false;
+  const bindingState = typeof row.review_binding.state === 'string' ? row.review_binding.state.trim().toLowerCase() : '';
+  if (bindingState !== 'changed') return false;
+  if (!SHA40.test(rawStartWtree) || !SHA40.test(rawEndWtree)) return false;
+  if (rawStartWtree === rawEndWtree) return false;
+  if (rawStartWtree === rev.tree || rawStartWtree === rev.wtree) return false;
+  return isStrictlyPriorChangedTimestamps(row, tokenStartedMs);
+}
+
+function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: ExactRevision, cwd: string, tokenStartedAt?: string): { ok: true; alreadyAborted: boolean; needsLeadingNewline: boolean } | { ok: false; reason: string } {
   const read = readRegularFileSafe(reviewLogPath);
   if (!read.ok) return read.missing ? { ok: true, alreadyAborted: false, needsLeadingNewline: false } : { ok: false, reason: `cannot read review log (${read.reason})` };
+  const tokenStartedMs = parseStrictAbortIsoMs(tokenStartedAt);
   let alreadyAborted = false;
   for (const line of read.text.split('\n')) {
     if (!line.trim()) continue;
@@ -3810,14 +3906,20 @@ function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: E
     const skill = typeof row.skill === 'string' ? row.skill.trim() : '';
     const status = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
     if (row.via !== 'ship' && !(REVIEW_LOG_BLOCK_SKILLS.has(skill) && status !== 'skipped' && status !== 'aborted')) continue;
+    if (rowCitesStartToken(row, tokenLower)) {
+      return { ok: false, reason: `review log already records a ${skill || 'review'} row bound to start token ${tokenLower}` };
+    }
     const rawCommitFull = typeof row.commit_full === 'string' ? row.commit_full.trim().toLowerCase() : '';
     const rawCommitShort = typeof row.commit === 'string' ? row.commit.trim().toLowerCase() : '';
     const rawTree = typeof row.tree === 'string' ? row.tree.trim().toLowerCase() : '';
+    const rawStartWtree = isPlainRecord(row.review_binding) && typeof row.review_binding.start_wtree === 'string'
+      ? row.review_binding.start_wtree.trim().toLowerCase() : '';
     const rawEndWtree = isPlainRecord(row.review_binding) && typeof row.review_binding.end_wtree === 'string'
       ? row.review_binding.end_wtree.trim().toLowerCase() : '';
     if ((row.commit_full !== undefined && row.commit_full !== null && (typeof row.commit_full !== 'string' || (rawCommitFull && !SHA40.test(rawCommitFull))))
       || (row.commit !== undefined && row.commit !== null && (typeof row.commit !== 'string' || (rawCommitShort && !HEX_COMMIT.test(rawCommitShort))))
       || (row.tree !== undefined && row.tree !== null && (typeof row.tree !== 'string' || (rawTree && !SHA40.test(rawTree))))
+      || (isPlainRecord(row.review_binding) && row.review_binding.start_wtree !== undefined && row.review_binding.start_wtree !== null && (typeof row.review_binding.start_wtree !== 'string' || (rawStartWtree && !SHA40.test(rawStartWtree))))
       || (isPlainRecord(row.review_binding) && row.review_binding.end_wtree !== undefined && row.review_binding.end_wtree !== null && (typeof row.review_binding.end_wtree !== 'string' || (rawEndWtree && !SHA40.test(rawEndWtree))))) {
       return { ok: false, reason: `review log ${reviewLogPath} contains malformed commit or tree metadata on ${skill || 'review'} row` };
     }
@@ -3830,10 +3932,18 @@ function scanReviewLogForAbort(reviewLogPath: string, tokenLower: string, rev: E
       const resolvedHead = resolveCommit(cwd, rawCommit, rawTree || rawEndWtree).head.toLowerCase();
       if (resolvedHead === rev.head
         || (resolvedHead.length < rev.head.length && rev.head.startsWith(resolvedHead))
-        || (!SHA40.test(resolvedHead) && (matchesRevTree(rawTree) || matchesRevTree(rawEndWtree)))) {
+        || (!SHA40.test(resolvedHead) && (matchesRevTree(rawTree) || matchesRevTree(rawEndWtree) || matchesRevTree(rawStartWtree)))) {
+        if (SHA40.test(resolvedHead) && resolvedHead === rev.head && isPriorChangedFixCompletionRow(row, rawCommitFull, rawCommitShort, rawTree, rawStartWtree, rawEndWtree, rev, tokenStartedMs)) {
+          continue;
+        }
         return { ok: false, reason: `review log already records a ${skill || 'review'} row on HEAD ${rev.head.slice(0, 12)}` };
       }
-    } else if (matchesRevTree(rawTree) || matchesRevTree(rawEndWtree)) {
+      const bindingState = isPlainRecord(row.review_binding) && typeof row.review_binding.state === 'string'
+        ? row.review_binding.state.trim().toLowerCase() : '';
+      if (bindingState === 'changed' && matchesRevTree(rawStartWtree) && !(SHA40.test(rawEndWtree) && rawStartWtree !== rawEndWtree && isStrictlyPriorChangedTimestamps(row, tokenStartedMs))) {
+        return { ok: false, reason: `review log already records a ${skill || 'review'} row started on tree ${rev.tree.slice(0, 12)}` };
+      }
+    } else if (matchesRevTree(rawTree) || matchesRevTree(rawEndWtree) || matchesRevTree(rawStartWtree)) {
       return { ok: false, reason: `review log already records an unpinned ${skill || 'review'} row on tree ${rev.tree.slice(0, 12)}` };
     }
   }
@@ -3937,6 +4047,7 @@ export function abortZeroReaderReviewStart(
       const startWtree = typeof start.wtree === 'string' ? start.wtree.trim().toLowerCase() : '';
       if (!ABORTABLE_START_SKILLS.has(skill)) return fail(`start token ${token} has unsupported skill ${JSON.stringify(skill)} (only zero-reader "review" starts are abortable)`);
       if (!startedAt) return fail(`start token ${token} is missing started_at`);
+      if (parseStrictAbortIsoMs(startedAt) === null) return fail(`start token ${token} has invalid started_at`);
       if (!startRepo || canonicalPath(startRepo) !== canonicalPath(repoTop)) return fail(`start token ${token} belongs to another repository`);
       const isDetachedHead = !opts.branch && !git(repoTop, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
       const detachedBranchMatch = isDetachedHead && startBranch.toLowerCase() === rev.head;
@@ -3979,7 +4090,7 @@ export function abortZeroReaderReviewStart(
       let alreadyAborted = false;
       let auditNeedsLeadingNewline = false;
       for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedHeadReviewLog ?? undefined])) {
-        const logScan = scanReviewLogForAbort(rlPath, tokenLower, abortCheckRev, repoTop);
+        const logScan = scanReviewLogForAbort(rlPath, tokenLower, abortCheckRev, repoTop, startedAt);
         if (!logScan.ok) return fail(logScan.reason);
         if (path.resolve(rlPath) === path.resolve(auditReviewLog)) {
           alreadyAborted = logScan.alreadyAborted;

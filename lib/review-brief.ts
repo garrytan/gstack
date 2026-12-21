@@ -164,8 +164,8 @@ export function sectionTextsAll(root: string): SectionTexts & { outsideDocs: str
  * from the outside prompt and appends READ_ONLY_RETRY; every other reader, and every first attempt, gets its section text unchanged.
  */
 export const READ_ONLY_RETRY = 'How to work, and this overrides anything above that conflicts with it: this is a read-only static correctness review of the change, done strictly by reading the code and its tests. Report defects at the level of source-code invariants and boundary checks only, without constructing or running input sequences. For each defect give file:line, the condition under which the code returns the wrong answer, and the smallest fix.';
-const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', ''], ['Be rigorous and skeptical. ', '']];
-const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [['Be rigorous and skeptical. ', '']];
+const READ_ONLY_EDITS: Array<[string, string]> = [['Review as a defensive-security and chaos engineer. ', '']];
+const LIGHT_READ_ONLY_EDITS: Array<[string, string]> = [];
 const LIGHT_FORBIDDEN_CHECKLISTS = new Set(['security', 'red-team', 'cross-cutting', 'targeted']);
 
 const SHA = /^[0-9a-f]{7,40}$/;

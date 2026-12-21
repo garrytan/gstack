@@ -1074,7 +1074,7 @@ export function readUnconsumedStarts(
   rev: { branch: string; slug: string; head?: string; tree?: string; wtree?: string; dirty?: boolean },
   recordedOuts: readonly (string | undefined)[],
   opts?: {
-    isStaleZeroReaderStart?: (start: { token: string; skill: string; head: string; tree: string; wtree: string }) => boolean;
+    isStaleZeroReaderStart?: (start: { token: string; skill: string; head: string; tree: string; wtree: string; started_at: string }) => boolean;
   },
 ): UnconsumedReviewStart[] {
   const startsDir = path.join(resolveStateRoot(env), 'projects', rev.slug, '.review-starts');
@@ -1116,7 +1116,7 @@ export function readUnconsumedStarts(
         && parsedHead && parsedTree && parsedWtree
         && rev.head && rev.tree && rev.wtree && !rev.dirty && rev.wtree === rev.tree
         && parsedHead !== rev.head
-        && opts?.isStaleZeroReaderStart?.({ token, skill, head: parsedHead, tree: parsedTree, wtree: parsedWtree })
+        && opts?.isStaleZeroReaderStart?.({ token, skill, head: parsedHead, tree: parsedTree, wtree: parsedWtree, started_at: startedAt! })
       ) {
         continue;
       }
