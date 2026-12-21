@@ -141,7 +141,7 @@ export function findingBlocks(f: Record<string, any>): boolean {
   if (isAuthorizedNonBlockingNote(f)) return false;
   if (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) return true;
   const sev = typeof f.severity_tier === 'string' && f.severity_tier.trim() ? f.severity_tier : f.severity;
-  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open') || (f.blocking !== false && !(tok(f.action) === 'noted' && !tok(f.status) && !tok(f.disposition)));
+  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open');
   return mapSeverity(f.severity, f.severity_tier) === null && !isNonBlockingAllowedSeverity(sev);
 }
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
