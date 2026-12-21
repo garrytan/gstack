@@ -286,8 +286,12 @@ function extractCjsObjectProps(
   }
   if (!cur) return;
   if (allowDefaultFallback && cur.type === 'Identifier' && typeof cur.name === 'string') {
-    const binding = localObjects.get(cur.name);
-    if (binding) exportedBindings.add(binding);
+    let binding = localObjects.get(cur.name);
+    if (!binding) {
+      binding = { props: new Set(), resolved: false };
+      localObjects.set(cur.name, binding);
+    }
+    exportedBindings.add(binding);
   }
   const beforeSize = target.size;
   if (collectObjectKeys(cur, code, target, localObjects)) {
@@ -374,6 +378,22 @@ function recordLocalObjectUpdate(
     const resolved = collectObjectKeys(expr, code, props, localObjects);
     localObjects.set(name, { props, resolved });
   };
+  if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
+    const id = node.id as AstNode | undefined;
+    if (id?.type === 'Identifier' && typeof id.name === 'string' && !localObjects.has(id.name)) {
+      localObjects.set(id.name, { props: new Set(), resolved: false });
+    }
+    return;
+  }
+  if (node.type === 'ImportDeclaration') {
+    for (const spec of (node.specifiers as AstNode[] | undefined) ?? []) {
+      const local = spec.local as AstNode | undefined;
+      if (local?.type === 'Identifier' && typeof local.name === 'string') {
+        localObjects.set(local.name, { props: new Set(), resolved: false });
+      }
+    }
+    return;
+  }
   if (node.type === 'VariableDeclaration') {
     for (const d of (node.declarations as AstNode[] | undefined) ?? []) {
       const id = d.id as AstNode | undefined;
@@ -435,7 +455,21 @@ function walkCjsSubtree(
   const ast = node as AstNode;
   if (typeof ast.type !== 'string') return;
   const scopeObjs = SCOPE_NODE_TYPES.has(ast.type) ? new Map(localObjects) : localObjects;
-  recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings);
+  if (ast.type === 'FunctionDeclaration' || ast.type === 'FunctionExpression' || ast.type === 'ArrowFunctionExpression') {
+    if (ast.type === 'FunctionDeclaration') {
+      const id = ast.id as AstNode | undefined;
+      if (id?.type === 'Identifier' && typeof id.name === 'string' && !localObjects.has(id.name)) {
+        const b: LocalObjectBinding = { props: new Set(), resolved: false };
+        localObjects.set(id.name, b);
+        scopeObjs.set(id.name, b);
+      }
+    }
+    const paramNames: string[] = [];
+    for (const p of (ast.params as AstNode[] | undefined) ?? []) collectPatternNames(p, paramNames);
+    for (const pn of paramNames) scopeObjs.set(pn, { props: new Set(), resolved: false });
+  } else {
+    recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings);
+  }
   recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings);
   for (const [k, v] of Object.entries(ast)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue;

@@ -426,6 +426,36 @@ describe('AST-backed scoped deletion guard (ESM, TS, TSX, CJS, sensitive, non-JS
     expect(iifeExportOuterMut.allowScoped).toBe(false);
     expect(iifeExportOuterMut.reasons[0]).toContain('cjs:beta');
 
+    const fnExportMut = evaluateScopedDeletionGuard({
+      paths: ['src/debug.js'],
+      removed: { 'src/debug.js': ['debug.enable = enable;'] },
+      added: { 'src/debug.js': [] },
+      beforeText: { 'src/debug.js': 'function debug() {}\nmodule.exports = debug;\ndebug.enable = enable;\n' },
+      afterText: { 'src/debug.js': 'function debug() {}\nmodule.exports = debug;\n' },
+    });
+    expect(fnExportMut.allowScoped).toBe(false);
+    expect(fnExportMut.reasons[0]).toContain('cjs:enable');
+
+    const fnExportBlockMut = evaluateScopedDeletionGuard({
+      paths: ['src/debug-blk.js'],
+      removed: { 'src/debug-blk.js': ['debug.enable = enable;'] },
+      added: { 'src/debug-blk.js': [] },
+      beforeText: { 'src/debug-blk.js': 'function debug() {}\nif (typeof module !== "undefined") { module.exports = debug; }\ndebug.enable = enable;\n' },
+      afterText: { 'src/debug-blk.js': 'function debug() {}\nif (typeof module !== "undefined") { module.exports = debug; }\n' },
+    });
+    expect(fnExportBlockMut.allowScoped).toBe(false);
+    expect(fnExportBlockMut.reasons[0]).toContain('cjs:enable');
+
+    const paramExportMut = evaluateScopedDeletionGuard({
+      paths: ['src/param.js'],
+      removed: { 'src/param.js': ['api.beta = 2;'] },
+      added: { 'src/param.js': [] },
+      beforeText: { 'src/param.js': 'function f(api) { module.exports = api; api.beta = 2; }\n' },
+      afterText: { 'src/param.js': 'function f(api) { module.exports = api; }\n' },
+    });
+    expect(paramExportMut.allowScoped).toBe(false);
+    expect(paramExportMut.reasons[0]).toContain('cjs:beta');
+
     const parseFail = evaluateScopedDeletionGuard({
       paths: ['src/broken.ts'],
       removed: { 'src/broken.ts': ['x'] },
