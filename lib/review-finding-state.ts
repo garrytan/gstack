@@ -38,7 +38,7 @@ const stripVoiceMeta = ({ _voice_class: _a, voice_class: _b, voice: _c, ...rest 
 export const isRank4Severity = (s: unknown): boolean => typeof s === 'string' && /^(?:critical|p0)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
 export const isCriticalFinding = (row: Record<string, unknown>): boolean => isRank4Severity(row.severity);
 export const isKnownBelowFloorSeverity = (s: unknown): boolean => typeof s === 'string' && /^(?:high|medium|p2|informational|low|p3|investigate)$/i.test(s.trim().replace(/^\[|\]$/g, ''));
-export const isNonBlockingAllowedSeverity = (s: unknown): boolean => s === undefined || isKnownBelowFloorSeverity(s) || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
+export const isNonBlockingAllowedSeverity = (s: unknown): boolean => isKnownBelowFloorSeverity(s) || (typeof s === 'string' && /^(?:p1|fixable)$/i.test(s.trim().replace(/^\[|\]$/g, '')));
 export const isEnforcedGateFinding = (f: unknown): boolean => isPlainObj(f) && (f.gate === true || (typeof f.gate === 'string' && f.gate.trim().length > 0));
 export const hasGateTag = (f: unknown): boolean => isPlainObj(f) && (isEnforcedGateFinding(f) || (typeof f.gate_id === 'string' && f.gate_id.trim().length > 0));
 export const isGateFinding = (f: unknown): boolean => isPlainObj(f) && (hasGateTag(f) || GATE_CATEGORIES.has(tok(f.category)) || GATE_CATEGORIES.has(tok(f.kind)));
@@ -141,7 +141,7 @@ export function findingBlocks(f: Record<string, any>): boolean {
   if (isAuthorizedNonBlockingNote(f)) return false;
   if (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) return true;
   const sev = typeof f.severity_tier === 'string' && f.severity_tier.trim() ? f.severity_tier : f.severity;
-  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open') || (!tok(f.action) && !tok(f.status) && !tok(f.disposition));
+  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open') || (f.blocking === false && ![f.action, f.status, f.disposition].some(v => CLOSED_DISP.has(tok(v))));
   return mapSeverity(f.severity, f.severity_tier) === null && !((f.blocking === false && isNonBlockingAllowedSeverity(sev)) || isKnownBelowFloorSeverity(sev));
 }
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
@@ -183,7 +183,7 @@ export function isOpenByAction(row: Record<string, unknown>): boolean {
   if (hasGateTag(row)) return classifyFindingState(row, { mode: 'disposition' }).isOpen;
   if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
   if (row.action === 'noted') return !isAuthorizedNonBlockingNote(row) || row.blocking !== false;
-  if (row.action === 'deferred') return row.blocking !== false || isCriticalFinding(row) || isCatastrophicOrOneWayFinding(row);
+  if (row.action === 'deferred') return row.blocking !== false || findingBlocks(row);
   return true;
 }
 
