@@ -137,6 +137,7 @@ export interface DispatchGateOptions {
   prBody?: string;
   hosted?: HostedPrSnapshot;
   claimedTaskId?: string;
+  probeOnly?: boolean;
 }
 
 function git(cwd: string, args: string[], timeout = 15_000): string | null {
@@ -2075,9 +2076,9 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
   }
   if (summary.unconsumed_starts.length > 0) {
-    const admittedConvForResume = !isRetiredZero && !meta.read_only && boundCleanEarly
+    const admittedConvForResume = !isRetiredZero && !meta.read_only
       && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
-    const convResumeGuard = admittedConvForResume && summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
+    const convResumeGuard = admittedConvForResume && summary.rounds >= summary.cap
       ? checkActiveConvergenceGuard(cwd, env, {
           summary,
           ledger,
@@ -2091,7 +2092,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
         })
       : null;
     const convResume = convResumeGuard?.allowed === true;
-    const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized);
+    const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized && !admittedConvForResume);
     if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume, admittedInProgress })) return { allowed: true, mode: 'resume', summary, lines: [] };
     if (convResumeGuard && !convResumeGuard.allowed && convResumeGuard.reason && matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: true, admittedInProgress })) {
       return { allowed: false, mode: 'blocked', summary, reason: convResumeGuard.reason, lines: formatCapEscalation(summary, convResumeGuard.reason, env) };
@@ -2748,6 +2749,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       postConvergenceNewHead,
       requireNewCommitForOpenBlockers: opts.kind !== 'plan',
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
+      ...(opts.probeOnly ? { auditLatch: new Set<string>() } : {}),
     });
     if (conv.allowed && conv.convergenceRound) {
       return {

@@ -1246,7 +1246,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         { cwd: fxRo.repoDir, env: fxRo.env, encoding: 'utf8', timeout: 30_000 },
       );
       if (roApprove.status === 0) {
-        const hRo = host(fxRo.repoDir, fxRo.env);
+        const hRo = host(fxRo.repoDir, capEnv(fxRo.env));
         hRo.tools.thread.get = async () => { throw new Error('thread billing outage on read-only verify'); };
         const resRo = await runPass(hRo, {
           base: 'main',
@@ -1267,7 +1267,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         ['pilot-off', { GSTACK_REVIEW_CONVERGENCE_PILOT: '0' }],
       ] as const) {
         const fx = setupConvergingBranch('feat/killswitch-' + label);
-        const hK = host(fx.repoDir, { ...fx.env, ...extraEnv });
+        const hK = host(fx.repoDir, { ...capEnv(fx.env), ...extraEnv });
         hK.tools.thread.get = async () => { throw new Error('billing outage during killswitch'); };
         const resK = await runPass(hK, {
           base: 'main',
@@ -1291,7 +1291,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         fs.writeFileSync(path.join(convDir, keyBase + '.json'), JSON.stringify({
           pilot_config: { rollback_state: { active: true, triggered_reasons: ['operator emergency rollback'] } },
         }, null, 2) + '\n');
-        const hP = host(fxP.repoDir, fxP.env);
+        const hP = host(fxP.repoDir, capEnv(fxP.env));
         hP.tools.thread.get = async () => { throw new Error('billing outage during persisted rollback'); };
         const resP = await runPass(hP, {
           base: 'main',
@@ -1307,7 +1307,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       // Active Pass 3 manifest resume with running subagent + ROLLBACK=1 + throwing thread.get stops the active subagent via PR_ROUND_CAP
       const fxAct = setupConvergingBranch('feat/killswitch-active-p3');
       let failAct = false;
-      const hAct = host(fxAct.repoDir, fxAct.env, { hang: () => true });
+      const hAct = host(fxAct.repoDir, capEnv(fxAct.env), { hang: () => true });
       hAct.tools.thread.get = async () => {
         if (failAct) throw new Error('billing outage during active rollback');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1329,7 +1329,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           ...hAct.tools,
           capy: {
             bash: async ({ command }: { command: string }) => {
-              const r = spawnSync('bash', ['-c', command], { cwd: fxAct.repoDir, env: { ...fxAct.env, GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }, encoding: 'utf8', timeout: 60_000 });
+              const r = spawnSync('bash', ['-c', command], { cwd: fxAct.repoDir, env: { ...capEnv(fxAct.env), GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }, encoding: 'utf8', timeout: 60_000 });
               return { exit_code: r.status ?? 1, output: (r.stdout ?? '') + (r.stderr ?? '') };
             },
           },
@@ -1524,4 +1524,155 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
     expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
   }, 180_000);
+  test('Persisted cost cap fails closed on probe failure and post-load convergence shim; mid-pass rollback and fixed2 emit PR_ROUND_CAP with open start', async () => {
+    const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    const writePersistedCap = (stateRoot: string, repoSlug: string, branchKey: string, capUsd: number) => {
+      const convDir = path.join(stateRoot, 'projects', repoSlug, 'review-convergence');
+      fs.mkdirSync(convDir, { recursive: true });
+      fs.writeFileSync(path.join(convDir, branchKey + '.json'), JSON.stringify({
+        pilot_config: { max_cumulative_cost_usd: capUsd },
+      }, null, 2) + '\n');
+    };
+
+    // (a) PATH wrapper shims lacking sibling lib/branch-review-rounds.ts cause runGateProbe to exit non-zero:
+    // persisted max_cumulative_cost_usd (without env cap) MUST still fail closed with COST_SENSOR_UNAVAILABLE
+    {
+      const fx = setupConvergingBranch('feat/persisted-cap-probe-fail');
+      const roundFiles = fs.readdirSync(path.join(fx.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds')).filter(f => f.endsWith('.json'));
+      const keyBase = roundFiles[0]!.replace(/\.json$/, '');
+      writePersistedCap(fx.env.GSTACK_STATE_ROOT!, 'repo', keyBase, 150);
+
+      const shimDir = path.join(fx.root, 'shim-no-lib');
+      fs.mkdirSync(shimDir, { recursive: true });
+      for (const tool of ['gstack-review-dispatch', 'gstack-review-plan']) {
+        fs.writeFileSync(
+          path.join(shimDir, tool),
+          '#!/usr/bin/env bash\nexec ' + JSON.stringify(path.join(BIN, tool)) + ' "$@"\n',
+          { mode: 0o755 },
+        );
+      }
+      const shimEnv = { ...fx.env, PATH: shimDir + path.delimiter + fx.env.PATH };
+      const h = host(fx.repoDir, shimEnv);
+      h.tools.thread.get = async () => { throw new Error('billing outage during probe failure'); };
+      const res = await runPass(h, {
+        base: 'main',
+        out: path.join(fx.root, 'out-p3'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(h.creates).toHaveLength(0);
+    }
+
+    // (b) Post-load convergence_mode=true manifest shim with persisted-only cap (no env cap) fails closed and cancels rendered briefs
+    {
+      const freshRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-postload-persisted-')));
+      cleanups.push(freshRoot);
+      const freshRepo = path.join(freshRoot, 'repo');
+      const freshState = path.join(freshRoot, 'state');
+      const shimDir = path.join(freshRoot, 'shim-postload');
+      const outDir = path.join(freshRoot, 'out-p1');
+      for (const d of [freshRepo, freshState, shimDir]) fs.mkdirSync(d, { recursive: true });
+      const realDisp = path.join(BIN, 'gstack-review-dispatch');
+      fs.writeFileSync(
+        path.join(shimDir, 'gstack-review-dispatch'),
+        '#!/usr/bin/env bash\n'
+        + 'if [ "$1" = "pass" ]; then\n'
+        + '  ' + JSON.stringify(realDisp) + ' "$@"\n'
+        + '  rc=$?\n'
+        + '  if [ $rc -eq 0 ] && [ -f ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + ' ]; then\n'
+        + '    node -e "const fs=require(\'fs\');const p=process.argv[1];const m=JSON.parse(fs.readFileSync(p,\'utf8\'));m.convergence_mode=true;m.convergence_round=3;fs.writeFileSync(p,JSON.stringify(m));" ' + JSON.stringify(path.join(outDir, 'pass-manifest.json')) + '\n'
+        + '  fi\n'
+        + '  exit $rc\n'
+        + 'fi\n'
+        + 'exec ' + JSON.stringify(realDisp) + ' "$@"\n',
+        { mode: 0o755 },
+      );
+      const env: NodeJS.ProcessEnv = { ...process.env, GSTACK_PROJECT_SLUG: 'repo', GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, GSTACK_CAPY: '0', GSTACK_SESSION_KIND: 'interactive', GIT_TERMINAL_PROMPT: '0', PATH: shimDir + path.delimiter + BIN + path.delimiter + (process.env.PATH ?? '') };
+      delete env.GSTACK_OBJECTIVE_MAX_COST_USD;
+      delete env.GSTACK_OBJECTIVE_LIST_COST_USD;
+      delete env.GSTACK_OBJECTIVE_COST_USD;
+      delete env.GSTACK_OBJECTIVE_CHARGED_COST_USD;
+      const fgit = (...args: string[]) => {
+        const r = spawnSync('git', args, { cwd: freshRepo, env, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      };
+      fgit('init', '-b', 'main');
+      fs.writeFileSync(path.join(freshRepo, 'package.json'), '{"name":"demo"}\n');
+      fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), 'export const v = 0;\n');
+      fgit('add', '.');
+      fgit('commit', '-m', 'init');
+      fgit('checkout', '-b', 'feat/postload-persisted-cap');
+      fs.writeFileSync(path.join(freshRepo, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const v' + i + ' = ' + i + ';').join('\n') + '\n');
+      fgit('add', '.');
+      fgit('commit', '-m', 'feat');
+      const sum0 = branchRounds.readBranchRoundSummary(freshRepo, env)!;
+      const keyBase = path.basename(sum0.file, '.json');
+      writePersistedCap(freshState, sum0.slug, keyBase, 150);
+
+      const h = host(freshRepo, env);
+      h.tools.thread.get = async () => { throw new Error('billing outage during persisted post-load'); };
+      const res = await runPass(h, {
+        base: 'main',
+        out: outDir,
+        pass: 'p1',
+        planFlags: ['--gate-tagged', '0'],
+      });
+      expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(h.creates).toHaveLength(0);
+      expect(fs.readFileSync(path.join(outDir, 'review-ledger.jsonl'), 'utf8')).toContain('cancelled');
+    }
+
+    // (c) Mid-pass active convergence pass with open unconsumed start + fixed2 (and ROLLBACK=1) emits PR_ROUND_CAP (not AMBIGUOUS_REVIEW_START) and halts active subagent
+    for (const [label, extraEnv] of [
+      ['fixed2', { GSTACK_REVIEW_CAP_MODE: 'fixed2' }],
+      ['rollback', { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }],
+    ] as const) {
+      const fx = setupConvergingBranch('feat/midpass-open-start-' + label);
+      let failCost = false;
+      const h = host(fx.repoDir, capEnv(fx.env), { hang: () => true });
+      h.tools.thread.get = async () => {
+        if (failCost) throw new Error('billing outage during midpass ' + label);
+        return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
+      };
+      const out = path.join(fx.root, 'out-p3');
+      const r1 = await runPass(h, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        logStart: ['review'],
+        budgetMs: 1,
+        tickMs: 1,
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(r1, label).toContain('NEXT: poll');
+      expect(h.creates.length, label).toBeGreaterThanOrEqual(1);
+
+      failCost = true;
+      const hKill = {
+        ...h,
+        tools: {
+          ...h.tools,
+          capy: {
+            bash: async ({ command }: { command: string }) => {
+              const r = spawnSync('bash', ['-c', command], { cwd: fx.repoDir, env: { ...capEnv(fx.env), ...extraEnv }, encoding: 'utf8', timeout: 60_000 });
+              return { exit_code: r.status ?? 1, output: (r.stdout ?? '') + (r.stderr ?? '') };
+            },
+          },
+        },
+      } as typeof h;
+      const r2 = await runPass(hKill, {
+        base: 'main',
+        out,
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(r2, label).toContain('STOP: PR_ROUND_CAP:');
+      expect(r2, label).not.toContain('AMBIGUOUS_REVIEW_START');
+      expect(r2, label).not.toContain('COST_SENSOR_UNAVAILABLE');
+      expect(h.stops, label).toEqual(['1']);
+    }
+  }, 180_000);
 });
+
