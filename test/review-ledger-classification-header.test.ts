@@ -928,6 +928,55 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       expect([name, verify(ledger).clean]).toEqual([name, true]);
       expect([name, ledgerBlockers(ledger).length >= 1]).toEqual([name, true]);
     }
+
+    // 6. Fail-closed: folding a genuine CRITICAL blocker via duplicate_of onto a ghosted legacy split row preserves the blocker in both judged.jsonl orderings
+    for (const [name, dupFirst] of [['target-first judged.jsonl', false], ['dup-first judged.jsonl', true]] as Array<[string, boolean]>) {
+      const { dir, ledger, merged } = mkPassDir('p-dup-ghost');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      renderAndSend(ledger, dir, 'specialist/security', 'specialist');
+      const natRaw = wrapNativeReply([
+        '- **Classification:** FIXABLE',
+        '- **Fix:** Trim key.',
+        '- Severity: Low',
+        '- Blocks: no',
+      ].join('\n'));
+      const secRaw = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=1 at=a.ts:10',
+        '',
+        '{"severity":"CRITICAL","path":"a.ts","line":10,"category":"security","summary":"SQL injection"}',
+      ].join('\n');
+      const natOut = path.join(dir, 'out/nat.txt');
+      const secOut = path.join(dir, 'out/sec.txt');
+      fs.writeFileSync(natOut, natRaw);
+      fs.writeFileSync(secOut, secRaw);
+      const natSha = promptHash(natRaw);
+      const secSha = promptHash(secRaw);
+      const rows: MergedLine[] = [
+        { id: 'adversarial-native#1', reader: 'adversarial-native', label: 'CRITICAL', raw: '- **Classification:** FIXABLE', output_sha256: natSha },
+        { id: 'adversarial-native#2', reader: 'adversarial-native', label: 'Low', stated: { severity: 'Low', blocks: 'no' }, raw: '- **Fix:** Trim key. | - Severity: Low | - Blocks: no', output_sha256: natSha },
+        { id: 'specialist/security#1', reader: 'specialist/security', label: 'CRITICAL', raw: '{"severity":"CRITICAL","path":"a.ts","line":10,"category":"security","summary":"SQL injection"}', output_sha256: secSha },
+      ];
+      fs.writeFileSync(merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, { event: 'output', reader: 'adversarial-native', sha256: natSha, file: path.resolve(natOut), merged: path.resolve(merged), ids: ['adversarial-native#1', 'adversarial-native#2'], review: true, tree: TREE_A, reported_tree: TREE_A, tree_ok: true });
+      appendEvent(ledger, { event: 'output', reader: 'specialist/security', sha256: secSha, file: path.resolve(secOut), merged: path.resolve(merged), ids: ['specialist/security#1'], review: true, tree: TREE_A, reported_tree: TREE_A, tree_ok: true });
+      const judgedFile = path.join(dir, 'judged.jsonl');
+      const jRows: JudgedLine[] = dupFirst
+        ? [
+          { id: 'specialist/security#1', severity: 'CRITICAL', duplicate_of: 'adversarial-native#1' },
+          { id: 'adversarial-native#1', severity: 'CRITICAL' },
+          { id: 'adversarial-native#2', severity: 'Low' },
+        ]
+        : [
+          { id: 'adversarial-native#1', severity: 'CRITICAL' },
+          { id: 'adversarial-native#2', severity: 'Low' },
+          { id: 'specialist/security#1', severity: 'CRITICAL', duplicate_of: 'adversarial-native#1' },
+        ];
+      fs.writeFileSync(judgedFile, jRows.map(r => JSON.stringify(r) + '\n').join(''));
+      expect([name, recordJudgment(ledger, rows, jRows, judgedFile, merged).ok]).toEqual([name, true]);
+      expect([name, verify(ledger).clean]).toEqual([name, true]);
+      expect([name, ledgerBlockers(ledger)]).toEqual([name, [{ id: 'adversarial-native#1', locus: 'a.ts:10' }]]);
+    }
   });
 
   test('preserves main parity on prose/detail continuations, markdown links, partial anchoring, label headings, post-field adjacency, and null-proto bucket', () => {
@@ -1078,6 +1127,25 @@ describe('standalone Classification header parsing in review-dispatch collect', 
     const adjParsed = parseReply('adversarial-native', adjacentTrailing, true, true);
     expect(adjParsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['Low', true], ['Low', true]]);
     expect(adjParsed.verdict).toEqual({ state: 'valid', parsed: 0, declared: 0, agrees: true });
+
+    // 5b. Blank line after a fielded finding starts a fresh pre-Classification standalone context so a following Low finding never swallows an unblocked CRITICAL blocker
+    const afterFieldedBlank = [
+      '1. Typo in README.md:1',
+      'Severity: Low',
+      '',
+      '**Location:** b.ts:20',
+      '**Description:** Missing auth check in admin handler',
+      '**Classification:** FIXABLE',
+      '**Location:** c.ts:30',
+      '**Severity:** Low',
+      '**Blocks:** no',
+    ].join('\n');
+    const blankParsed = parseReply('adversarial-native', afterFieldedBlank, true, false);
+    expect(blankParsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([
+      ['Low', false],
+      ['CRITICAL', false],
+      ['Low', true],
+    ]);
 
     // 6. Constructor: line does not attach as a prototype-inherited bucket
     const ctorReply = wrapNativeReply([

@@ -582,7 +582,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     } else if (!current) {
       prevBulletKeys = null;
     }
-    if (!current && !closedFielded && sBucket !== undefined && sLoci.length <= 1 && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)) {
+    if (!current && (!closedFielded || afterGap) && sBucket !== undefined && sLoci.length <= 1 && !LEAD_LABEL.test(t) && field === undefined && !t.match(BLOCKS_FIELD)) {
       if (!afterGap && prevStandalone && !prevStandalone.keys.has(sBucket) && (sLoci.length === 0 || !prevStandalone.locus || prevStandalone.locus === sLoci[0])) {
         prevStandalone.keys.add(sBucket);
         if (sLoci.length === 1 && !prevStandalone.locus) prevStandalone.locus = sLoci[0];
@@ -1000,7 +1000,16 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
-      if (j.duplicate_of) { ranks.delete(j.id); continue; }
+      if (j.duplicate_of) {
+        const srcRank = ranks.get(j.id) ?? 0;
+        if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
+          unblocking.delete(j.duplicate_of);
+          ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, srcRank));
+          if (!loci.get(j.duplicate_of)) loci.set(j.duplicate_of, loci.get(j.id) ?? lineLocus(j.reason ?? ''));
+        }
+        ranks.delete(j.id);
+        continue;
+      }
       const jr = rank(j.severity) ?? 0;
       const dismissed = !!j.reason?.trim() && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jr));
       if (ghostIds.has(j.id) && jr >= 4 && (candidates.has(j.id) || !!j.reason?.trim())) {
