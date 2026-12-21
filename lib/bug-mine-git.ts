@@ -44,7 +44,6 @@ export function buildCleanGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): Node
     if (GIT_ENV_OVERRIDES.has(k)) continue;
     env[k] = v;
   }
-  env.GIT_NO_LAZY_FETCH = '1';
   return env;
 }
 
@@ -76,16 +75,17 @@ export interface GitBufferResult {
 export function runGit(
   cwd: string,
   args: string[],
-  options: { timeoutMs?: number; input?: string; maxBuffer?: number } = {},
+  options: { timeoutMs?: number; input?: string; maxBuffer?: number; env?: NodeJS.ProcessEnv } = {},
 ): GitRunResult {
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  const env = options.env ? { ...buildCleanGitEnv(), ...options.env } : buildCleanGitEnv();
   const r = spawnSync('git', [...BASE_GIT_CONFIG_FLAGS, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
     input: options.input,
-    env: buildCleanGitEnv(),
+    env,
     windowsHide: true,
   });
   const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
@@ -102,15 +102,16 @@ export function runGit(
 export function runGitBuffer(
   cwd: string,
   args: string[],
-  options: { timeoutMs?: number; input?: Buffer; maxBuffer?: number } = {},
+  options: { timeoutMs?: number; input?: Buffer; maxBuffer?: number; env?: NodeJS.ProcessEnv } = {},
 ): GitBufferResult {
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  const env = options.env ? { ...buildCleanGitEnv(), ...options.env } : buildCleanGitEnv();
   const r = spawnSync('git', [...BASE_GIT_CONFIG_FLAGS, ...args], {
     cwd,
     timeout: timeoutMs,
     maxBuffer: options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
     input: options.input,
-    env: buildCleanGitEnv(),
+    env,
     windowsHide: true,
   });
   const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
@@ -226,6 +227,47 @@ export function parseGitLogNumstatZ(output: string, hasParents = false): RawComm
         } else {
           files.push({ path: m[3]!, insertions, deletions, binary });
         }
+      }
+    }
+
+    commits.push(isMerge === undefined ? { sha, date, subject, body, files } : { sha, date, subject, body, files, isMerge });
+  }
+
+  return commits;
+}
+
+export function parseGitLogNameOnlyZ(output: string, hasParents = true): RawCommit[] {
+  const commits: RawCommit[] = [];
+  const records = output.split('\x1e');
+  const minFields = hasParents ? 5 : 4;
+
+  for (let idx = 1; idx < records.length; idx++) {
+    const rec = records[idx]!;
+    const sep = rec.indexOf('\x1d');
+    if (sep === -1) continue;
+
+    const header = rec.slice(0, sep);
+    const fields = header.split('\x1f');
+    if (fields.length < minFields) continue;
+
+    const sha = fields[0]!.trim();
+    if (!/^[0-9a-f]{40,64}$/i.test(sha)) continue;
+
+    const date = fields[1]!.trim();
+    const isMerge = hasParents ? fields[2]!.trim().split(/\s+/).filter(Boolean).length > 1 : undefined;
+    const subject = fields[hasParents ? 3 : 2]!;
+    const body = fields.slice(hasParents ? 4 : 3).join('\x1f').trim();
+    const files: FileNumstat[] = [];
+
+    let filesRaw = rec.slice(sep + 1);
+    if (filesRaw.startsWith('\0')) filesRaw = filesRaw.slice(1);
+    if (filesRaw.startsWith('\r\n')) filesRaw = filesRaw.slice(2);
+    else if (filesRaw.startsWith('\n')) filesRaw = filesRaw.slice(1);
+
+    if (filesRaw.length > 0) {
+      for (const tok of filesRaw.split('\0')) {
+        if (!tok) continue;
+        files.push({ path: tok, insertions: 0, deletions: 0, binary: false });
       }
     }
 
@@ -419,11 +461,14 @@ function inspectProdFileBlobs(
   const derivedFiles = new Set<string>();
   if (uniqueFiles.size === 0) return { fileLocMap, derivedFiles };
 
+  const noLazyEnv: NodeJS.ProcessEnv = { GIT_NO_LAZY_FETCH: '1' };
   const blobs: Array<{ path: string; oid: string; size: number }> = [];
   const fileList = [...uniqueFiles];
   for (let offset = 0; offset < fileList.length; offset += 256) {
     const pathChunk = fileList.slice(offset, offset + 256);
-    const tree = runGit(repoRoot, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '-l', ref, '--', ...pathChunk]);
+    const tree = runGit(repoRoot, ['--literal-pathspecs', 'ls-tree', '-r', '-z', '-l', ref, '--', ...pathChunk], {
+      env: noLazyEnv,
+    });
     if (!tree.ok || !tree.stdout) continue;
     for (const rec of tree.stdout.split('\0')) {
       if (!rec) continue;
@@ -450,6 +495,7 @@ function inspectProdFileBlobs(
     }
     const batch = runGitBuffer(repoRoot, ['cat-file', '--batch'], {
       input: Buffer.from(`${chunk.map((b) => b.oid).join('\n')}\n`),
+      env: noLazyEnv,
     });
     if (!batch.ok) continue;
     const buf = batch.stdout;
@@ -521,9 +567,9 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
     };
   }
 
-  const gitArgs = ['-c', 'log.showSignature=false', 'log', ref];
+  const gitArgs = ['-c', 'core.quotePath=false', '-c', 'log.showSignature=false', '-c', 'log.follow=false', 'log', ref];
   if (maxCommits !== null) gitArgs.push('-n', String(maxCommits));
-  gitArgs.push('--format=%x1e%H%x1f%aI%x1f%P%x1f%s%x1f%b%x1d', '--numstat', '-z');
+  gitArgs.push('--format=%x1e%H%x1f%aI%x1f%P%x1f%s%x1f%b%x1d', '--no-renames', '--name-only', '-z');
 
   let windowSinceEpoch: number | null = options.sinceEpoch ?? null;
   if (options.sinceEpoch !== undefined) {
@@ -548,7 +594,7 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
   const logRun = runGit(repoRoot, gitArgs, { timeoutMs: 60_000 });
   if (!logRun.ok) throw new Error(`git log failed: ${logRun.stderr.trim() || 'unknown error'}`);
 
-  const rawCommits = parseGitLogNumstatZ(logRun.stdout, true);
+  const rawCommits = parseGitLogNameOnlyZ(logRun.stdout, true);
   const shallow = readShallowHistoryState(repoRoot, ref, windowSinceEpoch);
   const { fileLocMap, derivedFiles } = inspectProdFileBlobs(repoRoot, ref, rawCommits);
   const analysis = analyzeDefectConcentrations(rawCommits, {
