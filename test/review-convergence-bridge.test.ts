@@ -1524,6 +1524,203 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
     expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
   }, 180_000);
+
+  test('Self-verified --post-review proceeds best-effort when uncapped (Step 9 + Step 11, no chained passes), fails closed when explicit or inherited cap is active, and explicit Captain approval proceeds', async () => {
+    const setupPostReviewBranch = (branch: string, tag: string) => {
+      const fx = setupConvergingBranch(branch);
+      const git = (...args: string[]) => {
+        const r = spawnSync('git', args, { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+        if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+        return r.stdout.trim();
+      };
+      const logRow = (payload: Record<string, unknown>) => {
+        const st = spawnSync(path.join(BIN, 'gstack-review-log'), ['--start', 'review'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+        expect(st.status, st.stderr).toBe(0);
+        const fin = spawnSync(path.join(BIN, 'gstack-review-log'), ['--finish', st.stdout.trim(), JSON.stringify({ skill: 'review', via: 'ship', review_scope: 'frozen', completed: true, converged: true, ...payload })], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+        expect(fin.status, fin.stderr).toBe(0);
+      };
+      logRow({ pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      fs.writeFileSync(path.join(fx.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const ' + tag + i + ' = ' + i + ';').join('\n') + '\n');
+      git('add', '.');
+      git('commit', '-m', 'fix: post-review edit ' + tag);
+      return { fx, git, logRow, head: git('rev-parse', 'HEAD') };
+    };
+
+    // 1. Uncapped (no explicit/inherited cap): missing estimate / probe failure proceeds cleanly across Step 9 and Step 11 voices, and still forbids chained passes
+    {
+      const { fx, git, logRow } = setupPostReviewBranch('feat/ro-uncapped-best-effort', 'uncapped');
+      const uncappedEnv = { ...fx.env };
+      delete uncappedEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const hUn = host(fx.repoDir, uncappedEnv);
+      let call = 0;
+      hUn.tools.thread.get = async () => {
+        call++;
+        if (call === 1) throw new Error('billing API down on pre-pass');
+        return { cost: { tokens: 100_000 } } as never; // missing dollars estimate
+      };
+      const outUn = path.join(fx.root, 'out-ro-uncapped');
+      const resUn9 = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3-ro-uncapped',
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resUn9).not.toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resUn9).toContain('NEXT: judge');
+      expect(hUn.creates.length).toBeGreaterThanOrEqual(2);
+
+      // Finalize Step 9, then run shared-manifest Step 11 voices while probe throws -> still proceeds best-effort
+      logRow({ pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      hUn.tools.thread.get = async () => { throw new Error('billing API down before Step 11'); };
+      const createsBeforeV = hUn.creates.length;
+      const resUn11 = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3-ro-uncapped',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resUn11).not.toContain('STOP:');
+      expect(resUn11).toContain('NEXT: judge');
+      expect(hUn.creates.length).toBeGreaterThan(createsBeforeV);
+
+      // No chained passes: adding a new commit H4 and attempting a second --post-review STILL stops with PR_ROUND_CAP
+      fs.writeFileSync(path.join(fx.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const chained' + i + ' = ' + i + ';').join('\n') + '\n');
+      git('add', '.');
+      git('commit', '-m', 'fix: second post-review commit');
+      const createsBeforeChain = hUn.creates.length;
+      const resChain = await runPass(hUn, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-chained'),
+        pass: 'p4-ro-chained',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resChain).toContain('STOP: PR_ROUND_CAP:');
+      expect(hUn.creates.length).toBe(createsBeforeChain);
+    }
+
+    // 2. Explicit cap (GSTACK_OBJECTIVE_MAX_COST_USD=50): pre-pass AND mid-pass fail closed with COST_SENSOR_UNAVAILABLE and 0 new dispatches
+    {
+      const { fx, head } = setupPostReviewBranch('feat/ro-explicit-cap-guard', 'expcap');
+      const envWithCap = { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' };
+      const hPre = host(fx.repoDir, envWithCap);
+      hPre.tools.thread.get = async () => { throw new Error('billing API down'); };
+      const resPre = await runPass(hPre, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-pre'),
+        pass: 'p3-ro-pre',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resPre).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPre.creates).toHaveLength(0);
+
+      const hMid = host(fx.repoDir, envWithCap, { hang: (title) => title.includes('specialist') });
+      let failNow = false;
+      hMid.tools.thread.get = async () => {
+        if (failNow) throw new Error('billing API dropped mid-pass');
+        return { cost: { tokens: 100_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+      };
+      const midOut = path.join(fx.root, 'out-ro-mid');
+      const resMid1 = await runPass(hMid, {
+        base: 'main',
+        out: midOut,
+        pass: 'p3-ro-mid',
+        budgetMs: 1,
+        tickMs: 1,
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resMid1).toContain('NEXT: poll');
+      expect(hMid.creates.length).toBeGreaterThanOrEqual(1);
+      failNow = true;
+      const resMid2 = await runPass(hMid, {
+        base: 'main',
+        out: midOut,
+        pass: 'p3-ro-mid',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resMid2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hMid.creates.some(c => c.title.includes('red-team'))).toBe(false);
+      expect(head).toHaveLength(40);
+    }
+
+    // 3. Inherited/persisted cap (max_cumulative_cost_usd in review-convergence state, no env cap): pre-pass fails closed with COST_SENSOR_UNAVAILABLE and 0 subagents
+    {
+      const { fx } = setupPostReviewBranch('feat/ro-persisted-cap-guard', 'perscap');
+      const uncappedEnv = { ...fx.env };
+      delete uncappedEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const sumP = branchRounds.readBranchRoundSummary(fx.repoDir, uncappedEnv, { base: 'main' })!;
+      const convPath = convergenceStatePath(uncappedEnv, sumP.slug, sumP.branch);
+      fs.mkdirSync(path.dirname(convPath), { recursive: true });
+      fs.writeFileSync(convPath, JSON.stringify({ pilot_config: { max_cumulative_cost_usd: 50 } }) + '\n');
+      const hPers = host(fx.repoDir, uncappedEnv);
+      hPers.tools.thread.get = async () => ({ cost: { tokens: 100_000 } } as never);
+      const resPers = await runPass(hPers, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-persisted'),
+        pass: 'p3-ro-persisted',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPers.creates).toHaveLength(0);
+    }
+
+    // 4. Shared-manifest Step 11 voices on a finalized self-verified --post-review pass with explicit cap fails closed with COST_SENSOR_UNAVAILABLE and 0 voice dispatches
+    {
+      const { fx, logRow } = setupPostReviewBranch('feat/ro-shared-voices-cost-guard', 'shared');
+      let failVoices = false;
+      const hShared = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' });
+      hShared.tools.thread.get = async () => {
+        if (failVoices) throw new Error('billing API down before Step 11');
+        return { cost: { tokens: 100_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+      };
+      const sharedOut = path.join(fx.root, 'out-ro-shared');
+      const resS9 = await runPass(hShared, {
+        base: 'main',
+        out: sharedOut,
+        pass: 'p3-ro-shared',
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resS9).toContain('NEXT: judge');
+      logRow({ pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+      const createsBeforeVoices = hShared.creates.length;
+      failVoices = true;
+      const resS11 = await runPass(hShared, {
+        base: 'main',
+        out: sharedOut,
+        pass: 'p3-ro-shared',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--post-review', '--gate-tagged', '1'],
+      });
+      expect(resS11).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hShared.creates.length).toBe(createsBeforeVoices);
+    }
+
+    // 5. Explicit Captain read_only_review <H3> approval proceeds cleanly even when capped and telemetry is unavailable
+    {
+      const { fx, head: h3A } = setupPostReviewBranch('feat/ro-cost-sensor-approved', 'approved');
+      const addA = spawnSync(path.join(BIN, 'gstack-approvals'), [
+        'add', '--ask', 'Approve RO ' + h3A, '--scope', 'read_only_review ' + h3A,
+        '--words', 'Explicit Captain RO approval', '--by', 'Captain', '--outcome', 'approved',
+      ], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(addA.status, addA.stderr).toBe(0);
+
+      const hApp = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' });
+      hApp.tools.thread.get = async () => { throw new Error('billing API down'); };
+      const resApp = await runPass(hApp, {
+        base: 'main',
+        out: path.join(fx.root, 'out-ro-approved'),
+        pass: 'p3-ro-app',
+        planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+      });
+      expect(resApp).not.toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resApp).toContain('NEXT: judge');
+    }
+  }, 180_000);
+
   test('Persisted cost cap fails closed on probe failure and post-load convergence shim; mid-pass rollback and fixed2 emit PR_ROUND_CAP with open start', async () => {
     const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     const writePersistedCap = (stateRoot: string, repoSlug: string, branchKey: string, capUsd: number) => {
