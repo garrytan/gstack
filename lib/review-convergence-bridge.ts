@@ -648,6 +648,18 @@ function checkActiveConvergenceCeilings(
   return null;
 }
 
+export function checkExplicitConvergenceCeilings(
+  env: Env,
+  summary: ShadowBranchSummary,
+  nowMs: number = Date.now(),
+): string | null {
+  const persisted = isPersistedRollbackActive(env, summary.slug, summary.branch, nowMs);
+  if (persisted.active) return persisted.reason ?? "persisted_rollback_active";
+  const predRb = findPredecessorPersistedRollback(env, summary, nowMs);
+  if (predRb) return `predecessor ${predRb}`;
+  return checkActiveConvergenceCeilings(env, summary, persisted.state, Math.max(summary.rounds, LEGACY_FIXED_ROUND_CAP), nowMs);
+}
+
 export function checkActiveConvergenceGuard(
   cwd: string,
   env: Env,

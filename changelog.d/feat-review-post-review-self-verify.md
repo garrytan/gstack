@@ -1,0 +1,2 @@
+### Changed
+- Allow post-review exact-head read-only verification passes (`--post-review`) to self-proceed once per branch under default convergence mode without waiting on manual `read_only_review <HEAD>` approval, while preserving explicit `fixed2` and rollback opt-outs, explicit cost and elapsed ceilings, stop locks, rejection holds (including amended commits, floor rejections, and malformed timestamps), unlocated-blocker guards, and same-head cap-refusal checks.
