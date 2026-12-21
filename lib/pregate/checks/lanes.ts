@@ -60,7 +60,7 @@ export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'>, f
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const unmanaged = isUnmanagedJsPackage(pkg);
   const jsts = files.every(f => /\.[cm]?[jt]sx?$/.test(f));
-  const vitestFiles = files.length > 0 && files.every(f => /\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f));
+  const vitestFiles = files.every(f => /\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f));
   if (jsts && !unmanaged && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
   if (files.length && files.every(f => /\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? ''))) return 'node --test {files}';
   if (vitestFiles && deps.vitest) return 'npx vitest run {files}';
@@ -156,7 +156,7 @@ function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
   } catch { return null; }
 }
 
-const UNMANAGED_JS_SCRIPT = /\b(?:ember\s+(?:test|exam)|mocha)\b/;
+const UNMANAGED_JS_SCRIPT = /(?:^|[\s;&|(])(?:(?:npx|pnpm(?:\s+exec)?|yarn|bunx?)\s+)?(?:ember\s+(?:test|exam)|mocha)(?=$|[\s;&|)])/;
 /** Classic Ember or Mocha packages that declare neither vitest nor jest: pregate must leave their tests unclaimed rather than falling through to node --test or bun test. */
 function isUnmanagedJsPackage(pkg: PackageJson | null): boolean {
   if (!pkg) return false;
@@ -167,7 +167,7 @@ function isUnmanagedJsPackage(pkg: PackageJson | null): boolean {
 }
 
 /** Whether `dir` sits inside an unmanaged Ember/Mocha package (walking past bare nested package.json files like `{"type":"module"}`, stopping at vitest/jest deps). */
-function hasUnmanagedJsScope(repoRoot: string, dir: string, cache: Map<string, boolean>): boolean {
+export function hasUnmanagedJsScope(repoRoot: string, dir: string, cache: Map<string, boolean>): boolean {
   if (cache.has(dir)) return cache.get(dir)!;
   let result = false;
   for (let d = dir; ; d = path.posix.dirname(d)) {

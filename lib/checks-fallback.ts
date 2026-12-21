@@ -10,7 +10,7 @@ import type { Outcome, Verdict } from './checks';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { isTestFile, listRepoFiles, readRepoFile } from './pregate/import-graph';
 import { selectLanes } from './pregate/lane-selection';
-import { detectRunner, parseSummary, planRuns } from './pregate/checks/lanes';
+import { detectRunner, hasUnmanagedJsScope, parseSummary, planRuns } from './pregate/checks/lanes';
 import { hasCountedFailure } from './pregate/summary';
 import { playwrightSpec } from './pregate/playwright-spec';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
@@ -156,6 +156,7 @@ function describeNestedJsRunner(root: string, file: string): string | null {
 /** Pure read-only description of per-file test runners outside an ecosystem fallback (never spawns subprocesses). */
 function describeExtraRunners(ctx: PregateContext, runner: LocalTestRunner, files: readonly string[]): string[] {
   const out = new Set<string>();
+  const unmanagedScope = new Map<string, boolean>();
   for (const f of files) {
     if (ecosystemTestFile(runner, f)) continue;
     if (/\.py$/.test(f)) out.add('python3 -m pytest {files}');
@@ -166,7 +167,9 @@ function describeExtraRunners(ctx: PregateContext, runner: LocalTestRunner, file
       else {
         const nested = describeNestedJsRunner(ctx.repoRoot, f);
         if (nested) out.add(nested);
-        else out.add(detectRunner(ctx, [f]) ?? 'detected js/ts runner');
+        else if (!hasUnmanagedJsScope(ctx.repoRoot, path.posix.dirname(f), unmanagedScope)) {
+          out.add(detectRunner(ctx, [f]) ?? 'detected js/ts runner');
+        }
       }
     }
   }

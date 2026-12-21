@@ -1593,7 +1593,7 @@ describe('Ember-style -test files (#5377)', () => {
           "const clean = (s: string) => s.replace(/'/g, '');",
           "const msg = `prefix ${`don't`} suffix`;",
           'const id = <T>(v: T): T => v;',
-          'export const Tricky = <template><template shadowrootmode="open"><span>{{quote (id @text)}}</span></template></template>;',
+          'export const Tricky = <template>{{!-- <template shadowrootmode="open"> --}}<template shadowrootmode="open"><span>{{quote (id @text)}}</span></template></template>;',
           'export { clean, msg };',
           '',
         ].join('\n'),
@@ -1765,16 +1765,24 @@ describe('Ember-style -test files (#5377)', () => {
         'tests/unit/b-test.gts': "import { test } from 'vitest';\n",
       },
     });
+    expect(detectRunner(ctxFor(emberVitest), [])).toBe('npx vitest run {files}');
     expect(detectRunner(ctxFor(emberVitest), ['tests/unit/a-test.ts'])).toBe('npx vitest run {files}');
     expect(detectRunner(ctxFor(emberVitest), ['tests/unit/b-test.gts'])).toBe('npx vitest run {files}');
     expect(planRuns(ctxFor(emberVitest), ['tests/unit/a-test.ts', 'tests/unit/b-test.gts']).groups).toEqual([
       { runner: 'npx vitest run {files}', cwd: '', files: ['tests/unit/a-test.ts', 'tests/unit/b-test.gts'] },
     ]);
+    // A script mentioning mocha-junit-reporter is NOT a mocha test runner.
+    const reporterOnly = fixture({ pregate: null, baseFiles: { 'bun.lock': '# lock\n', 'package.json': JSON.stringify({ name: 'rep', scripts: { test: 'bun test --reporter mocha-junit-reporter' } }) + '\n', 'test/a.test.ts': 'export {};\n' } });
+    expect(detectRunner(ctxFor(reporterOnly), ['test/a.test.ts'])).toBe('bun test {files}');
     const plain = fixture({ pregate: null, baseFiles: { 'package.json': JSON.stringify({ name: 'plain' }) + '\n', 'test/util.test.js': 'module.exports = 1;\n' } });
     expect(detectRunner(ctxFor(plain), ['test/util.test.js'])).toBe('node --test {files}');
     const setPlain = commandSet(plain.work, [], DEFAULT_CONFIG);
     write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '^8.1.0' } }) + '\n');
-    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setPlain);
+    const setEmber = commandSet(plain.work, [], DEFAULT_CONFIG);
+    expect(setEmber).not.toBe(setPlain);
+    // Changing an unmanaged dep value from truthy to "" must invalidate trust (same truthiness rule as detectRunner/isUnmanagedJsPackage).
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '' } }) + '\n');
+    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmber);
   });
 
   // Value: protects=end-to-end gstack-pregate --only lanes discovers Ember *-test.* tests when app code changes, runs them under

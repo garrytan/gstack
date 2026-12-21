@@ -446,32 +446,46 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
-const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\$\{|return|default|yield|await)$/;
+const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\$\{|return|default|yield|await|void|typeof)$/;
 const GLIMMER_REGEX_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const GLIMMER_REGEX_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'default']);
+const GLIMMER_FALLBACK_IMPORT = /(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"\n;]+?\s+from\s+)?['"]([^'"\n]+)['"]/g;
 
-/** Replace Glimmer `<template>...</template>` blocks outside strings/comments/regexes so Bun's TS scanner can parse `.gjs`/`.gts` imports. */
+/** Advance past the matching `</template>` of a Glimmer block, skipping Handlebars/HTML comments and counting nested HTML `<template ...>` tags. */
+function skipGlimmerBlock(source: string, start: number): number {
+  let j = start, depth = 1;
+  while (j < source.length && depth > 0) {
+    const c = source[j]!;
+    if (c === '{' && source.startsWith('{{!--', j)) { const e = source.indexOf('--}}', j + 5); j = e < 0 ? source.length : e + 4; continue; }
+    if (c === '{' && source.startsWith('{{!', j)) { const e = source.indexOf('}}', j + 3); j = e < 0 ? source.length : e + 2; continue; }
+    if (c === '<' && source.startsWith('<!--', j)) { const e = source.indexOf('-->', j + 4); j = e < 0 ? source.length : e + 3; continue; }
+    if (c === '<' && source.startsWith('</template>', j)) { depth--; j += 11; continue; }
+    if (c === '<' && source.startsWith('<template', j) && /^[\s>]/.test(source[j + 9] ?? '')) { depth++; j += 9; continue; }
+    j++;
+  }
+  return j;
+}
+
+/** Replace Glimmer `<template>...</template>` blocks outside strings/comments/regexes so Bun's TS scanner can parse `.gjs`/`.gts` imports in linear time. */
 function stripGlimmerTemplates(source: string): string {
-  let out = '';
-  let lastTok = '';
-  let sep = false;
-  let regexOk = true;
+  const parts: string[] = [];
+  let lastTok = '', wordOverflow = false, sep = false, regexOk = true;
   const tplBraces: number[] = [];
   const scanTemplate = (start: number): number => {
     let j = start;
     while (j < source.length) {
       if (source[j] === '\\') { j += 2; continue; }
-      if (source[j] === '`') { out += source.slice(start, j + 1); lastTok = '`'; sep = false; regexOk = false; return j + 1; }
-      if (source[j] === '$' && source[j + 1] === '{') { out += source.slice(start, j + 2); tplBraces.push(0); lastTok = '${'; sep = true; regexOk = true; return j + 2; }
+      if (source[j] === '`') { parts.push(source.slice(start, j + 1)); lastTok = '`'; wordOverflow = false; sep = false; regexOk = false; return j + 1; }
+      if (source[j] === '$' && source[j + 1] === '{') { parts.push(source.slice(start, j + 2)); tplBraces.push(0); lastTok = '${'; wordOverflow = false; sep = true; regexOk = true; return j + 2; }
       j++;
     }
-    out += source.slice(start);
+    parts.push(source.slice(start));
     return source.length;
   };
   for (let i = 0; i < source.length;) {
     const c = source[i]!;
-    if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; out += source.slice(i, stop); sep = true; i = stop; continue; }
-    if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; out += source.slice(i, stop); sep = true; i = stop; continue; }
+    if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; parts.push(source.slice(i, stop)); sep = true; i = stop; continue; }
+    if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; parts.push(source.slice(i, stop)); sep = true; i = stop; continue; }
     if (c === '/' && regexOk) {
       let j = i + 1, inClass = false;
       while (j < source.length && source[j] !== '\n') {
@@ -479,41 +493,41 @@ function stripGlimmerTemplates(source: string): string {
         if (source[j] === '[') inClass = true; else if (source[j] === ']') inClass = false; else if (source[j] === '/' && !inClass) { j++; break; }
         j++;
       }
-      out += source.slice(i, j); lastTok = '/'; sep = false; regexOk = false; i = j; continue;
+      parts.push(source.slice(i, j)); lastTok = '/'; wordOverflow = false; sep = false; regexOk = false; i = j; continue;
     }
     if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < source.length && source[j] !== c && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
       const stop = Math.min(source.length, j + 1);
-      out += source.slice(i, stop); lastTok = c; sep = false; regexOk = false; i = stop; continue;
+      parts.push(source.slice(i, stop)); lastTok = c; wordOverflow = false; sep = false; regexOk = false; i = stop; continue;
     }
-    if (c === '`') { out += c; i = scanTemplate(i + 1); continue; }
+    if (c === '`') { parts.push(c); i = scanTemplate(i + 1); continue; }
     if (c === '{' && tplBraces.length) tplBraces[tplBraces.length - 1]!++;
     if (c === '}' && tplBraces.length) {
-      if (tplBraces[tplBraces.length - 1] === 0) { tplBraces.pop(); out += c; i = scanTemplate(i + 1); continue; }
+      if (tplBraces[tplBraces.length - 1] === 0) { tplBraces.pop(); parts.push(c); i = scanTemplate(i + 1); continue; }
       tplBraces[tplBraces.length - 1]!--;
     }
-    if (source.startsWith('<template>', i)) {
-      let j = i + 10, depth = 1;
-      while (j < source.length && depth > 0) {
-        const nextOpen = source.indexOf('<template', j), nextClose = source.indexOf('</template>', j);
-        if (nextClose < 0) { j = source.length; break; }
-        if (nextOpen >= 0 && nextOpen < nextClose) { if (/^[\s>]/.test(source[nextOpen + 9] ?? '')) depth++; j = nextOpen + 9; }
-        else { depth--; j = nextClose + 11; }
-      }
-      out += GLIMMER_EXPR_PREV.test(lastTok) ? 'null' : ';';
-      lastTok = ';'; sep = true; regexOk = true; i = j; continue;
+    if (c === '<' && source.startsWith('<template>', i)) {
+      parts.push(!wordOverflow && GLIMMER_EXPR_PREV.test(lastTok) ? ' null ' : ';');
+      lastTok = ';'; wordOverflow = false; sep = true; regexOk = true; i = skipGlimmerBlock(source, i + 10); continue;
     }
-    out += c;
+    parts.push(c);
     if (/\s/.test(c)) sep = true;
     else {
-      if (/[A-Za-z0-9_$]/.test(c)) { lastTok = !sep && /[A-Za-z0-9_$]$/.test(lastTok) ? lastTok + c : c; regexOk = GLIMMER_REGEX_WORDS.has(lastTok); }
-      else { lastTok = !sep && ((lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?')) ? lastTok + c : c; regexOk = GLIMMER_REGEX_PUNCT.includes(c); }
+      if (/[A-Za-z0-9_$]/.test(c)) {
+        if (sep || !/[A-Za-z0-9_$]/.test(lastTok[0] ?? '')) { lastTok = c; wordOverflow = false; }
+        else if (!wordOverflow) { if (lastTok.length < 16) lastTok += c; else wordOverflow = true; }
+        regexOk = !wordOverflow && GLIMMER_REGEX_WORDS.has(lastTok);
+      } else {
+        lastTok = !sep && ((lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?')) ? lastTok + c : c;
+        wordOverflow = false;
+        regexOk = GLIMMER_REGEX_PUNCT.includes(c);
+      }
       sep = false;
     }
     i++;
   }
-  return out;
+  return parts.join('');
 }
 
 function addEdge(graph: Graph, dependency: string, dependent: string, via: Edge['via']): void {
@@ -541,7 +555,9 @@ export function referencesIn(files: Set<string>, dirs: Set<string>, rel: string,
     const isGlimmer = /\.g[jt]s$/.test(rel);
     const scanText = isGlimmer ? stripGlimmerTemplates(source) : source;
     let imports: Array<{ path: string }> = [];
-    try { imports = (isGlimmer ? tsScanner : scanner).scanImports(scanText); } catch { imports = []; }
+    try { imports = (isGlimmer ? tsScanner : scanner).scanImports(scanText); } catch {
+      imports = isGlimmer ? Array.from(scanText.matchAll(GLIMMER_FALLBACK_IMPORT), m => ({ path: m[1]! })) : [];
+    }
     for (const { path: spec } of imports) importOf(spec);
     // The transpiler erases type-only imports; a types module still binds its importers' contracts.
     for (const m of scanText.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);

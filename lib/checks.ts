@@ -295,7 +295,7 @@ function packageScripts(root: string): Array<[string, string]> {
 function detectedRunnerInputs(root: string): string[] {
   let pkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = {};
   try { const parsed = JSON.parse(read(path.join(root, 'package.json')) ?? '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) pkg = parsed; } catch { /* none */ }
-  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(d => /^(vitest|jest|mocha|ava|@playwright\/test|ember-cli|ember-qunit|ember-mocha)$/.test(d)).sort();
+  const deps = Object.entries({ ...pkg.dependencies, ...pkg.devDependencies }).filter(([d, v]) => Boolean(v) && /^(vitest|jest|mocha|ava|@playwright\/test|ember-cli|ember-qunit|ember-mocha)$/.test(d)).map(([d]) => d).sort();
   const markers = ['bun.lock', 'bun.lockb', 'bunfig.toml', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json'].filter(f => fs.existsSync(path.join(root, f)));
   return ['detected', ...markers, ...deps];
 }
