@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
   analyzeDefectConcentrations,
@@ -22,6 +23,7 @@ import {
   isValidSinceDate,
   mineBugHistory,
   parseCommandArgv,
+  parseGitLogNameOnlyZ,
   parseGitLogNumstatZ,
   readShallowHistoryState,
   summarizeCommitIntents,
@@ -258,6 +260,18 @@ describe('bug-mine pure classification and parsing', () => {
     expect(parsed.length).toBe(1);
     expect(parsed[0]?.sha).toBe(sha256);
     expect(parsed[0]?.files[0]?.path).toBe('src/app.ts');
+
+    const sha1 = 'b'.repeat(40);
+    const nameOnlySample =
+      `\x1e${sha1}\x1f2026-06-01T00:00:00Z\x1f${sha1} ${sha256}\x1fMerge branch 'side'\x1f\x1d\0` +
+      `\x1e${sha256}\x1f2026-06-02T00:00:00Z\x1f${sha1}\x1ffix: sha256 repo\x1fbody\x1d\0\nsrc/a b.ts\0src/route[id].ts\0`;
+    const parsedNameOnly = parseGitLogNameOnlyZ(nameOnlySample);
+    expect(parsedNameOnly).toHaveLength(2);
+    expect(parsedNameOnly[0]?.isMerge).toBe(true);
+    expect(parsedNameOnly[0]?.files).toEqual([]);
+    expect(parsedNameOnly[1]?.sha).toBe(sha256);
+    expect(parsedNameOnly[1]?.isMerge).toBe(false);
+    expect(parsedNameOnly[1]?.files.map((f) => f.path)).toEqual(['src/a b.ts', 'src/route[id].ts']);
   });
 
   test('isValidSinceDate accepts valid dates and relative windows while rejecting bogus dates and ref typos', () => {
@@ -1552,8 +1566,8 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
     expect(chainDed.distinctIncidents).toBeGreaterThanOrEqual(2);
   });
 
-  test('sets GIT_NO_LAZY_FETCH=1, fails closed on unreadable/empty shallow state, and handles bracket paths', () => {
-    expect(buildCleanGitEnv({}).GIT_NO_LAZY_FETCH).toBe('1');
+  test('omits GIT_NO_LAZY_FETCH from buildCleanGitEnv, fails closed on unreadable/empty shallow state, and handles bracket paths', () => {
+    expect(buildCleanGitEnv({}).GIT_NO_LAZY_FETCH).toBeUndefined();
 
     const nonGit = makeTempDir('gstack-bm-nongit-');
     const badShallow = readShallowHistoryState(nonGit, 'HEAD', 0);
@@ -1640,5 +1654,165 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
     const missingUntil = runCli(['concentrate', '--until-epoch']);
     expect(missingUntil.status).not.toBe(0);
     expect(missingUntil.stderr).toContain('--until-epoch requires a value');
+  });
+
+  test('supports --filter=blob:none partial clones across concentrate, verify, and mine without leaking GIT_NO_LAZY_FETCH', async () => {
+    const prevLazy = process.env.GIT_NO_LAZY_FETCH;
+    delete process.env.GIT_NO_LAZY_FETCH;
+    try {
+      const remoteBare = makeTempDir('gstack-bm-partial-remote-');
+      gitIn(remoteBare, ['init', '-q', '--bare', '-b', 'main']);
+      gitIn(remoteBare, ['config', 'uploadpack.allowFilter', 'true']);
+      gitIn(remoteBare, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+
+      const seed = initFixtureRepo('gstack-bm-partial-seed-');
+      fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'partial-fixture' }));
+      fs.writeFileSync(path.join(seed, 'bun.lock'), '{}\n');
+
+      for (let i = 0; i < 16; i++) {
+        const day = String(1 + Math.floor(i / 2)).padStart(2, '0');
+        const hr = String(9 + (i % 2) * 3).padStart(2, '0');
+        commitFiles(
+          seed,
+          { 'src/reg.ts': `export const r = ${i};\n` },
+          `Add registry entry ${i}`,
+          `2026-12-${day}T${hr}:00:00Z`,
+        );
+      }
+
+      const oldHelperSha = commitFiles(
+        seed,
+        { 'src/old-helper.ts': 'export const helper = () => 1;\n' },
+        'Add legacy helper module',
+        '2026-12-02T08:00:00Z',
+      );
+      fs.unlinkSync(path.join(seed, 'src/old-helper.ts'));
+      commitFiles(
+        seed,
+        { 'src/new-helper.ts': 'export const helper = () => 2;\n' },
+        'Refactor helper module location',
+        '2026-12-03T08:00:00Z',
+      );
+
+      const clampHead = [
+        'export function clamp(n: number, min: number, max: number): number {',
+        '  if (n < min) return min;',
+        '  if (n > max) return min; // BUG: returns min instead of max',
+        '  return n;',
+        '}',
+        '',
+      ].join('\n');
+      const clampFixed = [
+        'export function clamp(n: number, min: number, max: number): number {',
+        '  if (n < min) return min;',
+        '  if (n > max) return max;',
+        '  return n;',
+        '}',
+        '',
+      ].join('\n');
+
+      commitFiles(
+        seed,
+        {
+          'src/clamp.ts': `${clampHead}export const rev = 0;\n`,
+          'test/clamp.test.ts':
+            'import { expect, test } from "bun:test";\nimport { clamp } from "../src/clamp";\ntest("in range", () => { expect(clamp(5, 0, 10)).toBe(5); });\n',
+        },
+        'Add clamp utility',
+        '2026-12-01T08:00:00Z',
+      );
+      commitFiles(seed, { 'src/clamp.ts': `${clampHead}export const rev = 1;\n` }, 'Fix clamp crash on NaN bounds', '2026-12-04T08:00:00Z');
+      commitFiles(seed, { 'src/clamp.ts': `${clampHead}export const rev = 2;\n` }, 'Fix clamp overflow on negative range', '2026-12-09T08:00:00Z');
+      commitFiles(seed, { 'src/clamp.ts': `${clampHead}export const rev = 3;\n` }, 'Fix clamp deadlock in batch guard', '2026-12-14T08:00:00Z');
+      const bugFixSha = commitFiles(
+        seed,
+        {
+          'src/clamp.ts': `${clampFixed}export const rev = 3;\n`,
+          'test/clamp.test.ts': [
+            'import { expect, test } from "bun:test";',
+            'import { clamp } from "../src/clamp";',
+            'test("clamp upper bound and clean env", () => {',
+            '  expect(process.env.GIT_NO_LAZY_FETCH).toBeUndefined();',
+            '  expect(clamp(99, 0, 10)).toBe(10);',
+            '});',
+            '',
+          ].join('\n'),
+        },
+        'fix(clamp): return max when input exceeds upper bound',
+        '2026-12-19T08:00:00Z',
+      );
+
+      gitIn(seed, ['checkout', '-q', '-b', 'other']);
+      commitFiles(seed, { 'src/other-only.ts': 'export const onlyOther = true;\n' }, 'Add other branch helper', '2026-12-20T08:00:00Z');
+      gitIn(seed, ['checkout', '-q', 'main']);
+
+      const remoteUrl = pathToFileURL(remoteBare).href;
+      gitIn(seed, ['remote', 'add', 'origin', remoteUrl]);
+      gitIn(seed, ['push', '-q', 'origin', 'main', 'other']);
+
+      const hasLocalBlob = (repoDir: string, spec: string): boolean =>
+        spawnSync('git', ['cat-file', '-e', spec], {
+          cwd: repoDir,
+          encoding: 'utf8',
+          timeout: 30_000,
+          windowsHide: true,
+          env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+        }).status === 0;
+
+      const cloneParent = makeTempDir('gstack-bm-partial-clones-');
+      gitIn(cloneParent, ['clone', '-q', '--filter=blob:none', '--no-local', remoteUrl, 'partial1']);
+      const partial1 = path.join(cloneParent, 'partial1');
+      expect(gitIn(partial1, ['config', 'remote.origin.promisor'])).toBe('true');
+      expect(hasLocalBlob(partial1, `${bugFixSha}^:src/clamp.ts`)).toBe(false);
+      expect(hasLocalBlob(partial1, `${oldHelperSha}:src/old-helper.ts`)).toBe(false);
+      expect(hasLocalBlob(partial1, 'origin/other:src/other-only.ts')).toBe(false);
+
+      // 1. concentrate + --retro succeed with zero lazy blob fetches (including across renames and un-checked-out refs).
+      const conc = concentrateBugHistory({ repo: partial1, ref: 'main', since: '2026-12-01T00:00:00Z', maxCommits: null });
+      expect(conc.analysis.status).toBe('ok');
+      expect(conc.analysis.files[0]!.file).toBe('src/clamp.ts');
+      expect(conc.analysis.files[0]!.loc).not.toBeNull();
+
+      const retroCli = runCli(['concentrate', '--retro', '--repo', partial1, '--ref', 'main', '--since', '2026-12-01T00:00:00Z']);
+      expect(retroCli.status).toBe(0);
+      expect(retroCli.stdout).toContain('DEFECT_CONCENTRATIONS: ok');
+      expect(retroCli.stdout).toContain('DEFECT_CONCENTRATION: src/clamp.ts|');
+      expect(hasLocalBlob(partial1, `${bugFixSha}^:src/clamp.ts`)).toBe(false);
+      expect(hasLocalBlob(partial1, `${oldHelperSha}:src/old-helper.ts`)).toBe(false);
+
+      const otherConc = concentrateBugHistory({ repo: partial1, ref: 'origin/other', since: '2026-12-01T00:00:00Z', maxCommits: null });
+      expect(otherConc.analysis.status).toBe('ok');
+      expect(hasLocalBlob(partial1, 'origin/other:src/other-only.ts')).toBe(false);
+
+      // 2. verify succeeds on a blobless partial clone and does not leak GIT_NO_LAZY_FETCH to user test commands.
+      expect(hasLocalBlob(partial1, `${bugFixSha}^:src/clamp.ts`)).toBe(false);
+      const verifyRes = await verifyBugTest({
+        repo: partial1,
+        commit: bugFixSha,
+        testFile: 'test/clamp.test.ts',
+      });
+      expect(verifyRes.verdict).toBe('VERIFIED');
+      expect(verifyRes.verified).toBe(true);
+      expect(verifyRes.headRun?.passed).toBe(true);
+      expect(verifyRes.revertedRun?.passed).toBe(false);
+      expect(verifyRes.worktreeCleaned).toBe(true);
+      expect(worktreeCount(partial1)).toBe(1);
+
+      // 3. mine + CLI mine succeed on a fresh blobless partial clone.
+      gitIn(cloneParent, ['clone', '-q', '--filter=blob:none', '--no-local', remoteUrl, 'partial2']);
+      const partial2 = path.join(cloneParent, 'partial2');
+      expect(hasLocalBlob(partial2, `${bugFixSha}^:src/clamp.ts`)).toBe(false);
+      const mineRes = mineBugHistory({ repo: partial2, since: '2026-12-01T00:00:00Z' });
+      expect(mineRes.matchedBugCommits).toBeGreaterThanOrEqual(4);
+      expect(mineRes.candidates.some((c) => c.sha === bugFixSha)).toBe(true);
+      expect(mineRes.hotspots[0]!.file).toBe('src/clamp.ts');
+
+      const mineCli = runCli(['mine', '--repo', partial2, '--since', '2026-12-01T00:00:00Z', '--json']);
+      expect(mineCli.status).toBe(0);
+      expect(JSON.parse(mineCli.stdout).matchedBugCommits).toBeGreaterThanOrEqual(4);
+    } finally {
+      if (prevLazy === undefined) delete process.env.GIT_NO_LAZY_FETCH;
+      else process.env.GIT_NO_LAZY_FETCH = prevLazy;
+    }
   });
 });
