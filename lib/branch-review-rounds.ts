@@ -1629,14 +1629,14 @@ export function readBranchRoundSummary(
     }
     const startsDir = path.join(sr, 'projects', rev.slug, '.review-starts');
     const ledgerCheck = verifyLedgerZeroReadersForAbort(strictRounds, strictVoices, start.token, tokenLower, startRev, {
-      tokenStartedMs, startsDir, isPriorHead: true, tokenSkill: start.skill,
+      tokenStartedMs, startsDir, isPriorHead: true, tokenSkill: start.skill, env,
     });
     if (!ledgerCheck.ok) return false;
     const isDetachedHead = !opts.branch && !git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const detachedLog = isDetachedHead ? path.join(sr, 'projects', rev.slug, 'HEAD-reviews.jsonl') : undefined;
     for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedLog])) {
       if (!scanReviewLogForAbort(rlPath, tokenLower, startRev, cwd, start.started_at, {
-        tokenSkill: start.skill, isPriorHead: true, hasSeparateClosedRoundOnRev: ledgerCheck.hasSeparateClosedRoundOnRev,
+        tokenSkill: start.skill, isPriorHead: true, env, ...ledgerCheck.closedCoverage,
       }).ok) return false;
     }
     return true;
@@ -4051,11 +4051,12 @@ function scanReviewLogForAbort(
   rev: ExactRevision,
   cwd: string,
   tokenStartedAt?: string,
-  opts?: { tokenSkill?: string; isPriorHead?: boolean; hasSeparateClosedRoundOnRev?: boolean },
+  opts?: { tokenSkill?: string; isPriorHead?: boolean; env?: Env; closedReviewRoundOnRev?: boolean; closedVoiceRoundOnRev?: boolean; strictlyPriorClosedReviewOnRev?: boolean; strictlyPriorClosedVoiceOnRev?: boolean },
 ): { ok: true; alreadyAborted: boolean; needsLeadingNewline: boolean } | { ok: false; reason: string } {
   const read = readRegularFileSafe(reviewLogPath);
   if (!read.ok) return read.missing ? { ok: true, alreadyAborted: false, needsLeadingNewline: false } : { ok: false, reason: `cannot read review log (${read.reason})` };
   const tokenStartedMs = parseStrictAbortIsoMs(tokenStartedAt);
+  const scanEnv = opts?.env ?? process.env;
   let alreadyAborted = false;
   for (const line of read.text.split('\n')) {
     if (!line.trim()) continue;
@@ -4063,7 +4064,7 @@ function scanReviewLogForAbort(
     try { row = JSON.parse(line); } catch { return { ok: false, reason: `corrupt review log ${reviewLogPath}` }; }
     if (!isPlainRecord(row)) return { ok: false, reason: `corrupt review log ${reviewLogPath}` };
     if (row.via === 'abort-start' && row.status === 'aborted') {
-      if (typeof row.aborted_token === 'string' && row.aborted_token.trim().toLowerCase() === tokenLower) alreadyAborted = true;
+      if (isAuthoritativeForChannel(row, scanEnv) && typeof row.aborted_token === 'string' && row.aborted_token.trim().toLowerCase() === tokenLower) alreadyAborted = true;
       continue;
     }
     if (row.event === 'start') continue;
@@ -4073,6 +4074,7 @@ function scanReviewLogForAbort(
     if (rowCitesStartToken(row, tokenLower)) {
       return { ok: false, reason: `review log already records a ${skill || 'review'} row bound to start token ${tokenLower}` };
     }
+    if (!isAuthoritativeForChannel(row, scanEnv)) continue;
     const rawCommitFull = typeof row.commit_full === 'string' ? row.commit_full.trim().toLowerCase() : '';
     const rawCommitShort = typeof row.commit === 'string' ? row.commit.trim().toLowerCase() : '';
     const rawTree = typeof row.tree === 'string' ? row.tree.trim().toLowerCase() : '';
@@ -4121,9 +4123,15 @@ function verifyLedgerZeroReadersForAbort(
   token: string,
   tokenLower: string,
   rev: ExactRevision,
-  opts?: { tokenStartedMs?: number | null; startsDir?: string; isPriorHead?: boolean; tokenSkill?: string },
-): { ok: true; hasSeparateClosedRoundOnRev: boolean } | { ok: false; reason: string } {
-  let hasSeparateClosedRoundOnRev = false;
+  opts?: { tokenStartedMs?: number | null; startsDir?: string; isPriorHead?: boolean; tokenSkill?: string; env?: Env },
+): { ok: true; closedCoverage: { closedReviewRoundOnRev: boolean; closedVoiceRoundOnRev: boolean; strictlyPriorClosedReviewOnRev: boolean; strictlyPriorClosedVoiceOnRev: boolean } } | { ok: false; reason: string } {
+  const closedCoverage = {
+    closedReviewRoundOnRev: false,
+    closedVoiceRoundOnRev: false,
+    strictlyPriorClosedReviewOnRev: false,
+    strictlyPriorClosedVoiceOnRev: false,
+  };
+  const checkEnv = opts?.env ?? process.env;
   const closedOpts = {
     tokenLower,
     expectedRev: rev,
@@ -4143,12 +4151,21 @@ function verifyLedgerZeroReadersForAbort(
         if (saBound.bound) return { ok: false, reason: `start token ${token} is bound to superseded manifest ${saBound.mfPath}` };
       }
     }
+    if (!isAuthoritativeForChannel(r, checkEnv)) continue;
     const headMatch = classifyRecordHeadMatch(r.head, r.tree, rev);
     if (headMatch === 'corrupt') return { ok: false, reason: `corrupt round record head/tree in branch round ledger` };
     if (headMatch === 'other') continue;
     if (typeof r.tree !== 'string' || r.tree.trim().toLowerCase() !== rev.tree) return { ok: false, reason: `corrupt round record tree mismatch on HEAD ${rev.head.slice(0, 12)}` };
-    if (isSeparateClosedDispatchRoundForAbort(r, closedOpts)) {
-      hasSeparateClosedRoundOnRev = true;
+    const sep = isSeparateClosedDispatchRoundForAbort(r, closedOpts);
+    if (sep.ok) {
+      if (sep.closedReview) {
+        closedCoverage.closedReviewRoundOnRev = true;
+        if (sep.strictlyPrior) closedCoverage.strictlyPriorClosedReviewOnRev = true;
+      }
+      if (sep.closedVoices) {
+        closedCoverage.closedVoiceRoundOnRev = true;
+        if (sep.strictlyPrior) closedCoverage.strictlyPriorClosedVoiceOnRev = true;
+      }
       continue;
     }
     if (r.source !== 'dispatch') return { ok: false, reason: `non-dispatch review round (${String(r.source)}) already exists on HEAD ${rev.head.slice(0, 12)}` };
@@ -4169,15 +4186,21 @@ function verifyLedgerZeroReadersForAbort(
       if (!isPlainRecord(v)) return { ok: false, reason: 'malformed voice_slot entry in branch round ledger' };
       const vBound = manifestBindsToken(typeof v.out === 'string' ? v.out : undefined, tokenLower);
       if (vBound.bound) return { ok: false, reason: `start token ${token} is bound to voice manifest ${vBound.mfPath}` };
+      if (!isAuthoritativeForChannel(v, checkEnv)) continue;
       const headMatch = classifyRecordHeadMatch(v.head, v.tree, rev);
       if (headMatch === 'corrupt') return { ok: false, reason: 'corrupt voice_slot head/tree in branch round ledger' };
       if (headMatch === 'match') {
-        if (isSeparateClosedVoiceSlotForAbort(v, closedOpts)) continue;
+        const vSep = isSeparateClosedVoiceSlotForAbort(v, closedOpts);
+        if (vSep.ok) {
+          closedCoverage.closedVoiceRoundOnRev = true;
+          if (vSep.strictlyPrior) closedCoverage.strictlyPriorClosedVoiceOnRev = true;
+          continue;
+        }
         return { ok: false, reason: `voice_slot already exists on HEAD ${rev.head.slice(0, 12)}` };
       }
     }
   }
-  return { ok: true, hasSeparateClosedRoundOnRev };
+  return { ok: true, closedCoverage };
 }
 
 /** Fail-closed recovery for a strictly zero-reader dangling review start token on exact (head, tree). */
@@ -4223,6 +4246,7 @@ export function abortZeroReaderReviewStart(
       let start: unknown;
       try { start = JSON.parse(startRead.text); } catch { return fail(`start token ${token} is corrupt or unreadable`); }
       if (!isPlainRecord(start)) return fail(`start token ${token} is corrupt or unreadable`);
+      if (isLabOriginatedRecord(start) !== isLabSession(env)) return fail(`start token ${token} belongs to another tool channel`);
 
       const skill = typeof start.skill === 'string' ? start.skill.trim() : '';
       const startedAt = typeof start.started_at === 'string' ? start.started_at.trim() : '';
@@ -4272,7 +4296,7 @@ export function abortZeroReaderReviewStart(
       if (!findingsDirCheck.ok) return fail(findingsDirCheck.reason);
 
       const ledgerCheck = verifyLedgerZeroReadersForAbort(rounds, voiceSlots, token, tokenLower, abortCheckRev, {
-        tokenStartedMs, startsDir, isPriorHead, tokenSkill: skill,
+        tokenStartedMs, startsDir, isPriorHead, tokenSkill: skill, env,
       });
       if (!ledgerCheck.ok) return fail(ledgerCheck.reason);
 
@@ -4284,7 +4308,7 @@ export function abortZeroReaderReviewStart(
       let auditNeedsLeadingNewline = false;
       for (const rlPath of uniqueResolvedPaths([loc.reviewLog, detachedHeadReviewLog ?? undefined])) {
         const logScan = scanReviewLogForAbort(rlPath, tokenLower, abortCheckRev, repoTop, startedAt, {
-          tokenSkill: skill, isPriorHead, hasSeparateClosedRoundOnRev: ledgerCheck.hasSeparateClosedRoundOnRev,
+          tokenSkill: skill, isPriorHead, env, ...ledgerCheck.closedCoverage,
         });
         if (!logScan.ok) return fail(logScan.reason);
         if (path.resolve(rlPath) === path.resolve(auditReviewLog)) {
@@ -4314,6 +4338,7 @@ export function abortZeroReaderReviewStart(
           status: 'aborted', via: 'abort-start', completed: false, converged: false, aborted_token: token, aborted_started_at: startedAt,
           reason: cleanReason, readers_dispatched: 0, commit: rev.head.slice(0, 7), commit_full: rev.head, tree: rev.tree, wtree: rev.wtree,
           ...(isPriorHead ? { aborted_head: startHead, aborted_tree: startTree, aborted_wtree: startWtree } : {}),
+          ...stampToolProvenance(env),
         };
         fs.mkdirSync(path.dirname(auditReviewLog), { recursive: true, mode: 0o700 });
         fs.appendFileSync(auditReviewLog, (auditNeedsLeadingNewline ? '\n' : '') + JSON.stringify(auditRow) + '\n', { mode: 0o600 });
