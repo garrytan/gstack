@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { makeLazyOutsideDiff } from "./branch-review-starts";
 import { isAuthoritativeForChannel } from "./lab-provenance";
-import { isOpenFinding, isVerifiedInteractiveGateAcceptance } from "./review-finding-state";
+import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isOpenFinding, isVerifiedInteractiveGateAcceptance } from "./review-finding-state";
 import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
@@ -340,7 +340,7 @@ export function scanAuthoritativeReviewLog(
 const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
 interface PrevOpenMeta {
   severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
-  rawRcId: string; aliases: string[]; defectFingerprint?: string;
+  rawRcId: string; aliases: string[]; defectFingerprint?: string; catastrophic?: boolean;
   replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string;
 }
 
@@ -360,7 +360,7 @@ function mapLogFindingsForRound(
 
   for (let idx = 0; idx < scanned.findings.length; idx += 1) {
     const raw = scanned.findings[idx]!;
-    const { isBlocking, severity: sev } = resolveFindingBlockingAndSeverity(raw);
+    let { isBlocking, severity: sev } = resolveFindingBlockingAndSeverity(raw);
     const rawRcId = typeof raw.root_cause_id === "string" && raw.root_cause_id.trim() ? raw.root_cause_id.trim() : null;
     const fp = typeof raw.defect_fingerprint === "string" && raw.defect_fingerprint.trim() ? raw.defect_fingerprint.trim() : undefined;
     const rep = typeof raw.replaces_root_cause_id === "string" && raw.replaces_root_cause_id.trim() ? raw.replaces_root_cause_id.trim() : undefined;
@@ -377,51 +377,48 @@ function mapLogFindingsForRound(
     const pathExact = rawFile ? rawFile.replace(/^\.\//, "") : "";
     const pathNorm = normText(pathExact);
     const categoryNorm = normText(raw.category);
+    const effectiveRenamedFrom = rn ?? prevRcField;
+    let allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
+    let matchedPrev = allAliases.map((a) => prevOpenIds.get(a) ?? [...prevOpenIds.values()].find((m) => m.aliases.includes(a))).find(Boolean);
     let matchedPrevByTitle = false;
-    if (isBlocking && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
+    if (!matchedPrev && prevOpenIds.size > 0 && (isBlocking || isOpenFinding(raw as Record<string, unknown>))) {
       for (const [prevId, meta] of prevOpenIds.entries()) {
         if (directIds.has(prevId)) continue;
         const pathsCompat = pathExact && meta.pathExact ? pathExact === meta.pathExact : (!pathNorm || pathNorm === "?" || !meta.pathNorm || meta.pathNorm === "?" || pathNorm === meta.pathNorm);
-        if (titleNorm.length >= 8 && meta.titleNorm === titleNorm && pathsCompat) { rootCauseId = prevId; matchedPrevByTitle = true; break; }
+        if (titleNorm.length >= 8 && meta.titleNorm === titleNorm && pathsCompat) { rootCauseId = prevId; matchedPrev = meta; matchedPrevByTitle = true; allAliases = [...new Set([...allAliases, prevId, ...meta.aliases])]; break; }
       }
     }
     if (sev === null) {
-      if (isBlocking || classifyFindingOpenState(raw, outsideDiff).isOpen || prevOpenIds.has(rootCauseId) || [...prevOpenIds.values()].some((m) => m.aliases.includes(rootCauseId))) return { ok: false, reason: "unknown_blocking_severity" };
+      if (isBlocking || classifyFindingOpenState(raw, outsideDiff).isOpen || Boolean(matchedPrev)) return { ok: false, reason: "unknown_blocking_severity" };
       continue;
     }
+    const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
     if (!isBlocking) {
-      mapped.push({
-        finding_id: `r${roundNumber}-${rootCauseId}-${idx + 1}`,
-        root_cause_id: rawRcId ?? rootCauseId,
-        classification: "cosmetic_advisory",
-        severity: "advisory",
-        status: isOpenFinding(raw as Record<string, unknown>) ? "open" : "verified_closed",
-        is_regression: false,
-        evidence: null,
-      });
-      continue;
+      if (matchedPrev) {
+        if (isAuthorizedNonBlockingNote(raw) && !matchedPrev.catastrophic) {
+          for (const a of allAliases) seenIds.add(a);
+          mapped.push({ finding_id: `r${roundNumber}-${rootCauseId}-${idx + 1}`, root_cause_id: matchedPrevByTitle ? rootCauseId : (rawRcId ?? rootCauseId), ...(fp ? { defect_fingerprint: fp } : {}), ...(rep ? { replaces_root_cause_id: rep } : {}), ...(par ? { parent_root_cause_id: par } : {}), ...(sp ? { split_from: sp } : {}), ...(effectiveRenamedFrom ? { renamed_from: effectiveRenamedFrom } : {}), classification: "substantive_blocker", severity: matchedPrev.severity, status: "verified_closed", is_regression: false, evidence: { revision_sha: evalHead, reproducer_type: "trace_or_diff_proof", reproducer_ref: fallbackRef, verification_receipt: `review-log:pass-${roundNumber}:authorized-nonblocking-note` } });
+          continue;
+        }
+        isBlocking = true;
+        sev = sev !== "advisory" && SEV_ORDER[sev] > SEV_ORDER[matchedPrev.severity] ? sev : matchedPrev.severity;
+      } else {
+        mapped.push({ finding_id: `r${roundNumber}-${rootCauseId}-${idx + 1}`, root_cause_id: rawRcId ?? rootCauseId, classification: "cosmetic_advisory", severity: "advisory", status: isOpenFinding(raw as Record<string, unknown>) ? "open" : "verified_closed", is_regression: false, evidence: null });
+        continue;
+      }
     }
     const { isOpen: rawIsOpen, isClosed: rawIsClosed, isReopened, isReg } = classifyFindingOpenState(raw, outsideDiff);
-    const effectiveRenamedFrom = rn ?? prevRcField;
-    const allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
-    const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
+    const matchesPriorOpen = Boolean(matchedPrev);
     const verifiedInteractiveGate = isVerifiedInteractiveGateAcceptance(raw);
-    if (rawIsClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen && !verifiedInteractiveGate) {
-      return { ok: false, reason: "same_tree_closure_unverified" };
-    }
+    if (rawIsClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen && !verifiedInteractiveGate) return { ok: false, reason: "same_tree_closure_unverified" };
     const rawSt = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
     const rawAct = typeof raw.action === "string" ? raw.action.trim().toLowerCase() : "";
     const explicitVerifiedClose = rawSt === "verified_closed" || rawAct === "closed";
     const canVerifyClose = (rawIsClosed && (rawAct === "restored" || rawAct === "deferred" || verifiedInteractiveGate))
-      || (explicitVerifiedClose
-        ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
-        : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
-    const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
-
-    const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
+      || (explicitVerifiedClose ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen)) : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
+    const isOpen = rawIsOpen || !rawIsClosed || !canVerifyClose;
     const evRes = mapFindingEvidence(raw.evidence, evalHead, roundNumber, fallbackRef);
     if (!evRes.ok) return evRes;
-
     for (const a of allAliases) seenIds.add(a);
     const emittedRcId = matchedPrevByTitle ? rootCauseId : (rawRcId ?? rootCauseId);
     if (isOpen) {
@@ -432,6 +429,7 @@ function mapLogFindingsForRound(
         severity: maxSev, ref: prev?.ref ?? fallbackRef, titleNorm: titleNorm || prev?.titleNorm || "",
         pathNorm: pathNorm || prev?.pathNorm || "", pathExact: pathExact || prev?.pathExact || "", categoryNorm: categoryNorm || prev?.categoryNorm || "",
         rawRcId: prev?.rawRcId ?? emittedRcId, aliases: mergedAliases, defectFingerprint: prev?.defectFingerprint ?? fp,
+        catastrophic: Boolean(prev?.catastrophic) || Boolean(matchedPrev?.catastrophic) || isCatastrophicOrOneWayFinding(raw),
         replaces: prev?.replaces ?? rep, parent: prev?.parent ?? par, splitFrom: prev?.splitFrom ?? sp, renamedFrom: prev?.renamedFrom ?? effectiveRenamedFrom,
       });
     }

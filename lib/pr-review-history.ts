@@ -594,9 +594,10 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
       const blocksNow = findingBlocks(f);
+      const explicitOpen = [f.action, f.status, f.disposition].some(v => typeof v === 'string' && v.trim().toLowerCase() === 'open');
       const blocks = classified
         ? blocksNow
-        : (prior?.classified && !isProtectedBlocker(f) ? prior.blocks : (!!prior?.blocks || blocksNow));
+        : (prior?.classified && !isProtectedBlocker(f) && !explicitOpen ? prior.blocks : (!!prior?.blocks || blocksNow));
       seen.set(id, { classified: classified || !!prior?.classified, blocks });
       if (f.action === 'deferred') deferred.add(id);
       if (f.action === 'noted') noted.add(id);

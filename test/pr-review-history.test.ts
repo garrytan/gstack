@@ -320,6 +320,11 @@ describe('prReviewHistory', () => {
       ],
     };
     expect(stopReviewLoop([unclassified], since)).toMatchObject({ passes: 1, rounds: 1, blocking_found: 2, noted: 3 });
+    const reraisedOpen = [
+      { ...rows[0]!, pass: 1, findings: [{ fingerprint: 'a.ts:5:reraise', severity: 'CRITICAL', blocking: false, action: 'noted' }] },
+      { ...rows[1]!, pass: 2, findings: [{ fingerprint: 'a.ts:5:reraise', severity: 'CRITICAL', action: 'open', stated: { blocks: 'no' } }] },
+    ];
+    expect(stopReviewLoop(reraisedOpen, since)).toMatchObject({ passes: 2, rounds: 2, blocking_found: 1, noted: 1 });
   });
 
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {

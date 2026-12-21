@@ -133,21 +133,21 @@ export function visibleNonBlockingNotes(rec: Record<string, any>, ruled?: Readon
 export function mapSeverity(raw: unknown, tierOverride?: unknown): Severity | null {
   const src = typeof tierOverride === 'string' && tierOverride.trim() ? [tierOverride, false] as const : (typeof raw === 'string' ? [raw, true] as const : null);
   if (!src) return null;
-  const trimmed = src[0].trim().replace(/^\[|\]$/g, '');
-  return src[1] && trimmed === 'CRITICAL' ? 'high' : (SEV_MAP[trimmed.toLowerCase()] ?? null);
+  const trimmed = src[0].trim().replace(/^\[|\]$/g, ''), low = trimmed.toLowerCase();
+  return src[1] && trimmed === 'CRITICAL' ? 'high' : (Object.hasOwn(SEV_MAP, low) ? SEV_MAP[low]! : null);
 }
 export function findingBlocks(f: Record<string, any>): boolean {
   if (isProtectedBlocker(f)) return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
   if (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) return true;
   const sev = typeof f.severity_tier === 'string' && f.severity_tier.trim() ? f.severity_tier : f.severity;
-  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open');
-  return mapSeverity(f.severity, f.severity_tier) === null && !isNonBlockingAllowedSeverity(sev);
+  if (sev === undefined) return [f.action, f.status, f.disposition].some(v => tok(v) === 'open') || (!tok(f.action) && !tok(f.status) && !tok(f.disposition));
+  return mapSeverity(f.severity, f.severity_tier) === null && !((f.blocking === false && isNonBlockingAllowedSeverity(sev)) || isKnownBelowFloorSeverity(sev));
 }
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
   const mapped = mapSeverity(item.severity, item.severity_tier);
   const isBlocking = findingBlocks(item);
-  if (!isBlocking) return { isBlocking: false, severity: isAuthorizedNonBlockingNote(item) ? (mapped ?? 'advisory') : mapped };
+  if (!isBlocking) return { isBlocking: false, severity: mapped ?? (isAuthorizedNonBlockingNote(item) || isNonBlockingBelowFloor(item) || isKnownBelowFloorSeverity(item.severity_tier) || (item.blocking === false && isNonBlockingAllowedSeverity(item.severity_tier)) ? 'advisory' : null) };
   if (isCatastrophicOrOneWayFinding(item)) return { isBlocking: true, severity: mapped === 'advisory' || mapped === null ? 'critical' : mapped };
   const rawTrim = typeof item.severity === 'string' ? item.severity.trim().replace(/^\[|\]$/g, '') : '', rawLow = rawTrim.toLowerCase();
   if (rawLow === 'p0' || (rawLow === 'critical' && rawTrim !== 'CRITICAL') || mapped === 'critical') return { isBlocking: true, severity: 'critical' };
