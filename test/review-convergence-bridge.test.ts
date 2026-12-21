@@ -679,8 +679,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(h.creates.filter(c => c.title.includes('specialist-batched')).length).toBe(1);
   }, 180_000);
 
-  test('Pass 3+ proceeds best-effort when uncapped and cost telemetry is unavailable, and fails closed under explicit or inherited caps while preserving running poll readers and caller env overrides', async () => {
-    const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+  test('Pass 3+ uncapped proceeds best-effort when cost telemetry is unavailable; persisted caps fail closed pre-pass and mid-pass with open review start', async () => {
     // 0. Uncapped Pass 3+ proceeds cleanly when thread.get throws, omits cost.dollars, or returns unparseable dollars (both Step 9 and Step 11 voices)
     {
       const fxUn = setupConvergingBranch('feat/cost-unavailable-uncapped-proceed');
@@ -725,7 +724,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(resUnV).toContain('NEXT: judge');
     }
 
-    // 0b. Inherited/persisted cap (max_cumulative_cost_usd in review-convergence state without env cap) strictly fails closed with COST_SENSOR_UNAVAILABLE and 0 subagents
+    // 0b. Inherited/persisted cap (max_cumulative_cost_usd in review-convergence state without env cap) strictly fails closed pre-pass and mid-pass with open review start
     {
       const fxPers = setupConvergingBranch('feat/cost-unavailable-persisted-cap');
       const persEnv = { ...fxPers.env };
@@ -744,8 +743,29 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       });
       expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(hPers.creates).toHaveLength(0);
-    }
 
+      let persCalls = 0;
+      const hPersMid = host(fxPers.repoDir, persEnv);
+      hPersMid.tools.thread.get = async () => {
+        persCalls++;
+        if (persCalls === 1) return { cost: { tokens: 250_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+        throw new Error('mid-pass billing outage with open review start');
+      };
+      const resPersMid = await runPass(hPersMid, {
+        base: 'main',
+        out: path.join(fxPers.root, 'out-p3-persisted-mid'),
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resPersMid).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(resPersMid).not.toContain('NEXT: judge');
+      expect(hPersMid.creates.some(c => c.title.includes('red-team'))).toBe(false);
+    }
+  }, 180_000);
+
+  test('Pass 3+ under explicit cap fails closed when tools.thread.get throws or omits cost.dollars, while preserving running poll readers and caller env overrides', async () => {
+    const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     // 1. Fresh Pass 3+ entry under explicit cap with throwing thread.get or missing cost.dollars dispatches zero subagents
     for (const [label, getter] of [
       ['throws', async () => { throw new Error('thread billing API outage'); }],

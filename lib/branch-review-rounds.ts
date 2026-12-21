@@ -2077,7 +2077,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   if (summary.unconsumed_starts.length > 0) {
     const admittedConvForResume = !isRetiredZero && !meta.read_only && boundCleanEarly
       && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
-    const convResume = admittedConvForResume && summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
+    const convResumeGuard = admittedConvForResume && summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
       ? checkActiveConvergenceGuard(cwd, env, {
           summary,
           ledger,
@@ -2088,10 +2088,14 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
           externalStopLocked,
           hostedError: opts.hosted?.hostedError,
           extraRecords: buildRetryExtraRecords(retryable, matched?.id),
-        }).allowed
-      : false;
+        })
+      : null;
+    const convResume = convResumeGuard?.allowed === true;
     const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized);
     if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume, admittedInProgress })) return { allowed: true, mode: 'resume', summary, lines: [] };
+    if (convResumeGuard && !convResumeGuard.allowed && convResumeGuard.reason && matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: true, admittedInProgress })) {
+      return { allowed: false, mode: 'blocked', summary, reason: convResumeGuard.reason, lines: formatCapEscalation(summary, convResumeGuard.reason, env) };
+    }
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why, env) };
   }
