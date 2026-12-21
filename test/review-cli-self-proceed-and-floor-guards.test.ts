@@ -541,6 +541,12 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     expect(withoutFlag.status).toBe(EXIT.usage);
     expect(withoutFlag.stderr).toContain('APPROVAL_RULING_RUN_OPEN');
 
+    // Seed payload-less skipped and aborted (completed: false) audit rows at H1 — they MUST NOT break valid --minor-note lookups
+    const logFileInit = branchRoundsPath(fx.repo, fx.env).reviewLog;
+    fs.appendFileSync(logFileInit, JSON.stringify({ skill: 'review', via: 'ship', commit: h1.head.slice(0, 8), commit_full: h1.head, completed: false, status: 'skipped' }) + '\n');
+    fs.appendFileSync(logFileInit, JSON.stringify({ skill: 'review', via: 'ship', commit: h1.head.slice(0, 8), commit_full: h1.head, completed: false, status: 'aborted' }) + '\n');
+    fs.appendFileSync(logFileInit, JSON.stringify({ skill: 'ship', commit: h1.head.slice(0, 8), commit_full: h1.head, status: 'complete' }) + '\n');
+
     // 2. Positive: --minor-note records verified LOW and MEDIUM non-blocking notes without --owner-ref
     const okLow = runBin('gstack-approvals', [
       'rule', '--minor-note', '--finding', 'src/app.ts:1:style-naming', '--head', h1.head,

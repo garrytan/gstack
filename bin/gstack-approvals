@@ -289,6 +289,7 @@ function verifyMinorNoteEligible(
   const matches: Array<{ rec: Record<string, unknown>; atHead: boolean; rowSha: string; completed: boolean }> = [];
   for (const row of rawRows) {
     if (!isAuthoritativeForChannel(row, env)) continue;
+    if (row.skill === 'ship' || row.skill === 'retro') continue;
     const binding = row.review_binding && typeof row.review_binding === 'object' && !Array.isArray(row.review_binding)
       ? (row.review_binding as Record<string, unknown>)
       : undefined;
@@ -306,6 +307,7 @@ function verifyMinorNoteEligible(
     if (!atHead && !isMinorCommitAncestor(cwd, rowSha, currentHead, ancestorCache)) continue;
     const hydrated = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
     if (!hydrated.ok) {
+      if (row.completed === false && hydrated.reason === 'review_row_missing_findings_payload') continue;
       return {
         ok: false,
         code: 'APPROVAL_RECORD_INVALID',
