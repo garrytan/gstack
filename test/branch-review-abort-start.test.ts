@@ -1935,4 +1935,187 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       }
     }
   }, 45_000);
+
+  test('22. historical judge never hides active/in-flight readers, open sweeps, or post-judge work; prior-HEAD closed voices_only round stays isolated from review orphan', () => {
+    const consumedReviewTok = 'cccccccc-1111-4111-8111-111111111111';
+    const consumedOldVoiceTok = 'cccccccc-2222-4222-8222-222222222222';
+
+    const activeCases: Array<{
+      name: string;
+      sameHead?: boolean;
+      manifestPatch: Record<string, unknown>;
+      events: Record<string, unknown>[];
+    }> = [
+      {
+        name: 'created voice reader after historical Step-9 judge and consumed old voice token',
+        manifestPatch: {
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'created', state_at: '2026-12-21T17:52:00.000Z' },
+          ],
+        },
+        events: [
+          { event: 'rendered', reader: 'specialist-batched', at: '2026-12-21T17:35:00.000Z' },
+          { event: 'sent', reader: 'specialist-batched', at: '2026-12-21T17:36:00.000Z' },
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:42:00.000Z' },
+        ],
+      },
+      {
+        name: 'queued voice reader after historical Step-9 judge',
+        manifestPatch: {
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'queued', state_at: '2026-12-21T17:52:00.000Z' },
+          ],
+        },
+        events: [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:42:00.000Z' },
+        ],
+      },
+      {
+        name: 'intent voice reader after historical Step-9 judge',
+        manifestPatch: {
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'intent', state_at: '2026-12-21T17:52:00.000Z' },
+          ],
+        },
+        events: [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:42:00.000Z' },
+        ],
+      },
+      {
+        name: 'open voices sweep after historical Step-9 judge',
+        manifestPatch: {
+          sweeps: {
+            specialists: { attempt: 1, start: { at: '2026-12-21T17:36:00.000Z' }, end: { at: '2026-12-21T17:41:00.000Z', verdict: 'clean', found: [] } },
+            voices: { attempt: 1, start: { at: '2026-12-21T17:51:00.000Z' } },
+          },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:41:00.000Z' },
+          ],
+        },
+        events: [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:42:00.000Z' },
+        ],
+      },
+      {
+        name: 'post-judge sent/output event after historical Step-9 judge',
+        manifestPatch: {
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:53:00.000Z' },
+          ],
+        },
+        events: [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:42:00.000Z' },
+          { event: 'sent', reader: 'adversarial-native', at: '2026-12-21T17:51:00.000Z' },
+          { event: 'output', reader: 'adversarial-native', at: '2026-12-21T17:53:00.000Z' },
+        ],
+      },
+      {
+        name: 'same-HEAD adversarial-review orphan beside already-voiced manifest refuses',
+        sameHead: true,
+        manifestPatch: {
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:41:00.000Z' },
+          ],
+        },
+        events: [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'output', reader: 'adversarial-native', at: '2026-12-21T17:41:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:42:00.000Z' },
+        ],
+      },
+    ];
+
+    for (let i = 0; i < activeCases.length; i++) {
+      const tc = activeCases[i]!;
+      const f = makeFixture(`feat/neg-hist-judge-${i}`, 'empty');
+      const pDir = makePassDir(
+        f.root,
+        `p-${i}`,
+        {
+          pass: `p${i}`,
+          bound_head: f.c3.head,
+          bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': consumedReviewTok, 'voices:adversarial-review': consumedOldVoiceTok },
+          ...tc.manifestPatch,
+        },
+        tc.events,
+      );
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:52:00.000Z',
+        rounds: [{
+          id: `r-${i}`, round_kind: 'full', source: 'dispatch', pass_id: `p${i}`,
+          out: pDir, ledger: path.join(pDir, 'review-ledger.jsonl'), merged: path.join(pDir, 'merged.jsonl'),
+          head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree,
+          started_at: '2026-12-21T17:35:00.000Z', status: 'in_progress', blocking_open: [], evidence_paths: [],
+        }],
+        stops: [],
+      });
+      const tok = f.startToken('adversarial-review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T17:50:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+      if (!tc.sameHead) f.commit(4, 'descendant after active voice');
+
+      expect(readBranchRoundSummary(f.repo, f.env)?.unconsumed_starts.map(s => s.token), tc.name).toContain(tok);
+      const ab = abortZeroReaderReviewStart(f.repo, f.env, { token: tok });
+      expect(ab.ok, tc.name).toBe(false);
+      expect(ab.error, tc.name).toContain('ABORT_START_REFUSED:');
+      expect(fs.existsSync(sf), tc.name).toBe(true);
+    }
+
+    // Positive control: superseded ancestor HEAD with BOTH closed Step-9 and closed voices_only rounds
+    // allows aborting a later zero-reader review orphan on descendant HEAD.
+    {
+      const f = makeFixture('feat/pos-prior-voices-only', 'empty');
+      const pStep9 = makePassDir(
+        f.root, 'p9-closed',
+        {
+          pass: 'p1', bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': consumedReviewTok },
+          readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' }],
+        },
+        [{ event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+      );
+      const pVoices = makePassDir(
+        f.root, 'p11-voices-closed',
+        {
+          pass: 'p1-voices', voices_only: true, bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'voices:adversarial-review': consumedOldVoiceTok },
+          readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:44:00.000Z' }],
+        },
+        [{ event: 'output', reader: 'adversarial-native', at: '2026-12-21T17:44:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:45:00.000Z' }],
+      );
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:46:00.000Z',
+        rounds: [
+          { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', out: pStep9, ledger: path.join(pStep9, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:41:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+          { id: 'r1v', round_kind: 'full', source: 'dispatch', pass_id: 'p1-voices', voices_only: true, out: pVoices, ledger: path.join(pVoices, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:42:00.000Z', completed_at: '2026-12-21T17:45:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      });
+      const tok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T17:50:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+      f.commit(4, 'descendant after closed voices_only');
+
+      expect(readBranchRoundSummary(f.repo, f.env)?.unconsumed_starts).toEqual([]);
+      const ab = abortZeroReaderReviewStart(f.repo, f.env, { token: tok });
+      expect(ab.ok, ab.error).toBe(true);
+      expect(fs.existsSync(sf)).toBe(false);
+    }
+  }, 45_000);
 });
