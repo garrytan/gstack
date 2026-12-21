@@ -1514,6 +1514,19 @@ describe('gstack-bug-mine concentrate: dedup, normalization, generated-file excl
       kind: 'fix',
       isDefectFix: true,
     });
+    expect(classifyCommitIntent('Fixed timeouts in worker pool', '')).toMatchObject({
+      kind: 'fix',
+      isDefectFix: true,
+    });
+    expect(classifyCommitIntent('Fixed issues with login flow', '')).toMatchObject({
+      kind: 'fix',
+      isDefectFix: true,
+    });
+    expect(classifyCommitIntent('Fixed 500 errors on login', '')).toMatchObject({
+      kind: 'fix',
+      isDefectFix: true,
+    });
+    expect(isConcentrationProdFile('deps.lock.json')).toBe(false);
   });
 
   test('dedupe uses exact paired-quote revert matching and caps 72h follow-up chains at 14 days', () => {

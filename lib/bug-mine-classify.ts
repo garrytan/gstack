@@ -104,7 +104,7 @@ const NOISE_EXT_RE =
   /\.(?:md|mdx|markdown|rst|txt|adoc|png|jpe?g|gif|webp|svg|ico|pdf|woff2?|ttf|eot|otf|mp4|mov|webm|mp3|wav|zip|tar|gz|bz2|xz|map|snap)$/i;
 const NOISE_MINIFIED_RE = /\.min\.(?:js|css)$/i;
 const GENERATED_FILE_RE =
-  /(?:\.generated\.[^.]+$|\.gen\.[^.]+$|\.pb\.[^.]+$|\.g\.dart$|\.designer\.cs$|-lock\.json$)/i;
+  /(?:\.generated\.[^.]+$|\.gen\.[^.]+$|\.pb\.[^.]+$|\.g\.dart$|\.designer\.cs$|[.-]lock\.json$)/i;
 const DERIVED_SNAPSHOT_FILE_RE =
   /(?:^|[._-])(?:baseline|baselines|ratchet|snapshot|snapshots)\.(?:tsv|csv|json|txt|jsonl|ndjson|yaml|yml|lock)$/i;
 const GENERATED_HEADER_RE =
@@ -160,7 +160,7 @@ const EXPLICIT_BUG_WORD_RE =
 const REGRESSION_DEFECT_RE =
   /(?<![a-z0-9-])regression\b(?!\s+(?:tests?|suites?|coverage|checks?|harness|runners?|guards?)\b|[-_](?:tests?|suites?|checks?|guards?)\b)/i;
 const NON_VERB_FIX_PHRASE_RE =
-  /(?:(?<!^)\bfix(?:es)?[-_\s]+(?:ratios?|rates?|shares?|counts?|commits?|history)|\bfixed[-_\s]+(?:issues?|quotas?|caps?|limits?|panels?|sizes?|widths?|heights?|lengths?|offsets?|orders?|seeds?|ports?|timeouts?|delays?|intervals?|thresholds?|costs?|prices?|rates?|counts?|sets?|lists?|versions?|paths?|formats?|placeholders?|headers?|columns?|rows?|windows?|budgets?|numbers?|values?|steps?|\d+|two|three|four|five))\b/gi;
+  /(?<!^)\b(?:fix(?:es)?[-_\s]+(?:ratios?|rates?|shares?|counts?|commits?|history)|fixed[-_\s]+(?:issue[-_\s]+quotas?|quotas?|caps?|limits?|panels?|sizes?|widths?|heights?|lengths?|offsets?|seeds?|intervals?|thresholds?|windows?|budgets?))\b/gi;
 const GENERAL_FIX_SUBJECT_RE =
   /\b(?:fix(?:es|ed|ing)?|broken|repair(?:s|ed|ing)?|prevent(?:s|ed|ing)?\s+(?:[a-z0-9_-]+\s+){0,3}(?:crash|panic|hang|leak|corruption|loss|lockout|deadlock|regression|duplicate|overwrite|drift|ambigu\w+|loop|stale|false)|stop\s+\S+(?:\s+\S+){0,5}\s+from\s+(?:failing|crashing|dropping|blocking|rejecting|hanging|leaking|corrupting|overwriting|deleting|breaking|losing|missing|skipping|truncating)|keep\s+\S+(?:\s+\S+){0,5}\s+from\s+(?:failing|crashing|dropping|blocking|rejecting|hanging|leaking|corrupting|overwriting|deleting|breaking|losing|missing|skipping|truncating)|unblock(?:s|ed|ing)?\s+(?:stale|false|blocked)|no\s+longer\s+(?:fails?|breaks?|blocks?|drops?|crashes?|hangs?|leaks?|rejects?|silently))\b/i;
 const ISSUE_FIX_REF_RE = /\b(?:fix(?:es|ed)?|bug)\s+#\d+\b/i;
