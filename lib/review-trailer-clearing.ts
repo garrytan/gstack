@@ -126,7 +126,11 @@ function collectFindingPaths(fp: string, raised: ReadonlyArray<{ f: Row }>): str
   for (const { f } of raised) {
     add(extractFingerprintPath(f.fingerprint));
     add(cleanRepoPath(f.path));
-    if (f.cause && typeof f.cause === 'object') add(cleanRepoPath((f.cause as Row).path));
+    add(cleanRepoPath(f.file));
+    if (f.cause && typeof f.cause === 'object') {
+      add(cleanRepoPath((f.cause as Row).path));
+      add(cleanRepoPath((f.cause as Row).file));
+    }
   }
   return [...paths];
 }

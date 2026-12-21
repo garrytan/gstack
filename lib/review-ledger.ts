@@ -23,7 +23,7 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
-import { findingBlocks, hasExplicitNonSecurityTopic, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isProtectedBlocker, isRank4Severity } from './review-finding-state';
+import { findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isProtectedBlocker, isRank4Severity } from './review-finding-state';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -1180,13 +1180,22 @@ export function judge(merged: MergedLine[], judged: JudgedLine[]): Judgment {
     const targetObj: Record<string, unknown> = j.duplicate_of
       ? { ...(tMerged ? (rawJsonObj(tMerged.raw) ?? {}) : {}), ...(target as unknown as Record<string, unknown>) }
       : (target as unknown as Record<string, unknown>);
-    const jRec = j as unknown as Record<string, unknown>, jAct = typeof jRec.action === 'string' ? jRec.action.trim().toLowerCase() : '';
-    const explicitDemote = jRec.blocking === false || jRec.advisory === true || isAuthorizedNonBlockingNote(jRec)
-      || String((jRec.stated as Record<string, unknown> | undefined)?.blocks ?? '').toLowerCase() === 'no'
-      || jAct === 'noted' || jAct === 'deferred' || jAct === 'skipped';
+    const isExplicitDemote = (r: Record<string, unknown>): boolean => {
+      const act = typeof r.action === 'string' ? r.action.trim().toLowerCase() : '';
+      return r.blocking === false || r.advisory === true || isAuthorizedNonBlockingNote(r)
+        || String((r.stated as Record<string, unknown> | undefined)?.blocks ?? '').toLowerCase() === 'no'
+        || act === 'noted' || act === 'deferred' || act === 'skipped';
+    };
+    const hasExplicitTargetTopic = (r: Record<string, unknown>): boolean => Boolean(
+      (typeof r.category === 'string' && r.category.trim()) || (typeof r.kind === 'string' && r.kind.trim())
+      || (typeof r.specialist === 'string' && r.specialist.trim())
+      || (typeof r.fingerprint === 'string' && r.fingerprint.includes(':') && r.fingerprint.slice(r.fingerprint.lastIndexOf(':') + 1).trim()),
+    );
+    const explicitDemote = isExplicitDemote(j as unknown as Record<string, unknown>);
     const badFold = Boolean(j.duplicate_of) && ((mBlocks && !findingBlocks(targetObj))
+      || ((mBlocks || mProtAtTarget) && isExplicitDemote(targetObj))
       || (isGateFinding(mObj) && !isGateFinding(targetObj))
-      || (isCatastrophicOrOneWayFinding(mObj) && !isCatastrophicOrOneWayFinding(targetObj) && hasExplicitNonSecurityTopic(targetObj)));
+      || (isCatastrophicOrOneWayFinding(mObj) && !isCatastrophicOrOneWayFinding(targetObj) && hasExplicitTargetTopic(targetObj)));
     if (to < from) (!j.duplicate_of && !mProtAtTarget && j.reason?.trim() && (m.summary_candidate === true || summaryCandidate(m.raw) || statedLowering(m.reader, m.raw, to)) ? res.dismissed : res.downgraded).push(m.id);
     else if (j.duplicate_of) (badFold ? res.downgraded : res.folded).push(m.id);
     else if ((mBlocks || mProtAtTarget) && explicitDemote) res.downgraded.push(m.id);
@@ -1267,7 +1276,13 @@ function rawJsonObj(raw: unknown): Record<string, unknown> | null {
 function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
-    if (o && typeof o.path === 'string' && Number.isInteger(o.line)) return `${o.path.replace(/^\.\//, '')}:${o.line}`;
+    if (o && typeof o === 'object') {
+      const p = typeof o.path === 'string' && o.path.trim() ? o.path : (typeof o.file === 'string' && o.file.trim() ? o.file : undefined);
+      if (p && Number.isInteger(o.line)) return `${p.replace(/^\.\//, '')}:${o.line}`;
+      const c = o.cause && typeof o.cause === 'object' ? o.cause : null;
+      const cp = c && (typeof c.path === 'string' && c.path.trim() ? c.path : (typeof c.file === 'string' && c.file.trim() ? c.file : undefined));
+      if (cp && Number.isInteger(c.line ?? o.line)) return `${cp.replace(/^\.\//, '')}:${c.line ?? o.line}`;
+    }
   } catch { /* a prose finding */ }
   return linePathLoci(raw)[0] ?? null;
 }

@@ -51,10 +51,11 @@ export function findingOutsidePaths(f: Record<string, any>): string[] | null {
 export const STRICT_GATE_CATEGORIES = new Set(['gate-integrity', 'prereg-with-results']);
 export const GATE_CATEGORIES = new Set(['gate', ...STRICT_GATE_CATEGORIES]);
 const isGateCat = (v: unknown): boolean => typeof v === 'string' && GATE_CATEGORIES.has(v.trim().toLowerCase().replace(/[\s_]+/g, '-'));
+const fpGateCat = (fp: unknown): boolean => typeof fp === 'string' && fp.includes(':') && isGateCat(fp.slice(fp.lastIndexOf(':') + 1));
 
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
   if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id || isGateCat(f.category) || isGateCat(f.kind)) return false;
+  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id || isGateCat(f.category) || isGateCat(f.kind) || fpGateCat(f.fingerprint)) return false;
   const paths = findingOutsidePaths(f);
   return paths !== null && paths.every(p => hasEmptyPrDiff(p));
 }

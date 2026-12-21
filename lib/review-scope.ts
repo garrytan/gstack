@@ -711,7 +711,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ? (verifiedGateClosed || interactiveGateClosed)
         : (f.blocking !== false && !cs.isOpen && ((((actTok === 'fixed' || actTok === 'auto-fixed') || (hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed))) || (!hasGateNow && cs.isVerifiedOutsideDeferred)));
       const isExplicitOpenToken = actTok === 'open' || (!actTok && (statusTok === 'open' || dispTok === 'open'));
-      const protDowngrade = (wasProtected && !protClosedLegit && (!isExplicitOpenToken || f.blocking === false || !findingBlocks(f)))
+      const protDowngrade = (wasProtected && !protClosedLegit && ((!isExplicitOpenToken && actTok !== 'deferred') || f.blocking === false || !findingBlocks(f)))
         || (isProtNow && !protClosedLegit && f.blocking === false && (actTok === 'fixed' || actTok === 'auto-fixed' || (hydratedFile && !hasActionToken && hasAnyStateToken && !isExplicitOpenToken)));
       const isCrit = isCriticalFinding(f);
       const isNotedRepeat = actTok === 'noted' && (!statusTok || statusTok === 'noted') && (!dispTok || dispTok === 'noted');

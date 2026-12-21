@@ -1803,4 +1803,38 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(pmSum.records[0]?.wtree).toBe(pmT1);
     expect(pmSum.records[0]?.blocking_open).toEqual(['docs/DEVICE_GUIDE.md:11:pm-h1-voice']);
   }, 90_000);
+
+  test('folded voice tagless gate blocker populates gate_blocker_ids and resists ordinary ruled-note closure while non-gate voice blocker closes', () => {
+    const fx = makeFixture('feat/folded-voice-gate-blocker');
+    const h1 = fx.head(), t1 = fx.tree();
+    const gateFp = 'docs/DEVICE_GUIDE.md:10:gate-integrity';
+    const logicFp = 'docs/DEVICE_GUIDE.md:20:logic';
+    const now = Date.now() + 12_000;
+    fx.appendLogRows([
+      {
+        skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', timestamp: new Date(now).toISOString(),
+        status: 'clean', completed: true, converged: true, commit_full: h1, tree: t1, wtree: t1,
+        review_binding: { state: 'verified', start_wtree: t1, end_wtree: t1 },
+        findings: [],
+      },
+      {
+        skill: 'adversarial-review', via: 'ship', pass: 1, timestamp: new Date(now + 300).toISOString(),
+        status: 'issues_found', source: 'outside-voice', outside_provider: 'openai', outside_status: 'completed',
+        phase: 'adversarial', completed: true, converged: false, commit_full: h1, tree: t1, wtree: t1,
+        review_binding: { state: 'verified', start_wtree: t1, end_wtree: t1 },
+        findings: [
+          { fingerprint: gateFp, category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' },
+          { fingerprint: logicFp, category: 'logic', severity: 'CRITICAL', blocking: true, action: 'open' },
+        ],
+      },
+    ]);
+    for (const fp of [gateFp, logicFp]) {
+      const r = fx.run('gstack-approvals', ['rule', '--finding', fp, '--head', h1, '--reason', 'ordinary note', '--by', 'Maintainer', '--words', 'noted']);
+      expect(r.status, r.out + r.err).toBe(EXIT.ok);
+    }
+    const sum = readBranchRoundSummary(fx.dir, fx.env)!;
+    expect(sum.gate_blocker_ids).toContain(gateFp);
+    expect(sum.unresolved_blockers).toContain(gateFp);
+    expect(sum.unresolved_blockers).not.toContain(logicFp);
+  }, 60_000);
 });

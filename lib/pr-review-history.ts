@@ -603,7 +603,7 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const gateClosed = hasTagGate && cs.hasGate && cs.isClosed;
       const protClosed = hasTagGate ? gateClosed : (f.blocking !== false && !cs.isOpen && (act === 'fixed' || act === 'auto-fixed'));
       const isExplicitOpen = act === 'open' || (!act && (st === 'open' || disp === 'open'));
-      const protDowngrade = (Boolean(prior?.protected || prior?.gate) && !protClosed && (!isExplicitOpen || f.blocking === false || !findingBlocks(f)))
+      const protDowngrade = (Boolean(prior?.protected || prior?.gate) && !protClosed && ((!isExplicitOpen && act !== 'deferred') || f.blocking === false || !findingBlocks(f)))
         || (isProt && !protClosed && f.blocking === false && (act === 'fixed' || act === 'auto-fixed'));
       const blocksNow = findingBlocks(f) || protDowngrade;
       const isCrit = isCriticalFinding(f);

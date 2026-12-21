@@ -16,13 +16,14 @@ import { ghSpawnSync } from './gh-poll';
 import { detectGitHost, parseRemoteUrl } from './git-host';
 import { guardBranchLedgerWrite, isAuthoritativeForChannel, isLabOriginatedRecord } from './lab-provenance';
 import {
-  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isOpenFinding,
+  classifyFindingState, classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId, isGateFinding, isOpenFinding,
   hasGateTag, isRank4Severity, resolveAuthoritativeRowFindings, RESOLVED_FINDINGS_SYM,
   rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
   VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM,
 } from './review-finding-state';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 
+export const VOICE_GATE_BLOCKING_SYM = Symbol('gstack.voice_gate_blocking');
 export {
   classifyReviewLogRowStatus, DERIVED_FAILED_SYM, findingBlocks, findingId,
   RESOLVED_FINDINGS_SYM, rowHasAnonymousOpenBlocker, rowHasOpenBlockingFinding, rowOpenBlockers,
@@ -686,6 +687,7 @@ export function readShipReviewRows(
   // into that round instead of adding a synthetic second round; standalone executed Step 11 rounds count once per commit/tree.
   const coveringList = [...coveringReviews.values()];
   const mergedVoiceBlockers = new Map<string, Set<string>>();
+  const mergedVoiceGateBlockers = new Map<string, Set<string>>();
   const mergedVoiceAnonBlocking = new Set<string>();
   const voiceGroups = new Map<string, Record<string, any>[]>();
   for (const v of voiceRows) {
@@ -718,6 +720,15 @@ export function readShipReviewRows(
         for (const b of openVoice) set.add(b);
         mergedVoiceBlockers.set(cov.key, set);
       }
+      for (const vf of Array.isArray(vEff.row.findings) ? vEff.row.findings : []) {
+        if (!vf || typeof vf !== 'object' || !isGateFinding(vf) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        const fid = findingId(vf);
+        if (fid && !closedInReview.has(fid)) {
+          const gset = mergedVoiceGateBlockers.get(cov.key) ?? new Set<string>();
+          gset.add(fid);
+          mergedVoiceGateBlockers.set(cov.key, gset);
+        }
+      }
       if (vEff.failed || hasUnlocatedVoiceBlocker(v.row, outsideDiff, findingsCtx)) mergedVoiceAnonBlocking.add(cov.key);
       continue;
     }
@@ -736,10 +747,12 @@ export function readShipReviewRows(
   const out: Record<string, any>[] = [];
   for (const [key, { row: revRow }] of [...deduped.entries()].sort((a, b) => a[1].idx - b[1].idx)) {
     const extra = mergedVoiceBlockers.get(key);
+    const extraGate = mergedVoiceGateBlockers.get(key);
     const hasAnon = mergedVoiceAnonBlocking.has(key);
-    if (extra?.size || hasAnon) {
+    if (extra?.size || extraGate?.size || hasAnon) {
       const tagged: Record<string | symbol, any> = { ...revRow };
       if (extra?.size) tagged[VOICE_BLOCKING_OPEN_SYM] = [...extra];
+      if (extraGate?.size) tagged[VOICE_GATE_BLOCKING_SYM] = [...extraGate];
       if (hasAnon) tagged[VOICE_UNLOCATED_BLOCKING_SYM] = true;
       out.push(tagged);
     } else {
@@ -821,6 +834,7 @@ export function readVoiceOpenBlockersAt(
   env: Env = process.env,
   branchId?: string,
   matchMode: 'exact' | 'tree' | 'amended-tree' = 'exact',
+  gateOut?: Set<string>,
 ): string[] {
   if (!fs.existsSync(reviewLogPath)) return [];
   let text = '';
@@ -842,6 +856,13 @@ export function readVoiceOpenBlockersAt(
     if (rowTree !== rev.tree || (matchMode === 'exact' && head !== rev.head) || (matchMode === 'amended-tree' && head === rev.head)) continue;
     const eff = resolveRowFindingsIfDerived(r, findingsCtx);
     for (const b of rowOpenBlockers(eff.row, outsideDiff)) out.add(b);
+    if (gateOut && Array.isArray(eff.row.findings)) {
+      for (const vf of eff.row.findings) {
+        if (!vf || typeof vf !== 'object' || !isGateFinding(vf) || !classifyFindingState(vf, { mode: 'disposition', outsideDiff }).isOpen) continue;
+        const fid = findingId(vf);
+        if (fid) gateOut.add(fid);
+      }
+    }
   }
   return [...out];
 }

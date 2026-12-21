@@ -577,13 +577,18 @@ describe('single-row blocking unification across scopeFindings and summarizeRevi
     expect(targNoteSum).toMatchObject({ blocking_found: 0, noted: 1 });
     expect(targNoteSum.unrecorded).toBeUndefined();
 
-    // Valid INVESTIGATE / FIXABLE below-floor notes on red-team/security with explicit non-security topic never misclassify as malformed catastrophic blockers
+    // Valid INVESTIGATE / FIXABLE below-floor notes on red-team/security with explicit non-security topic never misclassify as malformed catastrophic blockers,
+    // while security-topic INVESTIGATE / FIXABLE findings still fail closed as catastrophic blockers
     for (const sev of ['INVESTIGATE', 'FIXABLE'] as const) {
       const f = { id: 'red-team#1', raised_by: 'red-team', category: 'logic', fingerprint: 'src/app.ts:42:logic', severity: sev, blocking: false, action: 'noted' };
       expect(isCatastrophicOrOneWayFinding(f), sev).toBe(false);
       expect(findingBlocks(f), sev).toBe(false);
       expect(isAuthorizedNonBlockingNote(f), sev).toBe(true);
       expect(resolveFindingBlockingAndSeverity(f), sev).toEqual({ isBlocking: false, severity: 'advisory' });
+      const secF = { id: 'specialist/security#1', category: 'security', fingerprint: 'src/auth.ts:42:security', severity: sev, blocking: false, action: 'noted' };
+      expect(isCatastrophicOrOneWayFinding(secF), 'sec ' + sev).toBe(true);
+      expect(findingBlocks(secF), 'sec ' + sev).toBe(true);
+      expect(isAuthorizedNonBlockingNote(secF), 'sec ' + sev).toBe(false);
     }
 
     // Unrated blocking:true fixed security retains prior.protected and resists Pass-2 downgrade
@@ -607,6 +612,10 @@ describe('single-row blocking unification across scopeFindings and summarizeRevi
       row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', action: 'fixed' }]),
       row(2, '2026-12-13T01:10:00Z', 'b', '2', [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: false, action: 'deferred' }]),
     ], '2026-12-13T01:00:00Z')).toMatchObject({ blocking_found: 1, deferred: 0, fixed: 0, unrecorded: 1 });
+    expect(summarizeReviewLoop([
+      row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' }]),
+      row(2, '2026-12-13T01:10:00Z', 'b', '2', [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'deferred' }]),
+    ], '2026-12-13T01:00:00Z')).toMatchObject({ blocking_found: 1, deferred: 1, open: ['p1/sec#1'] });
 
     // locusOf and scopeFindings honor file and cause.file
     expect(locusOf({ path: 'src/untouched.ts', cause: { file: 'src/auth.ts', line: 1 }, severity: 'CRITICAL' }, hunks, null)).toBe('diff');

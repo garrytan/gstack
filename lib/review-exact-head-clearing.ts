@@ -557,7 +557,7 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   return { deferredOutsideIds, notedNonBlockingIds };
 }
 
-function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
+function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string>; hasMalformedPath: boolean } {
   const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
   const isPriorEntryBlocker = (f: Row, requireValidRank = false): boolean =>
@@ -591,6 +591,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
   const seenUndisposedFiles = new Set<string>();
   const seenDefOutKeyPaths = new Set<string>();
   let hasUndisposedPathless = false;
+  let hasMalformedPath = false;
   for (const b of base) {
     if (b.key) baseKeys.add(b.key);
     baseKeys.add(b.id);
@@ -625,7 +626,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       if (defOutEntry && fps) {
         if (qKey) deferredOutsideIds.add(qKey);
         else if (rawId) deferredOutsideIds.add(rawId);
-        if (isBlocker) {
+        if (isBlocker || keyMatch(baseKeys, qKey, rawId) || keyMatch(protectedJudgedKeys, qKey, rawId)) {
           for (const fp of fps) {
             const dk = `${qKey ?? rawId ?? 'deferred-outside'}::${fp}`;
             if (seenDefOutKeyPaths.has(dk)) continue;
@@ -637,10 +638,15 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
         }
         continue;
       }
+      const hasRawPath = f.path !== undefined || f.file !== undefined
+        || (f.cause !== undefined && (typeof f.cause !== 'object' || f.cause === null || (f.cause as Row).path !== undefined || (f.cause as Row).file !== undefined))
+        || (typeof f.fingerprint === 'string' && !f.fingerprint.startsWith('shared-libs:') && f.fingerprint.includes(':') && f.fingerprint.slice(0, f.fingerprint.indexOf(':')) !== '?');
       if (fps) {
         for (const fp of fps) {
           if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
         }
+      } else if (hasRawPath) {
+        hasMalformedPath = true;
       } else if ((dirPrefix || (qKey && parsePassQualifiedLedgerId(qKey))) && qKey && baseKeys.has(qKey)) {
         continue;
       } else if (!hasUndisposedPathless) {
@@ -651,7 +657,7 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
   };
   if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix, false);
   for (const { dirName, rows } of judgedEntries) addFrom(rows, dirName, true);
-  return { blockers: out, deferredOutsideIds };
+  return { blockers: out, deferredOutsideIds, hasMalformedPath };
 }
 
 function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry[], ctx: PriorPassContext): string[] | null {
@@ -721,8 +727,8 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
   if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return null;
   const hydratedDirPrefix = priorRow.status_source === 'derived' && resolvedPriorDerived && priorJudgedFiles.has(resolvedPriorDerived) && priorRow.findings_from === priorRow.findings_file ? path.basename(path.dirname(resolvedPriorDerived)) : undefined;
-  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix);
-  if (!hasRealCodeChangeSincePriorPass({
+  const { blockers: priorBlockers, deferredOutsideIds, hasMalformedPath } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix);
+  if (hasMalformedPath || !hasRealCodeChangeSincePriorPass({
     workdir: ctx.workdir, baseRef: ctx.baseRef, priorCommit, expectedHead: ctx.expectedHead,
     expectedTree: ctx.expectedTree, priorTrees, priorBlockers, deferredOutsideIds, latestManifests: ctx.latest.manifests,
   })) return null;

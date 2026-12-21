@@ -2858,5 +2858,35 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
     ], [
       { id: 'ow#1', severity: 'LOW', reason: 'attempted dismissal' },
     ]).downgraded).toContain('ow#1');
+    // Folding onto a target carrying explicit demotion (action:deferred/blocking:false) or non-catastrophic typed topic (category:performance) is rejected
+    expect(judge([
+      { id: 'sb#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"security","path":"src/auth.ts","line":10}', output_sha256: 's' },
+    ], [
+      { id: 'sb#1', severity: 'CRITICAL', duplicate_of: 'lead#1' },
+      { id: 'lead#1', severity: 'CRITICAL', action: 'deferred', reason: 'deferred' } as unknown as JudgedLine,
+    ]).downgraded).toContain('sb#1');
+    expect(judge([
+      { id: 'sb#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"security","path":"src/auth.ts","line":10}', output_sha256: 's' },
+      { id: 'sb#2', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"performance","path":"src/cache.ts","line":20}', output_sha256: 's' },
+    ], [
+      { id: 'sb#1', severity: 'CRITICAL', duplicate_of: 'sb#2' },
+      { id: 'sb#2', severity: 'CRITICAL' },
+    ]).downgraded).toContain('sb#1');
+    // ledgerBlockers resolves JSON file and cause.file loci
+    const pFileLoc = mkPassDir('json-file-and-cause-file-locus');
+    const flOut = path.join(pFileLoc.dir, 'fl.out');
+    fs.writeFileSync(flOut, 'REVIEWED_TREE: ' + TREE_A + '\nNO FINDINGS\n');
+    const flSha = promptHash(fs.readFileSync(flOut, 'utf8'));
+    const flRows: MergedLine[] = [
+      { id: 'fl#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","file":"src/a.ts","line":10}', output_sha256: flSha },
+      { id: 'fl#2', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","cause":{"file":"src/b.ts","line":20}}', output_sha256: flSha },
+    ];
+    fs.writeFileSync(pFileLoc.merged, flRows.map(r => JSON.stringify(r) + '\n').join(''));
+    appendEvent(pFileLoc.ledger, { event: 'output', reader: 'specialist-batched', sha256: flSha, file: path.resolve(flOut), merged: path.resolve(pFileLoc.merged), ids: ['fl#1', 'fl#2'], review: true, tree: TREE_A, reported_tree: TREE_A, tree_ok: true });
+    const flJf = path.join(pFileLoc.dir, 'judged.jsonl');
+    const flJ: JudgedLine[] = [{ id: 'fl#1', severity: 'CRITICAL' }, { id: 'fl#2', severity: 'CRITICAL' }];
+    fs.writeFileSync(flJf, flJ.map(j => JSON.stringify(j) + '\n').join(''));
+    expect(recordJudgment(pFileLoc.ledger, flRows, flJ, flJf, pFileLoc.merged).ok).toBe(true);
+    expect(ledgerBlockers(pFileLoc.ledger)).toEqual([{ id: 'fl#1', locus: 'src/a.ts:10' }, { id: 'fl#2', locus: 'src/b.ts:20' }]);
   });
 });

@@ -592,7 +592,7 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       path: 'src/untouched.ts', file: '../secret.ts', action: 'deferred', locus: 'outside', scope: 'defer',
     }, verifier)).toBe(false);
     // Tagless gate categories never outside-defer
-    for (const patch of [{ category: 'gate-integrity' }, { kind: 'prereg-with-results' }, { category: 'gate' }]) {
+    for (const patch of [{ category: 'gate-integrity' }, { kind: 'prereg-with-results' }, { category: 'gate' }, { fingerprint: 'src/untouched.ts:1:gate-integrity' }, { fingerprint: 'src/untouched.ts:1:prereg-with-results' }]) {
       expect(isVerifiedOutsideDeferred({
         path: 'src/untouched.ts', action: 'deferred', locus: 'outside', scope: 'defer', ...patch,
       }, verifier)).toBe(false);
@@ -614,14 +614,22 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
       }, '1'.repeat(40))?.status).toBe('UNVERIFIED');
     }
 
-    // Ordinary owner ruling cannot clear tagless category:gate-integrity in reviewFreshness or ruledOn
-    const gateF = { fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'CRITICAL', action: 'open' };
-    const gateRow = {
-      skill: 'review', via: 'ship', status: 'issues_found', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), wtree: '1'.repeat(40),
+    // Ordinary owner ruling clears a real non-gate finding at real HEAD, but cannot clear tagless category:gate-integrity or fingerprint-only :gate-integrity
+    const realHead = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: process.cwd(), encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+    const mkRow = (f: Record<string, unknown>) => ({
+      skill: 'review', via: 'ship', status: 'issues_found', commit_full: realHead, tree: '1'.repeat(40), wtree: '1'.repeat(40),
       completed: true, converged: false, review_binding: { state: 'verified', start_wtree: '1'.repeat(40), end_wtree: '1'.repeat(40) },
-      findings: [gateF],
-    };
-    expect(reviewFreshness(gateRow, '1'.repeat(40), new Set([gateF.fingerprint]))?.status).toBe('UNVERIFIED');
-    expect(ruledOn(process.cwd(), gateRow, [{ finding: gateF.fingerprint, head: 'a'.repeat(40), reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r1' }])).toEqual([]);
+      findings: [f],
+    });
+    const nonGateF = { fingerprint: 'src/g.ts:1:logic', category: 'logic', severity: 'CRITICAL', action: 'open' };
+    expect(ruledOn(process.cwd(), mkRow(nonGateF), [{ finding: nonGateF.fingerprint, head: realHead, reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r0' }]).map(n => n.finding)).toEqual([nonGateF.fingerprint]);
+    for (const gateF of [
+      { fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'CRITICAL', action: 'open' },
+      { fingerprint: 'src/g.ts:1:gate-integrity', severity: 'HIGH', action: 'open' },
+    ]) {
+      const gateRow = mkRow(gateF);
+      expect(reviewFreshness(gateRow, '1'.repeat(40), new Set([gateF.fingerprint]))?.status).toBe('UNVERIFIED');
+      expect(ruledOn(process.cwd(), gateRow, [{ finding: gateF.fingerprint, head: realHead, reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r1' }])).toEqual([]);
+    }
   });
 });

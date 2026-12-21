@@ -3260,6 +3260,24 @@ describe('whole-PR pass recognition and range/diff_base fail-closed guards', () 
         expect(clearByReview(f.dir, { head: f.h2, baseRef: 'main', rows: [protOpenRow, validCleanAtH2], open: protOpen }), 'clearByReview ledger gate-integrity').toEqual([]);
       }
     }
+
+    // 5. collectFindingPaths honors f.file and f.cause.file: post-review edit to a guarded f.file / f.cause.file invalidates clearByReview while untouched sibling still clears
+    git(f.dir, ['checkout', '-q', f.h2]);
+    fs.writeFileSync(path.join(f.dir, 'src', 'cause.ts'), 'export const c = 2;\n');
+    git(f.dir, ['add', '.']);
+    git(f.dir, ['commit', '-qm', 'post-review edit to cause.ts']);
+    const h3 = git(f.dir, ['rev-parse', 'HEAD']);
+    expect(clearByReview(f.dir, { head: h3, baseRef: 'main', rows: [openRow, validCleanAtH2], open: WHOLE_OPEN }).length).toBe(1);
+    for (const [label, patch] of [
+      ['f.file', { file: 'src/cause.ts' }],
+      ['f.cause.file', { cause: { file: 'src/cause.ts', line: 1 } }],
+    ] as const) {
+      const guardedRow = {
+        ...openRow,
+        findings: [{ ledger_id: 'p1/specialist#1', fingerprint: 'src/app.ts:1:logic', severity: 'CRITICAL', blocking: true, action: 'open', ...patch }],
+      };
+      expect(clearByReview(f.dir, { head: h3, baseRef: 'main', rows: [guardedRow, validCleanAtH2], open: [{ id: 'p1/specialist#1', fingerprint: 'src/app.ts:1:logic' }] }), label).toEqual([]);
+    }
   });
 });
 
