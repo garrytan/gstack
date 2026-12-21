@@ -611,8 +611,9 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     const seenNotes = new Set<string>();
     const atLower = at.toLowerCase();
-    const evidenceHeadLower = typeof preWriteBranch?.evidence?.head === 'string' && /^[0-9a-f]{40}$/i.test(preWriteBranch.evidence.head)
-      ? preWriteBranch.evidence.head.toLowerCase()
+    const rawReviewedHead = preWriteBranch?.evidence?.reviewed_head ?? preWriteBranch?.evidence?.head;
+    const evidenceHeadLower = typeof rawReviewedHead === 'string' && /^[0-9a-f]{40}$/i.test(rawReviewedHead)
+      ? rawReviewedHead.toLowerCase()
       : null;
     const matchesTargetHead = (shaRaw: string): boolean => {
       const s = shaRaw.trim().toLowerCase();
@@ -638,7 +639,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
         }
       }
     }
-    const minorLoc = locate({ cwd: repoRoot, env: process.env });
+    const minorLoc = locate({ cwd: repoRoot, env: process.env, branch: preWriteBranch?.branch });
     if (!('code' in minorLoc)) {
       const MINOR_SCOPE_RE = /^minor_note (\S+) ([0-9a-f]{40})$/;
       const MINOR_ASK_RE = /^minor_note (\S+) at ([0-9a-f]{40}): (.+)$/;

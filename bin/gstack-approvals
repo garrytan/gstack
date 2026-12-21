@@ -32,7 +32,7 @@ import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
 import { isAuthoritativeForChannel } from '../lib/lab-provenance';
 import { branchRoundsPath } from '../lib/branch-review-rounds';
-import { readShipReviewRows } from '../lib/branch-review-starts';
+
 import { findingId, hasGateTag, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isKnownBelowFloorSeverity, isRank4Severity, isReopenedFinding, resolveAuthoritativeRowFindings } from '../lib/review-finding-state';
 import { fingerprintAliases, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { isSecurityFinding } from '../lib/security-findings';
@@ -261,13 +261,41 @@ function verifyMinorNoteEligible(
   const aliases = new Set(fingerprintAliases(finding).map(a => a.toLowerCase()));
   const loc = branchRoundsPath(cwd, env, branch);
   const stateRoot = resolveStateRoot(env);
-  const branchId = createHash('sha256').update(branch).digest('hex');
-  const rows = readShipReviewRows(loc.reviewLog, { stateRoot, cwd, env, branchId, targetHead: currentHead });
+  const expectedBranchId = createHash('sha256').update(branch).digest('hex');
+  const rawRows: Array<Record<string, unknown>> = [];
+  if (fs.existsSync(loc.reviewLog)) {
+    let rawContent: string;
+    try {
+      rawContent = fs.readFileSync(loc.reviewLog, 'utf8');
+    } catch {
+      return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot verify eligibility because the branch review log is unreadable' };
+    }
+    for (const line of rawContent.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot verify eligibility because the branch review log contains malformed JSON' };
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        rawRows.push(parsed as Record<string, unknown>);
+      }
+    }
+  }
   const commitCache = new Map<string, string>();
   const ancestorCache = new Map<string, boolean>();
-  const matches: Array<{ rec: Record<string, unknown>; atHead: boolean; rowSha: string }> = [];
-  for (const row of rows) {
-    if (!isAuthoritativeForChannel(row, env) || row.completed === false) continue;
+  const matches: Array<{ rec: Record<string, unknown>; atHead: boolean; rowSha: string; completed: boolean }> = [];
+  for (const row of rawRows) {
+    if (!isAuthoritativeForChannel(row, env)) continue;
+    const binding = row.review_binding && typeof row.review_binding === 'object' && !Array.isArray(row.review_binding)
+      ? (row.review_binding as Record<string, unknown>)
+      : undefined;
+    const rawBid = typeof binding?.branch_id === 'string'
+      ? binding.branch_id
+      : (typeof row.logged_branch_id === 'string' ? row.logged_branch_id : '');
+    if (rawBid && rawBid.trim().toLowerCase() !== expectedBranchId) continue;
     const rawCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
       ? row.commit_full.trim()
       : (typeof row.commit === 'string' ? row.commit.trim() : '');
@@ -277,24 +305,32 @@ function verifyMinorNoteEligible(
     const atHead = rowSha === currentHead;
     if (!atHead && !isMinorCommitAncestor(cwd, rowSha, currentHead, ancestorCache)) continue;
     const hydrated = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
-    if (!hydrated.ok) continue;
+    if (!hydrated.ok) {
+      return {
+        ok: false,
+        code: 'APPROVAL_RECORD_INVALID',
+        message: `--minor-note cannot verify eligibility because an authoritative review-log row at ${rowSha.slice(0, 12)} failed findings validation (${hydrated.reason})`,
+      };
+    }
+    const isCompleted = row.completed !== false;
     for (const f of hydrated.findings) {
       if (!f || typeof f !== 'object' || Array.isArray(f)) continue;
       const rec = f as Record<string, unknown>;
       const id = findingId(rec).toLowerCase();
       const fp = typeof rec.fingerprint === 'string' ? rec.fingerprint.trim().toLowerCase() : '';
       if ((id && aliases.has(id)) || (fp && aliases.has(fp))) {
-        matches.push({ rec, atHead, rowSha });
+        matches.push({ rec, atHead, rowSha, completed: isCompleted });
       }
     }
   }
-  if (matches.length === 0) {
+  if (!matches.some(m => m.completed)) {
     if (openLine) {
       return { ok: false, code: 'APPROVAL_RULING_RUN_OPEN', message: `${openLine}, and --minor-note found no completed branch review-log entry for ${finding} at or before ${currentHead.slice(0, 12)}: unknown or unlogged findings require --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` };
     }
     return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: `--minor-note requires a matching completed finding in the branch review log at or before ${currentHead.slice(0, 12)}; unknown or unlogged findings require a standard owner ruling` };
   }
-  // Never downgrade any finding that was ever classified as gate, security, catastrophic, or reopened on this lineage.
+  // Never downgrade any finding that was ever classified as gate, security, catastrophic, or reopened on this lineage
+  // (including covered Step 11 voice rows and any incomplete rows on the lineage).
   for (const m of matches) {
     if (hasGateTag(m.rec) || isGateFinding(m.rec)) {
       return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'gate findings require gstack-approvals gate, never --minor-note' };
@@ -306,10 +342,14 @@ function verifyMinorNoteEligible(
       return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'reopened findings or regressions stay visible and cannot be recorded with --minor-note; fix or obtain an owner ruling' };
     }
   }
-  // Validate every occurrence at current HEAD AND every occurrence on the latest reviewed commit so a later
-  // LOW entry on the same commit cannot mask an earlier CRITICAL/blocking/hard-block finding.
-  const latestRowSha = matches.at(-1)!.rowSha;
-  const toCheck = matches.filter(m => m.atHead || m.rowSha === latestRowSha);
+  // Determine maximal (latest) commits among matched rows by git ancestry (independent of JSONL/voice ordering),
+  // and validate EVERY occurrence at current HEAD and every maximal commit so neither an older voice row nor
+  // a same-commit LOW row can mask a CRITICAL/blocking/hard-block finding.
+  const uniqueShas = [...new Set(matches.map(m => m.rowSha))];
+  const maximalShas = new Set(
+    uniqueShas.filter(s => !uniqueShas.some(other => other !== s && isMinorCommitAncestor(cwd, s, other, ancestorCache))),
+  );
+  const toCheck = matches.filter(m => m.atHead || maximalShas.has(m.rowSha));
   for (const m of toCheck) {
     const verdict = checkSingleMinorNoteCandidate(m.rec);
     if (!verdict.ok) return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: verdict.message };

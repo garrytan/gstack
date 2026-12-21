@@ -35,7 +35,7 @@ import { outsideProvenance, sameFamily } from '../lib/outside-voice-record';
 import { SLICE_CAP, listSha, planNote, planSlices, selectionNames, sliceMembers, sliceOf, sliceSelection, verifySlices } from '../lib/review-slices';
 import { assertPassLedgerDir, buildManifest, checklistFile, chunkCount, chunkOf, manifestPath, markReader, planCyberRetry, readManifest, renderReader, renderStage, resolveLegacyChecklistPath, withAuditModel, writeManifest, STAGES, type Extra, type Manifest, type PassReader, type ReaderState, type Stage } from '../lib/review-pass';
 import { checkStageTreeCarry } from '../lib/review-stage-carry';
-import { evaluateReviewStages, formatStageStatusLines, validateStageResume } from '../lib/review-stages';
+import { docOnlyStageResumeCarry, evaluateReviewStages, formatStageStatusLines, validateStageResume } from '../lib/review-stages';
 import { classifyOutsideReview, detectReturnedRefusal } from '../lib/outside-review-result';
 import { gateOutcomeLine } from '../lib/gate-outcomes';
 import { classifyDiff, diffCommand, type Dispatch } from '../lib/review-depth';
@@ -1132,7 +1132,10 @@ function stageStatus(): number {
   const m = manifestFile ? readManifest(manifestFile) : null;
   const ledger = flag('--ledger') ?? m?.ledger;
   if (!ledger) { process.stderr.write('gstack-review-dispatch stage-status: --ledger <file> or --manifest <file> is required\n'); return EXIT.usage; }
-  const report = evaluateReviewStages({ ledger, manifest: m, workdir: checkoutRoot(), carryCheck: checkStageTreeCarry, base: m?.base });
+  const fullReport = evaluateReviewStages({ ledger, manifest: m, workdir: checkoutRoot(), carryCheck: checkStageTreeCarry, base: m?.base });
+  const report = fullReport.review_complete
+    ? fullReport
+    : evaluateReviewStages({ ledger, manifest: m, workdir: checkoutRoot(), carryCheck: docOnlyStageResumeCarry, base: m?.base });
   if (own.includes('--json')) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   else for (const l of formatStageStatusLines(report)) process.stdout.write(l + '\n');
   return report.review_complete ? EXIT.ok : EXIT.fail;

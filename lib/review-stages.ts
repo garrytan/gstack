@@ -522,7 +522,7 @@ export type ResumePlanResult =
  *     or if HEAD^{tree} moved since any prior stage in the pass was rendered (zero stale credit).
  *   - Leaves every already-bound stage untouched and selects only the target incomplete reader.
  */
-const docOnlyStageResumeCarry: StageTreeCarryChecker = (input) => {
+export const docOnlyStageResumeCarry: StageTreeCarryChecker = (input) => {
   const res = checkStageTreeCarry(input);
   if (!res.ok) return res;
   if (res.mode === 'exact' || res.mode === 'plain_docs') {

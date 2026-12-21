@@ -228,13 +228,28 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     expect(mf.read_only).toBe(true);
     expect(mf.bound_head).toBe(fx.h3.head);
 
-    // 5. Negative control: second read-only dispatch on the exact same HEAD refuses
+    // 5. Negative control: second read-only dispatch on the exact same HEAD refuses — AND MUST NOT strand the in-flight p3-ro pass!
     const dup = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fx.work, 'ro-h3-dup'), '--pass', 'p4-ro',
       '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
     ], fx.repo, fx.env);
     expect(dup.status).toBe(EXIT.refused);
     expect(dup.stdout + dup.stderr).toContain('PR_ROUND_CAP');
+
+    // In-flight p3-ro MUST still advance stage/resume cleanly after duplicate refusal (even after a dispatched reader cancellation!)
+    const mfPathRo = path.join(roOut, 'pass-manifest.json');
+    const specRo = mf.readers.find(r => r.stage === 'specialists')!;
+    const sentRo = runBin('gstack-review-dispatch', [
+      'sent', '--ledger', mf.ledger, '--role', specRo.role!, ...(specRo.name ? ['--name', specRo.name] : []), '--sent', specRo.file!,
+    ], fx.repo, fx.env);
+    expect(sentRo.status, sentRo.stderr || sentRo.stdout).toBe(0);
+    const cancelRo = runBin('gstack-review-dispatch', [
+      'cancel', '--ledger', mf.ledger, '--role', specRo.role!, ...(specRo.name ? ['--name', specRo.name] : []), '--reason', 'transient timeout',
+    ], fx.repo, fx.env);
+    expect(cancelRo.status, cancelRo.stderr || cancelRo.stdout).toBe(0);
+    const resumeRo = runBin('gstack-review-dispatch', ['resume', '--manifest', mfPathRo, '--reader', specRo.reader], fx.repo, fx.env);
+    expect(resumeRo.status, resumeRo.stderr || resumeRo.stdout).toBe(0);
+    expect(resumeRo.stdout).toContain('STAGE_RESUME:');
 
     // 6. Negative control: completing the read-only pass (even issues_found) and committing H4 MUST NOT chain another self-verified --post-review pass
     logReview(fx.repo, fx.env, 'review', {
@@ -267,11 +282,31 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     const rejHdr = rejPlan.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(rejHdr).not.toContain('read_only_review');
 
+    // Amending H3 (zero code changes, sibling commit) MUST NOT bypass Captain rejection
+    fxRej.git(['commit', '--amend', '--no-edit', '--date', '2026-12-21T03:00:00Z']);
+    const amendBypass = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRej.repo, fxRej.env);
+    expect(amendBypass.status).toBe(0);
+    expect(amendBypass.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(amendBypass.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+
     const h4Rej = fxRej.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 4)) : 0; }\n' }, 'fix: try bypassing rejection');
     const rejBypass = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRej.repo, fxRej.env);
     expect(rejBypass.status).toBe(0);
     expect(rejBypass.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     expect(rejBypass.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+
+    // Floor-commit rejection (rejecting read_only_review <h2.head>) also blocks descendant h3 self-verification
+    const fxFloorRej = buildTwoRoundBranch('ro-floor-reject');
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', `Reject RO at floor ${fxFloorRej.h2.head}`,
+      '--scope', `read_only_review ${fxFloorRej.h2.head}`,
+      '--words', 'Hold read-only verification at floor commit',
+      '--by', 'Captain', '--outcome', 'rejected',
+    ], fxFloorRej.repo, fxFloorRej.env).status).toBe(0);
+    const floorRejPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxFloorRej.repo, fxFloorRej.env);
+    expect(floorRejPlan.status).toBe(0);
+    expect(floorRejPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(floorRejPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
 
     // Explicit Captain approval on H4 still unlocks H4 cleanly
     const appH4 = runBin('gstack-approvals', [
@@ -346,6 +381,19 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     expect(rbPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     expect(rbPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
     expect(h4.head).toHaveLength(40);
+
+    // Unlocated/corrupt blocking findings at R2 MUST NOT be self-cleared via --post-review on descendant H3
+    const fxUnloc = buildTwoRoundBranch('ro-unlocated-blocker');
+    const unlocLog = branchRoundsPath(fxUnloc.repo, fxUnloc.env).reviewLog;
+    fs.appendFileSync(unlocLog, JSON.stringify({
+      skill: 'review', via: 'ship', pass: 2, commit: fxUnloc.h2.head.slice(0, 8), commit_full: fxUnloc.h2.head,
+      completed: true, converged: false, status: 'issues_found', status_source: 'derived',
+      findings_file: path.join(fxUnloc.work, 'missing-derived.jsonl'),
+    }) + '\n');
+    const unlocPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxUnloc.repo, fxUnloc.env);
+    expect(unlocPlan.status).toBe(0);
+    expect(unlocPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(unlocPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
   }, 90_000);
 
   test('(c) positive + countertests: non-claim plain-docs carry passes stage-status, resume, and verify; claimed docs, runtime code, agent Markdown, and dirty tree fail closed', () => {
@@ -429,6 +477,11 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     fx.git(['push', 'origin', 'main']);
     fx.git(['checkout', curBranch]);
     fx.git(['merge', '--no-edit', 'origin/main']);
+    const baseMergeStatus = runBin('gstack-review-dispatch', ['stage-status', '--manifest', mfPath], fx.repo, fx.env);
+    expect(baseMergeStatus.stdout).toMatch(/stale=[1-9]/);
+    const unblockLine = baseMergeStatus.stdout.split('\n').find(l => l.startsWith('REVIEW_UNBLOCK:')) ?? '';
+    expect(unblockLine).toContain('start a fresh review pass');
+    expect(unblockLine).not.toContain('gstack-review-dispatch resume');
     const baseMergeRes = runBin('gstack-review-dispatch', ['resume', '--manifest', mfPath, '--reader', secondReader.reader], fx.repo, fx.env);
     expect(baseMergeRes.status).toBe(EXIT.refused);
     expect(baseMergeRes.stderr).toContain('STAGE_RESUME_STALE_TREE');
@@ -466,6 +519,17 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
         { fingerprint: 'src/app.ts:1:tier-high', severity: 'LOW', severity_tier: 'high', action: 'deferred', summary: 'Elevated via severity_tier high' },
         { fingerprint: 'src/app.ts:1:masked-crit', severity: 'CRITICAL', action: 'open', blocking: true, summary: 'Earlier critical finding on same commit' },
         { fingerprint: 'src/app.ts:1:masked-crit', severity: 'LOW', action: 'noted', blocking: false, summary: 'Later low entry on same commit must not mask critical' },
+        { fingerprint: 'src/app.ts:1:misc-prod', severity: 'LOW', action: 'noted', blocking: false, summary: 'Could trigger broken prod outage under load' },
+        { fingerprint: 'src/app.ts:1:misc-sec', severity: 'LOW', category: 'security', action: 'noted', blocking: false, summary: 'Benign fp with security category' },
+        { fingerprint: 'src/app.ts:1:voice-hidden', severity: 'LOW', action: 'noted', blocking: false, summary: 'Review row says low' },
+      ],
+    });
+    // Covered voice row on same commit H1 flags voice-hidden as blocking CRITICAL (must NOT be hidden by review row!)
+    logReview(fx.repo, fx.env, 'codex-review', {
+      pass: 1,
+      status: 'issues_found',
+      findings: [
+        { fingerprint: 'src/app.ts:1:voice-hidden', severity: 'CRITICAL', action: 'open', blocking: true, summary: 'Voice row flags critical bug' },
       ],
     });
 
@@ -585,6 +649,21 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
         args: ['rule', '--minor-note', '--finding', 'src/app.ts:1:masked-crit', '--head', h1.head, '--reason', 'Attempting minor note on masked critical finding', '--words', 'skip masked critical', '--by', 'lane'],
         expectErr: /CRITICAL|blocking/i,
       },
+      {
+        label: 'benign fingerprint with hard-block harm phrase in review-log summary',
+        args: ['rule', '--minor-note', '--finding', 'src/app.ts:1:misc-prod', '--head', h1.head, '--reason', 'Reversible logging adjustment deferred', '--words', 'defer minor item', '--by', 'lane'],
+        expectErr: /hard-block harm/i,
+      },
+      {
+        label: 'benign fingerprint with security category in review-log entry',
+        args: ['rule', '--minor-note', '--finding', 'src/app.ts:1:misc-sec', '--head', h1.head, '--reason', 'Reversible logging adjustment deferred', '--words', 'defer minor item', '--by', 'lane'],
+        expectErr: /security/i,
+      },
+      {
+        label: 'covered Step 11 voice row CRITICAL finding masked by LOW review row',
+        args: ['rule', '--minor-note', '--finding', 'src/app.ts:1:voice-hidden', '--head', h1.head, '--reason', 'Reversible logging adjustment deferred', '--words', 'defer minor item', '--by', 'lane'],
+        expectErr: /CRITICAL|blocking/i,
+      },
     ];
 
     for (const c of mustRefuse) {
@@ -638,13 +717,42 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
     expect(receiptWithNote.stderr).toContain('NONBLOCKING_NOTE: src/app.ts:1:minor-comment (minor_note by lane:');
     expect(h2.head).toHaveLength(40);
 
-    // Negative control: tampered/hybrid derived row (fails resolveAuthoritativeRowFindings) is ignored fail-closed
+    // Plain-docs carry to H3: receipt write at H3 MUST STILL emit H2's carried NONBLOCKING_NOTE via evidence.reviewed_head
+    fs.appendFileSync(path.join(fx.repo, 'docs/guide.md'), 'Plain docs carry after clean review.\n');
+    fx.git(['add', 'docs/guide.md']);
+    fx.git(['commit', '-m', 'docs: plain carry after clean review']);
+    const h3Head = fx.git(['rev-parse', 'HEAD']);
+    const receiptCarried = runBin('gstack-ship-receipt', [
+      'write', '--pr', '991', '--base', 'main', '--version', '1.0.0',
+      '--session-kind', 'unattended', '--body', prBody,
+    ], fx.repo, fx.env);
+    expect(receiptCarried.status, receiptCarried.stderr || receiptCarried.stdout).toBe(EXIT.ok);
+    expect(receiptCarried.stderr).toContain('NONBLOCKING_NOTE: src/app.ts:1:minor-comment');
+    expect(receiptCarried.stderr).toContain('NONBLOCKING_NOTE: src/app.ts:1:minor-comment (minor_note by lane:');
+
+    // Negative control: older standalone voice row (LOW) appended later in JSONL MUST NOT shadow newer commit CRITICAL review row
     const logFile = branchRoundsPath(fx.repo, fx.env).reviewLog;
+    fs.appendFileSync(logFile, JSON.stringify({
+      skill: 'review', via: 'ship', commit: h3Head.slice(0, 8), commit_full: h3Head, completed: true, converged: false,
+      status: 'issues_found', findings: [{ fingerprint: 'src/app.ts:1:ancestry-order', severity: 'CRITICAL', action: 'open', blocking: true, summary: 'Newer commit critical' }],
+    }) + '\n');
+    fs.appendFileSync(logFile, JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', commit: h1.head.slice(0, 8), commit_full: h1.head, completed: true, converged: true,
+      status: 'clean', findings: [{ fingerprint: 'src/app.ts:1:ancestry-order', severity: 'LOW', action: 'noted', blocking: false, summary: 'Older commit standalone voice low' }],
+    }) + '\n');
+    const ancBlocked = runBin('gstack-approvals', [
+      'rule', '--minor-note', '--finding', 'src/app.ts:1:ancestry-order', '--head', h3Head,
+      '--reason', 'Attempt minor note shadowed by older standalone voice row', '--words', 'shadow', '--by', 'lane',
+    ], fx.repo, fx.env);
+    expect(ancBlocked.status).toBe(EXIT.usage);
+    expect(ancBlocked.stderr).toMatch(/CRITICAL|blocking/i);
+
+    // Negative control: tampered/hybrid derived row (fails resolveAuthoritativeRowFindings) fails closed immediately
     fs.appendFileSync(logFile, JSON.stringify({
       skill: 'review',
       via: 'ship',
-      commit: h2.head.slice(0, 8),
-      commit_full: h2.head,
+      commit: h3Head.slice(0, 8),
+      commit_full: h3Head,
       completed: true,
       converged: true,
       status: 'clean',
@@ -653,11 +761,11 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for mechanical s
       findings: [{ fingerprint: 'src/app.ts:1:tampered-low', severity: 'LOW', action: 'noted', blocking: false, summary: 'Injected inline row' }],
     }) + '\n');
     const tampered = runBin('gstack-approvals', [
-      'rule', '--minor-note', '--finding', 'src/app.ts:1:tampered-low', '--head', h2.head,
+      'rule', '--minor-note', '--finding', 'src/app.ts:1:tampered-low', '--head', h3Head,
       '--reason', 'Attempt minor note from tampered hybrid derived row', '--words', 'tampered', '--by', 'lane',
     ], fx.repo, fx.env);
     expect(tampered.status).toBe(EXIT.usage);
-    expect(tampered.stderr).toMatch(/found no completed branch review-log entry/i);
+    expect(tampered.stderr).toMatch(/failed findings validation/i);
   }, 90_000);
 
   test('(d-regression) historical --minor-note cannot close newer blocking/reopened findings and cannot bind to ancestor HEAD or be forged via add', () => {

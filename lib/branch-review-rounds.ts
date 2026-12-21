@@ -630,11 +630,12 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
         );
       }
-      if (match < 0 && SHA40.test(commitFull) && SHA40.test(tree)) {
+      if (match < 0 && SHA40.test(commitFull) && SHA40.test(tree) && wtree === tree && (!startWtree || startWtree === tree)) {
         const rootReal = canonicalPath(cwd);
         const carryBase = resolveBaseBranch(cwd, base);
         match = baseRecords.findIndex((r, idx) => {
           if (!eligible(r, idx) || r.source !== 'dispatch' || r.read_only || r.completed_at) return false;
+          if (r.wtree && r.wtree !== r.tree) return false;
           if (!SHA40.test(r.head) || !SHA40.test(r.tree) || r.head === commitFull || r.tree === tree) return false;
           if (!passIdMatchesRowPass(r.pass_id, rowPass, extPrior)) return false;
           if (!isAncestor(cwd, r.head, commitFull)) return false;
@@ -971,32 +972,47 @@ function checkReadOnlyReviewRejection(
   env: Env,
   branch: string,
   head: string,
-  floorHead?: string,
+  opts?: { floorHead?: string; floorCompletedMs?: number; predecessorBranch?: string },
 ): { rejectedAtHead: boolean; rejectedSinceFloor: boolean } {
   if (!SHA40.test(head)) return { rejectedAtHead: false, rejectedSinceFloor: false };
   const slug = resolveSlug(cwd, env);
-  if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return { rejectedAtHead: false, rejectedSinceFloor: false };
-  const loc = locate({ cwd, branch, env });
-  if ('code' in loc) return { rejectedAtHead: false, rejectedSinceFloor: false };
+  const stateRoot = resolveStateRoot(env);
+  const branches = opts?.predecessorBranch && opts.predecessorBranch !== branch
+    ? [opts.predecessorBranch, branch]
+    : [branch];
   const target = head.toLowerCase();
-  const floor = floorHead && SHA40.test(floorHead) ? floorHead.toLowerCase() : null;
-  const latestByHead = new Map<string, 'approved' | 'rejected'>();
-  for (const r of readRecord(loc).rows) {
-    if (!isAuthoritativeForChannel(r, env)) continue;
-    if (!r.by?.trim() || isGstackActor(r.by)) continue;
-    const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
-    if (!m) continue;
-    if (r.outcome === 'approved' && (!r.words?.trim() || r.words_by)) continue;
-    if (r.outcome === 'approved' || r.outcome === 'rejected') {
-      latestByHead.set(m[1]!.toLowerCase(), r.outcome);
+  const floor = opts?.floorHead && SHA40.test(opts.floorHead) ? opts.floorHead.toLowerCase() : null;
+  const floorMs = opts?.floorCompletedMs;
+  const latestByHead = new Map<string, { outcome: 'approved' | 'rejected'; ts: number }>();
+  for (const b of branches) {
+    if (!hasApprovalsSource(stateRoot, slug, b, env)) continue;
+    const loc = locate({ cwd, branch: b, env });
+    if ('code' in loc) continue;
+    for (const r of readRecord(loc).rows) {
+      if (!isAuthoritativeForChannel(r, env)) continue;
+      if (!r.by?.trim() || isGstackActor(r.by)) continue;
+      const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
+      if (!m) continue;
+      if (r.outcome === 'approved' && (!r.words?.trim() || r.words_by)) continue;
+      if (r.outcome !== 'approved' && r.outcome !== 'rejected') continue;
+      const sha = m[1]!.toLowerCase();
+      const ts = Date.parse(r.recorded_at ?? r.date ?? '');
+      const effTs = Number.isFinite(ts) ? ts : 0;
+      const prev = latestByHead.get(sha);
+      // Equal-timestamp ties break fail-closed in favor of rejected.
+      if (!prev || effTs > prev.ts || (effTs === prev.ts && (r.outcome === 'rejected' || prev.outcome !== 'rejected'))) {
+        latestByHead.set(sha, { outcome: r.outcome, ts: effTs });
+      }
     }
   }
-  const rejectedAtHead = latestByHead.get(target) === 'rejected';
+  const rejectedAtHead = latestByHead.get(target)?.outcome === 'rejected';
   let rejectedSinceFloor = false;
-  if (floor) {
-    for (const [sha, outcome] of latestByHead) {
-      if (outcome !== 'rejected' || sha === target) continue;
-      if (sha !== floor && isAncestor(cwd, floor, sha) && isAncestor(cwd, sha, target)) {
+  if (floor || (floorMs !== undefined && Number.isFinite(floorMs))) {
+    for (const [sha, entry] of latestByHead) {
+      if (entry.outcome !== 'rejected' || sha === target) continue;
+      const matchesFloorAncestry = Boolean(floor && (sha === floor || isAncestor(cwd, floor, sha)));
+      const matchesFloorTime = Boolean(floorMs !== undefined && Number.isFinite(floorMs) && entry.ts > 0 && entry.ts >= floorMs);
+      if (matchesFloorAncestry || matchesFloorTime) {
         rejectedSinceFloor = true;
         break;
       }
@@ -1051,7 +1067,8 @@ function evaluateReadOnlyReviewAuth(
   allowSameHeadActive = false,
 ): ReadOnlyReviewAuthResult {
   const rev = summary.revision;
-  const rejAtHead = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head);
+  const predBranch = summary.task_continuity?.predecessor_branch ?? undefined;
+  const rejAtHead = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: predBranch });
   if (rejAtHead.rejectedAtHead) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review for this HEAD', suppressHint: true };
   }
@@ -1074,30 +1091,46 @@ function evaluateReadOnlyReviewAuth(
   if (isExternalStopLocked(summary, ledger, opts, false, env)) return { ok: false };
   const authStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
-  if (authStops.some(s => isStopPermanentWithLedger(s, authStops, authRecs) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
-  if (authStops.some(s => !isTransientOrReversibleStop(s) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
+  const activeRoRound = allowSameHeadActive
+    ? (authRecs.findLast(r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers')
+      ?? ledger.rounds.findLast(r => isAuthoritativeForChannel(r, env) && r.read_only === true && r.head === rev.head && r.tree === rev.tree && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers'))
+    : undefined;
+  const activeRoStartMs = activeRoRound ? Date.parse(activeRoRound.started_at) : NaN;
+  const isDuplicateSameHeadStopForActiveRo = (s: BranchRoundStop): boolean => {
+    if (!allowSameHeadActive || !activeRoRound) return false;
+    if (s.source !== 'cap-refusal' || s.head !== rev.head || s.tree !== rev.tree) return false;
+    if (isHardPermanentStopLock(s) || isPreservedMachineLocalStopReason(s.reason)) return false;
+    const stopMs = Date.parse(s.at ?? '');
+    return !Number.isFinite(activeRoStartMs) || !Number.isFinite(stopMs) || stopMs >= activeRoStartMs;
+  };
+  if (authStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
   if (authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason))) return { ok: false };
+  if (authStops.some(s => isStopPermanentWithLedger(s, authStops, authRecs) && !isSupersededCapRefusal(s, rev, summary, env) && !isDuplicateSameHeadStopForActiveRo(s))) return { ok: false };
+  if (!allowSameHeadActive && authStops.some(s => !isTransientOrReversibleStop(s) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
   if (!allowSameHeadActive && authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env))) return { ok: false };
   if (allowSameHeadActive) {
-    const activeRo = authRecs.some(
-      r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && !r.voices_only,
-    );
-    if (!activeRo) return { ok: false };
+    if (!activeRoRound) return { ok: false };
   } else {
-    if (summary.unresolved_blockers.length > 0) return { ok: false };
+    if (summary.unresolved_blockers.length > 0 || summary.unlocated_blocking) return { ok: false };
     const hasAnyReadOnlyRound =
       authRecs.some(r => r.read_only === true && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers')
       || ledger.rounds.some(r => isAuthoritativeForChannel(r, env) && r.read_only === true && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers');
     if (hasAnyReadOnlyRound) return { ok: false };
   }
-  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only);
+  const carriedIds = new Set(summary.carried_record_ids ?? []);
+  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range && !carriedIds.has(r.id));
   if (localFixRecs.length === 0) return { ok: false };
   const latestLocalFix = localFixRecs.at(-1)!;
-  if (latestLocalFix.status !== 'clean' && latestLocalFix.status !== 'issues_found') return { ok: false };
-  if (latestLocalFix.wtree && latestLocalFix.wtree !== latestLocalFix.tree) return { ok: false };
+  const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+  if (!isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, latestLocalFix, gateIds)) return { ok: false };
   if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return { ok: false };
   if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return { ok: false };
-  const rejSinceFix = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, latestLocalFix.head);
+  const floorCompletedMs = Date.parse(latestLocalFix.completed_at ?? latestLocalFix.started_at ?? '');
+  const rejSinceFix = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, {
+    floorHead: latestLocalFix.head,
+    floorCompletedMs: Number.isFinite(floorCompletedMs) ? floorCompletedMs : undefined,
+    predecessorBranch: predBranch,
+  });
   if (rejSinceFix.rejectedSinceFloor) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required' };
   }
