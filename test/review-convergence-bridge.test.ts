@@ -21,6 +21,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { slugFromEnvironment } from '../lib/bin-context';
 import * as branchRounds from '../lib/branch-review-rounds';
+import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-bridge';
 import { convergenceShadowPath, type ShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 import { bindReview, ReviewLogError } from '../lib/review-evidence';
@@ -249,6 +250,10 @@ describe('review-convergence-bridge cost ceiling policy & typed ReviewLogError',
     );
     expect(belowCeiling.allowed).toBe(true);
     expect(belowCeiling.step).toBe('full');
+
+    expect(evaluateStatelessContinuationPolicy({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' }, { nextPass: 3 }).allowed).toBe(true);
+    expect(evaluateStatelessContinuationPolicy({ ...baseEnv, GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable', GSTACK_OBJECTIVE_MAX_COST_USD: '150' }, { nextPass: 3 }).allowed).toBe(false); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    expect(evaluateStatelessContinuationPolicy({ ...baseEnv, GSTACK_OBJECTIVE_MAX_COST_USD: 'bogus' }, { nextPass: 3 }).allowed).toBe(false);
   });
 
   test('bindReview throws typed ReviewLogError(REVIEW_FINISH_TOKEN_MISSING) for tokenless completed via:ship review rows', () => {
@@ -674,15 +679,81 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     expect(h.creates.filter(c => c.title.includes('specialist-batched')).length).toBe(1);
   }, 180_000);
 
-  test('Pass 3+ fails closed when tools.thread.get throws or omits cost.dollars, while preserving running poll readers and caller env overrides', async () => {
-    // 1. Fresh Pass 3+ entry with throwing thread.get or missing cost.dollars dispatches zero subagents
+  test('Pass 3+ proceeds best-effort when uncapped and cost telemetry is unavailable, and fails closed under explicit or inherited caps while preserving running poll readers and caller env overrides', async () => {
+    const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
+    // 0. Uncapped Pass 3+ proceeds cleanly when thread.get throws, omits cost.dollars, or returns unparseable dollars (both Step 9 and Step 11 voices)
+    {
+      const fxUn = setupConvergingBranch('feat/cost-unavailable-uncapped-proceed');
+      const unEnv = { ...fxUn.env };
+      delete unEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const hUn = host(fxUn.repoDir, unEnv);
+      let call = 0;
+      hUn.tools.thread.get = async () => {
+        call++;
+        if (call === 1) throw new Error('transient billing API outage');
+        return { cost: { tokens: 250_000 } } as never;
+      };
+      const outUn = path.join(fxUn.root, 'out-p3-uncapped');
+      const resUn = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3',
+        logStart: ['review'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resUn).not.toContain('STOP:');
+      expect(resUn).toContain('NEXT: judge');
+      expect(hUn.creates.length).toBeGreaterThanOrEqual(2);
+      const tokUn = /REVIEW_LOG_START: review token=(\S+)/.exec(resUn)![1]!;
+      const shaUn = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: fxUn.repoDir, env: unEnv, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
+      expect(spawnSync(path.join(BIN, 'gstack-review-log'), [JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+        issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 3,
+        review_scope: 'frozen', commit: shaUn, findings: [],
+      }), '--finish', tokUn], { cwd: fxUn.repoDir, env: unEnv, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+      hUn.tools.thread.get = async () => { throw new Error('billing down during uncapped Step 11'); };
+      const resUnV = await runPass(hUn, {
+        base: 'main',
+        out: outUn,
+        pass: 'p3',
+        stage: 'voices',
+        laneModel: 'google/gemini-4-neon',
+        models: { 'outside-voice': { model_id: 'anthropic/claude-opus-5-5', reasoning_mode: 'high' } },
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '1'],
+      });
+      expect(resUnV).not.toContain('STOP:');
+      expect(resUnV).toContain('NEXT: judge');
+    }
+
+    // 0b. Inherited/persisted cap (max_cumulative_cost_usd in review-convergence state without env cap) strictly fails closed with COST_SENSOR_UNAVAILABLE and 0 subagents
+    {
+      const fxPers = setupConvergingBranch('feat/cost-unavailable-persisted-cap');
+      const persEnv = { ...fxPers.env };
+      delete persEnv.GSTACK_OBJECTIVE_MAX_COST_USD;
+      const sumPers = branchRounds.readBranchRoundSummary(fxPers.repoDir, persEnv, { base: 'main' })!;
+      const convPath = convergenceStatePath(persEnv, sumPers.slug, sumPers.branch);
+      fs.mkdirSync(path.dirname(convPath), { recursive: true });
+      fs.writeFileSync(convPath, JSON.stringify({ pilot_config: { max_cumulative_cost_usd: 150 } }) + '\n'); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit persisted cap test input
+      const hPers = host(fxPers.repoDir, persEnv);
+      hPers.tools.thread.get = async () => ({ cost: { tokens: 250_000 } } as never);
+      const resPers = await runPass(hPers, {
+        base: 'main',
+        out: path.join(fxPers.root, 'out-p3-persisted'),
+        pass: 'p3',
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      });
+      expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(hPers.creates).toHaveLength(0);
+    }
+
+    // 1. Fresh Pass 3+ entry under explicit cap with throwing thread.get or missing cost.dollars dispatches zero subagents
     for (const [label, getter] of [
       ['throws', async () => { throw new Error('thread billing API outage'); }],
       ['missing-dollars', async () => ({ cost: { tokens: 250_000, charged_dollars: '$3.83' } })],
       ['unparseable-dollars', async () => ({ cost: { tokens: 250_000, dollars: 'N/A', charged_dollars: '$3.83' } })],
     ] as const) {
       const fx = setupConvergingBranch('feat/cost-unavailable-' + label);
-      const h = host(fx.repoDir, fx.env);
+      const h = host(fx.repoDir, capEnv(fx.env));
       h.tools.thread.get = getter as never;
       const res = await runPass(h, {
         base: 'main',
@@ -699,7 +770,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-voices-recover');
       let failGet = true;
-      const h = host(fx.repoDir, fx.env);
+      const h = host(fx.repoDir, capEnv(fx.env));
       h.tools.thread.get = async () => {
         if (failGet) throw new Error('transient billing outage');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -780,7 +851,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // 2. Mid-pass stage fails closed before red-team if thread.get fails after specialists settle
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-stage');
-      const h = host(fx.repoDir, fx.env);
+      const h = host(fx.repoDir, capEnv(fx.env));
       let calls = 0;
       h.tools.thread.get = async () => {
         calls++;
@@ -800,7 +871,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // 3. Poll-resume transient thread.get outage leaves active subagent running instead of killing it
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-poll');
-      const h = host(fx.repoDir, fx.env, { hang: () => true });
+      const h = host(fx.repoDir, capEnv(fx.env), { hang: () => true });
       let failGet = false;
       h.tools.thread.get = async () => {
         if (failGet) throw new Error('transient billing outage');
@@ -922,7 +993,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       const freshState = path.join(freshRoot, 'state');
       fs.mkdirSync(freshRepo, { recursive: true });
       fs.mkdirSync(freshState, { recursive: true });
-      const freshEnv = { ...baseEnv, GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, PATH: shimDir + path.delimiter + baseEnv.PATH };
+      const freshEnv = { ...capEnv(baseEnv), GSTACK_STATE_ROOT: freshState, GSTACK_HOME: freshState, GSTACK_STATE_DIR: freshState, GSTACK_SWEEP_ROOTS: freshRepo, PATH: shimDir + path.delimiter + baseEnv.PATH };
       const fgit = (...args: string[]) => {
         const r = spawnSync('git', args, { cwd: freshRepo, env: freshEnv, encoding: 'utf8', timeout: 30_000 });
         if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
@@ -967,7 +1038,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // 3c. Missing tools.thread.get fails closed on Pass 3+ with COST_SENSOR_UNAVAILABLE and 0 subagents
     {
       const fx = setupConvergingBranch('feat/missing-thread-get');
-      const hMissing = host(fx.repoDir, fx.env);
+      const hMissing = host(fx.repoDir, capEnv(fx.env));
       delete (hMissing.tools as Record<string, unknown>).thread;
       const resMissing = await runPass(hMissing, {
         base: 'main',
@@ -983,7 +1054,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fx = setupConvergingBranch('feat/voices-only-conv-outage');
       let failVoices = false;
-      const hV = host(fx.repoDir, fx.env);
+      const hV = host(fx.repoDir, capEnv(fx.env));
       hV.tools.thread.get = async () => {
         if (failVoices) throw new Error('thread billing outage on voices_only retry');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1030,7 +1101,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         expect(hV.creates.length, JSON.stringify(flags)).toBe(createsBefore);
       }
       // Even with GSTACK_REVIEW_PLAN_TIMEOUT_MS=1 (plan would time out), voices_only Pass 3+ still fails closed deterministically via read-only evaluateDispatchGate
-      const hVTimeout = host(fx.repoDir, { ...fx.env, GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' });
+      const hVTimeout = host(fx.repoDir, { ...capEnv(fx.env), GSTACK_REVIEW_PLAN_TIMEOUT_MS: '1' });
       hVTimeout.tools.thread.get = async () => { throw new Error('thread billing outage + plan timeout'); };
       const resVTimeout = await runPass(hVTimeout, {
         base: 'main',
@@ -1259,7 +1330,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     {
       const fxR = setupConvergingBranch('feat/retry-incomplete-cost-outage');
       let failR = false;
-      const hR = host(fxR.repoDir, fxR.env, { fail: (title) => title.includes('specialist-batched') });
+      const hR = host(fxR.repoDir, capEnv(fxR.env), { fail: (title) => title.includes('specialist-batched') });
       hR.tools.thread.get = async () => {
         if (failR) throw new Error('billing outage during retry-incomplete');
         return { cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never;
@@ -1296,7 +1367,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
 
       // After recovery, retrying the EXACT SAME outRetry/p3-retry succeeds via retry-incomplete (superseded_attempts=1, rounds still 3)
       failR = false;
-      const hR2 = host(fxR.repoDir, fxR.env);
+      const hR2 = host(fxR.repoDir, capEnv(fxR.env));
       hR2.tools.thread.get = async () => ({ cost: { tokens: 250_000, dollars: '$120.00', charged_dollars: '$3.00' } } as never);
       const resRetryOk = await runPass(hR2, {
         base: 'main',
@@ -1314,7 +1385,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     // 4. Explicit caller GSTACK_OBJECTIVE_LIST_COST_USD override still succeeds when thread.get throws
     {
       const fx = setupConvergingBranch('feat/cost-unavailable-override');
-      const h = host(fx.repoDir, { ...fx.env, GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
+      const h = host(fx.repoDir, { ...capEnv(fx.env), GSTACK_OBJECTIVE_LIST_COST_USD: '25' });
       h.tools.thread.get = async () => { throw new Error('thread billing API outage'); };
       const res = await runPass(h, {
         base: 'main',
