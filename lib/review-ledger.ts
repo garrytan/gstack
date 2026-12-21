@@ -417,6 +417,11 @@ const classifyStandaloneAttr = (raw: string, inFence: number): StandaloneAttr | 
   return { kind: 'field', bucket, locus: loci[0] ?? null, wrappable: bucket !== 'location', t };
 };
 
+const isLabelledBlocksMeta = (t: string): boolean => {
+  const m = META.exec(t);
+  return !!m && m[1]!.toLowerCase() === 'blocks' && !t.match(SEVERITY_FIELD) && ANY_LABEL.test(t);
+};
+
 const classifyStandaloneMeta = (raw: string, inFence: number): { fields: Set<'severity' | 'blocks'>; locus: string | null; t: string } | null => {
   if (inFence) return null;
   const t = raw.trim();
@@ -426,6 +431,7 @@ const classifyStandaloneMeta = (raw: string, inFence: number): { fields: Set<'se
   const loci = linePathLoci(t);
   if (loci.length > 1) return null;
   const primary = m[1]!.toLowerCase() as 'severity' | 'blocks';
+  if (primary === 'blocks' && !t.match(SEVERITY_FIELD) && ANY_LABEL.test(t)) return null;
   const fields = new Set<'severity' | 'blocks'>([primary]);
   if (primary === 'severity' && (BLOCKS_YES.test(t) || !!t.match(BLOCKS_FIELD))) fields.add('blocks');
   if (primary === 'blocks' && !!t.match(SEVERITY_FIELD)) fields.add('severity');
@@ -442,11 +448,33 @@ const isWrappedAttrContinuation = (prevTrimmed: string, raw: string, inFence: nu
   return !ANY_LABEL.test(t) && !BLOCKS_YES.test(t) && !META.test(t) && !LOCUS.test(t) && linePathLoci(t).length === 0;
 };
 
-const isStandaloneDetailBullet = (raw: string, inFence: number): boolean => {
+const isStandaloneDetailOrIndent = (raw: string, inFence: number): boolean => {
   if (inFence) return false;
   const t = raw.trim();
-  return raw === raw.trimStart() && /^[-*+]\s+\S/.test(t) && !LOCUS.test(t) && !ANY_LABEL.test(t)
-    && !BLOCKS_YES.test(t) && !t.match(BLOCKS_FIELD) && !t.match(SEVERITY_FIELD);
+  if (!t) return false;
+  const unlabelled = !LOCUS.test(t) && !ANY_LABEL.test(t) && !BLOCKS_YES.test(t) && !t.match(BLOCKS_FIELD) && !t.match(SEVERITY_FIELD);
+  if (!unlabelled) return false;
+  if (raw === raw.trimStart()) return /^[-*+]\s+\S/.test(t);
+  return !HEADING.test(t) && !NUMBERED_HEAD.test(t) && !META.test(t);
+};
+
+const shouldDeferStandaloneBlock = (
+  rawLines: readonly string[],
+  inFence: Uint8Array,
+  j: number,
+  postClassFields: number,
+  inMeta: boolean,
+): boolean => {
+  if (j >= rawLines.length) return false;
+  const nextRaw = rawLines[j]!;
+  const nextT = nextRaw.trim();
+  if (!inFence[j] && nextRaw === nextRaw.trimStart() && !LIST_ITEM.test(nextT) && isLabelledBlocksMeta(nextT)) return true;
+  if (postClassFields !== 0 || inMeta) return false;
+  let k = j;
+  while (k < rawLines.length && isStandaloneDetailOrIndent(rawLines[k]!, inFence[k]!)) k++;
+  if (k >= rawLines.length || inFence[k]) return false;
+  const kt = rawLines[k]!.trim();
+  return !(LIST_ITEM.test(kt) && LOCUS.test(kt)) && META.test(kt);
 };
 
 const isJsonFindingOrStateMatrix = (t: string): boolean => {
@@ -464,7 +492,7 @@ const isJsonFindingOrStateMatrix = (t: string): boolean => {
  * preserved verbatim in `.raw`, single-finding key/locus ownership, exact single Classification
  * header with <=1 distinct repo-relative locus, and fail-closed pass-through on any ambiguity.
  */
-export function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array<{ line: string; closed: boolean }> {
+function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array<{ line: string; closed: boolean }> {
   const inFence = new Uint8Array(rawLines.length);
   let openFence: { idx: number; ch: string; len: number } | null = null;
   for (let i = 0; i < rawLines.length; i++) {
@@ -482,6 +510,7 @@ export function groupStandaloneClassificationBlocks(rawLines: readonly string[])
   const out: Array<{ line: string; closed: boolean }> = [];
   let cleanStart = true;
   let prevWasLeadList = false;
+  let prevWasUnfieldedLeadList = false;
   let inOrphanPreAttr = false;
   let trailingOwner: { keys: Set<string>; locus: string | null } | null = null;
   let prevFindingLocus: string | null = null;
@@ -502,13 +531,14 @@ export function groupStandaloneClassificationBlocks(rawLines: readonly string[])
         if (ta.locus !== null && trailingOwner.locus === null) trailingOwner.locus = ta.locus;
         cleanStart = true;
         prevWasLeadList = false;
+        prevWasUnfieldedLeadList = false;
         i++;
         continue;
       }
       trailingOwner = null;
     }
 
-    const startAttr = cleanStart ? classifyStandaloneAttr(raw, fenced) : null;
+    const startAttr = cleanStart && !(prevWasUnfieldedLeadList && !t.startsWith('**')) ? classifyStandaloneAttr(raw, fenced) : null;
     if (startAttr !== null && (startAttr.kind === 'class' || !ANY_LABEL.test(startAttr.t))) {
       const blockLines: string[] = [];
       const keys = new Set<string>();
@@ -569,28 +599,22 @@ export function groupStandaloneClassificationBlocks(rawLines: readonly string[])
         break;
       }
 
-      if (hasClass && blockLines.length >= 2) {
-        let deferToDetailParity = false;
-        if (postClassFields === 0 && !inMeta && j < rawLines.length && isStandaloneDetailBullet(rawLines[j]!, inFence[j]!)) {
-          let k = j;
-          while (k < rawLines.length && isStandaloneDetailBullet(rawLines[k]!, inFence[k]!)) k++;
-          deferToDetailParity = k < rawLines.length && classifyStandaloneMeta(rawLines[k]!, inFence[k]!) !== null;
-        }
-        if (!deferToDetailParity) {
-          out.push({ line: blockLines.join(' | '), closed: true });
-          cleanStart = true;
-          prevWasLeadList = false;
-          inOrphanPreAttr = false;
-          trailingOwner = inMeta ? { keys: new Set(keys), locus } : null;
-          prevFindingLocus = null;
-          i = j;
-          continue;
-        }
+      if (hasClass && blockLines.length >= 2 && !shouldDeferStandaloneBlock(rawLines, inFence, j, postClassFields, inMeta)) {
+        out.push({ line: blockLines.join(' | '), closed: true });
+        cleanStart = true;
+        prevWasLeadList = false;
+        prevWasUnfieldedLeadList = false;
+        inOrphanPreAttr = false;
+        trailingOwner = inMeta ? { keys: new Set(keys), locus } : null;
+        prevFindingLocus = null;
+        i = j;
+        continue;
       }
 
       for (let k = i; k < j; k++) out.push({ line: rawLines[k]!, closed: false });
       cleanStart = false;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       inOrphanPreAttr = !hasClass;
       trailingOwner = null;
       prevFindingLocus = null;
@@ -603,35 +627,43 @@ export function groupStandaloneClassificationBlocks(rawLines: readonly string[])
     if (fenced) {
       cleanStart = false;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       inOrphanPreAttr = false;
       prevFindingLocus = null;
     } else if (!t) {
       cleanStart = true;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       inOrphanPreAttr = false;
       prevFindingLocus = null;
     } else if (cleanStart && isReviewedTreeLine(t)) {
       cleanStart = true;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       inOrphanPreAttr = false;
       prevFindingLocus = null;
     } else if (!indented && /^#{1,6}\s/.test(t)) {
-      cleanStart = true;
+      const openNumberedHeading = NUMBERED_HEAD.test(t) && (ANY_LABEL.test(t) || BLOCKS_YES.test(t));
+      cleanStart = !openNumberedHeading;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       inOrphanPreAttr = false;
       prevFindingLocus = null;
     } else if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t) || isJsonFindingOrStateMatrix(t)) {
       cleanStart = true;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       inOrphanPreAttr = false;
       prevFindingLocus = null;
     } else if (!inOrphanPreAttr && classifyStandaloneMeta(raw, fenced) !== null) {
       cleanStart = true;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
       trailingOwner = { keys: new Set(), locus: prevFindingLocus ?? linePathLoci(t)[0] ?? null };
     } else if (!indented && LIST_ITEM.test(t) && LEAD_LABEL.test(t) && (cleanStart || prevWasLeadList)) {
       cleanStart = true;
       prevWasLeadList = true;
+      prevWasUnfieldedLeadList = !t.match(SEVERITY_FIELD) && !t.match(BLOCKS_FIELD);
       inOrphanPreAttr = false;
       prevFindingLocus = linePathLoci(t)[0] ?? null;
     } else {
@@ -640,6 +672,7 @@ export function groupStandaloneClassificationBlocks(rawLines: readonly string[])
       else if (prevFindingLocus === null && loci.length === 1) prevFindingLocus = loci[0]!;
       cleanStart = false;
       prevWasLeadList = false;
+      prevWasUnfieldedLeadList = false;
     }
     i++;
   }
@@ -668,8 +701,8 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
   const fieldOf = (t: string) => { const ls = [...t.matchAll(severityFieldRe)].flatMap(m => (m[1] ?? m[2]!).match(FIELD_LABELS)!); return ls.length === 1 && (fixableRaises || role !== 'adversarial-native' || rank(ls[0]!)) ? ls[0] : undefined; };
   const critical = (t: string) => BLOCKS_YES.test(t) || (fixableRaises && role === 'adversarial-native' && /(?<![A-Za-z0-9])FIXABLE(?![A-Za-z0-9])/.test(t));
   const leadOf = (t: string) => { const l = LEAD_LABEL.exec(t)?.[1]; return l === undefined || !fixableRaises ? l : named(l); };
-  const labelOf = (t: string, continued: boolean) => {
-    if (role === 'adversarial-native' && quietSummary(t)) return 'FIXABLE';
+  const labelOf = (t: string, continued: boolean, closed = false) => {
+    if (!closed && role === 'adversarial-native' && quietSummary(t)) return 'FIXABLE';
     const led = /^(?:(?:[-*+]|\d+[.)])\s+)?\*\*([^*]+?)(?::\*\*|\*\*:)\s+(.+)$/.exec(t);
     const summary = continued ? undefined : closingSummary(led && !ANY_LABEL.test(led[1]!) ? led[2]! : t);
     if (summary) return strongestOf([...summary.labels.map(named), summary.prose ? 'INFORMATIONAL' : undefined]);
@@ -692,7 +725,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     if (closed) { current = null; head = ''; prevBulletKeys = null; sound = false; }
     if (/^NO FINDINGS\.?$/.test(t) || /^Recommendation:/i.test(t)) { current = null; prevBulletKeys = null; continue; }
     const indented = line !== line.trimStart();
-    const label = labelOf(t, continued);
+    const label = labelOf(t, continued, closed);
     const blocks = BLOCKS_YES.test(t);
     const listItem = !indented && LIST_ITEM.test(t);
     const locus = LOCUS.test(t);
