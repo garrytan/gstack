@@ -961,7 +961,7 @@ function checkReadOnlyReviewRejection(
   branch: string,
   head: string,
   opts?: { floorHead?: string; floorCompletedMs?: number; predecessorBranch?: string },
-): { rejectedAtHead: boolean; rejectedSinceFloor: boolean } {
+): { rejectedAtHead: boolean; rejectedSinceFloor: boolean; storeError?: string } {
   if (!SHA40.test(head)) return { rejectedAtHead: false, rejectedSinceFloor: false };
   const slug = resolveSlug(cwd, env);
   const stateRoot = resolveStateRoot(env);
@@ -975,13 +975,13 @@ function checkReadOnlyReviewRejection(
   for (const b of branches) {
     if (!hasApprovalsSource(stateRoot, slug, b, env)) continue;
     const loc = locateWithEnvSlug(cwd, b, env);
-    if ('code' in loc) return { rejectedAtHead: true, rejectedSinceFloor: true };
+    if ('code' in loc) return { rejectedAtHead: false, rejectedSinceFloor: false, storeError: loc.message };
     const capyMirrors = probeCapyDriveApprovalMirrors(cwd, env, loc.slug || slug, b);
-    if ('error' in capyMirrors) return { rejectedAtHead: true, rejectedSinceFloor: true };
+    if ('error' in capyMirrors) return { rejectedAtHead: false, rejectedSinceFloor: false, storeError: capyMirrors.error };
     const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file, ...capyMirrors.files].filter((f): f is string => Boolean(f)))];
     const anchorRoots = [stateRoot, ...(env.GSTACK_APPROVALS_DIR ? [env.GSTACK_APPROVALS_DIR] : []), ...capyMirrors.anchorRoots];
     const parsedRows = readValidatedApprovalHoldRows(storeFiles, env, anchorRoots);
-    if ('error' in parsedRows) return { rejectedAtHead: true, rejectedSinceFloor: true };
+    if ('error' in parsedRows) return { rejectedAtHead: false, rejectedSinceFloor: false, storeError: parsedRows.error };
     for (const r of parsedRows.rows) {
       if (!isAuthoritativeForChannel(r, env)) continue;
       if (!r.by?.trim() || isGstackActor(r.by)) continue;
@@ -1076,6 +1076,9 @@ function evaluateReadOnlyReviewAuth(
   const rev = summary.revision;
   const predBranch = summary.task_continuity?.predecessor_branch ?? undefined;
   const rejAtHead = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: predBranch });
+  if (rejAtHead.storeError) {
+    return { ok: false, refusalReason: `approval store unreadable or malformed (${rejAtHead.storeError})` };
+  }
   if (rejAtHead.rejectedAtHead) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review for this HEAD', suppressHint: true };
   }
@@ -1134,7 +1137,9 @@ function evaluateReadOnlyReviewAuth(
     if (hasAnyReadOnlyRound) return { ok: false };
   }
   const carriedIds = new Set(summary.carried_record_ids ?? []);
-  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range && !carriedIds.has(r.id));
+  const authFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range);
+  if (authFixRecs.length !== summary.rounds) return { ok: false };
+  const localFixRecs = authFixRecs.filter(r => !carriedIds.has(r.id));
   if (localFixRecs.length === 0) return { ok: false };
   const latestLocalFix = localFixRecs.at(-1)!;
   const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
@@ -1147,6 +1152,9 @@ function evaluateReadOnlyReviewAuth(
     floorCompletedMs: Number.isFinite(floorCompletedMs) ? floorCompletedMs : undefined,
     predecessorBranch: predBranch,
   });
+  if (rejSinceFix.storeError) {
+    return { ok: false, refusalReason: `approval store unreadable or malformed (${rejSinceFix.storeError})` };
+  }
   if (rejSinceFix.rejectedSinceFloor) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required' };
   }
@@ -2441,8 +2449,11 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   }
   const isConvergenceManifest = convAdmitted || (meta.voices_only === true && summary.rounds > summary.cap && !hasAuthorizedReadOnlyStep9Manifest);
   if (isConvergenceManifest) {
-    if (meta.voices_only === true && checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
-      const why = 'Captain rejected read_only_review for this HEAD';
+    const convMfRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
+    if (convMfRej.storeError || convMfRej.rejectedAtHead) {
+      const why = convMfRej.storeError
+        ? `approval store unreadable or malformed (${convMfRej.storeError})`
+        : 'Captain rejected read_only_review for this HEAD';
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
     }
     const effectiveRound = Math.max(summary.rounds, matched?.convergence_round ?? 0);
@@ -2627,8 +2638,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
     if ((summary.rounds > summary.cap || hasConvStep9) && !hasReadOnlyStep9) {
-      if (checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
-        const why = 'Captain rejected read_only_review for this HEAD';
+      const voicesRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
+      if (voicesRej.storeError || voicesRej.rejectedAtHead) {
+        const why = voicesRej.storeError
+          ? `approval store unreadable or malformed (${voicesRej.storeError})`
+          : 'Captain rejected read_only_review for this HEAD';
         return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
       }
       const guard = checkActiveConvergenceGuard(cwd, env, {
@@ -3005,6 +3019,25 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen))
     && !opts.voicesOnly
   ) {
+    const convPredBranch = summary.task_continuity?.predecessor_branch ?? undefined;
+    const convFloorRec = postConvergenceNewHead ? fixRecords.at(-1) : undefined;
+    const convFloorMs = convFloorRec ? Date.parse(convFloorRec.completed_at ?? convFloorRec.started_at ?? '') : NaN;
+    const convRoRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, {
+      ...(convFloorRec && SHA40.test(convFloorRec.head) ? { floorHead: convFloorRec.head } : {}),
+      ...(Number.isFinite(convFloorMs) ? { floorCompletedMs: convFloorMs } : {}),
+      predecessorBranch: convPredBranch,
+    });
+    const convExplicitApproval = convRoRej.rejectedSinceFloor && !convRoRej.rejectedAtHead && !convRoRej.storeError
+      ? readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head)
+      : null;
+    if (convRoRej.storeError || convRoRej.rejectedAtHead || (postConvergenceNewHead && convRoRej.rejectedSinceFloor && !convExplicitApproval)) {
+      const why = convRoRej.storeError
+        ? `approval store unreadable or malformed (${convRoRej.storeError})`
+        : convRoRej.rejectedAtHead
+          ? 'Captain rejected read_only_review for this HEAD'
+          : 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required';
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+    }
     const conv = evaluateLiveConvergenceGate(cwd, env, {
       summary,
       ledger,
@@ -3096,8 +3129,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         }
       }
       if ((summary.rounds > summary.cap || hasConvStep9) && !hasReadOnlyStep9) {
-        if (checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
-          const why = 'Captain rejected read_only_review for this HEAD';
+        const planVoicesRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
+        if (planVoicesRej.storeError || planVoicesRej.rejectedAtHead) {
+          const why = planVoicesRej.storeError
+            ? `approval store unreadable or malformed (${planVoicesRej.storeError})`
+            : 'Captain rejected read_only_review for this HEAD';
           return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
         }
         const guard = checkActiveConvergenceGuard(cwd, env, {
@@ -3132,7 +3168,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const postCap = resolveReviewCapMode(env);
     const postPersisted = checkPersistedConvergenceRefusal(env, summary);
     const postCeiling = checkExplicitConvergenceCeilings(env, summary);
-    if (postCap.resolved === 'invalid_fail_closed') {
+    const postRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
+    if (!cleanTree) {
+      transientRefusal = true;
+      convReason = 'working_tree_dirty: clean or commit edits before post-review read-only verification';
+    } else if (postCap.resolved === 'invalid_fail_closed') {
       convReason = `convergence fail-closed: invalid_fail_closed (${postCap.source})`;
     } else if (!readOnlyAuthRes.ok && readOnlyAuthRes.refusalReason) {
       convReason = readOnlyAuthRes.refusalReason;
@@ -3140,7 +3180,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       convReason = postPersisted;
     } else if (postCeiling) {
       convReason = postCeiling;
-    } else if (checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
+    } else if (postRej.storeError) {
+      convReason = `approval store unreadable or malformed (${postRej.storeError})`;
+    } else if (postRej.rejectedAtHead) {
       convReason = 'Captain rejected read_only_review for this HEAD';
     } else {
       if (postCap.mode === 'fixed2' && postCap.source !== 'default') reversibleOptOut = true;

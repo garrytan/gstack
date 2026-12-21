@@ -614,16 +614,16 @@ function checkActiveConvergenceCeilings(
       ? "invalid persisted convergence state (invalid_persisted_policy); halting active convergence round"
       : "invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS; halting active convergence round";
   }
-  let envCost = 0;
-  for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
-    const raw = env[k];
-    if (raw === undefined || raw.trim() === "") continue;
-    const n = Number(raw.trim());
-    if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
-    if (n > envCost) envCost = n;
-  }
   const cRev = summary.carried_costs?.review_cost_usd ?? 0, cImpl = summary.carried_costs?.implementation_cost_usd ?? 0, cWall = summary.carried_costs?.elapsed_wall_seconds ?? 0;
   if (costPolicy.maxCostUsd !== null) {
+    let envCost = 0;
+    for (const k of ["GSTACK_OBJECTIVE_LIST_COST_USD", "GSTACK_OBJECTIVE_COST_USD", "GSTACK_OBJECTIVE_CHARGED_COST_USD"] as const) {
+      const raw = env[k];
+      if (raw === undefined || raw.trim() === "") continue;
+      const n = Number(raw.trim());
+      if (!Number.isFinite(n) || n < 0) return `invalid ${k}; halting active convergence round`;
+      if (n > envCost) envCost = n;
+    }
     const curRev = Math.max(d?.curRev ?? 0, d?.roundsRevUsd ?? 0) + cRev;
     const curImpl = Math.max(d?.curImpl ?? 0, d?.roundsImplUsd ?? 0) + cImpl;
     const totalCost = Math.max(envCost, dedupPredCost + curRev + curImpl, predListCost);
