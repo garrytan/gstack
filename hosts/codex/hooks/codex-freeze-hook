@@ -16,7 +16,7 @@ if GSTACK_HOOK_HOST=codex bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/
 fi
 if [ -f "$HERE_POSIX/../../../bin/gstack-state-root.sh" ] && . "$HERE_POSIX/../../../bin/gstack-state-root.sh" 2>/dev/null; then
   gstack_state_root_select
-  if [ -e "$_gstack_sr_root/freeze-dir.txt" ] || [ -L "$_gstack_sr_root/freeze-dir.txt" ]; then
+  if [ -e "$_gstack_sr_root/freeze-dir.txt" ] || [ -L "$_gstack_sr_root/freeze-dir.txt" ] || ( [ -d "$_gstack_sr_root/freeze-sessions" ] && [ -n "$(ls -A "$_gstack_sr_root/freeze-sessions" 2>/dev/null)" ] ); then
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"[freeze] Codex freeze hook failed to run while a freeze boundary is active (fail closed). Re-run ./setup --host codex or /unfreeze."}}\n'
   fi
 fi
