@@ -317,11 +317,11 @@ export function prExternalPriorRounds(
   opts: {
     activeRun?: string;
     passedInRun?: number;
-    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped' }[];
+    localRecords?: readonly { run?: string; head: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     isAncestor?: (ancestor: string, descendant: string) => boolean;
     env?: NodeJS.ProcessEnv;
   } = {},
-): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; selfStubDeducted?: boolean } {
+): { rounds: number; full: number; unmatchedRounds: number; unmatchedFull: number; matchedReadOnlyRounds?: number; matchedReadOnlyFull?: number; selfStubDeducted?: boolean } {
   const env = opts.env ?? process.env;
   const raw = prReviewHistory(body, env);
   if (raw.rounds <= 0 && raw.full <= 0) {
@@ -335,6 +335,7 @@ export function prExternalPriorRounds(
     run: typeof rec.run === 'string' && rec.run ? runId(rec.run) : null,
     head: typeof rec.head === 'string' && rec.head ? rec.head.toLowerCase() : '',
     isFull: rec.round_kind !== 'scoped',
+    readOnly: rec.read_only === true,
     used: false,
   }));
   const isAnc = (ancestor: string, descendant: string): boolean => {
@@ -363,6 +364,7 @@ export function prExternalPriorRounds(
     && !soleStubAbandoned
     && soleStubHead
     && pool.length === 1
+    && !pool[0]!.readOnly
     && pool[0]!.isFull
     && (!opts.activeRun || pool[0]!.run === null || pool[0]!.run === runId(opts.activeRun))
     && Boolean(pool[0]!.head)
@@ -423,9 +425,9 @@ export function prExternalPriorRounds(
       remR -= d;
       remF -= d;
       const activeKey = runId(opts.activeRun);
-      let left = takeMatching(x => x.run === activeKey, d, d);
-      if (left.r > 0 && eHead) left = takeMatching(x => x.run === null && x.head === eHead, left.r, left.f);
-      if (left.r > 0 && eHead) takeMatching(x => x.run === null && isAnc(x.head, eHead), left.r, left.f);
+      let left = takeMatching(x => x.run === activeKey && (!x.readOnly || (Boolean(eHead) && x.head === eHead)), d, d);
+      if (left.r > 0 && eHead) left = takeMatching(x => !x.readOnly && x.run === null && x.head === eHead, left.r, left.f);
+      if (left.r > 0 && eHead) takeMatching(x => !x.readOnly && x.run === null && isAnc(x.head, eHead), left.r, left.f);
     }
     if (remR > 0 && eRun) {
       if (eHead) {
@@ -433,7 +435,7 @@ export function prExternalPriorRounds(
         remR = next.r; remF = next.f;
       }
       if (remR > 0) {
-        const next = takeMatching(x => x.run === eRun, remR, remF);
+        const next = takeMatching(x => !x.readOnly && x.run === eRun, remR, remF);
         remR = next.r; remF = next.f;
       }
     }
@@ -448,7 +450,7 @@ export function prExternalPriorRounds(
   for (const item of nonPriorRem) {
     let { remR, remF } = item;
     if (remR > 0 && item.eHead) {
-      const next = takeMatching(x => (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), remR, remF);
+      const next = takeMatching(x => !x.readOnly && (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), remR, remF);
       remR = next.r; remF = next.f;
     }
     unmatchedRounds += remR;
@@ -464,21 +466,24 @@ export function prExternalPriorRounds(
     if (eff.coveredRuns.length > 0) {
       for (const cid of eff.coveredRuns) {
         if (remR <= 0) break;
-        const next = takeMatching(x => x.run === cid, 1, remF > 0 ? 1 : 0);
+        const next = takeMatching(x => !x.readOnly && x.run === cid, 1, remF > 0 ? 1 : 0);
         if (next.takenR > 0) { remR -= next.takenR; remF = Math.max(0, remF - next.takenFull); }
       }
     } else if (pHead) {
-      const next = takeMatching(x => x.head === pHead, remR, remF);
+      const next = takeMatching(x => !x.readOnly && x.head === pHead, remR, remF);
       remR = next.r; remF = next.f;
     }
     unmatchedRounds += remR;
     unmatchedFull += Math.min(remR, remF);
   }
+  const matchedReadOnlyRounds = pool.filter(x => x.used && x.readOnly).length;
+  const matchedReadOnlyFull = pool.filter(x => x.used && x.readOnly && x.isFull).length;
   return {
     rounds,
     full,
     unmatchedRounds: Math.min(rounds, unmatchedRounds),
     unmatchedFull: Math.min(full, unmatchedFull),
+    ...(matchedReadOnlyRounds > 0 ? { matchedReadOnlyRounds, matchedReadOnlyFull } : {}),
   };
 }
 

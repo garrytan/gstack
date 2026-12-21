@@ -843,6 +843,17 @@ function isFullSupersedingRound(r: BranchReviewRound): boolean {
   return !isStandaloneVoiceRow(r) && !r.fix_range && r.round_kind !== 'scoped';
 }
 
+function isCompletedLocalReadOnlyStep9(r: BranchReviewRound, env: Env): boolean {
+  return Boolean(
+    r.read_only === true
+    && !r.voices_only
+    && !isStandaloneVoiceRow(r)
+    && !r.fix_range
+    && isAuthoritativeForChannel(r, env)
+    && (r.status === 'clean' || r.status === 'issues_found'),
+  );
+}
+
 /** True only when a clean voices_only dispatch round carries a verified citation-correction manifest bound to the exact head/tree. */
 function isVerifiedCitationDispatchRound(r: BranchReviewRound): boolean {
   if (r.source !== 'dispatch' || r.voices_only !== true || r.fix_range || r.round_kind === 'scoped' || !r.out) return false;
@@ -1173,7 +1184,7 @@ function evaluateReadOnlyReviewAuth(
   const ceilingHit = checkExplicitConvergenceCeilings(env, summary);
   if (ceilingHit) return { ok: false, refusalReason: ceilingHit, suppressHint: true };
   if (!SHA40.test(rev.head) || rev.dirty || rev.wtree !== rev.tree) return { ok: false };
-  if (opts.blockingOpen || opts.hosted?.hostedError) return { ok: false };
+  if ((!allowSameHeadActive && opts.blockingOpen) || opts.hosted?.hostedError) return { ok: false };
   if (summary.rejected_ship_holds.length > 0 || summary.task_continuity?.active_holds.blocking_dispatch) return { ok: false };
   if (summary.unconsumed_starts.length > 0) return { ok: false };
   if (isExternalStopLocked(summary, ledger, opts, false, env)) return { ok: false };
@@ -1220,18 +1231,12 @@ function evaluateReadOnlyReviewAuth(
     || (summary.external_prior_rounds ?? 0) > 0
     || (summary.task_continuity?.carried_history?.external_prior_rounds ?? 0) > 0
   ) return { ok: false };
-  const nonReadOnlyAuthCount = authRecs.filter(r => !r.read_only).length;
-  if (summary.rounds > nonReadOnlyAuthCount) return { ok: false };
   const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only && !r.log_skill && !r.fix_range && !carriedIds.has(r.id));
   if (localFixRecs.length === 0) return { ok: false };
   const latestLocalFix = localFixRecs.at(-1)!;
-  const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
-  if (!isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, latestLocalFix, gateIds)) return { ok: false };
-  if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return { ok: false };
-  if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return { ok: false };
   const floorCompletedMs = Date.parse(latestLocalFix.completed_at ?? latestLocalFix.started_at ?? '');
   const rejSinceFix = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, {
-    floorHead: latestLocalFix.head,
+    ...(SHA40.test(latestLocalFix.head) ? { floorHead: latestLocalFix.head } : {}),
     floorCompletedMs: Number.isFinite(floorCompletedMs) ? floorCompletedMs : undefined,
     predecessorBranch: predBranch,
   });
@@ -1241,6 +1246,12 @@ function evaluateReadOnlyReviewAuth(
   if (rejSinceFix.rejectedSinceFloor) {
     return { ok: false, refusalReason: 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required' };
   }
+  const nonReadOnlyAuthCount = authRecs.filter(r => !r.read_only).length;
+  if (summary.rounds > nonReadOnlyAuthCount) return { ok: false };
+  const gateIds = summary.gate_blocker_ids?.length ? new Set(summary.gate_blocker_ids) : undefined;
+  if (!isVerifiedResolvedRound(cwd, env, summary.branch, rev.head, latestLocalFix, gateIds)) return { ok: false };
+  if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return { ok: false };
+  if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return { ok: false };
   return { ok: true, auth: { kind: 'self-verified', head: rev.head.toLowerCase() } };
 }
 
@@ -1634,19 +1645,33 @@ export function readBranchRoundSummary(
   const { records, gateBlockerIds } = reconcileRounds(cwd, ledger, loc.reviewLog, rev, resolveStateRoot(env), opts.base, env, targetHead);
 
   const fixRecords = records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
+  const roStep9Records = records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
   const extR = Math.max(0, ledger.external_prior_rounds ?? 0);
   const extF = Math.max(0, ledger.external_prior_full ?? 0);
   const prh = opts.prBody ? prReviewHistory(opts.prBody, env) : null;
-  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: fixRecords, isAncestor: (a, d) => isAncestor(cwd, a, d), env }) : null;
+  const prExt = opts.prBody ? prExternalPriorRounds(opts.prBody, { localRecords: [...fixRecords, ...roStep9Records], isAncestor: (a, d) => isAncestor(cwd, a, d), env }) : null;
+  const prNonRoR = Math.max(0, (prh?.rounds ?? 0) - (prExt?.matchedReadOnlyRounds ?? 0));
+  const prNonRoF = Math.max(0, (prh?.full ?? 0) - (prExt?.matchedReadOnlyFull ?? 0));
   const effExtF = Math.max(extF, prExt?.unmatchedFull ?? 0, opts.unmatchedFull ?? 0);
   const effExtR = Math.max(extR, effExtF, prExt?.unmatchedRounds ?? 0, opts.unmatchedRounds ?? 0);
-  const passedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
+  const optTreeRo = opts.tree && SHA40.test(opts.tree) ? opts.tree.toLowerCase() : '';
+  const targetTreeRo = targetHead === rev.head
+    ? rev.tree
+    : (optTreeRo || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
+  const activeRunRo = activeOpenRunId(cwd, env);
+  const roStep9InRun = roStep9Records.filter(r =>
+    activeRunRo
+      ? ((r.run && sameRun(r.run, activeRunRo)) || (!r.run && r.head === targetHead && r.tree === targetTreeRo))
+      : (r.head === targetHead && r.tree === targetTreeRo),
+  ).length;
+  const rawPassedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
+  const passedInRun = Math.max(0, rawPassedInRun - Math.min(rawPassedInRun, roStep9InRun));
   const flagPriorR = Math.max(opts.priorRounds ?? 0, opts.priorFull ?? 0);
   const flagPriorF = Math.max(opts.priorFull ?? 0);
   const fromHistR = flagPriorR > 0 || opts.includeRunPasses ? flagPriorR + passedInRun : 0;
   const fromHistF = flagPriorF > 0 || opts.includeRunPasses ? flagPriorF + passedInRun : 0;
-  const full = Math.max(fixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prh?.full ?? 0);
-  const rounds = Math.max(fixRecords.length + effExtR, full, fromHistR, fromHistF, prh?.rounds ?? 0);
+  const full = Math.max(fixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prNonRoF);
+  const rounds = Math.max(fixRecords.length + effExtR, full, fromHistR, fromHistF, prNonRoR);
   const scoped = Math.max(fixRecords.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0);
 
   const preservedSet = new Set<string>();
@@ -1842,8 +1867,8 @@ export function readBranchRoundSummary(
   const localUniqueFixRecords = localUniqueRecords.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
   const carriedExtR = carried?.external_prior_rounds ?? 0;
   const carriedExtF = carried?.external_prior_full ?? 0;
-  const effRounds = carried ? Math.max(carried.rounds + localUniqueFixRecords.length, carriedExtR + localUniqueFixRecords.length, localUniqueFixRecords.length + effExtR, fromHistR, prh?.rounds ?? 0) : rounds;
-  const effFull = carried ? Math.max(carried.full + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, carriedExtF + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, localUniqueFixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prh?.full ?? 0) : full;
+  const effRounds = carried ? Math.max(carried.rounds + localUniqueFixRecords.length, carriedExtR + localUniqueFixRecords.length, localUniqueFixRecords.length + effExtR, fromHistR, prNonRoR) : rounds;
+  const effFull = carried ? Math.max(carried.full + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, carriedExtF + localUniqueFixRecords.filter(r => r.round_kind === 'full').length, localUniqueFixRecords.filter(r => r.round_kind === 'full').length + effExtF, fromHistF, prNonRoF) : full;
   const effScoped = carried ? Math.max(carried.scoped + localUniqueFixRecords.filter(r => r.round_kind === 'scoped').length, prh?.scoped ?? 0) : scoped;
   const effRecords = carried ? (localUniqueRecords.length > 0 ? [...foldedCarriedRecords, ...localUniqueRecords] : [...foldedCarriedRecords]) : records;
   const effPreserved = carried ? [...new Set([...preserved_evidence, carried.review_log_path, carried.ledger_path, ...carried.lineage_logs.map(l => l.review_log_path)])].sort() : preserved_evidence;
@@ -1911,12 +1936,11 @@ export function readBranchRoundSummary(
       const localSub = localUniqueFixRecords.filter(r => !isStandaloneVoiceRow(r) && !r.fix_range);
       const knownR = (carried ? carried.rounds : 0) + localSub.length;
       const knownF = (carried ? carried.full : 0) + localSub.filter(r => r.round_kind === 'full').length;
-      const knownAllR = (carried ? carried.rounds : 0) + localUniqueFixRecords.length;
-      const knownAllF = (carried ? carried.full : 0) + localUniqueFixRecords.filter(r => r.round_kind === 'full').length;
-      const flagExceeded = passedInRun > 0
-        ? (flagPriorR + passedInRun > knownR || flagPriorF > knownF)
-        : (flagPriorR > knownAllR || flagPriorF > knownAllF);
-      return effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0 || flagExceeded || (prh?.rounds ?? 0) > knownR || (prh?.full ?? 0) > knownF
+      const effFlagR = flagPriorR + passedInRun;
+      const effFlagF = flagPriorF > 0 ? flagPriorF + passedInRun : 0;
+      return effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0
+        || effFlagR > knownR || effFlagF > knownF
+        || prNonRoR > knownR || prNonRoF > knownF
         ? { has_external_rounds: true }
         : {};
     })()),
@@ -2698,7 +2722,21 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (opts.kind === 'render' && opts.role === 'targeted' && (!activeCapRefusalAtHead || ruledEditsAllowed())) {
     return { allowed: true, mode: 'non-round', summary, lines: [] };
   }
-  const deferPlanVoicesToConv = opts.kind === 'plan' && opts.nextStep === 'voices' && opts.blockingOpen === true && !opts.postReview && summary.rounds >= summary.cap;
+  const hasSameHeadReadOnlyStep9Early = summary.records.some(r =>
+    isAuthoritativeForChannel(r, env)
+    && r.head === rev.head
+    && r.tree === rev.tree
+    && !r.voices_only
+    && r.read_only === true
+    && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
+  ) && !summary.records.some(r =>
+    isAuthoritativeForChannel(r, env)
+    && r.head === rev.head
+    && r.tree === rev.tree
+    && !r.voices_only
+    && r.convergence_mode === true,
+  );
+  const deferPlanVoicesToConv = opts.kind === 'plan' && opts.nextStep === 'voices' && opts.blockingOpen === true && !opts.postReview && summary.rounds >= summary.cap && !hasSameHeadReadOnlyStep9Early;
   if ((opts.voicesOnly || (opts.nextStep === 'voices' && !deferPlanVoicesToConv)) && opts.kind !== 'stage') {
     const authVoiceStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
     const authVoiceRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
@@ -2802,6 +2840,12 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       if (!activeVoice || !fs.existsSync(path.join(activeVoice.out, 'pass-manifest.json'))) return { allowed: true, mode: 'non-round', summary, lines: [] };
       if (opts.out && matchesAdmittedOut(opts.out, activeVoice.out)) return { allowed: true, mode: 'resume', summary, lines: [] };
       const why = `an active Step-11 voices pass (${activeVoice.out}) is already dispatched on ${rev.head.slice(0, 12)}/${rev.tree.slice(0, 12)}; refusing duplicate voice fan-out`;
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+    }
+    if (hasReadOnlyStep9) {
+      const why = voiceDone
+        ? `read-only final verification voices already completed on ${rev.head.slice(0, 12)}; no fix round follows a read-only pass`
+        : `read-only Step 11 voices blocked at ${rev.head.slice(0, 12)}`;
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
     }
   }
@@ -3500,6 +3544,7 @@ export function reconcileExternalPrHistoryFromBody(
       if (!fs.existsSync(s.file)) return { ok: true as const, updated: false };
       const l = readBranchRoundLedger(s.file, s.branch, s.slug);
       const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
+      const roStep9 = s.records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
       const activeRun = opts.activeRun ?? activeOpenRunId(cwd, env);
       const localFullForOpenRun = activeRun
         ? fixRecords.filter(r => r.round_kind === 'full' && (!r.run || sameRun(r.run, activeRun))).length
@@ -3507,7 +3552,7 @@ export function reconcileExternalPrHistoryFromBody(
       const ext = prExternalPriorRounds(body, {
         activeRun,
         passedInRun: localFullForOpenRun,
-        localRecords: fixRecords,
+        localRecords: [...fixRecords, ...roStep9],
         isAncestor: (a, d) => isAncestor(cwd, a, d),
         env,
       });
@@ -3599,6 +3644,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const s = readBranchRoundSummary(cwd, env, { ...opts, base: summaryBase });
   if (!s) return { summary: s, priorRounds: prR, priorFull: prF };
   const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
+  const roStep9 = s.records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
   const ledger = readBranchRoundLedger(s.file, s.branch, s.slug);
   const hasStaleExtCandidate = (ledger.external_prior_rounds ?? 0) > 0 && fixRecords.length < s.cap;
   const openRun = activeOpenRunId(cwd, env);
@@ -3609,7 +3655,7 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const passedInRun = openRun ? Math.min(rawPassed, localFullForOpenRun) : 0;
   // Single pass-scoped hosted PR sweep (--state all), ALWAYS outside withGateLock
   const authStops = ledger.stops.filter(st => isAuthoritativeForChannel(st, env));
-  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: fixRecords, localStops: authStops });
+  const found = discoverOpenPrHistory(cwd, base, env, { activeRun: openRun, passedInRun, localRecords: [...fixRecords, ...roStep9], localStops: authStops });
   if (!found) return { summary: s, priorRounds: prR, priorFull: prF };
   if (found.hostedError) {
     return {

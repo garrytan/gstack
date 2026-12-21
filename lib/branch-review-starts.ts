@@ -1355,7 +1355,7 @@ export function discoverOpenPrHistory(
   opts: {
     activeRun?: string;
     passedInRun?: number;
-    localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped' }[];
+    localRecords?: readonly { run?: string; head: string; tree?: string; round_kind?: 'full' | 'scoped'; read_only?: boolean }[];
     localStops?: readonly LocalStopMatchLike[];
   } = {},
 ): DiscoveredHostedPrHistory | null {
