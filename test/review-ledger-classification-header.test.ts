@@ -1433,4 +1433,191 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       }
     }
   });
+
+  test('strict allowlist contiguity, absolute/URI Markdown-link loci, and mid-field parity', () => {
+    // 1. Intervening non-attribute lines after standaloneAttached=true always close the open FIXABLE finding
+    const fence = '```';
+    const interveningLines: Array<[string, string[]]> = [
+      ['horizontal rule ---', ['---', 'The comment mentions an old flag.']],
+      ['horizontal rule ***', ['***', 'The comment mentions an old flag.']],
+      ['blockquote >', ['> Quoted context from another file']],
+      ['fenced code backticks', [fence + 'ts', 'const x = 1;', fence]],
+      ['fenced code tildes', ['~~~', 'const x = 1;', '~~~']],
+      ['indented line', ['  indented note from another block']],
+      ['unbolded Note: key', ['Note: unrelated observation']],
+      ['unbolded Scope: key', ['Scope: test harness only']],
+      ['empty Note: key', ['Note:']],
+      ['markdown table row', ['| col1 | col2 |']],
+      ['markdown heading #', ['# Follow-up']],
+      ['unbolded prose with path:line', ['lib/other.ts:20 typo.']],
+      ['capitalized sentence after period', ['The comment mentions an old flag.']],
+    ];
+    for (const [name, mid] of interveningLines) {
+      for (const [headerName, headerLines] of [
+        ['Location + Description.', ['**Classification:** FIXABLE', '**Location:** lib/auth.ts:10', '**Description:** Missing auth check.']],
+        ['Description without locus', ['**Classification:** FIXABLE', '**Description:** Missing auth check.']],
+        ['Description without period', ['**Classification:** FIXABLE', '**Description:** Missing auth check']],
+        ['Location only', ['**Classification:** FIXABLE', '**Location:** lib/auth.ts:10']],
+      ] as Array<[string, string[]]>) {
+        const text = [...headerLines, ...mid, '**Severity:** Low', '**Blocks:** no'].join('\n');
+        const parsed = parseReply('adversarial-native', text, true, false);
+        const blockers = parsed.findings.filter(f => f.label === 'CRITICAL' && !statesNoBlocks(f.raw));
+        expect([name, headerName, blockers.length]).toEqual([name, headerName, 1]);
+      }
+    }
+
+    // Genuine lowercase or inline-code wrapped prose continuation after Description without period still groups cleanly
+    for (const [name, wrapLine] of [
+      ['lowercase wrap', 'the fallback path.'],
+      ['inline code wrap', '`authToken` is empty.'],
+    ] as Array<[string, string]>) {
+      const wrapped = wrapNativeReply([
+        '**Classification:** FIXABLE',
+        '**Location:** lib/foo.ts:10',
+        '**Description:** Missing guard when',
+        wrapLine,
+        '**Severity:** Low',
+        '**Blocks:** no',
+      ].join('\n'));
+      const parsed = parseReply('adversarial-native', wrapped, true, true);
+      expect([name, parsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([name, [['Low', true]]]);
+      expect([name, parsed.verdict]).toEqual([name, { state: 'valid', parsed: 0, declared: 0, agrees: true }]);
+    }
+
+    // 2. Markdown links: repo-relative normalizes to target; absolute, URI, and parent targets preserve repo-relative label
+    const linkForms: Array<[string, string, string]> = [
+      ['repo-relative', '[auth.ts:10](lib/auth.ts:10)', 'lib/auth.ts:10'],
+      ['dot-relative', '[auth.ts:10](./lib/auth.ts:10)', 'lib/auth.ts:10'],
+      ['absolute checkout', '[lib/auth.ts:10](/workspace/gstack/lib/auth.ts:10)', 'lib/auth.ts:10'],
+      ['file URI', '[lib/auth.ts:10](file:///workspace/gstack/lib/auth.ts:10)', 'lib/auth.ts:10'],
+      ['https with :line', '[lib/auth.ts:10](https://github.com/o/r/blob/abc/lib/auth.ts:10)', 'lib/auth.ts:10'],
+      ['https with #L', '[lib/auth.ts:10](https://github.com/o/r/blob/abc/lib/auth.ts#L10)', 'lib/auth.ts:10'],
+      ['parent-relative', '[lib/auth.ts:10](../other/lib/auth.ts:10)', 'lib/auth.ts:10'],
+      ['mid-path parent', '[lib/auth.ts:10](foo/../lib/auth.ts:10)', 'lib/auth.ts:10'],
+    ];
+    for (const [name, link, wantLocus] of linkForms) {
+      const reply = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=2 at=lib/auth.ts:10,lib/other.ts:20',
+        '',
+        `- CRITICAL ${link}: auth bypass`,
+      ].join('\n') + '\n';
+      const parsed = parseReply('adversarial-native', reply, true, true);
+      expect([name, parsed.findings.length, parsed.findings[1]?.synthetic, parsed.findings[1]?.raw.startsWith('lib/other.ts:20:')]).toEqual([
+        name,
+        2,
+        true,
+        true,
+      ]);
+
+      const { dir, ledger, merged } = mkPassDir('p-link-verdict');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, reply);
+      collect(ledger, 'adversarial-native', reply, merged, outFile);
+      expect([name, ledgerBlockers(ledger).map(b => b.locus)]).toEqual([name, [wantLocus, 'lib/other.ts:20']]);
+
+      const standaloneLink = wrapNativeReply([
+        '**Classification:** FIXABLE',
+        `**Location:** ${link}`,
+        `**Evidence:** ${wantLocus} skips token verification`,
+        'Severity: Low',
+        'Blocks: no',
+      ].join('\n'));
+      const stParsed = parseReply('adversarial-native', standaloneLink, true, true);
+      expect([name, stParsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([name, [['Low', true]]]);
+      expect([name, stParsed.verdict]).toEqual([name, { state: 'valid', parsed: 0, declared: 0, agrees: true }]);
+    }
+
+    // Legacy pre-grouping ledger with absolute link + REVIEW_VERDICT blocking=2 verifies clean
+    {
+      const { dir, ledger, merged } = mkPassDir('p-abslink-legacy');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = [
+        `REVIEWED_TREE: ${TREE_A}`,
+        'REVIEW_VERDICT: blocking=2 at=lib/auth.ts:10,lib/other.ts:20',
+        '',
+        '- CRITICAL [lib/auth.ts:10](/workspace/gstack/lib/auth.ts:10): auth bypass',
+      ].join('\n') + '\n';
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const rows: MergedLine[] = [
+        { id: 'adversarial-native#1', reader: 'adversarial-native', label: 'CRITICAL', raw: '- CRITICAL [lib/auth.ts:10](/workspace/gstack/lib/auth.ts:10): auth bypass', output_sha256: sha },
+        { id: 'adversarial-native#v1', reader: 'adversarial-native', label: 'CRITICAL', raw: 'lib/other.ts:20: REVIEW_VERDICT declared blocking=2, but collect parsed 1 blocking finding in this reply; this declared blocker names this location', output_sha256: sha },
+      ];
+      fs.writeFileSync(merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: rows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+        verdict: { state: 'valid', parsed: 1, declared: 2, agrees: false },
+      });
+      judgeAll(ledger, merged, dir);
+      expect(verify(ledger).clean).toBe(true);
+      expect(ledgerBlockers(ledger).map(b => b.locus)).toEqual(['lib/auth.ts:10', 'lib/other.ts:20']);
+    }
+
+    // 3. Non-standalone findings keep main parity when a locus-free Fix:/Description: sits between Severity: and Blocks:
+    for (const [name, body, wantLabel, wantNoBlocks, wantLocus] of [
+      [
+        'numbered FIXABLE with Fix between Severity and Blocks: no',
+        ['1. FIXABLE: stale cache key (lib/search.ts:10).', 'Severity: Low', 'Fix: trim input', 'Blocks: no'].join('\n'),
+        'Low',
+        true,
+        null,
+      ],
+      [
+        'bulleted High with Description between Severity and Blocks: yes',
+        ['- High: missing check (lib/auth.ts:10).', 'Severity: High', 'Description: allows bypass', 'Blocks: yes'].join('\n'),
+        'CRITICAL',
+        false,
+        'lib/auth.ts:10',
+      ],
+    ] as Array<[string, string, string, boolean, string | null]>) {
+      const parsed = parseReply('adversarial-native', body, true, false);
+      expect([name, parsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([name, [[wantLabel, wantNoBlocks]]]);
+
+      const { dir, ledger, merged } = mkPassDir('p-midfield-leg');
+      renderAndSend(ledger, dir, 'adversarial-native', 'adversarial-native');
+      const raw = [`REVIEWED_TREE: ${TREE_A}`, body].join('\n') + '\n';
+      const outFile = path.join(dir, 'out/nat.txt');
+      fs.writeFileSync(outFile, raw);
+      const sha = promptHash(raw);
+      const legRaw = parsed.findings[0]!.raw;
+      const rows: MergedLine[] = [
+        {
+          id: 'adversarial-native#1',
+          reader: 'adversarial-native',
+          label: wantLabel,
+          stated: stated(legRaw),
+          raw: legRaw,
+          output_sha256: sha,
+        },
+      ];
+      fs.writeFileSync(merged, rows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(ledger, {
+        event: 'output',
+        reader: 'adversarial-native',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(merged),
+        ids: rows.map(r => r.id),
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+      });
+      judgeAll(ledger, merged, dir);
+      expect([name, verify(ledger).clean]).toEqual([name, true]);
+      expect([name, ledgerBlockers(ledger).map(b => b.locus)]).toEqual([name, wantLocus ? [wantLocus] : []]);
+    }
+  });
 });

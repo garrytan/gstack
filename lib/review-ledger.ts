@@ -376,12 +376,15 @@ const STANDALONE_FIELD_BUCKET: Readonly<Record<string, string>> = Object.assign(
 });
 const PATH_LOCUS_ALL = new RegExp(PATH_LOCUS.source, 'g');
 const MD_LINK_LOCUS = /\[[^\]\r\n]{1,200}\]\(([^)\s\r\n]{1,300})\)/g;
+const NON_REPO_TARGET = /^(?:\/|[a-z][a-z0-9+.-]*:)|(?:^|\/)\.\.(?:\/|$)/i;
 const linePathLoci = (t: string): string[] => {
   const norm = t.replace(MD_LINK_LOCUS, (full, target: string) => {
     const tLocus = PATH_LOCUS.exec(target)?.[0]?.replace(/^\.\//, '');
     if (!tLocus) return full;
     const lLoci = [...full.slice(1, full.indexOf('](')).matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, ''));
-    return lLoci.every(l => l === tLocus || tLocus.endsWith(`/${l}`)) ? tLocus : full;
+    if (!lLoci.every(l => l === tLocus || tLocus.endsWith(`/${l}`))) return full;
+    if (!NON_REPO_TARGET.test(target)) return tLocus;
+    return lLoci.length > 0 ? lLoci.reduce((a, b) => (b.length > a.length ? b : a)) : full;
   });
   return [...new Set([...norm.matchAll(PATH_LOCUS_ALL)].map(m => m[0].replace(/^\.\//, '')))];
 };
@@ -396,7 +399,7 @@ const standaloneAttrOf = (t: string): { key: string; value: string } | null => {
 function parseLabelled(reader: string, output: string, fixableRaises: boolean, groupMode: GroupMode = 'attrs'): Array<{ label: string; raw: string; shaped: boolean; fielded: boolean; anchored: boolean }> {
   const groupFieldBullets = groupMode !== 'none';
   const groupStandaloneAttrs = groupMode === 'attrs';
-  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string>; standaloneKeys?: Set<string>; standaloneLocus?: string; standaloneAttached?: boolean };
+  type Finding = { label: string; raw: string; fields: Set<string>; list: boolean; lead?: string; fixable?: boolean; heading?: boolean; item?: boolean; nested?: boolean; closed?: boolean; section?: boolean; context?: string; bulletKeys?: Set<string>; standaloneKeys?: Set<string>; standaloneLocus?: string; standaloneAttached?: boolean; standaloneWrapOk?: boolean };
   const out: Finding[] = [];
   let section: string | null = null;
   let sound = false;
@@ -512,6 +515,7 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     if (standaloneField) {
       current!.standaloneKeys!.add(sBucket!);
       current!.standaloneAttached = true;
+      current!.standaloneWrapOk = sBucket !== 'location';
       if (sLoci.length === 1 && !current!.standaloneLocus) current!.standaloneLocus = sLoci[0];
       current!.raw += ` | ${t}`;
       if (label) current!.label = stronger(current!.label, label);
@@ -542,14 +546,19 @@ function parseLabelled(reader: string, output: string, fixableRaises: boolean, g
     }
     const lineLoci = standaloneScoped ? linePathLoci(t) : [];
     const closedFielded = !!current?.fields.size;
+    const wrappedStandaloneProse = standaloneAttached && !!current?.standaloneWrapOk && !afterGap && !indented && !listItem && !HEADING.test(t)
+      && !STANDALONE_ATTR.test(t) && !label && !blocks && field === undefined && !t.match(BLOCKS_FIELD)
+      && !locus && lineLoci.length === 0 && !!before && !/[.!?…:]["'”’)\]*_`]*$/.test(before)
+      && (/^[a-z]/.test(t) || /^`[^`]/.test(t));
     const standaloneBreak = !!current?.standaloneKeys && (
       closedFielded
+      || (standaloneAttached && !wrappedStandaloneProse)
       || (sBucket !== undefined && current.standaloneKeys.has(sBucket))
       || (sAttr !== null && STANDALONE_CLASS_KEYS.has(sAttr.key))
       || field !== undefined || !!t.match(BLOCKS_FIELD)
       || (standaloneScoped && (lineLoci.length > 1 || (lineLoci.length === 1 && !!current.standaloneLocus && current.standaloneLocus !== lineLoci[0])))
     );
-    const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap)) || (closedFielded && (locus || sBucket !== undefined)) || standaloneBreak;
+    const fresh = (listItem && !detail) || (!indented && !detail && (t.startsWith('**') || afterGap)) || (closedFielded && (locus || (sBucket !== undefined && (sLoci.length > 0 || current!.fields.size >= 2)))) || standaloneBreak;
     if (fresh) {
       if (current) lastClosed = { keys: new Set(current.standaloneKeys), locus: current.standaloneLocus ?? lineLocus(current.raw) };
       current = null;
