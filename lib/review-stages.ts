@@ -525,7 +525,7 @@ export type ResumePlanResult =
 const docOnlyStageResumeCarry: StageTreeCarryChecker = (input) => {
   const res = checkStageTreeCarry(input);
   if (!res.ok) return res;
-  if (res.mode === 'exact' || res.mode === 'plain_docs' || res.mode === 'base_merge' || res.mode === 'base_merge_and_plain_docs') {
+  if (res.mode === 'exact' || res.mode === 'plain_docs') {
     return res;
   }
   return { ok: false, reason: 'non_docs_changed' };

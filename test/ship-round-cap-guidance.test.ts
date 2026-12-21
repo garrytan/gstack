@@ -496,15 +496,8 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
     expect(sh('git', ['commit', '-m', 'fix: clean descendant after soft cap stop'], f.repo, env).status).toBe(0);
     const h5 = sh('git', ['rev-parse', 'HEAD'], f.repo, env).stdout.trim();
 
-    // Under default convergence mode: clean descendant after soft cap stop self-verifies without Captain roundtrip
-    const planDefault = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
-    expect(planDefault.status, planDefault.stderr).toBe(0);
-    expect(planDefault.stdout).toContain('NEXT: full (read-only final review (R51):');
-    expect(planDefault.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${h5.slice(0, 12)}`);
-
-    // Under explicit fixed2 opt-out without approval yet: softStopOnly early-return must STILL show read_only_review <h5_head>
-    const fixedEnv = { ...env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
-    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, fixedEnv);
+    // Without explicit Captain approval: softStopOnly early-return must NOT be self-unlocked and must STILL show read_only_review <h5_head>
+    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
     expect(planBefore.status, planBefore.stderr).toBe(0);
     expect(planBefore.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     const hdr = planBefore.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';

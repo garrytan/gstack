@@ -25,6 +25,7 @@
  * lib/approval-record.ts.
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
@@ -58,7 +59,7 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           ref stays in the row);
           the ref is ${OWNER_REF_SHAPE};
           --not-security: the owner's call that a red-team finding is not security class, so public text shows it;
-          --minor-note: record a review-log-verified non-security, non-catastrophic, non-gate minor note during an open /ship run without --owner-ref (stays visible in rulings and receipt; refuses critical/high-blocking/security/gate/reopened/unlogged findings and bare kept reasons);
+          --minor-note: record a review-log-verified non-security, non-catastrophic, non-gate minor note during an open /ship run without --owner-ref (stays visible on receipt write via NONBLOCKING_NOTE: and in approvals list/show without waiving blockers; refuses critical/high-blocking/security/gate/reopened/unlogged findings and bare kept reasons);
           --finding edit:<path> rules an edit after the final review a note: finish routes that path at the head's bytes
           as RULED_EDIT instead of stopping (docs/ship-policy.md#ruled-edits);
           refused while a /ship run is open on this checkout
@@ -166,6 +167,24 @@ const HARD_BLOCK_FP_CATEGORY = /:(?:gate|gate-integrity|prereg-with-results|mone
 const BARE_MINOR_REASON = /^(?:kept|keep|ok|okay|fine|skip|skipped|ignore|ignored|waive|waived|note|noted|minor|n\/a|na|none|pass|lgtm|done)$/i;
 const HARD_BLOCK_TEXT = /\b(?:data[\s_-]?loss|data[\s_-]?corrupt(?:ion)?|drop\s+table|destructive|irreversible|one[\s_-]?way|intrusion|privacy[\s_-]?breach|authority[\s_-]?breach|security[\s_-]?breach|privilege[\s_-]?escalation|auth(?:n|z)?[\s_-]?bypass|secret[\s_-]?leak|credential[\s_-]?leak|token[\s_-]?leak|sql[\s_-]?injection|command[\s_-]?injection|rce|xss|ssrf|path[\s_-]?traversal|tests?\s+fail(?:s|ed|ing)?|failing\s+tests?|broken\s+prod|prod(?:uction)?\s+outage|wrong\s+published\s+numbers?)\b/i;
 
+function resolveMinorCommitSha(cwd: string, rawCommit: string, cache: Map<string, string>): string {
+  const cached = cache.get(rawCommit);
+  if (cached !== undefined) return cached;
+  const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${rawCommit}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000 });
+  const sha = r.status === 0 ? r.stdout.trim().toLowerCase() : '';
+  cache.set(rawCommit, sha);
+  return sha;
+}
+
+function isMinorCommitAncestor(cwd: string, anc: string, desc: string, cache: Map<string, boolean>): boolean {
+  const key = `${anc}:${desc}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const ok = spawnSync('git', ['merge-base', '--is-ancestor', anc, desc], { cwd, encoding: 'utf8', timeout: 10_000 }).status === 0;
+  cache.set(key, ok);
+  return ok;
+}
+
 function checkSingleMinorNoteCandidate(rec: Record<string, unknown>): { ok: true } | { ok: false; message: string } {
   if (hasGateTag(rec) || isGateFinding(rec)) {
     return { ok: false, message: 'gate findings require gstack-approvals gate, never --minor-note' };
@@ -180,14 +199,19 @@ function checkSingleMinorNoteCandidate(rec: Record<string, unknown>): { ok: true
     return { ok: false, message: 'CRITICAL/P0 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
   }
   const rawSev = typeof rec.severity === 'string' ? rec.severity.trim().replace(/^\[|\]$/g, '') : '';
-  if (rec.blocking === true || String(rec.action ?? '').trim().toLowerCase() === 'open') {
+  const rawTier = typeof rec.severity_tier === 'string' ? rec.severity_tier.trim().replace(/^\[|\]$/g, '') : '';
+  const actionTok = String(rec.action ?? '').trim().toLowerCase();
+  const statusTok = String(rec.status ?? '').trim().toLowerCase();
+  const dispTok = String(rec.disposition ?? '').trim().toLowerCase();
+  if (rec.blocking === true || actionTok === 'open' || statusTok === 'open' || dispTok === 'open') {
     return { ok: false, message: 'blocking or open findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
   }
-  const isBelowFloor = isKnownBelowFloorSeverity(rawSev) || /^(?:minor|advisory|info|nit|p2|p3)$/i.test(rawSev);
-  const isNonBlockingHigh = /^(?:high|p1)$/i.test(rawSev) && rec.blocking === false && isAuthorizedNonBlockingNote(rec);
-  if (/^(?:high|p1)$/i.test(rawSev) && !isNonBlockingHigh) {
+  const isHighLike = /^(?:high|p1)$/i.test(rawSev) || /^(?:high|p1)$/i.test(rawTier);
+  const isNonBlockingHigh = isHighLike && rec.blocking === false && isAuthorizedNonBlockingNote(rec);
+  if (isHighLike && !isNonBlockingHigh) {
     return { ok: false, message: 'blocking HIGH/P1 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
   }
+  const isBelowFloor = isKnownBelowFloorSeverity(rawSev) || /^(?:minor|advisory|info|nit|p2|p3)$/i.test(rawSev);
   if (!isBelowFloor && !isNonBlockingHigh) {
     return { ok: false, message: 'unknown or missing finding severity cannot be recorded with --minor-note; obtain an owner ruling' };
   }
@@ -237,28 +261,30 @@ function verifyMinorNoteEligible(
   const aliases = new Set(fingerprintAliases(finding).map(a => a.toLowerCase()));
   const loc = branchRoundsPath(cwd, env, branch);
   const stateRoot = resolveStateRoot(env);
-  const rows = readShipReviewRows(loc.reviewLog, { stateRoot, cwd, env, targetHead: currentHead });
-  const matches: Array<{ rec: Record<string, unknown>; atHead: boolean }> = [];
+  const branchId = createHash('sha256').update(branch).digest('hex');
+  const rows = readShipReviewRows(loc.reviewLog, { stateRoot, cwd, env, branchId, targetHead: currentHead });
+  const commitCache = new Map<string, string>();
+  const ancestorCache = new Map<string, boolean>();
+  const matches: Array<{ rec: Record<string, unknown>; atHead: boolean; rowSha: string }> = [];
   for (const row of rows) {
     if (!isAuthoritativeForChannel(row, env) || row.completed === false) continue;
     const rawCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
       ? row.commit_full.trim()
       : (typeof row.commit === 'string' ? row.commit.trim() : '');
     if (!rawCommit) continue;
-    const resolvedRowCommit = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${rawCommit}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000 });
-    const rowSha = resolvedRowCommit.status === 0 ? resolvedRowCommit.stdout.trim().toLowerCase() : '';
+    const rowSha = resolveMinorCommitSha(cwd, rawCommit, commitCache);
     if (!rowSha) continue;
     const atHead = rowSha === currentHead;
-    if (!atHead && spawnSync('git', ['merge-base', '--is-ancestor', rowSha, currentHead], { cwd, encoding: 'utf8', timeout: 10_000 }).status !== 0) continue;
+    if (!atHead && !isMinorCommitAncestor(cwd, rowSha, currentHead, ancestorCache)) continue;
     const hydrated = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
-    const findings = hydrated.ok ? hydrated.findings : (Array.isArray(row.findings) ? row.findings : []);
-    for (const f of findings) {
+    if (!hydrated.ok) continue;
+    for (const f of hydrated.findings) {
       if (!f || typeof f !== 'object' || Array.isArray(f)) continue;
       const rec = f as Record<string, unknown>;
       const id = findingId(rec).toLowerCase();
       const fp = typeof rec.fingerprint === 'string' ? rec.fingerprint.trim().toLowerCase() : '';
       if ((id && aliases.has(id)) || (fp && aliases.has(fp))) {
-        matches.push({ rec, atHead });
+        matches.push({ rec, atHead, rowSha });
       }
     }
   }
@@ -280,10 +306,10 @@ function verifyMinorNoteEligible(
       return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'reopened findings or regressions stay visible and cannot be recorded with --minor-note; fix or obtain an owner ruling' };
     }
   }
-  // Validate the latest occurrence AND every occurrence at current HEAD against all blocking/severity/floor guards.
-  const toCheck = matches.filter(m => m.atHead);
-  const latest = matches.at(-1)!;
-  if (!toCheck.includes(latest)) toCheck.push(latest);
+  // Validate every occurrence at current HEAD AND every occurrence on the latest reviewed commit so a later
+  // LOW entry on the same commit cannot mask an earlier CRITICAL/blocking/hard-block finding.
+  const latestRowSha = matches.at(-1)!.rowSha;
+  const toCheck = matches.filter(m => m.atHead || m.rowSha === latestRowSha);
   for (const m of toCheck) {
     const verdict = checkSingleMinorNoteCandidate(m.rec);
     if (!verdict.ok) return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: verdict.message };

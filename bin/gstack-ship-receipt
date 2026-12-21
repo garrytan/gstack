@@ -44,6 +44,7 @@ import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPer
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, readShipReviewRows, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import { resolveAuthoritativeRowFindings, visibleNonBlockingNotes } from '../lib/review-finding-state';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -608,37 +609,48 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${branchOpen.join(', ')}; nothing written`) + '\n');
       return EXIT.refused;
     }
+    const seenNotes = new Set<string>();
+    const atLower = at.toLowerCase();
+    const evidenceHeadLower = typeof preWriteBranch?.evidence?.head === 'string' && /^[0-9a-f]{40}$/i.test(preWriteBranch.evidence.head)
+      ? preWriteBranch.evidence.head.toLowerCase()
+      : null;
+    const matchesTargetHead = (shaRaw: string): boolean => {
+      const s = shaRaw.trim().toLowerCase();
+      if (!/^[0-9a-f]{7,40}$/.test(s)) return false;
+      const targets = evidenceHeadLower && evidenceHeadLower !== atLower ? [atLower, evidenceHeadLower] : [atLower];
+      return targets.some(t => s === t || (s.length < 40 && t.startsWith(s)));
+    };
     if (preWriteBranch?.review_log) {
       const ruledSet = new Set(ruledNotes.map(n => n.finding));
       const stateRoot = resolveStateRoot(process.env);
-      const nbRows = readShipReviewRows(preWriteBranch.review_log, { stateRoot, cwd: repoRoot, base, env: process.env, targetHead: at });
-      const seenNotes = new Set<string>();
+      const branchId = preWriteBranch.branch ? createHash('sha256').update(preWriteBranch.branch).digest('hex') : undefined;
+      const nbRows = readShipReviewRows(preWriteBranch.review_log, { stateRoot, cwd: repoRoot, base, env: process.env, branchId, targetHead: at });
       for (const nr of nbRows) {
         if (!isAuthoritativeForChannel(nr, process.env)) continue;
         const rowCommit = typeof nr.commit_full === 'string' && nr.commit_full.trim() ? nr.commit_full.trim() : (typeof nr.commit === 'string' ? nr.commit.trim() : '');
-        if (!rowCommit || (!at.startsWith(rowCommit) && rowCommit !== at)) continue;
+        if (!rowCommit || !matchesTargetHead(rowCommit)) continue;
         const hydrated = resolveAuthoritativeRowFindings(nr, stateRoot, repoRoot);
-        const recForNotes = hydrated.ok ? { ...nr, findings: hydrated.findings } : nr;
-        for (const note of visibleNonBlockingNotes(recForNotes, ruledSet)) {
+        if (!hydrated.ok) continue;
+        for (const note of visibleNonBlockingNotes({ ...nr, findings: hydrated.findings }, ruledSet)) {
           if (seenNotes.has(note)) continue;
           seenNotes.add(note);
           process.stderr.write(`NONBLOCKING_NOTE: ${note}\n`);
         }
       }
-      const minorLoc = locate({ cwd: repoRoot, env: process.env });
-      if (!('code' in minorLoc)) {
-        const MINOR_SCOPE_RE = /^minor_note (\S+) ([0-9a-f]{40})$/;
-        const MINOR_ASK_RE = /^minor_note (\S+) at ([0-9a-f]{40}): (.+)$/;
-        for (const mr of readRecord(minorLoc).rows) {
-          if (!isAuthoritativeForChannel(mr, process.env) || mr.outcome !== 'approved') continue;
-          const sm = MINOR_SCOPE_RE.exec(mr.scope);
-          const am = MINOR_ASK_RE.exec(mr.ask);
-          if (!sm || !am || sm[1] !== am[1] || sm[2] !== am[2] || sm[2]!.toLowerCase() !== at.toLowerCase()) continue;
-          const label = `${sm[1]} (minor_note by ${mr.by}: ${am[3]})`;
-          if (seenNotes.has(label)) continue;
-          seenNotes.add(label);
-          process.stderr.write(`NONBLOCKING_NOTE: ${label}\n`);
-        }
+    }
+    const minorLoc = locate({ cwd: repoRoot, env: process.env });
+    if (!('code' in minorLoc)) {
+      const MINOR_SCOPE_RE = /^minor_note (\S+) ([0-9a-f]{40})$/;
+      const MINOR_ASK_RE = /^minor_note (\S+) at ([0-9a-f]{40}): (.+)$/;
+      for (const mr of readRecord(minorLoc).rows) {
+        if (!isAuthoritativeForChannel(mr, process.env) || mr.outcome !== 'approved') continue;
+        const sm = MINOR_SCOPE_RE.exec(mr.scope);
+        const am = MINOR_ASK_RE.exec(mr.ask);
+        if (!sm || !am || sm[1] !== am[1] || sm[2] !== am[2] || !matchesTargetHead(sm[2]!)) continue;
+        const label = `${sm[1]} (minor_note by ${mr.by}: ${am[3]})`;
+        if (seenNotes.has(label)) continue;
+        seenNotes.add(label);
+        process.stderr.write(`NONBLOCKING_NOTE: ${label}\n`);
       }
     }
     let liveBody = '';

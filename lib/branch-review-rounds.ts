@@ -630,6 +630,30 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           && (!startWtree || startWtree === r.tree || startWtree === r.wtree),
         );
       }
+      if (match < 0 && SHA40.test(commitFull) && SHA40.test(tree)) {
+        const rootReal = canonicalPath(cwd);
+        const carryBase = resolveBaseBranch(cwd, base);
+        match = baseRecords.findIndex((r, idx) => {
+          if (!eligible(r, idx) || r.source !== 'dispatch' || r.read_only || r.completed_at) return false;
+          if (!SHA40.test(r.head) || !SHA40.test(r.tree) || r.head === commitFull || r.tree === tree) return false;
+          if (!passIdMatchesRowPass(r.pass_id, rowPass, extPrior)) return false;
+          if (!isAncestor(cwd, r.head, commitFull)) return false;
+          const carried = checkStageTreeCarry({
+            workdir: cwd,
+            base: carryBase,
+            head: commitFull,
+            recordedTree: `${r.tree} ${rootReal}`,
+            expectedTree: `${tree} ${rootReal}`,
+            workdirClean: true,
+            env,
+          });
+          return carried.ok && carried.mode === 'plain_docs';
+        });
+        if (match >= 0) {
+          baseRecords[match]!.head = commitFull;
+          baseRecords[match]!.tree = tree;
+        }
+      }
     } else if (branchBindingOk && startWtree) {
       const fitsStart = (r: BranchReviewRound, idx: number) => {
         if (!eligible(r, idx) || r.source !== 'dispatch') return false;
@@ -942,40 +966,144 @@ export function readAuthorizedReadOnlyReview(
   return match;
 }
 
-function hasRejectedReadOnlyReview(cwd: string, env: Env, branch: string, head: string): boolean {
-  if (!SHA40.test(head)) return false;
+function checkReadOnlyReviewRejection(
+  cwd: string,
+  env: Env,
+  branch: string,
+  head: string,
+  floorHead?: string,
+): { rejectedAtHead: boolean; rejectedSinceFloor: boolean } {
+  if (!SHA40.test(head)) return { rejectedAtHead: false, rejectedSinceFloor: false };
   const slug = resolveSlug(cwd, env);
-  if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return false;
+  if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return { rejectedAtHead: false, rejectedSinceFloor: false };
   const loc = locate({ cwd, branch, env });
-  if ('code' in loc) return false;
+  if ('code' in loc) return { rejectedAtHead: false, rejectedSinceFloor: false };
   const target = head.toLowerCase();
-  let latestOutcome: string | null = null;
+  const floor = floorHead && SHA40.test(floorHead) ? floorHead.toLowerCase() : null;
+  const latestByHead = new Map<string, 'approved' | 'rejected'>();
   for (const r of readRecord(loc).rows) {
     if (!isAuthoritativeForChannel(r, env)) continue;
     if (!r.by?.trim() || isGstackActor(r.by)) continue;
     const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
-    if (!m || m[1]!.toLowerCase() !== target) continue;
+    if (!m) continue;
     if (r.outcome === 'approved' && (!r.words?.trim() || r.words_by)) continue;
-    if (r.outcome === 'approved' || r.outcome === 'rejected') latestOutcome = r.outcome;
+    if (r.outcome === 'approved' || r.outcome === 'rejected') {
+      latestByHead.set(m[1]!.toLowerCase(), r.outcome);
+    }
   }
-  return latestOutcome === 'rejected';
+  const rejectedAtHead = latestByHead.get(target) === 'rejected';
+  let rejectedSinceFloor = false;
+  if (floor) {
+    for (const [sha, outcome] of latestByHead) {
+      if (outcome !== 'rejected' || sha === target) continue;
+      if (sha !== floor && isAncestor(cwd, floor, sha) && isAncestor(cwd, sha, target)) {
+        rejectedSinceFloor = true;
+        break;
+      }
+    }
+  }
+  return { rejectedAtHead, rejectedSinceFloor };
 }
 
 type ReadOnlyReviewAuth =
   | { kind: 'approved'; id: string; by: string; head: string; words: string }
   | { kind: 'self-verified'; head: string };
 
+type ReadOnlyReviewAuthResult =
+  | { ok: true; auth: ReadOnlyReviewAuth }
+  | { ok: false; refusalReason?: string; suppressHint?: boolean };
+
+function checkPersistedConvergenceRefusal(env: Env, summary: BranchRoundSummary): string | null {
+  if (summary.task_continuity?.carried_history?.persisted_convergence_rollback === true) {
+    return 'convergence rollback is active (persisted_rollback_active)';
+  }
+  const checkBranches = summary.task_continuity?.predecessor_branch && summary.task_continuity.predecessor_branch !== summary.branch
+    ? [summary.branch, summary.task_continuity.predecessor_branch]
+    : [summary.branch];
+  for (const checkBranch of checkBranches) {
+    const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
+    if (persisted.active) return 'convergence rollback is active (persisted_rollback_active)';
+    if (persisted.state) {
+      const val = validatePersistedConvergenceState(persisted.state, Date.now());
+      if (!val.ok) return 'convergence fail-closed: persisted convergence state invalid';
+      if (val.data.priorStopLocked) return 'prior permanent stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)';
+    }
+  }
+  return null;
+}
+
 /**
- * Resolve exact-HEAD read-only final verification authorization.
- * Honors explicit Captain/owner approval first (including under fixed2 opt-out), and under
- * default-ON convergence mode allows owning PR lanes to self-proceed on a single non-mutating
- * post-review exact-HEAD verification pass (or continue an already-admitted same-head read-only
- * pass across stage/render/voices) after verifiable completed local branch review history, a
- * clean descendant tree, zero hard permanent stop locks, zero ship/continuity holds, no Captain
- * rejection on this HEAD, and satisfied explicit cost/elapsed ceilings. Regular fix passes
- * without --post-review continue through live convergence evaluation so churn, reopened findings,
- * missing evidence, and cost ceilings remain fail-closed.
+ * Evaluate exact-HEAD read-only final verification authorization.
+ * Honors explicit Captain/owner approval first (including under fixed2 opt-out and soft PR_ROUND_CAP
+ * stops), and under default-ON convergence mode allows owning PR lanes to self-proceed on AT MOST ONE
+ * non-mutating post-review exact-HEAD verification pass (or continue that already-admitted same-head
+ * pass across stage/render/voices) after a clean or fully-ruled local branch review round, a clean
+ * descendant tree, zero unresolved blockers, zero prior stop locks or convergence/churn refusals,
+ * zero prior non-cancelled read-only passes, zero ship/continuity holds, no Captain read_only_review
+ * rejection at HEAD or since the latest reviewed commit, and satisfied explicit cost/elapsed ceilings.
  */
+function evaluateReadOnlyReviewAuth(
+  cwd: string,
+  env: Env,
+  summary: BranchRoundSummary,
+  ledger: BranchRoundLedger,
+  opts: DispatchGateOptions,
+  allowSameHeadActive = false,
+): ReadOnlyReviewAuthResult {
+  const rev = summary.revision;
+  const rejAtHead = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head);
+  if (rejAtHead.rejectedAtHead) {
+    return { ok: false, refusalReason: 'Captain rejected read_only_review for this HEAD', suppressHint: true };
+  }
+  const explicit = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
+  if (explicit) return { ok: true, auth: { kind: 'approved', ...explicit } };
+  if (!allowSameHeadActive && !opts.postReview) return { ok: false };
+  const capMode = resolveReviewCapMode(env);
+  if (capMode.resolved === 'invalid_fail_closed') {
+    return { ok: false, refusalReason: `convergence fail-closed: invalid_fail_closed (${capMode.source})`, suppressHint: true };
+  }
+  if (capMode.mode !== 'convergence') return { ok: false };
+  const persistedRefusal = checkPersistedConvergenceRefusal(env, summary);
+  if (persistedRefusal) return { ok: false, refusalReason: persistedRefusal, suppressHint: true };
+  const ceilingHit = checkExplicitConvergenceCeilings(env, summary);
+  if (ceilingHit) return { ok: false, refusalReason: ceilingHit, suppressHint: true };
+  if (!SHA40.test(rev.head) || rev.dirty || rev.wtree !== rev.tree) return { ok: false };
+  if (opts.blockingOpen || opts.hosted?.hostedError) return { ok: false };
+  if (summary.rejected_ship_holds.length > 0 || summary.task_continuity?.active_holds.blocking_dispatch) return { ok: false };
+  if (summary.unconsumed_starts.length > 0) return { ok: false };
+  if (isExternalStopLocked(summary, ledger, opts, false, env)) return { ok: false };
+  const authStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
+  const authRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
+  if (authStops.some(s => isStopPermanentWithLedger(s, authStops, authRecs) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
+  if (authStops.some(s => !isTransientOrReversibleStop(s) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
+  if (authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason))) return { ok: false };
+  if (!allowSameHeadActive && authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env))) return { ok: false };
+  if (allowSameHeadActive) {
+    const activeRo = authRecs.some(
+      r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && !r.voices_only,
+    );
+    if (!activeRo) return { ok: false };
+  } else {
+    if (summary.unresolved_blockers.length > 0) return { ok: false };
+    const hasAnyReadOnlyRound =
+      authRecs.some(r => r.read_only === true && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers')
+      || ledger.rounds.some(r => isAuthoritativeForChannel(r, env) && r.read_only === true && !r.voices_only && inspectDispatchRound(r).state !== 'cancelled_zero_readers');
+    if (hasAnyReadOnlyRound) return { ok: false };
+  }
+  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only);
+  if (localFixRecs.length === 0) return { ok: false };
+  const latestLocalFix = localFixRecs.at(-1)!;
+  if (latestLocalFix.status !== 'clean' && latestLocalFix.status !== 'issues_found') return { ok: false };
+  if (latestLocalFix.wtree && latestLocalFix.wtree !== latestLocalFix.tree) return { ok: false };
+  if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return { ok: false };
+  if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return { ok: false };
+  const rejSinceFix = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, latestLocalFix.head);
+  if (rejSinceFix.rejectedSinceFloor) {
+    return { ok: false, refusalReason: 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required' };
+  }
+  return { ok: true, auth: { kind: 'self-verified', head: rev.head.toLowerCase() } };
+}
+
 function resolveReadOnlyReviewAuth(
   cwd: string,
   env: Env,
@@ -984,44 +1112,8 @@ function resolveReadOnlyReviewAuth(
   opts: DispatchGateOptions,
   allowSameHeadActive = false,
 ): ReadOnlyReviewAuth | null {
-  const rev = summary.revision;
-  if (hasRejectedReadOnlyReview(cwd, env, summary.branch, rev.head)) return null;
-  const explicit = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
-  if (explicit) return { kind: 'approved', ...explicit };
-  if (!allowSameHeadActive && !opts.postReview) return null;
-  if (resolveReviewCapMode(env).mode !== 'convergence') return null;
-  if (!SHA40.test(rev.head) || rev.dirty || rev.wtree !== rev.tree) return null;
-  if (opts.blockingOpen || opts.hosted?.hostedError) return null;
-  if (summary.rejected_ship_holds.length > 0 || summary.task_continuity?.active_holds.blocking_dispatch) return null;
-  if (summary.unconsumed_starts.length > 0) return null;
-  if (summary.task_continuity?.carried_history?.persisted_convergence_rollback === true) return null;
-  if (checkExplicitConvergenceCeilings(env, summary) !== null) return null;
-  if (isExternalStopLocked(summary, ledger, opts, true, env)) return null;
-  const authStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
-  if (authStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env))) return null;
-  if (authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason))) return null;
-  if (!allowSameHeadActive && authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env))) return null;
-  const authRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
-  if (allowSameHeadActive) {
-    const activeRo = authRecs.some(
-      r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && !r.voices_only,
-    );
-    if (!activeRo) return null;
-  } else if (
-    authRecs.some(
-      r => r.read_only === true && !r.voices_only && r.status !== 'clean' && r.status !== 'issues_found'
-        && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
-    )
-  ) {
-    return null;
-  }
-  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only);
-  if (localFixRecs.length === 0) return null;
-  const latestLocalFix = localFixRecs.at(-1)!;
-  if (latestLocalFix.status !== 'clean' && latestLocalFix.status !== 'issues_found') return null;
-  if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return null;
-  if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return null;
-  return { kind: 'self-verified', head: rev.head.toLowerCase() };
+  const res = evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, allowSameHeadActive);
+  return res.ok ? res.auth : null;
 }
 
 /**
@@ -2158,7 +2250,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
       workdirClean: true,
       env,
     });
-    if (!carried.ok || (carried.mode !== 'plain_docs' && carried.mode !== 'base_merge' && carried.mode !== 'base_merge_and_plain_docs')) return null;
+    if (!carried.ok || carried.mode !== 'plain_docs') return null;
     return { head: bh ?? null, tree: bt };
   })();
   const matchesBoundRev = (h: string, t: string) =>
@@ -2572,11 +2664,12 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
-  const readOnlyAuthHead = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree
-    ? resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, false)
-    : null;
-  const authorizedReadOnlyHead = Boolean(readOnlyAuthHead);
-  const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyHead, env);
+  const readOnlyAuthRes: ReadOnlyReviewAuthResult = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree
+    ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, false)
+    : { ok: false };
+  const readOnlyAuthHead = readOnlyAuthRes.ok ? readOnlyAuthRes.auth : null;
+  const explicitlyApprovedReadOnlyHead = readOnlyAuthHead?.kind === 'approved';
+  const externalStopLocked = isExternalStopLocked(summary, ledger, opts, explicitlyApprovedReadOnlyHead, env);
   const authHeadStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authHeadRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
   const shouldShowReadOnlyAuthHint = (reason?: string): boolean => {
@@ -2590,6 +2683,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       || Boolean(opts.hosted?.hostedError)
       || summary.evidence.valid
       || resolveReviewCapMode(env).resolved === 'invalid_fail_closed'
+      || (!readOnlyAuthRes.ok && readOnlyAuthRes.suppressHint === true)
+      || checkExplicitConvergenceCeilings(env, summary) !== null
+      || checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head).rejectedAtHead
     ) {
       return false;
     }
@@ -2652,10 +2748,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       && !hintUsedHere,
     );
   };
-  const localPermanentStopLocked = authHeadStops.some(s => (authorizedReadOnlyHead ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, authHeadStops, authHeadRecs)) && !isSupersededCapRefusal(s, rev, summary, env));
+  const localPermanentStopLocked = authHeadStops.some(s => (explicitlyApprovedReadOnlyHead ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, authHeadStops, authHeadRecs)) && !isSupersededCapRefusal(s, rev, summary, env));
   if (externalStopLocked || localPermanentStopLocked) {
-    const hardExt = authorizedReadOnlyHead ? externalStopLocked : isExternalStopLocked(summary, ledger, opts, true, env);
-    const hardLoc = authorizedReadOnlyHead ? localPermanentStopLocked : authHeadStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env));
+    const hardExt = explicitlyApprovedReadOnlyHead ? externalStopLocked : isExternalStopLocked(summary, ledger, opts, true, env);
+    const hardLoc = explicitlyApprovedReadOnlyHead ? localPermanentStopLocked : authHeadStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env));
     const softStopOnly = !hardExt && !hardLoc;
     const why = externalStopLocked
       ? 'prior PR stop lock prohibits further review rounds (stop_retroactive_unlock_forbidden)'
@@ -2954,8 +3050,18 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     convReason = '--blocking-open: fix open blockers before dispatching another pass';
   } else if (opts.postReview) {
     const postCap = resolveReviewCapMode(env);
+    const postPersisted = checkPersistedConvergenceRefusal(env, summary);
+    const postCeiling = checkExplicitConvergenceCeilings(env, summary);
     if (postCap.resolved === 'invalid_fail_closed') {
       convReason = `convergence fail-closed: invalid_fail_closed (${postCap.source})`;
+    } else if (!readOnlyAuthRes.ok && readOnlyAuthRes.refusalReason) {
+      convReason = readOnlyAuthRes.refusalReason;
+    } else if (postPersisted) {
+      convReason = postPersisted;
+    } else if (postCeiling) {
+      convReason = postCeiling;
+    } else if (checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head).rejectedAtHead) {
+      convReason = 'Captain rejected read_only_review for this HEAD';
     } else {
       if (postCap.mode === 'fixed2' && postCap.source !== 'default') reversibleOptOut = true;
       convReason = 'post-review scoped dispatch blocked at review cap';
