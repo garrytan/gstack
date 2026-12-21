@@ -92,7 +92,13 @@ send on a machine says which provider and which account. Turn it off with
 `gstack-config set codex_reviews disabled`; the binaries that send then refuse
 (`not_run`, `consent_missing`) and start nothing, and an unreadable config
 counts as disabled. `/codex` and `/claude-code` still run when you ask for
-them by name.
+them by name. The unattended `api` runner (`gstack-outside-voice run --runner api`)
+instead sends the review prompt directly to the provider of the model you name
+with `--model`, using that provider's API key from your environment:
+OpenAI (`OPENAI_API_KEY`), Anthropic (`ANTHROPIC_API_KEY`), Google
+(`GEMINI_API_KEY` or `GOOGLE_API_KEY`) or Mistral AI (`MISTRAL_API_KEY`,
+`api.mistral.ai`). It sends nothing when the key is unset, and each send is
+receipted (below).
 
 **Local state that is not telemetry.** gstack keeps a few local files whatever
 your telemetry setting. They are functional state, not usage logs, and the

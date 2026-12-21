@@ -45,7 +45,7 @@ const HELP = `gstack-outside-voice — one outside voice, three runners (docs/un
   family <model-id>                      print the model family (anthropic, openai, google, ...)
 
 Runners: codex-cli (repository review via codex exec), api (supplied-input review via
-OPENAI_API_KEY/ANTHROPIC_API_KEY; needs --model), host-subagent (binds --result from a
+OPENAI_API_KEY/ANTHROPIC_API_KEY/GEMINI_API_KEY/MISTRAL_API_KEY; needs --model), host-subagent (binds --result from a
 cross-family subagent the host ran; needs --model). --max-tokens caps the api runner's output
 (Anthropic default 16384; its default time limit grows with it); a response cut off at the limit
 is unavailable (truncated). --pass names the review pass on the status line (pass=<name>);

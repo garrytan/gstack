@@ -816,13 +816,14 @@ Inside `/autoplan`, Adaptive Crossfire replaces the fixed binary Outside Voice s
 - **Override, privacy & roster honesty:** `--crossfire auto|1|2|3|off`, `--no-outside`, `codex_reviews=disabled`, and `GSTACK_OFFLINE=1` are honored strictly. Same-family clones refuse with `MODEL_FAMILY_CONFLICT`. Unavailable or unconfigured seats produce explicit `CROSSFIRE_COVERAGE:` warnings (`degraded`, `roster_capped`, `single_family`, `disabled`), emit `0` `confirmed` rows with fewer than 2 distinct families, and surface a dedicated high-risk coverage acknowledgment item at the approval gate.
 - **Verified-evidence resolution & "What Actually Changed":** Reviewers receive the `ORIGINAL USER GOAL` verbatim and can attach `evidence` (`file_line` or `diff` with an exact in-repo snippet quote) in `gstack-findings` rows. Verified evidence outweighs unverified disagreement (no voting down verified failures), the strongest dissent is preserved, and `gate.json`, `review-record.md`, and owner/captain briefs render a **What Actually Changed** summary with advisory telemetry before final approval.
 - **Direct API runner Gemini support:** `lib/outside-voice-api.ts` supports `google` models via `GEMINI_API_KEY` (or `GOOGLE_API_KEY`, optional `GEMINI_BASE_URL`) authenticated strictly via the `x-goog-api-key` header, filtering `thought: true` parts and counting thinking tokens toward output usage; `GSTACK_OFFLINE=1` blocks all network calls before egress.
+- **Direct API runner Mistral support:** `mistral` models (`mistral/...`, `mistral-*`, `codestral-*`, `mixtral-*`) go to Mistral's Chat Completions endpoint (`https://api.mistral.ai/v1/chat/completions`, optional `MISTRAL_BASE_URL`) with `MISTRAL_API_KEY` as a Bearer token; `--max-tokens` is sent as `max_tokens`, `finish_reason: length` is a truncated result, thinking chunks from reasoning models are dropped, and the key is redacted from provider errors. Without the key the runner is unavailable with `MISTRAL_API_KEY is not set`.
 
 ### Outside-voice runners
 
 | Runner | Access | Record label | Needs |
 |---|---|---|---|
 | `codex-cli` | repository, read-only, executes here | `repository review` | `codex` on PATH and logged in (`bin/gstack-codex-login` reads `OPENAI_API_KEY` from stdin) |
-| `api` | supplied input only | `supplied-input review` | `--model <id>` and `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`; never silently equal to a repository review |
+| `api` | supplied input only | `supplied-input review` | `--model <id>` and the model family's key: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) or `MISTRAL_API_KEY`; never silently equal to a repository review |
 | `host-subagent` | the host's | `host-dispatched review` | `--result <file>` the subagent wrote, `--model <id>`; spend `unknown` |
 
 `bin/gstack-outside-voice runners` prints each runner's availability on this
