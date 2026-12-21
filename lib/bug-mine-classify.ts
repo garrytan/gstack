@@ -19,6 +19,7 @@ export interface RawCommit {
   subject: string;
   body: string;
   files: FileNumstat[];
+  isMerge?: boolean;
 }
 
 export interface DiffStats {
@@ -88,12 +89,39 @@ const NOISE_EXACT_NAMES = new Set([
   'changelog.md',
   'readme',
   'readme.md',
+  'version',
+]);
+
+const VERSION_MANIFEST_NAMES = new Set([
+  'version',
+  'package.json',
+  'cargo.toml',
+  'pyproject.toml',
+  'go.mod',
 ]);
 
 const NOISE_EXT_RE =
-  /\.(?:md|mdx|rst|txt|adoc|png|jpe?g|gif|webp|svg|ico|pdf|woff2?|ttf|eot|otf|mp4|mov|webm|mp3|wav|zip|tar|gz|bz2|xz|map|snap)$/i;
+  /\.(?:md|mdx|markdown|rst|txt|adoc|png|jpe?g|gif|webp|svg|ico|pdf|woff2?|ttf|eot|otf|mp4|mov|webm|mp3|wav|zip|tar|gz|bz2|xz|map|snap)$/i;
 const NOISE_MINIFIED_RE = /\.min\.(?:js|css)$/i;
-const NOISE_DIR_SEGMENTS = new Set(['docs', 'doc', 'changelog.d', '.github', '.vscode', '.idea']);
+const GENERATED_FILE_RE =
+  /(?:\.generated\.[^.]+$|\.gen\.[^.]+$|\.pb\.[^.]+$|\.g\.dart$|\.designer\.cs$|-lock\.json$)/i;
+const GENERATED_DIR_SEGMENTS = new Set([
+  '.build',
+  'build',
+  'dist',
+  'out',
+  'target',
+  'vendor',
+  'node_modules',
+  'deriveddata',
+  '.next',
+  '.nuxt',
+  '__pycache__',
+  'coverage',
+  'generated',
+  '__generated__',
+]);
+const NOISE_DIR_SEGMENTS = new Set(['docs', 'doc', 'documentation', 'changelog.d', '.github', '.vscode', '.idea']);
 
 const TEST_DIR_SEGMENTS = new Set([
   'test',
@@ -111,32 +139,46 @@ const TEST_DIR_SEGMENTS = new Set([
 const TEST_BASENAME_RE =
   /(?:[._-](?:test|spec|stories|story)\.[^.]+$|^test_[^/]+\.[^.]+$|Test(?:s)?\.(?:java|kt|cs|swift|m|scala)$|_test\.(?:go|rs|py|rb|ts|js)$)/i;
 
+const SQUASH_VERSION_PREFIX_RE = /^v\d+\.\d+\.\d+(?:\.\d+)?\s+/i;
+const MERGE_SUBJECT_RE = /^Merge\s/i;
+const CONVENTIONAL_TYPE_RE =
+  /^(feat|fix|refactor|test|chore|docs|perf|style|build|ci|revert|wip)(?:\([^)]+\))?!?:\s/i;
 const NON_FIX_CONVENTIONAL_RE =
   /^(?:feat|docs|chore|style|ci|build|perf|test|refactor|wip)(?:\([^)]+\))?!?:\s/i;
 const CONVENTIONAL_FIX_RE = /^fix(?:\([^)]+\))?!?:\s/i;
 export const REVERT_SUBJECT_RE = /^revert\b/i;
 export const REVERT_BODY_RE = /\bthis reverts commit [0-9a-f]{7,64}\b/i;
-const RELEASE_BUMP_RE = /^(?:v?\d+\.\d+\.\d+\b|bump version\b|release\s+v?\d+\.\d+)/i;
+const RELEASE_BUMP_RE =
+  /^(?:v?\d+\.\d+\.\d+(?:\.\d+)?(?:\s+release\b|\s*$|\s*\([#!]\d+\)\s*$)|bump version\b|release\s+v?\d+\.\d+)/i;
 
 const EXPLICIT_BUG_WORD_RE =
   /\b(?:bug|bugfix|hotfix|regression|crash(?:es|ed|ing)?|panic|race condition|deadlock|memory leak|null pointer|off-by-one|infinite loop|corrupt(?:ion|ed)?|double[- ]free|use[- ]after[- ]free|overflow|underflow)\b/i;
 const GENERAL_FIX_SUBJECT_RE =
-  /\b(?:fix(?:es|ed|ing)?|broken|repair(?:s|ed|ing)?|prevent(?:s|ed)?\s+(?:crash|panic|hang|leak|corruption))\b/i;
+  /\b(?:fix(?:es|ed|ing)?|broken|repair(?:s|ed|ing)?|prevent(?:s|ed|ing)?\s+(?:[a-z0-9_-]+\s+){0,3}(?:crash|panic|hang|leak|corruption|loss|lockout|deadlock|regression|duplicate|overwrite|drift|ambigu\w+|loop|stale|false)|stop\s+\S+(?:\s+\S+){0,5}\s+from\s+(?:failing|crashing|dropping|blocking|rejecting|hanging|leaking|corrupting|overwriting|deleting|breaking|losing|missing|skipping|truncating)|keep\s+\S+(?:\s+\S+){0,5}\s+from\s+(?:failing|crashing|dropping|blocking|rejecting|hanging|leaking|corrupting|overwriting|deleting|breaking|losing|missing|skipping|truncating)|unblock(?:s|ed|ing)?\s+(?:stale|false|blocked)|no\s+longer\s+(?:fails?|breaks?|blocks?|drops?|crashes?|hangs?|leaks?|rejects?|silently))\b/i;
 const ISSUE_FIX_REF_RE = /\b(?:fix(?:es|ed)?|bug)\s+#\d+\b/i;
 const ISSUE_CLOSE_REF_RE = /\b(?:close[sd]?|resolve[sd]?)\s+#\d+\b/i;
+
+const PLAIN_INTENT_RULES: ReadonlyArray<readonly [CommitIntentKind, RegExp]> = [
+  ['feat', /^(?:add(?:s|ed|ing)?|introduce(?:s|d)?|implement(?:s|ed)?|create(?:s|d)?|support(?:s|ed)?|enable(?:s|d)?|build(?:s)?|ship(?:s|ped)?|launch(?:es|ed)?|expose(?:s|d)?|allow(?:s|ed)?|emit(?:s|ted)?|surface(?:s|d)?|wire(?:s|d)?|report(?:s|ed)?|show(?:s|ed)?|record(?:s|ed)?|track(?:s|ed)?|persist(?:s|ed)?|validate(?:s|d)?|enforce(?:s|d)?|harden(?:s|ed)?|require(?:s|d)?|guard(?:s|ed)?|classify|auto-clear)\b/i],
+  ['refactor', /^(?:refactor(?:s|ed)?|simplify|simplifies|consolidate(?:s|d)?|unify|unifies|extract(?:s|ed)?|split(?:s)?|inline(?:s|d)?|dedupe|deduplicate|rename(?:s|d)?|move(?:s|d)?|reorganize(?:s|d)?|slim(?:s|med)?|trim(?:s|med)?|cut(?:s)?|remove(?:s|d)?|delete(?:s|d)?|drop(?:s|ped)?|retire(?:s|d)?|replace(?:s|d)?|deprecate(?:s|d)?|sharpen(?:s|ed)?|align(?:s|ed)?|default(?:s|ed)?|use(?:s|d)?|treat(?:s|ed)?|prefer(?:s|ed)?|migrate(?:s|d)?|promote(?:s|d)?|fold(?:s|ed)?|switch(?:es|ed)?|route(?:s|d)?|scope(?:s|d)?|tighten(?:s|ed)?|narrow(?:s|ed)?|broaden(?:s|ed)?|restore(?:s|d)?|preserve(?:s|d)?|respect(?:s|ed)?|honor(?:s|ed)?|skip(?:s|ped)?|ignore(?:s|d)?|defer(?:s|red)?|make\s+(?:sure|it)\b)\b/i],
+  ['perf', /^(?:speed\s+up|optimize(?:s|d)?|cache(?:s|d)?|parallelize(?:s|d)?|reuse(?:s|d)?|benchmark(?:s|ed)?|profile(?:s|d)?)\b/i],
+  ['docs', /^(?:doc(?:ument)?(?:s|ed)?|clarify|clarifies|explain(?:s|ed)?|annotate(?:s|ed)?)\b/i],
+  ['chore', /^(?:upgrade(?:s|d)?|bump(?:s|ed)?|refresh(?:es|ed)?|pin(?:s|ned)?|regenerate(?:s|d)?|format(?:s|ted)?|lint(?:s|ed)?|publish(?:es|ed)?|release(?:s|d)?|stamp(?:s|ed)?)\b/i],
+  ['test', /^(?:test(?:s|ed)?|verify|verifies|cover(?:s|ed)?|assert(?:s|ed)?)\b/i],
+];
 
 export function normalizePosixPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-function compareIsoDatesDesc(a: string, b: string): number {
+export function compareIsoDatesDesc(a: string, b: string): number {
   const ta = Date.parse(a);
   const tb = Date.parse(b);
   if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta;
   return b.localeCompare(a);
 }
 
-function isNewerDate(candidate: string, current: string): boolean {
+export function isNewerDate(candidate: string, current: string): boolean {
   const tc = Date.parse(candidate);
   const tcur = Date.parse(current);
   if (!Number.isNaN(tc) && !Number.isNaN(tcur)) return tc > tcur;
@@ -153,8 +195,10 @@ export function classifyPath(filePath: string): FileCategory {
   const dirParts = parts.slice(0, -1).map((p) => p.toLowerCase());
 
   if (NOISE_EXACT_NAMES.has(lowerBase)) return 'noise';
-  if (NOISE_MINIFIED_RE.test(lowerBase) || NOISE_EXT_RE.test(lowerBase)) return 'noise';
-  if (dirParts.some((seg) => NOISE_DIR_SEGMENTS.has(seg))) return 'noise';
+  if (NOISE_MINIFIED_RE.test(lowerBase) || GENERATED_FILE_RE.test(lowerBase) || NOISE_EXT_RE.test(lowerBase)) {
+    return 'noise';
+  }
+  if (dirParts.some((seg) => NOISE_DIR_SEGMENTS.has(seg) || GENERATED_DIR_SEGMENTS.has(seg))) return 'noise';
   if (lowerBase.startsWith('.prettierrc') || lowerBase.startsWith('.eslintrc')) return 'noise';
 
   if (TEST_BASENAME_RE.test(base)) return 'test';
@@ -163,8 +207,25 @@ export function classifyPath(filePath: string): FileCategory {
   return 'production';
 }
 
+export function isGeneratedOrNoisePath(filePath: string): boolean {
+  return classifyPath(filePath) === 'noise';
+}
+
+export function isConcentrationProdFile(filePath: string): boolean {
+  if (classifyPath(filePath) !== 'production') return false;
+  const norm = normalizePosixPath(filePath);
+  const base = norm.slice(norm.lastIndexOf('/') + 1).toLowerCase();
+  return !VERSION_MANIFEST_NAMES.has(base);
+}
+
+export function stripLeadingVersionPrefix(subject: string): string {
+  return subject.trim().replace(SQUASH_VERSION_PREFIX_RE, '').trim();
+}
+
 export function detectBugSignals(subject: string, body: string): string[] {
-  const cleanSubject = subject.trim();
+  const rawSubject = subject.trim();
+  if (!rawSubject || RELEASE_BUMP_RE.test(rawSubject)) return [];
+  const cleanSubject = stripLeadingVersionPrefix(rawSubject);
   if (!cleanSubject || RELEASE_BUMP_RE.test(cleanSubject)) return [];
 
   const signals: string[] = [];
@@ -195,7 +256,7 @@ export function detectBugSignals(subject: string, body: string): string[] {
   return signals;
 }
 
-function parentModule(filePath: string): string {
+export function parentModule(filePath: string): string {
   const norm = normalizePosixPath(filePath);
   const idx = norm.lastIndexOf('/');
   return idx === -1 ? '.' : norm.slice(0, idx);
@@ -394,5 +455,147 @@ export function rankBugCommits(commits: readonly RawCommit[], options: RankOptio
     candidates: scored.slice(0, options.limit),
     hotspots: hotspots.slice(0, Math.max(options.limit, 15)),
     matchedBugCommits: scored.length,
+  };
+}
+
+export type CommitIntentKind =
+  | 'fix' | 'revert' | 'feat' | 'refactor' | 'test' | 'chore' | 'docs'
+  | 'perf' | 'style' | 'build' | 'ci' | 'merge' | 'release' | 'unclassifiable';
+
+export interface CommitIntent {
+  kind: CommitIntentKind;
+  isDefectFix: boolean;
+  isClassified: boolean;
+  signals: string[];
+}
+
+export type FixRatioStatus = 'measured' | 'zero' | 'unknown' | 'na';
+
+export interface CommitIntentSummary {
+  totalCommits: number;
+  mergeCommits: number;
+  nonMergeCommits: number;
+  defectFixCommits: number;
+  classifiedCommits: number;
+  unclassifiableCommits: number;
+  classificationCoveragePercent: number | null;
+  countsByType: Record<string, number>;
+  fixRatioStatus: FixRatioStatus;
+  /** Historical all-commits denominator: defectFixCommits / totalCommits (null when na/unknown). */
+  fixRatioPercent: number | null;
+  /** Classified-only non-merge denominator: defectFixCommits / classifiedCommits (null when na/unknown). */
+  fixRatioClassifiedPercent: number | null;
+  fixRatioDisplay: string;
+  fixRatioClassifiedDisplay: string;
+  commitTypesDisplay: string;
+}
+
+export function classifyCommitIntent(subject: string, body: string, isMerge = false): CommitIntent {
+  const raw = subject.trim();
+  if (isMerge || MERGE_SUBJECT_RE.test(raw)) return { kind: 'merge', isDefectFix: false, isClassified: true, signals: [] };
+  const clean = stripLeadingVersionPrefix(raw);
+  if (!raw || !clean) return { kind: 'unclassifiable', isDefectFix: false, isClassified: false, signals: [] };
+  if (RELEASE_BUMP_RE.test(raw) || RELEASE_BUMP_RE.test(clean)) {
+    return { kind: 'release', isDefectFix: false, isClassified: true, signals: [] };
+  }
+
+  const signals = detectBugSignals(raw, body);
+  const conv = CONVENTIONAL_TYPE_RE.exec(clean);
+  if (conv) {
+    const tag = conv[1]!.toLowerCase();
+    if (tag === 'wip') return { kind: 'unclassifiable', isDefectFix: false, isClassified: false, signals: [] };
+    if (tag === 'revert' || signals.includes('revert')) return { kind: 'revert', isDefectFix: true, isClassified: true, signals };
+    if (tag === 'fix') return { kind: 'fix', isDefectFix: true, isClassified: true, signals };
+    const refactorFix = tag === 'refactor' && signals.includes('bug-keyword');
+    return { kind: tag as CommitIntentKind, isDefectFix: refactorFix, isClassified: true, signals: refactorFix ? signals : [] };
+  }
+
+  if (signals.includes('revert')) return { kind: 'revert', isDefectFix: true, isClassified: true, signals };
+  if (signals.length > 0) return { kind: 'fix', isDefectFix: true, isClassified: true, signals };
+  for (const [kind, re] of PLAIN_INTENT_RULES) {
+    if (re.test(clean)) return { kind, isDefectFix: false, isClassified: true, signals: [] };
+  }
+  return { kind: 'unclassifiable', isDefectFix: false, isClassified: false, signals: [] };
+}
+
+export function summarizeCommitIntents(commits: readonly RawCommit[]): CommitIntentSummary {
+  const counts: Record<string, number> = {};
+  let mergeCommits = 0;
+  let defectFixCommits = 0;
+  let classifiedCommits = 0;
+  let unclassifiableCommits = 0;
+
+  for (const c of commits) {
+    const intent = classifyCommitIntent(c.subject, c.body, Boolean(c.isMerge));
+    counts[intent.kind] = (counts[intent.kind] ?? 0) + 1;
+    if (intent.kind === 'merge') {
+      mergeCommits += 1;
+    } else if (!intent.isClassified) {
+      unclassifiableCommits += 1;
+    } else {
+      classifiedCommits += 1;
+      if (intent.isDefectFix) defectFixCommits += 1;
+    }
+  }
+
+  const totalCommits = commits.length;
+  const nonMergeCommits = totalCommits - mergeCommits;
+  const coveragePct = nonMergeCommits > 0 ? Math.round((classifiedCommits * 100) / nonMergeCommits) : null;
+  // Invariant: classifiedCommits + unclassifiableCommits + mergeCommits === totalCommits.
+  const partition = `classified=${classifiedCommits}, unclassifiable=${unclassifiableCommits}, merges=${mergeCommits}`;
+  const covTail = `coverage=${coveragePct ?? 0}%, ${classifiedCommits}/${nonMergeCommits} non-merge`;
+
+  let fixRatioStatus: FixRatioStatus;
+  let fixRatioPercent: number | null = null;
+  let fixRatioClassifiedPercent: number | null = null;
+  let fixRatioDisplay: string;
+  let fixRatioClassifiedDisplay: string;
+
+  if (totalCommits === 0) {
+    fixRatioStatus = 'na';
+    fixRatioDisplay = 'n/a';
+    fixRatioClassifiedDisplay = 'n/a';
+  } else if (nonMergeCommits === 0) {
+    fixRatioStatus = 'zero';
+    fixRatioPercent = 0;
+    fixRatioDisplay = `0% (0/${totalCommits} all commits; ${partition})`;
+    fixRatioClassifiedDisplay = `n/a (0 non-merge commits; merges=${mergeCommits})`;
+  } else if (
+    defectFixCommits === 0 &&
+    (classifiedCommits === 0 || unclassifiableCommits / nonMergeCommits >= 0.25)
+  ) {
+    fixRatioStatus = 'unknown';
+    fixRatioDisplay = `unknown (0 detected fixes of ${totalCommits} all commits; ${partition})`;
+    fixRatioClassifiedDisplay = `unknown (0/${classifiedCommits} classified non-merge; ${covTail})`;
+  } else if (defectFixCommits === 0) {
+    fixRatioStatus = 'zero';
+    fixRatioPercent = 0;
+    fixRatioClassifiedPercent = 0;
+    fixRatioDisplay = `0% (0/${totalCommits} all commits; ${partition})`;
+    fixRatioClassifiedDisplay = `0% (0/${classifiedCommits} classified non-merge; ${covTail})`;
+  } else {
+    fixRatioStatus = 'measured';
+    fixRatioPercent = Math.round((defectFixCommits * 100) / totalCommits);
+    fixRatioClassifiedPercent = Math.round((defectFixCommits * 100) / classifiedCommits);
+    fixRatioDisplay = `${fixRatioPercent}% (${defectFixCommits}/${totalCommits} all commits; ${partition})`;
+    fixRatioClassifiedDisplay = `${fixRatioClassifiedPercent}% (${defectFixCommits}/${classifiedCommits} classified non-merge; ${covTail})`;
+  }
+
+  const typeEntries = Object.keys(counts).sort().map((k) => `${k}=${counts[k]}`);
+  return {
+    totalCommits,
+    mergeCommits,
+    nonMergeCommits,
+    defectFixCommits,
+    classifiedCommits,
+    unclassifiableCommits,
+    classificationCoveragePercent: coveragePct,
+    countsByType: counts,
+    fixRatioStatus,
+    fixRatioPercent,
+    fixRatioClassifiedPercent,
+    fixRatioDisplay,
+    fixRatioClassifiedDisplay,
+    commitTypesDisplay: typeEntries.length > 0 ? typeEntries.join(' ') : 'none',
   };
 }

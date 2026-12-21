@@ -5,16 +5,23 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../lib/bun-isolation';
 import {
+  analyzeDefectConcentrations,
+  classifyCommitIntent,
   classifyPath,
   classifyRunFailure,
+  concentrateBugHistory,
+  dedupeDefectIncidents,
   detectBugSignals,
   detectPbt,
   inferTestRunnerForFile,
+  isConcentrationProdFile,
   isValidSinceDate,
   mineBugHistory,
   parseCommandArgv,
   parseGitLogNumstatZ,
+  summarizeCommitIntents,
   verifyBugTest,
+  type RawCommit,
 } from '../lib/bug-mine';
 import { buildWorktreePythonPath, realpathSyncSafe } from '../lib/bug-mine-worktree';
 
@@ -1070,6 +1077,7 @@ describe('gstack-bug-mine --no-install isolated zero-dependency smoke test', () 
     for (const file of [
       'bug-mine.ts',
       'bug-mine-classify.ts',
+      'bug-mine-concentrate.ts',
       'bug-mine-git.ts',
       'bug-mine-pbt.ts',
       'bug-mine-verify.ts',
@@ -1106,6 +1114,10 @@ describe('gstack-bug-mine --no-install isolated zero-dependency smoke test', () 
     expect(mineRun.status).toBe(0);
     expect(JSON.parse(mineRun.stdout).candidates[0].sha).toBe(fixSha);
 
+    const concRun = runCli(['concentrate', '--repo', fixtureRepo, '--json'], isolated, isoBin);
+    expect(concRun.status).toBe(0);
+    expect(JSON.parse(concRun.stdout).analysis.abstainReason).toBe('low_commit_sample');
+
     const pbtRun = runCli(['detect-pbt', '--repo', fixtureRepo, '--json'], isolated, isoBin);
     expect(pbtRun.status).toBe(0);
     expect(JSON.parse(pbtRun.stdout).installed[0].name).toBe('fast-check');
@@ -1117,5 +1129,212 @@ describe('gstack-bug-mine --no-install isolated zero-dependency smoke test', () 
     );
     expect(verifyRun.status).toBe(0);
     expect(JSON.parse(verifyRun.stdout).verdict).toBe('VERIFIED');
+  });
+});
+
+describe('gstack-bug-mine concentrate: dedup, normalization, generated-file exclusion, FIX_RATIO, and ABSTAIN', () => {
+  const mkCommit = (
+    idx: number,
+    subject: string,
+    files: string[],
+    opts: { date?: string; body?: string; isMerge?: boolean } = {},
+  ): RawCommit => ({
+    sha: idx.toString(16).padStart(40, '0'),
+    date: opts.date ?? new Date(Date.UTC(2026, 11, 1 + Math.floor(idx / 4), (idx % 4) * 4)).toISOString(),
+    subject,
+    body: opts.body ?? '',
+    files: files.map((p) => ({ path: p, insertions: 10, deletions: 2, binary: false })),
+    isMerge: opts.isMerge,
+  });
+
+  test('excludes generated docs, generated code, lockfiles, and version manifests from concentration prod files', () => {
+    for (const noise of [
+      'docs/context-bill.md',
+      'docs/skills.md',
+      'review/SKILL.md',
+      'CHANGELOG.md',
+      'src/core/behavior-changes.generated.ts',
+      'gen/api.gen.ts',
+      'proto/service.pb.go',
+      'dist/index.js',
+      'bun.lock',
+      'VERSION',
+      'package.json',
+      'test/foo.test.ts',
+    ]) {
+      expect(isConcentrationProdFile(noise), noise).toBe(false);
+    }
+    expect(isConcentrationProdFile('lib/branch-review-starts.ts')).toBe(true);
+    expect(isConcentrationProdFile('bin/gstack-review-plan')).toBe(true);
+  });
+
+  test('distinguishes plain-English fixes, genuine zero defects, and unclassifiable commits', () => {
+    expect(classifyCommitIntent('Fix clean-Linux Chromium readiness (#5649)', '').kind).toBe('fix');
+    expect(classifyCommitIntent('Stop setup --status from failing on non-gstack skills (#5627)', '').kind).toBe('fix');
+    expect(classifyCommitIntent('Keep scoped follow-up reviews from dropping exports (#5695)', '').kind).toBe('fix');
+    expect(classifyCommitIntent('v1.2.3.0 fix: handle null token', '').kind).toBe('fix');
+    expect(classifyCommitIntent('test(qa): add regression test', '')).toMatchObject({ kind: 'test', isDefectFix: false });
+    expect(classifyCommitIntent('Add voice preview CLI (#5662)', '')).toMatchObject({ kind: 'feat', isDefectFix: false });
+    expect(classifyCommitIntent('wip', '')).toMatchObject({ kind: 'unclassifiable', isClassified: false });
+    expect(classifyCommitIntent('misc changes', '')).toMatchObject({ kind: 'unclassifiable', isClassified: false });
+
+    const genuineZero = summarizeCommitIntents([
+      mkCommit(1, 'feat: add parser', ['src/a.ts']),
+      mkCommit(2, 'Add CLI output format', ['src/b.ts']),
+      mkCommit(3, 'docs: update guide', ['docs/a.md']),
+      mkCommit(4, 'Refactor helper module', ['src/a.ts']),
+    ]);
+    expect(genuineZero.fixRatioStatus).toBe('zero');
+    expect(genuineZero.fixRatioDisplay).toBe('0% (0/4 all commits; classified=4, unclassifiable=0, merges=0)');
+    expect(genuineZero.fixRatioClassifiedDisplay).toBe('0% (0/4 classified non-merge; coverage=100%, 4/4 non-merge)');
+
+    const opaque = summarizeCommitIntents([
+      mkCommit(1, 'wip', ['src/a.ts']),
+      mkCommit(2, 'misc', ['src/a.ts']),
+      mkCommit(3, 'stuff', ['src/b.ts']),
+      mkCommit(4, 'changes', ['src/b.ts']),
+    ]);
+    expect(opaque.fixRatioStatus).toBe('unknown');
+    expect(opaque.fixRatioDisplay).toBe('unknown (0 detected fixes of 4 all commits; classified=0, unclassifiable=4, merges=0)');
+    expect(opaque.fixRatioClassifiedDisplay).toBe('unknown (0/0 classified non-merge; coverage=0%, 0/4 non-merge)');
+    expect(opaque.fixRatioDisplay).not.toMatch(/^0%/);
+
+    // Reconciliation invariant: classified + unclassifiable + merges === total, with dual all-commits + classified denominators.
+    const mixed = summarizeCommitIntents([
+      mkCommit(1, 'Fix cache eviction crash', ['src/a.ts']),
+      mkCommit(2, 'Add export flag', ['src/b.ts']),
+      mkCommit(3, 'wip scratch note', ['src/b.ts']),
+      mkCommit(4, 'Merge pull request #99 from org/topic', ['src/a.ts'], { isMerge: true }),
+      mkCommit(5, 'Integrate release branch', ['src/a.ts'], { isMerge: true }),
+    ]);
+    expect(mixed.classifiedCommits + mixed.unclassifiableCommits + mixed.mergeCommits).toBe(mixed.totalCommits);
+    expect(mixed.totalCommits).toBe(5);
+    expect(mixed.mergeCommits).toBe(2);
+    expect(mixed.classifiedCommits).toBe(2);
+    expect(mixed.unclassifiableCommits).toBe(1);
+    expect(mixed.classificationCoveragePercent).toBe(67);
+    expect(mixed.fixRatioPercent).toBe(20);
+    expect(mixed.fixRatioClassifiedPercent).toBe(50);
+    expect(mixed.fixRatioDisplay).toBe('20% (1/5 all commits; classified=2, unclassifiable=1, merges=2)');
+    expect(mixed.fixRatioClassifiedDisplay).toBe('50% (1/2 classified non-merge; coverage=67%, 2/3 non-merge)');
+
+    const mergesOnly = summarizeCommitIntents([
+      mkCommit(1, 'Merge branch release into main', ['src/a.ts'], { isMerge: true }),
+    ]);
+    expect(mergesOnly.fixRatioStatus).toBe('zero');
+    expect(mergesOnly.fixRatioDisplay).toBe('0% (0/1 all commits; classified=0, unclassifiable=0, merges=1)');
+    expect(mergesOnly.fixRatioClassifiedDisplay).toBe('n/a (0 non-merge commits; merges=1)');
+  });
+
+  test('dedupes shared issue refs, revert links, and 72h file-stem retry chains without collapsing prose #1/#2', () => {
+    const sha1 = '1'.repeat(40);
+    const commits: RawCommit[] = [
+      mkCommit(1, 'fix(sync): handle rename collision (fixes #6729)', ['src/sync.ts'], { date: '2026-12-01T10:00:00Z' }),
+      mkCommit(2, 'fix(sync): carry attachments on rename', ['src/sync.ts'], { date: '2026-12-05T10:00:00Z', body: 'Refs #6729' }),
+      mkCommit(3, 'fix(sync): preserve tombstone on rename', ['src/sync.ts'], { date: '2026-12-10T10:00:00Z', body: 'Fixes #6729' }),
+      { sha: sha1, date: '2026-12-12T10:00:00Z', subject: 'fix(auth): token cache bug', body: '', files: [{ path: 'src/auth.ts', insertions: 5, deletions: 2, binary: false }] },
+      { sha: '2'.repeat(40), date: '2026-12-12T14:00:00Z', subject: 'Revert "fix(auth): token cache bug"', body: `This reverts commit ${sha1}`, files: [{ path: 'src/auth.ts', insertions: 2, deletions: 5, binary: false }] },
+      mkCommit(10, 'Fix review round cap false lockout on ruled passes', ['lib/rounds.ts'], { date: '2026-12-14T02:00:00Z' }),
+      mkCommit(11, 'Fix review round cap lockout on stale aborts', ['lib/rounds.ts'], { date: '2026-12-14T08:00:00Z' }),
+      mkCommit(20, 'Fix UTF-8 BOM parsing crash in yaml loader', ['src/yaml.ts'], { date: '2026-12-16T10:00:00Z', body: 'Step #1: reproduce locally' }),
+      mkCommit(21, 'Fix socket timeout leak in http client', ['src/http.ts'], { date: '2026-12-17T10:00:00Z', body: 'Step #1: reproduce locally' }),
+    ];
+
+    const ded = dedupeDefectIncidents(commits);
+    expect(ded.rawDefectCommits).toBe(9);
+    expect(ded.distinctIncidents).toBe(5);
+    expect(ded.collapsedChains).toBe(3);
+  });
+
+  test('normalizes by exposure: flags true bug farm, rejects high-velocity non-bug registry and generated noise', () => {
+    const commits: RawCommit[] = [];
+    let id = 1;
+    for (let i = 0; i < 16; i++) {
+      commits.push(mkCommit(id++, `Add registry entry ${i}`, ['src/registry.ts', 'docs/context-bill.md'], {
+        date: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(),
+      }));
+    }
+    commits.push(mkCommit(id++, 'Fix sorting typo in registry alpha', ['src/registry.ts'], { date: '2026-12-18T10:00:00Z' }));
+    commits.push(mkCommit(id++, 'Fix duplicate key crash in registry beta', ['src/registry.ts'], { date: '2026-12-25T10:00:00Z' }));
+
+    commits.push(mkCommit(id++, 'Add state machine core', ['src/state-machine.ts'], { date: '2026-12-01T08:00:00Z' }));
+    commits.push(mkCommit(id++, 'Refactor state machine helpers', ['src/state-machine.ts'], { date: '2026-12-02T08:00:00Z' }));
+    commits.push(mkCommit(id++, 'Fix deadlock on stale start token', ['src/state-machine.ts'], { date: '2026-12-03T10:00:00Z' }));
+    commits.push(mkCommit(id++, 'Fix memory leak in idle transition', ['src/state-machine.ts'], { date: '2026-12-08T10:00:00Z' }));
+    commits.push(mkCommit(id++, 'Fix crash when queue overflows', ['src/state-machine.ts'], { date: '2026-12-13T10:00:00Z' }));
+    commits.push(mkCommit(id++, 'Fix race condition in concurrent abort', ['src/state-machine.ts'], { date: '2026-12-18T10:00:00Z' }));
+    commits.push(mkCommit(id++, 'Fix corrupted snapshot recovery', ['src/state-machine.ts'], { date: '2026-12-24T10:00:00Z' }));
+
+    const locMap = new Map<string, number>([
+      ['src/registry.ts', 400],
+      ['src/state-machine.ts', 400],
+    ]);
+    const analysis = analyzeDefectConcentrations(commits, { fileLocMap: locMap });
+    expect(analysis.status).toBe('ok');
+    expect(analysis.excludedNoiseTouches).toBe(16);
+    expect(analysis.files.map((f) => f.file)).toEqual(['src/state-machine.ts']);
+    expect(analysis.files[0]!.distinctIncidents).toBe(5);
+    expect(analysis.files[0]!.defectShare).toBeGreaterThan(0.7);
+  });
+
+  test('emits explicit ABSTAIN for shallow_history, low_commit_sample, unclassified_history, low_incident_count, and unseparated_churn', () => {
+    const baseCommits = Array.from({ length: 24 }, (_, i) =>
+      mkCommit(i + 1, `Add feature ${i}`, ['src/app.ts'], { date: new Date(Date.UTC(2026, 11, 1 + i)).toISOString() }),
+    );
+
+    const shallow = analyzeDefectConcentrations(baseCommits, {
+      shallow: { isShallow: true, cutsIntoWindow: true, reason: 'shallow history cuts into window' },
+    });
+    expect(shallow.status).toBe('abstain');
+    expect(shallow.abstainReason).toBe('shallow_history');
+
+    const lowN = analyzeDefectConcentrations(baseCommits.slice(0, 10));
+    expect(lowN.status).toBe('abstain');
+    expect(lowN.abstainReason).toBe('low_commit_sample');
+
+    const opaque = Array.from({ length: 22 }, (_, i) =>
+      mkCommit(i + 1, `wip ${i}`, ['src/app.ts'], { date: new Date(Date.UTC(2026, 11, 1 + i)).toISOString() }),
+    );
+    const unclassified = analyzeDefectConcentrations(opaque);
+    expect(unclassified.status).toBe('abstain');
+    expect(unclassified.abstainReason).toBe('unclassified_history');
+    expect(unclassified.intentSummary.fixRatioStatus).toBe('unknown');
+
+    const lowInc = analyzeDefectConcentrations([
+      ...baseCommits.slice(0, 20),
+      mkCommit(30, 'Fix alpha crash', ['src/a.ts']),
+      mkCommit(31, 'Fix beta crash', ['src/b.ts']),
+    ]);
+    expect(lowInc.status).toBe('abstain');
+    expect(lowInc.abstainReason).toBe('low_incident_count');
+
+    const churnOnly = analyzeDefectConcentrations([
+      ...baseCommits.slice(0, 20),
+      mkCommit(40, 'Fix null pointer in parser', ['src/app.ts'], { date: '2026-12-22T10:00:00Z' }),
+      mkCommit(41, 'Fix overflow in serializer', ['src/app.ts'], { date: '2026-12-26T10:00:00Z' }),
+      mkCommit(42, 'Fix deadlock in shutdown', ['src/app.ts'], { date: '2026-12-30T10:00:00Z' }),
+    ]);
+    expect(churnOnly.status).toBe('abstain');
+    expect(churnOnly.abstainReason).toBe('unseparated_churn');
+  });
+
+  test('real git shallow clone triggers ABSTAIN (shallow_history) in concentrateBugHistory', () => {
+    const originRepo = initFixtureRepo('gstack-bm-shallow-origin-');
+    for (let i = 0; i < 6; i++) {
+      commitFiles(
+        originRepo,
+        { 'src/core.ts': `export const v = ${i};\n` },
+        `fix: issue ${i}`,
+        `2026-12-0${i + 1}T10:00:00Z`,
+      );
+    }
+    const shallowDir = makeTempDir('gstack-bm-shallow-clone-');
+    gitIn(shallowDir, ['clone', '-q', '--depth', '2', `file://${originRepo}`, 'checkout']);
+    const checkout = path.join(shallowDir, 'checkout');
+    const res = concentrateBugHistory({ repo: checkout, since: '2026-12-01T00:00:00Z' });
+    expect(res.shallow.isShallow).toBe(true);
+    expect(res.shallow.cutsIntoWindow).toBe(true);
+    expect(res.analysis.status).toBe('abstain');
+    expect(res.analysis.abstainReason).toBe('shallow_history');
   });
 });
