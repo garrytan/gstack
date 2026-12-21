@@ -1433,4 +1433,98 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     const mfAfter = JSON.parse(fs.readFileSync(path.join(fx.repoDir, relOut, 'pass-manifest.json'), 'utf8')) as { readers: Array<{ stage: string; state: string }> };
     expect(mfAfter.readers.find(r => r.stage === 'specialists')!.state).toBe('failed');
   }, 180_000);
+
+  test('Self-verified --post-review fails closed with COST_SENSOR_UNAVAILABLE pre-pass and mid-pass when cost telemetry is unavailable, while explicit Captain read_only_review approval proceeds', async () => {
+    // Build a clean 2-round branch with post-review commit H3 eligible for self-verified --post-review
+    const fx = setupConvergingBranch('feat/ro-cost-sensor-guard');
+    const logRow = (payload: Record<string, unknown>) => {
+      const st = spawnSync(path.join(BIN, 'gstack-review-log'), ['--start', 'review'], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(st.status, st.stderr).toBe(0);
+      const fin = spawnSync(path.join(BIN, 'gstack-review-log'), ['--finish', st.stdout.trim(), JSON.stringify({ skill: 'review', via: 'ship', review_scope: 'frozen', completed: true, converged: true, ...payload })], { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      expect(fin.status, fin.stderr).toBe(0);
+    };
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: fx.repoDir, env: fx.env, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      return r.stdout.trim();
+    };
+    // Close R2 clean on current HEAD, then add post-review commit H3
+    logRow({ pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+    fs.writeFileSync(path.join(fx.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const post' + i + ' = ' + i + ';').join('\n') + '\n');
+    git('add', '.');
+    git('commit', '-m', 'fix: post-review edit');
+    const h3 = git('rev-parse', 'HEAD');
+
+    // 1. Pre-pass: live cost telemetry unavailable -> self-verified --post-review stops with COST_SENSOR_UNAVAILABLE and 0 subagents
+    const envWithCap = { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' };
+    const hPre = host(fx.repoDir, envWithCap);
+    hPre.tools.thread.get = async () => { throw new Error('billing API down'); };
+    const resPre = await runPass(hPre, {
+      base: 'main',
+      out: path.join(fx.root, 'out-ro-pre'),
+      pass: 'p3-ro-pre',
+      planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+    });
+    expect(resPre).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+    expect(hPre.creates).toHaveLength(0);
+
+    // 2. Mid-pass: telemetry works at start (dispatches specialists), then fails before red-team -> stops with COST_SENSOR_UNAVAILABLE
+    const hMid = host(fx.repoDir, envWithCap, { hang: (title) => title.includes('specialist') });
+    let failNow = false;
+    hMid.tools.thread.get = async () => {
+      if (failNow) throw new Error('billing API dropped mid-pass');
+      return { cost: { tokens: 100_000, dollars: '$20.00', charged_dollars: '$1.00' } } as never;
+    };
+    const midOut = path.join(fx.root, 'out-ro-mid');
+    const resMid1 = await runPass(hMid, {
+      base: 'main',
+      out: midOut,
+      pass: 'p3-ro-mid',
+      budgetMs: 1,
+      tickMs: 1,
+      planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+    });
+    expect(resMid1).toContain('NEXT: poll');
+    expect(hMid.creates.length).toBeGreaterThanOrEqual(1);
+    failNow = true;
+    const resMid2 = await runPass(hMid, {
+      base: 'main',
+      out: midOut,
+      pass: 'p3-ro-mid',
+      planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+    });
+    expect(resMid2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+
+    // 3. Explicit Captain read_only_review <H3> approval STILL proceeds cleanly even when cost telemetry is unavailable
+    const fxApp = setupConvergingBranch('feat/ro-cost-sensor-approved');
+    const gitA = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: fxApp.repoDir, env: fxApp.env, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      return r.stdout.trim();
+    };
+    const stA = spawnSync(path.join(BIN, 'gstack-review-log'), ['--start', 'review'], { cwd: fxApp.repoDir, env: fxApp.env, encoding: 'utf8', timeout: 30_000 });
+    expect(stA.status).toBe(0);
+    expect(spawnSync(path.join(BIN, 'gstack-review-log'), ['--finish', stA.stdout.trim(), JSON.stringify({ skill: 'review', via: 'ship', review_scope: 'frozen', completed: true, converged: true, pass: 2, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] })], { cwd: fxApp.repoDir, env: fxApp.env, encoding: 'utf8', timeout: 30_000 }).status).toBe(0);
+    fs.writeFileSync(path.join(fxApp.repoDir, 'src-app.ts'), Array.from({ length: 80 }, (_, i) => 'export const app' + i + ' = ' + i + ';').join('\n') + '\n');
+    gitA('add', '.');
+    gitA('commit', '-m', 'fix: post-review edit');
+    const h3A = gitA('rev-parse', 'HEAD');
+    const addA = spawnSync(path.join(BIN, 'gstack-approvals'), [
+      'add', '--ask', 'Approve RO ' + h3A, '--scope', 'read_only_review ' + h3A,
+      '--words', 'Explicit Captain RO approval', '--by', 'Captain', '--outcome', 'approved',
+    ], { cwd: fxApp.repoDir, env: fxApp.env, encoding: 'utf8', timeout: 30_000 });
+    expect(addA.status, addA.stderr).toBe(0);
+
+    const hApp = host(fxApp.repoDir, { ...fxApp.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50' });
+    hApp.tools.thread.get = async () => { throw new Error('billing API down'); };
+    const resApp = await runPass(hApp, {
+      base: 'main',
+      out: path.join(fxApp.root, 'out-ro-approved'),
+      pass: 'p3-ro-app',
+      planFlags: ['--post-review', '--adversarial-ran', '--gate-tagged', '0'],
+    });
+    expect(resApp).not.toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+    expect(resApp).toContain('NEXT: judge');
+    expect(h3).toHaveLength(40);
+  }, 180_000);
 });

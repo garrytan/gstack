@@ -541,6 +541,8 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
 
     const planRollback = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
     expect(planRollback.status, planRollback.stderr).toBe(0);
+    expect(planRollback.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(planRollback.stdout).not.toContain('READ_ONLY_VERIFICATION:');
     const hdrRollback = planRollback.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(hdrRollback).not.toContain('read_only_review');
 
@@ -972,4 +974,260 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(p3.stdout).toContain('decision=post_convergence_new_head');
     expect(p3.stdout).not.toContain('NEXT: stop');
   }, 90_000);
+
+  test('checkReadOnlyReviewRejection honors custom env.GSTACK_PROJECT_SLUG mismatch and fails closed on locate() error', () => {
+    const fx = buildTwoRoundBranch('ro-custom-slug-mismatch');
+    const customEnv: NodeJS.ProcessEnv = { ...fx.env, GSTACK_PROJECT_SLUG: 'custom-env-slug-ro' };
+    // Re-log rounds under customEnv so branch summary and approval record share custom-env-slug-ro
+    const fxCustom = makeSelfProceedRepo('ro-custom-slug-only');
+    const cEnv: NodeJS.ProcessEnv = { ...fxCustom.env, GSTACK_PROJECT_SLUG: 'custom-env-slug-ro' };
+    const h1 = fxCustom.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 2; }\n' }, 'feat: r1');
+    logReviewRow(fxCustom.repo, cEnv, 'review', {
+      pass: 1, status: 'issues_found', issues_found: 1, blocking_count: 1,
+      findings: [{ fingerprint: 'src/app.ts:1:r1', root_cause_id: 'src/app.ts:1:r1', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'fix', evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: h1.head } }],
+    });
+    const h2 = fxCustom.commit({ 'src/app.ts': 'export function calc(x: number): number { return Math.max(0, x + 2); }\n' }, 'fix: r1');
+    logReviewRow(fxCustom.repo, cEnv, 'review', {
+      pass: 2, status: 'clean', issues_found: 0, blocking_count: 0,
+      findings: [{ fingerprint: 'src/app.ts:1:r1', root_cause_id: 'src/app.ts:1:r1', severity: 'HIGH', action: 'closed', status: 'verified_closed', blocking: true, path: 'src/app.ts', line: 1, summary: 'fix', evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: h2.head } }],
+    });
+    const h3 = fxCustom.commit({ 'src/app.ts': 'export function calc(x: number): number { return Math.max(0, Math.round(x + 2)); }\n' }, 'fix: r3');
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', `Reject RO at ${h3.head}`, '--scope', `read_only_review ${h3.head}`,
+      '--words', 'Hold final review under custom slug', '--by', 'Captain', '--outcome', 'rejected',
+    ], fxCustom.repo, cEnv).status).toBe(0);
+
+    // Programmatic evaluateDispatchGate call where process.env.GSTACK_PROJECT_SLUG !== cEnv.GSTACK_PROJECT_SLUG must still honor rejection
+    const gate = evaluateDispatchGate(fxCustom.repo, cEnv, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' });
+    expect(gate?.allowed).toBe(false);
+    expect(gate?.reason ?? gate?.lines.join('\n')).toContain('Captain rejected read_only_review');
+
+    // Dangling symlink at approvals directory causes locate()/probe error while hasApprovalsSource is true -> fail closed
+    const validLoc = locateApprovals({ cwd: fx.repo, branch: fx.branch, env: fx.env });
+    if ('code' in validLoc) throw new Error(validLoc.code);
+    const appDir = path.dirname(validLoc.file);
+    fs.mkdirSync(path.dirname(appDir), { recursive: true });
+    fs.symlinkSync(path.join(TMP_ROOT, 'nonexistent-dangling-approvals-target'), appDir);
+    const gateErr = evaluateDispatchGate(fx.repo, fx.env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' });
+    expect(gateErr?.allowed).toBe(false);
+  }, 90_000);
+
+  test('read_only_review approval state matrix covers pending, standing, and pre-floor approved cells across exact_head, floor, and pre_floor', () => {
+    const addRow = (repo: string, env: NodeJS.ProcessEnv, sha: string, outcome: 'approved' | 'rejected' | 'pending' | 'standing') => {
+      const r = runBin('gstack-approvals', [
+        'add', '--ask', `Row ${outcome} ${sha.slice(0, 8)}`, '--scope', `read_only_review ${sha}`,
+        '--words', `Decision ${outcome}`, '--by', 'Captain', '--outcome', outcome,
+      ], repo, env);
+      expect(r.status, r.stderr).toBe(0);
+    };
+
+    // exact_head x pending and exact_head x standing: ignored alone (blocked under fixed2, self-verifies in convergence) and preserves prior rejectedAtHead
+    for (const action of ['pending', 'standing'] as const) {
+      const fx = buildTwoRoundBranch(`ro-matrix-exact-${action}`);
+      addRow(fx.repo, fx.env, fx.h3.head, action);
+      const fixed = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+      expect(fixed.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expect(fixed.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+      const conv = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(conv.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+
+      addRow(fx.repo, fx.env, fx.h3.head, 'rejected');
+      addRow(fx.repo, fx.env, fx.h3.head, action);
+      const afterRej = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(afterRej.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expect(afterRej.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    }
+
+    // floor_or_post_floor_head x pending and standing: neither blocks alone nor clears prior floor rejection
+    for (const action of ['pending', 'standing'] as const) {
+      const fx = buildTwoRoundBranch(`ro-matrix-floor-${action}`);
+      addRow(fx.repo, fx.env, fx.h2.head, action);
+      const alone = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(alone.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+
+      addRow(fx.repo, fx.env, fx.h2.head, 'rejected');
+      addRow(fx.repo, fx.env, fx.h2.head, action);
+      const afterRej = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(afterRej.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      expect(afterRej.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    }
+
+    // pre_floor_head x approved: never grants HEAD under fixed2, and clears a prior post-floor-timestamped rejection on H1
+    {
+      const fx = buildTwoRoundBranch('ro-matrix-prefloor-approved');
+      addRow(fx.repo, fx.env, fx.h1.head, 'rejected');
+      const blockedByPostFloorTsRej = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(blockedByPostFloorTsRej.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      addRow(fx.repo, fx.env, fx.h1.head, 'approved');
+      // Patch approved row timestamp strictly later than rejected row so approved supersedes rejected on H1 deterministically
+      const loc = locateApprovals({ cwd: fx.repo, branch: fx.branch, env: fx.env });
+      if ('code' in loc) throw new Error(loc.code);
+      const rows = fs.readFileSync(loc.file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      rows[rows.length - 1].recorded_at = new Date(Date.now() + 60_000).toISOString();
+      fs.writeFileSync(loc.file, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const fixed = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+      expect(fixed.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      const cleared = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(cleared.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+    }
+
+    // pre_floor_head x pending and standing: neither grants fixed2 nor blocks descendant convergence self-verify
+    for (const action of ['pending', 'standing'] as const) {
+      const fx = buildTwoRoundBranch(`ro-matrix-prefloor-${action}`);
+      addRow(fx.repo, fx.env, fx.h1.head, action);
+      const fixed = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+      expect(fixed.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+      const conv = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fx.repo, fx.env);
+      expect(conv.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+    }
+  }, 120_000);
+
+  test('persisted_state_corrupt_json remains recoverable, persisted rollback blocks clean branch non-vacuously, and reversible fixed2 dispatch refusal recovers', () => {
+    // 1. Corrupt convergence JSON records persisted_state_corrupt_json (NOT persisted_rollback_active) and recovers cleanly once deleted
+    const fxCorrupt = buildTwoRoundBranch('ro-corrupt-conv-recover');
+    const sumCorrupt = readBranchRoundSummary(fxCorrupt.repo, fxCorrupt.env)!;
+    const convCorruptFile = convergenceStatePath(fxCorrupt.env, sumCorrupt.slug, fxCorrupt.branch);
+    fs.mkdirSync(path.dirname(convCorruptFile), { recursive: true });
+    fs.writeFileSync(convCorruptFile, '{corrupt json\n');
+
+    const corruptDisp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fxCorrupt.work, 'corrupt-p3'), '--pass', 'p3-corrupt',
+      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
+    ], fxCorrupt.repo, fxCorrupt.env);
+    expect(corruptDisp.status).toBe(EXIT.refused);
+    expect(corruptDisp.stdout + corruptDisp.stderr).toContain('persisted_state_corrupt_json');
+    expect(corruptDisp.stdout + corruptDisp.stderr).not.toContain('persisted_rollback_active');
+
+    // Delete corrupt file -> explicit Captain approval on H3 AND clean descendant H4 recover cleanly (no permanent lock!)
+    fs.rmSync(convCorruptFile, { force: true });
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', `Approve RO at ${fxCorrupt.h3.head}`, '--scope', `read_only_review ${fxCorrupt.h3.head}`,
+      '--words', 'Proceed after corrupt file cleared', '--by', 'Captain', '--outcome', 'approved',
+    ], fxCorrupt.repo, fxCorrupt.env).status).toBe(0);
+    const afterRepairExplicit = evaluateDispatchGate(fxCorrupt.repo, fxCorrupt.env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' });
+    expect(afterRepairExplicit?.allowed).toBe(true);
+    const h4Recover = fxCorrupt.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? Math.max(0, Math.round(x + 9)) : 0; }\n' }, 'fix: clean after corrupt recovery');
+    const afterRepairH4 = evaluateDispatchGate(fxCorrupt.repo, fxCorrupt.env, { kind: 'plan', nextStep: 'full', readOnly: true, postReview: true, base: 'main' });
+    expect(afterRepairH4?.allowed).toBe(true);
+    expect(h4Recover.head).toHaveLength(40);
+
+    // 2. Non-vacuous persisted rollback blocks an otherwise-eligible clean branch with persisted_rollback_active
+    const fxRb = buildTwoRoundBranch('ro-clean-rollback');
+    const sumRb = readBranchRoundSummary(fxRb.repo, fxRb.env)!;
+    const rbFile = convergenceStatePath(fxRb.env, sumRb.slug, fxRb.branch);
+    fs.mkdirSync(path.dirname(rbFile), { recursive: true });
+    fs.writeFileSync(rbFile, JSON.stringify({
+      v: 1,
+      branch: fxRb.branch,
+      pilot_config: {
+        pilot_enabled: false,
+        review_cap_mode: 'fixed2',
+        rollback_state: { active: true, reason: 'explicit_rollback', activated_at: new Date().toISOString() },
+      },
+    }) + '\n');
+    const rbPlan = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], fxRb.repo, fxRb.env);
+    expect(rbPlan.status).toBe(0);
+    expect(rbPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(rbPlan.stdout).toContain('persisted_rollback_active');
+    expect(rbPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+
+    // 3. Dispatching --post-review under explicit fixed2 opt-out records a reversible stop; unsetting fixed2 recovers to self-verify
+    const fxFixed = buildTwoRoundBranch('ro-fixed2-recover');
+    const fixedDisp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fxFixed.work, 'fixed-p3'), '--pass', 'p3-fixed',
+      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
+    ], fxFixed.repo, { ...fxFixed.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
+    expect(fixedDisp.status).toBe(EXIT.refused);
+    expect(fixedDisp.stdout + fixedDisp.stderr).toContain('PR_ROUND_CAP');
+    const recoveredDisp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fxFixed.work, 'recovered-p3'), '--pass', 'p3-rec',
+      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
+    ], fxFixed.repo, fxFixed.env);
+    expect(recoveredDisp.status, recoveredDisp.stderr || recoveredDisp.stdout).toBe(0);
+    expect(recoveredDisp.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fxFixed.h3.head.slice(0, 12)}`);
+  }, 90_000);
+
+  test('self-verified --post-review continuation enforces ceilings, rollback, invalid mode, and Captain rejection across render and standalone Step 11 voices (2/2 and 3/2)', () => {
+    const fx = buildTwoRoundBranch('ro-voices-guards');
+    const roOut = path.join(fx.work, 'ro-step9');
+    // Dispatch self-verified --post-review WITHOUT --adversarial-ran so Step 11 voices remain eligible
+    const disp = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+      '--', '--post-review', '--gate-tagged', '0',
+    ], fx.repo, fx.env);
+    expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+    expect(disp.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${fx.h3.head.slice(0, 12)}`);
+
+    // Active render continues cleanly under self-verify and blocks under cost/elapsed ceiling
+    const renderOk = evaluateDispatchGate(fx.repo, fx.env, { kind: 'render', out: roOut, role: 'red-team', base: 'main' });
+    expect(renderOk?.allowed).toBe(true);
+    const renderElapsedBlocked = evaluateDispatchGate(
+      fx.repo,
+      { ...fx.env, GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '0.00001' },
+      { kind: 'render', out: roOut, role: 'red-team', base: 'main' },
+    );
+    expect(renderElapsedBlocked?.allowed).toBe(false);
+
+    // Log clean Step 9 review on H3
+    logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+
+    // Standalone pass --voices & plan voices MUST block on cost cap, elapsed cap, invalid mode, persisted rollback, and Captain rejection
+    const passVoicesCost = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '75' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
+    expect(passVoicesCost?.allowed).toBe(false);
+    expect(passVoicesCost?.reason).toContain('objective cost');
+
+    const passVoicesInvalid = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_REVIEW_CAP_MODE: 'bogus_cap_mode' }, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
+    expect(passVoicesInvalid?.allowed).toBe(false);
+    expect(passVoicesInvalid?.reason).toContain('invalid_fail_closed');
+
+    const sumV = readBranchRoundSummary(fx.repo, fx.env)!;
+    const rbFileV = convergenceStatePath(fx.env, sumV.slug, fx.branch);
+    fs.mkdirSync(path.dirname(rbFileV), { recursive: true });
+    fs.writeFileSync(rbFileV, JSON.stringify({
+      v: 1, branch: fx.branch,
+      pilot_config: { pilot_enabled: false, review_cap_mode: 'fixed2', rollback_state: { active: true, reason: 'explicit_rollback', activated_at: new Date().toISOString() } },
+    }) + '\n');
+    const passVoicesRb = evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
+    expect(passVoicesRb?.allowed).toBe(false);
+    expect(passVoicesRb?.reason).toContain('persisted_rollback_active');
+    fs.rmSync(rbFileV, { force: true });
+
+    // Positive control: without blocks, standalone pass --voices succeeds and creates a voices_only manifest
+    const voicesOut = path.join(fx.work, 'ro-voices');
+    const passVoicesOk = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', voicesOut, '--pass', 'p3-voices', '--voices',
+      '--', '--gate-tagged', '0',
+    ], fx.repo, fx.env);
+    expect(passVoicesOk.status, passVoicesOk.stderr || passVoicesOk.stdout).toBe(0);
+    const voicesMf = path.join(voicesOut, 'pass-manifest.json');
+
+    // Stage --stage voices on the voices_only manifest MUST also block under cost cap, invalid mode, and Captain rejection
+    const stageVoicesCost = evaluateDispatchGate(fx.repo, { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '75' }, { kind: 'stage', manifestPath: voicesMf, stage: 'voices', base: 'main' });
+    expect(stageVoicesCost?.allowed).toBe(false);
+    expect(stageVoicesCost?.reason).toContain('objective cost');
+
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', `Reject voices at ${fx.h3.head}`, '--scope', `read_only_review ${fx.h3.head}`,
+      '--words', 'Stop Step 11 voices on this HEAD', '--by', 'Captain', '--outcome', 'rejected',
+    ], fx.repo, fx.env).status).toBe(0);
+    const passVoicesRej = evaluateDispatchGate(fx.repo, fx.env, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
+    expect(passVoicesRej?.allowed).toBe(false);
+    expect(passVoicesRej?.reason).toContain('Captain rejected read_only_review');
+    const stageVoicesRej = evaluateDispatchGate(fx.repo, fx.env, { kind: 'stage', manifestPath: voicesMf, stage: 'voices', base: 'main' });
+    expect(stageVoicesRej?.allowed).toBe(false);
+    expect(stageVoicesRej?.reason).toContain('Captain rejected read_only_review');
+
+    // Rounds=3 (rounds > cap) standalone pass --voices also blocks on Captain read_only_review rejection
+    const fxR3 = buildTwoRoundBranch('ro-r3-voices-reject');
+    const p3Out = path.join(fxR3.work, 'p3-conv');
+    expect(runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', p3Out, '--pass', 'p3', '--', '--gate-tagged', '0'], fxR3.repo, fxR3.env).status).toBe(0);
+    logReviewRow(fxR3.repo, fxR3.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', `Reject R3 voices at ${fxR3.h3.head}`, '--scope', `read_only_review ${fxR3.h3.head}`,
+      '--words', 'Hold R3 voices', '--by', 'Captain', '--outcome', 'rejected',
+    ], fxR3.repo, fxR3.env).status).toBe(0);
+    const r3VoicesRej = evaluateDispatchGate(fxR3.repo, fxR3.env, { kind: 'pass', voicesOnly: true, nextStep: 'voices', base: 'main' });
+    expect(r3VoicesRej?.allowed).toBe(false);
+    expect(r3VoicesRej?.reason).toContain('Captain rejected read_only_review');
+  }, 120_000);
 });

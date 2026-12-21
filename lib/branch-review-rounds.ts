@@ -916,6 +916,20 @@ const READ_ONLY_REVIEW_SCOPE = /^read_only_review\s+([0-9a-f]{40})$/i;
  * Fails closed on missing store, non-approved rows, gstack self-actor, agent-paraphrased words,
  * or any HEAD mismatch (including commits after authorization).
  */
+function locateWithEnvSlug(cwd: string, branch: string, env: Env): ReturnType<typeof locate> {
+  const needSlugSync = env !== process.env && (env.GSTACK_PROJECT_SLUG ?? '') !== (process.env.GSTACK_PROJECT_SLUG ?? '');
+  if (!needSlugSync) return locate({ cwd, branch, env });
+  const prevSlug = process.env.GSTACK_PROJECT_SLUG;
+  try {
+    if (env.GSTACK_PROJECT_SLUG === undefined) delete process.env.GSTACK_PROJECT_SLUG;
+    else process.env.GSTACK_PROJECT_SLUG = env.GSTACK_PROJECT_SLUG;
+    return locate({ cwd, branch, env });
+  } finally {
+    if (prevSlug === undefined) delete process.env.GSTACK_PROJECT_SLUG;
+    else process.env.GSTACK_PROJECT_SLUG = prevSlug;
+  }
+}
+
 export function readAuthorizedReadOnlyReview(
   cwd: string,
   env: Env,
@@ -925,7 +939,7 @@ export function readAuthorizedReadOnlyReview(
   if (!SHA40.test(head)) return null;
   const slug = resolveSlug(cwd, env);
   if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return null;
-  const loc = locate({ cwd, branch, env });
+  const loc = locateWithEnvSlug(cwd, branch, env);
   if ('code' in loc) return null;
   const target = head.toLowerCase();
   let match: { id: string; by: string; head: string; words: string } | null = null;
@@ -960,9 +974,15 @@ function checkReadOnlyReviewRejection(
   const latestByHead = new Map<string, { outcome: 'approved' | 'rejected'; ts: number; nonFiniteTs: boolean }>();
   for (const b of branches) {
     if (!hasApprovalsSource(stateRoot, slug, b, env)) continue;
-    const loc = locate({ cwd, branch: b, env });
-    if ('code' in loc) continue;
-    for (const r of readRecord(loc).rows) {
+    const loc = locateWithEnvSlug(cwd, b, env);
+    if ('code' in loc) return { rejectedAtHead: true, rejectedSinceFloor: true };
+    const capyMirrors = probeCapyDriveApprovalMirrors(cwd, env, loc.slug || slug, b);
+    if ('error' in capyMirrors) return { rejectedAtHead: true, rejectedSinceFloor: true };
+    const storeFiles = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file, ...capyMirrors.files].filter((f): f is string => Boolean(f)))];
+    const anchorRoots = [stateRoot, ...(env.GSTACK_APPROVALS_DIR ? [env.GSTACK_APPROVALS_DIR] : []), ...capyMirrors.anchorRoots];
+    const parsedRows = readValidatedApprovalHoldRows(storeFiles, env, anchorRoots);
+    if ('error' in parsedRows) return { rejectedAtHead: true, rejectedSinceFloor: true };
+    for (const r of parsedRows.rows) {
       if (!isAuthoritativeForChannel(r, env)) continue;
       if (!r.by?.trim() || isGstackActor(r.by)) continue;
       const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
@@ -1020,7 +1040,12 @@ function checkPersistedConvergenceRefusal(env: Env, summary: BranchRoundSummary)
     : [summary.branch];
   for (const checkBranch of checkBranches) {
     const persisted = isPersistedRollbackActive(env, summary.slug, checkBranch);
-    if (persisted.active) return 'convergence rollback is active (persisted_rollback_active)';
+    if (persisted.active) {
+      if (persisted.reason && persisted.reason !== 'persisted_rollback_active') {
+        return `convergence fail-closed: ${persisted.reason}`;
+      }
+      return 'convergence rollback is active (persisted_rollback_active)';
+    }
     if (persisted.state) {
       const val = validatePersistedConvergenceState(persisted.state, Date.now());
       if (!val.ok) return 'convergence fail-closed: persisted convergence state invalid';
@@ -1088,8 +1113,17 @@ function evaluateReadOnlyReviewAuth(
   if (authStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
   if (authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason))) return { ok: false };
   if (authStops.some(s => isStopPermanentWithLedger(s, authStops, authRecs) && !isSupersededCapRefusal(s, rev, summary, env) && !isDuplicateSameHeadStopForActiveRo(s))) return { ok: false };
-  if (!allowSameHeadActive && authStops.some(s => !isTransientOrReversibleStop(s) && !isSupersededCapRefusal(s, rev, summary, env))) return { ok: false };
-  if (!allowSameHeadActive && authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env))) return { ok: false };
+  if (!allowSameHeadActive && authStops.some(s =>
+    !isTransientOrReversibleStop(s)
+    && !isSupersededCapRefusal(s, rev, summary, env)
+    && !(s.source === 'cap-refusal' && s.head !== rev.head && /persisted_state_corrupt_json/i.test(s.reason ?? ''))
+  )) return { ok: false };
+  if (!allowSameHeadActive && authStops.some(s =>
+    isActiveCapRefusalAt(s, rev, summary, env)
+    && s.reversible_opt_out !== true
+    && s.transient_refusal !== true
+    && !isTransientRefusalReason(s.reason)
+  )) return { ok: false };
   if (allowSameHeadActive) {
     if (!activeRoRound) return { ok: false };
   } else {
@@ -2369,19 +2403,19 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice) && !otherSharedStarted,
   );
   if (meta.read_only) {
-    const readOnlyAdmitted = Boolean(
-      matched?.read_only === true
-      && cleanUnchangedTree
-      && resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true),
-    );
-    if (readOnlyAdmitted && (!matchedFinalized || sharedVoicesContinue)) {
+    const roAuth: ReadOnlyReviewAuthResult = matched?.read_only === true && cleanUnchangedTree
+      ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
+      : { ok: false };
+    if (roAuth.ok && (!matchedFinalized || sharedVoicesContinue)) {
       return { allowed: true, mode: 'resume', summary, lines: [] };
     }
     const why = !cleanUnchangedTree
       ? `working tree changed during read-only final verification (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing mutated read-only dispatch at ${summary.rounds}/${summary.cap}`
-      : matchedFinalized
-        ? `read-only final verification manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} at ${summary.rounds}/${summary.cap}`
-        : `read-only manifest ${manifestPath} lacks an admitted read-only verification round and Captain authorization for ${rev.head.slice(0, 12)}`;
+      : (!roAuth.ok && roAuth.refusalReason)
+        ? roAuth.refusalReason
+        : matchedFinalized
+          ? `read-only final verification manifest ${manifestPath} already finalized round ${matched!.pass_id ?? matched!.id} at ${summary.rounds}/${summary.cap}`
+          : `read-only manifest ${manifestPath} lacks an admitted read-only verification round and Captain authorization for ${rev.head.slice(0, 12)}`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
   }
   const sameHeadConvStep9 = sameHeadConvStep9Early;
@@ -2390,12 +2424,27 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const why = `convergence manifest ${manifestPath} lacks an admitted convergence round in ledger for ${rev.head.slice(0, 12)}`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
   }
-  const hasAuthorizedReadOnlyStep9Manifest = !sameHeadConvStep9
-    && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
-    && cleanUnchangedTree
-    && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
+  const hasReadOnlyStep9Manifest = !sameHeadConvStep9
+    && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true);
+  let hasAuthorizedReadOnlyStep9Manifest = false;
+  if (hasReadOnlyStep9Manifest) {
+    const roManifestAuth: ReadOnlyReviewAuthResult = cleanUnchangedTree
+      ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
+      : { ok: false };
+    hasAuthorizedReadOnlyStep9Manifest = roManifestAuth.ok;
+    if (meta.voices_only === true && !roManifestAuth.ok) {
+      const why = !cleanUnchangedTree
+        ? `working tree changed during read-only final verification (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices at ${summary.rounds}/${summary.cap}`
+        : (roManifestAuth.refusalReason ?? `read-only Step 11 voices manifest ${manifestPath} lacks valid read-only verification authorization for ${rev.head.slice(0, 12)}`);
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+    }
+  }
   const isConvergenceManifest = convAdmitted || (meta.voices_only === true && summary.rounds > summary.cap && !hasAuthorizedReadOnlyStep9Manifest);
   if (isConvergenceManifest) {
+    if (meta.voices_only === true && checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
+      const why = 'Captain rejected read_only_review for this HEAD';
+      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+    }
     const effectiveRound = Math.max(summary.rounds, matched?.convergence_round ?? 0);
     const guard = checkActiveConvergenceGuard(cwd, env, {
       summary, ledger, prBody: opts.prBody ?? opts.hosted?.prBody,
@@ -2564,11 +2613,24 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: [why, ...formatCapEscalation(summary, why, env)] };
     }
     const hasConvStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
-    const hasAuthorizedReadOnlyStep9 = !hasConvStep9
-      && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
-      && !rev.dirty && rev.wtree === rev.tree
-      && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
-    if ((summary.rounds > summary.cap || hasConvStep9) && !hasAuthorizedReadOnlyStep9) {
+    const hasReadOnlyStep9 = !hasConvStep9
+      && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true);
+    if (hasReadOnlyStep9) {
+      const roVoiceAuth: ReadOnlyReviewAuthResult = !rev.dirty && rev.wtree === rev.tree
+        ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
+        : { ok: false };
+      if (!roVoiceAuth.ok) {
+        const why = rev.dirty || rev.wtree !== rev.tree
+          ? `working tree changed during read-only final verification (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices at ${summary.rounds}/${summary.cap}`
+          : (roVoiceAuth.refusalReason ?? `read-only Step 11 voices blocked at ${rev.head.slice(0, 12)}`);
+        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+      }
+    }
+    if ((summary.rounds > summary.cap || hasConvStep9) && !hasReadOnlyStep9) {
+      if (checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
+        const why = 'Captain rejected read_only_review for this HEAD';
+        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+      }
       const guard = checkActiveConvergenceGuard(cwd, env, {
         summary, ledger, prBody: effPrBody,
         isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
@@ -2643,8 +2705,14 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const activeRenderRound = summary.records.find(r => isLabOriginatedRecord(r) === inLabRender && r.source === 'dispatch' && r.head === rev.head && r.tree === rev.tree && r.status === 'in_progress' && !r.completed_at && !!r.out && matchesAdmittedOut(opts.out, r.out) && fs.existsSync(path.join(r.out, 'pass-manifest.json')) && inspectDispatchRound(r).state === 'in_progress');
     if (activeRenderRound) {
       if (activeRenderRound.read_only) {
-        if (cleanTree && resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)) {
+        const renderRoAuth: ReadOnlyReviewAuthResult = cleanTree
+          ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
+          : { ok: false };
+        if (renderRoAuth.ok) {
           return { allowed: true, mode: 'resume', summary, lines: [] };
+        }
+        if (renderRoAuth.refusalReason) {
+          return { allowed: false, mode: 'blocked', summary, reason: renderRoAuth.refusalReason, lines: formatCapEscalation(summary, renderRoAuth.refusalReason, env) };
         }
       } else if (isActiveConvergenceRoundRecord(activeRenderRound)) {
         const isSupForActive = (s: BranchRoundStop) => isSupersededCapRefusal(s, rev, summary, env) || isActiveConvergenceSupersedingStop(s, rev, summary, retryable, env);
@@ -3014,10 +3082,24 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     }
     if (deferPlanVoicesToConv) {
       const hasConvStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
-      const hasAuthorizedReadOnlyStep9 = !hasConvStep9
-        && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
-        && cleanTree && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
-      if ((summary.rounds > summary.cap || hasConvStep9) && !hasAuthorizedReadOnlyStep9) {
+      const hasReadOnlyStep9 = !hasConvStep9
+        && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true);
+      if (hasReadOnlyStep9) {
+        const roPlanAuth: ReadOnlyReviewAuthResult = cleanTree
+          ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
+          : { ok: false };
+        if (!roPlanAuth.ok) {
+          const why = !cleanTree
+            ? `working tree changed during read-only final verification (${rev.head.slice(0, 12)}/${rev.wtree.slice(0, 12)}); refusing Step 11 voices at ${summary.rounds}/${summary.cap}`
+            : (roPlanAuth.refusalReason ?? `read-only Step 11 voices blocked at ${rev.head.slice(0, 12)}`);
+          return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+        }
+      }
+      if ((summary.rounds > summary.cap || hasConvStep9) && !hasReadOnlyStep9) {
+        if (checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined }).rejectedAtHead) {
+          const why = 'Captain rejected read_only_review for this HEAD';
+          return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
+        }
         const guard = checkActiveConvergenceGuard(cwd, env, {
           summary, ledger, prBody: effPrBody,
           isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
