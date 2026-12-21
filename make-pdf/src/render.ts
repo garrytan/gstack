@@ -708,12 +708,14 @@ function wrapChaptersByH1(html: string): string {
 }
 
 /**
- * Strip leading YAML frontmatter (`---\n...\n---`). Only a block at the very
- * start of the document is removed, so a `---` thematic break elsewhere is
- * untouched.
+ * Strip leading YAML frontmatter (`---\nkey: value\n...\n---`). Only a block at
+ * the very start of the document is removed, and only when the line after the
+ * opening `---` is a YAML `key:` line: a document that opens with a `---`
+ * thematic break followed by a blank line, a heading or text keeps everything
+ * up to the next `---`.
  */
 function stripFrontmatter(md: string): string {
-  return md.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
+  return md.replace(/^---[ \t]*\r?\n(?=[A-Za-z_][\w-]*:(?:[ \t]|\r?\n))[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 }
 
 /**

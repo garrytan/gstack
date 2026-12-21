@@ -416,6 +416,33 @@ describe("render (end-to-end)", () => {
     expect(result.html).toContain("<hr>");
     expect(result.html).toContain("After.");
   });
+
+  test("a document that opens with a `---` rule keeps everything up to the next rule", () => {
+    // Blank line after the opening `---`: a thematic break, not frontmatter. Main
+    // stripped the whole first chapter and took the title from the second one.
+    const result = render({
+      markdown: `---\n\n# Chapter One\n\nFirst text.\n\n---\n\n# Chapter Two\n\nSecond text.\n`,
+    });
+    expect(result.bodyHtml).toContain("Chapter One</h1>");
+    expect(result.bodyHtml).toContain("First text.");
+    expect(result.bodyHtml).toContain("Second text.");
+    expect(result.bodyHtml.match(/<hr>/g)?.length).toBe(2);
+    expect(result.meta.title).toBe("Chapter One");
+  });
+
+  test("text right after an opening `---` is body text, not frontmatter", () => {
+    const result = render({ markdown: `---\nIntro line.\n\nMore.\n\n---\n\nEnd.\n` });
+    expect(result.bodyHtml).toContain("Intro line.");
+    expect(result.bodyHtml).toContain("More.");
+    expect(result.bodyHtml).toContain("End.");
+  });
+
+  test("CRLF frontmatter is still stripped", () => {
+    const result = render({ markdown: `---\r\ntitle: Doc\r\ndate: 2026-01-01\r\n---\r\n\r\n# Hello\r\n\r\nBody.\r\n` });
+    expect(result.html).not.toContain("title: Doc");
+    expect(result.html).not.toContain("2026-01-01");
+    expect(result.meta.title).toBe("Hello");
+  });
 });
 
 // ─── attribute injection ──────────────────────────────────────────────
