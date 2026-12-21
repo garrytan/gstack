@@ -8,7 +8,7 @@
  *   gstack-approvals import --autoplan <run dir> [--by <whose words>] [--branch <name> | --stack <b1,b2,...>] [--json]
  *   gstack-approvals render [--no-heading] [--full | --redacted] [--branch <name>] [--plan <the brief's Plan line>]
  *   gstack-approvals plan-check --plan <the brief's Plan line>
- *   gstack-approvals rule --finding <fingerprint> --head <stop head> --reason <why> --words <exact words> --by <who ruled> [--owner-ref <thread>:<message>] [--not-security] [--json]
+ *   gstack-approvals rule --finding <fingerprint> --head <stop head> --reason <why> --words <exact words> --by <who ruled> [--owner-ref <thread>:<message>] [--not-security] [--minor-note] [--json]
  *   gstack-approvals rulings [--branch <name>]
  *   gstack-approvals gate --finding <fingerprint> --gate-id <gate_id> --head <stop head> --reason <the gate change> --words <exact words> --by <who recorded> [--json]
  *   gstack-approvals dispositions [--branch <name>]
@@ -30,7 +30,12 @@ import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
 import { isAuthoritativeForChannel } from '../lib/lab-provenance';
-import { isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
+import { branchRoundsPath } from '../lib/branch-review-rounds';
+import { readShipReviewRows } from '../lib/branch-review-starts';
+import { findingId, hasGateTag, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isKnownBelowFloorSeverity, isRank4Severity, isReopenedFinding, resolveAuthoritativeRowFindings } from '../lib/review-finding-state';
+import { fingerprintAliases, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
+import { isSecurityFinding } from '../lib/security-findings';
+import { resolveStateRoot } from '../lib/state-root';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
 import { TEST_LANE_EXCEPTION_SCOPE, testLaneExceptionRow } from '../lib/test-lane-exception';
@@ -44,7 +49,7 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
   import  --autoplan <run dir> [--by <whose words, e.g. Garry>] [--stack <b1,b2,...>]
           --stack writes the same rows to every branch of a stack; each branch is checked first, and one unknown branch writes none
   rule    --finding <fingerprint> --head <the stop head the owner ruled at> --reason <why it ships as a note, one line>
-          --words <the owner's exact words> --by <who ruled> [--owner-ref <thread code>:<message id or timestamp>] [--not-security]
+          --words <the owner's exact words> --by <who ruled> [--owner-ref <thread code>:<message id or timestamp>] [--not-security] [--minor-note]
           the owner's ruling that a review finding ships as a disclosed note (docs/ship-policy.md#ruled-notes); the
           receipt write counts that finding closed at a head that holds the ruled head, and the receipt and PR body
           list it; inside this checkout's open /ship run it needs --owner-ref, the message the lane relays the owner's
@@ -53,6 +58,7 @@ const HELP = `gstack-approvals — the per-thread approval record (capy/skill/gs
           ref stays in the row);
           the ref is ${OWNER_REF_SHAPE};
           --not-security: the owner's call that a red-team finding is not security class, so public text shows it;
+          --minor-note: record a review-log-verified non-security, non-catastrophic, non-gate minor note during an open /ship run without --owner-ref (stays visible in rulings and receipt; refuses critical/high-blocking/security/gate/reopened/unlogged findings and bare kept reasons);
           --finding edit:<path> rules an edit after the final review a note: finish routes that path at the head's bytes
           as RULED_EDIT instead of stopping (docs/ship-policy.md#ruled-edits);
           refused while a /ship run is open on this checkout
@@ -103,7 +109,7 @@ function parse(args: string[]): { flags: Record<string, string>; bools: Set<stri
       const v = args[i + 1];
       if (v === undefined) return { flags, bools, error: `${a} needs a value` };
       flags[a] = v; i++;
-    } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security') bools.add(a);
+    } else if (a === '--json' || a === '--no-heading' || a === '--full' || a === '--redacted' || a === '--not-security' || a === '--minor-note') bools.add(a);
     else return { flags, bools, error: `unknown argument ${a}` };
   }
   return { flags, bools };
@@ -151,6 +157,101 @@ function importStack(cmd: string, flags: Record<string, string>, json: boolean):
 
 const planText = (line: string) => (/^\s*Plan:/i.test(line) ? line.trim().replace(/^plan:/i, 'Plan:') : `Plan: ${line.trim()}`);
 
+const HARD_BLOCK_FP_CATEGORY = /:(?:gate|gate-integrity|prereg-with-results|money|billing|payment|data-loss|data_loss|dataloss|data-corruption|data_corruption|privacy|privacy-breach|authority|authority-breach|intrusion|rce|injection|sql-injection|command-injection|xss|ssrf|path-traversal|privilege-escalation|catastrophic|one-way|one_way|irreversible)(?:$|[^a-z0-9])/i;
+const BARE_MINOR_REASON = /^(?:kept|keep|ok|okay|fine|skip|skipped|ignore|ignored|waive|waived|note|noted|minor|n\/a|na|none|pass|lgtm|done)$/i;
+const HARD_BLOCK_TEXT = /\b(?:data[\s_-]?loss|data[\s_-]?corrupt(?:ion)?|drop\s+table|destructive|irreversible|one[\s_-]?way|intrusion|privacy[\s_-]?breach|authority[\s_-]?breach|security[\s_-]?breach|privilege[\s_-]?escalation|auth(?:n|z)?[\s_-]?bypass|secret[\s_-]?leak|credential[\s_-]?leak|token[\s_-]?leak|sql[\s_-]?injection|command[\s_-]?injection|rce|xss|ssrf|path[\s_-]?traversal|tests?\s+fail(?:s|ed|ing)?|failing\s+tests?|broken\s+prod|prod(?:uction)?\s+outage|wrong\s+published\s+numbers?)\b/i;
+
+function verifyMinorNoteEligible(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  branch: string,
+  finding: string,
+  headSha: string,
+  reason: string,
+  words: string,
+  openLine?: string,
+): { ok: true } | { ok: false; code: 'APPROVAL_RECORD_INVALID' | 'APPROVAL_RULING_RUN_OPEN'; message: string } {
+  if (finding.startsWith('edit:')) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot rule a post-review edit:<path>; an owner ruling is required' };
+  }
+  if (isSecurityFinding(finding)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot waive security, auth, secret, or red-team findings; fix or obtain an owner ruling' };
+  }
+  if (HARD_BLOCK_FP_CATEGORY.test(finding)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot waive catastrophic, gate, money/billing, or hard-block category findings; fix or obtain an owner ruling' };
+  }
+  if (BARE_MINOR_REASON.test(reason) || reason.replace(/\s+/g, '').length < 8) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note requires a concrete one-line reason explaining the bounded reversible impact or follow-up (bare kept/skip/ok is refused)' };
+  }
+  if (HARD_BLOCK_TEXT.test(`${reason} ${words}`)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: '--minor-note cannot waive hard-block harm (data loss, intrusion, privacy/authority/security breach, test failure, broken prod, or wrong published numbers)' };
+  }
+  const aliases = new Set(fingerprintAliases(finding).map(a => a.toLowerCase()));
+  const loc = branchRoundsPath(cwd, env, branch);
+  const stateRoot = resolveStateRoot(env);
+  const rows = readShipReviewRows(loc.reviewLog, { stateRoot, cwd, env, targetHead: headSha });
+  let matched: Record<string, unknown> | null = null;
+  for (const row of rows) {
+    if (!isAuthoritativeForChannel(row, env) || row.completed === false) continue;
+    const rawCommit = typeof row.commit_full === 'string' && row.commit_full.trim()
+      ? row.commit_full.trim()
+      : (typeof row.commit === 'string' ? row.commit.trim() : '');
+    if (!rawCommit) continue;
+    const resolvedRowCommit = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${rawCommit}^{commit}`], { cwd, encoding: 'utf8', timeout: 10_000 });
+    const rowSha = resolvedRowCommit.status === 0 ? resolvedRowCommit.stdout.trim() : '';
+    if (!rowSha) continue;
+    if (rowSha !== headSha && spawnSync('git', ['merge-base', '--is-ancestor', rowSha, headSha], { cwd, encoding: 'utf8', timeout: 10_000 }).status !== 0) continue;
+    const hydrated = resolveAuthoritativeRowFindings(row, stateRoot, cwd);
+    const findings = hydrated.ok ? hydrated.findings : (Array.isArray(row.findings) ? row.findings : []);
+    for (const f of findings) {
+      if (!f || typeof f !== 'object' || Array.isArray(f)) continue;
+      const rec = f as Record<string, unknown>;
+      const id = findingId(rec).toLowerCase();
+      const fp = typeof rec.fingerprint === 'string' ? rec.fingerprint.trim().toLowerCase() : '';
+      if ((id && aliases.has(id)) || (fp && aliases.has(fp))) {
+        matched = rec;
+      }
+    }
+  }
+  if (!matched) {
+    if (openLine) {
+      return { ok: false, code: 'APPROVAL_RULING_RUN_OPEN', message: `${openLine}, and --minor-note found no completed branch review-log entry for ${finding} at or before ${headSha.slice(0, 12)}: unknown or unlogged findings require --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` };
+    }
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: `--minor-note requires a matching completed finding in the branch review log at or before ${headSha.slice(0, 12)}; unknown or unlogged findings require a standard owner ruling` };
+  }
+  if (hasGateTag(matched) || isGateFinding(matched)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'gate findings require gstack-approvals gate, never --minor-note' };
+  }
+  if (isSecurityFinding(matched) || isCatastrophicOrOneWayFinding(matched)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'security, catastrophic, or one-way findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  if (isReopenedFinding(matched)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'reopened findings or regressions stay visible and cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  if (isRank4Severity(matched.severity) || isRank4Severity(matched.severity_tier)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'CRITICAL/P0 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  const rawSev = typeof matched.severity === 'string' ? matched.severity.trim().replace(/^\[|\]$/g, '') : '';
+  if (matched.blocking === true) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'blocking findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  const isBelowFloor = isKnownBelowFloorSeverity(rawSev) || /^(?:minor|advisory|info|nit|p2|p3)$/i.test(rawSev);
+  const isNonBlockingHigh = /^(?:high|p1)$/i.test(rawSev) && matched.blocking === false && isAuthorizedNonBlockingNote(matched);
+  if (/^(?:high|p1)$/i.test(rawSev) && !isNonBlockingHigh) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'blocking HIGH/P1 findings cannot be recorded with --minor-note; fix or obtain an owner ruling' };
+  }
+  if (!isBelowFloor && !isNonBlockingHigh) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'unknown or missing finding severity cannot be recorded with --minor-note; obtain an owner ruling' };
+  }
+  const entryText = [matched.summary, matched.title, matched.category, matched.consequence, matched.harm]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ');
+  if (entryText && HARD_BLOCK_TEXT.test(entryText)) {
+    return { ok: false, code: 'APPROVAL_RECORD_INVALID', message: 'finding details indicate hard-block harm (data loss, intrusion, privacy/authority/security breach, test failure, broken prod, or wrong published numbers); fix or obtain an owner ruling' };
+  }
+  return { ok: true };
+}
+
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === '--help' || cmd === '-h') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
@@ -192,15 +293,24 @@ function main(argv: string[]): number {
       const head = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${flags['--head'] ?? ''}^{commit}`], { encoding: 'utf8', timeout: 10_000 });
       if (!flags['--head'] || head.status !== 0) return invalid('rule needs --head <the stop head the owner ruled at, a commit in this repository>');
       if (isGstackActor(flags['--by'] ?? '')) return invalid('--by names gstack; a ruling is the owner\'s, so --by names who ruled');
-      const ownerRef = flags['--owner-ref']?.trim(), notSecurity = bools.has('--not-security');
+      const ownerRef = flags['--owner-ref']?.trim(), notSecurity = bools.has('--not-security'), minorNote = bools.has('--minor-note');
       if (ownerRef !== undefined && !OWNER_REF.test(ownerRef)) return invalid(`--owner-ref is not ${OWNER_REF_SHAPE}`);
       if (ownerRef !== undefined && !(flags['--words'] ?? '').trim()) return invalid('--owner-ref relays the owner\'s ruling, so rule needs --words <the owner\'s exact words>');
       if (ownerRef !== undefined && !(flags['--by'] ?? '').trim()) return invalid('--owner-ref relays the owner\'s ruling, so rule needs --by <the owner>');
+      if (minorNote && notSecurity) return invalid('--minor-note cannot combine with --not-security; lifting security redaction requires an owner ruling outside an open run');
       if (notSecurity && !isRedTeamOnlyFinding(finding)) return invalid('--not-security is the owner\'s call on a red-team/cross-cutting finding (path:line:red-team or path:line:cross-cutting); a security, auth or secret finding is security class by its category');
       const open = openShipRun(process.cwd());
       if (open && notSecurity) return invalid(`--not-security lifts a red-team finding's redaction, so it is recorded only outside a /ship run: ${open.line}; record it after the run ends`);
-      if (open && ownerRef === undefined) return fail(cmd, { code: 'APPROVAL_RULING_RUN_OPEN', message: `${open.line}, and its own runner cannot rule on the run's findings: relay the owner's ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` });
-      const built = buildRow({ ...ruledNoteRow(finding, head.stdout.trim(), reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruledNoteSource({ ownerRef, notSecurity }) }, loc.branch);
+      const resolvedHead = head.stdout.trim();
+      if (minorNote) {
+        const eligible = verifyMinorNoteEligible(process.cwd(), process.env, loc.branch, finding, resolvedHead, reason, flags['--words'] ?? '', open && ownerRef === undefined ? open.line : undefined);
+        if (!eligible.ok) return fail(cmd, { code: eligible.code, message: eligible.message });
+      } else if (open && ownerRef === undefined) {
+        return fail(cmd, { code: 'APPROVAL_RULING_RUN_OPEN', message: `${open.line}, and its own runner cannot rule on the run's findings: relay the owner's ruling with --owner-ref <thread code>:<message id or timestamp> --by <the owner> --words <their exact words>` });
+      }
+      const baseSource = ruledNoteSource({ ownerRef, notSecurity });
+      const ruleSource = minorNote ? [baseSource, 'minor-note'].filter(Boolean).join(' ') : baseSource;
+      const built = buildRow({ ...ruledNoteRow(finding, resolvedHead, reason), words: flags['--words'] ?? '', by: flags['--by'] ?? '', date: flags['--date'], source: ruleSource }, loc.branch);
       if ('code' in built) return fail(cmd, built);
       rows = [built];
     } else if (cmd === 'gate') {

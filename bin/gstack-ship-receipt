@@ -42,7 +42,8 @@ import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENA
 import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
-import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
+import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, readShipReviewRows, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
+import { resolveAuthoritativeRowFindings, visibleNonBlockingNotes } from '../lib/review-finding-state';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -606,6 +607,24 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     if (branchOpen.length) {
       process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'RECEIPT_BLOCKER_OPEN', `${branchOpen.join(', ')}; nothing written`) + '\n');
       return EXIT.refused;
+    }
+    if (preWriteBranch?.review_log) {
+      const ruledSet = new Set(ruledNotes.map(n => n.finding));
+      const stateRoot = resolveStateRoot(process.env);
+      const nbRows = readShipReviewRows(preWriteBranch.review_log, { stateRoot, cwd: repoRoot, base, env: process.env, targetHead: at });
+      const seenNotes = new Set<string>();
+      for (const nr of nbRows) {
+        if (!isAuthoritativeForChannel(nr, process.env)) continue;
+        const rowCommit = typeof nr.commit_full === 'string' && nr.commit_full.trim() ? nr.commit_full.trim() : (typeof nr.commit === 'string' ? nr.commit.trim() : '');
+        if (!rowCommit || (!at.startsWith(rowCommit) && rowCommit !== at)) continue;
+        const hydrated = resolveAuthoritativeRowFindings(nr, stateRoot, repoRoot);
+        const recForNotes = hydrated.ok ? { ...nr, findings: hydrated.findings } : nr;
+        for (const note of visibleNonBlockingNotes(recForNotes, ruledSet)) {
+          if (seenNotes.has(note)) continue;
+          seenNotes.add(note);
+          process.stderr.write(`NONBLOCKING_NOTE: ${note}\n`);
+        }
+      }
     }
     let liveBody = '';
     let liveBranchForStop: string | undefined;

@@ -375,7 +375,7 @@ function assertAllRefuseStale(fx: Fixture, head: string, label: string): void {
 }
 
 describe('post-review stage-tree carry: positive controls', () => {
-  test('Positive A: 4 stages clean at T1 -> Step 14.5 plain-docs edit (docs/ and non-docs/ .md) -> T2 passes write + verify, while resume still refuses', () => {
+  test('Positive A: 4 stages clean at T1 -> Step 14.5 plain-docs edit (docs/ and non-docs/ .md) -> T2 passes write, verify, and plain-docs resume while dirty/code edits still refuse', () => {
     const fx = createReviewedFixture();
     fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), 'Run the local development command to preview changes.\n');
     fs.appendFileSync(path.join(fx.dir, 'cad/notes.md'), 'Updated enclosure overview diagram caption.\n');
@@ -385,12 +385,19 @@ describe('post-review stage-tree carry: positive controls', () => {
 
     writeAndVerifyPass(fx, head2, 'pos-a', 'plain_docs');
 
-    // Single-stage resume must stay strictly exact-tree (zero stale functional credit).
+    // Clean non-claim plain-docs carry is admitted on single-stage resume.
     const resumeRes = runBin(fx.dir, fx.env, 'gstack-review-dispatch', [
       'resume', '--manifest', fx.mfPath, '--reader', 'red-team',
     ]);
-    expect(resumeRes.status).toBe(EXIT.refused);
-    expect(resumeRes.stderr).toContain('STAGE_RESUME_STALE_TREE');
+    expect(resumeRes.status, resumeRes.stderr || resumeRes.stdout).toBe(EXIT.ok);
+
+    // Dirty working tree must still fail closed with STAGE_RESUME_STALE_TREE.
+    fs.appendFileSync(path.join(fx.dir, 'docs/guide.md'), 'uncommitted draft\n');
+    const dirtyResume = runBin(fx.dir, fx.env, 'gstack-review-dispatch', [
+      'resume', '--manifest', fx.mfPath, '--reader', 'red-team',
+    ]);
+    expect(dirtyResume.status).toBe(EXIT.refused);
+    expect(dirtyResume.stderr).toContain('STAGE_RESUME_STALE_TREE');
   }, 45_000);
 
   test('Positive B: 4 stages clean at T1 -> Step 14.5 plain-docs edit + pure origin/main base merge -> T3 passes write + verify', () => {

@@ -198,7 +198,7 @@ describe('variant G: the call plan, observe budget, waits and audit readers (GST
   test('the read-only final review passes no diffBase and no repeat pass is scoped, in the driver and the Capy skill', () => {
     const f = flat(doc);
     const phase = f.slice(f.indexOf('`NEXT: stop` stops;'), f.indexOf('`fix-check` (only'));
-    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` needs HEAD auth)');
+    expect(phase).toContain('(`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated, `PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` auto-runs on exact HEAD)');
     expect(phase).not.toContain('scoped');
     expect(phase).not.toMatch(/`diffBase`: RANGE_BASE;/);
     const capy = flat(read('capy/skill/gstack/SKILL.md'));

@@ -23,7 +23,8 @@ import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecor
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
-import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
+import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
+import { checkStageTreeCarry } from './review-stage-carry';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
@@ -939,6 +940,88 @@ export function readAuthorizedReadOnlyReview(
     match = { id: r.id, by: r.by.trim(), head: target, words: r.words.trim() };
   }
   return match;
+}
+
+function hasRejectedReadOnlyReview(cwd: string, env: Env, branch: string, head: string): boolean {
+  if (!SHA40.test(head)) return false;
+  const slug = resolveSlug(cwd, env);
+  if (!hasApprovalsSource(resolveStateRoot(env), slug, branch, env)) return false;
+  const loc = locate({ cwd, branch, env });
+  if ('code' in loc) return false;
+  const target = head.toLowerCase();
+  let latestOutcome: string | null = null;
+  for (const r of readRecord(loc).rows) {
+    if (!isAuthoritativeForChannel(r, env)) continue;
+    if (!r.by?.trim() || isGstackActor(r.by)) continue;
+    const m = READ_ONLY_REVIEW_SCOPE.exec(r.scope.trim());
+    if (!m || m[1]!.toLowerCase() !== target) continue;
+    if (r.outcome === 'approved' && (!r.words?.trim() || r.words_by)) continue;
+    if (r.outcome === 'approved' || r.outcome === 'rejected') latestOutcome = r.outcome;
+  }
+  return latestOutcome === 'rejected';
+}
+
+type ReadOnlyReviewAuth =
+  | { kind: 'approved'; id: string; by: string; head: string; words: string }
+  | { kind: 'self-verified'; head: string };
+
+/**
+ * Resolve exact-HEAD read-only final verification authorization.
+ * Honors explicit Captain/owner approval first (including under fixed2 opt-out), and under
+ * default-ON convergence mode allows owning PR lanes to self-proceed on a single non-mutating
+ * post-review exact-HEAD verification pass (or continue an already-admitted same-head read-only
+ * pass across stage/render/voices) after verifiable completed local branch review history, a
+ * clean descendant tree, zero hard permanent stop locks, zero ship/continuity holds, no Captain
+ * rejection on this HEAD, and satisfied explicit cost/elapsed ceilings. Regular fix passes
+ * without --post-review continue through live convergence evaluation so churn, reopened findings,
+ * missing evidence, and cost ceilings remain fail-closed.
+ */
+function resolveReadOnlyReviewAuth(
+  cwd: string,
+  env: Env,
+  summary: BranchRoundSummary,
+  ledger: BranchRoundLedger,
+  opts: DispatchGateOptions,
+  allowSameHeadActive = false,
+): ReadOnlyReviewAuth | null {
+  const rev = summary.revision;
+  if (hasRejectedReadOnlyReview(cwd, env, summary.branch, rev.head)) return null;
+  const explicit = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
+  if (explicit) return { kind: 'approved', ...explicit };
+  if (!allowSameHeadActive && !opts.postReview) return null;
+  if (resolveReviewCapMode(env).mode !== 'convergence') return null;
+  if (!SHA40.test(rev.head) || rev.dirty || rev.wtree !== rev.tree) return null;
+  if (opts.blockingOpen || opts.hosted?.hostedError) return null;
+  if (summary.rejected_ship_holds.length > 0 || summary.task_continuity?.active_holds.blocking_dispatch) return null;
+  if (summary.unconsumed_starts.length > 0) return null;
+  if (summary.task_continuity?.carried_history?.persisted_convergence_rollback === true) return null;
+  if (checkExplicitConvergenceCeilings(env, summary) !== null) return null;
+  if (isExternalStopLocked(summary, ledger, opts, true, env)) return null;
+  const authStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
+  if (authStops.some(s => isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, rev, summary, env))) return null;
+  if (authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason))) return null;
+  if (!allowSameHeadActive && authStops.some(s => isActiveCapRefusalAt(s, rev, summary, env))) return null;
+  const authRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
+  if (allowSameHeadActive) {
+    const activeRo = authRecs.some(
+      r => r.read_only === true && r.head === rev.head && r.tree === rev.tree && !r.voices_only,
+    );
+    if (!activeRo) return null;
+  } else if (
+    authRecs.some(
+      r => r.read_only === true && !r.voices_only && r.status !== 'clean' && r.status !== 'issues_found'
+        && inspectDispatchRound(r).state !== 'cancelled_zero_readers',
+    )
+  ) {
+    return null;
+  }
+  const localFixRecs = authRecs.filter(r => !r.read_only && !r.voices_only);
+  if (localFixRecs.length === 0) return null;
+  const latestLocalFix = localFixRecs.at(-1)!;
+  if (latestLocalFix.status !== 'clean' && latestLocalFix.status !== 'issues_found') return null;
+  if (!SHA40.test(latestLocalFix.head) || latestLocalFix.head === rev.head || latestLocalFix.tree === rev.tree) return null;
+  if (!isAncestor(cwd, latestLocalFix.head, rev.head)) return null;
+  return { kind: 'self-verified', head: rev.head.toLowerCase() };
 }
 
 /**
@@ -2032,7 +2115,7 @@ function hasMovedHeadVerifiedStep9(
 
 function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, ledger: BranchRoundLedger, manifestPath: string, meta: ManifestStartMeta, opts: DispatchGateOptions, retryable: readonly BranchReviewRound[]): DispatchGateResult {
   const rev = summary.revision;
-  const authorizedReadOnlyManifest = meta.read_only === true && !rev.dirty && rev.wtree === rev.tree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+  const authorizedReadOnlyManifest = meta.read_only === true && !rev.dirty && rev.wtree === rev.tree && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
   const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyManifest, env);
   const authLedgerStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authSummaryRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
@@ -2059,7 +2142,28 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     ? meta.ledger
     : path.join(mfDir, 'review-ledger.jsonl');
   const isRetiredZero = !meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta));
-  const matched = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLab && r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
+  const resumeCarryRev = (() => {
+    if (opts.kind !== 'stage' || !opts.isResume || rev.dirty || rev.wtree !== rev.tree) return null;
+    const bt = meta.bound_tree?.toLowerCase();
+    const bh = meta.bound_head?.toLowerCase();
+    if (!bt || bt === rev.tree) return null;
+    const rootReal = canonicalPath(cwd);
+    const carried = checkStageTreeCarry({
+      workdir: cwd,
+      base: resolveBaseBranch(cwd, opts.base),
+      head: rev.head,
+      recordedTree: `${bt} ${rootReal}`,
+      expectedTree: `${rev.tree} ${rootReal}`,
+      workdirClean: true,
+      env,
+    });
+    if (!carried.ok || (carried.mode !== 'plain_docs' && carried.mode !== 'base_merge' && carried.mode !== 'base_merge_and_plain_docs')) return null;
+    return { head: bh ?? null, tree: bt };
+  })();
+  const matchesBoundRev = (h: string, t: string) =>
+    (h === rev.head && t === rev.tree)
+    || (resumeCarryRev !== null && t === resumeCarryRev.tree && (!resumeCarryRev.head || h === resumeCarryRev.head));
+  const matched = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLab && matchesBoundRev(r.head, r.tree) && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
   const matchedRecord = matched ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && r.id === matched.id) : undefined;
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at), env, createHash('sha256').update(summary.branch).digest('hex'));
   const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
@@ -2068,8 +2172,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const matchesHeadOrUnchangedPred = (h: string, t: string) => t === rev.tree && (h === rev.head || (Boolean(unchangedPredHead) && h === unchangedPredHead));
   const sameHeadConvStep9Early = summary.records.some(r => isAuthoritativeForChannel(r, env) && matchesHeadOrUnchangedPred(r.head, r.tree) && !r.voices_only && r.convergence_mode === true);
   const boundCleanEarly = !rev.dirty && rev.wtree === rev.tree
-    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head)
-    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree);
+    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head || (resumeCarryRev !== null && meta.bound_head.toLowerCase() === resumeCarryRev.head))
+    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree || (resumeCarryRev !== null && meta.bound_tree.toLowerCase() === resumeCarryRev.tree));
   const preservedManifestStop = summary.stops.findLast(s => isActiveCapRefusalAt(s, rev, summary, env) && isPreservedMachineLocalStopReason(s.reason));
   if (preservedManifestStop) {
     return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
@@ -2112,10 +2216,10 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   }
   const isVoicesCall = (opts.kind === 'pass' && opts.voicesOnly === true) || (opts.kind === 'stage' && opts.stage === 'voices');
   const cleanUnchangedTree = !rev.dirty && rev.wtree === rev.tree
-    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head)
-    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree)
-    && (!matched?.wtree || matched.wtree === rev.wtree)
-    && (!matchedRecord?.wtree || matchedRecord.wtree === rev.wtree);
+    && (!meta.bound_head || meta.bound_head.toLowerCase() === rev.head || (resumeCarryRev !== null && meta.bound_head.toLowerCase() === resumeCarryRev.head))
+    && (!meta.bound_tree || meta.bound_tree.toLowerCase() === rev.tree || (resumeCarryRev !== null && meta.bound_tree.toLowerCase() === resumeCarryRev.tree))
+    && (!matched?.wtree || matched.wtree === rev.wtree || (resumeCarryRev !== null && matched.wtree === resumeCarryRev.tree))
+    && (!matchedRecord?.wtree || matchedRecord.wtree === rev.wtree || (resumeCarryRev !== null && matchedRecord.wtree === resumeCarryRev.tree));
   const otherSharedStarted = ledger.rounds.some(r =>
     isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && !!r.out
     && !matchesAdmittedOut(mfDir, r.out)
@@ -2179,7 +2283,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const readOnlyAdmitted = Boolean(
       matched?.read_only === true
       && cleanUnchangedTree
-      && readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head),
+      && resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true),
     );
     if (readOnlyAdmitted && (!matchedFinalized || sharedVoicesContinue)) {
       return { allowed: true, mode: 'resume', summary, lines: [] };
@@ -2200,7 +2304,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   const hasAuthorizedReadOnlyStep9Manifest = !sameHeadConvStep9
     && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
     && cleanUnchangedTree
-    && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+    && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
   const isConvergenceManifest = convAdmitted || (meta.voices_only === true && summary.rounds > summary.cap && !hasAuthorizedReadOnlyStep9Manifest);
   if (isConvergenceManifest) {
     const effectiveRound = Math.max(summary.rounds, matched?.convergence_round ?? 0);
@@ -2351,7 +2455,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const authVoiceRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
     const authorizedReadOnlyVoices = !rev.dirty && rev.wtree === rev.tree
       && authVoiceRecs.some(r => r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
-      && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+      && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
     const voicesExtStop = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyVoices, env);
     const voicesLocalPermStop = authVoiceStops.some(s => (authorizedReadOnlyVoices ? isHardPermanentStopLock(s) : isStopPermanentWithLedger(s, authVoiceStops, authVoiceRecs)) && !isSupersededCapRefusal(s, rev, summary, env));
     if (voicesExtStop || voicesLocalPermStop) {
@@ -2372,7 +2476,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const hasAuthorizedReadOnlyStep9 = !hasConvStep9
       && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
       && !rev.dirty && rev.wtree === rev.tree
-      && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+      && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
     if ((summary.rounds > summary.cap || hasConvStep9) && !hasAuthorizedReadOnlyStep9) {
       const guard = checkActiveConvergenceGuard(cwd, env, {
         summary, ledger, prBody: effPrBody,
@@ -2448,7 +2552,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const activeRenderRound = summary.records.find(r => isLabOriginatedRecord(r) === inLabRender && r.source === 'dispatch' && r.head === rev.head && r.tree === rev.tree && r.status === 'in_progress' && !r.completed_at && !!r.out && matchesAdmittedOut(opts.out, r.out) && fs.existsSync(path.join(r.out, 'pass-manifest.json')) && inspectDispatchRound(r).state === 'in_progress');
     if (activeRenderRound) {
       if (activeRenderRound.read_only) {
-        if (cleanTree && readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head)) {
+        if (cleanTree && resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)) {
           return { allowed: true, mode: 'resume', summary, lines: [] };
         }
       } else if (isActiveConvergenceRoundRecord(activeRenderRound)) {
@@ -2467,7 +2571,10 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
-  const authorizedReadOnlyHead = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+  const readOnlyAuthHead = opts.readOnly === true && summary.rounds >= summary.cap && cleanTree
+    ? resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, false)
+    : null;
+  const authorizedReadOnlyHead = Boolean(readOnlyAuthHead);
   const externalStopLocked = isExternalStopLocked(summary, ledger, opts, authorizedReadOnlyHead, env);
   const authHeadStops = summary.stops.filter(s => isAuthoritativeForChannel(s, env));
   const authHeadRecs = summary.records.filter(r => isAuthoritativeForChannel(r, env));
@@ -2642,15 +2749,16 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     && !summary.evidence.valid
     && !readOnlyAlreadyUsedHere
   ) {
-    const auth = readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head);
+    const auth = readOnlyAuthHead ?? resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, false);
     if (auth) {
+      const line = auth.kind === 'approved'
+        ? `READ_ONLY_VERIFICATION: authorized head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} approval=${auth.id} by=${auth.by} (non-mutating final verification pass at rounds=${summary.rounds}/${summary.cap}; no fix round)`
+        : `READ_ONLY_VERIFICATION: self-verified head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} mode=convergence (non-mutating exact-head verification pass at rounds=${summary.rounds}/${summary.cap}; no fix round)`;
       return {
         allowed: true,
         mode: 'read-only-verify',
         summary,
-        lines: [
-          `READ_ONLY_VERIFICATION: authorized head=${rev.head.slice(0, 12)} tree=${rev.tree.slice(0, 12)} approval=${auth.id} by=${auth.by} (non-mutating final verification pass at rounds=${summary.rounds}/${summary.cap}; no fix round)`,
-        ],
+        lines: [line],
       };
     }
   }
@@ -2729,9 +2837,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   let reversibleOptOut = false;
   let transientRefusal = false;
   if (
-    !opts.postReview
-    && !failedSameRev
+    !failedSameRev
     && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen))
+    && !opts.postReview
     && !opts.voicesOnly
   ) {
     const conv = evaluateLiveConvergenceGate(cwd, env, {
@@ -2813,7 +2921,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       const hasConvStep9 = summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.convergence_mode === true);
       const hasAuthorizedReadOnlyStep9 = !hasConvStep9
         && summary.records.some(r => isAuthoritativeForChannel(r, env) && r.head === rev.head && r.tree === rev.tree && !r.voices_only && r.read_only === true)
-        && cleanTree && Boolean(readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head));
+        && cleanTree && Boolean(resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true));
       if ((summary.rounds > summary.cap || hasConvStep9) && !hasAuthorizedReadOnlyStep9) {
         const guard = checkActiveConvergenceGuard(cwd, env, {
           summary, ledger, prBody: effPrBody,
@@ -2844,7 +2952,13 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   } else if (opts.kind === 'pass' && opts.blockingOpen) {
     convReason = '--blocking-open: fix open blockers before dispatching another pass';
   } else if (opts.postReview) {
-    convReason = 'post-review scoped dispatch blocked at review cap';
+    const postCap = resolveReviewCapMode(env);
+    if (postCap.resolved === 'invalid_fail_closed') {
+      convReason = `convergence fail-closed: invalid_fail_closed (${postCap.source})`;
+    } else {
+      if (postCap.mode === 'fixed2' && postCap.source !== 'default') reversibleOptOut = true;
+      convReason = 'post-review scoped dispatch blocked at review cap';
+    }
   } else {
     const fallthroughCap = resolveReviewCapMode(env);
     if (fallthroughCap.mode === 'fixed2' && fallthroughCap.source !== 'default' && fallthroughCap.resolved !== 'invalid_fail_closed') {

@@ -221,11 +221,21 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     expect(fin.stdout).not.toContain('which at the round cap plans one read-only full review of the final head');
   }, 60_000);
 
-  test('Clone B: exact gstack-review-plan --base main --post-review --adversarial-ran preserves cap refusal and surfaces existing read_only_review <HEAD> command', () => {
+  test('Clone B: exact gstack-review-plan --base main --post-review --adversarial-ran self-verifies in default convergence mode and preserves fixed2 cap refusal + read_only_review <HEAD> command', () => {
     const c = cloneSnapshot(baseline, 'clone-B-plan-exact');
-    const plan = runBin('gstack-review-plan', [
+    const planDefault = runBin('gstack-review-plan', [
       '--base', 'main', '--post-review', '--adversarial-ran',
     ], c.repo, c.env);
+    expect(planDefault.status, planDefault.stderr).toBe(0);
+    expect(planDefault.stdout).toContain('GATE_SCAN: tagged=0');
+    expect(planDefault.stdout).toContain('NEXT: full (read-only final review (R51):');
+    expect(planDefault.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${baseline.h4.head.slice(0, 12)}`);
+    expect(planDefault.stdout).toContain('mode=convergence');
+
+    const fixedEnv = { ...c.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const plan = runBin('gstack-review-plan', [
+      '--base', 'main', '--post-review', '--adversarial-ran',
+    ], c.repo, fixedEnv);
     expect(plan.status, plan.stderr).toBe(0);
     expect(plan.stdout).toContain('GATE_SCAN: tagged=0');
     expect(plan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
@@ -298,7 +308,8 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
     const hdrDirty = pDirty.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';
     expect(hdrDirty).not.toContain('read_only_review');
 
-    // 2. Wrong-HEAD approval (H3) and self-actor (--by gstack) at H4 stay refused
+    // 2. Wrong-HEAD approval (H3) and self-actor (--by gstack) at H4 stay refused under fixed2 opt-out,
+    // and explicit rejection on H4 refuses even under default convergence mode.
     const cWrong = cloneSnapshot(baseline, 'clone-neg-wrong-auth');
     expect(runBin('gstack-approvals', [
       'add', '--ask', 'Wrong head RO', '--scope', `read_only_review ${baseline.h3.head}`,
@@ -308,10 +319,18 @@ describe('post-review round-cap guidance alignment (fresh snapshots, no --gate-t
       'add', '--ask', 'Self RO', '--scope', `read_only_review ${baseline.h4.head}`,
       '--words', 'Self approve', '--by', 'gstack', '--outcome', 'approved',
     ], cWrong.repo, cWrong.env).status).toBe(0);
-    const pWrong = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], cWrong.repo, cWrong.env);
+    const pWrong = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], cWrong.repo, { ...cWrong.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' });
     expect(pWrong.status).toBe(0);
     expect(pWrong.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     expect(pWrong.stdout).not.toContain('READ_ONLY_VERIFICATION: authorized');
+    expect(runBin('gstack-approvals', [
+      'add', '--ask', 'Reject H4 RO', '--scope', `read_only_review ${baseline.h4.head}`,
+      '--words', 'Hold read-only review on this head', '--by', 'Owner', '--outcome', 'rejected',
+    ], cWrong.repo, cWrong.env).status).toBe(0);
+    const pRejected = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], cWrong.repo, cWrong.env);
+    expect(pRejected.status).toBe(0);
+    expect(pRejected.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
+    expect(pRejected.stdout).not.toContain('READ_ONLY_VERIFICATION:');
   }, 60_000);
 
   test('negative control: unruled blockers on same reviewed head do not offer read_only_review', () => {
@@ -477,8 +496,15 @@ describe('soft-stop recovery hint and hard/persisted-lock suppression', () => {
     expect(sh('git', ['commit', '-m', 'fix: clean descendant after soft cap stop'], f.repo, env).status).toBe(0);
     const h5 = sh('git', ['rev-parse', 'HEAD'], f.repo, env).stdout.trim();
 
-    // Without approval yet: softStopOnly early-return must STILL show read_only_review <h5_head>
-    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
+    // Under default convergence mode: clean descendant after soft cap stop self-verifies without Captain roundtrip
+    const planDefault = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, env);
+    expect(planDefault.status, planDefault.stderr).toBe(0);
+    expect(planDefault.stdout).toContain('NEXT: full (read-only final review (R51):');
+    expect(planDefault.stdout).toContain(`READ_ONLY_VERIFICATION: self-verified head=${h5.slice(0, 12)}`);
+
+    // Under explicit fixed2 opt-out without approval yet: softStopOnly early-return must STILL show read_only_review <h5_head>
+    const fixedEnv = { ...env, GSTACK_REVIEW_CAP_MODE: 'fixed2' };
+    const planBefore = runBin('gstack-review-plan', ['--base', 'main', '--post-review', '--adversarial-ran'], f.repo, fixedEnv);
     expect(planBefore.status, planBefore.stderr).toBe(0);
     expect(planBefore.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     const hdr = planBefore.stdout.split('\n').find(l => l.startsWith('HUMAN_DISPOSITION_REQUIRED: ')) ?? '';

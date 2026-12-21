@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import { checkoutTree } from './review-brief';
 import { activeBlocked, readLedger, readerKey, roleOf, verify, type LedgerEvent, type ReviewBlockedRecord, type VerifyRow } from './review-ledger';
 import { manifestPath, readManifest, type Manifest, type PassReader } from './review-pass';
+import { checkStageTreeCarry } from './review-stage-carry';
 import { resolveBaseBranch } from './ship-policy';
 import {
   isWorkdirClean,
@@ -359,7 +360,8 @@ function evaluateFromSources(opts: {
     if (!opts.currentTree || !renderTree || renderTree !== opts.currentTree) {
       const carried = opts.carry && opts.currentTree && renderTree ? checkCarry(renderTree, role) : null;
       if (!carried?.ok) {
-        const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'stale', tree: renderTree, reason: renderTree ? 'tree_changed' : 'missing_tree_binding', ...(briefProfile ? { brief_profile: briefProfile } : {}), ...(renderedSha ? { rendered_sha256: renderedSha } : {}) };
+        const staleReason = renderTree ? (carried?.reason ?? 'tree_changed') : 'missing_tree_binding';
+        const base: StageState = { reader, stage, role, lane, mandatory: true, status: 'stale', tree: renderTree, reason: staleReason, ...(briefProfile ? { brief_profile: briefProfile } : {}), ...(renderedSha ? { rendered_sha256: renderedSha } : {}) };
         stages.push({ ...base, ...guidanceFor(base, opts.currentTree) });
         continue;
       }
@@ -520,17 +522,39 @@ export type ResumePlanResult =
  *     or if HEAD^{tree} moved since any prior stage in the pass was rendered (zero stale credit).
  *   - Leaves every already-bound stage untouched and selects only the target incomplete reader.
  */
+const docOnlyStageResumeCarry: StageTreeCarryChecker = (input) => {
+  const res = checkStageTreeCarry(input);
+  if (!res.ok) return res;
+  if (res.mode === 'exact' || res.mode === 'plain_docs' || res.mode === 'base_merge' || res.mode === 'base_merge_and_plain_docs') {
+    return res;
+  }
+  return { ok: false, reason: 'non_docs_changed' };
+};
+
 export function validateStageResume(opts: {
   manifest: Manifest;
   reader: string;
   workdir?: string;
   currentTree?: string | null;
   workdirClean?: boolean;
+  carryCheck?: StageTreeCarryChecker | null;
+  base?: string;
+  head?: string | null;
+  scoped?: readonly string[];
+  targetedAtHead?: boolean;
 }): ResumePlanResult {
   const workdir = opts.workdir ?? process.cwd();
   const currentTree = opts.currentTree !== undefined ? opts.currentTree : checkoutTree(workdir);
   const workdirClean = opts.workdirClean !== undefined ? opts.workdirClean : isWorkdirClean(workdir);
-  const report = evaluateReviewStages({ ledger: opts.manifest.ledger, manifest: opts.manifest, workdir, currentTree, workdirClean });
+  const carryCheck = opts.carryCheck === undefined ? docOnlyStageResumeCarry : (opts.carryCheck ?? undefined);
+  const report = evaluateReviewStages({
+    ledger: opts.manifest.ledger,
+    manifest: opts.manifest,
+    workdir,
+    currentTree,
+    workdirClean,
+    ...(carryCheck ? { carryCheck, base: opts.base ?? opts.manifest.base, head: opts.head, scoped: opts.scoped, targetedAtHead: opts.targetedAtHead } : {}),
+  });
 
   if (!workdirClean) {
     return {
@@ -550,10 +574,11 @@ export function validateStageResume(opts: {
   }
   if (report.stale.length > 0) {
     const first = report.stale[0]!;
+    const detail = first.reason && first.reason !== 'tree_changed' ? ` (${first.reason})` : '';
     return {
       ok: false,
       code: 'STAGE_RESUME_STALE_TREE',
-      message: `tree changed since prior stages were bound (${first.reader} recorded ${first.tree?.slice(0, 12) ?? 'none'}, current HEAD^{tree} is ${currentTree.slice(0, 12)}); prior functional credit is invalidated (zero stale credit); start a fresh review pass`,
+      message: `tree changed since prior stages were bound (${first.reader} recorded ${first.tree?.slice(0, 12) ?? 'none'}, current HEAD^{tree} is ${currentTree.slice(0, 12)})${detail}; prior functional credit is invalidated (zero stale credit); start a fresh review pass`,
       report,
     };
   }
