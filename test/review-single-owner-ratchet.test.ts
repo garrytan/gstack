@@ -417,10 +417,15 @@ describe('single-owner review policy helper ratchet', () => {
       ['ordinary BLOCKER masked by informational tier', { category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
       ['ordinary informational with BLOCKER tier', { category: 'correctness', severity: 'informational', severity_tier: 'BLOCKER', action: 'noted' }],
       ['ordinary low with null tier and blocking:false noted', { category: 'correctness', severity: 'low', severity_tier: null, blocking: false, action: 'noted' }],
-      ['ordinary FIXABLE without blocking:false', { category: 'correctness', severity: 'FIXABLE', action: 'noted' }],
+      ['security FIXABLE without blocking:false', { category: 'security', severity: 'FIXABLE', action: 'noted' }],
+      ['ordinary advisory:true with CRITICAL severity_tier', { category: 'correctness', advisory: true, severity: 'high', severity_tier: 'CRITICAL', action: 'noted' }],
       ['ordinary advisory:true with malformed severity', { category: 'correctness', advisory: true, severity: 'BLOCKER', severity_tier: 'informational', action: 'noted' }],
       ['ordinary informational with CRITICAL severity_tier without blocking:false', { category: 'correctness', severity: 'informational', severity_tier: 'CRITICAL', action: 'noted' }],
       ['one_way:true with advisory:true and low severity', { category: 'correctness', one_way: true, advisory: true, severity: 'low', action: 'noted' }],
+      ['underscore catastrophic sql_injection CRITICAL blocking:false', { category: 'sql_injection', severity: 'CRITICAL', blocking: false, action: 'noted' }],
+      ['space catastrophic data loss CRITICAL blocking:false', { category: 'data loss', severity: 'CRITICAL', blocking: false, action: 'noted' }],
+      ['underscore catastrophic red_team CRITICAL blocking:false', { category: 'red_team', severity: 'CRITICAL', blocking: false, action: 'noted' }],
+      ['space harm authority breach low blocking:false', { category: 'correctness', harm: 'authority breach', severity: 'low', blocking: false, action: 'noted' }],
     ];
     for (const [label, f] of blockingCases) {
       expect(findingBlocks(f), label + ': findingBlocks').toBe(true);
@@ -431,9 +436,13 @@ describe('single-owner review policy helper ratchet', () => {
     expect(isProtectedBlocker({ category: 'security', severity: 'INVESTIGATE', status: 'open' })).toBe(true);
     expect(hasInvalidSeverity({ category: 'correctness', severity: 'BLOCKER', severity_tier: 'informational' })).toBe(true);
     expect(hasInvalidSeverity({ category: 'correctness', severity: 'low', severity_tier: null, blocking: false })).toBe(true);
-    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(true);
-    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', blocking: false, action: 'noted' })).toBe(false);
-    // Negative controls: ordinary non-security rows stay non-blocking where expected
+    // red-team#1: advisory:true with CRITICAL severity and action:noted (without blocking:false) is not an authorized non-blocking note
+    const advCritNoted = { category: 'correctness', advisory: true, severity: 'CRITICAL', action: 'noted' };
+    expect(isAuthorizedNonBlockingNote(advCritNoted)).toBe(false);
+    expect(findingBlocks(advCritNoted)).toBe(true);
+    // Negative controls: ordinary non-security rows (including non-security FIXABLE) stay non-blocking
+    expect(hasInvalidSeverity({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(false);
+    expect(findingBlocks({ category: 'correctness', severity: 'FIXABLE', action: 'noted' })).toBe(false);
     expect(findingBlocks({ category: 'correctness', severity: 'INVESTIGATE', action: 'noted' })).toBe(false);
     expect(findingBlocks({ category: 'correctness', severity: 'FIXABLE', blocking: false, action: 'noted' })).toBe(false);
     expect(findingBlocks({ category: 'correctness', severity: 'P1', action: 'open' })).toBe(false);

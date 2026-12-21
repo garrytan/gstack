@@ -10,7 +10,7 @@ import { findingBlocks, hydrateRowFindings, isCriticalFinding } from './review-f
 import { resolveStateRoot } from './state-root';
 import { promptHash } from './review-brief-check';
 import { dedupeVerifiedCleanPassRows, resolveEffectiveRunDir } from './review-exact-head-clearing';
-import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
+import { canonicalPath, classifyLedgerEvents, mayBeUnavailable, mergedFindingAttrsFromEvents, normalizeRetryParent, rank, readLedger, verify, type ClassifiedLedger, type ClassifiedOutput, type LedgerEvent } from './review-ledger';
 import { REVIEW_SCOPE_POLICIES, rowTime, type ReviewLoopSummary } from './review-scope';
 import { isWorkdirClean } from './review-stages-validate';
 import { clearByReview, clearByTrailer, type OpenBlocker } from './review-trailer-clearing';
@@ -279,15 +279,17 @@ function bindingProblem(row: Row, tree: string | readonly string[], allowOpen = 
   if (!trees.some(boundTo)) return mismatch;
 }
 
-function hasJudgedBlockers(judgedFile: string): boolean {
+function hasJudgedBlockers(judgedFile: string, mergedAttrs?: ReadonlyMap<string, Record<string, unknown>>): boolean {
   const read = readJsonl(judgedFile);
   if (read.errors.length) return true;
+  const hydrate = (j: Row): Row => (mergedAttrs && typeof j.id === 'string' && mergedAttrs.has(j.id) ? { ...mergedAttrs.get(j.id)!, ...j } : j);
   const byId = new Map<string, Row>();
   for (const j of read.rows) {
     if (!j || typeof j !== 'object' || typeof j.id !== 'string' || !j.id) return true;
-    byId.set(j.id, j);
+    byId.set(j.id, hydrate(j));
   }
-  return read.rows.some(j => {
+  return read.rows.some(raw => {
+    const j = hydrate(raw);
     const r = rank(j.severity);
     if (r === null || r >= 4 || isCriticalFinding(j) || findingBlocks(j)) return true;
     if (j.duplicate_of !== undefined && j.duplicate_of !== null) {
@@ -332,7 +334,9 @@ function verifyLegacyLedger(
   const expectedJudged = isRealInside(path.join(folder, 'judged.jsonl'), folder);
   if (!expectedJudged) return { ok: false, code: incomplete };
   const expectedJudgedVoices = allowVoicesJudge ? isRealInside(path.join(folder, 'judged-voices.jsonl'), folder) : null;
-  for (const event of readLedger(ledger)) {
+  const ledgerEvents = readLedger(ledger);
+  const mergedAttrs = mergedFindingAttrsFromEvents(ledgerEvents, folder);
+  for (const event of ledgerEvents) {
     const at = Date.parse(String(event.at));
     if (!Number.isFinite(at) || at < last || at > now + 5_000) return { ok: false, code: ambiguous };
     last = at;
@@ -355,7 +359,7 @@ function verifyLegacyLedger(
       if (typeof event.judged_sha256 !== 'string' || promptHash(fs.readFileSync(resolvedJudged, 'utf8')) !== event.judged_sha256) {
         return { ok: false, code: ambiguous };
       }
-      if (hasJudgedBlockers(resolvedJudged)) return { ok: false, code: omitted };
+      if (hasJudgedBlockers(resolvedJudged, mergedAttrs)) return { ok: false, code: omitted };
       judgedFiles.push(resolvedJudged);
     }
   }
@@ -385,7 +389,9 @@ function proveLegacy(input: RunInput, row: Row) {
   const primary = path.join(dir, pass);
   const expectedJudged = isRealInside(path.join(primary, 'judged.jsonl'), dir);
   if (!expectedJudged || isRealInside(row.findings_file, dir) !== expectedJudged) return ambiguous;
-  if (hasJudgedBlockers(expectedJudged)) return omitted;
+  const primaryLedger = isRealInside(path.join(primary, 'review-ledger.jsonl'), dir);
+  const primaryMergedAttrs = primaryLedger ? mergedFindingAttrsFromEvents(readLedger(primaryLedger), primary) : undefined;
+  if (hasJudgedBlockers(expectedJudged, primaryMergedAttrs)) return omitted;
   const expected = [primary, path.join(dir, `${pass}-voices`)].filter(p => fs.existsSync(p));
   const fileReals = files.map(f => fs.realpathSync(f));
   if (files.length !== expected.length || !expected.every(p => fileReals.includes(fs.realpathSync(path.join(p, 'review-ledger.jsonl'))))) return ambiguous;

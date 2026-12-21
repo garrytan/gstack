@@ -1243,6 +1243,57 @@ function legacyLineLocus(raw: string): string | null {
   } catch { /* a prose finding */ }
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
+const MERGED_CARRY_KEYS = [
+  'category', 'kind', 'specialist', 'fingerprint', 'path', 'file', 'line', 'raised_by', 'ledger_id',
+  'gate', 'gate_id', 'reopened', 'is_regression', 'catastrophic', 'one_way', 'reversibility',
+  'consequence', 'harm', 'severity_tier', 'stated', 'blocking',
+] as const;
+
+/** Extract semantic finding attributes from a merged.jsonl JSON raw line (ignores prose lines). */
+export function parseRawFindingAttrs(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== 'string') return null;
+  const t = raw.trim();
+  if (!t.startsWith('{')) return null;
+  try {
+    const o = JSON.parse(t);
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+    const out: Record<string, unknown> = {};
+    for (const k of MERGED_CARRY_KEYS) if (Object.hasOwn(o, k) && o[k] !== undefined) out[k] = o[k];
+    return Object.keys(out).length ? out : null;
+  } catch { return null; }
+}
+
+/** Collect verified parsed raw-JSON finding attributes keyed by merged id for a ledger's non-quarantined outputs. */
+export function mergedFindingAttrsFromEvents(events: readonly LedgerEvent[], allowedDir?: string): Map<string, Record<string, unknown>> {
+  const out = new Map<string, Record<string, unknown>>();
+  const gone = quarantinedIds(events as LedgerEvent[]);
+  const dirReal = allowedDir ? (() => { try { return fs.realpathSync(allowedDir); } catch { return null; } })() : null;
+  const cache = new Map<string, MergedLine[]>();
+  for (const o of events) {
+    if (o.event !== 'output' || typeof o.merged !== 'string') continue;
+    const ids = idsOf(o).filter(id => !gone.has(id));
+    if (!ids.length) continue;
+    let lines = cache.get(o.merged);
+    if (!lines) {
+      try {
+        const rp = fs.realpathSync(o.merged);
+        if (dirReal) {
+          const rel = path.relative(dirReal, rp);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        }
+        lines = fs.readFileSync(rp, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as MergedLine);
+      } catch { continue; }
+      cache.set(o.merged, lines);
+    }
+    for (const id of ids) {
+      const line = lines.find(l => l.id === id);
+      const attrs = line ? parseRawFindingAttrs(line.raw) : null;
+      if (attrs) out.set(id, attrs);
+    }
+  }
+  return out;
+}
+
 function lineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
@@ -1262,9 +1313,11 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const unblocking = new Map<string, number>();
   const ghostIds = new Set<string>();
   const raws = new Map<string, string>();
+  const rawAttrs = new Map<string, Record<string, unknown>>();
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
   const candidates = new Set<string>();
+  const forcedBlockers = new Set<string>();
   const gone = quarantinedIds(events);
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
   for (const [oi, o] of events.entries()) {
@@ -1303,23 +1356,28 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
         loci.set(id, lineLocus(ghost.raw));
         continue;
       }
-      ranks.set(id, rank(line.label) ?? 0);
-      if (statesNoBlocks(line.raw)) unblocking.set(id, rank(line.label) ?? 0);
+      const r = rank(line.label) ?? 0;
+      const noBlk = statesNoBlocks(line.raw);
+      ranks.set(id, r);
+      if (noBlk) unblocking.set(id, r);
       raws.set(id, line.raw);
+      const attrs = parseRawFindingAttrs(line.raw);
+      if (attrs) rawAttrs.set(id, attrs);
+      const mergedObj: Record<string, unknown> = { ...(attrs ?? {}), id, severity: line.label, ...(noBlk && attrs?.stated === undefined ? { stated: { blocks: 'no' } } : {}) };
+      if (findingBlocks(mergedObj)) forcedBlockers.add(id);
       if (line.summary_candidate === true) candidates.add(id);
       readers.set(id, reader);
       loci.set(id, lineLocus(line.raw));
     }
   }
   const verdict = [...events].reverse().find(e => e.event === 'judge');
-  const forcedBlockers = new Set<string>();
   if (verdict?.ok === true) {
     const text = read(verdict.judged, 'judged set');
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     const promotedByFold = new Set<string>();
     const judgedRows = jsonLines(text, String(verdict.judged)) as Array<JudgedLine & Record<string, unknown>>;
     const judgedById = new Map(judgedRows.map(j => [j.id, j]));
-    const judgedLocus = (j: JudgedLine & Record<string, unknown>): string | null => {
+    const judgedLocus = (j: Record<string, unknown>): string | null => {
       for (const k of ['path', 'file'] as const) {
         if (typeof j[k] === 'string' && j[k].trim()) {
           const p = j[k].trim().replace(/^\.\//, '');
@@ -1331,9 +1389,18 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
         const m = /^([^:]+):(\d+)(?::|$)/.exec(j.fingerprint.trim());
         if (m && m[1] !== '?') return `${m[1]!.replace(/^\.\//, '')}:${m[2]}`;
       }
-      return lineLocus(j.reason ?? '');
+      return lineLocus(typeof j.reason === 'string' ? j.reason : '');
     };
-    const judgedRowBlocks = (j: JudgedLine & Record<string, unknown>, mergedNo: boolean): boolean => {
+    const hydrateJudged = (j: JudgedLine & Record<string, unknown>, stripBlocking = false): Record<string, unknown> => {
+      const base = rawAttrs.get(j.id);
+      if (!base) return j;
+      if (stripBlocking) {
+        const { blocking: _b, ...rest } = base;
+        return { ...rest, ...j };
+      }
+      return { ...base, ...j };
+    };
+    const judgedRowBlocks = (j: Record<string, unknown>, mergedNo: boolean): boolean => {
       if (rank(j.severity) === null) return true;
       const obj = mergedNo && j.stated === undefined ? { ...j, stated: { blocks: 'no' } } : j;
       return findingBlocks(obj) || (!isAuthorizedNonBlockingNote(obj) && isCriticalFinding(obj) && !mergedNo);
@@ -1341,10 +1408,11 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     for (const j of judgedRows) {
       const jr = rank(j.severity);
       if (j.duplicate_of) {
+        const jHyd = hydrateJudged(j);
         const srcRank = ranks.get(j.id) ?? 0;
         const srcUnblk = unblocking.get(j.id);
         const srcMergedNo = !ghostIds.has(j.id) && srcUnblk !== undefined && jr !== null && jr <= srcUnblk;
-        const srcBlocks = forcedBlockers.has(j.id) || (srcRank >= 4 && !(srcRank <= (srcUnblk ?? -1))) || judgedRowBlocks(j, srcMergedNo);
+        const srcBlocks = forcedBlockers.has(j.id) || (srcRank >= 4 && !(srcRank <= (srcUnblk ?? -1))) || judgedRowBlocks(jHyd, srcMergedNo);
         const target = typeof j.duplicate_of === 'string' ? judgedById.get(j.duplicate_of) : undefined;
         const validTarget = Boolean(target && j.duplicate_of !== j.id && !target.duplicate_of);
         if (srcBlocks) {
@@ -1353,13 +1421,13 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
             promotedByFold.add(j.duplicate_of);
             forcedBlockers.add(j.duplicate_of);
             ranks.set(j.duplicate_of, Math.max(ranks.get(j.duplicate_of) ?? 0, Math.max(srcRank, 4)));
-            const foldedLocus = loci.get(j.id) ?? judgedLocus(j);
+            const foldedLocus = loci.get(j.id) ?? judgedLocus(jHyd);
             if (!loci.get(j.duplicate_of) && foldedLocus) loci.set(j.duplicate_of, foldedLocus);
           } else {
             unblocking.delete(j.id);
             forcedBlockers.add(j.id);
             ranks.set(j.id, Math.max(srcRank, 4));
-            if (!loci.get(j.id)) loci.set(j.id, judgedLocus(j));
+            if (!loci.get(j.id)) loci.set(j.id, judgedLocus(jHyd));
             continue;
           }
         }
@@ -1370,24 +1438,26 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       const jrNum = jr ?? 0;
       const dismissed = !promotedByFold.has(j.id) && !!j.reason?.trim()
         && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jrNum));
+      const jHyd = hydrateJudged(j, dismissed);
       if (ghostIds.has(j.id) && jrNum >= 4 && (candidates.has(j.id) || !!j.reason?.trim())) {
         unblocking.delete(j.id);
         if (!loci.get(j.id)) {
-          const rLocus = judgedLocus(j);
+          const rLocus = judgedLocus(jHyd);
           if (rLocus) loci.set(j.id, rLocus);
         }
       }
       const unblk = unblocking.get(j.id);
       const mergedNo = !promotedByFold.has(j.id) && unblk !== undefined && jr !== null && jr <= unblk;
-      if (judgedRowBlocks(j, mergedNo)) {
+      if (dismissed) forcedBlockers.delete(j.id);
+      if (judgedRowBlocks(jHyd, mergedNo)) {
         forcedBlockers.add(j.id);
         if (!loci.get(j.id)) {
-          const jLoc = judgedLocus(j);
+          const jLoc = judgedLocus(jHyd);
           if (jLoc) loci.set(j.id, jLoc);
         }
       }
       ranks.set(j.id, dismissed ? jrNum : Math.max(ranks.get(j.id) ?? 0, jrNum));
-      if (!loci.has(j.id)) loci.set(j.id, judgedLocus(j));
+      if (!loci.has(j.id)) loci.set(j.id, judgedLocus(jHyd));
     }
   }
   return [...ranks].filter(([id, r]) => forcedBlockers.has(id) || (r >= 4 && !(r <= (unblocking.get(id) ?? -1)))).map(([id]) => ({ id, locus: loci.get(id) ?? null }));

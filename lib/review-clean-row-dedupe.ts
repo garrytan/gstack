@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readJsonl } from './headless-artifacts';
-import { classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag, hasInvalidSeverity, hydrateRowFindings, isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 
@@ -98,7 +98,7 @@ export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   if (act === 'open') return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
-  if (f.blocking === false && (isCriticalFinding(f) || (f.severity !== undefined && f.severity !== null && ((rank(f.severity) ?? 4) >= 4)))) return true;
+  if (f.blocking === false && (isCriticalFinding(f) || isProtectedBlocker(f) || hasInvalidSeverity(f) || (f.severity !== undefined && f.severity !== null && ((rank(f.severity) ?? 4) >= 4)))) return true;
   if (findingBlocks(f) || (f.blocking !== false && (isCriticalFinding(f) || rank(f.severity) === null || (rank(f.severity) ?? 4) >= 4))) {
     if (!fromHydratedDerived && act !== 'fixed' && act !== 'auto-fixed') return true;
     return cs.isOpen;
@@ -124,7 +124,7 @@ function isZeroBlockerDiskRow(f: unknown): f is Row {
   return r !== null && r < 4;
 }
 
-function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirReal?: string): Row[] | null {
+function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirReal?: string, mergedAttrs?: ReadonlyMap<string, Record<string, unknown>>): Row[] | null {
   const real = resolveSafeFile(file, runDirReal);
   if (!real) return null;
   try {
@@ -135,15 +135,17 @@ function readVerifiedZeroBlockerRows(file: string, expectedSha?: string, runDirR
       const line = raw.trim();
       if (!line) continue;
       const f = JSON.parse(line);
-      if (!isZeroBlockerDiskRow(f)) return null;
+      const merged = mergedAttrs && f && typeof f === 'object' && !Array.isArray(f) && typeof f.id === 'string' && mergedAttrs.has(f.id)
+        ? { ...mergedAttrs.get(f.id)!, ...f } : f;
+      if (!isZeroBlockerDiskRow(merged)) return null;
       rows.push(f);
     }
     return rows;
   } catch { return null; }
 }
 
-export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string, runDirReal?: string): boolean {
-  return readVerifiedZeroBlockerRows(file, expectedSha, runDirReal) !== null;
+export function hasZeroBlockersInFindingsFile(file: string, expectedSha?: string, runDirReal?: string, mergedAttrs?: ReadonlyMap<string, Record<string, unknown>>): boolean {
+  return readVerifiedZeroBlockerRows(file, expectedSha, runDirReal, mergedAttrs) !== null;
 }
 
 export function fileHasReopenedOrGate(file: string, runDirReal?: string): boolean {

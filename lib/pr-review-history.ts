@@ -11,7 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
-import { findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCriticalFinding, isProtectedBlocker } from './review-finding-state';
+import { findingBlocks, hasInvalidSeverity, isCriticalFinding, isProtectedBlocker } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
@@ -583,7 +583,7 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
   const passes = loopRows.filter(r => r.skill === 'review');
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
-  const seen = new Map<string, { classified: boolean; blocks: boolean; authorizedRank4Note: boolean }>();
+  const seen = new Map<string, { classified: boolean; blocks: boolean; protected: boolean; critical: boolean }>();
   const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: string | undefined;
   for (const row of loopRows) {
@@ -593,18 +593,21 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const id = stopFindingId(f);
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
-      const blocksNow = findingBlocks(f);
+      const isProt = Boolean(prior?.protected) || isProtectedBlocker(f);
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
+      const protDowngrade = Boolean(prior?.protected) && (act === 'noted' || (f.blocking === false && act !== 'fixed' && act !== 'auto-fixed' && act !== 'restored'));
+      const blocksNow = findingBlocks(f) || protDowngrade;
+      const isCrit = isCriticalFinding(f);
       const isNotedRepeat = act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted');
+      const nonEscRepeat = !classified && Boolean(prior?.classified && !prior.blocks) && !isProt && !hasInvalidSeverity(f) && isNotedRepeat && (!isCrit || Boolean(prior?.critical));
       const blocks = classified
-        ? blocksNow
-        : (prior?.classified && !prior.blocks && !isProtectedBlocker(f) && !hasInvalidSeverity(f) && isNotedRepeat && (!isCriticalFinding(f) || prior.authorizedRank4Note) ? false : (!!prior?.blocks || blocksNow));
-      const authorizedRank4Note = classified ? (!blocksNow && isCriticalFinding(f) && isAuthorizedNonBlockingNote(f)) : (!blocks && !!prior?.authorizedRank4Note);
-      seen.set(id, { classified: classified || !!prior?.classified, blocks, authorizedRank4Note });
+        ? (blocksNow || (Boolean(prior?.protected) && !!prior?.blocks))
+        : (nonEscRepeat ? false : (!!prior?.blocks || blocksNow));
+      seen.set(id, { classified: classified || !!prior?.classified, blocks, protected: isProt, critical: (classified && !blocks && isCrit) || Boolean(prior?.critical && !blocks) });
       if (f.action === 'deferred') deferred.add(id);
-      if (f.action === 'noted') noted.add(id);
+      if (f.action === 'noted' && !protDowngrade) noted.add(id);
       if (f.action === 'fixed' || f.action === 'auto-fixed') fixed.add(id);
     }
   }

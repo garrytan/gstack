@@ -19,7 +19,7 @@ import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
 import { findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCriticalFinding, isProtectedBlocker } from './review-finding-state';
 import { isSecurityFinding, isSecurityLedgerId } from './security-findings';
-import { canonicalPath, classifyLedgerEvents, quarantinedIds, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
+import { canonicalPath, classifyLedgerEvents, mergedFindingAttrsFromEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
 import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
 import { verifySlices } from './review-slices';
@@ -388,7 +388,8 @@ function verifyLatestPass(
     slot.vRows = v.rows;
     const arts = verifiedPassArtifacts(slot.events, slot.folder, v.rows);
     const qIds = quarantinedIds(slot.events);
-    if (!arts.ok || arts.judgedFiles.some(jf => !hasZeroBlockersInFindingsFile(jf, undefined, slot.folder)) || arts.mergedFiles.some(mf => mergedFileHasReopenedOrGate(mf, qIds, slot.folder))) return null;
+    const slotMergedAttrs = mergedFindingAttrsFromEvents(slot.events, slot.folder);
+    if (!arts.ok || arts.judgedFiles.some(jf => !hasZeroBlockersInFindingsFile(jf, undefined, slot.folder, slotMergedAttrs)) || arts.mergedFiles.some(mf => mergedFileHasReopenedOrGate(mf, qIds, slot.folder))) return null;
     loaded.push(slot);
   }
 
@@ -567,31 +568,43 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   return { deferredOutsideIds, notedNonBlockingIds };
 }
 
-function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
+function supplementPriorBlockers(
+  base: readonly LedgerBlocker[],
+  priorRow: Row,
+  priorJudgedFiles: ReadonlySet<string>,
+  hydratedDirPrefix?: string,
+  priorMergedAttrs?: ReadonlyMap<string, Record<string, unknown>>,
+): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
   const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
-  const isPriorEntryBlocker = (f: Row): boolean => findingBlocks(f) || (!isAuthorizedNonBlockingNote(f) && isCriticalFinding(f));
+  const isPriorEntryBlocker = (f: Row, requireValidRank = false): boolean =>
+    (requireValidRank && rank(f.severity) === null) || findingBlocks(f) || (!isAuthorizedNonBlockingNote(f) && isCriticalFinding(f));
   const qualId = (rawId: string | undefined, dirPrefix?: string) => (rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId);
+  const isFrozenDefOutOf = (f: Row, fp: string | null): boolean =>
+    fp !== null && !isGateFinding(f) && !isReopenedFinding(f) && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
+  const hydrateJudged = (j: Row, dirName: string): Row => {
+    const rawId = typeof j.id === 'string' && j.id ? j.id : undefined;
+    const qKey = qualId(rawId, dirName);
+    const attrs = (qKey && priorMergedAttrs?.get(qKey)) || (rawId && priorMergedAttrs?.get(rawId));
+    return attrs ? { ...attrs, ...j } : j;
+  };
   const judgedEntries: Array<{ dirName: string; rows: Row[] }> = [];
   const protectedJudgedKeys = new Set<string>();
+  const addProtKey = (k: string | undefined) => { if (k) protectedJudgedKeys.add(k); };
   for (const jf of priorJudgedFiles) {
     const dirName = path.basename(path.dirname(jf));
     try {
       const r = readJsonl(jf);
       if (r.errors.length) continue;
-      judgedEntries.push({ dirName, rows: r.rows });
-      for (const j of r.rows) {
+      const hydrated = r.rows.map(j => (j && typeof j === 'object' ? hydrateJudged(j, dirName) : j));
+      judgedEntries.push({ dirName, rows: hydrated });
+      for (const j of hydrated) {
         if (!j || typeof j !== 'object') continue;
         const rawId = typeof j.ledger_id === 'string' && j.ledger_id ? j.ledger_id : (typeof j.id === 'string' && j.id ? j.id : undefined);
         const qKey = qualId(rawId, dirName);
-        if (isProtectedBlocker(j) || hasInvalidSeverity(j) || isSecurityLedgerId(qKey) || isSecurityLedgerId(rawId)) {
-          if (qKey) protectedJudgedKeys.add(qKey);
-          if (rawId) protectedJudgedKeys.add(rawId);
-          if (typeof j.duplicate_of === 'string' && j.duplicate_of.trim()) {
-            const dq = qualId(j.duplicate_of.trim(), dirName);
-            if (dq) protectedJudgedKeys.add(dq);
-            protectedJudgedKeys.add(j.duplicate_of.trim());
-          }
+        if (rank(j.severity) === null || isCriticalFinding(j) || isProtectedBlocker(j) || hasInvalidSeverity(j) || isSecurityLedgerId(qKey) || isSecurityLedgerId(rawId)) {
+          addProtKey(qKey ?? rawId);
+          if (typeof j.duplicate_of === 'string' && j.duplicate_of.trim()) addProtKey(qualId(j.duplicate_of.trim(), dirName) ?? j.duplicate_of.trim());
         }
       }
     } catch { /* already verified */ }
@@ -601,39 +614,47 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
   const seenUndisposedFiles = new Set<string>();
   let hasUndisposedPathless = false;
   for (const b of base) {
-    if (b.key) baseKeys.add(b.key);
-    baseKeys.add(b.id);
     const bProt = keyMatch(protectedJudgedKeys, b.key, b.id) || isSecurityLedgerId(b.key) || isSecurityLedgerId(b.id) || Boolean(b.locus && isSecurityFinding(b.locus));
     if (!bProt && keyMatch(notedNonBlockingIds, b.key, b.id)) continue;
+    if (b.key) baseKeys.add(b.key);
+    baseKeys.add(b.id);
     const fp = b.locus?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null;
     const defOut = keyMatch(deferredOutsideIds, b.key, b.id);
     out.push(b);
     if (!defOut) { if (fp) seenUndisposedFiles.add(fp); else hasUndisposedPathless = true; }
   }
-  const addFrom = (list: readonly Row[], dirPrefix?: string) => {
+  const addFrom = (list: readonly Row[], dirPrefix?: string, fromJudged = false) => {
     const byId = new Map<string, Row>();
     for (const f of list) if (f && typeof f === 'object' && typeof f.id === 'string' && f.id) byId.set(f.id, f);
     for (const f of list) {
       if (!f || typeof f !== 'object') continue;
-      const isBlocker = isPriorEntryBlocker(f);
+      const isBlocker = isPriorEntryBlocker(f, fromJudged);
+      const fp = extractFindingFilePath(f);
       if (f.duplicate_of) {
         if (!isBlocker) continue;
         const target = typeof f.duplicate_of === 'string' ? byId.get(f.duplicate_of) : undefined;
-        if (target && f.duplicate_of !== f.id && !target.duplicate_of && isPriorEntryBlocker(target)) continue;
+        if (target && f.duplicate_of !== f.id && !target.duplicate_of && isPriorEntryBlocker(target, fromJudged)) {
+          const tId = typeof target.ledger_id === 'string' && target.ledger_id ? target.ledger_id : (typeof target.id === 'string' && target.id ? target.id : undefined);
+          const tKey = qualId(tId, dirPrefix);
+          const tFp = extractFindingFilePath(target);
+          const tProt = (fromJudged && rank(target.severity) === null) || isCriticalFinding(target) || isProtectedBlocker(target) || hasInvalidSeverity(target) || keyMatch(protectedJudgedKeys, tKey, tId) || isSecurityLedgerId(tKey) || isSecurityLedgerId(tId);
+          const tDefOut = isFrozenDefOutOf(target, tFp) || (tFp !== null && keyMatch(deferredOutsideIds, tKey, tId));
+          const tNoted = !tProt && keyMatch(notedNonBlockingIds, tKey, tId);
+          const sameFile = !fp || (tFp !== null && fp === tFp);
+          if (!tDefOut && !tNoted && sameFile) continue;
+        }
       }
       const rawId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
       const qKey = qualId(rawId, dirPrefix);
-      const fProt = isProtectedBlocker(f) || hasInvalidSeverity(f) || keyMatch(protectedJudgedKeys, qKey, rawId) || isSecurityLedgerId(qKey) || isSecurityLedgerId(rawId);
+      const fProt = (fromJudged && (rank(f.severity) === null || isCriticalFinding(f))) || isProtectedBlocker(f) || hasInvalidSeverity(f) || keyMatch(protectedJudgedKeys, qKey, rawId) || isSecurityLedgerId(qKey) || isSecurityLedgerId(rawId);
       if (!fProt && keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
-      const fp = extractFindingFilePath(f);
-      const isFrozenDefOut = fp !== null && !isGateFinding(f) && !isReopenedFinding(f) && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
-      const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
+      const defOutEntry = isFrozenDefOutOf(f, fp) || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) {
         if (qKey) deferredOutsideIds.add(qKey);
         else if (rawId) deferredOutsideIds.add(rawId);
         if (isBlocker && fp && !(qKey && baseKeys.has(qKey)) && !(rawId && baseKeys.has(rawId))) {
-          const id = rawId ?? fp;
+          const id = rawId ?? `deferred-outside:${fp}`;
           if (!qKey) deferredOutsideIds.add(id);
           out.push({ id, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` });
         }
@@ -649,8 +670,8 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       }
     }
   };
-  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix);
-  for (const { dirName, rows } of judgedEntries) addFrom(rows, dirName);
+  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix, false);
+  for (const { dirName, rows } of judgedEntries) addFrom(rows, dirName, true);
   return { blockers: out, deferredOutsideIds };
 }
 
@@ -678,6 +699,7 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
   const rowStartTree = parseTreeSha(priorRow.review_binding?.start_wtree);
   if (rowStartTree) priorTrees.add(rowStartTree);
   const priorJudgedFiles = new Set<string>();
+  const priorMergedAttrs = new Map<string, Record<string, unknown>>();
   const priorPassKeys: string[] = [];
   const priorEffectiveReaders: Array<{ reader: PassReader; events: LedgerEvent[] }> = [];
   const priorCoverage = emptyCoverage();
@@ -690,6 +712,11 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
     const qIds = quarantinedIds(slot.events);
     if (!arts.ok || arts.judgedFiles.some(jf => fileHasReopenedOrGate(jf, slot.folder)) || arts.mergedFiles.some(mf => mergedFileHasReopenedOrGate(mf, qIds, slot.folder))) return null;
     for (const jf of arts.judgedFiles) priorJudgedFiles.add(jf);
+    const slotDirName = path.basename(slot.folder);
+    for (const [mid, attrs] of mergedFindingAttrsFromEvents(slot.events, slot.folder)) {
+      const qid = parsePassQualifiedLedgerId(mid) ? mid : `${slotDirName}/${mid}`;
+      priorMergedAttrs.set(qid, attrs);
+    }
 
     const manifested = new Set<string>();
     for (const r of slot.manifest.readers) {
@@ -721,7 +748,7 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
   if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return null;
   const hydratedDirPrefix = priorRow.status_source === 'derived' && resolvedPriorDerived && priorJudgedFiles.has(resolvedPriorDerived) && priorRow.findings_from === priorRow.findings_file ? path.basename(path.dirname(resolvedPriorDerived)) : undefined;
-  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix);
+  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix, priorMergedAttrs);
   if (!hasRealCodeChangeSincePriorPass({
     workdir: ctx.workdir, baseRef: ctx.baseRef, priorCommit, expectedHead: ctx.expectedHead,
     expectedTree: ctx.expectedTree, priorTrees, priorBlockers, deferredOutsideIds, latestManifests: ctx.latest.manifests,

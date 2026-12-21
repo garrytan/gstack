@@ -14,8 +14,8 @@ import { spawnSync } from './spawn-sync';
 import { dispositionedOn, gateKey, readGateDispositions, ruledOn, type GateDisposition } from './gate-dispositions';
 import {
   BELOW_FLOOR_ACTIONS, classifyFindingState, CLOSED_DERIVED_ACTIONS, findingBlocks, hasGateTag,
-  hydrateRowFindings, isAuthorizedNonBlockingNote, isEnforcedGateFinding, isNonBlockingBelowFloor,
-  isCriticalFinding, isOpenFinding,
+  hydrateRowFindings, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isEnforcedGateFinding,
+  isGateFinding, isNonBlockingBelowFloor, isCriticalFinding, isOpenFinding,
 } from './review-finding-state';
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
@@ -622,7 +622,7 @@ export function clearByTrailer(cwd: string, o: { head: string; baseRef: string; 
   return o.open.flatMap(b => {
     const id = nameOf(b), fp = typeof b === 'string' ? b : b.fingerprint;
     const raised = raisedBy(o.rows, b);
-    if (!raised.length || raised.some(x => hasGateTag(x.f) || isSecurityClassFinding(x.f)) || isSecurityFinding(fp) || isSecurityFinding(id) || isSecurityLedgerId(id)) return [];
+    if (!raised.length || raised.some(x => hasGateTag(x.f) || isGateFinding(x.f) || isCatastrophicOrOneWayFinding(x.f) || isSecurityClassFinding(x.f)) || isSecurityFinding(fp) || isSecurityFinding(id) || isSecurityLedgerId(id)) return [];
     const at = raised.map(x => String(x.r.commit_full));
     if (!at.every(c => SHA.test(c))) return [];
     const newest = raised.reduce((a, x) => (rowTime(x.r) >= rowTime(a.r) ? x : a)).r.commit_full as string;

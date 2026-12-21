@@ -505,6 +505,31 @@ describe('GSTA-167 part 4b: untested state-matrix cells map below the floor per 
 describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
   // Value: protects=a results PR whose branch diff passes 64 MB still gets its findings placed; fails_when=classify reads git diff
   //   through a bounded pipe again and refuses harness-evals #320's 67 MB diff with an empty reason; seam=gstack-review-scope classify
+  test('scopeFindings never downgrades protected one_way/malformed/breaksTest+advisory rows and summarizeReviewLoop refuses protected blocking:false noted downgrade', () => {
+    const testBreakHunks = parseHunks('diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ a/src/auth.ts\n@@ -1,2 +1,3 @@\n+export const x = 1;\n');
+    expect(kindOf({ path: 'test/auth.test.ts', line: 5, category: 'testing', cause: { path: 'src/auth.ts', line: 1 }, severity: 'CRITICAL', advisory: true, summary: 'test fails after signature change' }, testBreakHunks)).toBe('defect');
+    const secDowngrade = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/sec#1', severity: 'low', blocking: false, action: 'noted' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(secDowngrade.blocking_found).toBe(1);
+    expect(secDowngrade.noted).toBe(0);
+    expect(secDowngrade.open?.length).toBe(1);
+    // Parity with stopReviewLoop: non-escalating CRITICAL noted repeat stays non-blocking, while high->CRITICAL noted escalation blocks
+    const nonEsc = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [
+        { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', blocking: false, action: 'noted' },
+        { fingerprint: 'a.ts:3:classified-false', severity: 'CRITICAL', action: 'noted' },
+      ] },
+    ], '2026-12-13T01:00:00Z');
+    expect(nonEsc.blocking_found).toBe(0);
+    const esc = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/s#1', severity: 'high', blocking: false, action: 'noted' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(esc.blocking_found).toBe(1);
+  });
+
   test('scopeFindings never downgrades protected one_way/malformed rows to note and recognizes P0/severity_tier state-matrix blockers', () => {
     const hunks = parseHunks('diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1,2 +1,3 @@\n+export const x = 1;\n');
     const scoped = scopeFindings([

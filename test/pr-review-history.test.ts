@@ -334,6 +334,19 @@ describe('prReviewHistory', () => {
       ];
       expect(stopReviewLoop(escalated, since).blocking_found, label).toBe(1);
     }
+    // Prior protected blocker (security/gate/one_way) cannot be erased by later blocking:false action:noted
+    for (const [label, p1Finding] of [
+      ['security CRITICAL', { ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' }],
+      ['one_way high', { ledger_id: 'p1/ow#1', one_way: true, severity: 'high', blocking: true, action: 'open' }],
+      ['gate finding', { ledger_id: 'p1/gt#1', gate: 'ci', severity: 'high', blocking: true, action: 'open' }],
+    ] as const) {
+      const downgraded = [
+        { ...rows[0]!, pass: 1, findings: [p1Finding] },
+        { ...rows[1]!, pass: 2, findings: [{ ledger_id: p1Finding.ledger_id, severity: 'low', blocking: false, action: 'noted' }] },
+      ];
+      expect(stopReviewLoop(downgraded, since), label).toMatchObject({ blocking_found: 1 });
+      expect(stopReviewLoop(downgraded, since).noted, label + ': not counted as noted').toBeUndefined();
+    }
     for (const [label, row2Finding] of [
       ['noted with disposition:deferred', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted', disposition: 'deferred' }],
       ['noted with status:deferred', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted', status: 'deferred' }],

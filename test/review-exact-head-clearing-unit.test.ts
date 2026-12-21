@@ -2442,8 +2442,9 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       ['severity_tier critical with stated.blocks:no', { id: 's#1', severity: 'high', severity_tier: 'CRITICAL', stated: { blocks: 'no' }, action: 'noted' }],
       ['severity_tier critical deferred blocking:false', { id: 's#1', severity: 'high', severity_tier: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'deferred' }],
       ['severity_tier bogus', { id: 's#1', severity: 'high', severity_tier: 'bogus', action: 'noted' }],
-      ['FIXABLE without blocking:false', { id: 's#1', severity: 'FIXABLE', action: 'noted' }],
-      ['judged FIXABLE', { id: 's#1', severity: 'FIXABLE' }],
+      ['security FIXABLE without blocking:false', { id: 's#1', category: 'security', severity: 'FIXABLE', action: 'noted' }],
+      ['judged security FIXABLE', { id: 'specialist/security#1', severity: 'FIXABLE' }],
+      ['advisory CRITICAL noted without blocking:false', { id: 's#1', advisory: true, severity: 'CRITICAL', action: 'noted' }],
       ['security INVESTIGATE', { id: 's#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
       ['prototype key constructor', { id: 's#1', category: 'security', severity: 'constructor', blocking: false, action: 'noted' }],
     ];
@@ -2548,7 +2549,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     for (const [label, extraFinding] of [
       ['security INVESTIGATE', { ledger_id: 'p1/sec#1', category: 'security', severity: 'INVESTIGATE', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['severity_tier critical', { ledger_id: 'p1/tier#1', severity: 'high', severity_tier: 'critical', action: 'open', path: 'src/auth.ts', line: 1 }],
-      ['unclassified FIXABLE', { ledger_id: 'p1/fix#1', severity: 'FIXABLE', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['security FIXABLE', { ledger_id: 'p1/fix#1', category: 'security', severity: 'FIXABLE', action: 'open', path: 'src/auth.ts', line: 1 }],
+      ['advisory CRITICAL noted', { ledger_id: 'p1/adv#1', advisory: true, severity: 'CRITICAL', action: 'noted', path: 'src/auth.ts', line: 1 }],
       ['catastrophic high', { ledger_id: 'p1/cat#1', catastrophic: true, severity: 'high', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['malformed BLOCKER', { ledger_id: 'p1/mal#1', severity: 'BLOCKER', action: 'open', path: 'src/auth.ts', line: 1 }],
       ['unrated security', { ledger_id: 'p1/unr#1', category: 'security', action: 'open', path: 'src/auth.ts', line: 1 }],
@@ -2579,6 +2581,31 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       }, p2Row],
       ledgers: [p1LedAuth, []], ledgerPasses: lp, runStages: stages,
     }).clearedPassNumbers.size, 'deferred-outside security + sibling open blocker').toBe(0);
+    // Unkeyed deferred-outside blocker on untouched src/auth.ts must NOT pollute deferredOutsideIds with bare fp or hide an unkeyed open sibling on src/auth.ts
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2.ledger],
+      rows: [{
+        ...p1Base,
+        findings: [
+          { category: 'correctness', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/auth.ts', line: 1 },
+          { category: 'correctness', severity: 'CRITICAL', action: 'open', path: 'src/auth.ts', line: 20 },
+        ],
+      }, p2Row],
+      ledgers: [p1LedA, []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'unkeyed deferred-outside + unkeyed open sibling on same file').toBe(0);
+    // Cross-file duplicate_of targeting a deferred-outside blocker on src/a.ts must NOT hide an open blocker on untouched src/auth.ts
+    // Cross-file duplicate_of targeting a deferred-outside blocker on outside-diff file must NOT hide an open blocker on untouched src/auth.ts
+    const p1DupCross = mkPass('p1', t1Full, [
+      { id: 's#1', severity: 'CRITICAL', path: 'src/outside.ts', line: 1 },
+      { id: 's#2', severity: 'CRITICAL', duplicate_of: 's#1', path: 'src/auth.ts', line: 5 },
+    ], baseSha);
+    expect(computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1DupCross.ledger, p2.ledger],
+      rows: [{ ...p1Base, findings: [{ ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer', path: 'src/outside.ts', line: 1 }] }, p2Row],
+      ledgers: [[{ id: 's#1', key: 'p1/s#1', locus: 'src/outside.ts:1' }], []], ledgerPasses: lp, runStages: stages,
+    }).clearedPassNumbers.size, 'cross-file duplicate_of onto deferred target').toBe(0);
     // Security reader id in judged.jsonl with INVESTIGATE severity rejects hasZeroBlockersInFindingsFile
     const secJudged = path.join(work, 'sec-investigate.jsonl');
     fs.writeFileSync(secJudged, JSON.stringify({ id: 'specialist/security#1', severity: 'INVESTIGATE' }) + '\n');
@@ -2588,7 +2615,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       ['judged security CRITICAL', { id: 'specialist-batched#1', category: 'security', severity: 'CRITICAL', path: 'src/auth.ts', line: 1 }],
       ['judged one_way HIGH', { id: 'specialist-batched#1', severity: 'HIGH', one_way: true, path: 'src/auth.ts', line: 1 }],
       ['judged security-id INVESTIGATE', { id: 'specialist/security#1', severity: 'INVESTIGATE', path: 'src/auth.ts', line: 1 }],
-      ['judged unclassified FIXABLE', { id: 'specialist-batched#1', severity: 'FIXABLE', path: 'src/auth.ts', line: 1 }],
+      ['judged security FIXABLE', { id: 'specialist/security#1', severity: 'FIXABLE', path: 'src/auth.ts', line: 1 }],
+      ['judged missing severity', { id: 'specialist-batched#1', path: 'src/auth.ts', line: 1 }],
     ] as const) {
       const p1Prot = mkPass('p1', t1Full, [judgedRow], baseSha);
       const qid = `p1/${judgedRow.id}`;

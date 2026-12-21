@@ -2762,7 +2762,7 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
       ['one_way:true HIGH', { id: 'lead#1', severity: 'HIGH', one_way: true, file: 'src/db.ts', line: 9 }, 'src/db.ts:9'],
       ['severity_tier CRITICAL', { id: 'lead#1', severity: 'MEDIUM', severity_tier: 'CRITICAL', fingerprint: 'src/pay.ts:4:logic' }, 'src/pay.ts:4'],
       ['security INVESTIGATE', { id: 'specialist/security#1', severity: 'INVESTIGATE', reason: 'src/sec.ts:7 token leak' }, 'src/sec.ts:7'],
-      ['unclassified FIXABLE', { id: 'lead#1', severity: 'FIXABLE', path: 'src/cache.ts', line: 3 }, 'src/cache.ts:3'],
+      ['security FIXABLE', { id: 'specialist/security#2', severity: 'FIXABLE', path: 'src/cache.ts', line: 3 }, 'src/cache.ts:3'],
       ['missing severity', { id: 'lead#1', path: 'src/miss.ts', line: 5 }, 'src/miss.ts:5'],
       ['prototype key constructor', { id: 'lead#1', severity: 'constructor', path: 'src/proto.ts', line: 2 }, 'src/proto.ts:2'],
     ] as Array<[string, Record<string, unknown>, string]>) {
@@ -2778,16 +2778,44 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
     // Dangling/self duplicate_of on a unified blocker fails closed instead of vanishing
     expect(withJudged([{ id: 'specialist/security#1', severity: 'INVESTIGATE', duplicate_of: 'missing#1', path: 'src/auth.ts', line: 8 }]))
       .toEqual([{ id: 'specialist/security#1', locus: 'src/auth.ts:8' }]);
-    // Positive controls: non-security below-floor rows and non-security Blocks: no CRITICAL stay empty
+    // Canonical judged.jsonl rows inherit JSON metadata (category, one_way, severity_tier) from verified merged.jsonl
+    expect(withJudged(
+      [{ id: 'specialist-batched#1', severity: 'INVESTIGATE', reason: 'hydrated from merged' }],
+      [{ id: 'specialist-batched#1', reader: 'specialist-batched', label: 'INVESTIGATE', raw: JSON.stringify({ category: 'security', path: 'src/sec.ts', line: 19 }) }],
+    )).toEqual([{ id: 'specialist-batched#1', locus: 'src/sec.ts:19' }]);
+    expect(withJudged(
+      [{ id: 'specialist-batched#2', severity: 'HIGH', reason: 'hydrated one_way' }],
+      [{ id: 'specialist-batched#2', reader: 'specialist-batched', label: 'HIGH', raw: JSON.stringify({ one_way: true, path: 'src/mig.ts', line: 4 }) }],
+    )).toEqual([{ id: 'specialist-batched#2', locus: 'src/mig.ts:4' }]);
+    // Unjudged merged.jsonl JSON finding with one_way:true still surfaces via ledgerBlockers
+    const unjudgedPass = mkPassDir('p1-unjudged-oneway');
+    const ujRow = { id: 'specialist-batched#1', reader: 'specialist-batched', label: 'HIGH', raw: JSON.stringify({ one_way: true, path: 'src/drop.ts', line: 11 }), output_sha256: 'u1' };
+    fs.writeFileSync(unjudgedPass.merged, JSON.stringify(ujRow) + '\n');
+    appendEvent(unjudgedPass.ledger, { event: 'output', reader: 'specialist-batched', sha256: 'u1', file: path.join(unjudgedPass.dir, 'o.txt'), merged: unjudgedPass.merged, ids: ['specialist-batched#1'], review: true });
+    expect(ledgerBlockers(unjudgedPass.ledger)).toEqual([{ id: 'specialist-batched#1', locus: 'src/drop.ts:11' }]);
+    // Positive controls: non-security below-floor rows (including FIXABLE and quiet verdict prose) and Blocks: no CRITICAL/severity_tier stay empty
     expect(withJudged([
       { id: 'outside-voice#1', severity: 'HIGH' },
       { id: 'outside-voice#2', severity: 'P1' },
       { id: 'outside-voice#3', severity: 'INVESTIGATE' },
-      { id: 'outside-voice#4', severity: 'INFORMATIONAL' },
+      { id: 'outside-voice#4', severity: 'FIXABLE' },
+      { id: 'outside-voice#5', severity: 'INFORMATIONAL' },
     ])).toEqual([]);
+    expect(withJudged(
+      [{ id: 'outside-voice#1', severity: 'FIXABLE' }],
+      [{ id: 'outside-voice#1', reader: 'outside-voice', label: 'FIXABLE', raw: 'There are three low-severity findings, all FIXABLE, and none blocks.' }],
+    )).toEqual([]);
     expect(withJudged(
       [{ id: 'outside-voice#1', severity: 'CRITICAL' }],
       [{ id: 'outside-voice#1', reader: 'outside-voice', label: 'CRITICAL', raw: '1. Minor note in a.ts:1. Severity: Critical. Blocks: no.' }],
+    )).toEqual([]);
+    expect(withJudged(
+      [{ id: 'outside-voice#2', severity: 'HIGH', severity_tier: 'CRITICAL' }],
+      [{ id: 'outside-voice#2', reader: 'outside-voice', label: 'CRITICAL', raw: '1. Minor note in a.ts:2. Severity: Critical. Blocks: no.' }],
+    )).toEqual([{ id: 'outside-voice#2', locus: 'a.ts:2' }]);
+    expect(withJudged(
+      [{ id: 'outside-voice#2', severity: 'HIGH', severity_tier: 'CRITICAL', blocking: false, action: 'noted' }],
+      [{ id: 'outside-voice#2', reader: 'outside-voice', label: 'CRITICAL', raw: '1. Minor note in a.ts:2. Severity: Critical. Blocks: no.' }],
     )).toEqual([]);
   });
 });
