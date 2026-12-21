@@ -15,7 +15,7 @@ export { ABORTABLE_START_SKILLS };
 export const ABORT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
 const STRICT_ABORT_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
-const PRE_DISPATCH_VOICE_EVENTS = new Set(['program', 'rendered', 'cancelled', 'blocked']);
+const PRE_DISPATCH_VOICE_EVENTS = new Set(['program']);
 const VOICE_LOG_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const REVIEW_LOG_CORE_SKILLS = new Set(['review', 'review-fix-check', 'ship-review']);
 const REVIEW_LOG_AUX_SHIP_SKILLS = new Set(['design-review-lite', 'review-late-defer', 'ship']);
@@ -269,7 +269,7 @@ function manifestHasZeroVoiceDispatch(mf: Record<string, unknown>, events: reado
       if (Boolean(x.quarantined) || Boolean(x.superseded_by) || Boolean(x.path) || Boolean(x.output) || Boolean(x.error) || Boolean(x.findings_sha256) || Boolean(x.retry_of) || Boolean(x.resume_attempts) || Boolean(x.fetch_audit) || (typeof x.attempt === 'number' && x.attempt > 1)) {
         return false;
       }
-      if (x.state !== 'planned' && x.state !== 'rendered') return false;
+      if (x.state !== 'planned') return false;
     } else if (x.stage === 'voices') {
       hasNonVoiceInVoicesStage = true;
     }
@@ -294,7 +294,6 @@ function manifestHasZeroVoiceDispatch(mf: Record<string, unknown>, events: reado
     if (!isVoiceEv) continue;
     const evName = typeof ev.event === 'string' ? ev.event : '';
     if (!PRE_DISPATCH_VOICE_EVENTS.has(evName)) return false;
-    if (evName === 'blocked' && ev.kind !== 'pre_dispatch_incompatible') return false;
   }
   return true;
 }
@@ -302,22 +301,60 @@ function manifestHasZeroVoiceDispatch(mf: Record<string, unknown>, events: reado
 function summarizeLedgerOutputs(events: readonly Record<string, unknown>[]) {
   const inFlightSent = new Set<string>();
   const latestOutput = new Map<string, { reviewFalse: boolean; unavailableOutside: boolean; atMs: number | null }>();
-  const preDispatchTerminal = new Set<string>();
   for (const ev of events) {
     const reader = typeof ev.reader === 'string' ? ev.reader.trim() : '';
     if (!reader) continue;
     const evName = typeof ev.event === 'string' ? ev.event : '';
     if (evName === 'sent') inFlightSent.add(reader);
     else if (TERMINAL_READER_EVENTS.has(evName)) inFlightSent.delete(reader);
-    if (evName === 'cancelled' || (evName === 'blocked' && ev.kind === 'pre_dispatch_incompatible')) {
-      preDispatchTerminal.add(reader);
-    }
+    if (evName === 'rendered' || evName === 'cancelled' || evName === 'quarantined' || evName === 'blocked') latestOutput.delete(reader);
     if (evName === 'output') {
       const unavail = isVerifiedUnavailableOutsideVoice(ev);
       latestOutput.set(reader, { reviewFalse: ev.review === false && !unavail, unavailableOutside: unavail, atMs: parseStrictAbortIsoMs(ev.at) });
     }
   }
-  return { inFlightSent, latestOutput, preDispatchTerminal };
+  return { inFlightSent, latestOutput };
+}
+
+function isReaderCollected(
+  x: Record<string, unknown>,
+  summary: ReturnType<typeof summarizeLedgerOutputs>,
+  lastJudgeIdx: number,
+): boolean {
+  const reader = typeof x.reader === 'string' ? x.reader.trim() : '';
+  const outInfo = reader ? summary.latestOutput.get(reader) : undefined;
+  if (outInfo?.reviewFalse) return false;
+  if (x.state === 'collected') return true;
+  if (lastJudgeIdx < 0 || !outInfo || outInfo.atMs === null) return false;
+  if (x.state === 'planned') return true;
+  if (x.state === 'failed') {
+    const stateMs = parseStrictAbortIsoMs(x.state_at);
+    return stateMs !== null && outInfo.atMs >= stateMs;
+  }
+  return false;
+}
+
+function allManifestLogStartsAccountedFor(
+  mf: Record<string, unknown>,
+  startsDir: string | undefined,
+  allowedUnconsumedVoices: number,
+): boolean {
+  if (!isPlainRecord(mf.log_starts)) return true;
+  const entries = Object.entries(mf.log_starts);
+  if (entries.length === 0) return true;
+  if (!startsDir) return false;
+  let remaining = allowedUnconsumedVoices;
+  for (const [k, v] of entries) {
+    if (typeof v !== 'string' || !ABORT_UUID_RE.test(v.trim())) return false;
+    if (!isTokenConsumedOnDisk(startsDir, v.trim())) {
+      if (isVoiceLogStartKey(k) && remaining > 0) {
+        remaining -= 1;
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
 }
 
 function countVoiceSlotRequirements(
@@ -360,13 +397,13 @@ function hasSeparateConsumedLogStarts(
   tokenLower: string,
   startsDir: string | undefined,
   keyMatches: (key: string) => boolean,
-  voiceReqs?: { total: number; unavailableOutside: number },
+  opts?: { minMatched?: number; allowedUnconsumedVoices?: number },
 ): boolean {
   if (!startsDir || !isPlainRecord(mf.log_starts)) return false;
   const entries = Object.entries(mf.log_starts);
   if (entries.length === 0) return false;
   const matchedTokens = new Set<string>();
-  let allowedUnconsumed = voiceReqs?.unavailableOutside ?? 0;
+  let allowedUnconsumed = opts?.allowedUnconsumedVoices ?? 0;
   for (const [k, v] of entries) {
     if (typeof v !== 'string' || !ABORT_UUID_RE.test(v.trim())) return false;
     const tok = v.trim();
@@ -374,7 +411,7 @@ function hasSeparateConsumedLogStarts(
     if (tokLower === tokenLower) return false;
     const consumed = isTokenConsumedOnDisk(startsDir, tok);
     if (!consumed) {
-      if (voiceReqs && isVoiceLogStartKey(k) && allowedUnconsumed > 0) {
+      if (isVoiceLogStartKey(k) && allowedUnconsumed > 0) {
         allowedUnconsumed -= 1;
         continue;
       }
@@ -382,8 +419,7 @@ function hasSeparateConsumedLogStarts(
     }
     if (keyMatches(k)) matchedTokens.add(tokLower);
   }
-  const needed = voiceReqs ? Math.max(1, voiceReqs.total - voiceReqs.unavailableOutside) : 1;
-  return matchedTokens.size >= needed;
+  return matchedTokens.size >= (opts?.minMatched ?? 1);
 }
 
 function hasOpenSweep(sweeps: unknown): boolean {
@@ -474,18 +510,10 @@ function isManifestClosedAndQuiescent(
   if (!opts?.allowRetiredFailed) {
     for (const x of mf.readers as unknown[]) {
       if (!isPlainRecord(x) || x.quarantined || x.superseded_by) continue;
-      const reader = typeof x.reader === 'string' ? x.reader.trim() : '';
-      const outInfo = reader ? summary.latestOutput.get(reader) : undefined;
-      if (outInfo?.reviewFalse) return false;
+      if (isReaderCollected(x, summary, lastPassingJudgeIdx)) continue;
       const stageLaunched = typeof x.stage === 'string' && launchedStages.has(x.stage);
-      if (x.state === 'planned' && (stageLaunched || Boolean(x.retry_of) || (typeof x.attempt === 'number' && x.attempt > 1))) return false;
-      if (x.state === 'rendered' && (stageLaunched || !reader || !summary.preDispatchTerminal.has(reader))) return false;
-      if (x.state === 'failed') {
-        const stateMs = parseStrictAbortIsoMs(x.state_at);
-        const recoveredOutput = lastPassingJudgeIdx >= 0 && outInfo && !outInfo.reviewFalse
-          && (stateMs === null || (outInfo.atMs !== null && outInfo.atMs >= stateMs));
-        if (!recoveredOutput) return false;
-      }
+      if (x.state === 'planned' && !stageLaunched && !x.retry_of && !(typeof x.attempt === 'number' && x.attempt > 1)) continue;
+      return false;
     }
   }
   if (lastPassingJudgeIdx >= 0) {
@@ -524,17 +552,19 @@ function supersededAttemptIsSeparateClosed(
   const saZeroVoices = manifestHasZeroVoiceDispatch(mf, led.events);
   if (opts.tokenSkill === 'adversarial-review' && !opts.isPriorHead && !saZeroVoices) return false;
   if (!isManifestClosedAndQuiescent(mf, led.events, lastPassingJudgeIndex(led.events), summary, { allowRetiredFailed: true })) return false;
+  const voiceReqs = countVoiceSlotRequirements(mf, summary.latestOutput);
+  const allowedUnconsumedVoices = saZeroVoices ? 0 : voiceReqs.unavailableOutside;
   const saStrictlyPrior = (() => {
     if (opts.tokenStartedMs === null || led.events.length === 0) return false;
+    if (!allManifestLogStartsAccountedFor(mf, opts.startsDir, allowedUnconsumedVoices)) return false;
     const saAtMs = parseStrictAbortIsoMs(sa.at);
     if (saAtMs === null || saAtMs >= opts.tokenStartedMs) return false;
     if (!checkManifestSweepsBefore(mf.sweeps, opts.tokenStartedMs) || !checkManifestReadersBefore(mf.readers as unknown[], opts.tokenStartedMs)) return false;
     return led.events.every(ev => { const ms = parseStrictAbortIsoMs(ev.at); return ms !== null && ms < opts.tokenStartedMs!; });
   })();
   if (saStrictlyPrior) return true;
-  const voiceReqs = countVoiceSlotRequirements(mf, summary.latestOutput);
-  const voicesOwned = saZeroVoices || hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, isVoiceLogStartKey, voiceReqs);
-  const nonVoiceOwned = mf.voices_only === true || hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, k => !isVoiceLogStartKey(k));
+  const voicesOwned = saZeroVoices || hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, isVoiceLogStartKey, { minMatched: Math.max(1, voiceReqs.total - voiceReqs.unavailableOutside), allowedUnconsumedVoices });
+  const nonVoiceOwned = mf.voices_only === true || hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, k => !isVoiceLogStartKey(k), { allowedUnconsumedVoices });
   return voicesOwned && nonVoiceOwned;
 }
 
@@ -599,8 +629,11 @@ export function isSeparateClosedDispatchRoundForAbort(
   const finalized = (r.status === 'clean' || r.status === 'issues_found') && typeof r.completed_at === 'string' && r.completed_at.trim().length > 0;
   const zeroVoices = manifestHasZeroVoiceDispatch(mf, led.events);
 
+  const voiceReqs = countVoiceSlotRequirements(mf, summary.latestOutput);
+  const allowedUnconsumedVoices = zeroVoices ? 0 : voiceReqs.unavailableOutside;
   const strictlyPrior = (() => {
     if (opts.tokenStartedMs === null || lastJudgeIdx < 0) return false;
+    if (!allManifestLogStartsAccountedFor(mf, opts.startsDir, allowedUnconsumedVoices)) return false;
     const rStartMs = parseStrictAbortIsoMs(r.started_at);
     if (rStartMs === null || rStartMs >= opts.tokenStartedMs) return false;
     if (r.completed_at !== undefined && r.completed_at !== null) {
@@ -612,12 +645,12 @@ export function isSeparateClosedDispatchRoundForAbort(
     return checkManifestSweepsBefore(mf.sweeps, opts.tokenStartedMs) && checkManifestReadersBefore(mf.readers as unknown[], opts.tokenStartedMs);
   })();
 
-  const voiceReqs = countVoiceSlotRequirements(mf, summary.latestOutput);
-  const nonVoiceClosed = mf.voices_only !== true && (lastJudgeIdx >= 0 || (finalized && nonVoiceReaders.length > 0 && nonVoiceReaders.every(x => x.state === 'collected')));
-  const nonVoiceOwned = mf.voices_only !== true && (hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, k => !isVoiceLogStartKey(k)) || strictlyPrior);
-  const voicesAllDone = voiceReaders.length > 0 && voiceReaders.every(x => x.state === 'collected' || (lastJudgeIdx >= 0 && x.state === 'failed'));
-  const voicesClosed = !zeroVoices && voicesAllDone && (lastJudgeIdx >= 0 || finalized);
-  const voicesOwned = !zeroVoices && (hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, isVoiceLogStartKey, voiceReqs) || strictlyPrior);
+  const nonVoiceAllCollected = nonVoiceReaders.length > 0 && nonVoiceReaders.every(x => isReaderCollected(x, summary, lastJudgeIdx));
+  const nonVoiceClosed = mf.voices_only !== true && nonVoiceAllCollected && (lastJudgeIdx >= 0 || finalized);
+  const nonVoiceOwned = mf.voices_only !== true && (hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, k => !isVoiceLogStartKey(k), { allowedUnconsumedVoices }) || strictlyPrior);
+  const voicesAllCollected = voiceReaders.length > 0 && voiceReaders.every(x => isReaderCollected(x, summary, lastJudgeIdx));
+  const voicesClosed = !zeroVoices && voicesAllCollected && (lastJudgeIdx >= 0 || finalized);
+  const voicesOwned = !zeroVoices && (hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, isVoiceLogStartKey, { minMatched: Math.max(1, voiceReqs.total - voiceReqs.unavailableOutside), allowedUnconsumedVoices }) || strictlyPrior);
 
   let closedReview = false;
   let closedVoices = false;
@@ -667,11 +700,13 @@ export function isSeparateClosedVoiceSlotForAbort(
   const voiceReaders = (mf.readers as unknown[]).filter(
     (x): x is Record<string, unknown> => isPlainRecord(x) && !x.quarantined && !x.superseded_by && isStep11VoiceReader(x),
   );
-  const allCollected = voiceReaders.length > 0 && voiceReaders.every(x => x.state === 'collected');
-  if (lastJudgeIdx < 0 && !allCollected) return { ok: false, strictlyPrior: false };
+  const allCollected = voiceReaders.length > 0 && voiceReaders.every(x => isReaderCollected(x, summary, lastJudgeIdx));
+  if (!allCollected) return { ok: false, strictlyPrior: false };
   if (!isManifestClosedAndQuiescent(mf, led.events, lastJudgeIdx, summary)) return { ok: false, strictlyPrior: false };
+  const voiceReqs = countVoiceSlotRequirements(mf, summary.latestOutput);
   const strictlyPrior = (() => {
     if (opts.tokenStartedMs === null) return false;
+    if (!allManifestLogStartsAccountedFor(mf, opts.startsDir, voiceReqs.unavailableOutside)) return false;
     const vStartMs = parseStrictAbortIsoMs(v.started_at);
     if (vStartMs === null || vStartMs >= opts.tokenStartedMs) return false;
     if (lastJudgeIdx < 0 && !voiceReaders.every(x => { const ms = parseStrictAbortIsoMs(x.state_at); return ms !== null && ms < opts.tokenStartedMs!; })) return false;
@@ -679,8 +714,7 @@ export function isSeparateClosedVoiceSlotForAbort(
     if (!led.events.every(ev => { const ms = parseStrictAbortIsoMs(ev.at); return ms !== null && ms < opts.tokenStartedMs!; })) return false;
     return checkManifestSweepsBefore(mf.sweeps, opts.tokenStartedMs) && checkManifestReadersBefore(mf.readers as unknown[], opts.tokenStartedMs);
   })();
-  const voiceReqs = countVoiceSlotRequirements(mf, summary.latestOutput);
-  if (hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, isVoiceLogStartKey, voiceReqs)) {
+  if (hasSeparateConsumedLogStarts(mf, opts.tokenLower, opts.startsDir, isVoiceLogStartKey, { minMatched: Math.max(1, voiceReqs.total - voiceReqs.unavailableOutside), allowedUnconsumedVoices: voiceReqs.unavailableOutside })) {
     return { ok: true, strictlyPrior };
   }
   return strictlyPrior ? { ok: true, strictlyPrior: true } : { ok: false, strictlyPrior: false };

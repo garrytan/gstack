@@ -2548,4 +2548,306 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       expect(rows2.some((r: any) => r.aborted_token === stTok && r.tool_channel !== 'lab')).toBe(true);
     }
   }, 45_000);
+
+  test('25. Pass-3 subtraction regressions: incomplete judged rounds, re-rendered voice briefs, failed readers, combined unavailable outside-voice, voice_slot tree check, and post-merge superseded-ancestor adversarial-review abort', () => {
+    const revTok = '11111111-5555-4555-8555-111111111111';
+    const vTok1 = '22222222-5555-4555-8555-222222222222';
+
+    // (1) Incomplete judged rounds & voice_slots MUST fail closed even when review-ledger.jsonl has judge(ok:true)
+    {
+      const f = makeFixture('feat/p3-incomplete-judged', 'empty');
+      const tok = f.startToken('adversarial-review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T18:00:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+
+      // (1a) specialist-batched=collected + red-team=planned + judge(ok:true)
+      const plannedRtDir = makePassDir(
+        f.root, 'p3-planned-rt',
+        {
+          pass: 'p-rt-planned', bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': revTok },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'planned' },
+          ],
+        },
+        [{ event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+      );
+      f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z', rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p-rt-planned', out: plannedRtDir, ledger: path.join(plannedRtDir, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:41:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] }], stops: [] });
+      expect(abortZeroReaderReviewStart(f.repo, f.env, { token: tok }).ok).toBe(false);
+
+      // (1b) specialist-batched=collected + red-team=rendered/cancelled + judge(ok:true)
+      const cancelledRtDir = makePassDir(
+        f.root, 'p3-cancelled-rt',
+        {
+          pass: 'p-rt-cancelled', bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': revTok },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'red-team', role: 'red-team', stage: 'red-team', state: 'rendered' },
+          ],
+        },
+        [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'rendered', reader: 'red-team', at: '2026-12-21T17:40:10.000Z' },
+          { event: 'cancelled', reader: 'red-team', at: '2026-12-21T17:40:20.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' },
+        ],
+      );
+      f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z', rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p-rt-cancelled', out: cancelledRtDir, ledger: path.join(cancelledRtDir, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:41:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] }], stops: [] });
+      expect(abortZeroReaderReviewStart(f.repo, f.env, { token: tok }).ok).toBe(false);
+
+      // (1c) voice_slot with adversarial-native=rendered/cancelled + outside-voice=planned + judge(ok:true) on prior HEAD
+      const vSlotIncompleteDir = makePassDir(
+        f.root, 'p3-vslot-inc',
+        {
+          pass: 'p-v-inc', voices_only: true, bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'voices:adversarial-review': vTok1 },
+          readers: [
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'rendered' },
+            { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'planned' },
+          ],
+        },
+        [
+          { event: 'rendered', reader: 'adversarial-native', at: '2026-12-21T17:40:10.000Z' },
+          { event: 'cancelled', reader: 'adversarial-native', at: '2026-12-21T17:40:20.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' },
+        ],
+      );
+      f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z', rounds: [], voice_slots: [{ head: f.c3.head, tree: f.c3.tree, out: vSlotIncompleteDir, started_at: '2026-12-21T17:40:00.000Z' }], stops: [] });
+      f.commit(4, 'descendant');
+      expect(abortZeroReaderReviewStart(f.repo, f.env, { token: tok }).ok).toBe(false);
+    }
+
+    // (2) Cancelled-then-re-rendered voice reader (rendered -> cancelled -> rendered -> judge) MUST refuse same-HEAD adversarial-review abort
+    {
+      const f = makeFixture('feat/p3-rerendered-voice', 'empty');
+      const tok = f.startToken('adversarial-review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T18:00:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+
+      const rerenderDir = makePassDir(
+        f.root, 'p3-rerender-v',
+        {
+          pass: 'p-rr', bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': revTok },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'rendered' },
+          ],
+        },
+        [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'rendered', reader: 'adversarial-native', at: '2026-12-21T17:40:10.000Z' },
+          { event: 'cancelled', reader: 'adversarial-native', at: '2026-12-21T17:40:20.000Z' },
+          { event: 'rendered', reader: 'adversarial-native', at: '2026-12-21T17:40:30.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' },
+        ],
+      );
+      f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z', rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p-rr', out: rerenderDir, ledger: path.join(rerenderDir, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:41:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] }], stops: [] });
+      expect(abortZeroReaderReviewStart(f.repo, f.env, { token: tok }).ok).toBe(false);
+    }
+
+    // (3) Closed combined Step 9 + Step 11 manifest with --unavailable outside-voice (unconsumed voices:adversarial-review#2)
+    //     recovers cleanly even when orphan token started before Step 11 completed (strictlyPrior=false),
+    //     while an unconsumed pass:review token still refuses fail-closed.
+    {
+      const f = makeFixture('feat/p3-combined-unavail-ov', 'empty');
+      const unconsumedVoice2 = f.startToken('adversarial-review');
+      const orphanTok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${orphanTok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T17:42:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+
+      const combDir = makePassDir(
+        f.root, 'p3-comb-unavail',
+        {
+          pass: 'p-cu', bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': revTok, 'voices:adversarial-review': vTok1, 'voices:adversarial-review#2': unconsumedVoice2 },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:43:00.000Z' },
+            { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:44:00.000Z' },
+          ],
+        },
+        [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'output', reader: 'adversarial-native', at: '2026-12-21T17:43:00.000Z' },
+          { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timed out', at: '2026-12-21T17:44:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:45:00.000Z' },
+        ],
+      );
+      f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:45:00.000Z', rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p-cu', out: combDir, ledger: path.join(combDir, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:45:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] }], stops: [] });
+      f.commit(4, 'descendant');
+      const ab = abortZeroReaderReviewStart(f.repo, f.env, { token: orphanTok });
+      expect(ab.ok, ab.error).toBe(true);
+
+      // Negative control: unconsumed pass:review token MUST still refuse even when outside-voice is unavailable
+      const fBad = makeFixture('feat/p3-comb-unconsumed-rev', 'empty');
+      const unconsumedRev = fBad.startToken('review');
+      const unconsumedVoice2b = fBad.startToken('adversarial-review');
+      const orphanTok2 = fBad.startToken('review');
+      const combBadDir = makePassDir(
+        fBad.root, 'p3-comb-bad-rev',
+        {
+          pass: 'p-cu-bad', bound_head: fBad.c3.head, bound_tree: fBad.c3.tree,
+          log_starts: { 'pass:review': unconsumedRev, 'voices:adversarial-review': vTok1, 'voices:adversarial-review#2': unconsumedVoice2b },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:43:00.000Z' },
+            { reader: 'outside-voice', role: 'outside-voice', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:44:00.000Z' },
+          ],
+        },
+        [
+          { event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' },
+          { event: 'output', reader: 'adversarial-native', at: '2026-12-21T17:43:00.000Z' },
+          { event: 'output', reader: 'outside-voice', review: false, unavailable: 'timed out', at: '2026-12-21T17:44:00.000Z' },
+          { event: 'judge', ok: true, at: '2026-12-21T17:45:00.000Z' },
+        ],
+      );
+      fBad.writeLedger({ v: 1, branch: fBad.branch, slug: fBad.slug, updated_at: '2026-12-21T17:45:00.000Z', rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p-cu-bad', out: combBadDir, ledger: path.join(combBadDir, 'review-ledger.jsonl'), head: fBad.c3.head, tree: fBad.c3.tree, wtree: fBad.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:45:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] }], stops: [] });
+      fBad.commit(4, 'descendant');
+      expect(abortZeroReaderReviewStart(fBad.repo, fBad.env, { token: orphanTok2 }).ok).toBe(false);
+    }
+
+    // (4) Active manifest reader in state="failed" with missing/malformed state_at, pre-failure output, or missing output.at MUST refuse fail-closed
+    {
+      const f = makeFixture('feat/p3-failed-reader', 'empty');
+      const tok = f.startToken('adversarial-review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T18:00:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+
+      const failCases: Array<{ name: string; reader: Record<string, unknown>; ev: Record<string, unknown>[] }> = [
+        {
+          name: 'missing-state-at',
+          reader: { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed' },
+          ev: [{ event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+        },
+        {
+          name: 'malformed-state-at',
+          reader: { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed', state_at: 'not-an-iso-ts' },
+          ev: [{ event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+        },
+        {
+          name: 'pre-failure-output',
+          reader: { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed', state_at: '2026-12-21T17:40:30.000Z' },
+          ev: [{ event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+        },
+        {
+          name: 'missing-output-at',
+          reader: { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'failed', state_at: '2026-12-21T17:39:00.000Z' },
+          ev: [{ event: 'output', reader: 'specialist-batched' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+        },
+      ];
+      for (const fc of failCases) {
+        const failDir = makePassDir(
+          f.root, `p3-failed-${fc.name}`,
+          { pass: 'p-fail', bound_head: f.c3.head, bound_tree: f.c3.tree, log_starts: { 'pass:review': revTok }, readers: [fc.reader] },
+          fc.ev,
+        );
+        f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z', rounds: [{ id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p-fail', out: failDir, ledger: path.join(failDir, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:41:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] }], stops: [] });
+        expect(abortZeroReaderReviewStart(f.repo, f.env, { token: tok }).ok, fc.name).toBe(false);
+      }
+    }
+
+    // (5) voice_slot with matching v.head and missing or mismatched v.tree MUST refuse fail-closed (even when manifest omits bound_tree)
+    {
+      const f = makeFixture('feat/p3-vslot-tree', 'empty');
+      const tok = f.startToken('review');
+      const sf = path.join(f.startsDir, `${tok}.json`);
+      const sd = JSON.parse(fs.readFileSync(sf, 'utf8'));
+      sd.started_at = '2026-12-21T18:00:00.000Z';
+      fs.writeFileSync(sf, JSON.stringify(sd));
+
+      const vDir = makePassDir(
+        f.root, 'p3-vslot-nobound',
+        {
+          pass: 'p-vn', voices_only: true,
+          log_starts: { 'voices:adversarial-review': vTok1 },
+          readers: [{ reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' }],
+        },
+        [{ event: 'output', reader: 'adversarial-native', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+      );
+      f.commit(4, 'descendant');
+      for (const badSlot of [
+        { head: f.c3.head, tree: f.c1.tree, out: vDir, started_at: '2026-12-21T17:39:00.000Z' },
+        { head: f.c3.head, out: vDir, started_at: '2026-12-21T17:39:00.000Z' },
+      ]) {
+        f.writeLedger({ v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z', rounds: [], voice_slots: [badSlot], stops: [] });
+        expect(abortZeroReaderReviewStart(f.repo, f.env, { token: tok }).ok).toBe(false);
+      }
+    }
+
+    // (6) Superseded-ancestor zero-reader adversarial-review start token at H_old recovers cleanly after real merge of main advances branch to H_new
+    {
+      const f = makeFixture('feat/p3-merge-main-adv', 'two-clean');
+      const pOldDir = makePassDir(
+        f.root, 'p3-old-step9',
+        {
+          pass: 'p-old', bound_head: f.c3.head, bound_tree: f.c3.tree,
+          log_starts: { 'pass:review': revTok },
+          sweeps: { specialists: { attempt: 1, start: { at: '2026-12-21T17:35:30.000Z' }, end: { at: '2026-12-21T17:40:30.000Z', verdict: 'clean', found: [] } } },
+          readers: [
+            { reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', state_at: '2026-12-21T17:40:00.000Z' },
+            { reader: 'adversarial-native', role: 'adversarial-native', stage: 'voices', state: 'planned' },
+          ],
+        },
+        [{ event: 'output', reader: 'specialist-batched', at: '2026-12-21T17:40:00.000Z' }, { event: 'judge', ok: true, at: '2026-12-21T17:41:00.000Z' }],
+      );
+      f.writeLedger({
+        v: 1, branch: f.branch, slug: f.slug, updated_at: '2026-12-21T17:41:00.000Z',
+        rounds: [
+          { id: 'r1', round_kind: 'full', source: 'dispatch', pass_id: 'p1', head: f.c1.head, tree: f.c1.tree, wtree: f.c1.tree, started_at: '2026-12-21T17:00:00.000Z', completed_at: '2026-12-21T17:05:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+          { id: 'r2', round_kind: 'full', source: 'dispatch', pass_id: 'p-old', out: pOldDir, ledger: path.join(pOldDir, 'review-ledger.jsonl'), head: f.c3.head, tree: f.c3.tree, wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z', completed_at: '2026-12-21T17:41:00.000Z', status: 'clean', blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      });
+      fs.writeFileSync(f.reviewLog, JSON.stringify({
+        skill: 'review', via: 'ship', pass: 2, status: 'clean', completed: true, converged: true,
+        timestamp: '2026-12-21T17:41:00.000Z', commit: f.c3.head.slice(0, 7), commit_full: f.c3.head, tree: f.c3.tree,
+        review_binding: { state: 'verified', start_wtree: f.c3.tree, end_wtree: f.c3.tree, started_at: '2026-12-21T17:35:00.000Z' },
+      }) + '\n');
+
+      // Record zero-reader adversarial-review start token at H_old (f.c3.head)
+      const advOldTok = f.startToken('adversarial-review');
+      const advSf = path.join(f.startsDir, `${advOldTok}.json`);
+      const advSd = JSON.parse(fs.readFileSync(advSf, 'utf8'));
+      advSd.started_at = '2026-12-21T17:42:00.000Z';
+      fs.writeFileSync(advSf, JSON.stringify(advSd));
+
+      // Advance main with a new commit and merge main into the feature branch -> descendant merge commit H_new
+      f.git(['checkout', '-q', 'main']);
+      fs.writeFileSync(path.join(f.repo, 'base-update.ts'), 'export const base = 1;\n');
+      f.git(['add', 'base-update.ts']);
+      f.git(['commit', '-q', '-m', 'main base update']);
+      f.git(['checkout', '-q', f.branch]);
+      f.git(['merge', '-q', '--no-ff', 'main', '-m', 'merge main into feature']);
+      const hNew = f.git(['rev-parse', 'HEAD']).toLowerCase();
+      expect(hNew).not.toBe(f.c3.head);
+
+      // Authorize single-use exact-head read_only_review on H_new
+      const auth = f.runBin(APPROVALS, ['add', '--ask', `read_only ${hNew}`, '--scope', `read_only_review ${hNew}`, '--words', `Approved read-only at ${hNew}`, '--by', 'Maintainer']);
+      expect(auth.code, auth.err).toBe(0);
+
+      // Dead ancestor adversarial-review start token is filtered out and does NOT deadlock H_new
+      expect(readBranchRoundSummary(f.repo, f.env)?.unconsumed_starts).toEqual([]);
+      const gate = evaluateDispatchGate(f.repo, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, pass: 2, last: 'full' });
+      expect(gate?.allowed).toBe(true);
+      expect(gate?.mode).toBe('read-only-verify');
+
+      // Explicit --abort-start at H_new aborts the H_old adversarial-review token cleanly with durable audit row
+      const ab = f.runBin(REVIEW_LOG, ['--abort-start', advOldTok, '--reason', 'superseded ancestor adversarial-review after base merge']);
+      expect(ab.code, ab.err).toBe(0);
+      expect(ab.out).toContain(`REVIEW_START_ABORTED: token=${advOldTok} skill=adversarial-review`);
+      expect(ab.out).toContain(`aborted_head=${f.c3.head.slice(0, 12)}`);
+      expect(fs.existsSync(advSf)).toBe(false);
+    }
+  }, 45_000);
 });

@@ -4190,6 +4190,9 @@ function verifyLedgerZeroReadersForAbort(
       const headMatch = classifyRecordHeadMatch(v.head, v.tree, rev);
       if (headMatch === 'corrupt') return { ok: false, reason: 'corrupt voice_slot head/tree in branch round ledger' };
       if (headMatch === 'match') {
+        if (typeof v.tree !== 'string' || v.tree.trim().toLowerCase() !== rev.tree) {
+          return { ok: false, reason: `corrupt voice_slot tree mismatch on HEAD ${rev.head.slice(0, 12)}` };
+        }
         const vSep = isSeparateClosedVoiceSlotForAbort(v, closedOpts);
         if (vSep.ok) {
           closedCoverage.closedVoiceRoundOnRev = true;
