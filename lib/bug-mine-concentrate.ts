@@ -101,6 +101,7 @@ export interface ConcentrationAnalysis {
 export interface ConcentrationOptions {
   limit?: number;
   fileLocMap?: ReadonlyMap<string, number>;
+  derivedFiles?: ReadonlySet<string>;
   shallow?: { isShallow: boolean; cutsIntoWindow: boolean; reason?: string | null };
   minCommits?: number;
   minClusterIncidents?: number;
@@ -150,12 +151,16 @@ function shareStrongSubjectOverlap(a: Set<string>, b: Set<string>): boolean {
   return inter >= 3 || (inter >= 2 && inter / (a.size + b.size - inter) >= 0.35);
 }
 
-export function dedupeDefectIncidents(commits: readonly RawCommit[]): DedupeResult {
+export function dedupeDefectIncidents(
+  commits: readonly RawCommit[],
+  derivedFiles?: ReadonlySet<string>,
+): DedupeResult {
+  const isEligible = (p: string) => isConcentrationProdFile(p) && !derivedFiles?.has(p);
   const items = commits
     .filter((c) => !c.isMerge && !MERGE_SUBJECT_RE.test(c.subject.trim()) && classifyCommitIntent(c.subject, c.body).isDefectFix)
     .map((c) => ({
       commit: c,
-      prodFiles: [...new Set(c.files.map((f) => normalizePosixPath(f.path)).filter(isConcentrationProdFile))],
+      prodFiles: [...new Set(c.files.map((f) => normalizePosixPath(f.path)).filter(isEligible))],
       ts: Number.isFinite(Date.parse(c.date)) ? Date.parse(c.date) : 0,
       issueRefs: extractSharedIssueRefs(c.subject, c.body),
       revertShas: [...c.body.matchAll(/\bthis reverts commit ([0-9a-f]{7,64})\b/gi)].map((m) => m[1]!.toLowerCase()),
@@ -286,7 +291,8 @@ export function analyzeDefectConcentrations(
   const minCommits = options.minCommits ?? MIN_CONCENTRATION_COMMITS;
   const minClusterIncidents = options.minClusterIncidents ?? MIN_CLUSTER_INCIDENTS;
   const intentSummary = summarizeCommitIntents(commits);
-  const dedupe = dedupeDefectIncidents(commits);
+  const derivedFiles = options.derivedFiles;
+  const dedupe = dedupeDefectIncidents(commits, derivedFiles);
 
   const fileTouches = new Map<string, number>();
   const fileDefects = new Map<string, number>();
@@ -304,7 +310,7 @@ export function analyzeDefectConcentrations(
     const modSet = new Set<string>();
     for (const f of c.files) {
       const norm = normalizePosixPath(f.path);
-      if (!isConcentrationProdFile(norm)) { excludedNoiseTouches += 1; continue; }
+      if (!isConcentrationProdFile(norm) || derivedFiles?.has(norm)) { excludedNoiseTouches += 1; continue; }
       prodSet.add(norm);
       modSet.add(parentModule(norm));
     }

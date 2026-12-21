@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from './spawn-sync';
 import {
+  hasGeneratedFileHeader,
   isConcentrationProdFile,
   normalizePosixPath,
   rankBugCommits,
@@ -399,7 +400,11 @@ function countBufferLines(buf: Buffer, start: number, len: number): number {
   return lines;
 }
 
-function measureProdFileLocs(repoRoot: string, ref: string, commits: readonly RawCommit[]): Map<string, number> {
+function inspectProdFileBlobs(
+  repoRoot: string,
+  ref: string,
+  commits: readonly RawCommit[],
+): { fileLocMap: Map<string, number>; derivedFiles: Set<string> } {
   const uniqueFiles = new Set<string>();
   for (const c of commits) {
     if (c.isMerge) continue;
@@ -408,11 +413,12 @@ function measureProdFileLocs(repoRoot: string, ref: string, commits: readonly Ra
       if (isConcentrationProdFile(norm)) uniqueFiles.add(norm);
     }
   }
-  const map = new Map<string, number>();
-  if (uniqueFiles.size === 0) return map;
+  const fileLocMap = new Map<string, number>();
+  const derivedFiles = new Set<string>();
+  if (uniqueFiles.size === 0) return { fileLocMap, derivedFiles };
 
   const tree = runGit(repoRoot, ['ls-tree', '-r', '-z', '-l', ref]);
-  if (!tree.ok || !tree.stdout) return map;
+  if (!tree.ok || !tree.stdout) return { fileLocMap, derivedFiles };
 
   const blobs: Array<{ path: string; oid: string; size: number }> = [];
   for (const rec of tree.stdout.split('\0')) {
@@ -425,7 +431,7 @@ function measureProdFileLocs(repoRoot: string, ref: string, commits: readonly Ra
     if (meta.length < 4 || meta[1] !== 'blob' || (meta[0] !== '100644' && meta[0] !== '100755')) continue;
     const size = Number(meta[3]);
     if (!Number.isFinite(size) || size < 0 || size > 4 * 1024 * 1024) continue;
-    if (size === 0) map.set(norm, 0);
+    if (size === 0) fileLocMap.set(norm, 0);
     else blobs.push({ path: norm, oid: meta[2]!, size });
   }
 
@@ -451,11 +457,14 @@ function measureProdFileLocs(repoRoot: string, ref: string, commits: readonly Ra
       if (header.endsWith(' missing')) continue;
       const byteLen = Number(header.slice(header.lastIndexOf(' ') + 1));
       if (!Number.isFinite(byteLen) || byteLen < 0 || pos + byteLen > buf.length) break;
-      map.set(item.path, countBufferLines(buf, pos, byteLen));
+      const isTemplateSource = /\.(?:tmpl|template|hbs|ejs|mustache|jinja2?|j2)$/i.test(item.path);
+      const prefix = buf.subarray(pos, pos + Math.min(byteLen, 1024)).toString('utf8');
+      if (!isTemplateSource && hasGeneratedFileHeader(prefix)) derivedFiles.add(item.path);
+      else fileLocMap.set(item.path, countBufferLines(buf, pos, byteLen));
       pos += byteLen + 1;
     }
   }
-  return map;
+  return { fileLocMap, derivedFiles };
 }
 
 export interface ConcentrateOptions {
@@ -536,9 +545,11 @@ export function concentrateBugHistory(options: ConcentrateOptions): ConcentrateR
 
   const rawCommits = parseGitLogNumstatZ(logRun.stdout, true);
   const shallow = readShallowHistoryState(repoRoot, ref, windowSinceEpoch);
+  const { fileLocMap, derivedFiles } = inspectProdFileBlobs(repoRoot, ref, rawCommits);
   const analysis = analyzeDefectConcentrations(rawCommits, {
     limit,
-    fileLocMap: measureProdFileLocs(repoRoot, ref, rawCommits),
+    fileLocMap,
+    derivedFiles,
     shallow,
     minCommits: options.minCommits,
     minClusterIncidents: options.minClusterIncidents,
