@@ -217,9 +217,9 @@ describe('loop summary', () => {
   test('counts this invocation\'s passes and unique blocking, deferred, noted and fixed findings', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [
-        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', blocking: false, action: 'noted' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', review_scope: 'frozen', findings: [
-        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', blocking: false, action: 'noted' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
       { skill: 'adversarial-review', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true }] },
@@ -229,6 +229,10 @@ describe('loop summary', () => {
     expect(reviewLoopLine(s)).toBe('REVIEW_LOOP: passes=2 blocking_found=2 deferred=1 noted=1 fixed=1 scope=frozen');
     // Without verified outsideDiff, a deferred blocking finding stays open
     expect(summarizeReviewLoop(rows, '2026-10-26T09:30:00Z').open).toEqual(['b:1:y']);
+    // Unauthorized unrated action:noted (omitting severity and blocking:false) fails closed as blocking and open
+    const unauthNoted = summarizeReviewLoop([{ skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [{ fingerprint: 'c:1:z', action: 'noted' }] }], '2026-10-26T09:30:00Z');
+    expect(unauthNoted.blocking_found).toBe(1);
+    expect(unauthNoted.open).toEqual(['c:1:z']);
   });
 
   // A pass logged without the template's timestamp (the logger stamps review_binding.started_at, never
@@ -236,11 +240,11 @@ describe('loop summary', () => {
   test('a row dates from the logger\'s binding start before the writer\'s timestamp; a row with neither is not counted', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', review_scope: 'frozen', findings: [{ fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }] },
-      { skill: 'review', via: 'ship', review_scope: 'frozen', review_binding: { state: 'changed', started_at: '2026-10-26T10:30:00.000Z' }, findings: [{ fingerprint: 'c:1:z', action: 'noted' }] },
+      { skill: 'review', via: 'ship', review_scope: 'frozen', review_binding: { state: 'changed', started_at: '2026-10-26T10:30:00.000Z' }, findings: [{ fingerprint: 'c:1:z', blocking: false, action: 'noted' }] },
       // A writer-typed date-only timestamp parses as midnight, before --since; the logger's start keeps the pass.
-      { skill: 'review', via: 'ship', timestamp: '2026-10-26', review_binding: { state: 'verified', started_at: '2026-10-26T10:45:00.000Z' }, findings: [{ fingerprint: 'd:1:w', action: 'noted' }] },
-      { skill: 'review', via: 'ship', review_binding: { state: 'changed', started_at: '2026-10-26T09:00:00.000Z' }, findings: [{ fingerprint: 'old:1:q', action: 'noted' }] },
-      { skill: 'review', via: 'ship', findings: [{ fingerprint: 'undated:1:q', action: 'noted' }] },
+      { skill: 'review', via: 'ship', timestamp: '2026-10-26', review_binding: { state: 'verified', started_at: '2026-10-26T10:45:00.000Z' }, findings: [{ fingerprint: 'd:1:w', blocking: false, action: 'noted' }] },
+      { skill: 'review', via: 'ship', review_binding: { state: 'changed', started_at: '2026-10-26T09:00:00.000Z' }, findings: [{ fingerprint: 'old:1:q', blocking: false, action: 'noted' }] },
+      { skill: 'review', via: 'ship', findings: [{ fingerprint: 'undated:1:q', blocking: false, action: 'noted' }] },
     ];
     expect(summarizeReviewLoop(rows, '2026-10-26T09:30:00Z')).toEqual({ passes: 3, blocking_found: 1, deferred: 0, noted: 2, fixed: 1, scope: 'frozen', rounds: 3,
       unbound: ['row review pass=?: no start token and no readable timestamp, so it cannot be placed in this run'] });
@@ -392,10 +396,10 @@ describe('gstack-review-scope (bin)', () => {
     const rows = [
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T09:00:00Z', status: 'clean', review_scope: 'frozen', findings: [{ fingerprint: 'old:1:q', blocking: true, action: 'fixed' }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:00:00Z', status: 'issues_found', review_scope: 'frozen', findings: [
-        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'a:1:x', blocking: true, action: 'auto-fixed' }, { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', blocking: false, action: 'noted' }] },
       { skill: 'adversarial-review', via: 'ship', timestamp: '2026-10-26T10:15:00Z', findings: [{ fingerprint: 'd:1:w', blocking: true }] },
       { skill: 'review', via: 'ship', timestamp: '2026-10-26T10:30:00Z', status: 'clean', review_scope: 'frozen', findings: [
-        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', action: 'noted' }] },
+        { fingerprint: 'b:1:y', blocking: true, locus: 'outside', scope: 'defer', action: 'deferred', issue: 5 }, { fingerprint: 'c:1:z', blocking: false, action: 'noted' }] },
       { skill: 'review', timestamp: '2026-10-26T10:40:00Z', findings: [{ fingerprint: 'e:1:v', blocking: true, action: 'fixed' }] },
     ];
     fs.writeFileSync(path.join(logDir, `${branch}-reviews.jsonl`), rows.map(r => JSON.stringify(r)).join('\n') + '\n{not json\n');

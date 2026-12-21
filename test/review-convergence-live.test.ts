@@ -4628,13 +4628,101 @@ EOF`);
     expect(der.ok).toBe(false);
     expect(der.reason).toBe("unknown_blocking_severity");
 
-    // Negative control: unrated closed/fixed and non-blocking deferred rows do not abort convergence
-    for (const [slug, r2Finding] of [
-      ["fixed", { fingerprint: "app.ts:1:unrated-fixed", path: "app.ts", line: 1, action: "fixed", summary: "unrated fixed row" }],
-      ["nb-fixed", { fingerprint: "app.ts:1:unrated-nb-fixed", path: "app.ts", line: 1, blocking: false, action: "fixed", summary: "unrated non-blocking fixed row" }],
-      ["nb-deferred", { fingerprint: "app.ts:1:unrated-nb-deferred", path: "app.ts", line: 1, blocking: false, action: "deferred", summary: "unrated non-blocking deferred row" }],
+    // Unrated self-claimed fixed/auto-fixed, in-diff deferred, unauthorized noted, and prior-matching status:resolved MUST fail closed (never synthesize verified_closed)
+    for (const [slug, r2Finding, bindingState, sameTree, expectReason] of [
+      ["fixed", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, action: "fixed", summary: "unrated fixed row" }, "verified", false, "unknown_blocking_severity"],
+      ["auto-fixed", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, action: "auto-fixed", summary: "unrated auto-fixed row" }, "verified", false, "unknown_blocking_severity"],
+      ["nb-fixed", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, blocking: false, action: "fixed", summary: "unrated non-blocking fixed row" }, "verified", false, "unknown_blocking_severity"],
+      ["in-diff-deferred", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, blocking: false, action: "deferred", summary: "in-diff deferred row" }, "verified", false, "unknown_blocking_severity"],
+      ["in-diff-disp-deferred", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, blocking: false, disposition: "deferred", summary: "in-diff disposition deferred row" }, "verified", false, "unknown_blocking_severity"],
+      ["unauth-noted", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, action: "noted", summary: "unrated unauthorized noted row" }, "verified", false, "unknown_blocking_severity"],
+      ["changed-resolved", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, status: "resolved", summary: "unrated resolved on changed binding" }, "changed", false, "unknown_blocking_severity"],
+      ["same-tree-resolved", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, status: "resolved", summary: "unrated resolved on same tree" }, "verified", true, "same_tree_closure_unverified"],
     ] as const) {
-      const fxOk = makeLiveRepo("feat/conv-unrated-" + slug);
+      const fxBad = makeLiveRepo("feat/conv-unrated-bad-" + slug);
+      const o1 = fxBad.commitFile("app.ts", "export const x = 1;\n", "round 1");
+      const o2 = sameTree ? o1 : fxBad.commitFile("app.ts", "export const x = 2;\n", "round 2");
+      const row1 = {
+        skill: "review", via: "ship", pass: 1, timestamp: t1,
+        commit: o1.head.slice(0, 7), commit_full: o1.head, tree: o1.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 1,
+        review_binding: { state: "verified", start_head: o1.head, start_tree: o1.tree, start_wtree: o1.tree, end_head: o1.head, end_tree: o1.tree, end_wtree: o1.tree },
+        findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "r1 blocker", evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: o1.head } }],
+      };
+      const row2 = {
+        skill: "review", via: "ship", pass: 2, timestamp: t2,
+        commit: o2.head.slice(0, 7), commit_full: o2.head, tree: o2.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 0,
+        review_binding: { state: bindingState, start_head: o2.head, start_tree: o2.tree, start_wtree: o2.tree, end_head: o2.head, end_tree: o2.tree, end_wtree: o2.tree },
+        findings: [r2Finding],
+      };
+      fs.mkdirSync(path.dirname(fxBad.reviewLogPath()), { recursive: true });
+      fs.writeFileSync(fxBad.reviewLogPath(), [row1, row2].map(r => JSON.stringify(r)).join("\n") + "\n");
+      fs.mkdirSync(path.dirname(fxBad.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fxBad.ledgerPath(), JSON.stringify({
+        v: 1, branch: fxBad.branch, slug: fxBad.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: o1.head, tree: o1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["rc-r1"], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: o2.head, tree: o2.tree, started_at: t2, completed_at: t2, status: "issues_found", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      const badDer = deriveAuthoritativeConvergenceInput(fxBad.repoDir, fxBad.env, {
+        summary: branchRounds.readBranchRoundSummary(fxBad.repoDir, fxBad.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fxBad.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(badDer.ok, slug).toBe(false);
+      expect(badDer.reason, slug).toBe(expectReason);
+    }
+
+    // CRITICAL with severity_tier:informational + action:skipped (no blocking:false) stays open substantive_blocker, never cosmetic_advisory / verified_closed
+    {
+      const fxTier = makeLiveRepo("feat/conv-tier-downgrade");
+      const o1 = fxTier.commitFile("app.ts", "export const x = 1;\n", "round 1");
+      const o2 = fxTier.commitFile("app.ts", "export const x = 2;\n", "round 2");
+      const row1 = {
+        skill: "review", via: "ship", pass: 1, timestamp: t1,
+        commit: o1.head.slice(0, 7), commit_full: o1.head, tree: o1.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 1,
+        review_binding: { state: "verified", start_head: o1.head, start_tree: o1.tree, start_wtree: o1.tree, end_head: o1.head, end_tree: o1.tree, end_wtree: o1.tree },
+        findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "r1 blocker", evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: o1.head } }],
+      };
+      const row2 = {
+        skill: "review", via: "ship", pass: 2, timestamp: t2,
+        commit: o2.head.slice(0, 7), commit_full: o2.head, tree: o2.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 1,
+        review_binding: { state: "verified", start_head: o2.head, start_tree: o2.tree, start_wtree: o2.tree, end_head: o2.head, end_tree: o2.tree, end_wtree: o2.tree },
+        findings: [{ root_cause_id: "rc-r1", fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, severity: "CRITICAL", severity_tier: "informational", action: "skipped", summary: "r1 blocker", evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: o2.head } }],
+      };
+      fs.mkdirSync(path.dirname(fxTier.reviewLogPath()), { recursive: true });
+      fs.writeFileSync(fxTier.reviewLogPath(), [row1, row2].map(r => JSON.stringify(r)).join("\n") + "\n");
+      fs.mkdirSync(path.dirname(fxTier.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fxTier.ledgerPath(), JSON.stringify({
+        v: 1, branch: fxTier.branch, slug: fxTier.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: o1.head, tree: o1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["rc-r1"], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: o2.head, tree: o2.tree, started_at: t2, completed_at: t2, status: "issues_found", blocking_open: ["rc-r1"], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      const tierDer = deriveAuthoritativeConvergenceInput(fxTier.repoDir, fxTier.env, {
+        summary: branchRounds.readBranchRoundSummary(fxTier.repoDir, fxTier.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fxTier.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(tierDer.ok, tierDer.reason).toBe(true);
+      const r2Mapped = tierDer.input!.rounds[1]!.findings;
+      expect(r2Mapped.some(f => f.classification === "substantive_blocker" && f.status === "open")).toBe(true);
+      expect(r2Mapped.some(f => f.status === "verified_closed")).toBe(false);
+    }
+
+    // Negative control: unrelated closed unrated row and verified outside-diff non-blocking defer do not abort convergence
+    for (const [slug, r2Finding] of [
+      ["unrelated-closed", { fingerprint: "other.ts:1:unrated-closed", path: "other.ts", line: 1, blocking: false, status: "verified_closed", summary: "unrelated closed row" }],
+      ["outside-deferred", { fingerprint: "package.json:1:unrated-out", path: "package.json", line: 1, blocking: false, locus: "outside", scope: "defer", action: "deferred", summary: "verified outside-diff deferred row" }],
+    ] as const) {
+      const fxOk = makeLiveRepo("feat/conv-unrated-ok-" + slug);
       const o1 = fxOk.commitFile("app.ts", "export const x = 1;\n", "round 1");
       const o2 = fxOk.commitFile("app.ts", "export const x = 2;\n", "round 2");
       const row1 = {
@@ -4669,7 +4757,7 @@ EOF`);
       });
       expect(okDer.ok, slug + ": " + okDer.reason).toBe(true);
     }
-  });
+  }, 60_000);
 });
 
 

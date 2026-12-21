@@ -138,7 +138,7 @@ describe('GST-951: the receipt counts every blocker the readers found', () => {
       ...seven.map((f, i) => `${i + 1}. ${f.fingerprint.split(':').slice(0, 2).join(':')} finding ${i + 1} Severity: High Blocks: yes`),
       'Recommendation: fix 1-6 because a self-grandfathered row skips every plan rule',
     ].join('\n')]]);
-    expect(loop(summary(repo, '--no-ledger'))).toMatchObject({ passes: 2, blocking_found: 0, noted: 11, fixed: 0, fix_checks: 3, rounds: 2 });
+    expect(loop(summary(repo, '--no-ledger'))).toMatchObject({ passes: 2, blocking_found: 7, noted: 11, fixed: 0, unrecorded: 7, fix_checks: 3, rounds: 2, refusal: 'REVIEW_UNRECORDED_BLOCKERS: unrecorded=7' });
     const s = loop(summary(repo, '--run', run));
     expect(s).toMatchObject({ passes: 2, blocking_found: 7, noted: 11, fixed: 0, unrecorded: 7, ledgers_read: 2, rounds: 2 });
     const line = runBin(repo, 'gstack-review-scope', ['summary', '--since', SINCE, '--run', run]);

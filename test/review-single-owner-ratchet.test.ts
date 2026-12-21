@@ -28,6 +28,7 @@ import {
   isOpenFinding,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
+  resolveAuthoritativeRowFindings,
   resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
@@ -407,6 +408,7 @@ describe('single-owner review policy helper ratchet', () => {
       // Category 1: ordinary, explicitly authorized nonblocking notes
       { label: 'cat1: authorized nonblocking CRITICAL note with reviewer prose Blocks:no', finding: { fingerprint: 'src/app.ts:50:logic', path: 'src/app.ts', line: 50, severity: 'CRITICAL', stated: { blocks: 'no' }, blocking: false, action: 'noted' }, expectBlocks: false, expectOpen: false, expectVisibleNote: true, expectBelowFloor: true },
       { label: 'cat1: authorized nonblocking CRITICAL note without stated field', finding: { fingerprint: 'src/app.ts:51:logic', path: 'src/app.ts', line: 51, severity: 'CRITICAL', blocking: false, action: 'noted' }, expectBlocks: false, expectOpen: false, expectVisibleNote: true, expectBelowFloor: true },
+      { label: 'cat1: severity_tier informational without raw severity stays authorized nonblocking note', finding: { fingerprint: 'src/app.ts:51:tier-info', path: 'src/app.ts', line: 51, severity_tier: 'informational', action: 'noted' }, expectBlocks: false, expectOpen: true, expectVisibleNote: true, expectBelowFloor: true },
       // Category 2: ordinary below-floor unresolved findings (open & visible without blocking)
       { label: 'cat2: open MEDIUM finding without blocking flag remains open but non-blocking', finding: { fingerprint: 'src/app.ts:52:logic', path: 'src/app.ts', line: 52, severity: 'MEDIUM', action: 'open' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
       { label: 'cat2: open HIGH finding without blocking flag remains open but non-blocking', finding: { fingerprint: 'src/app.ts:53:logic', path: 'src/app.ts', line: 53, severity: 'HIGH', action: 'open' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
@@ -415,7 +417,6 @@ describe('single-owner review policy helper ratchet', () => {
       { label: 'cat2: recognized below-floor INVESTIGATE noted finding resolves advisory non-blocking', finding: { fingerprint: 'src/app.ts:71:logic', path: 'src/app.ts', line: 71, severity: 'INVESTIGATE', action: 'noted' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: true },
       { label: 'cat2: FIXABLE with blocking:false deferred resolves advisory non-blocking', finding: { fingerprint: 'src/app.ts:72:logic', path: 'src/app.ts', line: 72, severity: 'FIXABLE', blocking: false, action: 'deferred' }, expectBlocks: false, expectOpen: false, expectVisibleNote: false, expectBelowFloor: true },
       { label: 'cat2: unrated blocking:false deferred finding stays below floor and closed', finding: { fingerprint: 'src/app.ts:73:nb', path: 'src/app.ts', line: 73, blocking: false, action: 'deferred' }, expectBlocks: false, expectOpen: false, expectVisibleNote: false, expectBelowFloor: true },
-      { label: 'cat2: unrated noted finding stays non-blocking while remaining open', finding: { fingerprint: 'src/app.ts:74:noted', path: 'src/app.ts', line: 74, action: 'noted' }, expectBlocks: false, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
       { label: 'cat2: unrated fixed finding stays non-blocking and closed', finding: { fingerprint: 'src/app.ts:75:fixed', path: 'src/app.ts', line: 75, action: 'fixed' }, expectBlocks: false, expectOpen: false, expectVisibleNote: false, expectBelowFloor: false },
       // Category 3: protected blockers (one_way, gate, explicit blocking:true, reopened, regression) ignoring Blocks:no
       { label: 'cat3: protected one_way data-loss CRITICAL with reviewer prose Blocks:no hard-blocks', finding: { fingerprint: 'src/db.ts:55:data-loss', path: 'src/db.ts', line: 55, severity: 'CRITICAL', one_way: true, category: 'data-loss', stated: { blocks: 'no' } }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
@@ -446,6 +447,13 @@ describe('single-owner review policy helper ratchet', () => {
       { label: 'cat4: prototype-key severity constructor fails closed instead of hitting Object.prototype', finding: { fingerprint: 'src/app.ts:68:logic', path: 'src/app.ts', line: 68, severity: 'constructor', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
       { label: 'cat4: prototype-key severity __proto__ fails closed instead of hitting Object.prototype', finding: { fingerprint: 'src/app.ts:69:logic', path: 'src/app.ts', line: 69, severity: '__proto__', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
       { label: 'cat4: unclassified FIXABLE open finding without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:70:logic', path: 'src/app.ts', line: 70, severity: 'FIXABLE', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: bare unrated finding without severity or state tokens fails closed', finding: { fingerprint: 'src/app.ts:76:bare', path: 'src/app.ts', line: 76 }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: whitespace-only action unrated finding fails closed', finding: { fingerprint: 'src/app.ts:76:ws', path: 'src/app.ts', line: 76, action: '   ' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unauthorized unrated action:noted finding fails closed', finding: { fingerprint: 'src/app.ts:74:noted', path: 'src/app.ts', line: 74, action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unauthorized unrated status:noted finding fails closed', finding: { fingerprint: 'src/app.ts:74:st-noted', path: 'src/app.ts', line: 74, status: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unauthorized unrated disposition:noted finding fails closed', finding: { fingerprint: 'src/app.ts:74:disp-noted', path: 'src/app.ts', line: 74, disposition: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: CRITICAL with severity_tier:informational and action:skipped without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:77:tier-down', path: 'src/app.ts', line: 77, severity: 'CRITICAL', severity_tier: 'informational', action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: p0 with severity_tier:informational and action:noted without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:77:p0-down', path: 'src/app.ts', line: 77, severity: 'p0', severity_tier: 'informational', action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
     ];
     for (const tc of unifiedCases) {
       const f = tc.finding;
@@ -460,6 +468,14 @@ describe('single-owner review policy helper ratchet', () => {
       }
       const loop = stopReviewLoop([cleanRow(f)], '2026-12-20T00:00:00.000Z');
       expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(blocks ? 1 : 0);
+    }
+    // Honest blocking_count:1 inline rows for bare unrated and unauthorized unrated noted findings validate cleanly
+    for (const f of [
+      { fingerprint: 'src/app.ts:80:bare', path: 'src/app.ts', line: 80, summary: 'bare unrated' },
+      { fingerprint: 'src/app.ts:81:noted', path: 'src/app.ts', line: 81, action: 'noted', summary: 'unauthorized unrated note' },
+    ]) {
+      const auth = resolveAuthoritativeRowFindings({ status: 'issues_found', issues_found: 1, blocking_count: 1, findings: [f] }, '/tmp', '/tmp');
+      expect(auth.ok, f.fingerprint).toBe(true);
     }
   });
 

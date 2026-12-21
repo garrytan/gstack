@@ -378,15 +378,19 @@ function mapLogFindingsForRound(
     const pathNorm = normText(pathExact);
     const categoryNorm = normText(raw.category);
     let matchedPrevByTitle = false;
-    if (isBlocking && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
+    if ((isBlocking || sev === null) && !prevOpenIds.has(rootCauseId) && prevOpenIds.size > 0) {
       for (const [prevId, meta] of prevOpenIds.entries()) {
         if (directIds.has(prevId)) continue;
         const pathsCompat = pathExact && meta.pathExact ? pathExact === meta.pathExact : (!pathNorm || pathNorm === "?" || !meta.pathNorm || meta.pathNorm === "?" || pathNorm === meta.pathNorm);
         if (titleNorm.length >= 8 && meta.titleNorm === titleNorm && pathsCompat) { rootCauseId = prevId; matchedPrevByTitle = true; break; }
       }
     }
+    const rawFp = typeof raw.fingerprint === "string" && raw.fingerprint.trim() && raw.fingerprint.trim() !== "?::" ? raw.fingerprint.trim() : null;
+    const allAliases = [...new Set([rawRcId, rootCauseId, rawFp, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
+    const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
     if (sev === null) {
-      if (isBlocking || (isOpenFinding(raw) && classifyFindingOpenState(raw, outsideDiff).isOpen)) return { ok: false, reason: "unknown_blocking_severity" };
+      if (matchesPriorOpen && roundNumber > 1 && !treeChangedFromPrev && !isVerifiedInteractiveGateAcceptance(raw)) return { ok: false, reason: "same_tree_closure_unverified" };
+      if (isBlocking || raw.blocking !== false || matchesPriorOpen || classifyFindingOpenState(raw, outsideDiff).isOpen) return { ok: false, reason: "unknown_blocking_severity" };
       continue;
     }
     if (!isBlocking) {
@@ -403,8 +407,6 @@ function mapLogFindingsForRound(
     }
     const { isOpen: rawIsOpen, isClosed: rawIsClosed, isReopened, isReg } = classifyFindingOpenState(raw, outsideDiff);
     const effectiveRenamedFrom = rn ?? prevRcField;
-    const allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
-    const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
     const verifiedInteractiveGate = isVerifiedInteractiveGateAcceptance(raw);
     if (rawIsClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen && !verifiedInteractiveGate) {
       return { ok: false, reason: "same_tree_closure_unverified" };

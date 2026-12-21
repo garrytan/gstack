@@ -59,7 +59,7 @@ export const isAuthorizedNonBlockingNote = (f: unknown): boolean => {
   const act = tok(f.action), st = tok(f.status), disp = tok(f.disposition);
   if (act === 'open' || st === 'open' || disp === 'open') return false;
   if ((f.blocking === false || f.advisory === true) && act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted')) return true;
-  return tok(effectiveSev(f)) === 'informational' && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
+  return (f.severity === undefined || tok(f.severity) === 'informational') && tok(effectiveSev(f)) === 'informational' && (act === 'skipped' || act === 'noted') && f.disposition === undefined && f.status === undefined;
 };
 export const isVisibleNonBlockingNote = (f: unknown): boolean => isAuthorizedNonBlockingNote(f);
 export const isNonBlockingBelowFloor = (f: unknown): boolean =>
@@ -141,7 +141,7 @@ export function findingBlocks(f: Record<string, any>): boolean {
   if (isAuthorizedNonBlockingNote(f)) return false;
   if (isRank4Severity(f.severity) || isRank4Severity(f.severity_tier)) return true;
   const sev = effectiveSev(f);
-  if (sev === undefined) return [f.action, f.status, f.disposition].filter(v => v !== undefined && v !== null && v !== '').some(v => { const t = tok(v); return !(CLOSED_DISP.has(t) || t === 'noted' || (f.blocking === false && t === 'deferred')); });
+  if (sev === undefined) return ((vs: unknown[]) => !vs.length || vs.some(v => { const t = tok(v); return !(CLOSED_DISP.has(t) || (f.blocking === false && t === 'deferred')); }))([f.action, f.status, f.disposition].filter(v => v !== undefined && v !== null && String(v).trim() !== ''));
   return mapSeverity(f.severity, f.severity_tier) === null && !((f.blocking === false && isNonBlockingAllowedSeverity(sev)) || isKnownBelowFloorSeverity(sev));
 }
 export function resolveFindingBlockingAndSeverity(item: Record<string, unknown>): { isBlocking: boolean; severity: Severity | null } {
