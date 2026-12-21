@@ -4682,6 +4682,7 @@ EOF`);
       ["missing-sev-open", { action: "open" }, "unknown_blocking_severity"],
       ["missing-sev-bfalse-open", { blocking: false, action: "open" }, "unknown_blocking_severity"],
       ["unknown-sev-open", { severity: "urgent", action: "open" }, "unknown_blocking_severity"],
+      ["missing-sev-actionless-new", { root_cause_id: "rc-brand-new-unclassified", fingerprint: "app.ts:99:bug", path: "app.ts", line: 99, summary: "null deref", category: "bug" }, "unknown_blocking_severity"],
     ] as const) {
       const fx = setupTwoRoundFixture(
         "feat/unified-unknown-" + slug,
@@ -4690,7 +4691,7 @@ EOF`);
           { ...r1[0]!, action: "closed", status: "verified_closed", evidence: { reproducer_type: "test_case", reference: "test/unk-1.ts", revision_sha: h2 } },
           { root_cause_id: r1[1]!.root_cause_id, fingerprint: r1[1]!.fingerprint, path: r1[1]!.path, line: r1[1]!.line, summary: r1[1]!.summary, ...malformedRepeat } as any,
         ],
-        { r2RowOverrides: { blockingCountOverride: 1 } },
+        { r2RowOverrides: { blockingCountOverride: slug === "missing-sev-actionless-new" ? 0 : 1 } },
       ).fx;
       const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!;
       const der = deriveAuthoritativeConvergenceInput(fx.repoDir, fx.env, {
