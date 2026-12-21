@@ -29,8 +29,10 @@ import { depthOfCommitInput, isGatePath, SCOPED_RANGE_LINES } from '../lib/revie
 import {
   evaluateScopedDeletionGuard,
   extractJsTsExports,
+  isSensitiveDeletionPath,
   loadJsTsTexts,
   readVerifiedScopedReuseManifest,
+  reviewPolicySemanticKey,
   verifyNarrowRecheckManifest,
   verifyNarrowRecheckRange,
   type NarrowRecheckManifestShape,
@@ -153,7 +155,7 @@ function makeRepo(branch = 'feat/dead-removal') {
     merge_base: git(['merge-base', 'origin/main', head]),
     bound_head: head,
     bound_tree: git(['rev-parse', `${head}^{tree}`]),
-    readers: [],
+    readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: rangeBase }],
     ...overrides,
   });
 
@@ -903,5 +905,191 @@ describe('computeExactHeadClearedPasses full-pass-only invariant (non-vacuous co
       runStages: stages,
     });
     expect([...scopedRes.clearedPassNumbers]).toEqual([]);
+  }, 60_000);
+
+  test('dotted TS namespaces, ambient modules, string-literal namespace re-exports, TS-asserted/conditional CJS, and camelCase sensitive paths fail closed', () => {
+    const dotted = extractJsTsExports('src/ns.ts', 'export namespace A.B.C { export const x = 1; export type T = string; }\n');
+    expect(dotted.ok).toBe(true);
+    if (dotted.ok) {
+      expect(dotted.exports.has('val:A')).toBe(true);
+      expect(dotted.exports.has('val:A.B')).toBe(true);
+      expect(dotted.exports.has('val:A.B.C')).toBe(true);
+      expect(dotted.exports.has('val:A.B.C.x')).toBe(true);
+      expect(dotted.exports.has('type:A.B.C.T')).toBe(true);
+    }
+    const dottedDrop = evaluateScopedDeletionGuard({
+      paths: ['src/ns.ts'],
+      beforeText: { 'src/ns.ts': 'export namespace A.B { export const x = 1; export const y = 2; }\n' },
+      afterText: { 'src/ns.ts': 'export namespace A.B { export const x = 1; }\n' },
+    });
+    expect(dottedDrop.allowScoped).toBe(false);
+    expect(dottedDrop.reasons.some(r => r.includes('val:A.B.y'))).toBe(true);
+
+    const ambientDrop = evaluateScopedDeletionGuard({
+      paths: ['src/types.d.ts'],
+      beforeText: { 'src/types.d.ts': "declare module 'pkg' {\n  function alpha(): void;\n  function beta(): void;\n}\n" },
+      afterText: { 'src/types.d.ts': "declare module 'pkg' {\n  function alpha(): void;\n}\n" },
+    });
+    expect(ambientDrop.allowScoped).toBe(false);
+    expect(ambientDrop.reasons.some(r => r.includes('val:pkg.beta'))).toBe(true);
+
+    const strNs = extractJsTsExports('src/re.ts', 'export * as "foo-bar" from "./x";\n');
+    expect(strNs.ok).toBe(true);
+    if (strNs.ok) expect(strNs.exports.has('val:*as:foo-bar')).toBe(true);
+
+    const tsCjs = evaluateScopedDeletionGuard({
+      paths: ['src/cjs.ts'],
+      beforeText: { 'src/cjs.ts': '(module.exports as any).alpha = 1;\n(module.exports as any).beta = 2;\n' },
+      afterText: { 'src/cjs.ts': '(module.exports as any).alpha = 1;\n' },
+    });
+    expect(tsCjs.allowScoped).toBe(false);
+    expect(tsCjs.reasons.some(r => r.includes('cjs:beta'))).toBe(true);
+
+    const condCjs = evaluateScopedDeletionGuard({
+      paths: ['src/cond.js'],
+      beforeText: { 'src/cond.js': 'module.exports = flag ? { a: 1, b: 2 } : { c: 3 };\n' },
+      afterText: { 'src/cond.js': 'module.exports = flag ? { a: 1 } : { c: 3 };\n' },
+    });
+    expect(condCjs.allowScoped).toBe(false);
+    expect(condCjs.reasons.some(r => r.includes('cjs:b'))).toBe(true);
+
+    const emptySpread = extractJsTsExports('src/sp.js', 'module.exports = { ...exports };\n');
+    expect(emptySpread.ok).toBe(true);
+    if (emptySpread.ok) expect(emptySpread.exports.has('cjs:dyn:spread:exports')).toBe(true);
+
+    const aliasMirror = evaluateScopedDeletionGuard({
+      paths: ['src/mirror.js'],
+      beforeText: { 'src/mirror.js': 'exports.a = 1;\nconst alias = exports;\nconst copy = { ...alias, b: 2 };\nmodule.exports = copy;\n' },
+      afterText: { 'src/mirror.js': 'const alias = exports;\nconst copy = { ...alias, b: 2 };\nmodule.exports = copy;\n' },
+    });
+    expect(aliasMirror.allowScoped).toBe(false);
+    expect(aliasMirror.reasons.some(r => r.includes('cjs:a'))).toBe(true);
+
+    const detachedLeak = evaluateScopedDeletionGuard({
+      paths: ['src/detach.js'],
+      beforeText: { 'src/detach.js': 'const api = module.exports;\napi.a = 1;\n' },
+      afterText: { 'src/detach.js': 'const api = module.exports;\nmodule.exports = {};\napi.a = 1;\n' },
+    });
+    expect(detachedLeak.allowScoped).toBe(false);
+    expect(detachedLeak.reasons.some(r => r.includes('cjs:a'))).toBe(true);
+
+    const detachedExportsWrite = evaluateScopedDeletionGuard({
+      paths: ['src/detach2.js'],
+      beforeText: { 'src/detach2.js': 'exports.a = 1;\n' },
+      afterText: { 'src/detach2.js': 'module.exports = {};\nexports.a = 1;\n' },
+    });
+    expect(detachedExportsWrite.allowScoped).toBe(false);
+    expect(detachedExportsWrite.reasons.some(r => r.includes('cjs:a'))).toBe(true);
+
+    const nestedReset = evaluateScopedDeletionGuard({
+      paths: ['src/reset.js'],
+      beforeText: { 'src/reset.js': 'if (ok) exports.a = 1;\n' },
+      afterText: { 'src/reset.js': 'if (ok) exports.a = 1;\nmodule.exports = {};\n' },
+    });
+    expect(nestedReset.allowScoped).toBe(false);
+    expect(nestedReset.reasons.some(r => r.includes('cjs:a'))).toBe(true);
+
+    const chainedReset = evaluateScopedDeletionGuard({
+      paths: ['src/chain.js'],
+      beforeText: { 'src/chain.js': 'exports = module.exports = { a: 1 };\n' },
+      afterText: { 'src/chain.js': 'exports = module.exports = {};\n' },
+    });
+    expect(chainedReset.allowScoped).toBe(false);
+    expect(chainedReset.reasons.some(r => r.includes('cjs:a'))).toBe(true);
+
+    const hoistedFn = evaluateScopedDeletionGuard({
+      paths: ['src/hoist.js'],
+      beforeText: { 'src/hoist.js': 'module.exports = fn;\nfunction fn() {}\nfn.a = 1;\n' },
+      afterText: { 'src/hoist.js': 'module.exports = fn;\nfunction fn() {}\n' },
+    });
+    expect(hoistedFn.allowScoped).toBe(false);
+    expect(hoistedFn.reasons.some(r => r.includes('cjs:a'))).toBe(true);
+
+    expect(isSensitiveDeletionPath('src/secretStore.ts', [])).toBe(true);
+    expect(isSensitiveDeletionPath('src/sessionManager.ts', [])).toBe(true);
+    expect(isSensitiveDeletionPath('src/paymentService.ts', [])).toBe(true);
+    expect(isSensitiveDeletionPath('src/dbClient.ts', [])).toBe(true);
+    expect(isSensitiveDeletionPath('src/policyLoader.ts', [])).toBe(true);
+    expect(isSensitiveDeletionPath('src/costume.ts', [])).toBe(false);
+  });
+
+  test('off-branch skill-directory new_code_path, malformed/retired/roleless manifests, raw tree SHA policy key, and null gateTagged fail closed', () => {
+    const fx = makeRepo('feat/off-branch-and-manifest-hardening');
+    const h1 = fx.commitFile('src/formatter.ts', bigModule('export const keep = 1;'), 'feat: formatter');
+    fs.mkdirSync(path.join(fx.dir, 'my-skill'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, 'my-skill', 'SKILL.md'), '# Skill\n');
+    fx.git(['add', 'my-skill/SKILL.md']);
+    fx.git(['commit', '-qm', 'feat: add skill']);
+    const hSkillBase = { head: fx.git(['rev-parse', 'HEAD']), tree: fx.git(['rev-parse', 'HEAD^{tree}']) };
+    const hSkillNewDoc = fx.commitFile('my-skill/notes.md', '# New prompt guide\n', 'feat: add skill guide');
+
+    fx.git(['checkout', '-q', 'main']);
+    const offBranchVer = verifyNarrowRecheckManifest({
+      workdir: fx.dir,
+      head: hSkillNewDoc.head,
+      base: 'main',
+      env: fx.env,
+      manifest: fx.makeManifest(hSkillBase.head, hSkillNewDoc.head),
+    });
+    expect(offBranchVer.ok).toBe(false);
+    expect(offBranchVer.reasons).toContain('new_code_path');
+
+    expect(reviewPolicySemanticKey(fx.dir, h1.head)).not.toBeNull();
+    expect(reviewPolicySemanticKey(fx.dir, h1.tree)).toBeNull();
+
+    fx.git(['checkout', '-q', 'feat/off-branch-and-manifest-hardening']);
+    const h2 = fx.commitFile('src/formatter.ts', bigModule('export const keep = 2;'), 'fix: tiny edit');
+    const rangeCommit = collectCommit(fx.dir, hSkillNewDoc.head, h2.head);
+    const wholeCommit = collectCommit(fx.dir, 'origin/main', h2.head);
+    const nullGate = verifyNarrowRecheckRange({
+      root: fx.dir,
+      policyRef: hSkillNewDoc.head,
+      ref: h2.head,
+      rangeBase: hSkillNewDoc.head,
+      rangeHead: h2.head,
+      priorPaths: new Set(['src/formatter.ts']),
+      wholeClassInput: { ...wholeCommit, scope: {}, gateTagged: 0 },
+      stamps: new Set(),
+      scope: {},
+      gateTagged: null,
+      gateTaggedPaths: null,
+      context: 'unit',
+      commit: rangeCommit,
+    });
+    expect(nullGate.ok).toBe(false);
+    expect(nullGate.reasons).toContain('range_gate_scan_unavailable');
+
+    const baseMf = fx.makeManifest(hSkillNewDoc.head, h2.head);
+    const badManifests: Array<{ label: string; mf: Record<string, unknown>; expectedReason: string }> = [
+      { label: 'non-array readers object', mf: { ...baseMf, readers: {} }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'string readers', mf: { ...baseMf, readers: 'specialist-batched' }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'null entry in readers', mf: { ...baseMf, readers: [null] }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'empty readers', mf: { ...baseMf, readers: [] }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'audit-only readers', mf: { ...baseMf, readers: [{ reader: 'audit', role: 'audit', stage: 'audit', diff_base: hSkillNewDoc.head }] }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'non-string diff_base', mf: { ...baseMf, readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: null }] }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'roleless outside-voice with rangeBase', mf: { ...baseMf, readers: [{ reader: 'outside-voice', diff_base: hSkillNewDoc.head }] }, expectedReason: 'reader_diff_base_mismatch' },
+      { label: 'retired_zero_readers', mf: { ...baseMf, retired_zero_readers: true }, expectedReason: 'retired_zero_readers' },
+      { label: 'wrong version', mf: { ...baseMf, version: 2 }, expectedReason: 'invalid_scoped_manifest' },
+    ];
+    const mb = fx.git(['merge-base', 'origin/main', h2.head]);
+    for (const tc of badManifests) {
+      const dir = path.join(fx.workDir, 'bad-mf-' + tc.label.replace(/[^a-z0-9]+/gi, '-'));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify(tc.mf));
+      const readRes = readVerifiedScopedReuseManifest({ out: dir }, hSkillNewDoc.head, h2.head, h2.tree, 'main', mb);
+      expect(readRes.ok, tc.label).toBe(false);
+      expect(readRes.reason, tc.label).toBe(tc.expectedReason);
+      const verRes = verifyNarrowRecheckManifest({
+        workdir: fx.dir, head: h2.head, base: 'main', env: fx.env, manifest: tc.mf as NarrowRecheckManifestShape,
+      });
+      expect(verRes.ok, tc.label).toBe(false);
+      expect(verRes.reasons, tc.label).toContain(tc.expectedReason);
+    }
+
+    const dirAsFile = path.join(fx.workDir, 'dir-as-manifest');
+    fs.mkdirSync(path.join(dirAsFile, 'pass-manifest.json'), { recursive: true });
+    const dirRead = readVerifiedScopedReuseManifest({ out: dirAsFile }, hSkillNewDoc.head, h2.head, h2.tree, 'main', mb);
+    expect(dirRead.ok).toBe(false);
+    expect(dirRead.reason).toBe('invalid_scoped_manifest');
   }, 60_000);
 });

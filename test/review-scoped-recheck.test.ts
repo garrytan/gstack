@@ -186,7 +186,7 @@ function makeRepo(branch = 'feat/narrow-recheck') {
             merge_base: resolvedMb,
             bound_head: r.head,
             bound_tree: r.tree,
-            readers: [],
+            readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: mfDiff }],
           }, null, 2) + '\n');
           evidencePaths.push(manifestPath);
         }
@@ -1991,7 +1991,8 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
       manifest: {
         version: 1, pass: 'p2', base: 'main', diff_base: p1.head, next: 'scoped', narrow_recheck: true,
         range_base: p1.head, merge_base: fxPkg.git(['merge-base', 'origin/main', p2.head]),
-        bound_head: p2.head, bound_tree: p2.tree, readers: [],
+        bound_head: p2.head, bound_tree: p2.tree,
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: p1.head }],
       },
     });
     expect(pkgVer.ok).toBe(false);

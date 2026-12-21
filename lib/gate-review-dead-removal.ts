@@ -30,7 +30,22 @@ const SHA40_RE = /^[0-9a-f]{40}$/i;
 const JS_TS_PATH_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const TS_ONLY_EXT_RE = /\.[cm]?ts$/i;
 const TSX_EXT_RE = /\.tsx$/i;
-const SENSITIVE_PATH_TOKENS = /(^|[\/._-])(auth|authn|authz|oauth|session|security|secret|secrets|token|tokens|cred|creds|credential|credentials|money|billing|payment|payments|payout|charge|invoice|stripe|data|database|db|migration|migrations|schema|gate|gates|policy|policies|acl|rbac|crypto|sign|signing|encrypt|decrypt|redact|redaction)([\/._-]|$)/i;
+const SENSITIVE_PATH_TOKEN_SET = new Set([
+  'auth', 'authn', 'authz', 'oauth', 'session', 'security', 'secret', 'secrets',
+  'token', 'tokens', 'cred', 'creds', 'credential', 'credentials',
+  'money', 'billing', 'payment', 'payments', 'payout', 'charge', 'invoice', 'stripe',
+  'data', 'database', 'db', 'migration', 'migrations', 'schema',
+  'gate', 'gates', 'policy', 'policies', 'acl', 'rbac',
+  'crypto', 'sign', 'signing', 'encrypt', 'decrypt', 'redact', 'redaction',
+]);
+function pathTokens(filePath: string): string[] {
+  return filePath
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
 const FALLBACK_EXPORT_LINE_RE = /\bexport\b|\bmodule\s*\.\s*exports\b|\bexports\s*[.[]/;
 const DEPTH_RANK: Record<Depth, number> = { light: 0, standard: 1, full: 2 };
 const CLASS_RANK: Record<DiffClass, number> = { docs: 0, tests: 1, code: 2, gate: 3 };
@@ -88,7 +103,7 @@ export interface NarrowRecheckManifestReader { reader?: string; role?: string; s
 export interface NarrowRecheckManifestShape {
   version?: number; pass?: string; out?: string; ledger?: string; merged?: string;
   base?: string; diff_base?: string; next?: string; narrow_recheck?: boolean;
-  voices_only?: boolean; citation?: boolean; read_only?: boolean;
+  voices_only?: boolean; citation?: boolean; read_only?: boolean; retired_zero_readers?: boolean;
   range_base?: string; merge_base?: string; base_sha?: string;
   bound_head?: string; bound_tree?: string;
   readers?: readonly NarrowRecheckManifestReader[];
@@ -125,6 +140,7 @@ export function canonicalJson(v: unknown): unknown {
 
 export function reviewPolicySemanticKey(root: string, commitRef: string): string | null {
   if (!SHA40_RE.test(commitRef)) return null;
+  if (!gitOut(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${commitRef}^{commit}`])) return null;
   const lp = loadPolicyAt(root, commitRef, commitRef);
   if (isUnavailable(lp) || lp.errors.length > 0) return null;
   const rev = reviewPolicy(lp.policy);
@@ -220,29 +236,56 @@ function normSlice(code: string, node: AstNode | null | undefined): string {
 }
 
 function isModuleExportsNode(node: AstNode | null | undefined): boolean {
-  if (!node || node.type !== 'MemberExpression') return false;
-  const obj = node.object as AstNode | undefined;
+  const cur = unwrapExpr(node);
+  if (!cur || cur.type !== 'MemberExpression') return false;
+  const obj = unwrapExpr(cur.object as AstNode | undefined);
   return obj?.type === 'Identifier' && obj.name === 'module'
-    && staticPropKey(node.property as AstNode | undefined, Boolean(node.computed)) === 'exports';
+    && staticPropKey(cur.property as AstNode | undefined, Boolean(cur.computed)) === 'exports';
+}
+
+function isBareExportsIdentifier(node: AstNode | null | undefined): boolean {
+  const cur = unwrapExpr(node);
+  return Boolean(cur && cur.type === 'Identifier' && cur.name === 'exports');
 }
 
 function isExportsRootNode(node: AstNode | null | undefined): boolean {
-  return Boolean(node && ((node.type === 'Identifier' && node.name === 'exports') || isModuleExportsNode(node)));
+  return isBareExportsIdentifier(node) || isModuleExportsNode(node);
 }
 
 interface LocalObjectBinding { props: Set<string>; resolved: boolean; }
 type LocalObjectMap = Map<string, LocalObjectBinding>;
+interface CjsState {
+  topLevelCjs: Set<string>;
+  nestedCjs: Set<string>;
+  topExportedBindings: Set<LocalObjectBinding>;
+  nestedExportedBindings: Set<LocalObjectBinding>;
+  liveExportsRef: { current: LocalObjectBinding };
+  exportsDetached: boolean;
+}
 const SCOPE_NODE_TYPES = new Set([
   'BlockStatement', 'SwitchCase', 'FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression',
   'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement',
 ]);
 
+function snapshotLiveExports(state: CjsState, target?: ReadonlySet<string>, exportedBindings?: ReadonlySet<LocalObjectBinding>): Set<string> {
+  const out = new Set<string>(state.liveExportsRef.current.props);
+  for (const k of state.topLevelCjs) out.add(k);
+  for (const b of state.topExportedBindings) for (const k of b.props) out.add(k);
+  if (target) for (const k of target) out.add(k);
+  if (exportedBindings) for (const b of exportedBindings) for (const k of b.props) out.add(k);
+  return out;
+}
+
 function recordSpreadTarget(
   arg: AstNode | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap, prevExports?: ReadonlySet<string>,
 ): void {
   const expr = unwrapExpr(arg);
-  if (prevExports && isExportsRootNode(expr)) {
-    for (const k of prevExports) target.add(k);
+  if (isExportsRootNode(expr)) {
+    if (prevExports && prevExports.size > 0) {
+      for (const k of prevExports) target.add(k);
+      return;
+    }
+    target.add(`cjs:dyn:spread:${normSlice(code, arg)}`);
     return;
   }
   const binding = expr?.type === 'Identifier' && typeof expr.name === 'string' ? localObjects.get(expr.name) : undefined;
@@ -258,9 +301,12 @@ function collectObjectKeys(
 ): boolean {
   const cur = unwrapExpr(node);
   if (!cur) return false;
-  if (prevExports && isExportsRootNode(cur)) {
-    for (const k of prevExports) target.add(k);
-    return true;
+  if (isExportsRootNode(cur)) {
+    if (prevExports && prevExports.size > 0) {
+      for (const k of prevExports) target.add(k);
+      return true;
+    }
+    return false;
   }
   if (cur.type === 'Identifier' && typeof cur.name === 'string') {
     const binding = localObjects.get(cur.name);
@@ -285,6 +331,30 @@ function collectObjectKeys(
       }
     }
     return true;
+  }
+  if (cur.type === 'ConditionalExpression') {
+    const before = target.size;
+    if (!collectObjectKeys(cur.consequent as AstNode | undefined, code, target, localObjects, prevExports)) {
+      target.add(`cjs:dyn:arg:${normSlice(code, cur.consequent as AstNode | undefined)}`);
+    }
+    if (!collectObjectKeys(cur.alternate as AstNode | undefined, code, target, localObjects, prevExports)) {
+      target.add(`cjs:dyn:arg:${normSlice(code, cur.alternate as AstNode | undefined)}`);
+    }
+    return target.size > before;
+  }
+  if (cur.type === 'LogicalExpression') {
+    const before = target.size;
+    if (!collectObjectKeys(cur.left as AstNode | undefined, code, target, localObjects, prevExports)) {
+      target.add(`cjs:dyn:arg:${normSlice(code, cur.left as AstNode | undefined)}`);
+    }
+    if (!collectObjectKeys(cur.right as AstNode | undefined, code, target, localObjects, prevExports)) {
+      target.add(`cjs:dyn:arg:${normSlice(code, cur.right as AstNode | undefined)}`);
+    }
+    return target.size > before;
+  }
+  if (cur.type === 'SequenceExpression') {
+    const exprs = (cur.expressions as AstNode[] | undefined) ?? [];
+    return exprs.length > 0 ? collectObjectKeys(exprs[exprs.length - 1], code, target, localObjects, prevExports) : false;
   }
   return false;
 }
@@ -315,7 +385,60 @@ function extractCjsObjectProps(
   target.add(allowDefaultFallback ? 'cjs:default' : `cjs:dyn:arg:${normSlice(code, cur)}`);
 }
 
-function collectEsmTopLevel(stmt: AstNode, exportsSet: Set<string>, nsPrefix = ''): void {
+function flattenTsName(node: AstNode | undefined): string[] {
+  if (!node) return [];
+  if (node.type === 'Identifier' && typeof node.name === 'string') return [node.name];
+  if (node.type === 'StringLiteral' && typeof node.value === 'string') return [node.value];
+  if (node.type === 'TSQualifiedName') {
+    return [...flattenTsName(node.left as AstNode | undefined), ...flattenTsName(node.right as AstNode | undefined)];
+  }
+  return [];
+}
+
+function collectDeclarationExports(
+  decl: AstNode, declKind: 'val' | 'type', exportsSet: Set<string>, nsPrefix: string, ambient: boolean,
+): void {
+  const qual = (kind: string, name: string) => exportsSet.add(`${kind}:${nsPrefix}${name}`);
+  const id = decl.id as { name?: string; value?: string } | undefined;
+  if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration' || decl.type === 'TSDeclareFunction' || decl.type === 'TSEnumDeclaration' || decl.type === 'TSImportEqualsDeclaration') {
+    if (id?.name) qual('val', id.name);
+  } else if (decl.type === 'TSInterfaceDeclaration' || decl.type === 'TSTypeAliasDeclaration') {
+    if (id?.name) qual('type', id.name);
+  } else if (decl.type === 'TSModuleDeclaration') {
+    const parts = flattenTsName(decl.id as AstNode | undefined);
+    if (parts.length > 0) {
+      let subPrefix = nsPrefix;
+      for (const part of parts) {
+        exportsSet.add(`${declKind}:${subPrefix}${part}`);
+        subPrefix += `${part}.`;
+      }
+      let body = decl.body as AstNode | undefined;
+      while (body?.type === 'TSModuleDeclaration') {
+        const innerParts = flattenTsName(body.id as AstNode | undefined);
+        if (innerParts.length === 0) break;
+        for (const part of innerParts) {
+          exportsSet.add(`${declKind}:${subPrefix}${part}`);
+          subPrefix += `${part}.`;
+        }
+        body = body.body as AstNode | undefined;
+      }
+      if (body?.type === 'TSModuleBlock') {
+        const nextAmbient = ambient || Boolean(decl.declare);
+        for (const inner of (body.body as AstNode[] | undefined) ?? []) {
+          collectEsmTopLevel(inner, exportsSet, subPrefix, nextAmbient);
+        }
+      }
+    }
+  } else if (decl.type === 'VariableDeclaration') {
+    for (const d of (decl.declarations as AstNode[] | undefined) ?? []) {
+      const names: string[] = [];
+      collectPatternNames(d.id as AstNode | undefined, names);
+      for (const n of names) qual(declKind, n);
+    }
+  }
+}
+
+function collectEsmTopLevel(stmt: AstNode, exportsSet: Set<string>, nsPrefix = '', ambient = false): void {
   const qual = (kind: string, name: string) => exportsSet.add(`${kind}:${nsPrefix}${name}`);
   if (!nsPrefix && stmt.type === 'ExportDefaultDeclaration') {
     exportsSet.add(`${stmt.exportKind === 'type' ? 'type' : 'val'}:default`);
@@ -326,49 +449,26 @@ function collectEsmTopLevel(stmt: AstNode, exportsSet: Set<string>, nsPrefix = '
     return;
   }
   if (!nsPrefix && stmt.type === 'TSExportAssignment') { exportsSet.add('cjs:export='); return; }
-  if (stmt.type === 'TSImportEqualsDeclaration' && stmt.isExport) {
+  if (stmt.type === 'TSImportEqualsDeclaration' && (stmt.isExport || ambient)) {
     const id = stmt.id as { name?: string } | undefined;
     if (id?.name) qual('val', id.name);
     return;
   }
-  if (stmt.type !== 'ExportNamedDeclaration') return;
+  if (stmt.type === 'TSModuleDeclaration' && (stmt.declare || ambient)) {
+    collectDeclarationExports(stmt, 'val', exportsSet, nsPrefix, true);
+    return;
+  }
+  if (stmt.type !== 'ExportNamedDeclaration') {
+    if (ambient) collectDeclarationExports(stmt, 'val', exportsSet, nsPrefix, true);
+    return;
+  }
   const declKind = stmt.exportKind === 'type' ? 'type' : 'val';
   const decl = stmt.declaration as AstNode | undefined;
-  if (decl) {
-    const id = decl.id as { name?: string; value?: string } | undefined;
-    if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration' || decl.type === 'TSDeclareFunction' || decl.type === 'TSEnumDeclaration' || decl.type === 'TSImportEqualsDeclaration') {
-      if (id?.name) qual('val', id.name);
-    } else if (decl.type === 'TSInterfaceDeclaration' || decl.type === 'TSTypeAliasDeclaration') {
-      if (id?.name) qual('type', id.name);
-    } else if (decl.type === 'TSModuleDeclaration') {
-      const nsName = id?.name ?? id?.value;
-      if (nsName) {
-        qual(declKind, nsName);
-        let body = decl.body as AstNode | undefined;
-        let subPrefix = `${nsPrefix}${nsName}.`;
-        while (body?.type === 'TSModuleDeclaration') {
-          const innerId = body.id as { name?: string; value?: string } | undefined;
-          const innerName = innerId?.name ?? innerId?.value;
-          if (!innerName) break;
-          exportsSet.add(`${declKind}:${subPrefix}${innerName}`);
-          subPrefix += `${innerName}.`;
-          body = body.body as AstNode | undefined;
-        }
-        if (body?.type === 'TSModuleBlock') {
-          for (const inner of (body.body as AstNode[] | undefined) ?? []) collectEsmTopLevel(inner, exportsSet, subPrefix);
-        }
-      }
-    } else if (decl.type === 'VariableDeclaration') {
-      for (const d of (decl.declarations as AstNode[] | undefined) ?? []) {
-        const names: string[] = [];
-        collectPatternNames(d.id as AstNode | undefined, names);
-        for (const n of names) qual(declKind, n);
-      }
-    }
-  }
+  if (decl) collectDeclarationExports(decl, declKind, exportsSet, nsPrefix, ambient);
   for (const spec of (stmt.specifiers as AstNode[] | undefined) ?? []) {
     if (spec.type === 'ExportNamespaceSpecifier') {
-      const name = (spec.exported as { name?: string } | undefined)?.name;
+      const exp = spec.exported as { name?: string; value?: string } | undefined;
+      const name = exp?.name ?? exp?.value;
       if (name) qual(declKind, `*as:${name}`);
     } else if (spec.type === 'ExportDefaultSpecifier') {
       qual('val', 'default');
@@ -402,23 +502,42 @@ function collectObjectMutationArgs(
   }
 }
 
+function isModuleExportsReplacement(expr: AstNode | undefined): { replaces: boolean; rebindsExports: boolean; rhs?: AstNode } {
+  if (!expr || expr.type !== 'AssignmentExpression' || expr.operator !== '=') return { replaces: false, rebindsExports: false };
+  const left = expr.left as AstNode | undefined;
+  const right = unwrapExpr(expr.right as AstNode | undefined);
+  if (isModuleExportsNode(left)) {
+    const rebinds = Boolean(right?.type === 'AssignmentExpression' && right.operator === '=' && isBareExportsIdentifier(right.left as AstNode | undefined));
+    return { replaces: true, rebindsExports: rebinds, rhs: rebinds ? (right!.right as AstNode | undefined) : (expr.right as AstNode | undefined) };
+  }
+  if (isBareExportsIdentifier(left) && right?.type === 'AssignmentExpression' && right.operator === '=' && isModuleExportsNode(right.left as AstNode | undefined)) {
+    return { replaces: true, rebindsExports: true, rhs: right.right as AstNode | undefined };
+  }
+  return { replaces: false, rebindsExports: false };
+}
+
 function recordLocalObjectUpdate(
   node: AstNode, code: string, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
-  liveExportsRef: { current: LocalObjectBinding },
+  state: CjsState,
 ): void {
+  const prevExports = snapshotLiveExports(state, undefined, exportedBindings);
   const bind = (name: string, expr: AstNode | undefined) => {
     const unwrapped = unwrapExpr(expr);
     if (isExportsRootNode(unwrapped)) {
-      localObjects.set(name, liveExportsRef.current);
-      exportedBindings.add(liveExportsRef.current);
+      if (state.exportsDetached && isBareExportsIdentifier(unwrapped)) {
+        localObjects.set(name, { props: new Set(), resolved: false });
+        return;
+      }
+      localObjects.set(name, state.liveExportsRef.current);
+      exportedBindings.add(state.liveExportsRef.current);
       return;
     }
     if (unwrapped?.type === 'AssignmentExpression' && unwrapped.operator === '=' && isExportsRootNode(unwrapped.left as AstNode | undefined)) {
       const props = new Set<string>();
-      const resolved = collectObjectKeys(unwrapped.right as AstNode | undefined, code, props, localObjects);
+      const resolved = collectObjectKeys(unwrapped.right as AstNode | undefined, code, props, localObjects, prevExports);
       const b: LocalObjectBinding = { props, resolved };
       localObjects.set(name, b);
-      exportedBindings.add(b);
+      if (!(state.exportsDetached && isBareExportsIdentifier(unwrapped.left as AstNode | undefined))) exportedBindings.add(b);
       return;
     }
     if (unwrapped?.type === 'Identifier' && typeof unwrapped.name === 'string' && localObjects.has(unwrapped.name)) {
@@ -426,7 +545,7 @@ function recordLocalObjectUpdate(
       return;
     }
     const props = new Set<string>();
-    const resolved = collectObjectKeys(expr, code, props, localObjects);
+    const resolved = collectObjectKeys(expr, code, props, localObjects, prevExports);
     localObjects.set(name, { props, resolved });
   };
   if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') {
@@ -471,48 +590,57 @@ function recordLocalObjectUpdate(
   if (objArgs && objArgs.length >= 2 && objArgs[0]?.type === 'Identifier') {
     const binding = localObjects.get((objArgs[0] as { name?: string }).name ?? '');
     if (!binding) return;
-    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, binding.props, localObjects, exportedBindings, false);
+    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, binding.props, localObjects, exportedBindings, false, prevExports);
   }
 }
 
 function recordCjsNode(
   node: AstNode, code: string, target: Set<string>, isDirectTopLevelStmt: boolean,
-  localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
-  liveExportsRef: { current: LocalObjectBinding },
+  localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>, state: CjsState,
 ): void {
   if (node.type === 'AssignmentExpression' && node.operator === '=') {
-    const left = node.left as AstNode | undefined;
-    if (isModuleExportsNode(left)) {
-      const prevExports = new Set<string>(target);
-      for (const b of exportedBindings) for (const k of b.props) prevExports.add(k);
+    const repl = isModuleExportsReplacement(node);
+    if (repl.replaces) {
+      const prevExports = snapshotLiveExports(state, target, exportedBindings);
       if (isDirectTopLevelStmt) {
-        target.clear();
-        exportedBindings.clear();
-        liveExportsRef.current = { props: new Set(), resolved: false };
+        state.topLevelCjs.clear();
+        state.nestedCjs.clear();
+        state.topExportedBindings.clear();
+        state.nestedExportedBindings.clear();
+        state.liveExportsRef.current = { props: new Set(), resolved: false };
+        state.exportsDetached = !repl.rebindsExports;
       }
-      extractCjsObjectProps(node.right as AstNode | undefined, code, target, true, localObjects, exportedBindings, prevExports);
+      const added = new Set<string>();
+      extractCjsObjectProps(repl.rhs, code, added, true, localObjects, exportedBindings, prevExports);
+      for (const k of added) { target.add(k); state.liveExportsRef.current.props.add(k); }
       return;
     }
+    const left = unwrapExpr(node.left as AstNode | undefined);
     if (left?.type === 'MemberExpression' && isExportsRootNode(left.object as AstNode | undefined)) {
+      if (state.exportsDetached && isBareExportsIdentifier(left.object as AstNode | undefined)) return;
       const key = staticPropKey(left.property as AstNode | undefined, Boolean(left.computed));
-      target.add(key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, left.property as AstNode | undefined)}`);
+      const entry = key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, left.property as AstNode | undefined)}`;
+      target.add(entry);
+      state.liveExportsRef.current.props.add(entry);
       return;
     }
   }
   const objArgs = isObjectStaticCall(node, ['assign', 'defineProperty', 'defineProperties']);
   if (objArgs && objArgs.length >= 2 && isExportsRootNode(objArgs[0])) {
-    const prevExports = new Set<string>(target);
-    for (const b of exportedBindings) for (const k of b.props) prevExports.add(k);
-    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, target, localObjects, exportedBindings, true, prevExports);
+    if (state.exportsDetached && isBareExportsIdentifier(objArgs[0])) return;
+    const prevExports = snapshotLiveExports(state, target, exportedBindings);
+    const added = new Set<string>();
+    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, added, localObjects, exportedBindings, true, prevExports);
+    for (const k of added) { target.add(k); state.liveExportsRef.current.props.add(k); }
   }
 }
 
 function walkCjsSubtree(
   node: unknown, code: string, target: Set<string>, localObjects: LocalObjectMap,
-  exportedBindings: Set<LocalObjectBinding>, liveExportsRef: { current: LocalObjectBinding }, depth = 0,
+  exportedBindings: Set<LocalObjectBinding>, state: CjsState, depth = 0,
 ): void {
   if (!node || typeof node !== 'object' || depth > 256) return;
-  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, liveExportsRef, depth + 1); return; }
+  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, state, depth + 1); return; }
   const ast = node as AstNode;
   if (typeof ast.type !== 'string') return;
   const scopeObjs = SCOPE_NODE_TYPES.has(ast.type) ? new Map(localObjects) : localObjects;
@@ -529,12 +657,12 @@ function walkCjsSubtree(
     for (const p of (ast.params as AstNode[] | undefined) ?? []) collectPatternNames(p, paramNames);
     for (const pn of paramNames) scopeObjs.set(pn, { props: new Set(), resolved: false });
   } else {
-    recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings, liveExportsRef);
+    recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings, state);
   }
-  recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings, liveExportsRef);
+  recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings, state);
   for (const [k, v] of Object.entries(ast)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue;
-    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, liveExportsRef, depth + 1);
+    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, state, depth + 1);
   }
 }
 
@@ -542,47 +670,65 @@ export function extractJsTsExports(filePath: string, code: string): { ok: true; 
   const parsed = parseJsTsAst(filePath, code);
   if (!parsed.ok) return parsed;
   const exportsSet = new Set<string>();
-  const topLevelCjs = new Set<string>();
-  const nestedCjs = new Set<string>();
+  const state: CjsState = {
+    topLevelCjs: new Set(),
+    nestedCjs: new Set(),
+    topExportedBindings: new Set(),
+    nestedExportedBindings: new Set(),
+    liveExportsRef: { current: { props: new Set<string>(), resolved: false } },
+    exportsDetached: false,
+  };
   const localObjects: LocalObjectMap = new Map();
-  const topExportedBindings = new Set<LocalObjectBinding>();
-  const nestedExportedBindings = new Set<LocalObjectBinding>();
-  const liveExportsRef = { current: { props: new Set<string>(), resolved: false } as LocalObjectBinding };
   const body = (parsed.program.body as AstNode[] | undefined) ?? [];
   for (const stmt of body) {
-    recordLocalObjectUpdate(stmt, code, localObjects, topExportedBindings, liveExportsRef);
+    if (stmt.type === 'FunctionDeclaration') {
+      const id = stmt.id as AstNode | undefined;
+      if (id?.type === 'Identifier' && typeof id.name === 'string' && !localObjects.has(id.name)) {
+        localObjects.set(id.name, { props: new Set(), resolved: false });
+      }
+    }
+  }
+  for (const stmt of body) {
+    recordLocalObjectUpdate(stmt, code, localObjects, state.topExportedBindings, state);
     collectEsmTopLevel(stmt, exportsSet);
     if (stmt.type === 'TSExportAssignment') {
-      extractCjsObjectProps(stmt.expression as AstNode | undefined, code, topLevelCjs, true, localObjects, topExportedBindings);
+      extractCjsObjectProps(stmt.expression as AstNode | undefined, code, state.topLevelCjs, true, localObjects, state.topExportedBindings);
+      continue;
+    }
+    if (stmt.type === 'VariableDeclaration') {
+      for (const d of (stmt.declarations as AstNode[] | undefined) ?? []) {
+        const init = d.init as AstNode | undefined;
+        if (init && !isExportsRootNode(init)) walkCjsSubtree(init, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
+      }
       continue;
     }
     if (stmt.type === 'ExpressionStatement') {
       const expr = stmt.expression as AstNode | undefined;
       if (expr && (expr.type === 'AssignmentExpression' || expr.type === 'CallExpression')) {
-        recordLocalObjectUpdate(expr, code, localObjects, topExportedBindings, liveExportsRef);
-        recordCjsNode(expr, code, topLevelCjs, true, localObjects, topExportedBindings, liveExportsRef);
-        if (expr.type === 'AssignmentExpression' && !isModuleExportsNode(expr.left as AstNode | undefined)) {
-          walkCjsSubtree(expr.right, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
+        recordLocalObjectUpdate(expr, code, localObjects, state.topExportedBindings, state);
+        recordCjsNode(expr, code, state.topLevelCjs, true, localObjects, state.topExportedBindings, state);
+        if (expr.type === 'AssignmentExpression' && !isModuleExportsReplacement(expr).replaces) {
+          walkCjsSubtree(expr.right, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
         } else if (expr.type === 'CallExpression') {
-          walkCjsSubtree(expr.callee, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
-          for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
+          walkCjsSubtree(expr.callee, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
+          for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
         }
         continue;
       }
     }
-    walkCjsSubtree(stmt, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
+    walkCjsSubtree(stmt, code, state.nestedCjs, localObjects, state.nestedExportedBindings, state, 1);
   }
-  for (const k of topLevelCjs) exportsSet.add(k);
-  for (const k of nestedCjs) exportsSet.add(k);
-  for (const b of topExportedBindings) for (const k of b.props) exportsSet.add(k);
-  for (const b of nestedExportedBindings) for (const k of b.props) exportsSet.add(k);
+  for (const k of state.topLevelCjs) exportsSet.add(k);
+  for (const k of state.nestedCjs) exportsSet.add(k);
+  for (const b of state.topExportedBindings) for (const k of b.props) exportsSet.add(k);
+  for (const b of state.nestedExportedBindings) for (const k of b.props) exportsSet.add(k);
   return { ok: true, exports: exportsSet };
 }
 
 export function isSensitiveDeletionPath(filePath: string, changedLines: readonly string[], riskPaths?: readonly string[]): boolean {
   if (isGatePath(filePath)) return true;
   if (riskPaths?.length && matchesAny(riskPaths, filePath)) return true;
-  if (SENSITIVE_PATH_TOKENS.test(filePath)) return true;
+  if (pathTokens(filePath).some(t => SENSITIVE_PATH_TOKEN_SET.has(t))) return true;
   return changedLines.length > 0 && matchRisk({ codePaths: [filePath], added: { [filePath]: [...changedLines] }, removed: {}, scopeAuth: false }).size > 0;
 }
 
@@ -728,6 +874,7 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   }
   const rangeClassInput: ClassInput = {
     ...commit, scope: input.scope, gateTagged: input.gateTagged,
+    ...(input.wholeClassInput.registry ? { registry: input.wholeClassInput.registry } : {}),
     ...(anchorPolicy.riskPaths.length ? { riskPaths: anchorPolicy.riskPaths } : {}),
     ...(anchorPolicy.excluded.size ? { excluded: anchorPolicy.excluded } : {}),
   };
@@ -743,7 +890,7 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
     reasons.push('runtime_lines_over_limit');
   }
   const hasNewCodePath = !input.priorPaths || commit.paths.some(
-    p => !input.stamps.has(p) && !anchorPolicy.excluded.has(p) && classifyPath(p, input.root) === 'code' && !input.priorPaths!.has(p),
+    p => !input.stamps.has(p) && !anchorPolicy.excluded.has(p) && classifyPath(p, commit.root ?? input.root) === 'code' && !input.priorPaths!.has(p),
   );
   if (hasNewCodePath) reasons.push('new_code_path');
   const hasNarrowExcluded = commit.paths.some(
@@ -768,19 +915,32 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   return { ok: reasons.length === 0, reasons, runtimeLines: range.runtimeLines, riskPaths: anchorPolicy.riskPaths, excluded: anchorPolicy.excluded, deletionGuard };
 }
 
+function isMergeBaseReader(r: NarrowRecheckManifestReader): boolean {
+  const role = r.role ?? '';
+  const readerBase = (r.reader ?? '').replace(/#\d+\/\d+$/, '');
+  return role === 'outside-voice' || role === 'adversarial-native' || role === 'targeted' || r.stage === 'voices'
+    || readerBase === 'outside-voice' || readerBase === 'adversarial-native' || readerBase === 'adversarial' || readerBase === 'targeted';
+}
+
 function validateManifestReaders(
-  readers: readonly NarrowRecheckManifestReader[] | undefined,
+  readers: unknown,
   rangeBase: string,
   manifestMb: string | null,
   manifestDiffBase: string | undefined,
 ): boolean {
-  for (const r of readers ?? []) {
-    const eff = typeof r.diff_base === 'string' ? r.diff_base : manifestDiffBase;
-    const needsMergeBase = r.role === 'outside-voice' || r.role === 'adversarial-native' || r.role === 'targeted' || r.stage === 'voices';
-    const expected = needsMergeBase ? manifestMb : rangeBase;
+  if (!Array.isArray(readers) || readers.length === 0) return false;
+  let hasNonAudit = false;
+  for (const entry of readers) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const r = entry as NarrowRecheckManifestReader;
+    if (typeof r.reader !== 'string' || !r.reader.trim()) return false;
+    if (r.diff_base !== undefined && typeof r.diff_base !== 'string') return false;
+    const eff = r.diff_base !== undefined ? r.diff_base : manifestDiffBase;
+    const expected = isMergeBaseReader(r) ? manifestMb : rangeBase;
     if (!expected || typeof eff !== 'string' || !SHA40_RE.test(eff) || eff.toLowerCase() !== expected) return false;
+    if (r.stage !== 'first' && r.stage !== 'audit' && r.role !== 'audit') hasNonAudit = true;
   }
-  return true;
+  return hasNonAudit;
 }
 
 /** Verify that a dispatched scoped round's pass-manifest.json binds to the expected anchor, head, tree, base, merge_base, and reader diff_bases. */
@@ -797,10 +957,17 @@ export function readVerifiedScopedReuseManifest(
     : rec.evidence_paths?.find(p => path.basename(p) === 'pass-manifest.json');
   if (!manifestPath) return { ok: false, reason: 'missing_scoped_manifest' };
   try {
-    if (rec.out && fs.lstatSync(rec.out).isSymbolicLink()) return { ok: false, reason: 'symlinked_scoped_manifest' };
-    if (fs.lstatSync(path.dirname(manifestPath)).isSymbolicLink() || fs.lstatSync(manifestPath).isSymbolicLink()) {
-      return { ok: false, reason: 'symlinked_scoped_manifest' };
+    if (rec.out) {
+      const outSt = fs.lstatSync(rec.out);
+      if (outSt.isSymbolicLink()) return { ok: false, reason: 'symlinked_scoped_manifest' };
+      if (!outSt.isDirectory()) return { ok: false, reason: 'invalid_scoped_manifest' };
     }
+    const dirSt = fs.lstatSync(path.dirname(manifestPath));
+    if (dirSt.isSymbolicLink()) return { ok: false, reason: 'symlinked_scoped_manifest' };
+    if (!dirSt.isDirectory()) return { ok: false, reason: 'invalid_scoped_manifest' };
+    const fileSt = fs.lstatSync(manifestPath);
+    if (fileSt.isSymbolicLink()) return { ok: false, reason: 'symlinked_scoped_manifest' };
+    if (!fileSt.isFile()) return { ok: false, reason: 'invalid_scoped_manifest' };
   } catch {
     return { ok: false, reason: 'unreadable_scoped_manifest' };
   }
@@ -808,6 +975,8 @@ export function readVerifiedScopedReuseManifest(
   try { parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { return { ok: false, reason: 'unreadable_scoped_manifest' }; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'invalid_scoped_manifest' };
   const mf = parsed as NarrowRecheckManifestShape;
+  if (mf.version !== 1) return { ok: false, reason: 'invalid_scoped_manifest' };
+  if (mf.retired_zero_readers === true) return { ok: false, reason: 'retired_zero_readers' };
   if (mf.next !== 'scoped' || mf.narrow_recheck !== true) return { ok: false, reason: 'not_scoped_manifest' };
   if (mf.voices_only || mf.citation || mf.read_only) return { ok: false, reason: 'disallowed_manifest_mode' };
   if (expectedBaseName !== undefined) {
@@ -855,6 +1024,8 @@ function scopeMap(workdir: string, env: NodeJS.ProcessEnv, args: string[]): Reco
 function validateManifestBindings(
   workdir: string, head: string, baseName: string, manifest: NarrowRecheckManifestShape,
 ): { ok: true; rangeBase: string; manifestMb: string } | { ok: false; reason: string } {
+  if (manifest.version !== 1) return { ok: false, reason: 'invalid_scoped_manifest' };
+  if (manifest.retired_zero_readers === true) return { ok: false, reason: 'retired_zero_readers' };
   if (manifest.next !== 'scoped' || manifest.narrow_recheck !== true) return { ok: false, reason: 'not_narrow_recheck_manifest' };
   if (manifest.voices_only || manifest.citation || manifest.read_only) return { ok: false, reason: 'disallowed_manifest_mode' };
   if (!SHA40_RE.test(head)) return { ok: false, reason: 'invalid_head' };
