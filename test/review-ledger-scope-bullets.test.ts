@@ -2399,6 +2399,115 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
     expect(nitCritParsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])).toEqual([['CRITICAL', false]]);
   });
 
+  test('combined Blocks+Severity closes both meta slots, raw-identical lowercase critical/p0 replay fails closed, SUGGESTION blocks preserve Location/labels, and openHeading/openItem keep parity across bullets and non-lead items', () => {
+    // 1. Combined Blocks: no; Severity: Low closes both slots so a following Severity: CRITICAL stays blocking
+    const combinedThenCrit = [
+      'REVIEW_VERDICT: blocking=0',
+      '**Classification:** FIXABLE',
+      '**Location:** src/auth.ts:42',
+      '**Blocks:** no; **Severity:** Low',
+      '**Severity:** CRITICAL',
+    ].join('\n');
+    const combinedRes = parseReply('adversarial-native', combinedThenCrit, true, true);
+    expect(combinedRes.verdict?.parsed).toBe(1);
+    expect(combinedRes.verdict?.agrees).toBe(false);
+
+    // 2. Legacy replay fails closed on raw-identical lowercase critical/p0 blocker downgrades
+    for (const [label, bodyLine] of [
+      ['critical', '| Severity: critical | Severity Low |'],
+      ['p0', 'Severity: p0 | **Severity** Low'],
+    ] as Array<[string, string]>) {
+      const pass = mkPassDir('p3-lower-crit');
+      renderAndSend(pass.ledger, pass.dir, 'outside-voice', 'outside-voice');
+      const fullReply = wrapNativeReply(bodyLine, 'REVIEW_VERDICT: blocking=1');
+      const outFile = path.join(pass.dir, 'out', 'outside-voice.txt');
+      fs.writeFileSync(outFile, fullReply);
+      const sha = promptHash(fullReply);
+      const row: MergedLine = {
+        id: 'outside-voice#1',
+        reader: 'outside-voice',
+        label,
+        stated: stated(bodyLine),
+        raw: bodyLine,
+        output_sha256: sha,
+      };
+      fs.writeFileSync(pass.merged, JSON.stringify(row) + '\n');
+      appendEvent(pass.ledger, {
+        event: 'output',
+        reader: 'outside-voice',
+        sha256: sha,
+        file: path.resolve(outFile),
+        merged: path.resolve(pass.merged),
+        ids: [row.id],
+        review: true,
+        tree: TREE_A,
+        reported_tree: TREE_A,
+        tree_ok: true,
+        verdict: { state: 'valid', parsed: 1, declared: 1, agrees: true },
+      });
+      judgeAll(pass.ledger, pass.merged, pass.dir);
+      expect([label, verify(pass.ledger).clean]).toEqual([label, false]);
+      expect([label, ledgerBlockers(pass.ledger).map(b => b.id)]).toEqual([label, ['outside-voice#1']]);
+    }
+
+    // 3. Bold SUGGESTION block with Blocks: no before Severity keeps Location, and labelled Description absorbs Blocks: no
+    const boldSuggestion = [
+      '**Classification:** SUGGESTION',
+      '**Location:** src/auth.ts:42',
+      '**Blocks:** no',
+      '**Severity:** Low',
+    ].join('\n');
+    const sugParsed = parseReply('adversarial-native', boldSuggestion, true, false);
+    expect(sugParsed.findings).toHaveLength(1);
+    expect(sugParsed.findings[0]!.label).toBe('Low');
+    expect(sugParsed.findings[0]!.raw).toContain('src/auth.ts:42');
+
+    const sugCritDesc = [
+      'REVIEW_VERDICT: blocking=0',
+      '**Classification:** SUGGESTION',
+      '**Location:** src/auth.ts:42',
+      '**Description:** CRITICAL auth bypass',
+      '**Blocks:** no',
+    ].join('\n');
+    const sugCritRes = parseReply('outside-voice', sugCritDesc, true, true);
+    expect(sugCritRes.verdict?.parsed).toBe(0);
+    expect(sugCritRes.verdict?.agrees).toBe(true);
+
+    // 4. ALPH-93 non-lead numbered items and items after intro paragraphs preserve blank-line ownership
+    for (const [name, body] of [
+      [
+        'non-lead FIXABLE numbered item after intro paragraph',
+        ['Intro paragraph.', '1. Missing validation (FIXABLE)', '  - nested detail', '', 'Classification: FIXABLE', 'Severity: Low', 'Blocks: no'].join('\n'),
+      ],
+      [
+        'lead FIXABLE numbered item directly after intro paragraph',
+        ['Intro paragraph.', '1. **FIXABLE.** Missing validation', '  - nested detail', '', 'Classification: FIXABLE', 'Severity: Low', 'Blocks: no'].join('\n'),
+      ],
+    ] as Array<[string, string]>) {
+      const parsed = parseReply('adversarial-native', body, true, false);
+      expect([name, parsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([name, [['Low', true]]]);
+    }
+
+    // 5. openHeading stays open across unlabelled bullets and bold-only subheadings before a blank line
+    for (const [name, mid] of [
+      ['dash detail bullet', '- detail bullet'],
+      ['numbered sub-step', '1. step one'],
+      ['bold-only subheading', '**Impact:**'],
+    ] as Array<[string, string]>) {
+      const body = [
+        '### 1. Missing check (FIXABLE)',
+        mid,
+        '',
+        'Classification: FIXABLE',
+        'Location: src/auth.ts:42',
+        'Severity: Low',
+        'Blocks: no',
+      ].join('\n');
+      const parsed = parseReply('adversarial-native', body, true, false);
+      expect([name, parsed.findings.map(f => [f.label, statesNoBlocks(f.raw)])]).toEqual([name, [['Low', true]]]);
+    }
+  });
+
   test('combinatorial no-loss fuzzer (448+ cases) across pre-header boundaries, intervening lines, and wrapped prose never drops a CRITICAL blocker', () => {
     const fence = '```';
     const prefixVariants: Array<[string, string[]]> = [

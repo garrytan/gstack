@@ -434,6 +434,7 @@ const classifyStandaloneMeta = (raw: string, inFence: number): { fields: Set<'se
   if (isLabelledBlocksMeta(t)) return null;
   const fields = new Set<'severity' | 'blocks'>([primary]);
   if (primary === 'severity' && (BLOCKS_YES.test(t) || !!t.match(BLOCKS_FIELD))) fields.add('blocks');
+  if (primary === 'blocks' && !!t.match(SEVERITY_FIELD)) fields.add('severity');
   return { fields, locus: loci[0] ?? null, t };
 };
 
@@ -561,7 +562,7 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
       const metaFields = new Set<'severity' | 'blocks'>();
       let locus: string | null = null;
       let hasClass = false;
-      let classHasLabel = false;
+      let blockHasLabel = false;
       let hasBoldPostClassField = false;
       let inMeta = false;
       let wrapOk = false;
@@ -575,7 +576,7 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
         if (a?.kind === 'class') {
           if (hasClass || inMeta) break;
           hasClass = true;
-          classHasLabel = ANY_LABEL.test(a.t);
+          if (ANY_LABEL.test(a.t)) blockHasLabel = true;
           wrapOk = false;
           prevTrimmed = a.t;
           blockLines.push(a.t);
@@ -587,6 +588,7 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
           keys.add(a.bucket);
           if (a.locus !== null && locus === null) locus = a.locus;
           if (hasClass && a.t.startsWith('**')) hasBoldPostClassField = true;
+          if (ANY_LABEL.test(a.t)) blockHasLabel = true;
           wrapOk = a.wrappable;
           prevTrimmed = a.t;
           blockLines.push(a.t);
@@ -602,7 +604,7 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
         }
         if (hasClass) {
           const meta = classifyStandaloneMeta(curRaw, curFenced);
-          const bareBlocksBeforeLabel = !classHasLabel && metaFields.size === 0 && !!meta
+          const bareBlocksBeforeLabel = !blockHasLabel && metaFields.size === 0 && !!meta
             && !meta.fields.has('severity') && !BLOCKS_YES.test(meta.t) && !ANY_LABEL.test(meta.t);
           if (meta && !bareBlocksBeforeLabel && ![...meta.fields].some(f => metaFields.has(f))
             && (meta.locus === null || locus === null || locus === meta.locus)) {
@@ -619,7 +621,7 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
         break;
       }
 
-      if (hasClass && blockLines.length >= 2 && !shouldDeferStandaloneBlock(rawLines, inFence, j, hasBoldPostClassField, keys, metaFields, locus)) {
+      if (hasClass && blockLines.length >= 2 && (blockHasLabel || metaFields.size > 0) && !shouldDeferStandaloneBlock(rawLines, inFence, j, hasBoldPostClassField, keys, metaFields, locus)) {
         out.push({ line: blockLines.join(' | '), closed: true, lastLine: blockLines[blockLines.length - 1]! });
         cleanStart = true;
         prevWasLeadList = false;
@@ -692,7 +694,7 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
       if (standaloneMeta !== null) {
         cleanStart = true;
         prevWasLeadList = false;
-        prevBlocksUnbolded = standaloneMeta.fields.size < 2;
+        prevBlocksUnbolded = standaloneMeta.fields.size < 2 || /^\**\s*Blocks\b/i.test(standaloneMeta.t);
         trailingOwner = { keys: new Set(), locus: prevFindingLocus ?? linePathLoci(t)[0] ?? null };
       } else {
         cleanStart = false;
@@ -714,11 +716,16 @@ function groupStandaloneClassificationBlocks(rawLines: readonly string[]): Array
       inOrphanPreAttr = false;
       prevFindingLocus = linePathLoci(t)[0] ?? null;
     } else {
-      if (openHeading && ((!indented && (LIST_ITEM.test(t) || HEADING.test(t))) || ((ANY_LABEL.test(t) || BLOCKS_YES.test(t)) && LOCUS.test(t)))) {
+      const hasLineLabel = ANY_LABEL.test(t) || BLOCKS_YES.test(t);
+      if (openHeading && (LABEL_HEADING.test(t) || (!indented && SOUND_HEADING.test(t)) || t.startsWith('{')
+        || (hasLineLabel && ((!indented && (LIST_ITEM.test(t) || HEADING.test(t))) || LOCUS.test(t) || LEAD_LABEL.test(t))))) {
         openHeading = false;
       }
-      if (openItem === 'post-gap') openItem = 'none';
-      else if (openItem !== 'none' && !indented) openItem = 'none';
+      if (!indented && /^\d+[.)]\s/.test(t) && hasLineLabel && !t.match(SEVERITY_FIELD) && !t.match(BLOCKS_FIELD)) {
+        openItem = 'item';
+      } else if (openItem === 'post-gap' || (openItem !== 'none' && !indented)) {
+        openItem = 'none';
+      }
       const loci = linePathLoci(t);
       if (!indented && (LIST_ITEM.test(t) || t.startsWith('**'))) prevFindingLocus = loci[0] ?? null;
       else if (prevFindingLocus === null && loci.length === 1) prevFindingLocus = loci[0]!;
@@ -1000,12 +1007,8 @@ function matchPriorParseMode(
       if (l.summary && !c.summary && blockingRow(c)) return null;
       if (l.label !== c.label) {
         if (!blockingRow(l) && blockingRow(c)) return null;
+        if (blockingRow(l) && !blockingRow(c)) return null;
         mergedAny = true;
-        if (blockingRow(l) && !blockingRow(c)) {
-          const hasCritWord = [...l.raw.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
-          if (BLOCKS_YES.test(l.raw) || hasCritWord || l.summary) return null;
-          ghosts.set(ids[li]!, { label: c.label, raw: c.raw, legacyRank: rank(l.label) ?? 0 });
-        }
       }
       li++; ci++;
       continue;
@@ -1039,7 +1042,7 @@ function matchPriorParseMode(
       for (let k = li; k < end; k++) {
         const row = legacy[k]!;
         if (blockingRow(row)) {
-          const hasCritWord = [...row.raw.matchAll(ALL_LABELS)].some(m => rank(m[1]) === 4);
+          const hasCritWord = [...row.raw.matchAll(FIELD_LABELS)].some(m => rank(m[0]) === 4);
           if (k > li || BLOCKS_YES.test(row.raw) || hasCritWord) return null;
           ghosts.set(ids[k]!, { label: c.label, raw: c.raw, legacyRank: rank(row.label) ?? 0 });
         }
