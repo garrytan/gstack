@@ -39,7 +39,7 @@ Verify evidence first, then score every finding (1-10) and apply its display rul
 | 7-8 | High-confidence pattern match; very likely correct. | Show normally |
 | 5-6 | Moderate; could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide failure); label it CRITICAL and explicitly speculative. |
+| 1-2 | Speculation. | Suppress. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting. |
 
 **Finding format:**
 
@@ -66,7 +66,7 @@ note-only (never triggering edits or extra passes):
 | 7-8 | High confidence pattern match. Very likely correct. | Show normally |
 | 5-6 | Moderate. Could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Low confidence. Pattern is suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide failure), at CRITICAL severity and marked explicitly speculative. |
+| 1-2 | Speculation. | Suppress. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting (only report at CRITICAL severity once verified). |
 
 **Finding format:**
 

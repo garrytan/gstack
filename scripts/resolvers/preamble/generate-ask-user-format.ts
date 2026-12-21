@@ -57,7 +57,7 @@ Completeness: A=X/10, B=Y/10   (or: Note: options differ in kind, not coverage �
 Pros / cons:
 A) <option label> (recommended)
   ✅ <pro — concrete, observable, ≥40 chars>
-  ❌ <con — honest, ≥40 chars>
+  ❌ <real tradeoff — honest, or None if none>
 B) <option label>
   ✅ <pro>
   ❌ <con>

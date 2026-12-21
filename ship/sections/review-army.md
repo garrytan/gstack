@@ -25,7 +25,7 @@ note-only (never triggering edits or extra passes):
 | 7-8 | High confidence pattern match. Very likely correct. | Show normally |
 | 5-6 | Moderate. Could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Low confidence. Pattern is suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide failure), at CRITICAL severity and marked explicitly speculative. |
+| 1-2 | Speculation. | Suppress. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting (only report at CRITICAL severity once verified). |
 
 **Finding format:**
 
@@ -570,8 +570,7 @@ The Red Team subagent receives:
 3. The git diff command
 
 Prompt, after the defensive framing and fixture handling from item 4 of the specialist dispatch: "You are an independent cross-cutting defensive code reviewer. The code has already been reviewed by N specialists
-who found the following issues: {merged findings summary}. Your job is to find what they
-MISSED. Read the checklist at {red-team checklist path}, list changed files with `DIFF_BASE=<diff-base> && git diff --name-status "$DIFF_BASE"<list-exclude>`, read them as that fixture handling says, and look for gaps.
+who found the following issues: {merged findings summary}. Check whether any concrete cross-category or integration defect was missed. Read the checklist at {red-team checklist path}, list changed files with `DIFF_BASE=<diff-base> && git diff --name-status "$DIFF_BASE"<list-exclude>`, read them as that fixture handling says, and look for gaps.
 Output findings as JSON objects (same schema as the specialists), or `NO FINDINGS` alone, the expected result when they missed nothing. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts. Focus on cross-cutting
 concerns, integration boundary issues, and failure modes that specialist checklists
 don't cover."

@@ -141,7 +141,7 @@ section silently.
 2. Apply core design principles:
    - **Information hierarchy** — what does the user see first, second, third?
    - **Interaction states** — loading, empty, error, success, partial
-   - **Edge case paranoia** — what if the name is 47 chars? Zero results? Network fails?
+   - **Edge cases** — what if the name is 47 chars? Zero results? Network fails?
    - **Subtraction default** — "as little design as possible" (Rams). Every element earns its pixels.
    - **Design for trust** — every interface element builds or erodes user trust.
 
