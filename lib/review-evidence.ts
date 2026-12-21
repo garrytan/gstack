@@ -9,7 +9,7 @@ import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-l
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import {
   canonicalOrResolved, classifyFindingState, deriveReviewStatus, findingBlocks, hasGateTag, hydrateRowFindings,
-  isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isOpenByAction, isOpenFinding,
+  isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isOpenByAction, isOpenFinding,
   isPathContainedIn, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES, stampDerivedGateFindings, stampGateFindings,
   validateAuthoritativeFindingsPath, visibleNonBlockingNotes, type FindingsPathValidationResult,
 } from './review-finding-state';
@@ -601,7 +601,7 @@ export const holdsOpen = (f: unknown, hasEmptyPrDiff?: (path: string) => boolean
  * holds its `<fingerprint> <gate_id>` key; a ruling never closes a gate finding.
  */
 const isRuledBy = (ruled: ReadonlySet<string>, gated: ReadonlySet<string>) => (f: unknown) => record(f) && typeof f.fingerprint === 'string' &&
-  (hasGateTag(f) ? isEnforcedGateFinding(f) && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
+  (isGateFinding(f) ? isEnforcedGateFinding(f) && (f.action === 'open' || f.action === 'kept') && gated.has(`${f.fingerprint} ${f.gate_id}`) : RULABLE.has(f.action) && ruled.has(f.fingerprint));
 
 const derivedStillOpen = (rec: Record<string, any>, f: unknown, hasEmptyPrDiff?: (path: string) => boolean) =>
   holdsOpen(f, hasEmptyPrDiff) ||

@@ -1,0 +1,1 @@
+- Unified single-row review blocking predicates across review consumers onto `lib/review-finding-state.ts` so `advisory: true` + `CRITICAL`, `severity_tier`, category-only gate findings, non-security cross-cutting notes, `file`-keyed outside-diff deferrals, and protected `duplicate_of` folds are evaluated consistently.

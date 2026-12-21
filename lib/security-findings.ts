@@ -8,9 +8,14 @@
  * visibility lookup that can fail or change, and a private repository can go public with its PR history.
  */
 import { createHash } from 'node:crypto';
+import { parsePassQualifiedLedgerId } from './review-ledger-id';
 
 /** The finding categories that are security class: the security, red-team/cross-cutting and targeted auth and secret reviewers. */
 export const SECURITY_CATEGORIES: readonly string[] = ['security', 'auth', 'secret', 'red-team', 'cross-cutting'];
+const SECURITY_CAT_SET = new Set(SECURITY_CATEGORIES.map(c => c.toLowerCase()));
+const STRICT_SECURITY_CAT_SET = new Set(['security', 'auth', 'secret']);
+const OPAQUE_SECURITY_HASH_RE = /^sf-[0-9a-f]{12}$/;
+const OPAQUE_PASS_DIR_RE = /^(?:p[1-9]\d*(?:-voices)?|fc\d*|fix-check)$/;
 export const REDACTED_FINDING = 'redacted';
 export const REDACTED_REASON = 'security finding, details recorded privately';
 export const REDACTED_WORDS = 'recorded privately';
@@ -27,6 +32,23 @@ export function isSecurityFinding(f: string | { fingerprint?: unknown; category?
 
 /** An id for a finding that names neither its location nor its text, and that cannot be guessed from the repository's paths alone. */
 export const opaqueFindingId = (fingerprint: string, detail: string) => 'sf-' + createHash('sha256').update(`${fingerprint}\u0000${detail}`).digest('hex').slice(0, 12);
+
+export function isSecurityRaiser(v: unknown): boolean {
+  if (typeof v !== 'string' || v.includes(':') || v.includes('.')) return false;
+  const norm = v.trim().replace(/#.*$/, '').toLowerCase().replace(/[\s_]+/g, '-');
+  return norm.length > 0 && norm.split('/').some(seg => SECURITY_CAT_SET.has(seg));
+}
+function matchSecurityLedgerId(id: unknown, cats: ReadonlySet<string>): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (OPAQUE_SECURITY_HASH_RE.test(trimmed)) return true;
+  if (!trimmed.includes('#') || trimmed.includes(':')) return false;
+  const parsed = parsePassQualifiedLedgerId(trimmed);
+  const effective = parsed && OPAQUE_PASS_DIR_RE.test(parsed.passDir) ? parsed.bareId : trimmed;
+  return (effective.split('#')[0] ?? '').split('/').some(s => cats.has(s.trim().toLowerCase().replace(/[\s_]+/g, '-')));
+}
+export const isSecurityLedgerId = (id: unknown): boolean => matchSecurityLedgerId(id, SECURITY_CAT_SET);
+export const isStrictSecurityLedgerId = (id: unknown): boolean => matchSecurityLedgerId(id, STRICT_SECURITY_CAT_SET);
 
 /** Every raw security-class fingerprint (`path:line:security` and the like) in text bound for a public surface. */
 export const securityFingerprints = (text: string): string[] => [...new Set(text.match(RAW_FINGERPRINT) ?? [])];

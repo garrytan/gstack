@@ -6,6 +6,7 @@
  * without pulling scripts/ into hook runtimes.
  */
 import { TEST_PATH_ERE } from './frontend-scope';
+import { isRank4Severity } from './review-finding-state';
 
 export type Locus = 'diff' | 'fix-range' | 'outside';
 
@@ -185,7 +186,7 @@ export function breaksTest(finding: HunkLocusFinding, diffHunks: HunkMap): boole
   const where = rawWhere ? normalizePath(rawWhere) : '';
   return (
     isTestGapCategory(finding.category) &&
-    String(finding.severity ?? '').toUpperCase() === 'CRITICAL' &&
+    (isRank4Severity(finding.severity) || isRank4Severity(finding.severity_tier)) &&
     !!where &&
     isTestFile(where) &&
     !Object.hasOwn(diffHunks, where)

@@ -2426,4 +2426,16 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       priorTrees: new Set([t1]), priorBlockers: [{ id: 'p1/sec#1', locus: 'worker.ts:5' }], latestManifests: [],
     })).toBe(true);
   }, 30_000);
+
+  test('isOpenFindingEntry aligns with unified findingBlocks on tagless gates, severity_tier, advisory CRITICAL, and prototype severities', () => {
+    expect(isOpenFindingEntry({ category: 'gate-integrity', severity: 'CRITICAL', action: 'fixed', blocking: true })).toBe(false);
+    expect(isOpenFindingEntry({ category: 'gate-integrity', severity: 'CRITICAL', action: 'fixed', blocking: false })).toBe(true);
+    expect(isOpenFindingEntry({ category: 'gate-integrity', severity: 'CRITICAL', action: 'noted', blocking: false })).toBe(true);
+    expect(isOpenFindingEntry({ category: 'gate-integrity', severity: 'CRITICAL', action: 'fixed', blocking: true }, true)).toBe(true);
+    expect(isOpenFindingEntry({ severity: 'CRITICAL', advisory: true, action: 'noted' })).toBe(false);
+    expect(isOpenFindingEntry({ severity: 'CRITICAL', advisory: true, action: 'open' })).toBe(true);
+    expect(isOpenFindingEntry({ severity: 'CRITICAL', severity_tier: 'CRITICAL', advisory: true, action: 'noted' })).toBe(true);
+    expect(isOpenFindingEntry({ severity: 'high', severity_tier: 'CRITICAL', blocking: false, action: 'fixed' })).toBe(true);
+    expect(isOpenFindingEntry({ severity: 'constructor', blocking: false, action: 'noted' })).toBe(true);
+  });
 });

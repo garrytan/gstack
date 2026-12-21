@@ -502,6 +502,73 @@ describe('GSTA-167 part 4b: untested state-matrix cells map below the floor per 
   });
 });
 
+describe('single-row blocking unification across scopeFindings and summarizeReviewLoop', () => {
+  test('Pass-1 category-only gate-integrity preserves unrecorded on noted/deferred and keeps Pass-1 vs Pass-2 parity on fixed+blocking:false', () => {
+    const row = (pass: number, ts: string, commitChar: string, treeChar: string, findings: Record<string, unknown>[]) => ({
+      skill: 'review', via: 'ship', pass, timestamp: ts, commit_full: commitChar.repeat(40), tree: treeChar.repeat(40), findings,
+    });
+    // Pass-1 category-only gate-integrity with action:noted or action:deferred MUST keep unrecorded=1 so ruled_note cannot clear it
+    for (const badPass1 of [
+      { ledger_id: 'p1/cg#1', fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { ledger_id: 'p1/cg#1', fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'noted' },
+      { ledger_id: 'p1/cg#1', fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'CRITICAL', blocking: false, action: 'deferred' },
+    ]) {
+      const s = summarizeReviewLoop([row(1, '2026-12-13T01:05:00Z', 'a', '1', [badPass1])], '2026-12-13T01:00:00Z');
+      expect(s.open?.length, JSON.stringify(badPass1)).toBe(1);
+      expect(s.unrecorded, JSON.stringify(badPass1)).toBe(1);
+      expect(s.noted, JSON.stringify(badPass1)).toBe(0);
+    }
+    // Pass-1 vs Pass-2 parity on { action: 'fixed', blocking: false } for category-only gate-integrity and security
+    for (const [label, cat] of [['gate-integrity', 'gate-integrity'], ['security', 'security']] as const) {
+      const p1BadFix = summarizeReviewLoop([
+        row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/f#1', category: cat, severity: 'CRITICAL', action: 'fixed', blocking: false }]),
+      ], '2026-12-13T01:00:00Z');
+      const p2BadFix = summarizeReviewLoop([
+        row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/f#1', category: cat, severity: 'CRITICAL', action: 'open', blocking: true }]),
+        row(2, '2026-12-13T01:10:00Z', 'b', '2', [{ ledger_id: 'p1/f#1', category: cat, severity: 'CRITICAL', action: 'fixed', blocking: false }]),
+      ], '2026-12-13T01:00:00Z');
+      expect(p1BadFix.open, label + ': pass 1 open').toContain('p1/f#1');
+      expect(p1BadFix.unrecorded, label + ': pass 1 unrecorded').toBe(1);
+      expect(p1BadFix.fixed, label + ': pass 1 fixed').toBe(0);
+      expect(p2BadFix.open, label + ': pass 2 open').toContain('p1/f#1');
+      expect(p2BadFix.unrecorded, label + ': pass 2 unrecorded').toBe(1);
+      expect(p2BadFix.fixed, label + ': pass 2 fixed').toBe(0);
+    }
+    // Valid action:fixed with blocking:true closes category-only gate-integrity cleanly on BOTH Pass 1 and Pass 2
+    const p1GoodFix = summarizeReviewLoop([
+      row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' }]),
+    ], '2026-12-13T01:00:00Z');
+    const p2GoodFix = summarizeReviewLoop([
+      row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' }]),
+      row(2, '2026-12-13T01:10:00Z', 'b', '2', [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' }]),
+    ], '2026-12-13T01:00:00Z');
+    expect(p1GoodFix).toMatchObject({ blocking_found: 1, fixed: 1 });
+    expect(p1GoodFix.open).toBeUndefined();
+    expect(p1GoodFix.unrecorded).toBeUndefined();
+    expect(p2GoodFix).toMatchObject({ blocking_found: 1, fixed: 1 });
+    expect(p2GoodFix.open).toBeUndefined();
+    expect(p2GoodFix.unrecorded).toBeUndefined();
+
+    // Protected downgrade refusal + breaksTest before advisory + non-escalating vs escalating repeat parity
+    const hunks = parseHunks('diff --git a/src/auth.ts b/src/auth.ts\n--- a/src/auth.ts\n+++ b/src/auth.ts\n@@ -1,2 +1,3 @@\n+export const x = 1;\n');
+    expect(kindOf({ path: 'test/auth.test.ts', line: 5, category: 'testing', cause: { path: 'src/auth.ts', line: 1 }, severity: 'CRITICAL', advisory: true, summary: 'broken test' }, hunks)).toBe('defect');
+    const scoped = scopeFindings([
+      { path: 'src/auth.ts', line: 1, category: 'correctness', severity: 'low', one_way: true, advisory: true, summary: 'irreversible drop' },
+      { path: 'src/auth.ts', line: 1, category: 'state-matrix', state_matrix: 'untested-cell', severity: 'P0', summary: 'untested p0 cell' },
+      { path: 'src/auth.ts', line: 1, category: 'state-matrix', state_matrix: 'untested-cell', severity: 'high', severity_tier: 'CRITICAL', summary: 'tier-escalated cell' },
+      { path: 'src/auth.ts', line: 1, category: 'security', severity: 'INVESTIGATE', advisory: true, summary: 'unrated security investigate' },
+    ] as any, { policy: 'frozen', pass: 2, diffHunks: hunks, rangeHunks: hunks });
+    for (const s of scoped) { expect(s.blocking, s.summary).toBe(true); expect(s.scope, s.summary).toBe('fix'); }
+
+    const secDowngrade = summarizeReviewLoop([
+      row(1, '2026-12-13T01:05:00Z', 'a', '1', [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' }]),
+      row(2, '2026-12-13T01:10:00Z', 'b', '2', [{ ledger_id: 'p1/sec#1', severity: 'low', blocking: false, action: 'noted' }]),
+    ], '2026-12-13T01:00:00Z');
+    expect(secDowngrade).toMatchObject({ blocking_found: 1, noted: 0, unrecorded: 1 });
+    expect(secDowngrade.open).toContain('p1/sec#1');
+  });
+});
+
 describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
   // Value: protects=a results PR whose branch diff passes 64 MB still gets its findings placed; fails_when=classify reads git diff
   //   through a bounded pipe again and refuses harness-evals #320's 67 MB diff with an empty reason; seam=gstack-review-scope classify

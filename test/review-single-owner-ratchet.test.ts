@@ -15,18 +15,26 @@ import { isPreservedMachineLocalStopReason } from '../lib/review-stop-policy';
 import { deriveFromFindings, reviewFreshness, unresolvedFinding, withCollectedFindings } from '../lib/review-evidence';
 import { isOpenFindingEntry, isVerifiedCleanPassRow } from '../lib/review-clean-row-dedupe';
 import { stopReviewLoop } from '../lib/pr-review-history';
-import { summarizeReviewLoop } from '../lib/review-scope';
+import { isBlocking, kindOf, summarizeReviewLoop } from '../lib/review-scope';
+import { validateShipRow } from '../lib/review-eligibility';
+import { rank } from '../lib/review-ledger';
 import {
   classifyFindingState,
+  deriveReviewStatus,
   findingBlocks,
   hasGateTag,
+  hasInvalidSeverity,
   hydrateRowFindings,
   isAuthorizedNonBlockingNote,
   isCatastrophicOrOneWayFinding,
+  isCriticalFinding,
   isEnforcedGateFinding,
+  isOpenByAction,
   isOpenFinding,
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
+  mapSeverity,
+  resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
 } from '../lib/review-finding-state';
@@ -392,6 +400,93 @@ describe('single-owner review policy helper ratchet', () => {
         expect(loop.blocking_found, tc.label + ': stopReviewLoop.blocking_found').toBe(tc.expectLoopBlocks ? 1 : 0);
       }
     }
+  });
+
+  test('unified single-row blocking predicates handle advisory CRITICAL, severity_tier, prototype keys, tagless gates, and cross-cutting non-security topics', () => {
+    // 1. advisory:true + severity:CRITICAL parity across kindOf / isBlocking / findingBlocks / isOpenFindingEntry / summarizeReviewLoop / stopReviewLoop
+    const w = 'e'.repeat(40);
+    const ts = '2026-12-20T12:00:00.000Z';
+    const wrapRow = (f: Record<string, unknown>) => ({
+      skill: 'review', via: 'ship', pass: 1, status: 'issues_found', completed: true, converged: true,
+      review_scope: 'frozen', timestamp: ts, commit_full: 'a'.repeat(40), tree: w, wtree: w,
+      review_binding: { state: 'verified', started_at: ts, start_wtree: w, end_wtree: w }, findings: [f],
+    });
+    const advNoted = { fingerprint: 'src/a.ts:1:logic', path: 'src/a.ts', line: 1, category: 'logic', severity: 'CRITICAL', advisory: true, action: 'noted' };
+    expect(kindOf(advNoted)).toBe('advisory');
+    expect(isBlocking(advNoted)).toBe(false);
+    expect(findingBlocks(advNoted)).toBe(false);
+    expect(isAuthorizedNonBlockingNote(advNoted)).toBe(true);
+    expect(isOpenFindingEntry(advNoted)).toBe(false);
+    expect(summarizeReviewLoop([wrapRow(advNoted)], '2026-12-20T00:00:00.000Z')).toMatchObject({ blocking_found: 0, noted: 1 });
+    expect(stopReviewLoop([wrapRow(advNoted)], '2026-12-20T00:00:00.000Z')).toMatchObject({ blocking_found: 0, noted: 1 });
+
+    for (const [label, f] of [
+      ['advisory CRITICAL action:open', { fingerprint: 'src/a.ts:2:logic', category: 'logic', severity: 'CRITICAL', advisory: true, action: 'open' }],
+      ['advisory CRITICAL severity_tier:CRITICAL noted', { fingerprint: 'src/a.ts:3:logic', category: 'logic', severity: 'CRITICAL', severity_tier: 'CRITICAL', advisory: true, action: 'noted' }],
+      ['advisory CRITICAL category:security noted', { fingerprint: 'src/a.ts:4:security', category: 'security', severity: 'CRITICAL', advisory: true, action: 'noted' }],
+      ['advisory CRITICAL blocking:false action:deferred', { fingerprint: 'src/a.ts:5:logic', category: 'logic', severity: 'CRITICAL', advisory: true, blocking: false, action: 'deferred' }],
+    ] as const) {
+      expect(findingBlocks(f), label + ': findingBlocks').toBe(true);
+      expect(isOpenFindingEntry(f), label + ': isOpenFindingEntry').toBe(true);
+      expect(summarizeReviewLoop([wrapRow(f)], '2026-12-20T00:00:00.000Z').blocking_found, label + ': summarize').toBe(1);
+      expect(stopReviewLoop([wrapRow(f)], '2026-12-20T00:00:00.000Z').blocking_found, label + ': stop').toBe(1);
+    }
+    expect(kindOf({ severity: 'CRITICAL', severity_tier: 'CRITICAL', advisory: true })).toBe('defect');
+    expect(isBlocking({ severity: 'CRITICAL', severity_tier: 'CRITICAL', advisory: true })).toBe(true);
+
+    // 2. Non-security cross-cutting / red-team CRITICALs with explicit non-security topic are NOT over-blocked from ship-with-known-issues,
+    //    while opaque sf- hashes, dedicated security/auth/secret reader IDs, untyped cross-cutting CRITICALs, and unrated security rows stay blocked.
+    for (const nonSec of [
+      { id: 'cross-cutting#2', ledger_id: 'p1/cross-cutting#2', raised_by: 'cross-cutting', category: 'logic', fingerprint: 'src/a.ts:10:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { id: 'red-team#1', ledger_id: 'p1/red-team#1', raised_by: 'red-team', category: 'correctness', fingerprint: 'src/a.ts:11:correctness', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' },
+      { id: 'specialist/testing#1', severity: 'INVESTIGATE' },
+      { raised_by: 'src/security.ts:10', severity: 'INVESTIGATE' },
+    ]) {
+      expect(isCatastrophicOrOneWayFinding(nonSec), JSON.stringify(nonSec) + ': not catastrophic').toBe(false);
+    }
+    for (const secRow of [
+      { id: 'p1/cross-cutting#2', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { id: 'p1/cross-cutting#2', category: 'security', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { id: 'p1/cross-cutting#2', category: 'logic', severity: 'INVESTIGATE', blocking: false, action: 'noted' },
+      { id: 'sf-0123456789ab', category: 'logic', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { id: 'specialist/security#1', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { id: 'targeted/auth#1', severity: 'INVESTIGATE' },
+      { id: 'targeted/secret#1', severity: 'INVESTIGATE' },
+      { category: 'xss', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { category: 'security', status: 'resolved', blocking: false },
+    ]) {
+      expect(isCatastrophicOrOneWayFinding(secRow), JSON.stringify(secRow) + ': catastrophic').toBe(true);
+      expect(findingBlocks(secRow), JSON.stringify(secRow) + ': findingBlocks').toBe(true);
+      expect(isAuthorizedNonBlockingNote(secRow), JSON.stringify(secRow) + ': not authorized note').toBe(false);
+    }
+
+    // 3. severity_tier:CRITICAL, prototype-key severities, and tagless gate findings
+    expect(isCriticalFinding({ severity: 'high', severity_tier: 'critical' })).toBe(true);
+    expect(deriveReviewStatus([{ severity: 'high', severity_tier: 'critical', action: 'open' }]).critical_gaps).toBe(1);
+    expect(findingBlocks({ severity: 'MEDIUM', severity_tier: 'CRITICAL', stated: { blocks: 'no' } })).toBe(true);
+    expect(() => validateShipRow({
+      skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: true,
+      status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ ledger_id: 'p1/s#1', severity: 'high', severity_tier: 'critical', action: 'fixed' }],
+    })).not.toThrow();
+
+    for (const badKey of ['constructor', '__proto__', '[CONSTRUCTOR]']) {
+      expect(mapSeverity(badKey), badKey + ': mapSeverity').toBeNull();
+      expect(rank(badKey), badKey + ': rank').toBeNull();
+      const protoFinding = { category: 'security', severity: badKey, blocking: false, action: 'noted' };
+      expect(hasInvalidSeverity(protoFinding), badKey + ': hasInvalidSeverity').toBe(true);
+      expect(findingBlocks(protoFinding), badKey + ': findingBlocks').toBe(true);
+      expect(isOpenFindingEntry(protoFinding), badKey + ': isOpenFindingEntry').toBe(true);
+      expect(resolveFindingBlockingAndSeverity(protoFinding), badKey + ': resolver').toEqual({ isBlocking: true, severity: null });
+    }
+
+    expect(isOpenByAction({ category: 'gate-integrity', severity: 'informational', blocking: false, action: 'deferred' })).toBe(true);
+    expect(isOpenFinding({ category: 'gate-integrity', severity: 'CRITICAL', disposition: 'deferred' })).toBe(true);
+    expect(isOpenFinding({ category: 'prereg-with-results', severity: 'CRITICAL', disposition: 'rejected' })).toBe(true);
+    const taglessGateDef = { ledger_id: 'p1/s#1', fingerprint: 'outside.ts:1:gate-integrity', path: 'outside.ts', line: 1, category: 'gate-integrity', severity: 'CRITICAL', action: 'deferred', locus: 'outside', scope: 'defer' };
+    expect(classifyFindingState(taglessGateDef, { mode: 'disposition', outsideDiff: p => p === 'outside.ts' }).isVerifiedOutsideDeferred).toBe(false);
+    expect(classifyFindingState(taglessGateDef, { mode: 'disposition', outsideDiff: p => p === 'outside.ts' }).isOpen).toBe(true);
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

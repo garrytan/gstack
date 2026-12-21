@@ -24,19 +24,13 @@ function normalizeFindingPath(value: unknown): string | undefined {
 
 function findingOutsidePaths(f: Record<string, any>): string[] | null {
   const paths: string[] = [];
-  if (f.path !== undefined) {
-    const p = normalizeFindingPath(f.path);
-    if (!p) return null;
-    paths.push(p);
-  }
-  if (f.cause !== undefined) {
-    if (!record(f.cause)) return null;
-    if (f.cause.path !== undefined) {
-      const p = normalizeFindingPath(f.cause.path);
-      if (!p) return null;
-      paths.push(p);
-    }
-  }
+  const pushField = (obj: Record<string, any>, k: 'path' | 'file') => {
+    if (obj[k] === undefined) return true;
+    const p = normalizeFindingPath(obj[k]);
+    return p ? (paths.push(p), true) : false;
+  };
+  if (!pushField(f, 'path') || !pushField(f, 'file')) return null;
+  if (f.cause !== undefined && (!record(f.cause) || !pushField(f.cause, 'path') || !pushField(f.cause, 'file'))) return null;
   if (typeof f.fingerprint === 'string' && !f.fingerprint.startsWith('shared-libs:') && f.fingerprint.includes(':')) {
     const head = f.fingerprint.slice(0, f.fingerprint.indexOf(':'));
     if (head !== '?') {
@@ -54,9 +48,12 @@ function findingOutsidePaths(f: Record<string, any>): string[] | null {
  * every path referenced by the finding (path, cause.path, and fingerprint path) must be a valid
  * placed path that has an empty PR diff against the base. Fails closed whenever no diff verifier is supplied.
  */
+export const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
+const isGateCat = (v: unknown): boolean => typeof v === 'string' && GATE_CATEGORIES.has(v.trim().toLowerCase().replace(/[\s_]+/g, '-'));
+
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {
   if (!hasEmptyPrDiff || !record(f)) return false;
-  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id) return false;
+  if (f.action !== 'deferred' || f.locus !== 'outside' || f.scope !== 'defer' || f.gate || f.gate_id || isGateCat(f.category) || isGateCat(f.kind)) return false;
   const paths = findingOutsidePaths(f);
   return paths !== null && paths.every(p => hasEmptyPrDiff(p));
 }

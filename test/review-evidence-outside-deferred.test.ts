@@ -570,4 +570,30 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
     },
     60_000,
   );
+
+  test('isVerifiedOutsideDeferred honors file and cause.file alongside path and refuses tagless gate categories', () => {
+    const verifier = emptyDiffFor(['src/untouched.ts']);
+    // Legitimate file-keyed finding on an untouched file passes
+    expect(isVerifiedOutsideDeferred({
+      file: 'src/untouched.ts', action: 'deferred', locus: 'outside', scope: 'defer',
+    }, verifier)).toBe(true);
+    // Touched file alongside untouched fingerprint fails closed
+    expect(isVerifiedOutsideDeferred({
+      file: 'src/touched.ts', fingerprint: 'src/untouched.ts:1:logic', action: 'deferred', locus: 'outside', scope: 'defer',
+    }, verifier)).toBe(false);
+    // Touched cause.file alongside untouched path fails closed
+    expect(isVerifiedOutsideDeferred({
+      path: 'src/untouched.ts', cause: { file: 'src/touched.ts', line: 4 }, action: 'deferred', locus: 'outside', scope: 'defer',
+    }, verifier)).toBe(false);
+    // Malformed escaping file fails closed even when path is untouched
+    expect(isVerifiedOutsideDeferred({
+      path: 'src/untouched.ts', file: '../secret.ts', action: 'deferred', locus: 'outside', scope: 'defer',
+    }, verifier)).toBe(false);
+    // Tagless gate categories never outside-defer
+    for (const patch of [{ category: 'gate-integrity' }, { kind: 'prereg-with-results' }, { category: 'gate' }]) {
+      expect(isVerifiedOutsideDeferred({
+        path: 'src/untouched.ts', action: 'deferred', locus: 'outside', scope: 'defer', ...patch,
+      }, verifier)).toBe(false);
+    }
+  });
 });

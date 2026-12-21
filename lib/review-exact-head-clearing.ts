@@ -17,6 +17,8 @@ import {
 import { familyOf, unprovenCoverage } from './outside-voice-record';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
+import { findingBlocks, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCriticalFinding, isProtectedBlocker } from './review-finding-state';
+import { isSecurityFinding, isSecurityLedgerId } from './security-findings';
 import { canonicalPath, classifyLedgerEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
 import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
@@ -557,9 +559,8 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   const addExact = (set: Set<string>, raw: unknown) => { if (typeof raw === 'string' && raw.trim()) set.add(raw.trim()); };
   for (const f of findings) {
     if (!f || typeof f !== 'object' || isGateFinding(f) || isReopenedFinding(f)) continue;
-    const sev = rank(f.severity);
     const isDefOut = reviewScope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true) && extractFindingFilePath(f) !== null;
-    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && (f.severity === undefined || (sev !== null && sev < 4));
+    const isNotedNonBlk = f.action === 'noted' && f.blocking === false && !isProtectedBlocker(f) && !findingBlocks(f) && isAuthorizedNonBlockingNote(f) && !isCriticalFinding(f);
     if (isDefOut) addExact(deferredOutsideIds, f.ledger_id);
     else if (isNotedNonBlk) addExact(notedNonBlockingIds, f.ledger_id);
   }
@@ -569,32 +570,78 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
 function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
   const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
+  const isPriorEntryBlocker = (f: Row, requireValidRank = false): boolean =>
+    (requireValidRank && rank(f.severity) === null) || findingBlocks(f) || (!isAuthorizedNonBlockingNote(f) && isCriticalFinding(f));
+  const qualId = (rawId: string | undefined, dirPrefix?: string) => (rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId);
+  const isFrozenDefOutOf = (f: Row, fp: string | null): boolean =>
+    fp !== null && !isGateFinding(f) && !isReopenedFinding(f) && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
+  const judgedEntries: Array<{ dirName: string; rows: Row[] }> = [];
+  const protectedJudgedKeys = new Set<string>();
+  const rowIdOf = (r: Row) => (typeof r.ledger_id === 'string' && r.ledger_id ? r.ledger_id : (typeof r.id === 'string' && r.id ? r.id : undefined));
+  const isProtRow = (r: Row, qKey?: string, rawId?: string, fromJudged = true) =>
+    r.blocking === true || (fromJudged && rank(r.severity) === null) || isCriticalFinding(r) || isProtectedBlocker(r) || hasInvalidSeverity(r) || keyMatch(protectedJudgedKeys, qKey, rawId) || isSecurityLedgerId(qKey) || isSecurityLedgerId(rawId);
+  for (const jf of priorJudgedFiles) {
+    const dirName = path.basename(path.dirname(jf));
+    try {
+      const r = readJsonl(jf);
+      if (r.errors.length) continue;
+      judgedEntries.push({ dirName, rows: r.rows });
+      for (const j of r.rows) {
+        if (!j || typeof j !== 'object') continue;
+        const rawId = rowIdOf(j), qKey = qualId(rawId, dirName);
+        if (isProtRow(j, qKey, rawId, true)) {
+          if (qKey ?? rawId) protectedJudgedKeys.add((qKey ?? rawId)!);
+          if (typeof j.duplicate_of === 'string' && j.duplicate_of.trim()) protectedJudgedKeys.add(qualId(j.duplicate_of.trim(), dirName) ?? j.duplicate_of.trim());
+        }
+      }
+    } catch { /* already verified */ }
+  }
   const out: LedgerBlocker[] = [];
   const baseKeys = new Set<string>();
   const seenUndisposedFiles = new Set<string>();
   let hasUndisposedPathless = false;
   for (const b of base) {
+    const bProt = keyMatch(protectedJudgedKeys, b.key, b.id) || isSecurityLedgerId(b.key) || isSecurityLedgerId(b.id) || Boolean(b.locus && isSecurityFinding(b.locus));
+    if (!bProt && keyMatch(notedNonBlockingIds, b.key, b.id)) continue;
     if (b.key) baseKeys.add(b.key);
     baseKeys.add(b.id);
-    if (keyMatch(notedNonBlockingIds, b.key, b.id)) continue;
     const fp = b.locus?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null;
     const defOut = keyMatch(deferredOutsideIds, b.key, b.id);
     out.push(b);
     if (!defOut) { if (fp) seenUndisposedFiles.add(fp); else hasUndisposedPathless = true; }
   }
-  const addFrom = (list: readonly Row[], dirPrefix?: string) => {
+  const addFrom = (list: readonly Row[], dirPrefix?: string, fromJudged = false) => {
+    const byId = new Map<string, Row>();
+    for (const item of list) if (item && typeof item === 'object' && typeof item.id === 'string' && item.id) byId.set(item.id, item);
     for (const f of list) {
-      if (!f || typeof f !== 'object' || f.duplicate_of) continue;
-      const rawId = typeof f.ledger_id === 'string' && f.ledger_id ? f.ledger_id : (typeof f.id === 'string' && f.id ? f.id : undefined);
-      const qKey = rawId && dirPrefix && !parsePassQualifiedLedgerId(rawId) ? `${dirPrefix}/${rawId}` : rawId;
-      if (keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
-      const sev = rank(f.severity);
+      if (!f || typeof f !== 'object') continue;
+      const isBlocker = isPriorEntryBlocker(f, fromJudged);
       const fp = extractFindingFilePath(f);
-      const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
-      const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
-      const isBlocker = f.blocking === true || (f.blocking !== false && sev !== null && sev >= 4);
+      if (f.duplicate_of) {
+        if (!isBlocker) continue;
+        const target = typeof f.duplicate_of === 'string' ? byId.get(f.duplicate_of) : undefined;
+        if (target && f.duplicate_of !== f.id && !target.duplicate_of && isPriorEntryBlocker(target, fromJudged)) {
+          const tId = rowIdOf(target), tKey = qualId(tId, dirPrefix), tFp = extractFindingFilePath(target);
+          const tDefOut = isFrozenDefOutOf(target, tFp) || (tFp !== null && keyMatch(deferredOutsideIds, tKey, tId));
+          const tNoted = !isProtRow(target, tKey, tId, fromJudged) && keyMatch(notedNonBlockingIds, tKey, tId);
+          if (!tDefOut && !tNoted && (!fp || (tFp !== null && fp === tFp))) continue;
+        }
+      }
+      const rawId = rowIdOf(f), qKey = qualId(rawId, dirPrefix);
+      const fProt = isProtRow(f, qKey, rawId, fromJudged);
+      if (!fProt && keyMatch(notedNonBlockingIds, qKey, rawId)) continue;
+      const defOutEntry = isFrozenDefOutOf(f, fp) || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
       if (!isBlocker && !defOutEntry) continue;
-      if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
+      if (defOutEntry) {
+        if (qKey) deferredOutsideIds.add(qKey);
+        else if (rawId) deferredOutsideIds.add(rawId);
+        if (isBlocker && fp && !(qKey && baseKeys.has(qKey)) && !(rawId && baseKeys.has(rawId))) {
+          const id = rawId ?? `deferred-outside:${fp}`;
+          if (!qKey) deferredOutsideIds.add(id);
+          out.push({ id, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` });
+        }
+        continue;
+      }
       if (fp) {
         if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
       } else if ((dirPrefix || (qKey && parsePassQualifiedLedgerId(qKey))) && qKey && baseKeys.has(qKey)) {
@@ -605,11 +652,8 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       }
     }
   };
-  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix);
-  for (const jf of priorJudgedFiles) {
-    const dirName = path.basename(path.dirname(jf));
-    try { const r = readJsonl(jf); if (!r.errors.length) addFrom(r.rows, dirName); } catch { /* already verified */ }
-  }
+  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix, false);
+  for (const { dirName, rows } of judgedEntries) addFrom(rows, dirName, true);
   return { blockers: out, deferredOutsideIds };
 }
 

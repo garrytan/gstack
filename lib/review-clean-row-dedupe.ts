@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readJsonl } from './headless-artifacts';
-import { classifyFindingState, findingBlocks, hasGateTag, hydrateRowFindings, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isEnforcedGateFinding, isGateFinding, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasGateTag, hasInvalidSeverity, hydrateRowFindings, isAuthorizedNonBlockingNote, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isReopenedFinding, normalizeDerivedClosedAction } from './review-finding-state';
 import { isLabOriginatedRecord } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
 
@@ -91,18 +91,16 @@ export function resolveSafeFile(file: string, runDirReal?: string): string | nul
 export function isOpenFindingEntry(f: Row, fromHydratedDerived = false): boolean {
   if (!f || typeof f !== 'object') return true;
   const cs = classifyFindingState(f, { mode: 'disposition' });
-  if (isGateFinding(f)) return !hasGateTag(f) || fromHydratedDerived || cs.isOpen;
-  if (cs.isReopened || cs.isReg) return true;
   const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
+  if (hasGateTag(f)) return fromHydratedDerived || cs.isOpen;
+  if (isGateFinding(f)) return fromHydratedDerived || cs.isOpen || f.blocking === false || (act !== 'fixed' && act !== 'auto-fixed');
+  if (cs.isReopened || cs.isReg) return true;
   const fst = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
   const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
   if (act === 'open') return true;
   if (isAuthorizedNonBlockingNote(f)) return false;
-  if (f.blocking === false && f.severity !== undefined && f.severity !== null) {
-    const r = rank(f.severity);
-    if (r === null || r >= 4) return true;
-  }
-  if (findingBlocks(f) || (f.blocking !== false && (rank(f.severity) === null || (rank(f.severity) ?? 4) >= 4))) {
+  if (f.blocking === false && (isCriticalFinding(f) || isProtectedBlocker(f) || hasInvalidSeverity(f) || (f.severity !== undefined && f.severity !== null && ((rank(f.severity) ?? 4) >= 4)))) return true;
+  if (findingBlocks(f) || (f.blocking !== false && (isCriticalFinding(f) || rank(f.severity) === null || (rank(f.severity) ?? 4) >= 4))) {
     if (!fromHydratedDerived && act !== 'fixed' && act !== 'auto-fixed') return true;
     return cs.isOpen;
   }
@@ -120,9 +118,9 @@ function canonicalJson(v: unknown, stripDisp = false): string {
 function isZeroBlockerDiskRow(f: unknown): f is Row {
   if (!f || typeof f !== 'object' || Array.isArray(f)) return false;
   const rec = f as Row, fAct = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : '';
-  if (isReopenedFinding(rec) || isGateFinding(rec) || rec.blocking === true || fAct === 'open') return false;
+  if (fAct === 'open' || findingBlocks(rec)) return false;
   if (isAuthorizedNonBlockingNote(rec)) return true;
-  if (isCatastrophicOrOneWayFinding(rec)) return false;
+  if (isCriticalFinding(rec)) return false;
   const r = rank(rec.severity);
   return r !== null && r < 4;
 }

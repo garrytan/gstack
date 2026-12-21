@@ -2734,4 +2734,71 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
 
     expect(totalCases).toBeGreaterThanOrEqual(448);
   });
+
+  test('judge rejects protected/blocking duplicate_of folding onto non-blocking targets and ledgerBlockers preserves folded forcedBlockers in both row orderings', () => {
+    // 1. judge() rejects folding a security CRITICAL or one_way HIGH onto a non-blocking target, and rejects downgrading a protected finding to non-blocking
+    const secMerged: MergedLine[] = [
+      { id: 'specialist/security#1', reader: 'specialist/security', label: 'CRITICAL', raw: '{"category":"security","severity":"CRITICAL","path":"src/auth.ts","line":10}', output_sha256: 's1' },
+    ];
+    const badFold = judge(secMerged, [
+      { id: 'specialist/security#1', severity: 'CRITICAL', duplicate_of: 'lead#1' },
+      { id: 'lead#1', severity: 'CRITICAL', reason: 'downgraded note', blocking: false, action: 'noted' } as unknown as JudgedLine,
+    ]);
+    expect(badFold.ok).toBe(false);
+    expect(badFold.downgraded).toContain('specialist/security#1');
+
+    const badSelfNote = judge([
+      { id: 'specialist-batched#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"category":"security","severity":"CRITICAL"}', output_sha256: 's2' },
+    ], [
+      { id: 'specialist-batched#1', severity: 'CRITICAL', blocking: false, action: 'noted' } as unknown as JudgedLine,
+    ]);
+    expect(badSelfNote.ok).toBe(false);
+    expect(badSelfNote.downgraded).toContain('specialist-batched#1');
+
+    // Positive controls: honest CRITICAL->CRITICAL fold and reasoned INVESTIGATE->INFORMATIONAL rating pass
+    const honestFold = judge(secMerged, [
+      { id: 'specialist/security#1', severity: 'CRITICAL', duplicate_of: 'lead#1' },
+      { id: 'lead#1', severity: 'CRITICAL', reason: 'consolidated auth blocker' },
+    ]);
+    expect(honestFold.ok).toBe(true);
+    expect(honestFold.folded).toEqual(['specialist/security#1']);
+
+    const ratedInvestigate = judge([
+      { id: 'specialist/security#1', reader: 'specialist/security', label: 'INVESTIGATE', raw: '[INVESTIGATE] check token', output_sha256: 's3' },
+    ], [
+      { id: 'specialist/security#1', severity: 'INFORMATIONAL', reason: 'verified constant-time check' },
+    ]);
+    expect(ratedInvestigate.ok).toBe(true);
+    expect(ratedInvestigate.promoted).toEqual(['specialist/security#1']);
+
+    // 2. ledgerBlockers() snapshots forcedBlockers before folding so a CRITICAL security Blocks:no or one_way HIGH fold preserves the blocker in either order
+    for (const order of ['dup-first', 'target-first'] as const) {
+      const p = mkPassDir(`forced-fold-${order}`);
+      const outPath = path.join(p.dir, 'sec.out');
+      const outText = `REVIEWED_TREE: ${TREE_A}\n[CRITICAL] src/auth.ts:10 auth bypass. Blocks: no\n`;
+      fs.writeFileSync(outPath, outText);
+      const outSha = promptHash(outText);
+      const mRows: MergedLine[] = [
+        { id: 'specialist/security#1', reader: 'specialist/security', label: 'CRITICAL', stated: { severity: 'CRITICAL', blocks: 'no' }, raw: '[CRITICAL] src/auth.ts:10 auth bypass. Blocks: no', output_sha256: outSha },
+        { id: 'specialist-batched#2', reader: 'specialist-batched', label: 'HIGH', raw: '{"one_way":true,"severity":"HIGH","path":"src/db.ts","line":20}', output_sha256: outSha },
+      ];
+      fs.writeFileSync(p.merged, mRows.map(r => JSON.stringify(r) + '\n').join(''));
+      appendEvent(p.ledger, {
+        event: 'output', reader: 'specialist/security', sha256: outSha, file: path.resolve(outPath),
+        merged: path.resolve(p.merged), ids: mRows.map(r => r.id), review: true, tree: TREE_A, reported_tree: TREE_A, tree_ok: true,
+      });
+      const jDupSec: JudgedLine = { id: 'specialist/security#1', severity: 'CRITICAL', duplicate_of: 'lead#1', reason: 'merged' };
+      const jTarget: JudgedLine = { id: 'lead#1', severity: 'CRITICAL', reason: 'src/auth.ts:10 consolidated' };
+      const jOneWay: JudgedLine = { id: 'specialist-batched#2', severity: 'HIGH' };
+      const judged = order === 'dup-first' ? [jDupSec, jTarget, jOneWay] : [jTarget, jOneWay, jDupSec];
+      const jf = path.join(p.dir, 'judged.jsonl');
+      fs.writeFileSync(jf, judged.map(j => JSON.stringify(j) + '\n').join(''));
+      appendEvent(p.ledger, {
+        event: 'judge', ok: true, judged: path.resolve(jf), judged_sha256: promptHash(fs.readFileSync(jf, 'utf8')),
+        merged: path.resolve(p.merged), merged_ids: mRows.map(r => r.id),
+      });
+      const ids = ledgerBlockers(p.ledger).map(b => b.id).sort();
+      expect([order, ids]).toEqual([order, ['lead#1', 'specialist-batched#2']]);
+    }
+  });
 });
