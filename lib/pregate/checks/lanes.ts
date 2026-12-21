@@ -149,16 +149,16 @@ function cargoRunner(name: string, env: NodeJS.ProcessEnv): { runner: string } |
 }
 
 type PackageJson = { packageManager?: string; devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> };
-function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
+export function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
   try {
     const parsed = JSON.parse(readRepoFile(repoRoot, path.posix.join(dir, 'package.json')) ?? 'null');
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as PackageJson : null;
   } catch { return null; }
 }
 
-const UNMANAGED_JS_SCRIPT = /(?:^|[\s;&|(])(?:(?:npx|pnpm(?:\s+exec)?|yarn|bunx?)\s+)?(?:ember\s+(?:test|exam)|mocha)(?=$|[\s;&|)])/;
+const UNMANAGED_JS_SCRIPT = /(?:^|[\s;&|(\/])(?:(?:npx|pnpm(?:\s+exec)?|yarn|bunx?)\s+)?(?:ember\s+(?:test|exam)|mocha)(?=$|[\s;&|)])/;
 /** Classic Ember or Mocha packages that declare neither vitest nor jest: pregate must leave their tests unclaimed rather than falling through to node --test or bun test. */
-function isUnmanagedJsPackage(pkg: PackageJson | null): boolean {
+export function isUnmanagedJsPackage(pkg: PackageJson | null): boolean {
   if (!pkg) return false;
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   if (deps.vitest || deps.jest) return false;
@@ -220,7 +220,7 @@ function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv, gl
 }
 
 /** Whether a JS test is a node:test file: it loads `node:test` in a statement that starts a line (`import … from 'node:test'`, a bare import, or `require`) and loads neither vitest nor `@jest/globals`, whose runner owns it. Text that mentions a module mid-line, in a comment or in a template literal does not count. */
-function importsNodeTest(text: string): boolean {
+export function importsNodeTest(text: string): boolean {
   const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`/g, '');
   const loads = (mod: string) => new RegExp(`^[\\t ]*(?:import(?=[\\s{*'"])[^'"\`;]*?|(?:const|let|var)\\b[^=\\n]*=[\\t ]*require\\([\\t ]*)['"](?:${mod})['"]`, 'm').test(code);
   return loads('node:test') && !loads('vitest|@jest/globals');

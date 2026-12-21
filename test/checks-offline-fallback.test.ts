@@ -677,6 +677,15 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
     expect(detEmber.status, detEmber.err).toBe(0);
     expect(detEmber.out).not.toContain('node --test');
 
+    // 2d. Adding a node:test-importing file inside a nested unmanaged Ember package in a trusted Go repo invalidates trust (matches planRuns precedence).
+    expect(goEmber.checks(['trust'], { GSTACK_OFFLINE: '1' }).status).toBe(0);
+    write(goEmber.work, 'web/tests/unit/run-test.mjs', "import test from 'node:test';\ntest('ok', () => {});\n");
+    const detNodeInEmber = goEmber.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detNodeInEmber.status, detNodeInEmber.err).toBe(0);
+    expect(detNodeInEmber.out).toContain('node --test {files}');
+    expect(detNodeInEmber.out).toContain('TRUST untrusted');
+    expect(goEmber.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
+
     // 3. Unrelated README edit on local main with no test script and committed failing tests stays UNMAPPED (never READY_LOCAL).
     const readmeMain = makeLocalRepo({
       'package.json': JSON.stringify({ name: 'notest', scripts: { typecheck: 'node -e "process.exit(0)"' } }) + '\n',

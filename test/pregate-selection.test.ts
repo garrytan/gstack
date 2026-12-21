@@ -1605,6 +1605,25 @@ describe('Ember-style -test files (#5377)', () => {
           '});',
           '',
         ].join('\n'),
+        'app/utils/accessor-dep.ts': 'export const dep = () => 42;\n',
+        'app/components/accessor-comp.gts': [
+          'import {',
+          '  dep,',
+          "} from '../utils/accessor-dep';",
+          'export default class AccessorComp {',
+          '  @tracked accessor count = dep();',
+          '  <template><span>{{this.count}}</span></template>',
+          '}',
+          '',
+        ].join('\n'),
+        'tests/integration/components/accessor-comp-test.gts': [
+          "import { module, test } from 'qunit';",
+          "import AccessorComp from '../../../app/components/accessor-comp';",
+          "module('Integration | Component | accessor-comp', function () {",
+          "  test('it renders', async function () { await render(<template><AccessorComp /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
       },
     });
     const g = buildGraph(repo.work);
@@ -1618,6 +1637,8 @@ describe('Ember-style -test files (#5377)', () => {
     expect(testsFor(g, 'app/utils/format.ts').tests).toEqual(['tests/integration/components/badge-test.gts']);
     expect(testsFor(g, 'app/components/tricky.gts').tests).toEqual(['tests/integration/components/tricky-test.gts']);
     expect(testsFor(g, 'app/utils/quote.ts').tests).toEqual(['tests/integration/components/tricky-test.gts']);
+    expect(testsFor(g, 'app/components/accessor-comp.gts').tests).toEqual(['tests/integration/components/accessor-comp-test.gts']);
+    expect(testsFor(g, 'app/utils/accessor-dep.ts').tests).toEqual(['tests/integration/components/accessor-comp-test.gts']);
     expect(isDocsEmptyLane('app/components/card.gjs')).toBe(false);
     expect(isDocsEmptyLane('app/components/badge.gts')).toBe(false);
   });
@@ -1783,6 +1804,14 @@ describe('Ember-style -test files (#5377)', () => {
     // Changing an unmanaged dep value from truthy to "" must invalidate trust (same truthiness rule as detectRunner/isUnmanagedJsPackage).
     write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '' } }) + '\n');
     expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmber);
+    // Padding root package.json past readRepoFile's 1 MiB cap must invalidate trust consistently with readPackageJson -> null.
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '^8.1.0' } }) + ' '.repeat(1024 * 1024 + 32) + '\n');
+    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmber);
+    // Mutating scripts.test from string to array (same String() coercion) must invalidate trust consistently with isUnmanagedJsPackage.
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', scripts: { test: 'ember test' } }) + '\n');
+    const setEmberScript = commandSet(plain.work, [], DEFAULT_CONFIG);
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', scripts: { test: ['ember test'] } }) + '\n');
+    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmberScript);
   });
 
   // Value: protects=end-to-end gstack-pregate --only lanes discovers Ember *-test.* tests when app code changes, runs them under

@@ -449,7 +449,7 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
 const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\$\{|return|default|yield|await|void|typeof)$/;
 const GLIMMER_REGEX_PUNCT = '(,=:[!&|?{};+-*%<>~^';
 const GLIMMER_REGEX_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'default']);
-const GLIMMER_FALLBACK_IMPORT = /(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"\n;]+?\s+from\s+)?['"]([^'"\n]+)['"]/g;
+const GLIMMER_FALLBACK_IMPORT = /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:(?:\*\s+as\s+[\w$]+|[\w$]+(?:\s*,\s*(?:\{[^};'"]*\}|\*\s+as\s+[\w$]+))?|\{[^};'"]*\})\s+from\s+)?['"]([^'"\n]+)['"]/g;
 
 /** Advance past the matching `</template>` of a Glimmer block, skipping Handlebars/HTML comments and counting nested HTML `<template ...>` tags. */
 function skipGlimmerBlock(source: string, start: number): number {

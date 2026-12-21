@@ -10,7 +10,7 @@ import type { Outcome, Verdict } from './checks';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { isTestFile, listRepoFiles, readRepoFile } from './pregate/import-graph';
 import { selectLanes } from './pregate/lane-selection';
-import { detectRunner, hasUnmanagedJsScope, parseSummary, planRuns } from './pregate/checks/lanes';
+import { detectRunner, hasUnmanagedJsScope, importsNodeTest, parseSummary, planRuns, readPackageJson } from './pregate/checks/lanes';
 import { hasCountedFailure } from './pregate/summary';
 import { playwrightSpec } from './pregate/playwright-spec';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
@@ -134,17 +134,13 @@ function describeNestedJsRunner(root: string, file: string): string | null {
   const glimmer = /\.g[jt]s$/.test(file);
   let dir = path.posix.dirname(file);
   while (dir && dir !== '.') {
-    const pkgText = readRepoFile(root, path.posix.join(dir, 'package.json'));
-    if (pkgText !== null) {
-      try {
-        const pkg = JSON.parse(pkgText) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; scripts?: Record<string, string> };
-        if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null;
-        const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-        const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
-        const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : !glimmer && (deps.jest || /\bjest\b/.test(script)) ? 'jest' : null;
-        if (tool) return `${tool} (${dir})`;
-      } catch { /* unreadable nested package.json */ }
-      return null;
+    if (fs.existsSync(path.join(root, dir, 'package.json'))) {
+      const pkg = readPackageJson(root, dir);
+      if (!pkg) return null;
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
+      const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : !glimmer && (deps.jest || /\bjest\b/.test(script)) ? 'jest' : null;
+      return tool ? `${tool} (${dir})` : null;
     }
     const parent = path.posix.dirname(dir);
     if (parent === dir) break;
@@ -164,6 +160,7 @@ function describeExtraRunners(ctx: PregateContext, runner: LocalTestRunner, file
     else if (/\.dart$/.test(f)) out.add('dart/flutter test {files}');
     else if (/\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f)) {
       if (/\.[cm]?[jt]sx?$/.test(f) && playwrightSpec(ctx.repoRoot, f)) out.add('playwright test {files}');
+      else if (/\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? '')) out.add('node --test {files}');
       else {
         const nested = describeNestedJsRunner(ctx.repoRoot, f);
         if (nested) out.add(nested);
