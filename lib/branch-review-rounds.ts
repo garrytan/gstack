@@ -1024,6 +1024,25 @@ function checkReadOnlyReviewRejection(
   return { rejectedAtHead, rejectedSinceFloor };
 }
 
+function guardActiveConvergence(
+  cwd: string,
+  env: Env,
+  args: Parameters<typeof checkActiveConvergenceGuard>[2] & { summary: BranchRoundSummary },
+): ReturnType<typeof checkActiveConvergenceGuard> {
+  const rej = checkReadOnlyReviewRejection(cwd, env, args.summary.branch, args.summary.revision.head, {
+    predecessorBranch: args.summary.task_continuity?.predecessor_branch ?? undefined,
+  });
+  if (rej.storeError || rej.rejectedAtHead) {
+    return {
+      allowed: false,
+      reason: rej.storeError
+        ? `approval store unreadable or malformed (${rej.storeError})`
+        : 'Captain rejected read_only_review for this HEAD',
+    };
+  }
+  return checkActiveConvergenceGuard(cwd, env, args);
+}
+
 type ReadOnlyReviewAuth =
   | { kind: 'approved'; id: string; by: string; head: string; words: string }
   | { kind: 'self-verified'; head: string };
@@ -1847,7 +1866,14 @@ export function readBranchRoundSummary(
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds: effRounds, full: effFull, scoped: effScoped, runs: runIds.size || (effRecords.some(r => isAuthoritativeForChannel(r, env)) ? 1 : 0),
     external_prior_rounds: effExtR, external_prior_full: effExtF,
-    ...(effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0 || flagPriorR > 0 || flagPriorF > 0 || (opts.includeRunPasses === true && (fromHistR > localUniqueFixRecords.length || fromHistF > localUniqueFixRecords.filter(r => r.round_kind === 'full').length)) || (prh?.rounds ?? 0) > ((carried ? carried.rounds : 0) + localUniqueFixRecords.length) ? { has_external_rounds: true } : {}),
+    ...((() => {
+      const localSub = localUniqueFixRecords.filter(r => !isStandaloneVoiceRow(r) && !r.fix_range);
+      const knownR = (carried ? carried.rounds : 0) + localSub.length;
+      const knownF = (carried ? carried.full : 0) + localSub.filter(r => r.round_kind === 'full').length;
+      return effExtR > 0 || effExtF > 0 || carriedExtR > 0 || carriedExtF > 0 || fromHistR > knownR || fromHistF > knownF || (prh?.rounds ?? 0) > knownR || (prh?.full ?? 0) > knownF
+        ? { has_external_rounds: true }
+        : {};
+    })()),
     ...(ledger.external_prior_stop_locked || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...(ledger.external_prior_hard_stop_locked === true || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
     records: effRecords, stops: carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops, preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
@@ -2337,8 +2363,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   if (summary.unconsumed_starts.length > 0) {
     const admittedConvForResume = !isRetiredZero && !meta.read_only && boundCleanEarly
       && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
-    const convResume = admittedConvForResume && summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
-      ? checkActiveConvergenceGuard(cwd, env, {
+    const convResumeGuard = admittedConvForResume && summary.rounds >= summary.cap && resolveReviewCapMode(env).mode === 'convergence'
+      ? guardActiveConvergence(cwd, env, {
           summary,
           ledger,
           prBody: opts.hosted?.prBody ?? opts.prBody,
@@ -2348,10 +2374,14 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
           externalStopLocked,
           hostedError: opts.hosted?.hostedError,
           extraRecords: buildRetryExtraRecords(retryable, matched?.id),
-        }).allowed
-      : false;
-    const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized);
+        })
+      : null;
+    const convResume = convResumeGuard?.allowed === true;
+    const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized && !admittedConvForResume);
     if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume, admittedInProgress })) return { allowed: true, mode: 'resume', summary, lines: [] };
+    if (convResumeGuard && !convResumeGuard.allowed && convResumeGuard.reason) {
+      return { allowed: false, mode: 'blocked', summary, reason: convResumeGuard.reason, lines: formatCapEscalation(summary, convResumeGuard.reason, env) };
+    }
     const why = `manifest ${manifestPath} does not match the unconsumed unmatched review start(s) on branch ${summary.branch} (verified rounds=${summary.rounds}/${summary.cap}); refusing unrelated manifest dispatch`;
     return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatAmbiguousStartEscalation(summary, why, env) };
   }
@@ -2474,15 +2504,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   }
   const isConvergenceManifest = convAdmitted || (meta.voices_only === true && summary.rounds > summary.cap && !hasAuthorizedReadOnlyStep9Manifest);
   if (isConvergenceManifest) {
-    const convMfRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
-    if (convMfRej.storeError || convMfRej.rejectedAtHead) {
-      const why = convMfRej.storeError
-        ? `approval store unreadable or malformed (${convMfRej.storeError})`
-        : 'Captain rejected read_only_review for this HEAD';
-      return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
-    }
     const effectiveRound = Math.max(summary.rounds, matched?.convergence_round ?? 0);
-    const guard = checkActiveConvergenceGuard(cwd, env, {
+    const guard = guardActiveConvergence(cwd, env, {
       summary, ledger, prBody: opts.prBody ?? opts.hosted?.prBody,
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env) || isActiveConvergenceSupersedingStop(s as BranchRoundStop, rev, summary, retryable, env),
       effectiveRound, cleanUnchangedTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
@@ -2666,14 +2689,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
     if ((summary.rounds > summary.cap || hasConvStep9) && !hasReadOnlyStep9) {
-      const voicesRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
-      if (voicesRej.storeError || voicesRej.rejectedAtHead) {
-        const why = voicesRej.storeError
-          ? `approval store unreadable or malformed (${voicesRej.storeError})`
-          : 'Captain rejected read_only_review for this HEAD';
-        return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
-      }
-      const guard = checkActiveConvergenceGuard(cwd, env, {
+      const guard = guardActiveConvergence(cwd, env, {
         summary, ledger, prBody: effPrBody,
         isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
         effectiveRound: summary.rounds, cleanUnchangedTree: !rev.dirty && rev.wtree === rev.tree, externalStopLocked: voicesExtStop, hostedError: opts.hosted?.hostedError,
@@ -2758,7 +2774,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         }
       } else if (isActiveConvergenceRoundRecord(activeRenderRound)) {
         const isSupForActive = (s: BranchRoundStop) => isSupersededCapRefusal(s, rev, summary, env) || isActiveConvergenceSupersedingStop(s, rev, summary, retryable, env);
-        const rGuard = checkActiveConvergenceGuard(cwd, env, {
+        const rGuard = guardActiveConvergence(cwd, env, {
           summary, ledger, prBody: effPrBody,
           isSupersededStop: s => isSupForActive(s as BranchRoundStop),
           effectiveRound: Math.max(summary.rounds, activeRenderRound.convergence_round ?? summary.rounds),
@@ -2767,6 +2783,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         });
         const renderCapBlocked = summary.stops.some(s => isAuthoritativeForChannel(s, env) && s.source === 'cap-refusal' && s.head === rev.head && s.tree === rev.tree && !isSupForActive(s));
         if (rGuard.allowed && !renderCapBlocked) return { allowed: true, mode: 'resume', summary, lines: [] };
+        if (!rGuard.allowed && rGuard.reason) {
+          return { allowed: false, mode: 'blocked', summary, reason: rGuard.reason, lines: formatCapEscalation(summary, rGuard.reason, env) };
+        }
       } else if (!activeCapRefusalAtHead) {
         return { allowed: true, mode: 'resume', summary, lines: [] };
       }
@@ -2886,7 +2905,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       const extraRecords = retryable
         .filter(r => isActiveConvergenceRoundRecord(r) || r.id === failedSameRev.id)
         .map(r => ({ ...r, superseded: true as const }));
-      const guard = checkActiveConvergenceGuard(cwd, env, {
+      const guard = guardActiveConvergence(cwd, env, {
         summary, ledger, prBody: effPrBody,
         isSupersededStop: s => isSupForRetry(s as BranchRoundStop),
         effectiveRound, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
@@ -3121,7 +3140,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       && ruledPostConvDecisionAllowed
     ) {
       const nextRuledRound = Math.max(summary.rounds + 1, summary.cap + 1);
-      const ruledGuard = checkActiveConvergenceGuard(cwd, env, {
+      const ruledGuard = guardActiveConvergence(cwd, env, {
         summary, ledger, prBody: effPrBody,
         isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
         effectiveRound: nextRuledRound, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,
@@ -3157,14 +3176,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
         }
       }
       if ((summary.rounds > summary.cap || hasConvStep9) && !hasReadOnlyStep9) {
-        const planVoicesRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
-        if (planVoicesRej.storeError || planVoicesRej.rejectedAtHead) {
-          const why = planVoicesRej.storeError
-            ? `approval store unreadable or malformed (${planVoicesRej.storeError})`
-            : 'Captain rejected read_only_review for this HEAD';
-          return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
-        }
-        const guard = checkActiveConvergenceGuard(cwd, env, {
+        const guard = guardActiveConvergence(cwd, env, {
           summary, ledger, prBody: effPrBody,
           isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
           effectiveRound: summary.rounds, cleanUnchangedTree: cleanTree, externalStopLocked, hostedError: opts.hosted?.hostedError,

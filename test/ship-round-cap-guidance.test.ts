@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { nextStep, type History } from '../lib/review-depth';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
-import { branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordCapRefusal } from '../lib/branch-review-rounds';
+import { branchPreflightLines, branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, recordCapRefusal } from '../lib/branch-review-rounds';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings } from '../lib/review-convergence-bridge';
 import { EXIT } from '../lib/headless-artifacts';
@@ -1307,7 +1307,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       summary: predCorruptSum,
     });
     expect(gateCorrupt?.allowed).toBe(false);
-    expect(gateCorrupt?.reason ?? gateCorrupt?.lines.join('\n')).toContain('approval store unreadable or malformed');
+    expect(gateCorrupt?.reason ?? gateCorrupt?.lines.join('\n')).toMatch(/approval store unreadable or malformed|APPROVAL_RECORD_UNREADABLE/);
     expect(gateCorrupt?.reason ?? gateCorrupt?.lines.join('\n')).toContain(path.basename(locPred.file));
     expect(gateCorrupt?.reason ?? gateCorrupt?.lines.join('\n')).not.toContain('Captain rejected read_only_review');
 
@@ -1524,5 +1524,198 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     })!;
     expect(gatePos.allowed).toBe(true);
     expect(gatePos.mode).toBe('read-only-verify');
+  }, 60_000);
+
+  test('guardActiveConvergence enforces read_only_review rejection and corrupt store on retry-incomplete, interrupted resume, and render; local PR_REVIEW_FLAGS preserve self-verify', () => {
+    const setupActiveConvBranch = (slug: string, failedReader: boolean) => {
+      const fx = makeSelfProceedRepo(slug);
+      const h1 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 11; }\n' }, 'feat: r1');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 1,
+        status: 'issues_found',
+        issues_found: 2,
+        blocking_count: 2,
+        findings: [
+          { fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 1, summary: 'issue 1', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: h1.head } },
+          { fingerprint: 'src/app.ts:2:testing', root_cause_id: 'src/app.ts:2:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 2, summary: 'issue 2', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: h1.head } },
+        ],
+      });
+      const h2 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 12; }\n' }, 'fix: r2');
+      logReviewRow(fx.repo, fx.env, 'review', {
+        pass: 2,
+        status: 'issues_found',
+        issues_found: 1,
+        blocking_count: 1,
+        findings: [
+          { fingerprint: 'src/app.ts:1:testing', root_cause_id: 'src/app.ts:1:testing', severity: 'HIGH', action: 'fixed', status: 'verified_closed', blocking: true, path: 'src/app.ts', line: 1, summary: 'issue 1 fixed', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: h2.head } },
+          { fingerprint: 'src/app.ts:2:testing', root_cause_id: 'src/app.ts:2:testing', severity: 'HIGH', action: 'open', blocking: true, path: 'src/app.ts', line: 2, summary: 'issue 2', evidence: { reproducer_type: 'test_case', reference: 'test/a.test.ts', revision_sha: h2.head } },
+        ],
+      });
+      const h3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 13; }\n' }, 'fix: r3');
+      const baseSha = sh('git', ['merge-base', 'main', 'HEAD'], fx.repo, fx.env).stdout;
+      const loc = branchRoundsPath(fx.repo, fx.env, fx.branch);
+      const r3Dir = path.join(fx.root, 'p3-conv');
+      const r3Ledger = path.join(r3Dir, 'review-ledger.jsonl');
+      const r3Manifest = path.join(r3Dir, 'pass-manifest.json');
+      fs.mkdirSync(r3Dir, { recursive: true });
+      let startToken: string | undefined;
+      if (!failedReader) {
+        const st = runBin('gstack-review-log', ['--start', 'review'], fx.repo, fx.env);
+        expect(st.status).toBe(0);
+        startToken = st.stdout.split('\n')[0]!.trim();
+      }
+      const nowIso = new Date().toISOString();
+      fs.writeFileSync(r3Ledger, JSON.stringify({ event: failedReader ? 'failed' : 'rendered', at: nowIso }) + '\n');
+      fs.writeFileSync(r3Manifest, JSON.stringify({
+        version: 1,
+        pass: 'p3-conv',
+        out: r3Dir,
+        ledger: r3Ledger,
+        diff_base: baseSha,
+        bound_head: h3.head,
+        bound_tree: h3.tree,
+        convergence_mode: true,
+        convergence_round: 3,
+        ...(startToken ? { log_starts: { 'pass:review': startToken } } : {}),
+        readers: [{
+          reader: 'specialist-batched',
+          stage: 'specialists',
+          state: failedReader ? 'failed' : 'created',
+          state_at: nowIso,
+        }],
+      }, null, 2) + '\n');
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      const sum = readBranchRoundSummary(fx.repo, fx.env)!;
+      fs.writeFileSync(loc.file, JSON.stringify({
+        v: 1,
+        branch: sum.branch,
+        slug: sum.slug,
+        updated_at: nowIso,
+        rounds: [
+          {
+            id: 'r3', round_kind: 'full', source: 'dispatch', pass_id: 'p3-conv', out: r3Dir, ledger: r3Ledger,
+            head: h3.head, tree: h3.tree, wtree: h3.tree, started_at: nowIso, status: 'in_progress',
+            convergence_mode: true, convergence_round: 3, blocking_open: [], evidence_paths: [],
+          },
+        ],
+        stops: [],
+      }, null, 2) + '\n');
+      return { fx, h3, r3Dir, r3Manifest };
+    };
+
+    const rejectHead = (repo: string, env: NodeJS.ProcessEnv, head: string) => {
+      const r = runBin('gstack-approvals', [
+        'add', '--ask', 'Reject active convergence HEAD', '--scope', `read_only_review ${head}`,
+        '--words', 'Do not continue on this HEAD', '--by', 'Captain', '--outcome', 'rejected',
+      ], repo, env);
+      expect(r.status).toBe(0);
+    };
+
+    const corruptStore = (repo: string, branch: string, env: NodeJS.ProcessEnv) => {
+      const loc = locateApprovals({ cwd: repo, branch, env });
+      if ('code' in loc) throw new Error(loc.code);
+      fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+      fs.writeFileSync(loc.file, '{corrupt json line\n');
+    };
+
+    // 1. retry-incomplete convergence path (lib/branch-review-rounds.ts:2883)
+    const { fx: fxRetry, h3: h3Retry } = setupActiveConvBranch('conv-retry-rej', true);
+    const freshOut = path.join(fxRetry.root, 'p3-fresh-retry');
+    const retryPosPass = evaluateDispatchGate(fxRetry.repo, fxRetry.env, { kind: 'pass', out: freshOut, base: 'main', nextStep: 'full' })!;
+    expect(retryPosPass.allowed, retryPosPass.reason).toBe(true);
+    expect(retryPosPass.mode).toBe('retry-incomplete');
+    const retryPosPlan = evaluateDispatchGate(fxRetry.repo, fxRetry.env, { kind: 'plan', base: 'main', nextStep: 'full' })!;
+    expect(retryPosPlan.allowed, retryPosPlan.reason).toBe(true);
+    expect(retryPosPlan.mode).toBe('retry-incomplete');
+
+    rejectHead(fxRetry.repo, fxRetry.env, h3Retry.head);
+    const retryRejPass = evaluateDispatchGate(fxRetry.repo, fxRetry.env, { kind: 'pass', out: freshOut, base: 'main', nextStep: 'full' })!;
+    expect(retryRejPass.allowed).toBe(false);
+    expect(retryRejPass.reason).toContain('Captain rejected read_only_review for this HEAD');
+    const retryRejPlan = evaluateDispatchGate(fxRetry.repo, fxRetry.env, { kind: 'plan', base: 'main', nextStep: 'full' })!;
+    expect(retryRejPlan.allowed).toBe(false);
+    expect(retryRejPlan.reason).toContain('Captain rejected read_only_review for this HEAD');
+
+    corruptStore(fxRetry.repo, fxRetry.branch, fxRetry.env);
+    const retryCorrupt = evaluateDispatchGate(fxRetry.repo, fxRetry.env, { kind: 'pass', out: freshOut, base: 'main', nextStep: 'full' })!;
+    expect(retryCorrupt.allowed).toBe(false);
+    expect(retryCorrupt.reason).toMatch(/approval store unreadable or malformed|APPROVAL_RECORD_UNREADABLE/);
+
+    // 2. Interrupted convergence manifest resume with open review start (lib/branch-review-rounds.ts:2341)
+    const { fx: fxResume, h3: h3Resume, r3Manifest: mfResume } = setupActiveConvBranch('conv-resume-rej', false);
+    const resumePos = evaluateDispatchGate(fxResume.repo, fxResume.env, { kind: 'stage', manifestPath: mfResume, stage: 'red-team', base: 'main' })!;
+    expect(resumePos.allowed, resumePos.reason).toBe(true);
+    expect(resumePos.mode).toBe('resume');
+
+    rejectHead(fxResume.repo, fxResume.env, h3Resume.head);
+    const resumeRej = evaluateDispatchGate(fxResume.repo, fxResume.env, { kind: 'stage', manifestPath: mfResume, stage: 'red-team', base: 'main' })!;
+    expect(resumeRej.allowed).toBe(false);
+    expect(resumeRej.reason).toContain('Captain rejected read_only_review for this HEAD');
+
+    corruptStore(fxResume.repo, fxResume.branch, fxResume.env);
+    const resumeCorrupt = evaluateDispatchGate(fxResume.repo, fxResume.env, { kind: 'stage', manifestPath: mfResume, stage: 'red-team', base: 'main' })!;
+    expect(resumeCorrupt.allowed).toBe(false);
+    expect(resumeCorrupt.reason).toMatch(/approval store unreadable or malformed|APPROVAL_RECORD_UNREADABLE/);
+
+    // 3. Active convergence kind='render' path (lib/branch-review-rounds.ts:2761)
+    const { fx: fxRender, h3: h3Render, r3Dir: dirRender } = setupActiveConvBranch('conv-render-rej', false);
+    const renderPos = evaluateDispatchGate(fxRender.repo, fxRender.env, { kind: 'render', out: dirRender, role: 'red-team', base: 'main' })!;
+    expect(renderPos.allowed, renderPos.reason).toBe(true);
+    expect(renderPos.mode).toBe('resume');
+
+    rejectHead(fxRender.repo, fxRender.env, h3Render.head);
+    const renderRej = evaluateDispatchGate(fxRender.repo, fxRender.env, { kind: 'render', out: dirRender, role: 'red-team', base: 'main' })!;
+    expect(renderRej.allowed).toBe(false);
+    expect(renderRej.reason).toContain('Captain rejected read_only_review for this HEAD');
+
+    corruptStore(fxRender.repo, fxRender.branch, fxRender.env);
+    const renderCorrupt = evaluateDispatchGate(fxRender.repo, fxRender.env, { kind: 'render', out: dirRender, role: 'red-team', base: 'main' })!;
+    expect(renderCorrupt.allowed).toBe(false);
+    expect(renderCorrupt.reason).toMatch(/approval store unreadable or malformed|APPROVAL_RECORD_UNREADABLE/);
+
+    // 4. Local multi-run PR_REVIEW_FLAGS preserve --post-review self-verify while genuine external rounds fail closed
+    const fxLocalFlags = buildTwoRoundBranch('ro-local-pr-review-flags');
+    const localSummary = readBranchRoundSummary(fxLocalFlags.repo, fxLocalFlags.env)!;
+    expect(branchPreflightLines(localSummary, fxLocalFlags.env).join('\n')).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
+
+    const localBoth = evaluateDispatchGate(fxLocalFlags.repo, fxLocalFlags.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+      priorRounds: 2, priorFull: 2,
+    })!;
+    expect(localBoth.allowed, localBoth.reason).toBe(true);
+    expect(localBoth.mode).toBe('read-only-verify');
+    expect(localBoth.summary?.has_external_rounds).toBeUndefined();
+
+    const localSplit = evaluateDispatchGate(fxLocalFlags.repo, fxLocalFlags.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+      priorRounds: 1, priorFull: 1, pass: 1, last: 'full',
+    })!;
+    expect(localSplit.allowed, localSplit.reason).toBe(true);
+    expect(localSplit.mode).toBe('read-only-verify');
+    expect(localSplit.summary?.has_external_rounds).toBeUndefined();
+
+    // Negative control A: flags exceeding local full rounds still fail closed with has_external_rounds=true
+    const overFlags = evaluateDispatchGate(fxLocalFlags.repo, fxLocalFlags.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+      priorRounds: 3, priorFull: 3,
+    })!;
+    expect(overFlags.allowed).toBe(false);
+    expect(overFlags.summary?.has_external_rounds).toBe(true);
+
+    // Negative control B: 1 local review + 1 unmatched standalone voice row on a different commit + external prior flag still fails closed
+    const fxVoiceMix = buildTwoRoundBranch('ro-unmatched-voice-plus-external-flag');
+    const locVM = branchRoundsPath(fxVoiceMix.repo, fxVoiceMix.env, fxVoiceMix.branch);
+    const vmOrigRows = fs.readFileSync(locVM.reviewLog, 'utf8').trim().split('\n');
+    fs.writeFileSync(locVM.reviewLog, vmOrigRows[0] + '\n' + JSON.stringify({
+      skill: 'adversarial-review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
+      issues_found: 0, critical: 0, informational: 0, completed: true, converged: true,
+      commit: fxVoiceMix.h2.head.slice(0, 7), commit_full: fxVoiceMix.h2.head, tree: fxVoiceMix.h2.tree, findings: [],
+    }) + '\n');
+    const vmExt = evaluateDispatchGate(fxVoiceMix.repo, fxVoiceMix.env, {
+      kind: 'pass', base: 'main', postReview: true, nextStep: 'full', readOnly: true,
+      priorRounds: 1, priorFull: 1, pass: 1, last: 'full',
+    })!;
+    expect(vmExt.allowed).toBe(false);
+    expect(vmExt.summary?.has_external_rounds).toBe(true);
   }, 60_000);
 });
