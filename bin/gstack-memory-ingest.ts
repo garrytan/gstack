@@ -1178,10 +1178,10 @@ function gbrainAvailable(): boolean {
  * Build the markdown body with YAML frontmatter (title/type/tags) injected.
  *
  * Two cases:
- *  - Page body already starts with `---\n` (transcripts) — inject into the
- *    existing frontmatter block before its close fence so gbrain's frontmatter
- *    parser picks up the fields alongside any session-level metadata the
- *    transcript builder already wrote (session_id, cwd, git_remote, etc.).
+ *  - Page body already starts with `---\n` (transcripts, checkpoints, etc.) —
+ *    strip any existing top-level `type` / `tags` keys so source frontmatter
+ *    cannot override gstack-owned metadata, then inject `type` / `tags` (plus
+ *    `title` when absent) before the close fence alongside legitimate fields.
  *  - No leading frontmatter (raw artifacts: design-docs, learnings, etc.) —
  *    wrap with a fresh frontmatter block carrying title/type/tags. Without
  *    this branch, artifact pages would land in gbrain with empty metadata.
@@ -1190,22 +1190,165 @@ function gbrainAvailable(): boolean {
  * We do NOT set `slug:` in frontmatter — the staging-dir filename is the
  * source of truth and gbrain rejects mismatches.
  */
-export function renderPageBody(page: PageRecord): string {
-  let body = page.body.startsWith("---\r\n") ? page.body.replace(/\r\n/g, "\n") : page.body;
-  if (body.startsWith("---\n")) {
-    const end = body.indexOf("\n---", 4);
-    if (end > 0) {
-      const existingFm = body.slice(4, end);
-      const injectLines: string[] = [];
-      if (!/^title\s*:/m.test(existingFm)) injectLines.push(`title: ${JSON.stringify(page.title)}`);
-      if (!/^type\s*:/m.test(existingFm)) injectLines.push(`type: ${page.type}`);
-      if (!/^tags\s*:/m.test(existingFm)) {
-        injectLines.push("tags:", ...page.tags.map((t) => `  - ${t}`));
-      }
-      if (injectLines.length > 0) {
-        body = body.slice(0, end) + "\n" + injectLines.join("\n") + body.slice(end);
-      }
+const OWNED_FRONTMATTER_KEYS: ReadonlySet<string> = new Set(["type", "tags"]);
+const TOP_LEVEL_YAML_KEY_RE = /^(?:"([^"\\]*)"|'([^']*)'|([^:\s'"#][^:]*?))[ \t]*:(?:[ \t](.*))?$/;
+const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d?|\d[+-]?)?(?:[ \t]+#.*)?$/;
+const ZERO_INDENT_SEQ_ITEM_RE = /^-(?:[ \t]|$)/;
+
+function scanFlowOrQuoteBalance(line: string, state: { depth: number; quote: "'" | '"' | null }): void {
+  for (let idx = 0; idx < line.length; idx++) {
+    const ch = line[idx];
+    if (state.quote === '"') {
+      if (ch === "\\") idx++;
+      else if (ch === '"') state.quote = null;
+      continue;
     }
+    if (state.quote === "'") {
+      if (ch === "'") {
+        if (line[idx + 1] === "'") idx++;
+        else state.quote = null;
+      }
+      continue;
+    }
+    if (ch === "#" && (idx === 0 || line[idx - 1] === " " || line[idx - 1] === "\t")) break;
+    if (ch === '"' || ch === "'") state.quote = ch;
+    else if (ch === "[" || ch === "{") state.depth++;
+    else if ((ch === "]" || ch === "}") && state.depth > 0) state.depth--;
+  }
+}
+
+function nextNonBlankLine(lines: string[], from: number): string | undefined {
+  for (let j = from; j < lines.length; j++) {
+    if (lines[j].trim() !== "") return lines[j];
+  }
+  return undefined;
+}
+
+function stripLeadingYamlDecorators(raw: string): string {
+  let rest = raw.trim();
+  while (rest.startsWith("!") || rest.startsWith("&")) {
+    const m = rest.match(/^(?:![^\s]*|&[^\s]*)(?:\s+(.*))?$/);
+    if (!m) break;
+    rest = (m[1] ?? "").trim();
+  }
+  return rest;
+}
+
+function topLevelYamlEntryEnd(lines: string[], startIdx: number, rawValue: string): number {
+  const value = stripLeadingYamlDecorators(rawValue);
+  let i = startIdx + 1;
+
+  if (value === "" || value.startsWith("#")) {
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim() === "") {
+        const next = nextNonBlankLine(lines, i + 1);
+        if (next && (/^[ \t]/.test(next) || ZERO_INDENT_SEQ_ITEM_RE.test(next))) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (/^[ \t]/.test(line) || ZERO_INDENT_SEQ_ITEM_RE.test(line)) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+
+  if (BLOCK_SCALAR_HEADER_RE.test(value)) {
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim() === "") {
+        const next = nextNonBlankLine(lines, i + 1);
+        if (next && /^[ \t]/.test(next)) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (/^[ \t]/.test(line)) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+
+  const first = value[0];
+  if (first === "[" || first === "{" || first === '"' || first === "'") {
+    const state: { depth: number; quote: "'" | '"' | null } = { depth: 0, quote: null };
+    scanFlowOrQuoteBalance(value, state);
+    while (i < lines.length && (state.depth > 0 || state.quote !== null)) {
+      scanFlowOrQuoteBalance(lines[i], state);
+      i++;
+    }
+  }
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim() === "") {
+      const next = nextNonBlankLine(lines, i + 1);
+      if (next && /^[ \t]/.test(next)) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    if (/^[ \t]/.test(line)) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function stripTopLevelYamlKeys(fm: string, ownedKeys: ReadonlySet<string>): { cleaned: string; hasTitle: boolean } {
+  const lines = fm.split("\n");
+  const kept: string[] = [];
+  let hasTitle = false;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const match = TOP_LEVEL_YAML_KEY_RE.exec(line);
+    if (match) {
+      const key = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+      const end = topLevelYamlEntryEnd(lines, i, match[4] ?? "");
+      if (ownedKeys.has(key)) {
+        i = end;
+        continue;
+      }
+      if (key === "title") hasTitle = true;
+      for (let j = i; j < end; j++) kept.push(lines[j]);
+      i = end;
+      continue;
+    }
+    kept.push(line);
+    i++;
+  }
+  return { cleaned: kept.join("\n"), hasTitle };
+}
+
+export function renderPageBody(page: PageRecord): string {
+  let body = page.body.startsWith("---\r\n") || page.body.startsWith("---\n")
+    ? page.body.replace(/\r\n/g, "\n")
+    : page.body;
+  const fmMatch = body.match(/^---\n(?:([\s\S]*?)\n)?---(?=\n|$)/);
+  if (fmMatch) {
+    const existingFm = fmMatch[1] ?? "";
+    const afterFence = body.slice(fmMatch[0].length);
+    const { cleaned, hasTitle } = stripTopLevelYamlKeys(existingFm, OWNED_FRONTMATTER_KEYS);
+    const injectLines: string[] = [];
+    if (!hasTitle) injectLines.push(`title: ${JSON.stringify(page.title)}`);
+    injectLines.push(`type: ${page.type}`);
+    injectLines.push(`tags: [${page.tags.map((t) => JSON.stringify(t)).join(", ")}]`);
+    const trimmedCleaned = cleaned.replace(/^\n+|\n+$/g, "");
+    const fmBody = trimmedCleaned ? `${trimmedCleaned}\n${injectLines.join("\n")}` : injectLines.join("\n");
+    body = `---\n${fmBody}\n---${afterFence}`;
   } else {
     body = [
       "---",

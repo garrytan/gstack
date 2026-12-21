@@ -39,13 +39,13 @@ Before starting, search the brain for relevant context:
    names, file paths, technical terms — NOT verbs or adjectives.
    Example: for "the login page is broken after deploy", search for
    `login broken deploy`.
-2. **Search**: `gbrain search "<keyword1 keyword2>" --all-sources`.
-   (`--all-sources` prevents a repo's `.gbrain-source` pin from hiding memory
+2. **Search**: `gbrain search "<keyword1 keyword2>" --source __all__`.
+   (`--source __all__` prevents a repo's `.gbrain-source` pin from hiding memory
    sources.) Returns lines like
    `[slug] Title (score: 0.85) - first line of content...`.
 3. **If few results** (under 3): broaden to the single most specific
    keyword and search again. If still few, proceed without brain context.
-4. **Read top 3 results**: `gbrain get "<slug>" --all-sources` for each. Stop
+4. **Read top 3 results**: `gbrain get "<slug>" --source __all__` for each. Stop
    after 3 — diminishing returns past that.
 5. **Use the context** to inform your analysis. Cite specific slugs in
    your output when a brain page changed your thinking.
@@ -121,7 +121,7 @@ mentioned in the output. For each one:
 
 ```bash
 # Check if a page exists first
-gbrain search "<entity name>" --all-sources
+gbrain search "<entity name>" --source __all__
 
 # If no match, create a stub from a private file you write with your
 # file-write tool (same pattern as the page above)
@@ -201,10 +201,10 @@ real planning-skill run (debugging a specific page that the agent
 should have saved):
 
 ```bash
-gbrain get "<prefix>/<slug>" --all-sources     # expect markdown + frontmatter
-gbrain search "<slug fragment>" --all-sources  # expect slug in top results
-gbrain sources list                            # confirm gstack-artifacts-<user> source
-gbrain get "entities/<person>" --all-sources   # expect stub per named person
+gbrain get "<prefix>/<slug>" --source default     # expect markdown + frontmatter
+gbrain search "<slug fragment>" --source default  # expect slug in top results
+gbrain sources list                               # confirm gstack-artifacts-<user> source
+gbrain get "entities/<person>" --source default   # expect stub per named person
 ```
 
 ## Remote / Supabase / thin-client-MCP routing
@@ -244,6 +244,6 @@ If you're on Supabase or thin-client MCP and writes aren't landing:
   The resolver unit test (`test/resolvers-gbrain-save-results.test.ts`)
   covers wiring for all 5. Per-skill E2E expansion is tracked in TODOS.md.
 - **`.gbrain-source` write semantics**: gstack passes `--source default`
-  on skill `gbrain put` writes and `--all-sources` on skill recall so a
+  on skill `gbrain put` writes and `--source __all__` on skill recall so a
   repo's `.gbrain-source` pin does not divert skill memory into the code
   source or hide federated memory pages during recall.
