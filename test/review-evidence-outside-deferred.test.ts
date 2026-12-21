@@ -20,6 +20,8 @@ import {
   rulingGap,
   unresolvedFinding,
 } from '../lib/review-evidence';
+import { ruledOn } from '../lib/gate-dispositions';
+import { classifyFindingState, isOpenByAction, isOpenFinding } from '../lib/review-finding-state';
 import { cleanup, commit, makeFixtureRepo, ROOT, write, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -595,5 +597,31 @@ describe('diff-verified locus=outside deferred CRITICAL findings', () => {
         path: 'src/untouched.ts', action: 'deferred', locus: 'outside', scope: 'defer', ...patch,
       }, verifier)).toBe(false);
     }
+
+    // Protected blocking:false action:fixed stays open across classifyFindingState, isOpenByAction, isOpenFinding, unresolvedFinding, and reviewFreshness
+    for (const f of [
+      { fingerprint: 'src/a.ts:1:security', category: 'security', severity: 'CRITICAL', blocking: false, action: 'fixed' },
+      { fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'HIGH', blocking: false, action: 'fixed' },
+    ]) {
+      expect(classifyFindingState(f, { mode: 'disposition' }).isOpen).toBe(true);
+      expect(isOpenByAction(f)).toBe(true);
+      expect(isOpenFinding(f)).toBe(true);
+      expect(unresolvedFinding(f)).toBe(true);
+      expect(reviewFreshness({
+        skill: 'review', via: 'ship', status: 'clean', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), wtree: '1'.repeat(40),
+        completed: true, converged: true, review_binding: { state: 'verified', start_wtree: '1'.repeat(40), end_wtree: '1'.repeat(40) },
+        findings: [f],
+      }, '1'.repeat(40))?.status).toBe('UNVERIFIED');
+    }
+
+    // Ordinary owner ruling cannot clear tagless category:gate-integrity in reviewFreshness or ruledOn
+    const gateF = { fingerprint: 'src/g.ts:1:gate-integrity', category: 'gate-integrity', severity: 'CRITICAL', action: 'open' };
+    const gateRow = {
+      skill: 'review', via: 'ship', status: 'issues_found', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), wtree: '1'.repeat(40),
+      completed: true, converged: false, review_binding: { state: 'verified', start_wtree: '1'.repeat(40), end_wtree: '1'.repeat(40) },
+      findings: [gateF],
+    };
+    expect(reviewFreshness(gateRow, '1'.repeat(40), new Set([gateF.fingerprint]))?.status).toBe('UNVERIFIED');
+    expect(ruledOn(process.cwd(), gateRow, [{ finding: gateF.fingerprint, head: 'a'.repeat(40), reason: 'ok', by: 'owner', at: '2026-12-20T00:00:00Z', approval: 'r1' }])).toEqual([]);
   });
 });

@@ -324,7 +324,7 @@ describe('prReviewHistory', () => {
       ['noted CRITICAL escalation from high', { ledger_id: 'p1/s#1', severity: 'CRITICAL', action: 'noted' }],
       ['noted severity_tier CRITICAL escalation', { ledger_id: 'p1/s#1', severity: 'HIGH', severity_tier: 'CRITICAL', action: 'noted' }],
       ['malformed severity', { ledger_id: 'p1/s#1', severity: 'bogus', action: 'noted' }],
-      ['security INVESTIGATE', { ledger_id: 'p1/s#1', category: 'security', severity: 'INVESTIGATE', action: 'noted' }],
+      ['security CRITICAL', { ledger_id: 'p1/s#1', category: 'security', severity: 'CRITICAL', action: 'noted' }],
     ] as const) {
       const escalated = [
         { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/s#1', severity: 'high', blocking: false, action: 'noted' }] },
@@ -352,6 +352,16 @@ describe('prReviewHistory', () => {
       { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' }] },
       { ...rows[1]!, pass: 2, findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' }] },
     ], since)).toMatchObject({ blocking_found: 1, fixed: 1 });
+    // Pass-2 protected downgrade clears prior fixed and keeps deferred=0; Pass-1 gate-integrity deferral keeps deferred=0
+    const p2Def = stopReviewLoop([
+      { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', action: 'fixed' }] },
+      { ...rows[1]!, pass: 2, findings: [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: false, action: 'deferred' }] },
+    ], since);
+    expect(p2Def).toMatchObject({ blocking_found: 1, deferred: 0 });
+    expect(p2Def.fixed).toBeUndefined();
+    expect(stopReviewLoop([
+      { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: false, action: 'deferred' }] },
+    ], since)).toMatchObject({ blocking_found: 1, deferred: 0 });
   });
 
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {

@@ -2800,5 +2800,63 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
       const ids = ledgerBlockers(p.ledger).map(b => b.id).sort();
       expect([order, ids]).toEqual([order, ['lead#1', 'specialist-batched#2']]);
     }
+
+    // 3. Unchanged {id, severity} judged rows pass judge() for below-CRITICAL protected/blocking/severity_tier rows while staying in ledgerBlockers();
+    //    targeted INFORMATIONAL category:gate passes cleanly; folding security/gate onto logic/non-gate CRITICAL or explicit demotion is rejected
+    const mixedMerged: MergedLine[] = [
+      { id: 's#1', reader: 'specialist-batched', label: 'HIGH', raw: '{"one_way":true,"severity":"HIGH","path":"a.ts","line":1}', output_sha256: 'x' },
+      { id: 's#2', reader: 'specialist-batched', label: 'HIGH', raw: '{"blocking":true,"severity":"HIGH","path":"b.ts","line":2}', output_sha256: 'x' },
+      { id: 's#3', reader: 'specialist-batched', label: 'HIGH', raw: '{"severity":"HIGH","severity_tier":"CRITICAL","category":"logic","path":"c.ts","line":3}', output_sha256: 'x' },
+      { id: 's#4', reader: 'specialist-batched', label: 'HIGH', raw: '{"severity":"HIGH","severity_tier":"BOGUS","category":"logic","path":"d.ts","line":4}', output_sha256: 'x' },
+      { id: 'targeted#1', reader: 'targeted', label: 'INFORMATIONAL', raw: '{"severity":"INFORMATIONAL","category":"gate","specialist":"targeted","path":"e.ts","line":5}', output_sha256: 'x' },
+    ];
+    const unchangedJudged: JudgedLine[] = [
+      { id: 's#1', severity: 'HIGH' }, { id: 's#2', severity: 'HIGH' }, { id: 's#3', severity: 'HIGH' },
+      { id: 's#4', severity: 'HIGH' }, { id: 'targeted#1', severity: 'INFORMATIONAL' },
+    ];
+    expect(judge(mixedMerged, unchangedJudged).ok).toBe(true);
+    const pMix = mkPassDir('unchanged-protected-and-tier');
+    const mixOut = path.join(pMix.dir, 'mix.out');
+    fs.writeFileSync(mixOut, 'REVIEWED_TREE: ' + TREE_A + '\nNO FINDINGS\n');
+    const mixSha = promptHash(fs.readFileSync(mixOut, 'utf8'));
+    const mixRows = mixedMerged.map(r => ({ ...r, output_sha256: mixSha }));
+    fs.writeFileSync(pMix.merged, mixRows.map(r => JSON.stringify(r) + '\n').join(''));
+    appendEvent(pMix.ledger, { event: 'output', reader: 'specialist-batched', sha256: mixSha, file: path.resolve(mixOut), merged: path.resolve(pMix.merged), ids: mixRows.map(r => r.id), review: true, tree: TREE_A, reported_tree: TREE_A, tree_ok: true });
+    const mixJf = path.join(pMix.dir, 'judged.jsonl');
+    fs.writeFileSync(mixJf, unchangedJudged.map(j => JSON.stringify(j) + '\n').join(''));
+    expect(recordJudgment(pMix.ledger, mixRows, unchangedJudged, mixJf, pMix.merged).ok).toBe(true);
+    expect(ledgerBlockers(pMix.ledger).map(b => b.id).sort()).toEqual(['s#1', 's#2', 's#3', 's#4']);
+
+    expect(judge([
+      { id: 'sb#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"security","path":"src/auth.ts","line":10}', output_sha256: 's' },
+      { id: 'sb#2', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"logic","path":"src/ui.ts","line":20}', output_sha256: 's' },
+    ], [
+      { id: 'sb#1', severity: 'CRITICAL', duplicate_of: 'sb#2' },
+      { id: 'sb#2', severity: 'CRITICAL' },
+    ]).downgraded).toContain('sb#1');
+    expect(judge([
+      { id: 'g#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","gate":"eval-gate","path":"src/g.ts","line":1}', output_sha256: 's' },
+      { id: 'l#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"logic","path":"src/u.ts","line":2}', output_sha256: 's' },
+    ], [
+      { id: 'g#1', severity: 'CRITICAL', duplicate_of: 'l#1' },
+      { id: 'l#1', severity: 'CRITICAL' },
+    ]).downgraded).toContain('g#1');
+    expect(judge([
+      { id: 'l#1', reader: 'specialist-batched', label: 'CRITICAL', raw: '{"severity":"CRITICAL","category":"logic"}', output_sha256: 's' },
+    ], [
+      { id: 'l#1', severity: 'CRITICAL', blocking: false, action: 'noted' } as unknown as JudgedLine,
+    ]).downgraded).toContain('l#1');
+    expect(judge([
+      { id: 's#1', reader: 'specialist-batched', label: 'HIGH', raw: '{"severity":"HIGH","severity_tier":"CRITICAL","category":"logic"}', output_sha256: 's' },
+      { id: 's#2', reader: 'specialist-batched', label: 'HIGH', raw: '{"severity":"HIGH","category":"logic"}', output_sha256: 's' },
+    ], [
+      { id: 's#1', severity: 'HIGH', duplicate_of: 's#2' },
+      { id: 's#2', severity: 'HIGH' },
+    ]).downgraded).toContain('s#1');
+    expect(judge([
+      { id: 'ow#1', reader: 'specialist-batched', label: 'CRITICAL', summary_candidate: true, raw: '{"severity":"CRITICAL","one_way":true}', output_sha256: 's' },
+    ], [
+      { id: 'ow#1', severity: 'LOW', reason: 'attempted dismissal' },
+    ]).downgraded).toContain('ow#1');
   });
 });

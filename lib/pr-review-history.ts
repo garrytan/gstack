@@ -613,7 +613,8 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
         ? (blocksNow || (Boolean(prior?.protected || prior?.gate) && !!prior?.blocks))
         : (nonEscRepeat ? false : (!!prior?.blocks || blocksNow));
       seen.set(id, { classified: classified || !!prior?.classified, blocks, protected: isProt, gate: isGate, tagGate: hasTagGate, critical: (classified && !blocks && isCrit) || Boolean(prior?.critical && !blocks) });
-      if (f.action === 'deferred' && !protDowngrade) deferred.add(id);
+      if (protDowngrade || isExplicitOpen || cs.isReopened || cs.isReg || (isGate && cs.isOpen)) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
+      if (f.action === 'deferred' && !protDowngrade && !(isGate && cs.isOpen)) deferred.add(id);
       if (f.action === 'noted' && !protDowngrade && !blocks) noted.add(id);
       if ((f.action === 'fixed' || f.action === 'auto-fixed') && !protDowngrade && !cs.isOpen) fixed.add(id);
     }

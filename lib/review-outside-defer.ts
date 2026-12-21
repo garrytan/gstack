@@ -22,7 +22,7 @@ function normalizeFindingPath(value: unknown): string | undefined {
   return relativeSourcePath(normalized) ? normalized : undefined;
 }
 
-function findingOutsidePaths(f: Record<string, any>): string[] | null {
+export function findingOutsidePaths(f: Record<string, any>): string[] | null {
   const paths: string[] = [];
   const pushField = (obj: Record<string, any>, k: 'path' | 'file') => {
     if (obj[k] === undefined) return true;
@@ -48,7 +48,8 @@ function findingOutsidePaths(f: Record<string, any>): string[] | null {
  * every path referenced by the finding (path, cause.path, and fingerprint path) must be a valid
  * placed path that has an empty PR diff against the base. Fails closed whenever no diff verifier is supplied.
  */
-export const GATE_CATEGORIES = new Set(['gate', 'gate-integrity', 'prereg-with-results']);
+export const STRICT_GATE_CATEGORIES = new Set(['gate-integrity', 'prereg-with-results']);
+export const GATE_CATEGORIES = new Set(['gate', ...STRICT_GATE_CATEGORIES]);
 const isGateCat = (v: unknown): boolean => typeof v === 'string' && GATE_CATEGORIES.has(v.trim().toLowerCase().replace(/[\s_]+/g, '-'));
 
 export function isVerifiedOutsideDeferred(f: unknown, hasEmptyPrDiff?: (path: string) => boolean): boolean {

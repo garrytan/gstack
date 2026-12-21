@@ -442,17 +442,19 @@ describe('single-owner review policy helper ratchet', () => {
       { fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' },
       { id: 'specialist/testing#1', severity: 'INVESTIGATE' },
       { raised_by: 'src/security.ts:10', severity: 'INVESTIGATE' },
+      { id: 'p1/cross-cutting#2', category: 'logic', severity: 'INVESTIGATE', blocking: false, action: 'noted' },
+      { id: 'p1/cross-cutting#2', category: 'logic', severity: 'FIXABLE', blocking: false, action: 'noted' },
     ]) {
       expect(isCatastrophicOrOneWayFinding(nonSec), JSON.stringify(nonSec) + ': not catastrophic').toBe(false);
     }
     for (const secRow of [
       { id: 'p1/cross-cutting#2', severity: 'CRITICAL', blocking: false, action: 'noted' },
       { id: 'p1/cross-cutting#2', category: 'security', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
-      { id: 'p1/cross-cutting#2', category: 'logic', severity: 'INVESTIGATE', blocking: false, action: 'noted' },
+      { id: 'p1/cross-cutting#2', category: 'logic', severity: 'BOGUS', blocking: false, action: 'noted' },
       { id: 'sf-0123456789ab', category: 'logic', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
       { id: 'specialist/security#1', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
-      { id: 'targeted/auth#1', severity: 'INVESTIGATE' },
-      { id: 'targeted/secret#1', severity: 'INVESTIGATE' },
+      { id: 'targeted/auth#1', severity: 'BOGUS' },
+      { id: 'targeted/secret#1', severity: 'BOGUS' },
       { category: 'xss', severity: 'CRITICAL', blocking: false, action: 'noted' },
       { category: 'security', status: 'resolved', blocking: false },
     ]) {

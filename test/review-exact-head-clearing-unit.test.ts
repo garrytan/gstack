@@ -2438,4 +2438,81 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
     expect(isOpenFindingEntry({ severity: 'high', severity_tier: 'CRITICAL', blocking: false, action: 'fixed' })).toBe(true);
     expect(isOpenFindingEntry({ severity: 'constructor', blocking: false, action: 'noted' })).toBe(true);
   });
+
+  test('computeExactHeadClearedPasses refuses clearing on merged one_way HIGH noted LOW and on cause.file in-diff outside-deferred blockers', () => {
+    const repo = mkTmp('exact-head-p2-');
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error('git ' + args.join(' ') + ' failed: ' + r.stderr);
+      return r.stdout.trim();
+    };
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.com');
+    git('config', 'user.name', 'Test');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src/changed.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(repo, 'src/unchanged.ts'), 'export const u = 1;\n');
+    fs.writeFileSync(path.join(repo, 'src/other.ts'), 'export const o = 1;\n');
+    git('add', '.'); git('commit', '-qm', 'base');
+    git('checkout', '-qb', 'feat');
+    fs.writeFileSync(path.join(repo, 'src/changed.ts'), 'export const a = 2;\n');
+    git('add', 'src/changed.ts'); git('commit', '-qm', 'p1 change');
+    const c1 = git('rev-parse', 'HEAD'), t1 = git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(path.join(repo, 'src/other.ts'), 'export const o = 2;\n');
+    git('add', 'src/other.ts'); git('commit', '-qm', 'p2 unrelated edit');
+    const c2 = git('rev-parse', 'HEAD'), t2 = git('rev-parse', 'HEAD^{tree}');
+
+    const runRoot = path.join(repo, '.run');
+    const mkPass = (pass: string, tree: string, judgedRows: unknown[]) => {
+      const dir = path.join(runRoot, pass);
+      fs.mkdirSync(dir, { recursive: true });
+      const jf = path.join(dir, 'judged.jsonl');
+      fs.writeFileSync(jf, judgedRows.map(r => JSON.stringify(r)).join('\n') + (judgedRows.length ? '\n' : ''));
+      const mf = path.join(dir, 'merged.jsonl');
+      fs.writeFileSync(mf, '');
+      const ledger = path.join(dir, 'review-ledger.jsonl');
+      const jSha = promptHash(fs.readFileSync(jf, 'utf8'));
+      const evs = [
+        { event: 'rendered', reader: 'specialist-batched', tree, sha256: 'a'.repeat(64) },
+        { event: 'output', reader: 'specialist-batched', tree, reported_tree: tree, tree_ok: true, review: true, sha256: 'b'.repeat(64), merged: mf, ids: [] },
+        { event: 'judge', ok: true, judged: jf, judged_sha256: jSha, merged: mf, merged_ids: [] },
+      ];
+      fs.writeFileSync(ledger, evs.map(e => JSON.stringify(e)).join('\n') + '\n');
+      fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({
+        pass, next: 'full', base: 'main',
+        readers: [{ reader: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['testing', 'security'] }],
+      }));
+      return ledger;
+    };
+    const l1 = mkPass('p1', t1, [{ id: 's#1', severity: 'HIGH' }]);
+    const l2 = mkPass('p2', t2, []);
+    const runStages = {
+      complete: true, review_complete: true, workdir_clean: true, tree: t2, repo_root: repo,
+      bound: [{ stage: 'specialists', reader: 'specialist-batched', role: 'specialist-batched', lane: 'functional' as const, mandatory: true, status: 'bound' as const, tree: t2 }], incomplete: [], stale: [], stages: [], unblock: [],
+    };
+    const baseInput = (p1Findings: Record<string, unknown>[], p1LedgerBlockers: { id: string; key: string; locus: string }[]) => ({
+      workdir: repo, head: c2, base: 'main', since: '2026-12-17T00:00:00Z', run: runRoot,
+      files: [l1, l2],
+      rows: [
+        { skill: 'review', via: 'ship', pass: 1, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', commit_full: c1, tree: t1, wtree: t1, timestamp: '2026-12-17T00:01:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:01:00Z', start_wtree: t1, end_wtree: t1 }, findings: p1Findings },
+        { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true, status: 'clean', commit_full: c2, tree: t2, wtree: t2, timestamp: '2026-12-17T00:05:00Z', review_binding: { state: 'verified', started_at: '2026-12-17T00:05:00Z', start_wtree: t2, end_wtree: t2 }, findings: [] },
+      ],
+      ledgers: [p1LedgerBlockers, []],
+      ledgerPasses: [
+        { name: 'p1', started: Date.parse('2026-12-17T00:01:00Z'), fixCheck: false, ids: ['p1/s#1'] },
+        { name: 'p2', started: Date.parse('2026-12-17T00:05:00Z'), fixCheck: false, ids: [] },
+      ],
+      runStages,
+    });
+    // 1. Merged one_way HIGH base blocker must not be stripped by a Pass-1 LOW blocking:false noted row
+    expect(computeExactHeadClearedPasses(baseInput(
+      [{ ledger_id: 'p1/s#1', severity: 'LOW', blocking: false, action: 'noted' }],
+      [{ id: 's#1', key: 'p1/s#1', locus: 'src/changed.ts:1' }],
+    )).clearedPassNumbers.size).toBe(0);
+    // 2. Outside-deferred finding with path:src/unchanged.ts + cause:{file:'src/changed.ts'} (in-diff) must not clear Pass 1
+    expect(computeExactHeadClearedPasses(baseInput(
+      [{ ledger_id: 'p1/s#1', path: 'src/unchanged.ts', cause: { file: 'src/changed.ts', line: 1 }, severity: 'CRITICAL', category: 'security', action: 'deferred', locus: 'outside', scope: 'defer' }],
+      [{ id: 's#1', key: 'p1/s#1', locus: 'src/unchanged.ts:1' }],
+    )).clearedPassNumbers.size).toBe(0);
+  }, 30_000);
 });

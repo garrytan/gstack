@@ -22,7 +22,7 @@ import { gateKey, readGateDispositions, type GateDisposition } from './gate-disp
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
 import { remoteSlug } from './remote-identity';
-import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
+import { classifyFindingState, findingBlocks, findingId, isGateFinding, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
@@ -570,7 +570,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     }
     const open = rowOpenBlockers(effectiveRow, outsideDiff);
     for (const f of Array.isArray(effectiveRow.findings) ? effectiveRow.findings : []) {
-      if (!f || typeof f !== 'object' || !hasGateTag(f)) continue;
+      if (!f || typeof f !== 'object' || !isGateFinding(f)) continue;
       if (classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen) {
         const fid = findingId(f);
         if (fid) gateBlockerIds.add(fid);

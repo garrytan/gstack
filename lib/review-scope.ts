@@ -59,12 +59,12 @@ export const REVIEW_SCOPE_POLICIES: readonly ReviewScopePolicy[] = ['frozen', 'd
 export type ScopeAction = 'fix' | 'defer' | 'note';
 
 export interface ScopeFinding {
-  fingerprint?: string; path?: string; line?: number; severity?: string; category?: string; summary?: string;
+  fingerprint?: string; path?: string; file?: string; line?: number; severity?: string; category?: string; summary?: string;
   problem?: string; fix?: string; specialist?: string; advisory?: boolean; test_stub?: string;
   /** The severity and Blocks the reviewer's own text stated, from its merged.jsonl line (GST-766); `Blocks: no` keeps a CRITICAL below the floor (GST-1031). */
   stated?: { severity?: string; blocks?: string };
   /** The changed line that causes a defect reported elsewhere (a broken caller, a consumer of a removed export); the locus follows it. */
-  cause?: { path?: string; line?: number };
+  cause?: { path?: string; file?: string; line?: number };
   [key: string]: unknown;
 }
 export interface ScopedFinding extends ScopeFinding { locus: Locus; kind: Kind; blocking: boolean; scope: ScopeAction; raised_by?: string }
@@ -157,7 +157,7 @@ export function scopeFindings(findings: readonly ScopeFinding[], input: ScopeInp
     const kind = kindOf(finding, input.diffHunks);
     const blocking = isBlocking(finding, kind);
     const raised = raisedBy(finding);
-    const placed = typeof finding.path === 'string' || fingerprintPath(finding.fingerprint) !== undefined;
+    const placed = typeof finding.path === 'string' || typeof (finding as Record<string, unknown>).file === 'string' || typeof finding.cause?.path === 'string' || typeof (finding.cause as Record<string, unknown> | undefined)?.file === 'string' || fingerprintPath(finding.fingerprint) !== undefined;
     const noteOnly = !blocking && (kind === 'advisory' || (kind === 'test-gap' && finding.state_matrix === UNTESTED_CELL) || isOptionalNitCategory(finding.category));
     let scope: ScopeAction;
     if (input.policy === 'all') scope = 'fix';
@@ -712,7 +712,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         : (f.blocking !== false && !cs.isOpen && ((((actTok === 'fixed' || actTok === 'auto-fixed') || (hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed))) || (!hasGateNow && cs.isVerifiedOutsideDeferred)));
       const isExplicitOpenToken = actTok === 'open' || (!actTok && (statusTok === 'open' || dispTok === 'open'));
       const protDowngrade = (wasProtected && !protClosedLegit && (!isExplicitOpenToken || f.blocking === false || !findingBlocks(f)))
-        || (isProtNow && !protClosedLegit && f.blocking === false && (actTok === 'fixed' || actTok === 'auto-fixed'));
+        || (isProtNow && !protClosedLegit && f.blocking === false && (actTok === 'fixed' || actTok === 'auto-fixed' || (hydratedFile && !hasActionToken && hasAnyStateToken && !isExplicitOpenToken)));
       const isCrit = isCriticalFinding(f);
       const isNotedRepeat = actTok === 'noted' && (!statusTok || statusTok === 'noted') && (!dispTok || dispTok === 'noted');
       const nonEscRepeat = !classified && Boolean(prior?.classified && !prior.blocks) && !isProtNow && !hasInvalidSeverity(f) && isNotedRepeat && (!isCrit || Boolean(prior?.critical));
@@ -754,7 +754,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         ...(legacy ? { legacy } : {}),
       });
       if (openForSummary || unrecordedOpen) { deferred.delete(id); noted.delete(id); fixed.delete(id); }
-      if (f.action === 'deferred') deferred.add(id);
+      if (f.action === 'deferred' && !protDowngrade && !(hasGateNow && openForSummary)) deferred.add(id);
       if (f.action === 'noted' && !openForSummary) noted.add(id);
       if ((f.action === 'fixed' || f.action === 'auto-fixed' || closedWithoutAction) && !openForSummary) fixed.add(id);
     }

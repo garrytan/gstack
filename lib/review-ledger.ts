@@ -23,7 +23,7 @@ import { parseVerdict, withoutVerdictLines } from './review-verdict';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
-import { findingBlocks, hasInvalidSeverity, isProtectedBlocker, isRank4Severity } from './review-finding-state';
+import { findingBlocks, hasExplicitNonSecurityTopic, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding, isProtectedBlocker, isRank4Severity } from './review-finding-state';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
 export interface ReviewBlockedRecord {
@@ -1161,7 +1161,7 @@ export interface Judgment { ok: boolean; dropped: string[]; downgraded: string[]
 /** The lead-judgment rule: every merged finding survives at its severity or above, except a summary candidate lowered with a reason (dismissed); additions and promotions carry a reason. */
 export function judge(merged: MergedLine[], judged: JudgedLine[]): Judgment {
   const byId = new Map(judged.map(j => [j.id, j]));
-  const mergedIds = new Set(merged.map(m => m.id));
+  const mergedById = new Map(merged.map(m => [m.id, m]));
   const res: Judgment = { ok: true, dropped: [], downgraded: [], unexplained: [], invalid: [], added: [], promoted: [], folded: [], dismissed: [] };
   for (const j of judged) if (rank(j.severity) === null) res.invalid.push(j.id);
   for (const m of merged) {
@@ -1174,14 +1174,25 @@ export function judge(merged: MergedLine[], judged: JudgedLine[]): Judgment {
     if (to === null) continue;
     const rawObj = rawJsonObj(m.raw), noBlk = statesNoBlocks(m.raw);
     const mObj: Record<string, unknown> = { ...(rawObj ?? {}), id: m.id, severity: m.label, ...(noBlk && rawObj?.stated === undefined ? { stated: { blocks: 'no' } } : {}) };
-    const mBlocks = isProtectedBlocker(mObj) || hasInvalidSeverity(mObj) || mObj.blocking === true || (from >= 4 && !noBlk);
-    const targetBlocks = findingBlocks(target as unknown as Record<string, unknown>);
-    if (to < from) (!j.duplicate_of && j.reason?.trim() && (m.summary_candidate === true || summaryCandidate(m.raw) || statedLowering(m.reader, m.raw, to)) ? res.dismissed : res.downgraded).push(m.id);
-    else if (j.duplicate_of) (mBlocks && !targetBlocks ? res.downgraded : res.folded).push(m.id);
-    else if ((isProtectedBlocker({ ...(rawObj ?? {}), id: m.id, severity: target.severity }) || mObj.blocking === true) && !targetBlocks) res.downgraded.push(m.id);
+    const mBlocks = isProtectedBlocker(mObj) || hasInvalidSeverity(mObj) || mObj.blocking === true || isRank4Severity(mObj.severity_tier) || (from >= 4 && !noBlk);
+    const mProtAtTarget = isProtectedBlocker({ ...(rawObj ?? {}), id: m.id, severity: target.severity });
+    const tMerged = j.duplicate_of ? mergedById.get(target.id) : undefined;
+    const targetObj: Record<string, unknown> = j.duplicate_of
+      ? { ...(tMerged ? (rawJsonObj(tMerged.raw) ?? {}) : {}), ...(target as unknown as Record<string, unknown>) }
+      : (target as unknown as Record<string, unknown>);
+    const jRec = j as unknown as Record<string, unknown>, jAct = typeof jRec.action === 'string' ? jRec.action.trim().toLowerCase() : '';
+    const explicitDemote = jRec.blocking === false || jRec.advisory === true || isAuthorizedNonBlockingNote(jRec)
+      || String((jRec.stated as Record<string, unknown> | undefined)?.blocks ?? '').toLowerCase() === 'no'
+      || jAct === 'noted' || jAct === 'deferred' || jAct === 'skipped';
+    const badFold = Boolean(j.duplicate_of) && ((mBlocks && !findingBlocks(targetObj))
+      || (isGateFinding(mObj) && !isGateFinding(targetObj))
+      || (isCatastrophicOrOneWayFinding(mObj) && !isCatastrophicOrOneWayFinding(targetObj) && hasExplicitNonSecurityTopic(targetObj)));
+    if (to < from) (!j.duplicate_of && !mProtAtTarget && j.reason?.trim() && (m.summary_candidate === true || summaryCandidate(m.raw) || statedLowering(m.reader, m.raw, to)) ? res.dismissed : res.downgraded).push(m.id);
+    else if (j.duplicate_of) (badFold ? res.downgraded : res.folded).push(m.id);
+    else if ((mBlocks || mProtAtTarget) && explicitDemote) res.downgraded.push(m.id);
     else if (to > from) { res.promoted.push(m.id); if (!j.reason?.trim()) res.unexplained.push(m.id); }
   }
-  for (const j of judged) if (!mergedIds.has(j.id) && !j.duplicate_of) { res.added.push(j.id); if (!j.reason?.trim()) res.unexplained.push(j.id); }
+  for (const j of judged) if (!mergedById.has(j.id) && !j.duplicate_of) { res.added.push(j.id); if (!j.reason?.trim()) res.unexplained.push(j.id); }
   res.ok = !res.dropped.length && !res.downgraded.length && !res.unexplained.length && !res.invalid.length;
   return res;
 }
@@ -1319,7 +1330,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       if (noBlk) unblocking.set(id, r);
       raws.set(id, line.raw);
       const mObj: Record<string, unknown> = { ...(obj ?? {}), id, severity: line.label, ...(noBlk && obj?.stated === undefined ? { stated: { blocks: 'no' } } : {}) };
-      if (isProtectedBlocker(mObj) || hasInvalidSeverity(mObj) || mObj.blocking === true) forcedBlockers.add(id);
+      if (isProtectedBlocker(mObj) || hasInvalidSeverity(mObj) || mObj.blocking === true || isRank4Severity(mObj.severity_tier)) forcedBlockers.add(id);
       if (line.summary_candidate === true) candidates.add(id);
       readers.set(id, reader);
       loci.set(id, lineLocus(line.raw));
@@ -1347,7 +1358,8 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       const jr = rank(j.severity) ?? 0;
       const dismissed = !promotedByFold.has(j.id) && !!j.reason?.trim()
         && (candidates.has(j.id) || summaryCandidate(raws.get(j.id) ?? '') || statedLowering(readers.get(j.id) ?? '', raws.get(j.id) ?? '', jr));
-      const protStill = isProtectedBlocker({ ...(rawJsonObj(raws.get(j.id)) ?? {}), id: j.id, severity: j.severity });
+      const rawObj = rawJsonObj(raws.get(j.id));
+      const protStill = isProtectedBlocker({ ...(rawObj ?? {}), id: j.id, severity: j.severity }) || rawObj?.blocking === true || isRank4Severity(rawObj?.severity_tier) || hasInvalidSeverity(rawObj);
       if (dismissed && !protStill) forcedBlockers.delete(j.id);
       else if (rank(j.severity) === null || isProtectedBlocker(j) || hasInvalidSeverity(j) || j.blocking === true || isRank4Severity(j.severity_tier)) forcedBlockers.add(j.id);
       else if (!promotedByFold.has(j.id) && priorForced.has(j.id) && jr < 4 && !protStill) forcedBlockers.delete(j.id);

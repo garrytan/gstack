@@ -1,7 +1,7 @@
 /**
  * review-hunks — pure diff-hunk parsing, locus classification, and test-gap / broken-test helpers.
  *
- * Kept as a leaf module (importing only ./frontend-scope) so both lib/review-scope.ts and
+ * Kept as a leaf module (importing only ./frontend-scope and ./review-finding-state) so both lib/review-scope.ts and
  * lib/review-precision.ts (loaded by hook bundles that copy only lib/) share one implementation
  * without pulling scripts/ into hook runtimes.
  */
@@ -19,10 +19,11 @@ export type HunkMap = Record<string, Array<[number, number]> | 'whole'>;
 export interface HunkLocusFinding {
   fingerprint?: string;
   path?: string;
+  file?: string;
   line?: number;
   severity?: string;
   category?: string;
-  cause?: { path?: string; line?: number };
+  cause?: { path?: string; file?: string; line?: number };
   [key: string]: unknown;
 }
 
@@ -137,8 +138,9 @@ export function locusOf(
   rangeHunks: HunkMap | null,
   context = HUNK_CONTEXT_LINES,
 ): Locus {
-  const anchor = finding.cause && typeof finding.cause === 'object' && typeof finding.cause.path === 'string' ? finding.cause : finding;
-  const filePath = typeof anchor.path === 'string' ? anchor.path : fingerprintPath(finding.fingerprint);
+  const causePath = finding.cause && typeof finding.cause === 'object' ? (typeof finding.cause.path === 'string' ? finding.cause.path : typeof finding.cause.file === 'string' ? finding.cause.file : undefined) : undefined;
+  const anchor = causePath ? finding.cause! : finding;
+  const filePath = causePath ?? (typeof finding.path === 'string' ? finding.path : typeof finding.file === 'string' ? finding.file : fingerprintPath(finding.fingerprint));
   if (!filePath) return 'outside';
   const line = typeof anchor.line === 'number' ? anchor.line : anchor === finding ? fingerprintLine(finding.fingerprint) : undefined;
   if (rangeHunks && inHunks(rangeHunks, filePath, line, context)) return 'fix-range';
@@ -182,7 +184,7 @@ export function isTestFile(filePath: string): boolean {
  * file the diff leaves alone.
  */
 export function breaksTest(finding: HunkLocusFinding, diffHunks: HunkMap): boolean {
-  const rawWhere = typeof finding.path === 'string' ? finding.path : fingerprintPath(finding.fingerprint);
+  const rawWhere = typeof finding.path === 'string' ? finding.path : typeof finding.file === 'string' ? finding.file : fingerprintPath(finding.fingerprint);
   const where = rawWhere ? normalizePath(rawWhere) : '';
   return (
     isTestGapCategory(finding.category) &&
