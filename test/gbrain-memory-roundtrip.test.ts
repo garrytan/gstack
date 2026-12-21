@@ -28,7 +28,7 @@ import {
 } from "../scripts/resolvers/gbrain";
 import { HOST_PATHS, type TemplateContext } from "../scripts/resolvers/types";
 import { semanticRecall } from "../lib/gstack-decision-semantic";
-import { renderDecisionLogBody } from "../bin/gstack-memory-ingest";
+import { renderDecisionLogBody, renderPageBody } from "../bin/gstack-memory-ingest";
 import { bunIsolationArgs } from "../lib/bun-isolation";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -58,7 +58,242 @@ function buildCtx(skillName: string): TemplateContext {
   };
 }
 
-const FAKE_GBRAIN_IMPL = "import fs from \"node:fs\";\nimport path from \"node:path\";\n\nconst STATE = process.env.FAKE_GBRAIN_STATE;\nconst load = () => JSON.parse(fs.readFileSync(STATE, \"utf-8\"));\nconst save = (s) => fs.writeFileSync(STATE, JSON.stringify(s, null, 2), \"utf-8\");\n\nfunction findDotSource(startDir) {\n  let cur = path.resolve(startDir);\n  while (true) {\n    const f = path.join(cur, \".gbrain-source\");\n    if (fs.existsSync(f)) {\n      const v = fs.readFileSync(f, \"utf-8\").trim();\n      if (v) return v;\n    }\n    const parent = path.dirname(cur);\n    if (parent === cur) return null;\n    cur = parent;\n  }\n}\n\nfunction walkMd(root, base = root, out = []) {\n  if (!fs.existsSync(root)) return out;\n  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {\n    if (ent.name === \".git\") continue;\n    const full = path.join(root, ent.name);\n    if (ent.isDirectory()) walkMd(full, base, out);\n    else if (ent.isFile() && ent.name.endsWith(\".md\")) {\n      const rel = path.relative(base, full).split(path.sep).join(\"/\");\n      out.push({ full, rel, slug: rel.replace(/\\.md$/i, \"\").toLowerCase() });\n    }\n  }\n  return out;\n}\n\nfunction flagVal(args, names) {\n  for (let i = 0; i < args.length; i++) {\n    if (names.includes(args[i]) && i + 1 < args.length) return args[i + 1];\n  }\n  return null;\n}\n\nfunction positional(args, start = 1) {\n  const valueFlags = new Set([\"--source\", \"--source-id\", \"--repo\", \"--path\", \"--name\", \"--limit\", \"--type\", \"--tag\", \"--updated-after\", \"--sort\"]);\n  const out = [];\n  for (let i = start; i < args.length; i++) {\n    if (valueFlags.has(args[i])) { i++; continue; }\n    if (args[i].startsWith(\"-\")) continue;\n    out.push(args[i]);\n  }\n  return out;\n}\n\nfunction updateCounts(state) {\n  for (const src of state.sources) {\n    src.page_count = Object.keys(state.pages[src.id] || {}).length;\n  }\n}\n\nconst args = process.argv.slice(2);\nconst state = load();\nstate.calls.push({ cwd: process.cwd(), args });\nsave(state);\n\nconst cmd = args[0] || \"\";\nconst explicitSource = flagVal(args, [\"--source\", \"--source-id\"]);\nconst allSources = args.includes(\"--all-sources\");\nconst dotSource = findDotSource(process.cwd());\n\nif (cmd === \"--version\") {\n  console.log(\"gbrain 0.48.5\");\n  process.exit(0);\n}\nif (cmd === \"--help\") {\n  console.log(\"  import <dir>\\n  sync\\n  put\\n  get\\n  search\\n  query\\n  list\");\n  process.exit(0);\n}\nif (cmd === \"sources\" && args[1] === \"list\") {\n  updateCounts(state);\n  save(state);\n  console.log(JSON.stringify({ sources: state.sources }));\n  process.exit(0);\n}\nif (cmd === \"sources\" && args[1] === \"add\") {\n  const id = args[2];\n  const local_path = flagVal(args, [\"--path\"]);\n  const federated = args.includes(\"--federated\");\n  if (!state.sources.some((s) => s.id === id)) {\n    state.sources.push({ id, local_path, federated, page_count: 0 });\n  }\n  updateCounts(state);\n  save(state);\n  console.log(JSON.stringify({ id, local_path, federated }));\n  process.exit(0);\n}\nif (cmd === \"put\") {\n  const slug = positional(args)[0];\n  if (!slug) process.exit(1);\n  const target = explicitSource || process.env.GBRAIN_SOURCE || dotSource || \"default\";\n  const body = fs.readFileSync(0, \"utf-8\");\n  state.pages[target] ||= {};\n  state.pages[target][slug.toLowerCase()] = body;\n  updateCounts(state);\n  save(state);\n  console.log(\"Saved \" + slug + \" to \" + target);\n  process.exit(0);\n}\nif (cmd === \"get\") {\n  const slug = (positional(args)[0] || \"\").toLowerCase();\n  const asJson = args.includes(\"--json\");\n  let scope;\n  if (explicitSource) scope = [explicitSource];\n  else if (allSources) scope = state.sources.filter((s) => s.federated).map((s) => s.id);\n  else if (process.env.GBRAIN_SOURCE || dotSource) scope = [process.env.GBRAIN_SOURCE || dotSource];\n  else scope = state.sources.filter((s) => s.federated).map((s) => s.id);\n  for (const sid of scope) {\n    const body = (state.pages[sid] || {})[slug];\n    if (body !== undefined) {\n      if (asJson) console.log(JSON.stringify({ slug, source_id: sid, compiled_truth: body, content: body }));\n      else process.stdout.write(body);\n      process.exit(0);\n    }\n  }\n  console.error(\"Page not found: \" + slug);\n  process.exit(1);\n}\nif (cmd === \"sync\" && args.includes(\"--help\")) { console.log(\"Usage: gbrain sync [--source <id>] [--repo <path>]\"); process.exit(0); }\nif (cmd === \"sync\") {\n  const sid = explicitSource || process.env.GBRAIN_SOURCE || dotSource || \"default\";\n  const src = state.sources.find((s) => s.id === sid);\n  if (!src || !src.local_path) {\n    console.error(\"Unknown sync source: \" + sid);\n    process.exit(1);\n  }\n  state.pages[sid] ||= {};\n  let imported = 0;\n  for (const f of walkMd(src.local_path)) {\n    state.pages[sid][f.slug] = fs.readFileSync(f.full, \"utf-8\");\n    imported++;\n  }\n  updateCounts(state);\n  save(state);\n  console.log(imported + \" pages imported\");\n  process.exit(0);\n}\nif (cmd === \"import\") {\n  const dir = positional(args)[0];\n  const target = explicitSource || process.env.GBRAIN_SOURCE || dotSource || \"default\";\n  if (!dir || !fs.existsSync(dir)) process.exit(1);\n  state.pages[target] ||= {};\n  let imported = 0;\n  for (const f of walkMd(dir)) {\n    state.pages[target][f.slug] = fs.readFileSync(f.full, \"utf-8\");\n    imported++;\n  }\n  updateCounts(state);\n  save(state);\n  console.log(JSON.stringify({ status: \"success\", source_id: target, imported, skipped: 0, errors: 0, total_files: imported }));\n  process.exit(0);\n}\nif (cmd === \"search\" || cmd === \"query\") {\n  const q = (positional(args)[0] || \"\").toLowerCase();\n  let scope;\n  if (explicitSource) scope = [explicitSource];\n  else if (allSources) scope = state.sources.filter((s) => s.federated).map((s) => s.id);\n  else if (process.env.GBRAIN_SOURCE || dotSource) scope = [process.env.GBRAIN_SOURCE || dotSource];\n  else scope = state.sources.filter((s) => s.federated).map((s) => s.id);\n  const hits = [];\n  for (const sid of scope) {\n    for (const [slug, body] of Object.entries(state.pages[sid] || {})) {\n      if (body.toLowerCase().includes(q) || slug.toLowerCase().includes(q)) {\n        const line = body.split(\"\\n\").find((l) => l.toLowerCase().includes(q)) || slug;\n        hits.push(\"[0.95] \" + slug + \" -- \" + line.trim().slice(0, 120));\n      }\n    }\n  }\n  if (hits.length === 0) console.log(\"No results.\");\n  else console.log(hits.join(\"\\n\"));\n  process.exit(0);\n}\nif (cmd === \"list\") {\n  const asJson = args.includes(\"--json\");\n  let scope;\n  if (explicitSource) scope = [explicitSource];\n  else if (allSources) scope = state.sources.filter((s) => s.federated).map((s) => s.id);\n  else if (process.env.GBRAIN_SOURCE || dotSource) scope = [process.env.GBRAIN_SOURCE || dotSource];\n  else scope = state.sources.filter((s) => s.federated).map((s) => s.id);\n  const rows = [];\n  for (const sid of scope) {\n    for (const [slug, body] of Object.entries(state.pages[sid] || {})) {\n      rows.push({ slug, source_id: sid, title: slug, type: \"page\", body });\n    }\n  }\n  if (asJson) console.log(JSON.stringify({ pages: rows.map(({ slug, source_id, title, type }) => ({ slug, source_id, title, type })) }));\n  else console.log(rows.map((r) => r.slug + \"\\t\" + r.type + \"\\t\" + r.title).join(\"\\n\"));\n  process.exit(0);\n}\nprocess.exit(1);";
+const FAKE_GBRAIN_IMPL = [
+  'import fs from "node:fs";',
+  'import path from "node:path";',
+  '',
+  'const STATE = process.env.FAKE_GBRAIN_STATE;',
+  'const load = () => JSON.parse(fs.readFileSync(STATE, "utf-8"));',
+  'const save = (s) => fs.writeFileSync(STATE, JSON.stringify(s, null, 2), "utf-8");',
+  '',
+  '// Mirrors garrytan/gbrain src/cli/flag-validation.ts + operation-manifest.generated.ts:',
+  '// --all-sources is NOT supported on search, get, query, list, put, sync, or import.',
+  'const VALUE_FLAGS = new Set(["--source", "--source-id", "--source-ids", "--repo", "--path", "--name", "--limit", "--offset", "--match", "--cursor", "--mode", "--types", "--where", "--type", "--tag", "--updated-after", "--sort", "--slug-prefix", "--body"]);',
+  'const ALLOWED_FLAGS = {',
+  '  sources: new Set(["--json", "--path", "--federated", "--help"]),',
+  '  put: new Set(["--source", "--source-id", "--force", "--json", "--explain", "--help", "--dry-run"]),',
+  '  get: new Set(["--source", "--source-id", "--json", "--explain", "--help", "--dry-run", "--fuzzy", "--include-content", "--content-only", "--body"]),',
+  '  search: new Set(["--source", "--source-id", "--source-ids", "--limit", "--offset", "--match", "--cursor", "--mode", "--types", "--where", "--json", "--explain", "--help", "--dry-run"]),',
+  '  query: new Set(["--source", "--source-id", "--source-ids", "--limit", "--offset", "--types", "--where", "--json", "--explain", "--help", "--dry-run"]),',
+  '  list: new Set(["--source", "--source-id", "--source-ids", "--type", "--tag", "--limit", "--offset", "--updated-after", "--sort", "--slug-prefix", "--json", "--explain", "--help", "--dry-run"]),',
+  '  sync: new Set(["--source", "--source-id", "--repo", "--help", "--dry-run"]),',
+  '  import: new Set(["--source", "--source-id", "--no-embed", "--json", "--help", "--dry-run"]),',
+  '};',
+  '',
+  'function findUnknownFlag(cmd, subArgs) {',
+  '  const allowed = ALLOWED_FLAGS[cmd];',
+  '  if (!allowed) return null;',
+  '  for (let i = 0; i < subArgs.length; i++) {',
+  '    const a = subArgs[i];',
+  '    if (a === "--") break;',
+  '    if (!a.startsWith("--")) continue;',
+  '    const eq = a.indexOf("=");',
+  '    const bare = eq >= 0 ? a.slice(0, eq) : a;',
+  '    if (!allowed.has(bare)) return bare;',
+  '    if (eq < 0 && VALUE_FLAGS.has(bare)) i++;',
+  '  }',
+  '  return null;',
+  '}',
+  '',
+  'function findDotSource(startDir) {',
+  '  let cur = path.resolve(startDir);',
+  '  while (true) {',
+  '    const f = path.join(cur, ".gbrain-source");',
+  '    if (fs.existsSync(f)) {',
+  '      const v = fs.readFileSync(f, "utf-8").trim();',
+  '      if (v) return v;',
+  '    }',
+  '    const parent = path.dirname(cur);',
+  '    if (parent === cur) return null;',
+  '    cur = parent;',
+  '  }',
+  '}',
+  '',
+  'function walkMd(root, base = root, out = []) {',
+  '  if (!fs.existsSync(root)) return out;',
+  '  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {',
+  '    if (ent.name === ".git") continue;',
+  '    const full = path.join(root, ent.name);',
+  '    if (ent.isDirectory()) walkMd(full, base, out);',
+  '    else if (ent.isFile() && ent.name.endsWith(".md")) {',
+  '      const rel = path.relative(base, full).split(path.sep).join("/");',
+  '      out.push({ full, rel, slug: rel.replace(/\\.md$/i, "").toLowerCase() });',
+  '    }',
+  '  }',
+  '  return out;',
+  '}',
+  '',
+  'function flagVal(args, names) {',
+  '  for (let i = 0; i < args.length; i++) {',
+  '    if (names.includes(args[i]) && i + 1 < args.length) return args[i + 1];',
+  '  }',
+  '  return null;',
+  '}',
+  '',
+  'function positional(args, start = 1) {',
+  '  const out = [];',
+  '  for (let i = start; i < args.length; i++) {',
+  '    if (args[i] === "--") break;',
+  '    if (VALUE_FLAGS.has(args[i])) { i++; continue; }',
+  '    if (args[i].startsWith("-")) continue;',
+  '    out.push(args[i]);',
+  '  }',
+  '  return out;',
+  '}',
+  '',
+  'function updateCounts(state) {',
+  '  for (const src of state.sources) {',
+  '    src.page_count = Object.keys(state.pages[src.id] || {}).length;',
+  '  }',
+  '}',
+  '',
+  'const args = process.argv.slice(2);',
+  'const state = load();',
+  'state.calls.push({ cwd: process.cwd(), args });',
+  'save(state);',
+  '',
+  'const cmd = args[0] || "";',
+  'const unknownFlag = findUnknownFlag(cmd, args.slice(1));',
+  'if (unknownFlag) {',
+  '  console.error("Unknown flag " + JSON.stringify(unknownFlag) + " for gbrain " + cmd);',
+  '  process.exit(1);',
+  '}',
+  'const explicitSource = flagVal(args, ["--source", "--source-id"]);',
+  'const dotSource = findDotSource(process.cwd());',
+  '',
+  'if (cmd === "--version") {',
+  '  console.log("gbrain 0.48.5");',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "--help") {',
+  '  console.log("  import <dir>\\n  sync\\n  put\\n  get\\n  search\\n  query\\n  list");',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "sources" && args[1] === "list") {',
+  '  updateCounts(state);',
+  '  save(state);',
+  '  console.log(JSON.stringify({ sources: state.sources }));',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "sources" && args[1] === "add") {',
+  '  const id = args[2];',
+  '  const local_path = flagVal(args, ["--path"]);',
+  '  const federated = args.includes("--federated");',
+  '  if (!state.sources.some((s) => s.id === id)) {',
+  '    state.sources.push({ id, local_path, federated, page_count: 0 });',
+  '  }',
+  '  updateCounts(state);',
+  '  save(state);',
+  '  console.log(JSON.stringify({ id, local_path, federated }));',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "put") {',
+  '  const slug = positional(args)[0];',
+  '  if (!slug) process.exit(1);',
+  '  const target = explicitSource || process.env.GBRAIN_SOURCE || dotSource || "default";',
+  '  const body = fs.readFileSync(0, "utf-8");',
+  '  state.pages[target] ||= {};',
+  '  state.pages[target][slug.toLowerCase()] = body;',
+  '  updateCounts(state);',
+  '  save(state);',
+  '  console.log("Saved " + slug + " to " + target);',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "get") {',
+  '  const slug = (positional(args)[0] || "").toLowerCase();',
+  '  const asJson = args.includes("--json");',
+  '  let scope;',
+  '  if (explicitSource === "__all__") scope = state.sources.map((s) => s.id);',
+  '  else if (explicitSource) scope = [explicitSource];',
+  '  else if (process.env.GBRAIN_SOURCE === "__all__") scope = state.sources.map((s) => s.id);',
+  '  else if (process.env.GBRAIN_SOURCE || dotSource) scope = [process.env.GBRAIN_SOURCE || dotSource];',
+  '  else scope = state.sources.filter((s) => s.federated).map((s) => s.id);',
+  '  for (const sid of scope) {',
+  '    const body = (state.pages[sid] || {})[slug];',
+  '    if (body !== undefined) {',
+  '      if (asJson) console.log(JSON.stringify({ slug, source_id: sid, compiled_truth: body, content: body }));',
+  '      else process.stdout.write(body);',
+  '      process.exit(0);',
+  '    }',
+  '  }',
+  '  console.error("Page not found: " + slug);',
+  '  process.exit(1);',
+  '}',
+  'if (cmd === "sync" && args.includes("--help")) { console.log("Usage: gbrain sync [--source <id>] [--repo <path>]"); process.exit(0); }',
+  'if (cmd === "sync") {',
+  '  const sid = explicitSource || process.env.GBRAIN_SOURCE || dotSource || "default";',
+  '  const src = state.sources.find((s) => s.id === sid);',
+  '  if (!src || !src.local_path) {',
+  '    console.error("Unknown sync source: " + sid);',
+  '    process.exit(1);',
+  '  }',
+  '  state.pages[sid] ||= {};',
+  '  let imported = 0;',
+  '  for (const f of walkMd(src.local_path)) {',
+  '    state.pages[sid][f.slug] = fs.readFileSync(f.full, "utf-8");',
+  '    imported++;',
+  '  }',
+  '  updateCounts(state);',
+  '  save(state);',
+  '  console.log(imported + " pages imported");',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "import") {',
+  '  const dir = positional(args)[0];',
+  '  const target = explicitSource || process.env.GBRAIN_SOURCE || dotSource || "default";',
+  '  if (!dir || !fs.existsSync(dir)) process.exit(1);',
+  '  state.pages[target] ||= {};',
+  '  let imported = 0;',
+  '  for (const f of walkMd(dir)) {',
+  '    state.pages[target][f.slug] = fs.readFileSync(f.full, "utf-8");',
+  '    imported++;',
+  '  }',
+  '  updateCounts(state);',
+  '  save(state);',
+  '  console.log(JSON.stringify({ status: "success", source_id: target, imported, skipped: 0, errors: 0, total_files: imported }));',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "search" || cmd === "query") {',
+  '  const q = (positional(args)[0] || "").toLowerCase();',
+  '  let scope;',
+  '  if (explicitSource === "__all__") scope = state.sources.map((s) => s.id);',
+  '  else if (explicitSource) scope = [explicitSource];',
+  '  else if (process.env.GBRAIN_SOURCE === "__all__") scope = state.sources.map((s) => s.id);',
+  '  else if (process.env.GBRAIN_SOURCE || dotSource) scope = [process.env.GBRAIN_SOURCE || dotSource];',
+  '  else scope = state.sources.filter((s) => s.federated).map((s) => s.id);',
+  '  const hits = [];',
+  '  for (const sid of scope) {',
+  '    for (const [slug, body] of Object.entries(state.pages[sid] || {})) {',
+  '      if (body.toLowerCase().includes(q) || slug.toLowerCase().includes(q)) {',
+  '        const line = body.split("\\n").find((l) => l.toLowerCase().includes(q)) || slug;',
+  '        hits.push("[0.95] " + slug + " -- " + line.trim().slice(0, 120));',
+  '      }',
+  '    }',
+  '  }',
+  '  if (hits.length === 0) console.log("No results.");',
+  '  else console.log(hits.join("\\n"));',
+  '  process.exit(0);',
+  '}',
+  'if (cmd === "list") {',
+  '  const asJson = args.includes("--json");',
+  '  let scope;',
+  '  if (explicitSource === "__all__") scope = state.sources.map((s) => s.id);',
+  '  else if (explicitSource) scope = [explicitSource];',
+  '  else if (process.env.GBRAIN_SOURCE === "__all__") scope = state.sources.map((s) => s.id);',
+  '  else if (process.env.GBRAIN_SOURCE || dotSource) scope = [process.env.GBRAIN_SOURCE || dotSource];',
+  '  else scope = state.sources.filter((s) => s.federated).map((s) => s.id);',
+  '  const rows = [];',
+  '  for (const sid of scope) {',
+  '    for (const [slug, body] of Object.entries(state.pages[sid] || {})) {',
+  '      rows.push({ slug, source_id: sid, title: slug, type: "page", body });',
+  '    }',
+  '  }',
+  '  if (asJson) console.log(JSON.stringify({ pages: rows.map(({ slug, source_id, title, type }) => ({ slug, source_id, title, type })) }));',
+  '  else console.log(rows.map((r) => r.slug + "\\t" + r.type + "\\t" + r.title).join("\\n"));',
+  '  process.exit(0);',
+  '}',
+  'process.exit(1);',
+].join("\n");
 
 function installStatefulFakeGbrain(
   fakeBin: string,
@@ -94,10 +329,78 @@ describe("Defect 1: resolver source scoping and context-load isolation from .gbr
     expect(genericOut).toContain('gbrain put "<slug>" --source default < "<page-file>"');
   });
 
-  it("generateGBrainContextLoad searches and reads with --all-sources so pinned repos still recall memory", () => {
+  it("generateGBrainContextLoad and docs/gbrain-write-surfaces.md use --source __all__ / --source default and never unsupported --all-sources", () => {
     const out = generateGBrainContextLoad(buildCtx("plan-ceo-review"));
-    expect(out).toContain('gbrain search "<keywords>" --all-sources');
-    expect(out).toContain('gbrain get "<slug>" --all-sources');
+    expect(out).toContain('gbrain search "<keywords>" --source __all__');
+    expect(out).toContain('gbrain get "<slug>" --source __all__');
+    expect(out).not.toContain("--all-sources");
+
+    const doc = readFileSync(join(REPO_ROOT, "docs", "gbrain-write-surfaces.md"), "utf-8");
+    expect(doc).not.toContain("--all-sources");
+    expect(doc).toContain('gbrain search "<keyword1 keyword2>" --source __all__');
+    expect(doc).toContain('gbrain get "<slug>" --source __all__');
+    expect(doc).toContain('gbrain search "<entity name>" --source __all__');
+    expect(doc).toContain('gbrain get "<prefix>/<slug>" --source default');
+    expect(doc).toContain('gbrain search "<slug fragment>" --source default');
+    expect(doc).toContain('gbrain get "entities/<person>" --source default');
+  });
+
+  it.skipIf(IS_WIN)("commands emitted by generateGBrainContextLoad succeed from a .gbrain-source pinned repo against strict flag validation", () => {
+    const root = makeTempDir("gstack-flag-val-");
+    const fakeBin = join(root, "fake-bin");
+    const stateFile = join(root, "gbrain-state.json");
+    const repoDir = join(root, "pinned-repo");
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(join(repoDir, ".gbrain-source"), "acme-code\n", "utf-8");
+    installStatefulFakeGbrain(fakeBin, stateFile, [
+      { id: "acme-code", local_path: repoDir, federated: false },
+      { id: "default", local_path: null, federated: true },
+    ]);
+    const env = {
+      ...process.env,
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+      FAKE_GBRAIN_STATE: stateFile,
+    };
+
+    const put = spawnSync("gbrain", ["put", "ceo-plans/flag-check", "--source", "default"], {
+      cwd: repoDir,
+      input: "---\ntitle: Flag Check\n---\nFLAG_VALIDATION_SENTINEL\n",
+      encoding: "utf-8",
+      env,
+      timeout: 15_000,
+    });
+    expect(put.status).toBe(0);
+
+    // Parse the exact gbrain search / get invocations emitted by production generateGBrainContextLoad.
+    const emitted = generateGBrainContextLoad(buildCtx("plan-ceo-review"));
+    const searchMatch = /`gbrain (search "[^"]+"[^`]*)`/.exec(emitted);
+    const getMatch = /`gbrain (get "[^"]+"[^`]*)`/.exec(emitted);
+    expect(searchMatch).not.toBeNull();
+    expect(getMatch).not.toBeNull();
+
+    const tokenize = (cmd: string, replacement: string) =>
+      cmd
+        .replace(/<keywords>|<slug>/g, replacement)
+        .match(/"[^"]*"|\S+/g)!
+        .map((t) => t.replace(/^"|"$/g, ""));
+
+    const emittedSearch = spawnSync("gbrain", tokenize(searchMatch![1], "FLAG_VALIDATION_SENTINEL"), {
+      cwd: repoDir,
+      encoding: "utf-8",
+      env,
+      timeout: 15_000,
+    });
+    expect(emittedSearch.status).toBe(0);
+    expect(emittedSearch.stdout).toContain("FLAG_VALIDATION_SENTINEL");
+
+    const emittedGet = spawnSync("gbrain", tokenize(getMatch![1], "ceo-plans/flag-check"), {
+      cwd: repoDir,
+      encoding: "utf-8",
+      env,
+      timeout: 15_000,
+    });
+    expect(emittedGet.status).toBe(0);
+    expect(emittedGet.stdout).toContain("FLAG_VALIDATION_SENTINEL");
   });
 
   it.skipIf(IS_WIN)("gstack-brain-context-load escapes .gbrain-source in process.cwd() so federated memory is recalled from a pinned repo root", () => {
@@ -303,7 +606,7 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     const allSentinels = [S1_PUT, S2_CEO, S3_LEARN, S4_DECISION, S5_RETRO, S6_CKPT];
     for (const dir of [pinnedRepo, secondWorktree, outsideDir]) {
       for (const sentinel of allSentinels) {
-        const search = spawnSync("gbrain", ["search", sentinel, "--all-sources"], {
+        const search = spawnSync("gbrain", ["search", sentinel, "--source", "__all__"], {
           cwd: dir,
           encoding: "utf-8",
           env,
@@ -313,6 +616,44 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
         expect(search.stdout).toContain(sentinel);
       }
     }
+
+    // Real gbrain rejects --all-sources pre-dispatch on search/get/query/list.
+    for (const badArgs of [
+      ["search", S1_PUT, "--all-sources"],
+      ["get", "ceo-plans/widget-launch", "--all-sources"],
+      ["query", S1_PUT, "--all-sources"],
+      ["list", "--all-sources"],
+    ]) {
+      const bad = spawnSync("gbrain", badArgs, { cwd: pinnedRepo, encoding: "utf-8", env, timeout: 15_000 });
+      expect(bad.status).not.toBe(0);
+      expect(bad.stderr).toContain("--all-sources");
+    }
+
+    // Bare search inside a .gbrain-source pinned repo stays scoped to the code source (0 memory hits).
+    const barePinned = spawnSync("gbrain", ["search", S1_PUT], { cwd: pinnedRepo, encoding: "utf-8", env, timeout: 15_000 });
+    expect(barePinned.status).toBe(0);
+    expect(barePinned.stdout).not.toContain(S1_PUT);
+
+    // Save Results read-back via --source default AND Brain Context Load read via --source __all__ both succeed.
+    const readBackDefault = spawnSync("gbrain", ["get", "ceo-plans/widget-launch", "--source", "default"], {
+      cwd: pinnedRepo,
+      encoding: "utf-8",
+      env,
+      timeout: 15_000,
+    });
+    expect(readBackDefault.status).toBe(0);
+    expect(readBackDefault.stdout).toContain(S1_PUT);
+
+    const artSlug = Object.keys(afterState.pages["gstack-artifacts-alice"] || {}).find((s) => s.includes("ceo-plans/"))!;
+    expect(artSlug).toBeDefined();
+    const readBackFederated = spawnSync("gbrain", ["get", artSlug, "--source", "__all__"], {
+      cwd: pinnedRepo,
+      encoding: "utf-8",
+      env,
+      timeout: 15_000,
+    });
+    expect(readBackFederated.status).toBe(0);
+    expect(readBackFederated.stdout).toContain(S2_CEO);
 
     for (const sentinel of allSentinels) {
       const search = spawnSync("gbrain", ["search", sentinel], {
@@ -969,7 +1310,7 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     expect(rLag.status).toBe(0);
     expect(readFileSync(join(gstackHome, ".brain-sync-indexed-head"), "utf-8").trim()).toBe(oldWtHead);
   }, 30_000);
-  it.skipIf(IS_WIN)("sync_advanced_brain_worktree isolates ambient GBRAIN_DATABASE_URL/DATABASE_URL on Postgres and empty configs", () => {
+  it.skipIf(IS_WIN)("sync_advanced_brain_worktree preserves GBRAIN_DATABASE_URL while isolating ambient DATABASE_URL", () => {
     const root = makeTempDir("gstack-pg-empty-iso-");
     const home = join(root, "home");
     const gstackHome = join(home, ".gstack");
@@ -978,7 +1319,9 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     const remoteGit = join(root, "gstack-artifacts-alice.git");
     const fakeBin = join(root, "fake-bin");
     const callLog = join(root, "gbrain-calls.log");
-    const prodBrainUrl = "postgres://postgres:postgres@localhost:5436/prod_brain";
+    const configBrainUrl = "postgresql://localhost:5436/config_brain";
+    const envBrainUrl = "postgresql://localhost:5437/override_brain";
+    const wrongAppUrl = "postgresql://localhost:5438/wrong_app";
 
     mkdirSync(gstackHome, { recursive: true });
     mkdirSync(gbrainDir, { recursive: true });
@@ -990,14 +1333,132 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
       shim,
       [
         "#!/usr/bin/env bash",
-        'printf "cmd=%s db=%s gdb=%s\n" "$*" "${DATABASE_URL:-}" "${GBRAIN_DATABASE_URL:-}" >> "' + callLog + '"',
+        'printf "cmd=%s db=%s gdb=%s\\n" "$*" "${DATABASE_URL:-}" "${GBRAIN_DATABASE_URL:-}" >> "' + callLog + '"',
         'if [ "$1" = "--version" ]; then echo "gbrain 0.18.2"; exit 0; fi',
         'if [ "$1" = "sources" ] && [ "$2" = "list" ]; then',
-        "  printf '%s\n' '{\"sources\":[{\"id\":\"gstack-artifacts-alice\",\"local_path\":\"" + worktree + "\",\"federated\":true}]}'",
+        "  printf '%s\\n' '{\"sources\":[{\"id\":\"gstack-artifacts-alice\",\"local_path\":\"" + worktree + "\",\"federated\":true}]}'",
         "  exit 0",
         "fi",
         'if [ "$1" = "sync" ] && [ "$2" = "--help" ]; then echo "Usage: gbrain sync [--source <id>]"; exit 0; fi',
         'if [ "$1" = "sync" ]; then exit 0; fi',
+        "exit 1",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    chmodSync(shim, 0o755);
+
+    const baseEnv: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      USER: "alice",
+      GSTACK_HOME: gstackHome,
+      GSTACK_BRAIN_WORKTREE: worktree,
+      GBRAIN_HOME: home,
+      DATABASE_URL: wrongAppUrl,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+    };
+    delete baseEnv.GBRAIN_DATABASE_URL;
+
+    expect(spawnSync("git", ["init", "--bare", "-q", "-b", "main", remoteGit], { env: baseEnv, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-artifacts-init"), ["--remote", remoteGit], { env: baseEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-config"), ["set", "artifacts_sync_mode", "full"], { env: baseEnv, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "worktree", "add", "--detach", worktree, "HEAD"], { env: baseEnv, timeout: 15_000 }).status).toBe(0);
+
+    const plan = join(gstackHome, "projects", "demo", "ceo-plans", "pg1.md");
+    mkdirSync(dirname(plan), { recursive: true });
+
+    // 1. Postgres config.json + explicit GBRAIN_DATABASE_URL: drain targets GBRAIN_DATABASE_URL (matching wireup & buildGbrainEnv).
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ database_url: configBrainUrl }), "utf-8");
+    writeFileSync(plan, "# PG1 override\n", "utf-8");
+    const envWithOverride = { ...baseEnv, GBRAIN_DATABASE_URL: envBrainUrl };
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/pg1.md"], { env: envWithOverride, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env: envWithOverride, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+
+    const pgOverrideLines = readFileSync(callLog, "utf-8").trim().split("\n");
+    expect(pgOverrideLines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
+    for (const line of pgOverrideLines) {
+      expect(line).not.toContain("wrong_app");
+      expect(line).not.toContain("config_brain");
+      expect(line).toContain("db=" + envBrainUrl);
+      expect(line).toContain("gdb=" + envBrainUrl);
+    }
+
+    // 2. Missing config.json + explicit GBRAIN_DATABASE_URL: drain still targets GBRAIN_DATABASE_URL (never drops to empty URL).
+    writeFileSync(callLog, "", "utf-8");
+    rmSync(join(gbrainDir, "config.json"), { force: true });
+    writeFileSync(plan, "# PG2 missing config with override\n", "utf-8");
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/pg1.md"], { env: envWithOverride, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env: envWithOverride, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+
+    const missingCfgLines = readFileSync(callLog, "utf-8").trim().split("\n");
+    expect(missingCfgLines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
+    for (const line of missingCfgLines) {
+      expect(line).not.toContain("wrong_app");
+      expect(line).toContain("db=" + envBrainUrl);
+      expect(line).toContain("gdb=" + envBrainUrl);
+    }
+
+    // 3. Postgres config.json without GBRAIN_DATABASE_URL: ambient app DATABASE_URL is overridden by config_brain.
+    writeFileSync(callLog, "", "utf-8");
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ database_url: configBrainUrl }), "utf-8");
+    writeFileSync(plan, "# PG3 config fallback\n", "utf-8");
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/pg1.md"], { env: baseEnv, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env: baseEnv, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+
+    const pgConfigLines = readFileSync(callLog, "utf-8").trim().split("\n");
+    expect(pgConfigLines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
+    for (const line of pgConfigLines) {
+      expect(line).not.toContain("wrong_app");
+      expect(line).toContain("db=" + configBrainUrl);
+      expect(line).toMatch(/gdb=$/);
+    }
+
+    // 4. Empty {} config.json without GBRAIN_DATABASE_URL: ambient app DATABASE_URL stays blank.
+    writeFileSync(callLog, "", "utf-8");
+    writeFileSync(join(gbrainDir, "config.json"), "{}", "utf-8");
+    writeFileSync(plan, "# PG4 empty config no override\n", "utf-8");
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/pg1.md"], { env: baseEnv, timeout: 15_000 }).status).toBe(0);
+    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env: baseEnv, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+
+    const emptyLines = readFileSync(callLog, "utf-8").trim().split("\n");
+    expect(emptyLines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
+    for (const line of emptyLines) {
+      expect(line).not.toContain("wrong_app");
+      expect(line).toContain("db= gdb=");
+    }
+  }, 30_000);
+
+  it.skipIf(IS_WIN)("does not re-sync or emit duplicate egress receipts when worktree lags behind state-root HEAD", () => {
+    const root = makeTempDir("gstack-lag-idempotent-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const worktree = join(home, ".gstack-brain-worktree");
+    const remoteGit = join(root, "gstack-artifacts-alice.git");
+    const fakeBin = join(root, "fake-bin");
+    const syncCallsLog = join(root, "sync-calls.log");
+
+    mkdirSync(gstackHome, { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+    writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Alice\n\temail = alice@example.com\n", "utf-8");
+
+    const shim = join(fakeBin, "gbrain");
+    writeFileSync(
+      shim,
+      [
+        "#!/usr/bin/env bash",
+        'if [ "$1" = "--version" ]; then echo "gbrain 0.18.2"; exit 0; fi',
+        'if [ "$1" = "sources" ] && [ "$2" = "list" ]; then',
+        "  printf '%s\\n' '{\"sources\":[{\"id\":\"gstack-artifacts-alice\",\"local_path\":\"" + worktree + "\",\"page_count\":5}]}'",
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "sync" ] && [ "$2" = "--help" ]; then echo "Usage: gbrain sync [--source <id>]"; exit 0; fi',
+        'if [ "$1" = "sync" ]; then echo "gbrain $*" >> "' + syncCallsLog + '"; exit 0; fi',
         "exit 1",
         "",
       ].join("\n"),
@@ -1012,8 +1473,6 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
       GSTACK_HOME: gstackHome,
       GSTACK_BRAIN_WORKTREE: worktree,
       GBRAIN_HOME: home,
-      DATABASE_URL: "postgres://postgres:postgres@localhost:5438/wrong_app",
-      GBRAIN_DATABASE_URL: "postgres://postgres:postgres@localhost:5437/other_brain",
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: join(home, ".gitconfig"),
       PATH: fakeBin + ":" + (process.env.PATH || ""),
@@ -1024,37 +1483,225 @@ describe("Defects 2 & 3: end-to-end 6-memory-kind round-trip across pinned repo,
     expect(spawnSync(join(BIN_DIR, "gstack-config"), ["set", "artifacts_sync_mode", "full"], { env, timeout: 15_000 }).status).toBe(0);
     expect(spawnSync("git", ["-C", gstackHome, "worktree", "add", "--detach", worktree, "HEAD"], { env, timeout: 15_000 }).status).toBe(0);
 
-    // 1. Postgres config.json: ambient GBRAIN_DATABASE_URL must not hijack prod_brain.
-    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ database_url: prodBrainUrl }), "utf-8");
-    const plan = join(gstackHome, "projects", "demo", "ceo-plans", "pg1.md");
+    const headA = spawnSync("git", ["-C", worktree, "rev-parse", "HEAD"], { env, encoding: "utf-8", timeout: 10_000 }).stdout.trim();
+    const plan = join(gstackHome, "projects", "demo", "ceo-plans", "ahead.md");
     mkdirSync(dirname(plan), { recursive: true });
-    writeFileSync(plan, "# PG1\n", "utf-8");
-    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/pg1.md"], { env, timeout: 15_000 }).status).toBe(0);
-    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+    writeFileSync(plan, "# State root ahead of worktree\n", "utf-8");
+    expect(spawnSync("git", ["-C", gstackHome, "add", "-f", "projects/demo/ceo-plans/ahead.md"], { env, timeout: 10_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "commit", "-q", "-m", "commit B ahead"], { env, timeout: 10_000 }).status).toBe(0);
+    expect(spawnSync("git", ["-C", gstackHome, "push", "-q", "origin", "HEAD"], { env, timeout: 15_000 }).status).toBe(0);
+    const headB = spawnSync("git", ["-C", gstackHome, "rev-parse", "HEAD"], { env, encoding: "utf-8", timeout: 10_000 }).stdout.trim();
+    expect(headB).not.toBe(headA);
 
-    const pgLines = readFileSync(callLog, "utf-8").trim().split("\n");
-    expect(pgLines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
-    for (const line of pgLines) {
-      expect(line).not.toContain("other_brain");
-      expect(line).not.toContain("wrong_app");
-      expect(line).toContain("db=" + prodBrainUrl);
-      expect(line).toMatch(/gdb=$/);
+    // Hold worktree advance (24h throttle) so worktree stays at A while state root is at B.
+    writeFileSync(join(gstackHome, ".brain-worktree-last-advance"), String(Math.floor(Date.now() / 1000)), "utf-8");
+    writeFileSync(join(gstackHome, ".brain-sync-indexed-head"), "pending\n", "utf-8");
+    writeFileSync(syncCallsLog, "", "utf-8");
+
+    for (let i = 0; i < 3; i++) {
+      const r = spawnSync(
+        "bun",
+        [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+        { env, encoding: "utf-8", timeout: 30_000 },
+      );
+      expect(r.status).toBe(0);
     }
 
-    // 2. Empty {} config.json: both ambient DATABASE_URL and GBRAIN_DATABASE_URL must stay blank.
-    writeFileSync(callLog, "", "utf-8");
-    writeFileSync(join(gbrainDir, "config.json"), "{}", "utf-8");
-    writeFileSync(plan, "# PG2 empty config\n", "utf-8");
-    expect(spawnSync(join(BIN_DIR, "gstack-brain-enqueue"), ["projects/demo/ceo-plans/pg1.md"], { env, timeout: 15_000 }).status).toBe(0);
-    expect(spawnSync(join(BIN_DIR, "gstack-brain-sync"), ["--once"], { env, encoding: "utf-8", timeout: 30_000 }).status).toBe(0);
+    const callsWhileHeld = readFileSync(syncCallsLog, "utf-8").trim().split("\n").filter(Boolean);
+    expect(callsWhileHeld).toEqual(["gbrain sync --source gstack-artifacts-alice"]);
+    expect(readFileSync(join(gstackHome, ".brain-sync-indexed-head"), "utf-8").trim()).toBe(headA);
 
-    const emptyLines = readFileSync(callLog, "utf-8").trim().split("\n");
-    expect(emptyLines.some((l) => l.includes("cmd=sync --source gstack-artifacts-alice"))).toBe(true);
-    for (const line of emptyLines) {
-      expect(line).not.toContain("other_brain");
-      expect(line).not.toContain("wrong_app");
-      expect(line).toContain("db= gdb=");
+    const receiptPath = join(gstackHome, "security", "egress.jsonl");
+    const receiptLines = existsSync(receiptPath)
+      ? readFileSync(receiptPath, "utf-8").trim().split("\n").filter((l) => l.includes("curated-artifacts-sync"))
+      : [];
+    expect(receiptLines).toHaveLength(1);
+
+    // Once the worktree advances from A to B, the next idle run detects A !== B, syncs once, and stamps B.
+    expect(spawnSync("git", ["-C", worktree, "checkout", "-q", "--detach", headB], { env, timeout: 10_000 }).status).toBe(0);
+    for (let i = 0; i < 2; i++) {
+      const r = spawnSync(
+        "bun",
+        [...bunIsolationArgs(), join(BIN_DIR, "gstack-gbrain-sync.ts"), "--incremental", "--no-code", "--no-memory", "--no-embed", "--quiet"],
+        { env, encoding: "utf-8", timeout: 30_000 },
+      );
+      expect(r.status).toBe(0);
     }
+
+    const callsAfterAdvance = readFileSync(syncCallsLog, "utf-8").trim().split("\n").filter(Boolean);
+    expect(callsAfterAdvance).toEqual([
+      "gbrain sync --source gstack-artifacts-alice",
+      "gbrain sync --source gstack-artifacts-alice",
+    ]);
+    expect(readFileSync(join(gstackHome, ".brain-sync-indexed-head"), "utf-8").trim()).toBe(headB);
+    const receiptsAfterAdvance = readFileSync(receiptPath, "utf-8")
+      .trim()
+      .split("\n")
+      .filter((l) => l.includes("curated-artifacts-sync"));
+    expect(receiptsAfterAdvance).toHaveLength(2);
+  }, 30_000);
+
+  it("renderPageBody enforces gstack-owned type and tags against overriding checkpoint frontmatter while preserving legitimate fields", () => {
+    const parseFm = (rendered: string) => {
+      const m = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(rendered);
+      expect(m).not.toBeNull();
+      const fmRaw = m![1];
+      return { fmRaw, parsed: Bun.YAML.parse(fmRaw) as Record<string, unknown> };
+    };
+
+    const basePage = {
+      slug: "checkpoints/acme-app/2026-12-20-wip",
+      title: "checkpoint — acme-app — 2026-12-20 — 2026-12-20-wip",
+      type: "checkpoint" as const,
+      tags: ["checkpoint", "repo:acme-app", "date:2026-12-20"],
+      source_path: "/tmp/2026-12-20-wip.md",
+      git_remote: "acme-app",
+      size_bytes: 120,
+      content_sha256: "abc123",
+    };
+
+    // Negative cases: checkpoint frontmatter attempts to clobber type/tags via flow, block, zero-indent, quoted, or block-scalar YAML.
+    const overrideCases = [
+      '---\ntitle: "WIP widget"\ntype: decision\ntags: []\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntype: "decision"\ntags:\n  - decision\n  - repo:other-repo\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n- decision\n- spoofed\ntype: >-\n  decision\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\n"type": decision\n\'tags\': [\n  "decision",\n  "spoofed"\n]\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags: [don\'t-merge, owner\'s-note, my "quoted" tag]\ntype: decision\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n# col-0 comment before indentless list\n- old\n- spoofed\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n  - decision\n# col-0 mid-list comment\n  - other\n# comment for status\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+      '---\ntitle: "WIP widget"\ntags:\n  [\n    decision,\n    spoofed\n]\nstatus: in-progress\nbranch: main\n---\n\n# Body\n',
+    ];
+
+    for (const rawBody of overrideCases) {
+      const rendered = renderPageBody({ ...basePage, body: rawBody });
+      const { fmRaw, parsed } = parseFm(rendered);
+      expect((fmRaw.match(/^(?:type|"type"|\'type\')\s*:/gm) || []).length).toBe(1);
+      expect((fmRaw.match(/^(?:tags|"tags"|\'tags\')\s*:/gm) || []).length).toBe(1);
+      expect(parsed.type).toBe("checkpoint");
+      expect(parsed.tags).toEqual(["checkpoint", "repo:acme-app", "date:2026-12-20"]);
+      expect(parsed.title).toBe("WIP widget");
+      expect(parsed.status).toBe("in-progress");
+      expect(parsed.branch).toBe("main");
+      expect(rendered).toContain("# Body");
+    }
+
+    // Positive case: legitimate fields including nested type/tags under another mapping stay intact.
+    const nestedBody = [
+      "---",
+      'title: "Nested metadata checkpoint"',
+      "status: in-progress",
+      "branch: feat/nested",
+      "meta:",
+      "  type: custom-inner",
+      "  tags:",
+      "    - keep-inner",
+      "---",
+      "",
+      "# Nested Body",
+      "",
+    ].join("\n");
+    const nestedRendered = renderPageBody({ ...basePage, body: nestedBody });
+    const { parsed: nestedParsed } = parseFm(nestedRendered);
+    expect(nestedParsed.type).toBe("checkpoint");
+    expect(nestedParsed.tags).toEqual(["checkpoint", "repo:acme-app", "date:2026-12-20"]);
+    expect(nestedParsed.title).toBe("Nested metadata checkpoint");
+    expect(nestedParsed.status).toBe("in-progress");
+    expect(nestedParsed.branch).toBe("feat/nested");
+    expect(nestedParsed.meta).toEqual({ type: "custom-inner", tags: ["keep-inner"] });
+
+    // Only-owned-keys & CRLF frontmatter: injects missing title, overwrites type/tags, and never leaves leading blank lines.
+    const onlyOwnedRendered = renderPageBody({
+      ...basePage,
+      body: "---\r\ntype: decision\r\ntags: []\r\n---\r\n\r\n# Body\r\n",
+    });
+    expect(onlyOwnedRendered.startsWith("---\n\n")).toBe(false);
+    const { parsed: onlyOwnedParsed } = parseFm(onlyOwnedRendered);
+    expect(onlyOwnedParsed.title).toBe(basePage.title);
+    expect(onlyOwnedParsed.type).toBe("checkpoint");
+    expect(onlyOwnedParsed.tags).toEqual(["checkpoint", "repo:acme-app", "date:2026-12-20"]);
+
+    // Non-owned flow array containing a mid-token apostrophe BEFORE title/type/tags must not swallow title or duplicate it.
+    const nonOwnedApostrophe = renderPageBody({
+      ...basePage,
+      body: [
+        "---",
+        "files_modified: [user's-notes.md, app.ts]",
+        'title: "Preserved Title"',
+        "type: decision",
+        "status: in-progress",
+        "---",
+        "",
+        "# Body",
+        "",
+      ].join("\n"),
+    });
+    const { fmRaw: nonOwnedFm, parsed: nonOwnedParsed } = parseFm(nonOwnedApostrophe);
+    expect((nonOwnedFm.match(/^title\s*:/gm) || []).length).toBe(1);
+    expect(nonOwnedParsed.title).toBe("Preserved Title");
+    expect(nonOwnedParsed.type).toBe("checkpoint");
+    expect(nonOwnedParsed.status).toBe("in-progress");
+    expect(nonOwnedParsed.files_modified).toEqual(["user's-notes.md", "app.ts"]);
+  });
+
+  it("gstack-memory-ingest preserves gstack-owned checkpoint type and tags end to end when checkpoint frontmatter sets type: decision and tags: []", () => {
+    const root = makeTempDir("gstack-ckpt-override-");
+    const home = join(root, "home");
+    const gstackHome = join(home, ".gstack");
+    const gbrainDir = join(home, ".gbrain");
+    const fakeBin = join(root, "fake-bin");
+    const stateFile = join(root, "gbrain-state.json");
+    const ckptDir = join(gstackHome, "projects", "acme-app", "checkpoints");
+
+    mkdirSync(ckptDir, { recursive: true });
+    mkdirSync(gbrainDir, { recursive: true });
+    writeFileSync(join(gbrainDir, "config.json"), JSON.stringify({ engine: "pglite" }), "utf-8");
+    writeFileSync(
+      join(ckptDir, "2026-12-20-spoof.md"),
+      [
+        "---",
+        'title: "WIP spoofed checkpoint"',
+        "type: decision",
+        "tags: []",
+        "status: in-progress",
+        "branch: main",
+        "---",
+        "",
+        "CHECKPOINT_OVERRIDE_SENTINEL",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+
+    installStatefulFakeGbrain(fakeBin, stateFile, [{ id: "default", local_path: null, federated: true }]);
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HOME: home,
+      GSTACK_HOME: gstackHome,
+      GBRAIN_HOME: home,
+      PATH: fakeBin + ":" + (process.env.PATH || ""),
+      FAKE_GBRAIN_STATE: stateFile,
+    };
+
+    const run = spawnSync(
+      "bun",
+      [...bunIsolationArgs(), join(BIN_DIR, "gstack-memory-ingest.ts"), "--sources", "checkpoint", "--quiet"],
+      { env, encoding: "utf-8", timeout: 30_000 },
+    );
+    expect(run.status).toBe(0);
+
+    const pages = JSON.parse(readFileSync(stateFile, "utf-8")).pages.default as Record<string, string>;
+    const ckptSlug = Object.keys(pages).find((s) => s.includes("checkpoints/acme-app/"))!;
+    expect(ckptSlug).toBeDefined();
+    const fmMatch = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(pages[ckptSlug]);
+    expect(fmMatch).not.toBeNull();
+    const parsed = Bun.YAML.parse(fmMatch![1]) as Record<string, unknown>;
+    expect(parsed.type).toBe("checkpoint");
+    expect(Array.isArray(parsed.tags)).toBe(true);
+    expect(parsed.tags as string[]).toContain("checkpoint");
+    expect(parsed.tags as string[]).toContain("repo:acme-app");
+    expect((parsed.tags as string[]).some((t) => t.startsWith("date:"))).toBe(true);
+    expect(parsed.status).toBe("in-progress");
+    expect(parsed.branch).toBe("main");
   }, 30_000);
 
   it.skipIf(IS_WIN)("gstack-gbrain-source-wireup --advance-only --sync forwards --database-url and --source-id over pglite config", () => {

@@ -115,8 +115,9 @@ describe('generateGBrainContextLoad — compression pin', () => {
     const out = generateGBrainContextLoad(buildCtx('plan-ceo-review'));
     expect(out).toContain('Skip this entire section if `gbrain` is not on PATH');
     expect(out).toContain('docs/gbrain-write-surfaces.md');
-    expect(out).toContain('gbrain search');
-    expect(out).toContain('gbrain get "<slug>"');
+    expect(out).toContain('gbrain search "<keywords>" --source __all__');
+    expect(out).toContain('gbrain get "<slug>" --source __all__');
+    expect(out).not.toContain('--all-sources');
     expect(out).not.toContain('gbrain get_page');
     if (out.length > 500) {
       throw new Error(
@@ -147,5 +148,8 @@ describe('brain pages never travel in a shell string', () => {
     expect(doc).not.toMatch(/--content\s+"\$\(/);
     expect(doc).toContain('gbrain put "<slug-prefix>/<feature-slug>" --source default < "<page-file>"');
     expect(doc).toContain('gbrain put "entities/<entity-slug>" --source default < "<entity-file>"');
+    expect(doc).toContain('gbrain search "<keyword1 keyword2>" --source __all__');
+    expect(doc).toContain('gbrain get "<slug>" --source __all__');
+    expect(doc).not.toContain('--all-sources');
   });
 });

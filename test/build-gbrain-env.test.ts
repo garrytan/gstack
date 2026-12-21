@@ -46,6 +46,51 @@ describe("buildGbrainEnv", () => {
     expect(result.DATABASE_URL).toBe("postgresql://gbrain/db");
   });
 
+  it("preserves explicit GBRAIN_DATABASE_URL over Postgres config.json and ambient DATABASE_URL", () => {
+    writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: "postgresql://localhost:5436/config_brain" }));
+    const baseEnv = {
+      HOME: home,
+      DATABASE_URL: "postgresql://localhost:5438/app_local",
+      GBRAIN_DATABASE_URL: "postgresql://localhost:5437/override_brain",
+    };
+    const result = buildGbrainEnv({ baseEnv });
+    expect(result.GBRAIN_DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+    expect(result.DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+  });
+
+  it("preserves explicit GBRAIN_DATABASE_URL when config.json is missing or empty", () => {
+    const baseEnv = {
+      HOME: home,
+      DATABASE_URL: "",
+      GBRAIN_DATABASE_URL: "postgresql://localhost:5437/override_brain",
+    };
+    const missingResult = buildGbrainEnv({ baseEnv });
+    expect(missingResult.GBRAIN_DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+    expect(missingResult.DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+
+    writeFileSync(join(gbrainHome, "config.json"), "{}");
+    const emptyResult = buildGbrainEnv({ baseEnv });
+    expect(emptyResult.GBRAIN_DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+    expect(emptyResult.DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+
+    writeFileSync(join(gbrainHome, "config.json"), "{not json");
+    const badJsonResult = buildGbrainEnv({ baseEnv });
+    expect(badJsonResult.GBRAIN_DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+    expect(badJsonResult.DATABASE_URL).toBe("postgresql://localhost:5437/override_brain");
+  });
+
+  it("ignores whitespace-only GBRAIN_DATABASE_URL and falls back to Postgres config.json", () => {
+    writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: "postgresql://localhost:5436/config_brain" }));
+    const result = buildGbrainEnv({
+      baseEnv: {
+        HOME: home,
+        DATABASE_URL: "postgresql://localhost:5438/app_local",
+        GBRAIN_DATABASE_URL: "   ",
+      },
+    });
+    expect(result.DATABASE_URL).toBe("postgresql://localhost:5436/config_brain");
+  });
+
   it("leaves DATABASE_URL untouched when GSTACK_RESPECT_ENV_DATABASE_URL=1", () => {
     writeFileSync(join(gbrainHome, "config.json"), JSON.stringify({ database_url: "postgresql://gbrain/db" }));
     const baseEnv = {
