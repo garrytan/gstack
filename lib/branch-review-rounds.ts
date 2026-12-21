@@ -528,6 +528,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   const origWtree = baseRecords.map(r => r.wtree);
   const matchedIdx = new Set<number>();
   const promotableFoldIdx = new Set<number>();
+  const foldedOnlyIssuesIdx = new Set<number>();
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
   for (const r of baseRecords) if (r.source === 'dispatch') {
     const pfx = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
@@ -584,9 +585,11 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const hasUnlocatedBlocking = hasOwnUnlocatedBlocking || hasVoiceUnlocatedBlocking;
     const isFixRangeRow = row.scope === 'fix-range' || row.review_scope === 'fix-range' || bindingState === 'fix-range';
     const rawRowStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
-    const canPromoteFoldedVoiceBlocker = row.completed === true
+    const canPromoteFoldedVoiceBlocker = !isFixRangeRow
+      && !isVoiceRow
+      && row.completed === true
       && (rawRowStatus === 'clean' || rawRowStatus === 'passed' || rawRowStatus === 'completed' || rawRowStatus === 'issues_found' || rawRowStatus === 'issues_open')
-      && bindingState !== 'uncaptured';
+      && (bindingState === 'verified' || bindingState === 'changed' || bindingState === 'incomplete');
     const baseStatus = hasOwnUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
     const status = baseStatus === 'stopped' && canPromoteFoldedVoiceBlocker && (mergedOpen.length > 0 || hasVoiceUnlocatedBlocking)
       ? 'issues_found'
@@ -655,6 +658,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
       matchedIdx.add(match);
       if (canPromoteFoldedVoiceBlocker) promotableFoldIdx.add(match);
       else promotableFoldIdx.delete(match);
+      if (status === 'issues_found' && baseStatus !== 'issues_found') foldedOnlyIssuesIdx.add(match);
+      else foldedOnlyIssuesIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
       target.blocking_open = mergedOpen;
@@ -699,6 +704,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         : -1;
       if (coveredIdx >= 0) {
         const target = baseRecords[coveredIdx]!;
+        const wasNonIssues = target.status !== 'issues_found';
         if (mergedOpen.length) {
           target.blocking_open = [...new Set([...target.blocking_open, ...mergedOpen])];
           if (target.status === 'stopped' && promotableFoldIdx.has(coveredIdx)) target.status = 'issues_found';
@@ -707,21 +713,24 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           if (target.status !== 'stopped' || promotableFoldIdx.has(coveredIdx)) target.status = 'issues_found';
           target.unlocated_blocking = true;
         }
+        if (wasNonIssues && target.status === 'issues_found') foldedOnlyIssuesIdx.add(coveredIdx);
         if (hasUnlocatedBlocking || row.completed === false) delete target.ruled_certifiable;
         if (!target.evidence_paths.includes(reviewLogPath)) target.evidence_paths.push(reviewLogPath);
       } else if (dupPassIdx >= 0) {
         const target = baseRecords[dupPassIdx]!;
         const unionOpen = [...new Set([...target.blocking_open, ...mergedOpen])];
         const unionUnlocated = Boolean(target.unlocated_blocking || hasUnlocatedBlocking);
-        const dupCanPromote = promotableFoldIdx.has(dupPassIdx) || canPromoteFoldedVoiceBlocker;
-        const dupHasOwnOpen = open.length > 0 || hasOwnUnlocatedBlocking;
-        target.status = target.status === 'issues_found'
-          || dupHasOwnOpen
-          || (dupCanPromote && (unionOpen.length > 0 || unionUnlocated))
+        const dupCanPromote = canPromoteFoldedVoiceBlocker;
+        const dupHasOwnOpen = open.length > 0 || hasOwnUnlocatedBlocking || baseStatus === 'issues_found';
+        const hadOwnIssues = target.status === 'issues_found' && !foldedOnlyIssuesIdx.has(dupPassIdx);
+        const nextIssues = hadOwnIssues || dupHasOwnOpen || (dupCanPromote && (unionOpen.length > 0 || unionUnlocated));
+        target.status = nextIssues
           ? 'issues_found'
           : (target.status === 'stopped' && !canPromoteFoldedVoiceBlocker ? 'stopped' : status);
         if (dupCanPromote) promotableFoldIdx.add(dupPassIdx);
         else promotableFoldIdx.delete(dupPassIdx);
+        if (nextIssues && !hadOwnIssues && !dupHasOwnOpen) foldedOnlyIssuesIdx.add(dupPassIdx);
+        else foldedOnlyIssuesIdx.delete(dupPassIdx);
         target.blocking_open = unionOpen;
         if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable) target.ruled_certifiable = true;
@@ -755,6 +764,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         const pushedIdx = baseRecords.length - 1;
         matchedIdx.add(pushedIdx);
         if (canPromoteFoldedVoiceBlocker) promotableFoldIdx.add(pushedIdx);
+        if (status === 'issues_found' && baseStatus !== 'issues_found') foldedOnlyIssuesIdx.add(pushedIdx);
       }
     }
   }
