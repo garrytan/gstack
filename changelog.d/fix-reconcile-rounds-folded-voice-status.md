@@ -1,0 +1,2 @@
+### Fixed
+- Classify branch review rounds with folded voice blockers as `issues_found` instead of `stopped` (or `clean`) in `reconcileRounds` (`lib/branch-review-rounds.ts`), both when passing `mergedOpen` to `classifyReviewLogRowStatus` and when folding sibling voice blockers onto non-stopped fix-before-log rounds, unblocking valid exact-HEAD `read_only_review` verification on clean descendants while keeping explicitly stopped rounds, hard stops, dirty trees, non-ancestor HEADs, and active HEAD blockers fail-closed.

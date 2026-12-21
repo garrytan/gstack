@@ -527,6 +527,7 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
   }));
   const origWtree = baseRecords.map(r => r.wtree);
   const matchedIdx = new Set<number>();
+  const explicitlyStoppedIdx = new Set<number>();
   const dispatchedCommits = new Set<string>(), dispatchedTrees = new Set<string>();
   for (const r of baseRecords) if (r.source === 'dispatch') {
     const pfx = isLabOriginatedRecord(r) ? 'lab:' : 'stable:';
@@ -580,7 +581,13 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
     const mergedOpen = voiceOpen.length ? [...new Set([...open, ...voiceOpen])] : open;
     const hasUnlocatedBlocking = derivedFileFailed || scalarUnlocatedBlocking || rowHasAnonymousOpenBlocker(effectiveRow, outsideDiff) || (row as Record<string | symbol, unknown>)[VOICE_UNLOCATED_BLOCKING_SYM] === true;
     const isFixRangeRow = row.scope === 'fix-range' || row.review_scope === 'fix-range' || bindingState === 'fix-range';
-    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, open, outsideDiff);
+    const rawRowStatus = typeof row.status === 'string' ? row.status.trim().toLowerCase() : '';
+    const isExplicitStopRow = row.completed === false
+      || rawRowStatus === 'stopped'
+      || rawRowStatus === 'cancelled'
+      || rawRowStatus === 'canceled'
+      || rawRowStatus === 'aborted';
+    const status = hasUnlocatedBlocking ? 'issues_found' : classifyReviewLogRowStatus(effectiveRow, mergedOpen, outsideDiff);
     const rowRuledCertifiable = !isFixRangeRow
       && row.completed === true
       && (bindingState === 'verified' || bindingState === 'incomplete')
@@ -643,6 +650,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
 
     if (match >= 0) {
       matchedIdx.add(match);
+      if (isExplicitStopRow) explicitlyStoppedIdx.add(match);
+      else explicitlyStoppedIdx.delete(match);
       const target = baseRecords[match]!;
       target.status = status;
       target.blocking_open = mergedOpen;
@@ -687,7 +696,10 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         : -1;
       if (coveredIdx >= 0) {
         const target = baseRecords[coveredIdx]!;
-        if (mergedOpen.length) target.blocking_open = [...new Set([...target.blocking_open, ...mergedOpen])];
+        if (mergedOpen.length) {
+          target.blocking_open = [...new Set([...target.blocking_open, ...mergedOpen])];
+          if (!explicitlyStoppedIdx.has(coveredIdx)) target.status = 'issues_found';
+        }
         if (hasUnlocatedBlocking) {
           target.status = 'issues_found';
           target.unlocated_blocking = true;
@@ -699,6 +711,8 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
         const unionOpen = [...new Set([...target.blocking_open, ...mergedOpen])];
         const unionUnlocated = Boolean(target.unlocated_blocking || hasUnlocatedBlocking);
         target.status = unionOpen.length > 0 || unionUnlocated || target.status === 'issues_found' ? 'issues_found' : status;
+        if (isExplicitStopRow && target.status === 'stopped') explicitlyStoppedIdx.add(dupPassIdx);
+        else if (!isExplicitStopRow) explicitlyStoppedIdx.delete(dupPassIdx);
         target.blocking_open = unionOpen;
         if (unionUnlocated) target.unlocated_blocking = true;
         if (rowRuledCertifiable) target.ruled_certifiable = true;
@@ -729,7 +743,9 @@ function reconcileRounds(cwd: string, ledger: BranchRoundLedger, reviewLogPath: 
           ...extractRoundProvenance(row),
           evidence_paths: [reviewLogPath],
         });
-        matchedIdx.add(baseRecords.length - 1);
+        const pushedIdx = baseRecords.length - 1;
+        matchedIdx.add(pushedIdx);
+        if (isExplicitStopRow) explicitlyStoppedIdx.add(pushedIdx);
       }
     }
   }
