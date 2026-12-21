@@ -45,4 +45,3 @@ If no findings: output `NO FINDINGS` and nothing else.
 - Migrations that must be deployed in a specific order with application code
 - Schema changes that break the current running code (deploy code first, then migrate)
 - Migrations that assume a deploy boundary (old code + new schema = crash)
-- Missing feature flag to handle mixed old/new code during rolling deploy
