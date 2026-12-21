@@ -1658,20 +1658,18 @@ export function readBranchRoundSummary(
   const targetTreeRo = targetHead === rev.head
     ? rev.tree
     : (optTreeRo || (git(cwd, ['rev-parse', '--verify', '--quiet', `${targetHead}^{tree}`]) ?? '').toLowerCase());
-  const openRunRec = readRunRecord(cwd, undefined, env);
-  const activeRunRo = openRunRec.kind === 'record' && openRunRec.record.state === 'open' ? openRunRec.record.run : undefined;
-  const activeRunStartMs = openRunRec.kind === 'record' && openRunRec.record.state === 'open' ? Date.parse(openRunRec.record.started_at ?? '') : NaN;
-  const roStep9InRun = roStep9Records.filter(r =>
+  const { run: activeRunRo, startMs: activeRunStartMs } = openRunMeta(cwd, env);
+  const roStep9InRunRecs = roStep9Records.filter(r =>
     activeRunRo
       ? ((r.run && sameRun(r.run, activeRunRo)) || (!r.run && r.head === targetHead && r.tree === targetTreeRo))
       : (r.head === targetHead && r.tree === targetTreeRo),
-  ).length;
+  );
+  const roStep9InRun = roStep9InRunRecs.length;
+  const roRun = roStep9InRunRecs.find(r => r.run)?.run;
   const fixInRun = fixRecords.filter(r => {
     if (isStandaloneVoiceRow(r) || r.fix_range) return false;
-    if (!activeRunRo) return true;
-    if (r.run) return sameRun(r.run, activeRunRo);
-    const tMs = Date.parse(r.started_at ?? '');
-    return Number.isFinite(activeRunStartMs) && Number.isFinite(tMs) && tMs >= activeRunStartMs;
+    if (!activeRunRo) return roRun ? Boolean(r.run && sameRun(r.run, roRun)) : !r.run;
+    return isFixInOpenRun(r, activeRunRo, activeRunStartMs);
   }).length;
   const rawPassedInRun = opts.last === 'full' ? Math.max(0, opts.pass ?? 0) : 0;
   const roDeduct = Math.min(roStep9InRun, Math.max(0, rawPassedInRun - fixInRun));
@@ -2395,7 +2393,11 @@ function hasMovedHeadVerifiedStep9(
 
 function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, ledger: BranchRoundLedger, manifestPath: string, meta: ManifestStartMeta, opts: DispatchGateOptions, retryable: readonly BranchReviewRound[]): DispatchGateResult {
   const rev = summary.revision;
-  const manifestReadOnlyAuth = meta.read_only === true && !rev.dirty && rev.wtree === rev.tree
+  const inLab = isLabSession(env);
+  const mfDir = path.dirname(manifestPath);
+  const matched = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLab && r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
+  const isReadOnlyManifest = meta.read_only === true || matched?.read_only === true;
+  const manifestReadOnlyAuth = isReadOnlyManifest && !rev.dirty && rev.wtree === rev.tree
     ? resolveReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
     : null;
   const authorizedReadOnlyManifest = manifestReadOnlyAuth?.kind === 'approved';
@@ -2418,14 +2420,11 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     const esc = formatCapEscalation(summary, why, env);
     return { allowed: false, mode: 'blocked', summary, reason: summary.rounds >= summary.cap ? esc[0]! : why, lines: summary.rounds >= summary.cap ? esc : [why, ...esc] };
   }
-  const inLab = isLabSession(env);
   const activeVoice = (ledger.voice_slots ?? []).find(v => isLabOriginatedRecord(v) === inLab && v.head === rev.head && v.tree === rev.tree);
-  const mfDir = path.dirname(manifestPath);
   const manifestLedger = typeof meta.ledger === 'string' && meta.ledger.trim()
     ? meta.ledger
     : path.join(mfDir, 'review-ledger.jsonl');
   const isRetiredZero = !meta.voices_only && !isGenuineTargetedManifest(meta) && (meta.retired_zero_readers === true || isZeroReaderCancelledLedger(manifestLedger, meta));
-  const matched = ledger.rounds.find(r => isLabOriginatedRecord(r) === inLab && r.head === rev.head && r.tree === rev.tree && matchesAdmittedOut(mfDir, r.out) && (!meta.out || matchesAdmittedOut(meta.out, r.out)) && ((meta.round_id && r.id === meta.round_id) || (!meta.pass || !r.pass_id || normalizePassId(r.pass_id) === normalizePassId(meta.pass))));
   const matchedRecord = matched ? summary.records.find(r => isLabOriginatedRecord(r) === inLab && r.id === matched.id) : undefined;
   const matchedVoiceLogged = matched?.voices_only === true && hasVoiceRowAt(summary.review_log, rev, c => resolveCommit(cwd, c, ''), Date.parse(matched.started_at), env, createHash('sha256').update(summary.branch).digest('hex'));
   const matchedStartMs = matched ? Date.parse(matched.started_at) : NaN;
@@ -2441,7 +2440,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     return { allowed: false, mode: 'blocked', summary, reason: preservedManifestStop.reason, lines: formatCapEscalation(summary, preservedManifestStop.reason, env) };
   }
   if (summary.unconsumed_starts.length > 0) {
-    const admittedConvForResume = !isRetiredZero && !meta.read_only
+    const admittedConvForResume = !isRetiredZero && !isReadOnlyManifest
       && ((matched?.convergence_mode === true && !matchedFinalized) || (meta.voices_only === true && sameHeadConvStep9Early));
     const convResumeGuard = admittedConvForResume && summary.rounds >= summary.cap
       ? guardActiveConvergence(cwd, env, {
@@ -2457,8 +2456,8 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
         })
       : null;
     const convResume = convResumeGuard?.allowed === true;
-    const admittedInProgress = Boolean(!isRetiredZero && !meta.read_only && boundCleanEarly && matched && !matchedFinalized && !admittedConvForResume);
-    if (matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume, admittedInProgress })) return { allowed: true, mode: 'resume', summary, lines: [] };
+    const admittedInProgress = Boolean(!isRetiredZero && !isReadOnlyManifest && boundCleanEarly && matched && !matchedFinalized && !admittedConvForResume);
+    if (!isReadOnlyManifest && matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: convResume, admittedInProgress })) return { allowed: true, mode: 'resume', summary, lines: [] };
     if (convResumeGuard && !convResumeGuard.allowed && convResumeGuard.reason && matchesOriginalInterruptedManifest(cwd, manifestPath, meta, summary.rounds, summary.cap, summary.unconsumed_starts, { admittedVoiceOut: activeVoice?.out, convergenceAllowed: true, admittedInProgress })) {
       return { allowed: false, mode: 'blocked', summary, reason: convResumeGuard.reason, lines: formatCapEscalation(summary, convResumeGuard.reason, env) };
     }
@@ -2545,7 +2544,7 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
     && isVoicesCall && cleanUnchangedTree && step9AllowsVoices && !capRefusedVoices
     && !voiceDone && hasPendingManifestVoices(meta) && !(activeVoiceLive && !matchedVoice) && !otherSharedStarted,
   );
-  if (meta.read_only) {
+  if (isReadOnlyManifest) {
     const roAuth: ReadOnlyReviewAuthResult = matched?.read_only === true && cleanUnchangedTree
       ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, true)
       : { ok: false };
@@ -3393,9 +3392,18 @@ export function activeRunId(cwd: string, env: Env = process.env): string | undef
   return read.kind === 'record' ? read.record.run : read.kind === 'legacy' ? read.run : undefined;
 }
 
-function activeOpenRunId(cwd: string, env: Env = process.env): string | undefined {
+function openRunMeta(cwd: string, env: Env = process.env, overrideRun?: string): { run?: string; startMs: number } {
   const read = readRunRecord(cwd, undefined, env);
-  return read.kind === 'record' && read.record.state === 'open' ? read.record.run : undefined;
+  const open = read.kind === 'record' && read.record.state === 'open' ? read.record : null;
+  const run = overrideRun ?? open?.run;
+  const startMs = open && run && sameRun(open.run, run) ? Date.parse(open.started_at ?? '') : NaN;
+  return { run, startMs };
+}
+
+function isFixInOpenRun(r: { run?: string; started_at?: string }, activeRun: string, openStartMs: number): boolean {
+  if (r.run) return sameRun(r.run, activeRun);
+  const tMs = Date.parse(r.started_at ?? '');
+  return Number.isFinite(openStartMs) && Number.isFinite(tMs) && tMs >= openStartMs;
 }
 
 function isExplicitReversibleOptOut(env: Env, reason?: string): boolean {
@@ -3573,9 +3581,9 @@ export function reconcileExternalPrHistoryFromBody(
       const l = readBranchRoundLedger(s.file, s.branch, s.slug);
       const fixRecords = s.records.filter(r => !r.read_only && isAuthoritativeForChannel(r, env));
       const roStep9 = s.records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
-      const activeRun = opts.activeRun ?? activeOpenRunId(cwd, env);
+      const { run: activeRun, startMs: openStartMs } = openRunMeta(cwd, env, opts.activeRun);
       const localFullForOpenRun = activeRun
-        ? fixRecords.filter(r => r.round_kind === 'full' && (!r.run || sameRun(r.run, activeRun))).length
+        ? fixRecords.filter(r => r.round_kind === 'full' && isFixInOpenRun(r, activeRun, openStartMs)).length
         : 0;
       const ext = prExternalPriorRounds(body, {
         activeRun,
@@ -3675,10 +3683,10 @@ export function hydrateExternalPrHistory(cwd: string, base: string, env: Env = p
   const roStep9 = s.records.filter(r => isCompletedLocalReadOnlyStep9(r, env));
   const ledger = readBranchRoundLedger(s.file, s.branch, s.slug);
   const hasStaleExtCandidate = (ledger.external_prior_rounds ?? 0) > 0 && fixRecords.length < s.cap;
-  const openRun = activeOpenRunId(cwd, env);
+  const { run: openRun, startMs: openStartMs } = openRunMeta(cwd, env);
   const rawPassed = opts.last === 'full' ? Math.max(0, Math.floor(opts.pass ?? 0)) : 0;
   const localFullForOpenRun = openRun
-    ? fixRecords.filter(r => r.round_kind === 'full' && (!r.run || sameRun(r.run, openRun))).length
+    ? fixRecords.filter(r => r.round_kind === 'full' && isFixInOpenRun(r, openRun, openStartMs)).length
     : 0;
   const passedInRun = openRun ? Math.min(rawPassed, localFullForOpenRun) : 0;
   // Single pass-scoped hosted PR sweep (--state all), ALWAYS outside withGateLock

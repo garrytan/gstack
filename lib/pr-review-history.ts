@@ -412,7 +412,7 @@ export function prExternalPriorRounds(
   };
 
   let remainingStubDeduct = stubDeduct;
-  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number; fromStub?: boolean }> = [];
+  const work: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
   for (const e of nonPriors) {
     let remR = roundsOf(e.review_loop);
     let remF = fullOf(e.review_loop);
@@ -425,10 +425,25 @@ export function prExternalPriorRounds(
       remR -= d;
       remF -= d;
       const activeKey = runId(opts.activeRun);
-      let left = takeMatching(x => !x.readOnly && x.run === activeKey, d, d);
+      let left = eHead ? takeMatching(x => !x.readOnly && x.run === activeKey && x.head === eHead, d, d) : { r: d, f: d, takenR: 0, takenFull: 0 };
+      if (left.r > 0) left = takeMatching(x => !x.readOnly && x.run === activeKey, left.r, left.f);
       if (left.r > 0 && eHead) left = takeMatching(x => !x.readOnly && x.run === null && x.head === eHead, left.r, left.f);
-      if (left.r > 0 && eHead) nonPriorRem.push({ eRun: activeKey, eHead, remR: left.r, remF: left.f, fromStub: true });
+      while (left.r > 0 && eHead) {
+        const next = takeMatching(
+          x => !x.readOnly && x.run === null && isAnc(x.head, eHead)
+            && !pool.some(y => !y.used && !y.readOnly && y.run === null && y.head !== x.head && isAnc(x.head, y.head) && isAnc(y.head, eHead)),
+          1, left.f > 0 ? 1 : 0,
+        );
+        if (next.takenR === 0) break;
+        left = { r: left.r - next.takenR, f: Math.max(0, left.f - next.takenFull), takenR: next.takenR, takenFull: next.takenFull };
+      }
     }
+    if (remR > 0) work.push({ eRun, eHead, remR, remF });
+  }
+  const nonPriorRem: Array<{ eRun: string | null; eHead: string; remR: number; remF: number }> = [];
+  for (const item of work) {
+    let { remR, remF } = item;
+    const { eRun, eHead } = item;
     if (remR > 0 && eRun) {
       if (eHead) {
         const next = takeMatching(x => !x.readOnly && x.run === eRun && x.head === eHead, remR, remF);
@@ -445,15 +460,12 @@ export function prExternalPriorRounds(
     }
     if (remR > 0) nonPriorRem.push({ eRun, eHead, remR, remF });
   }
-  const ancOrder = [...nonPriorRem].sort((a, b) => {
-    if (a.eHead === b.eHead) return 0;
-    if (a.eHead && b.eHead && isAnc(a.eHead, b.eHead)) return -1;
-    if (a.eHead && b.eHead && isAnc(b.eHead, a.eHead)) return 1;
-    return 0;
-  });
-  for (const item of ancOrder) {
+  const ancRem = [...nonPriorRem];
+  while (ancRem.length > 0) {
+    const idx = ancRem.findIndex((a, i) => !ancRem.some((b, j) => j !== i && b.eHead && a.eHead && b.eHead !== a.eHead && isAnc(b.eHead, a.eHead)));
+    const item = ancRem.splice(idx >= 0 ? idx : 0, 1)[0]!;
     if (item.remR > 0 && item.eHead) {
-      const next = takeMatching(x => !x.readOnly && (item.fromStub ? x.run === null : (item.eRun === null || x.run === null)) && isAnc(x.head, item.eHead), item.remR, item.remF);
+      const next = takeMatching(x => !x.readOnly && (item.eRun === null || x.run === null) && isAnc(x.head, item.eHead), item.remR, item.remF);
       item.remR = next.r; item.remF = next.f;
     }
   }
@@ -466,15 +478,11 @@ export function prExternalPriorRounds(
       const next = takeMatching(x => x.readOnly && x.isFull && x.run === item.eRun && x.head === item.eHead, item.remF, item.remF);
       item.remR -= next.takenFull;
       item.remF -= next.takenFull;
-      if (!item.fromStub) {
-        matchedReadOnlyRounds += next.takenFull;
-        matchedReadOnlyFull += next.takenFull;
-      }
+      matchedReadOnlyRounds += next.takenFull;
+      matchedReadOnlyFull += next.takenFull;
     }
-    if (!item.fromStub) {
-      unmatchedRounds += item.remR;
-      unmatchedFull += Math.min(item.remR, item.remF);
-    }
+    unmatchedRounds += item.remR;
+    unmatchedFull += Math.min(item.remR, item.remF);
   }
   for (const e of reviewed.values()) {
     if (!isPriorWithLoop(e)) continue;

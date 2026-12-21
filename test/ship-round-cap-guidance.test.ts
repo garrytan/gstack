@@ -2409,5 +2409,190 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       expect(goodCli.status, goodCli.stderr || goodCli.stdout).toBe(0);
       expect(goodCli.stdout).toContain('READ_ONLY_VERIFICATION: self-verified');
     }
+
+    // Defect 1 (Pass 10): checkManifestGate binds read_only from the authoritative ledger (matched?.read_only)
+    // even when meta.read_only is stripped from pass-manifest.json, and capy-review-pass.js does not mark it NON_CONV
+    {
+      const fx = buildTwoRoundBranch('ro-manifest-tamper-ledger-bound');
+      const roOut = path.join(fx.work, 'ro-d1');
+      const disp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '1',
+      ], fx.repo, fx.env);
+      expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+
+      const mfPath = path.join(roOut, 'pass-manifest.json');
+      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      expect(mf.read_only).toBe(true);
+      delete mf.read_only;
+      fs.writeFileSync(mfPath, JSON.stringify(mf, null, 2) + '\n');
+
+      // (a) Working-tree mutation still refused even with meta.read_only omitted
+      const dirtyFile = path.join(fx.repo, 'src', 'app.ts');
+      const origApp = fs.readFileSync(dirtyFile, 'utf8');
+      fs.writeFileSync(dirtyFile, origApp + '// dirty\n');
+      const dirtyGate = evaluateDispatchGate(fx.repo, fx.env, {
+        kind: 'stage', manifestPath: mfPath, stage: 'security', base: 'main',
+      })!;
+      expect(dirtyGate.allowed).toBe(false);
+      expect(dirtyGate.reason).toContain('working tree changed during read-only final verification');
+      fs.writeFileSync(dirtyFile, origApp);
+
+      // (b) Explicit cost cap + unavailable list cost still enforced on stripped manifest
+      const costEnv = { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '0.01', GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' };
+      const costGate = evaluateDispatchGate(fx.repo, costEnv, {
+        kind: 'stage', manifestPath: mfPath, stage: 'security', base: 'main',
+      })!;
+      expect(costGate.allowed).toBe(false);
+      expect(costGate.reason).toContain('invalid GSTACK_OBJECTIVE_LIST_COST_USD');
+
+      // (c) capy-review-pass.js stage probeScript must NOT return NON_CONV when ledger has a read_only record
+      const passJs = fs.readFileSync(path.join(REPO_ROOT, 'lib', 'capy-review-pass.js'), 'utf8');
+      const probeMatch = passJs.match(/const probeScript = '([^']+)';/);
+      expect(probeMatch?.[1]).toBeTruthy();
+      const probeRun = spawnSync('bun', [
+        '--no-env-file', '--config=/dev/null', '-e', probeMatch![1],
+        'stage', REPO_ROOT, '', '', mfPath, 'main', 'security', '', '',
+      ], { cwd: fx.repo, env: { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '0.01' }, encoding: 'utf8', timeout: 30_000 });
+      expect(probeRun.status, probeRun.stderr || probeRun.stdout).toBe(0);
+      expect(probeRun.stdout.trim()).toBe('COST_UNAVAILABLE');
+
+      // (d) Captain read_only_review rejection still blocks stage dispatch even with meta.read_only stripped
+      addRoOutcome(fx.repo, fx.env, fx.h3.head, 'rejected');
+      const rejGate = evaluateDispatchGate(fx.repo, fx.env, {
+        kind: 'stage', manifestPath: mfPath, stage: 'security', base: 'main',
+      })!;
+      expect(rejGate.allowed).toBe(false);
+      expect(rejGate.reason).toContain('rejected');
+    }
+
+    // Defect 2a (Pass 10): prExternalPriorRounds synchronous Pass 0 never double-credits a single run-less local record
+    // across an earlier external receipt + open-run stub (in either order), and preserves descendant matching
+    {
+      const h1 = '1'.repeat(40), h2 = '2'.repeat(40), h3 = '3'.repeat(40);
+      const isAnc = (a: string, d: string) => (a === h1 && (d === h2 || d === h3)) || (a === h2 && d === h3);
+
+      const extFirst = placeRunEntry(
+        placeRunEntry('PR', { head: h1, run: 'ext-1', at: '2026-12-21T00:00:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+        runStub({ head: h2, run: 'run-1', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+      );
+      const stubFirst = placeRunEntry(
+        placeRunEntry('PR', runStub({ head: h2, run: 'run-1', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } })),
+        { head: h1, run: 'ext-1', at: '2026-12-21T00:00:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } },
+      );
+      for (const body of [extFirst, stubFirst]) {
+        const res = prExternalPriorRounds(body, {
+          activeRun: 'run-1',
+          passedInRun: 1,
+          localRecords: [{ head: h1, round_kind: 'full' }],
+          isAncestor: isAnc,
+        });
+        expect(res.unmatchedRounds).toBe(1);
+        expect(res.unmatchedFull).toBe(1);
+      }
+
+      // Multi-commit descendant preservation: Pass 0 picks descendant fix@h2 for run-2@h3, leaving fix@h1 for run-1@h1
+      const twoCommits = placeRunEntry(
+        placeRunEntry('PR', { head: h1, run: 'run-1', at: '2026-12-21T00:00:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+        runStub({ head: h3, run: 'run-2', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+      );
+      const resPreserved = prExternalPriorRounds(twoCommits, {
+        activeRun: 'run-2',
+        passedInRun: 1,
+        localRecords: [
+          { head: h1, round_kind: 'full' },
+          { head: h2, round_kind: 'full' },
+        ],
+        isAncestor: isAnc,
+      });
+      expect(resPreserved.unmatchedRounds).toBe(0);
+      expect(resPreserved.unmatchedFull).toBe(0);
+    }
+
+    // Defect 2b (Pass 10): stubDeduct never steals local read_only records, and reconcileExternalPrHistoryFromBody
+    // scopes run-less fixRecords by the open run's started_at so prior-run run-less fixes do not poison a fresh run
+    {
+      const h1 = '1'.repeat(40), h3 = '3'.repeat(40);
+      const isAnc = (a: string, d: string) => a === h1 && d === h3;
+      const run1AndRun2 = placeRunEntry(
+        placeRunEntry('PR', { head: h1, run: 'run-1', at: '2026-12-21T00:00:00Z', review_loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+        runStub({ head: h3, run: 'run-2', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+      );
+      const resNoSteal = prExternalPriorRounds(run1AndRun2, {
+        activeRun: 'run-2',
+        passedInRun: 1,
+        localRecords: [
+          { head: h1, round_kind: 'full' },
+          { run: 'run-2', head: h3, round_kind: 'full', read_only: true },
+        ],
+        isAncestor: isAnc,
+      });
+      expect(resNoSteal.unmatchedRounds).toBe(1);
+      expect(resNoSteal.matchedReadOnlyRounds).toBeUndefined();
+
+      // End-to-end: run-less prior fix records older than open ship-run-2 must not inflate localFullForOpenRun
+      const fx = buildTwoRoundBranch('ro-reconcile-started-at-scope');
+      const roOut = path.join(fx.work, 'ro-d2b');
+      const disp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '0',
+      ], fx.repo, fx.env);
+      expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+
+      const loc = branchRoundsPath(fx.repo, fx.env, fx.branch);
+      const led = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+      for (const r of led.rounds) {
+        if (r.read_only) {
+          r.run = 'ship-run-2';
+        } else {
+          delete r.run;
+          r.started_at = '2026-01-01T00:00:00.000Z';
+        }
+      }
+      fs.writeFileSync(loc.file, JSON.stringify(led, null, 2) + '\n');
+      expect(changeRunRecord(fx.repo, 'preflight', 'ship-run-2', {}, { env: fx.env }).ok).toBe(true);
+
+      const prBody = placeRunEntry(
+        placeRunEntry('PR', { head: fx.h2.head, run: 'ship-run-1', at: '2026-01-01T00:05:00.000Z', review_loop: { passes: 2, rounds: 2, blocking_found: 0, deferred: 0 } }),
+        runStub({ head: fx.h3.head, run: 'ship-run-2', status: 'started', loop: { passes: 1, rounds: 1, blocking_found: 0, deferred: 0 } }),
+      );
+      const rec = reconcileExternalPrHistoryFromBody(fx.repo, fx.env, prBody, { activeRun: 'ship-run-2', authoritative: true });
+      expect(rec.ok).toBe(true);
+      expect(JSON.parse(fs.readFileSync(loc.file, 'utf8')).external_prior_rounds ?? 0).toBe(0);
+    }
+
+    // Defect 3 (Pass 10): standalone !activeRunRo scopes fixInRun to roRun (or run-less) so prior-run fix records
+    // do not zero roDeduct and falsely block standalone self-verified Step 11 voices
+    {
+      const fx = buildTwoRoundBranch('ro-standalone-voices-no-open-run');
+      const roOut = path.join(fx.work, 'ro-d3');
+      const disp = runBin('gstack-review-dispatch', [
+        'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro',
+        '--', '--post-review', '--gate-tagged', '0',
+      ], fx.repo, fx.env);
+      expect(disp.status, disp.stderr || disp.stdout).toBe(0);
+      logReviewRow(fx.repo, fx.env, 'review', { pass: 3, status: 'clean', issues_found: 0, blocking_count: 0, findings: [] });
+
+      const loc = branchRoundsPath(fx.repo, fx.env, fx.branch);
+      const led = JSON.parse(fs.readFileSync(loc.file, 'utf8'));
+      for (const r of led.rounds) r.run = r.read_only ? 'ship-run-2' : 'ship-run-1';
+      fs.writeFileSync(loc.file, JSON.stringify(led, null, 2) + '\n');
+
+      // No .git/gstack-ship-run open; --prior-rounds 2 --prior-full 2 --pass 1 --last full succeeds cleanly
+      const voicesOk = evaluateDispatchGate(fx.repo, fx.env, {
+        kind: 'plan', base: 'main', nextStep: 'voices', priorRounds: 2, priorFull: 2, pass: 1, last: 'full',
+      })!;
+      expect(voicesOk.allowed, voicesOk.reason).toBe(true);
+      expect(voicesOk.summary?.rounds).toBe(2);
+      expect(voicesOk.summary?.has_external_rounds).toBeUndefined();
+
+      // Negative control: --pass 2 (1 excess pass beyond roStep9) still reaches rounds=3 and blocks
+      const voicesBlocked = evaluateDispatchGate(fx.repo, fx.env, {
+        kind: 'plan', base: 'main', nextStep: 'voices', priorRounds: 2, priorFull: 2, pass: 2, last: 'full',
+      })!;
+      expect(voicesBlocked.allowed).toBe(false);
+      expect(voicesBlocked.summary?.rounds).toBe(3);
+    }
   }, 120_000);
 });
