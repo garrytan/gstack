@@ -366,6 +366,46 @@ describe('AST-backed scoped deletion guard (ESM, TS, TSX, CJS, sensitive, non-JS
     });
     expect(aliasObj.allowScoped).toBe(false);
 
+    const wrapperAlias = evaluateScopedDeletionGuard({
+      paths: ['src/wrap.js'],
+      removed: { 'src/wrap.js': ['  const api = { alpha: 1, beta: 2 };'] },
+      added: { 'src/wrap.js': ['  const api = { alpha: 1 };'] },
+      beforeText: { 'src/wrap.js': '(() => { const api = { alpha: 1, beta: 2 }; module.exports = api; })();\n' },
+      afterText: { 'src/wrap.js': '(() => { const api = { alpha: 1 }; module.exports = api; })();\n' },
+    });
+    expect(wrapperAlias.allowScoped).toBe(false);
+    expect(wrapperAlias.reasons[0]).toContain('cjs:beta');
+
+    const wrapperMut = evaluateScopedDeletionGuard({
+      paths: ['src/wrap-mut.js'],
+      removed: { 'src/wrap-mut.js': ['  api.beta = 2;'] },
+      added: { 'src/wrap-mut.js': [] },
+      beforeText: { 'src/wrap-mut.js': '(() => { const api = {}; api.alpha = 1; api.beta = 2; module.exports = api; })();\n' },
+      afterText: { 'src/wrap-mut.js': '(() => { const api = {}; api.alpha = 1; module.exports = api; })();\n' },
+    });
+    expect(wrapperMut.allowScoped).toBe(false);
+    expect(wrapperMut.reasons[0]).toContain('cjs:beta');
+
+    const postExportMut = evaluateScopedDeletionGuard({
+      paths: ['src/post-mut.js'],
+      removed: { 'src/post-mut.js': ['api.beta = 2;'] },
+      added: { 'src/post-mut.js': [] },
+      beforeText: { 'src/post-mut.js': '(() => { const api = { alpha: 1 }; module.exports = api; api.beta = 2; })();\n' },
+      afterText: { 'src/post-mut.js': '(() => { const api = { alpha: 1 }; module.exports = api; })();\n' },
+    });
+    expect(postExportMut.allowScoped).toBe(false);
+    expect(postExportMut.reasons[0]).toContain('cjs:beta');
+
+    const spreadAlias = evaluateScopedDeletionGuard({
+      paths: ['src/spread.js'],
+      removed: { 'src/spread.js': ['const api = { alpha: 1, beta: 2 };'] },
+      added: { 'src/spread.js': ['const api = { alpha: 1 };'] },
+      beforeText: { 'src/spread.js': 'const api = { alpha: 1, beta: 2 };\nmodule.exports = { ...api };\n' },
+      afterText: { 'src/spread.js': 'const api = { alpha: 1 };\nmodule.exports = { ...api };\n' },
+    });
+    expect(spreadAlias.allowScoped).toBe(false);
+    expect(spreadAlias.reasons[0]).toContain('cjs:beta');
+
     const parseFail = evaluateScopedDeletionGuard({
       paths: ['src/broken.ts'],
       removed: { 'src/broken.ts': ['x'] },
@@ -440,7 +480,7 @@ describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and
       bigModule('export function publicApi(x: number): number { return x * 2; }'),
     ].join('\n');
     fx.commitFile('generated/summary.md', '# generated\n', 'chore: add generated file');
-    fx.commitFile('scripts/util.sh', 'echo "one"\necho "two"\n', 'chore: add shell util');
+    fx.commitFile('scripts/util.py', 'def one():\n    return 1\n\ndef two():\n    return 2\n', 'chore: add python util');
     const h1 = fx.commitFile('src/formatter.ts', baseSrc, 'feat: formatter with private helper and export');
     fx.seedCleanFull(h1.head, h1.tree, base1);
 
@@ -490,9 +530,9 @@ describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and
 
     // 5. Non-JS/TS pure delete & risk_paths fail closed in BOTH planner and verifier
     fx.git(['reset', '--hard', '-q', h1.head]);
-    const hSh = fx.commitFile('scripts/util.sh', 'echo "one"\n', 'refactor: drop shell line');
+    const hPy = fx.commitFile('scripts/util.py', 'def one():\n    return 1\n', 'refactor: drop python helper');
     expect(JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout).next.step).toBe('full');
-    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hSh.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hSh.head) }).reasons.some(r => r.startsWith('non_js_ts_pure_delete:'))).toBe(true);
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPy.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPy.head) }).reasons.some(r => r.startsWith('non_js_ts_pure_delete:'))).toBe(true);
 
     fx.git(['reset', '--hard', '-q', h1.head]);
     const hRisk = fx.commitFile('src/critical/core.ts', 'export const CORE = 1;\n', 'feat: risk path');
@@ -522,6 +562,19 @@ describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and
     const badLoad = loadJsTsTexts(fx.dir, '0'.repeat(40), hPriv.head, badCommit, new Set());
     expect(badLoad.ok).toBe(false);
   }, 120_000);
+
+  test('verifyNarrowRecheckManifest preserves SCOPE_ERROR=unmatched when narrow range touches only an unrecognized code file', () => {
+    const fx = makeRepo('feat/unmatched-scope');
+    fx.commitFile('src/app.ts', bigModule('export const ok = 1;'), 'feat: add ts file');
+    const h1 = fx.commitFile('src/math.c', 'int add(int a, int b) { return a + b; }\n', 'feat: add c file');
+    fx.seedCleanFull(h1.head, h1.tree, fx.git(['rev-parse', 'origin/main']));
+    const h2 = fx.commitFile('src/math.c', 'int add(int a, int b) { return a + b + 0; }\n', 'fix: tweak c file');
+    const plan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const ver = verifyNarrowRecheckManifest({ workdir: fx.dir, head: h2.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, h2.head) });
+    expect(plan.next.step).toBe('full');
+    expect(ver.ok).toBe(false);
+    expect(ver.reasons).toContain('range_depth_error');
+  }, 60_000);
 
   test('verifyNarrowRecheckManifest rejects docs -> tests class escalation and readVerifiedScopedReuseManifest validates bindings', () => {
     const fx = makeRepo('feat/docs-to-tests');
