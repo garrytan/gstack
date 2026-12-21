@@ -4638,6 +4638,11 @@ EOF`);
       ["unauth-noted", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, action: "noted", summary: "unrated unauthorized noted row" }, "verified", false, "unknown_blocking_severity"],
       ["changed-resolved", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, status: "resolved", summary: "unrated resolved on changed binding" }, "changed", false, "unknown_blocking_severity"],
       ["same-tree-resolved", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, status: "resolved", summary: "unrated resolved on same tree" }, "verified", true, "same_tree_closure_unverified"],
+      ["prior-nb-verified-closed", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, blocking: false, status: "verified_closed", summary: "unrated non-blocking verified_closed matching prior blocker" }, "verified", false, "unknown_blocking_severity"],
+      ["prior-unrated-nb-noted", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, blocking: false, action: "noted", summary: "unrated non-blocking noted matching prior blocker" }, "verified", false, "unknown_blocking_severity"],
+      ["prior-unrated-nb-noted-same-tree", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, blocking: false, action: "noted", summary: "unrated non-blocking noted same-tree" }, "verified", true, "same_tree_closure_unverified"],
+      ["prior-unrated-sec-noted", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, category: "security", blocking: false, action: "noted", summary: "unrated security noted matching prior blocker" }, "verified", false, "unknown_blocking_severity"],
+      ["blocker-sev-with-info-tier", { fingerprint: "app.ts:1:r1", path: "app.ts", line: 1, severity: "BLOCKER", severity_tier: "informational", action: "open", summary: "unrecognized raw severity masked by tier" }, "verified", false, "unknown_blocking_severity"],
     ] as const) {
       const fxBad = makeLiveRepo("feat/conv-unrated-bad-" + slug);
       const o1 = fxBad.commitFile("app.ts", "export const x = 1;\n", "round 1");
@@ -4756,6 +4761,44 @@ EOF`);
         persistedState: null, priorStopLocked: false,
       });
       expect(okDer.ok, slug + ": " + okDer.reason).toBe(true);
+    }
+    // Rated R1 root_cause_id + fingerprint vs R2 fingerprint-only does not pollute seenIds or trigger false stop_evidence_incomplete
+    {
+      const fxFp = makeLiveRepo("feat/conv-rated-fp-link");
+      const o1 = fxFp.commitFile("app.ts", "export const x = 1;\n", "round 1");
+      const o2 = fxFp.commitFile("app.ts", "export const x = 2;\n", "round 2");
+      const row1 = {
+        skill: "review", via: "ship", pass: 1, timestamp: t1,
+        commit: o1.head.slice(0, 7), commit_full: o1.head, tree: o1.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 1,
+        review_binding: { state: "verified", start_head: o1.head, start_tree: o1.tree, start_wtree: o1.tree, end_head: o1.head, end_tree: o1.tree, end_wtree: o1.tree },
+        findings: [{ root_cause_id: "rc-auth", fingerprint: "app.ts:1:bug", path: "app.ts", line: 1, severity: "CRITICAL", blocking: true, action: "open", summary: "auth bug", evidence: { reproducer_type: "test_case", reference: "test/r1.ts", revision_sha: o1.head } }],
+      };
+      const row2 = {
+        skill: "review", via: "ship", pass: 2, timestamp: t2,
+        commit: o2.head.slice(0, 7), commit_full: o2.head, tree: o2.tree,
+        status: "issues_found", completed: true, issues_found: 1, blocking_count: 0,
+        review_binding: { state: "verified", start_head: o2.head, start_tree: o2.tree, start_wtree: o2.tree, end_head: o2.head, end_tree: o2.tree, end_wtree: o2.tree },
+        findings: [{ fingerprint: "app.ts:1:bug", path: "app.ts", line: 1, severity: "CRITICAL", status: "verified_closed", summary: "auth bug fixed", evidence: { reproducer_type: "test_case", reference: "test/r2.ts", revision_sha: o2.head } }],
+      };
+      fs.mkdirSync(path.dirname(fxFp.reviewLogPath()), { recursive: true });
+      fs.writeFileSync(fxFp.reviewLogPath(), [row1, row2].map(r => JSON.stringify(r)).join("\n") + "\n");
+      fs.mkdirSync(path.dirname(fxFp.ledgerPath()), { recursive: true });
+      fs.writeFileSync(fxFp.ledgerPath(), JSON.stringify({
+        v: 1, branch: fxFp.branch, slug: fxFp.slug, updated_at: t2,
+        rounds: [
+          { id: "r1", round_kind: "full", source: "dispatch", head: o1.head, tree: o1.tree, started_at: t1, completed_at: t1, status: "issues_found", blocking_open: ["rc-auth"], evidence_paths: [] },
+          { id: "r2", round_kind: "full", source: "dispatch", head: o2.head, tree: o2.tree, started_at: t2, completed_at: t2, status: "clean", blocking_open: [], evidence_paths: [] },
+        ],
+        stops: [],
+      }, null, 2) + "\n");
+      const fpDer = deriveAuthoritativeConvergenceInput(fxFp.repoDir, fxFp.env, {
+        summary: branchRounds.readBranchRoundSummary(fxFp.repoDir, fxFp.env, { base: "main" })!,
+        ledger: JSON.parse(fs.readFileSync(fxFp.ledgerPath(), "utf8")),
+        persistedState: null, priorStopLocked: false,
+      });
+      expect(fpDer.ok, fpDer.reason).toBe(true);
+      expect(fpDer.input!.rounds[1]!.findings.some(f => f.root_cause_id === "rc-auth" && f.status === "verified_closed")).toBe(true);
     }
   }, 60_000);
 });

@@ -454,6 +454,12 @@ describe('single-owner review policy helper ratchet', () => {
       { label: 'cat4: unauthorized unrated disposition:noted finding fails closed', finding: { fingerprint: 'src/app.ts:74:disp-noted', path: 'src/app.ts', line: 74, disposition: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
       { label: 'cat4: CRITICAL with severity_tier:informational and action:skipped without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:77:tier-down', path: 'src/app.ts', line: 77, severity: 'CRITICAL', severity_tier: 'informational', action: 'skipped' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
       { label: 'cat4: p0 with severity_tier:informational and action:noted without blocking:false fails closed', finding: { fingerprint: 'src/app.ts:77:p0-down', path: 'src/app.ts', line: 77, severity: 'p0', severity_tier: 'informational', action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: unrated security category with blocking:false and action:noted fails closed', finding: { fingerprint: 'src/app.ts:78:security', path: 'src/app.ts', line: 78, category: 'security', blocking: false, action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat3: unrated data-loss category with advisory:true and action:noted fails closed', finding: { fingerprint: 'src/app.ts:78:data-loss', path: 'src/app.ts', line: 78, category: 'data-loss', advisory: true, action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unrecognized severity S0 with blocking:false and action:noted fails closed', finding: { fingerprint: 'src/app.ts:78:s0', path: 'src/app.ts', line: 78, severity: 'S0', blocking: false, action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: unrecognized severity BLOCKER with severity_tier:informational fails closed', finding: { fingerprint: 'src/app.ts:79:blocker-tier', path: 'src/app.ts', line: 79, severity: 'BLOCKER', severity_tier: 'informational', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: null severity with severity_tier:informational fails closed', finding: { fingerprint: 'src/app.ts:79:null-tier', path: 'src/app.ts', line: 79, severity: null, severity_tier: 'informational', action: 'open' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
+      { label: 'cat4: empty severity with severity_tier:low fails closed', finding: { fingerprint: 'src/app.ts:79:empty-tier', path: 'src/app.ts', line: 79, severity: '', severity_tier: 'low', action: 'noted' }, expectBlocks: true, expectOpen: true, expectVisibleNote: false, expectBelowFloor: false },
     ];
     for (const tc of unifiedCases) {
       const f = tc.finding;
@@ -477,6 +483,9 @@ describe('single-owner review policy helper ratchet', () => {
       const auth = resolveAuthoritativeRowFindings({ status: 'issues_found', issues_found: 1, blocking_count: 1, findings: [f] }, '/tmp', '/tmp');
       expect(auth.ok, f.fingerprint).toBe(true);
     }
+    // Unrecognized raw severity with below-floor severity_tier resolves severity:null (fail-closed in convergence); lowercase critical security stays critical
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:82:bad', path: 'src/app.ts', line: 82, severity: 'BLOCKER', severity_tier: 'informational', action: 'open' })).toEqual({ isBlocking: true, severity: null });
+    expect(resolveFindingBlockingAndSeverity({ fingerprint: 'src/app.ts:83:sec', path: 'src/app.ts', line: 83, category: 'security', severity: 'critical', severity_tier: 'low', action: 'open' })).toEqual({ isBlocking: true, severity: 'critical' });
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {
