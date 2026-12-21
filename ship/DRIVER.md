@@ -64,7 +64,7 @@ On `plan=none` Steps 8.1, 8.2 and 9.2.1 are skipped (L). The core checklist, Ste
 9.3, 9.4 and the repeat decision as written (`JUDGMENT: ok` before any fix), fixes and persistence in
 one program. Prints `Pre-Landing Review:`, `Gate edits:`. `NEXT: stop` stops; `full`
 (round 2+): one program runs the failing test, fix, `--tests-only` and Phase 3, each gated (`diffBase` RANGE_BASE on `full` R2+ only; convergence-gated,
-`PR_ROUND_CAP` stops on churn/`fixed2` — `READ_ONLY:` needs HEAD auth); `done` or `voices`: that program runs Step 11 from
+`PR_ROUND_CAP` stops on churn/`fixed2`; `READ_ONLY:` auto-runs on exact HEAD); `done` or `voices`: that program runs Step 11 from
 `sections/adversarial.md` as written (above), only the last full-pass plan's voices (none:
 `ADVERSARIAL: skipped (review plan)`).
 

@@ -770,6 +770,7 @@ function pass(): number {
     return EXIT.refused;
   }
   if (step === 'targeted' && own.includes('--voices')) { process.stderr.write('gstack-review-dispatch pass: NEXT: targeted cannot run with --voices; rerun pass without --voices\n'); return EXIT.usage; }
+  if ((step === 'full' || step === 'scoped') && p.next.readOnly && !p.citation && own.includes('--voices')) { process.stderr.write(`gstack-review-dispatch pass: NEXT: ${step} (read-only) cannot run with --voices; rerun pass without --voices\n`); return EXIT.usage; }
   const capInfo = p.branch_round_cap;
   const exactHeadVerifiedAtCap = Boolean(
     capInfo

@@ -16,11 +16,12 @@ import * as path from 'node:path';
 import { classifyDocsOnly } from '../lib/docs-only';
 import { EXIT } from '../lib/headless-artifacts';
 import { changedLiterals, constantsIn, consumersOf, type LiteralWaiver } from '../lib/pregate/checks/literals';
-import { parseSummary, planRuns } from '../lib/pregate/checks/lanes';
+import { commandSet } from '../lib/checks';
+import { detectRunner, parseSummary, planRuns } from '../lib/pregate/checks/lanes';
 import { parseAlwaysRun } from '../lib/pregate/always-run';
 import { DEFAULT_CONFIG, validateConfig } from '../lib/pregate/config';
 import { isDocsEmptyLane } from '../lib/pregate/docs-lane';
-import { buildGraph, testsFor } from '../lib/pregate/import-graph';
+import { buildGraph, isTestFile, testsFor } from '../lib/pregate/import-graph';
 import { CHECK_IDS } from '../lib/pregate/index';
 import { ROOT_OK, STRAY_NAME } from '../lib/pregate/checks/strays';
 import type { PregateContext } from '../lib/pregate/types';
@@ -1488,3 +1489,399 @@ describe('a declared runner gets only the files its tool runs', () => {
     expect(pyOnly.status).toBe(EXIT.ok);
   }, 60_000);
 });
+
+describe('Ember-style -test files (#5377)', () => {
+  const ctxFor = (repo: FixtureRepo, runner: string | null = null, env: Record<string, string> = process.env as Record<string, string>) =>
+    ({ repoRoot: repo.work, config: { ...DEFAULT_CONFIG, runner }, env }) as unknown as PregateContext;
+
+  // Value: protects=Ember tests under test/ or tests/ (including .gjs/.gts) are recognized while app code, helpers,
+  //   non-JS extensions, sibling directories like contest/, and empty-stem -test.js stay excluded;
+  //   fails_when=TEST_FILE_RE drops Ember -test.* files or over-matches non-test paths; why_new=independent red/green + negative controls;
+  //   seam=none; no_claim=none
+  test('isTestFile matches *-test.{js,ts,jsx,tsx,mjs,cjs,mts,cts,gjs,gts} only under test/ or tests/', () => {
+    for (const f of [
+      'tests/integration/components/foo-test.js',
+      'tests/unit/a-test.ts',
+      'tests/unit/a-test.jsx',
+      'tests/unit/a-test.tsx',
+      'tests/a-test.gjs',
+      'test/a-test.gts',
+      'pkg/tests/a-test.mjs',
+      'pkg/test/a-test.cjs',
+      'tests/a-test.mts',
+      'tests/a-test.cts',
+    ]) expect(isTestFile(f)).toBe(true);
+    for (const f of [
+      'app/components/speed-test.js',
+      'tests/test-helper.js',
+      'tests/foo-test.json',
+      'contest/a-test.js',
+      'my-tests/a-test.js',
+      'foo-test.js',
+      'tests/-test.js',
+      'tests/dir/-test.js',
+      'tests/foo-test.js.bak',
+      'tests/foo-testing.js',
+    ]) expect(isTestFile(f)).toBe(false);
+  });
+
+  // Value: protects=real Ember JS/TS and Glimmer .gjs/.gts files (including class-body <template>, expression <template>,
+  //   Handlebars @args/#each, and extensionless .gjs/.gts imports) build import edges so touching app code selects the test;
+  //   fails_when=SOURCE_EXT/RESOLVE_EXT omit gjs/gts or Bun.Transpiler throws on <template> syntax; why_new=verifies actual discovery;
+  //   seam=none; no_claim=none
+  test('buildGraph and testsFor discover plain JS/TS and Glimmer .gjs/.gts Ember tests through imports', () => {
+    const repo = fixture({
+      pregate: null,
+      baseFiles: {
+        'app/components/foo.js': 'export default function foo() { return 1; }\n',
+        'tests/integration/components/foo-test.js': "import foo from '../../../app/components/foo';\nexport { foo };\n",
+        'app/utils/helper.js': 'export const helper = (v) => v;\n',
+        'app/components/card.gjs': [
+          "import Component from '@glimmer/component';",
+          "import { helper } from '../utils/helper';",
+          'export default class Card extends Component {',
+          '  <template>',
+          '    <div>{{helper @title}}</div>',
+          '  </template>',
+          '}',
+          '',
+        ].join('\n'),
+        'tests/integration/components/card-test.gjs': [
+          "import { module, test } from 'qunit';",
+          "import Card from '../../../app/components/card';",
+          "const literal = '<template>not a template</template>';",
+          "module('Integration | Component | card', function () {",
+          "  test('it renders', async function (assert) {",
+          '    await render(<template>{{#each @items as |item|}}<Card @title={{item}} />{{/each}}</template>);',
+          '    assert.ok(literal);',
+          '  });',
+          '});',
+          '',
+        ].join('\n'),
+        'app/utils/format.ts': 'export const format = (s: string) => s.trim();\n',
+        'app/utils/label.js': 'export const label = (s) => s.toUpperCase();\n',
+        'app/components/pill.gjs': [
+          "import { label } from '../utils/label';",
+          'export /* template-only */ default <template><em>{{label @text}}</em></template>;',
+          '',
+        ].join('\n'),
+        'tests/integration/components/pill-test.gjs': [
+          "import { module, test } from 'qunit';",
+          "import Pill from '../../../app/components/pill';",
+          "module('Integration | Component | pill', function () {",
+          "  test('it renders', async function () { await render(<template><Pill @text=\"hi\" /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
+        'app/components/badge.gts': [
+          "import type { TOC } from '@ember/component/template-only';",
+          "import { format } from '../utils/format';",
+          'export const Badge: TOC<{ Args: { label: string } }> = <template><span>{{format @label}}</span></template>;',
+          '',
+        ].join('\n'),
+        'tests/integration/components/badge-test.gts': [
+          "import { module, test } from 'qunit';",
+          "import { Badge } from '../../../app/components/badge';",
+          "module('Integration | Component | badge', function () {",
+          "  test('it renders', async function () { await render(<template><Badge @label=\"ok\" /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
+        'app/utils/quote.ts': 'export const quote = (s: string) => s;\n',
+        'app/components/tricky.gts': [
+          "import { quote } from '../utils/quote';",
+          "const clean = (s: string) => s.replace(/'/g, '');",
+          "const msg = `prefix ${`don't`} suffix`;",
+          'const id = <T>(v: T): T => v;',
+          'export const Tricky = <template>{{!-- <template shadowrootmode="open"> --}}<template shadowrootmode="open"><span>{{quote (id @text)}}</span></template></template>;',
+          'export { clean, msg };',
+          '',
+        ].join('\n'),
+        'tests/integration/components/tricky-test.gts': [
+          "import { module, test } from 'qunit';",
+          "import { Tricky } from '../../../app/components/tricky';",
+          "module('Integration | Component | tricky', function () {",
+          "  test('it renders', async function () { await render(<template><Tricky @text=\"hi\" /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
+        'app/utils/accessor-dep.ts': 'export const dep = () => 42;\n',
+        'app/components/accessor-comp.gts': [
+          'import {',
+          '  dep,',
+          "} from '../utils/accessor-dep';",
+          'export default class AccessorComp {',
+          '  @tracked accessor count = dep();',
+          '  <template><span>{{this.count}}</span></template>',
+          '}',
+          '',
+        ].join('\n'),
+        'tests/integration/components/accessor-comp-test.gts': [
+          "import { module, test } from 'qunit';",
+          "import AccessorComp from '../../../app/components/accessor-comp';",
+          "module('Integration | Component | accessor-comp', function () {",
+          "  test('it renders', async function () { await render(<template><AccessorComp /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
+      },
+    });
+    const g = buildGraph(repo.work);
+    expect(testsFor(g, 'tests/integration/components/foo-test.js').tests).toEqual(['tests/integration/components/foo-test.js']);
+    expect(testsFor(g, 'app/components/foo.js').tests).toEqual(['tests/integration/components/foo-test.js']);
+    expect(testsFor(g, 'app/components/card.gjs').tests).toEqual(['tests/integration/components/card-test.gjs']);
+    expect(testsFor(g, 'app/utils/helper.js').tests).toEqual(['tests/integration/components/card-test.gjs']);
+    expect(testsFor(g, 'app/components/pill.gjs').tests).toEqual(['tests/integration/components/pill-test.gjs']);
+    expect(testsFor(g, 'app/utils/label.js').tests).toEqual(['tests/integration/components/pill-test.gjs']);
+    expect(testsFor(g, 'app/components/badge.gts').tests).toEqual(['tests/integration/components/badge-test.gts']);
+    expect(testsFor(g, 'app/utils/format.ts').tests).toEqual(['tests/integration/components/badge-test.gts']);
+    expect(testsFor(g, 'app/components/tricky.gts').tests).toEqual(['tests/integration/components/tricky-test.gts']);
+    expect(testsFor(g, 'app/utils/quote.ts').tests).toEqual(['tests/integration/components/tricky-test.gts']);
+    expect(testsFor(g, 'app/components/accessor-comp.gts').tests).toEqual(['tests/integration/components/accessor-comp-test.gts']);
+    expect(testsFor(g, 'app/utils/accessor-dep.ts').tests).toEqual(['tests/integration/components/accessor-comp-test.gts']);
+    expect(isDocsEmptyLane('app/components/card.gjs')).toBe(false);
+    expect(isDocsEmptyLane('app/components/badge.gts')).toBe(false);
+  });
+
+  // Value: protects=CI workflow jobs running ember test/exam and literal *-test.* paths are recognized as test lanes;
+  //   fails_when=workflows.ts marks ember CI jobs runsTests=false or misses Ember test paths; why_new=workflow wiring check;
+  //   seam=none; no_claim=none
+  test('parseWorkflow recognizes ember test/exam commands and literal Ember test file paths', () => {
+    const text = [
+      'name: CI',
+      'jobs:',
+      '  ember:',
+      '    runs-on: ubuntu-24.04',
+      '    steps:',
+      '      - run: npx ember test --filter=foo tests/integration/components/foo-test.js',
+      '  exam:',
+      '    runs-on: ubuntu-24.04',
+      '    steps:',
+      '      - run: npx ember exam tests/unit/bar-test.gts',
+      '',
+    ].join('\n');
+    const lanes = parseWorkflow('ember.yml', text, 'linux');
+    expect(lanes.map(l => [l.id, l.runsTests, l.testFiles])).toEqual([
+      ['ember.yml/ember', true, ['tests/integration/components/foo-test.js']],
+      ['ember.yml/exam', true, ['tests/unit/bar-test.gts']],
+    ]);
+  });
+
+  // Value: protects=classic Ember (root or nested monorepo) and non-Ember Mocha repos using *-test.js never fall through to
+  //   node --test or bun test (avoiding false PREGATE_LANE_FAILED crashes), while explicit config.runner, node:test, vitest/jest,
+  //   and plain JS repos keep working; fails_when=detectRunner or planRuns dispatches Ember/Mocha tests to node --test or bun test;
+  //   why_new=runner safety proof + negative controls; seam=none; no_claim=running real ember-cli or mocha binaries
+  test('detectRunner and planRuns guard classic Ember and Mocha repos while preserving node:test, vitest, declared runners, and plain repos', () => {
+    const ember = fixture({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'my-ember-app', devDependencies: { 'ember-cli': '^5.12.0', 'ember-qunit': '^8.1.0' }, scripts: { test: 'ember test' } }) + '\n',
+        'bun.lock': '# lock\n',
+        'tests/integration/components/foo-test.js': "import { module, test } from 'qunit';\nmodule('foo');\n",
+        'tests/unit/bar-test.ts': "import { module, test } from 'qunit';\nmodule('bar');\n",
+        'tests/unit/card-test.gjs': "import { module, test } from 'qunit';\nmodule('card');\n",
+        'scripts/build-test.mjs': "import test from 'node:test';\ntest('ok', () => {});\n",
+      },
+    });
+    expect(detectRunner(ctxFor(ember), ['tests/integration/components/foo-test.js'])).toBeNull();
+    expect(detectRunner(ctxFor(ember), ['tests/unit/bar-test.ts'])).toBeNull();
+    expect(detectRunner(ctxFor(ember), ['tests/unit/card-test.gjs'])).toBeNull();
+    expect(detectRunner(ctxFor(ember), ['scripts/build-test.mjs'])).toBe('node --test {files}');
+    expect(planRuns(ctxFor(ember), ['tests/integration/components/foo-test.js', 'tests/unit/bar-test.ts', 'tests/unit/card-test.gjs', 'scripts/build-test.mjs'])).toEqual({
+      groups: [{ runner: 'node --test {files}', cwd: '', files: ['scripts/build-test.mjs'] }],
+      unclaimed: ['tests/integration/components/foo-test.js', 'tests/unit/bar-test.ts', 'tests/unit/card-test.gjs'],
+      missing: [],
+      noPubspec: [],
+    });
+    expect(planRuns(ctxFor(ember, 'npx ember test {files}'), ['tests/integration/components/foo-test.js', 'tests/unit/card-test.gjs'])).toEqual({
+      groups: [{ runner: 'npx ember test {files}', cwd: '', files: ['tests/integration/components/foo-test.js', 'tests/unit/card-test.gjs'] }],
+      unclaimed: [],
+      missing: [],
+      noPubspec: [],
+    });
+    expect(planRuns(ctxFor(ember, 'npx vitest run {files}'), ['tests/unit/card-test.gjs']).dropped).toBeUndefined();
+
+    // Nested Ember monorepo package stays unclaimed instead of leaking to root bun test.
+    const mono = fixture({
+      pregate: null,
+      baseFiles: {
+        'bun.lock': '# root lock\n',
+        'packages/web/package.json': JSON.stringify({ name: 'web', devDependencies: { 'ember-qunit': '^8.1.0' } }) + '\n',
+        'packages/web/tests/integration/components/foo-test.js': "import { module } from 'qunit';\n",
+        'test/root.test.ts': "import { test } from 'bun:test';\n",
+      },
+    });
+    expect(planRuns(ctxFor(mono), ['packages/web/tests/integration/components/foo-test.js', 'test/root.test.ts'])).toEqual({
+      groups: [{ runner: 'bun test {files}', cwd: '', files: ['test/root.test.ts'] }],
+      unclaimed: ['packages/web/tests/integration/components/foo-test.js'],
+      missing: [],
+      noPubspec: [],
+    });
+
+    // Non-Ember Mocha repo using test/*-test.js stays unclaimed instead of falsely running node --test.
+    const mocha = fixture({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'legacy-mocha', devDependencies: { mocha: '^10.7.0' }, scripts: { test: 'mocha' } }) + '\n',
+        'test/calc-test.js': "describe('calc', () => { it('adds', () => {}); });\n",
+        'test/native-test.mjs': "import test from 'node:test';\ntest('native', () => {});\n",
+      },
+    });
+    expect(detectRunner(ctxFor(mocha), ['test/calc-test.js'])).toBeNull();
+    expect(planRuns(ctxFor(mocha), ['test/calc-test.js', 'test/native-test.mjs'])).toEqual({
+      groups: [{ runner: 'node --test {files}', cwd: '', files: ['test/native-test.mjs'] }],
+      unclaimed: ['test/calc-test.js'],
+      missing: [],
+      noPubspec: [],
+    });
+    expect(planRuns(ctxFor(mocha, 'npx mocha {files}'), ['test/calc-test.js']).groups).toEqual([
+      { runner: 'npx mocha {files}', cwd: '', files: ['test/calc-test.js'] },
+    ]);
+
+    // Nested {"type":"module"} inside an unmanaged Ember package still stays unclaimed; nested vitest child stops unmanaged walk;
+    // nested jest package does NOT claim .gjs/.gts files while still claiming .ts files.
+    const nestedCases = fixture({
+      pregate: null,
+      baseFiles: {
+        'bun.lock': '# root lock\n',
+        'packages/web/package.json': JSON.stringify({ name: 'web', devDependencies: { 'ember-qunit': '^8.1.0' } }) + '\n',
+        'packages/web/tests/package.json': JSON.stringify({ type: 'module' }) + '\n',
+        'packages/web/tests/unit/foo-test.js': "import { module } from 'qunit';\n",
+        'packages/web/vitest-child/package.json': JSON.stringify({ name: 'vitest-child', devDependencies: { vitest: '^3.2.0' } }) + '\n',
+        'packages/web/vitest-child/tests/ok-test.gts': "import { test } from 'vitest';\n",
+        'packages/legacy/package.json': JSON.stringify({ name: 'legacy', devDependencies: { jest: '^29.0.0' } }) + '\n',
+        'packages/legacy/tests/unit-test.ts': "test('ok', () => {});\n",
+        'packages/legacy/tests/card-test.gts': "import { module } from 'qunit';\n",
+      },
+    });
+    const nestedPlan = planRuns(ctxFor(nestedCases), [
+      'packages/web/tests/unit/foo-test.js',
+      'packages/web/vitest-child/tests/ok-test.gts',
+      'packages/legacy/tests/unit-test.ts',
+      'packages/legacy/tests/card-test.gts',
+    ]);
+    expect(nestedPlan.unclaimed).toEqual(['packages/web/tests/unit/foo-test.js', 'packages/legacy/tests/card-test.gts']);
+    expect(nestedPlan.groups).toEqual([
+      { runner: 'bun x jest {files}', cwd: 'packages/legacy', files: ['tests/unit-test.ts'] },
+      { runner: 'bun x vitest run {files}', cwd: 'packages/web/vitest-child', files: ['tests/ok-test.gts'] },
+    ]);
+
+    // Root Ember package mentioning vitest only in scripts.test (without vitest dep) stays unmanaged instead of falling through to bun test.
+    const hybridScript = fixture({
+      pregate: null,
+      baseFiles: {
+        'bun.lock': '# lock\n',
+        'package.json': JSON.stringify({ name: 'hybrid', devDependencies: { 'ember-cli': '^5.12.0' }, scripts: { test: 'ember test && vitest run' } }) + '\n',
+        'tests/unit/a-test.js': "import { module } from 'qunit';\n",
+      },
+    });
+    expect(detectRunner(ctxFor(hybridScript), ['tests/unit/a-test.js'])).toBeNull();
+
+    // Positive controls: Ember + Vitest runs both .ts and .gjs/.gts via vitest; plain repo without Ember/Mocha keeps node --test; trust hash tracks Ember deps.
+    const emberVitest = fixture({
+      pregate: null,
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'vite-ember', devDependencies: { 'ember-source': '^6.0.0', 'ember-qunit': '^8.1.0', vitest: '^3.2.0' } }) + '\n',
+        'tests/unit/a-test.ts': "import { test } from 'vitest';\n",
+        'tests/unit/b-test.gts': "import { test } from 'vitest';\n",
+      },
+    });
+    expect(detectRunner(ctxFor(emberVitest), [])).toBe('npx vitest run {files}');
+    expect(detectRunner(ctxFor(emberVitest), ['tests/unit/a-test.ts'])).toBe('npx vitest run {files}');
+    expect(detectRunner(ctxFor(emberVitest), ['tests/unit/b-test.gts'])).toBe('npx vitest run {files}');
+    expect(planRuns(ctxFor(emberVitest), ['tests/unit/a-test.ts', 'tests/unit/b-test.gts']).groups).toEqual([
+      { runner: 'npx vitest run {files}', cwd: '', files: ['tests/unit/a-test.ts', 'tests/unit/b-test.gts'] },
+    ]);
+    // A script mentioning mocha-junit-reporter is NOT a mocha test runner.
+    const reporterOnly = fixture({ pregate: null, baseFiles: { 'bun.lock': '# lock\n', 'package.json': JSON.stringify({ name: 'rep', scripts: { test: 'bun test --reporter mocha-junit-reporter' } }) + '\n', 'test/a.test.ts': 'export {};\n' } });
+    expect(detectRunner(ctxFor(reporterOnly), ['test/a.test.ts'])).toBe('bun test {files}');
+    const plain = fixture({ pregate: null, baseFiles: { 'package.json': JSON.stringify({ name: 'plain' }) + '\n', 'test/util.test.js': 'module.exports = 1;\n' } });
+    expect(detectRunner(ctxFor(plain), ['test/util.test.js'])).toBe('node --test {files}');
+    const setPlain = commandSet(plain.work, [], DEFAULT_CONFIG);
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '^8.1.0' } }) + '\n');
+    const setEmber = commandSet(plain.work, [], DEFAULT_CONFIG);
+    expect(setEmber).not.toBe(setPlain);
+    // Changing an unmanaged dep value from truthy to "" must invalidate trust (same truthiness rule as detectRunner/isUnmanagedJsPackage).
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '' } }) + '\n');
+    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmber);
+    // Padding root package.json past readRepoFile's 1 MiB cap must invalidate trust consistently with readPackageJson -> null.
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', devDependencies: { 'ember-qunit': '^8.1.0' } }) + ' '.repeat(1024 * 1024 + 32) + '\n');
+    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmber);
+    // Mutating scripts.test from string to array (same String() coercion) must invalidate trust consistently with isUnmanagedJsPackage.
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', scripts: { test: 'ember test' } }) + '\n');
+    const setEmberScript = commandSet(plain.work, [], DEFAULT_CONFIG);
+    write(plain.work, 'package.json', JSON.stringify({ name: 'plain', scripts: { test: ['ember test'] } }) + '\n');
+    expect(commandSet(plain.work, [], DEFAULT_CONFIG)).not.toBe(setEmberScript);
+  });
+
+  // Value: protects=end-to-end gstack-pregate --only lanes discovers Ember *-test.* tests when app code changes, runs them under
+  //   a declared runner, waives deleted .gjs tests cleanly, and returns PREGATE_INCOMPLETE (never PREGATE_LANE_FAILED) when a
+  //   classic Ember or Mocha repo has no declared runner; fails_when=Ember source edits hit PREGATE_NO_LANE or crash node --test;
+  //   why_new=full CLI lane proof; seam=none; no_claim=running real ember-cli binary
+  test('gstack-pregate --only lanes discovers Ember tests end-to-end, waives removed .gjs tests, and fails incomplete instead of crashing on unmanaged Ember/Mocha repos', () => {
+    const declared = fixture({
+      pregate: {
+        ...BASE_PREGATE,
+        runner: 'sh -c \'echo "1..1"; echo "ok 1 - $1"\' ember-suite {files}',
+        dependencies: { 'docs/**': [] },
+      },
+      baseFiles: {
+        'app/components/foo.js': 'export default function foo() { return 1; }\n',
+        'tests/integration/components/foo-test.js': "import foo from '../../../app/components/foo';\nexport { foo };\n",
+        'tests/unit/old-test.gjs': "import { module, test } from 'qunit';\nmodule('old', () => { test('x', () => {}); });\n",
+      },
+    });
+    commit(declared, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    declared.git('push', '-q', 'origin', 'HEAD:main');
+    declared.git('fetch', '-q', 'origin');
+    commit(declared, {
+      'app/components/foo.js': 'export default function foo() { return 2; }\n',
+      'tests/unit/old-test.gjs': null,
+    });
+    const ok = pregate(declared, ['--only', 'lanes', '--explain']);
+    expect(ok.status).toBe(EXIT.ok);
+    expect(ok.out).not.toContain('PREGATE_NO_LANE');
+    expect(ok.out).toContain('tests/integration/components/foo-test.js ← app/components/foo.js (import)');
+    expect(ok.out).toContain('removed (no lane owed): tests/unit/old-test.gjs');
+    expect(check(declared, 'lanes').status).toBe('pass');
+
+    // Classic Ember without declared runner -> discovers foo-test.js, exits incomplete (PREGATE_INCOMPLETE), NOT PREGATE_LANE_FAILED.
+    const classicEmber = fixture({
+      pregate: { ...BASE_PREGATE, runner: null, dependencies: { 'docs/**': [] } },
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'classic-ember', devDependencies: { 'ember-cli': '^5.12.0', 'ember-qunit': '^8.1.0' }, scripts: { test: 'ember test' } }) + '\n',
+        'app/components/foo.js': 'export default 1;\n',
+        'tests/integration/components/foo-test.js': "import foo from '../../../app/components/foo';\nimport { module } from 'qunit';\nmodule(String(foo));\n",
+      },
+    });
+    commit(classicEmber, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    classicEmber.git('push', '-q', 'origin', 'HEAD:main');
+    classicEmber.git('fetch', '-q', 'origin');
+    commit(classicEmber, { 'app/components/foo.js': 'export default 2;\n' });
+    const emberRes = pregate(classicEmber, ['--only', 'lanes', '--explain']);
+    expect(emberRes.out).not.toContain('PREGATE_NO_LANE');
+    expect(emberRes.out).not.toContain('PREGATE_LANE_FAILED');
+    expect(emberRes.out).toContain('tests/integration/components/foo-test.js ← app/components/foo.js (import)');
+    expect(check(classicEmber, 'lanes')).toMatchObject({ status: 'incomplete', code: 'PREGATE_INCOMPLETE' });
+
+    // Non-Ember Mocha repo using test/*-test.js without declared runner -> discovers calc-test.js, exits incomplete (not node --test crash).
+    const mochaRepo = fixture({
+      pregate: { ...BASE_PREGATE, runner: null, dependencies: { 'docs/**': [] } },
+      baseFiles: {
+        'package.json': JSON.stringify({ name: 'mocha-app', devDependencies: { mocha: '^10.7.0' }, scripts: { test: 'mocha' } }) + '\n',
+        'lib/calc.js': 'exports.add = (a, b) => a + b;\n',
+        'test/calc-test.js': "const { add } = require('../lib/calc');\ndescribe('calc', () => { it('adds', () => add(1, 2)); });\n",
+      },
+    });
+    commit(mochaRepo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    mochaRepo.git('push', '-q', 'origin', 'HEAD:main');
+    mochaRepo.git('fetch', '-q', 'origin');
+    commit(mochaRepo, { 'lib/calc.js': 'exports.add = (a, b) => b + a;\n' });
+    const mochaRes = pregate(mochaRepo, ['--only', 'lanes', '--explain']);
+    expect(mochaRes.out).not.toContain('PREGATE_NO_LANE');
+    expect(mochaRes.out).not.toContain('PREGATE_LANE_FAILED');
+    expect(mochaRes.out).toContain('test/calc-test.js ← lib/calc.js (import)');
+    expect(check(mochaRepo, 'lanes')).toMatchObject({ status: 'incomplete', code: 'PREGATE_INCOMPLETE' });
+  }, 60_000);
+});
+

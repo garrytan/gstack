@@ -56,8 +56,8 @@ export function generateGBrainContextLoad(_ctx: TemplateContext): string {
 **Skip this entire section if \`gbrain\` is not on PATH.**
 
 Extract 2-4 keywords from the user's request. Search the brain:
-\`gbrain search "<keywords>" --all-sources\`. Read the top 3 results with
-\`gbrain get "<slug>" --all-sources\`. Use that context to inform your analysis.
+\`gbrain search "<keywords>" --source __all__\`. Read the top 3 results with
+\`gbrain get "<slug>" --source __all__\`. Use that context to inform your analysis.
 
 If \`gbrain search\` returns no results or any non-zero exit, proceed
 without brain context. Full search/read protocol + examples:

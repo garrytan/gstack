@@ -56,15 +56,17 @@ const PYTEST = 'python3 -m pytest {files}';
 export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'>, files: readonly string[]): string | null {
   if (ctx.config.runner) return ctx.config.runner;
   const has = (f: string) => fs.existsSync(path.join(ctx.repoRoot, f));
-  let pkg: { devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> } = {};
-  try { pkg = JSON.parse(fs.readFileSync(path.join(ctx.repoRoot, 'package.json'), 'utf8')); } catch { /* no package.json */ }
-  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const pkg = readPackageJson(ctx.repoRoot, '');
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+  const unmanaged = isUnmanagedJsPackage(pkg);
   const jsts = files.every(f => /\.[cm]?[jt]sx?$/.test(f));
-  if (jsts && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
+  const vitestFiles = files.every(f => /\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f));
+  if (jsts && !unmanaged && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
   if (files.length && files.every(f => /\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? ''))) return 'node --test {files}';
-  if (jsts && deps.vitest) return 'npx vitest run {files}';
+  if (vitestFiles && deps.vitest) return 'npx vitest run {files}';
   if (jsts && deps.jest) return 'npx jest {files}';
   if (files.every(f => /\.py$/.test(f)) && files.length) return PYTEST;
+  if (unmanaged) return null;
   if (files.every(f => /\.[cm]?js$/.test(f)) && files.length) return 'node --test {files}';
   if (files.every(f => /\.[cm]?[jt]sx?$/.test(f)) && files.length && Bun.which('bun')) return 'bun test {files}';
   return null;
@@ -147,8 +149,39 @@ function cargoRunner(name: string, env: NodeJS.ProcessEnv): { runner: string } |
 }
 
 type PackageJson = { packageManager?: string; devDependencies?: Record<string, string>; dependencies?: Record<string, string>; scripts?: Record<string, string> };
-function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
-  try { return JSON.parse(readRepoFile(repoRoot, path.posix.join(dir, 'package.json')) ?? 'null'); } catch { return null; }
+export function readPackageJson(repoRoot: string, dir: string): PackageJson | null {
+  try {
+    const parsed = JSON.parse(readRepoFile(repoRoot, path.posix.join(dir, 'package.json')) ?? 'null');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as PackageJson : null;
+  } catch { return null; }
+}
+
+const UNMANAGED_JS_SCRIPT = /(?:^|[\s;&|(\/])(?:(?:npx|pnpm(?:\s+exec)?|yarn|bunx?)\s+)?(?:ember\s+(?:test|exam)|mocha)(?=$|[\s;&|)])/;
+/** Classic Ember or Mocha packages that declare neither vitest nor jest: pregate must leave their tests unclaimed rather than falling through to node --test or bun test. */
+export function isUnmanagedJsPackage(pkg: PackageJson | null): boolean {
+  if (!pkg) return false;
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  if (deps.vitest || deps.jest) return false;
+  const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
+  return Boolean(deps['ember-cli'] || deps['ember-qunit'] || deps['ember-mocha'] || deps.mocha) || UNMANAGED_JS_SCRIPT.test(script);
+}
+
+/** Whether `dir` sits inside an unmanaged Ember/Mocha package (walking past bare nested package.json files like `{"type":"module"}`, stopping at vitest/jest deps). */
+export function hasUnmanagedJsScope(repoRoot: string, dir: string, cache: Map<string, boolean>): boolean {
+  if (cache.has(dir)) return cache.get(dir)!;
+  let result = false;
+  for (let d = dir; ; d = path.posix.dirname(d)) {
+    const rel = d === '.' ? '' : d;
+    const pkg = readPackageJson(repoRoot, rel);
+    if (pkg) {
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      if (deps.vitest || deps.jest) break;
+      if (isUnmanagedJsPackage(pkg)) { result = true; break; }
+    }
+    if (rel === '') break;
+  }
+  cache.set(dir, result);
+  return result;
 }
 
 const LOCKFILES: Array<[string, string]> = [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun'], ['package-lock.json', 'npm'], ['npm-shrinkwrap.json', 'npm']];
@@ -173,12 +206,12 @@ function packageManager(repoRoot: string, dir: string): string {
  * neither, so its files stay with the root runner. `missing` names a package
  * manager that is not on PATH.
  */
-function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv): { runner: string } | { missing: string } | null {
+function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv, glimmer = false): { runner: string } | { missing: string } | null {
   const pkg = readPackageJson(repoRoot, dir);
   if (!pkg) return null;
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-  const script = pkg.scripts?.test ?? '';
-  const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : deps.jest || /\bjest\b/.test(script) ? 'jest' : null;
+  const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
+  const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : !glimmer && (deps.jest || /\bjest\b/.test(script)) ? 'jest' : null;
   if (!tool) return null;
   const pm = packageManager(repoRoot, dir);
   const bin = pm === 'npm' ? 'npx' : pm;
@@ -187,7 +220,7 @@ function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv): {
 }
 
 /** Whether a JS test is a node:test file: it loads `node:test` in a statement that starts a line (`import … from 'node:test'`, a bare import, or `require`) and loads neither vitest nor `@jest/globals`, whose runner owns it. Text that mentions a module mid-line, in a comment or in a template literal does not count. */
-function importsNodeTest(text: string): boolean {
+export function importsNodeTest(text: string): boolean {
   const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^\\`])*`/g, '');
   const loads = (mod: string) => new RegExp(`^[\\t ]*(?:import(?=[\\s{*'"])[^'"\`;]*?|(?:const|let|var)\\b[^=\\n]*=[\\t ]*require\\([\\t ]*)['"](?:${mod})['"]`, 'm').test(code);
   return loads('node:test') && !loads('vitest|@jest/globals');
@@ -200,9 +233,10 @@ export interface RunPlan { groups: RunGroup[]; unclaimed: string[]; missing: str
 
 /** The files a declared runner's test tool runs, by extension: JS/TS for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava and playwright; `.py` for pytest. A tool counts as a whole command word (`./node_modules/.bin/jest` does, `tests/node/run.sh` does not). Null for any other command (a dispatcher such as `node scripts/run-tests.js` may run any language), or one naming both kinds: it takes every file. */
 function declaredRunnerFiles(runner: string): RegExp | null {
-  const js = /(?:^|[\s;&|(])(?:\S*\/)?(?:vitest|jest|mocha|ava|playwright|bun\s+test|node\s+--test|deno\s+test)(?=$|[\s;&|)])/.test(runner);
+  const vitest = /(?:^|[\s;&|(])(?:\S*\/)?vitest(?=$|[\s;&|)])/.test(runner);
+  const js = vitest || /(?:^|[\s;&|(])(?:\S*\/)?(?:jest|mocha|ava|playwright|bun\s+test|node\s+--test|deno\s+test)(?=$|[\s;&|)])/.test(runner);
   const py = /(?:^|[\s;&|(])(?:\S*\/)?pytest(?=$|[\s;&|)])/.test(runner);
-  return js === py ? null : js ? /\.[cm]?[jt]sx?$/ : /\.py$/;
+  return js === py ? null : js ? (vitest ? /\.(?:[cm]?[jt]sx?|gjs|gts)$/ : /\.[cm]?[jt]sx?$/) : /\.py$/;
 }
 
 /**
@@ -235,6 +269,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
   const seenPackage = new Map<string, string | null>();
   let model: CargoModel | null = null;
   const pkgRunners = new Map<string, ReturnType<typeof packageRunner>>();
+  const unmanagedScope = new Map<string, boolean>();
   const rest: string[] = [];
   const nodeTests: string[] = [];
   const noPubspec: string[] = [];
@@ -253,14 +288,17 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
       cargo.get(key)!.files.push(under(cwd, f));
       continue;
     }
-    const pkg = /\.[cm]?[jt]sx?$/.test(f) ? nearestRoot(ctx.repoRoot, f, 'package.json', seenPackage) : null;
-    if (pkg !== null && playwrightSpec(ctx.repoRoot, f)) { add(playwright, pkg, under(pkg, f)); continue; }
+    const pkg = /\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f) ? nearestRoot(ctx.repoRoot, f, 'package.json', seenPackage) : null;
+    if (pkg !== null && /\.[cm]?[jt]sx?$/.test(f) && playwrightSpec(ctx.repoRoot, f)) { add(playwright, pkg, under(pkg, f)); continue; }
     if (/\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? '')) { nodeTests.push(f); continue; }
     if (pkg) {
-      if (!pkgRunners.has(pkg)) pkgRunners.set(pkg, packageRunner(ctx.repoRoot, pkg, ctx.env));
-      const r = pkgRunners.get(pkg);
+      const glimmer = /\.g[jt]s$/.test(f);
+      const pk = `${pkg}\0${glimmer ? 'g' : 'j'}`;
+      if (!pkgRunners.has(pk)) pkgRunners.set(pk, packageRunner(ctx.repoRoot, pkg, ctx.env, glimmer));
+      const r = pkgRunners.get(pk);
       if (r && 'missing' in r) { missing.add(r.missing); unclaimed.push(f); continue; }
-      if (r) { add(packages, pkg, under(pkg, f)); continue; }
+      if (r) { add(packages, pk, under(pkg, f)); continue; }
+      if (hasUnmanagedJsScope(ctx.repoRoot, pkg, unmanagedScope)) { unclaimed.push(f); continue; }
     }
     if (!f.endsWith('.dart')) { rest.push(f); continue; }
     const root = dartRoot(ctx.repoRoot, f, seen);
@@ -277,7 +315,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     if (r) missing.add(r.missing);
     unclaimed.push(...c.files.map(f => (c.cwd ? `${c.cwd}/${f}` : f)));
   }
-  const language = (f: string) => (/\.py$/.test(f) ? 'py' : /\.[cm]?js$/.test(f) ? 'js' : /\.[cm]?[jt]sx?$/.test(f) ? 'ts' : f);
+  const language = (f: string) => (/\.py$/.test(f) ? 'py' : /\.[cm]?js$/.test(f) ? 'js' : /\.[cm]?[jt]sx?$/.test(f) ? 'ts' : /\.g[jt]s$/.test(f) ? 'glimmer' : f);
   const parts = [...(!rest.length ? [] : detectRunner(ctx, rest) ? [rest] : Map.groupBy(rest, language).values()), ...(nodeTests.length ? [nodeTests] : [])];
   const byRunner = new Map<string, string[]>();
   for (const part of parts) {
@@ -288,7 +326,15 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     else unclaimed.push(...part);
   }
   for (const [runner, list] of byRunner) groups.push({ runner, cwd: '', files: list });
-  for (const [root, list] of [...packages].sort(([a], [b]) => a.localeCompare(b))) groups.push({ runner: (pkgRunners.get(root) as { runner: string }).runner, cwd: root, files: list });
+  const mergedPkg = new Map<string, { runner: string; cwd: string; files: string[] }>();
+  for (const [pk, list] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {
+    const cwd = pk.slice(0, pk.indexOf('\0'));
+    const runner = (pkgRunners.get(pk) as { runner: string }).runner;
+    const mk = `${cwd}\0${runner}`;
+    const cur = mergedPkg.get(mk);
+    if (cur) cur.files.push(...list); else mergedPkg.set(mk, { runner, cwd, files: [...list] });
+  }
+  for (const g of mergedPkg.values()) groups.push(g);
   for (const [root, list] of [...playwright].sort(([a], [b]) => a.localeCompare(b))) {
     const pm = packageManager(ctx.repoRoot, root);
     const bin = pm === 'npm' ? 'npx' : pm;

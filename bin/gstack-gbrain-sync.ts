@@ -365,7 +365,7 @@ function syncArtifactsSourceIfNeeded(
   const syncedHead = (row.local_path ? gitHeadOf(row.local_path) : null) ?? artifactsHead;
   const lastIndexed = readIndexedHeadMarker(markerPath);
   const retryPending =
-    lastIndexed !== null && (lastIndexed === "pending" || (artifactsHead !== null && lastIndexed !== artifactsHead));
+    lastIndexed !== null && (lastIndexed === "pending" || (syncedHead !== null && lastIndexed !== syncedHead));
   const drainPushed = status === "ok" || status === "held" || status === "collision";
   if (row.page_count !== 0 && !drainPushed && !retryPending) return { ok: true };
 

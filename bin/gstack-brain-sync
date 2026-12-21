@@ -1915,7 +1915,7 @@ sync_advanced_brain_worktree() {
     GSTACK_STATE_ROOT="$GSTACK_HOME" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
       "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
   else
-    DATABASE_URL="" GBRAIN_DATABASE_URL="" GSTACK_STATE_ROOT="$GSTACK_HOME" \
+    DATABASE_URL="" GSTACK_STATE_ROOT="$GSTACK_HOME" \
       bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" \
       "$SCRIPT_DIR/gstack-gbrain-sync.ts" --artifacts-sync-only --quiet 1>&2 || true
   fi

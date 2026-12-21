@@ -1,0 +1,2 @@
+### Added
+- `/retro` (`bin/gstack-retro-metrics`) and `bin/gstack-bug-mine concentrate` now classify plain-English bug-fix commits and surface recurring defect concentrations instead of high-churn docs or generated files, while preserving the historical all-commits `FIX_RATIO` denominator alongside `FIX_RATIO_CLASSIFIED`, explicit classification coverage, and fail-closed `ABSTAIN` on shallow, small, or unclassifiable history.
