@@ -1996,5 +1996,27 @@ describe('CLI post-clean scoped recheck, verified reuse, post-round-2 continuati
     });
     expect(pkgVer.ok).toBe(false);
     expect(pkgVer.reasons).toContain('newly_unexcluded_path');
+
+    // 6. Gate/full Pass 1 anchor (deleted file in Pass 1 -> recreated in Pass 2 so whole PR is light) MUST NOT certify NEXT: done via scopedReuseAnchor
+    const fxGate = makeRepo('feat/gate-pass1-anchor');
+    fxGate.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fxGate.dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(fxGate.dir, 'src', 'legacy.ts'), 'export const legacy = 1;\n');
+    fxGate.git(['add', 'src/legacy.ts']);
+    fxGate.git(['commit', '-qm', 'chore: add legacy']);
+    fxGate.git(['push', '-q', 'origin', 'main']);
+    fxGate.git(['checkout', '-q', '-B', 'feat/gate-pass1-anchor', 'main']);
+    fxGate.commitFile('src/formatter.ts', bigModule('export const keep = 1;'), 'feat: formatter');
+    fs.rmSync(path.join(fxGate.dir, 'src', 'legacy.ts'));
+    fxGate.git(['add', '-A']);
+    fxGate.git(['commit', '-qm', 'refactor: delete legacy (gate/full)']);
+    const g1 = { head: fxGate.git(['rev-parse', 'HEAD']), tree: fxGate.git(['rev-parse', 'HEAD^{tree}']) };
+    const g2 = fxGate.commitFile('src/legacy.ts', 'export const legacy = 1;\n', 'fix: restore legacy');
+    fxGate.seedReviewHistory([
+      { pass: 1, head: g1.head, tree: g1.tree, status: 'clean', voices: true },
+      { pass: 2, head: g2.head, tree: g2.tree, status: 'clean', roundKind: 'scoped', rangeBase: g1.head, diffBase: g1.head, voices: true },
+    ]);
+    const gateAnchorPlan = JSON.parse(fxGate.runPlan(['--base', 'main', '--gate-tagged', '0', '--json']).stdout);
+    expect(gateAnchorPlan.next.step).not.toBe('done');
   }, 90_000);
 });

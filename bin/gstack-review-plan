@@ -525,7 +525,8 @@ function main(): number {
         const narrowRangeCheck = narrowBaseEligible
           ? (() => {
               const gRange = runGateDiff(['--commit', own!, '--format', 'summary']);
-              const rangeTaggedPaths = gRange.status === 0
+              const rangeTaggedCount = tagCount(gRange.stdout, gRange.status);
+              const rangeTaggedPaths = gRange.status === 0 && rangeTaggedCount !== null
                 ? new Set((gRange.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }))
                 : null;
               return verifyNarrowRecheckRange({
@@ -538,7 +539,7 @@ function main(): number {
                 wholeClassInput,
                 stamps,
                 scope: rangeClassInput.scope,
-                gateTagged: rangeClassInput.gateTagged,
+                gateTagged: rangeTaggedCount === null ? null : rangeClassInput.gateTagged,
                 gateTaggedPaths: rangeTaggedPaths,
                 context: 'gstack-review-plan',
                 builtExec: has('--allow-repo-commands'),
@@ -778,8 +779,12 @@ function main(): number {
         .slice(anchorIdx + 1, scopedRecIdx)
         .filter(r => !isStandaloneVoiceRow(r) && !r.read_only && !r.fix_range && (r.status === 'clean' || r.status === 'issues_found' || r.status === 'stopped'))
         .every(r => !r.unlocated_blocking && !hasUnhealthyVoiceAt(r.head, r.tree) && isVerifiedResolvedRound(root, process.env, branchSummary.branch, headLower, r, summaryGateIds));
-      const manifestCheck = candidateAnchor
-        ? readVerifiedScopedReuseManifest(verifiedReuse.record, candidateAnchor.head, verifiedReuse.head, verifiedReuse.tree)
+      const expectedBaseName = ref.replace(/^origin\//, '');
+      const manifestCheck = candidateAnchor && candidateAnchor.merge_base
+        ? readVerifiedScopedReuseManifest(
+            verifiedReuse.record, candidateAnchor.head, verifiedReuse.head, verifiedReuse.tree,
+            expectedBaseName, candidateAnchor.merge_base,
+          )
         : { ok: false };
       let scopedReuseOk = false;
       if (candidateAnchor && postAnchorRoundsOk && manifestCheck.ok && candidateAnchor.merge_base) {
@@ -791,11 +796,20 @@ function main(): number {
             ? new Set(stampPathsSince(root, ref, candidateAnchor.head, scopedOwn, verifiedReuse.head))
             : new Set<string>();
           const anchorInfo = inspectPriorReviewPoint(anchorMb, candidateAnchor.head, scopedStamps, candidateAnchor.base_sha);
-          if (!anchorInfo.escalated && anchorInfo.policyRef) {
+          const anchorPriorOk = Boolean(
+            !anchorInfo.escalated
+            && anchorInfo.policyRef
+            && anchorInfo.priorCommit && !anchorInfo.priorCommit.errors.length
+            && anchorInfo.priorDepth && anchorInfo.priorDepth.errors.length === 0
+            && anchorInfo.priorDepth.class !== 'gate'
+            && anchorInfo.priorDepth.risk.length === 0
+            && anchorInfo.priorDepth.depth !== 'full',
+          );
+          if (anchorPriorOk) {
             const anchorPriorPaths = new Set((git(['diff', '--name-only', '-z', anchorMb, candidateAnchor.head]) ?? '').split('\0').filter(Boolean));
             const gScoped = runGateDiff(['--commit', scopedOwn, '--format', 'summary']);
             const scopedTaggedCount = tagCount(gScoped.stdout, gScoped.status);
-            const scopedTaggedPaths = gScoped.status === 0
+            const scopedTaggedPaths = gScoped.status === 0 && scopedTaggedCount !== null
               ? new Set((gScoped.stdout ?? '').split('\n').slice(1).flatMap(l => { try { const h = JSON.parse(l) as { path?: string; tags?: unknown[] }; return h.path && h.tags?.length ? [h.path] : []; } catch { return []; } }))
               : null;
             const rangeCheck = verifyNarrowRecheckRange({

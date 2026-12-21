@@ -32,6 +32,7 @@ import {
   loadJsTsTexts,
   readVerifiedScopedReuseManifest,
   verifyNarrowRecheckManifest,
+  verifyNarrowRecheckRange,
   type NarrowRecheckManifestShape,
 } from '../lib/gate-review-dead-removal';
 import {
@@ -456,6 +457,76 @@ describe('AST-backed scoped deletion guard (ESM, TS, TSX, CJS, sensitive, non-JS
     expect(paramExportMut.allowScoped).toBe(false);
     expect(paramExportMut.reasons[0]).toContain('cjs:beta');
 
+    const tsExportEq = evaluateScopedDeletionGuard({
+      paths: ['src/ts-eq.ts'],
+      removed: { 'src/ts-eq.ts': ['b: 2'] },
+      added: { 'src/ts-eq.ts': [] },
+      beforeText: { 'src/ts-eq.ts': 'export = { a: 1, b: 2 };\n' },
+      afterText: { 'src/ts-eq.ts': 'export = { a: 1 };\n' },
+    });
+    expect(tsExportEq.allowScoped).toBe(false);
+    expect(tsExportEq.reasons[0]).toContain('cjs:b');
+
+    const typeNsDrop = evaluateScopedDeletionGuard({
+      paths: ['src/ns-type.ts'],
+      removed: { 'src/ns-type.ts': ['export * as ns from "./x";'] },
+      added: { 'src/ns-type.ts': ['export type * as ns from "./x";'] },
+      beforeText: { 'src/ns-type.ts': 'export * as ns from "./x";\n' },
+      afterText: { 'src/ns-type.ts': 'export type * as ns from "./x";\n' },
+    });
+    expect(typeNsDrop.allowScoped).toBe(false);
+    expect(typeNsDrop.reasons[0]).toContain('val:*as:ns');
+
+    const selfExtendSpread = evaluateScopedDeletionGuard({
+      paths: ['src/self-ext.js'],
+      removed: { 'src/self-ext.js': ['exports.b = 2;'] },
+      added: { 'src/self-ext.js': [] },
+      beforeText: { 'src/self-ext.js': 'exports.a = 1;\nexports.b = 2;\nmodule.exports = { ...exports, c: 3 };\n' },
+      afterText: { 'src/self-ext.js': 'exports.a = 1;\nmodule.exports = { ...exports, c: 3 };\n' },
+    });
+    expect(selfExtendSpread.allowScoped).toBe(false);
+    expect(selfExtendSpread.reasons[0]).toContain('cjs:b');
+
+    const selfExtendAssign = evaluateScopedDeletionGuard({
+      paths: ['src/self-assign.js'],
+      removed: { 'src/self-assign.js': ['exports.b = 2;'] },
+      added: { 'src/self-assign.js': [] },
+      beforeText: { 'src/self-assign.js': 'exports.a = 1;\nexports.b = 2;\nmodule.exports = Object.assign(module.exports, { c: 3 });\n' },
+      afterText: { 'src/self-assign.js': 'exports.a = 1;\nmodule.exports = Object.assign(module.exports, { c: 3 });\n' },
+    });
+    expect(selfExtendAssign.allowScoped).toBe(false);
+    expect(selfExtendAssign.reasons[0]).toContain('cjs:b');
+
+    const exportsAlias = evaluateScopedDeletionGuard({
+      paths: ['src/exp-alias.js'],
+      removed: { 'src/exp-alias.js': ['e.bar = 2;'] },
+      added: { 'src/exp-alias.js': [] },
+      beforeText: { 'src/exp-alias.js': 'const e = exports;\ne.foo = 1;\ne.bar = 2;\n' },
+      afterText: { 'src/exp-alias.js': 'const e = exports;\ne.foo = 1;\n' },
+    });
+    expect(exportsAlias.allowScoped).toBe(false);
+    expect(exportsAlias.reasons[0]).toContain('cjs:bar');
+
+    const nsNested = evaluateScopedDeletionGuard({
+      paths: ['src/ns-nested.ts'],
+      removed: { 'src/ns-nested.ts': ['export const b = 2;'] },
+      added: { 'src/ns-nested.ts': [] },
+      beforeText: { 'src/ns-nested.ts': 'export namespace Outer { export const a = 1; export const b = 2; }\nexport import Alias = Outer.a;\n' },
+      afterText: { 'src/ns-nested.ts': 'export namespace Outer { export const a = 1; }\nexport import Alias = Outer.a;\n' },
+    });
+    expect(nsNested.allowScoped).toBe(false);
+    expect(nsNested.reasons[0]).toContain('val:Outer.b');
+
+    const tsImportEqDrop = evaluateScopedDeletionGuard({
+      paths: ['src/ts-imp.ts'],
+      removed: { 'src/ts-imp.ts': ['export import Alias = Outer.a;'] },
+      added: { 'src/ts-imp.ts': [] },
+      beforeText: { 'src/ts-imp.ts': 'namespace Outer { export const a = 1; }\nexport import Alias = Outer.a;\n' },
+      afterText: { 'src/ts-imp.ts': 'namespace Outer { export const a = 1; }\n' },
+    });
+    expect(tsImportEqDrop.allowScoped).toBe(false);
+    expect(tsImportEqDrop.reasons[0]).toContain('val:Alias');
+
     const parseFail = evaluateScopedDeletionGuard({
       paths: ['src/broken.ts'],
       removed: { 'src/broken.ts': ['x'] },
@@ -638,8 +709,95 @@ describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and
     const mfDir = path.join(fx.workDir, 'mf-check');
     fs.mkdirSync(mfDir, { recursive: true });
     fs.writeFileSync(path.join(mfDir, 'pass-manifest.json'), JSON.stringify(fx.makeManifest(d1.head, d2.head)));
-    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d1.head, d2.head, d2.tree).ok).toBe(true);
-    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d2.head, d2.head, d2.tree).reason).toBe('range_base_mismatch');
+    const baseMb = fx.git(['rev-parse', 'origin/main']);
+    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d1.head, d2.head, d2.tree, 'main', baseMb).ok).toBe(true);
+    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d2.head, d2.head, d2.tree, 'main', baseMb).reason).toBe('range_base_mismatch');
+    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d1.head, d2.head, d2.tree, 'wrong-base', baseMb).reason).toBe('base_mismatch');
+    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d1.head, d2.head, d2.tree, 'main', '0'.repeat(40)).reason).toBe('merge_base_mismatch');
+
+    // Omitted diff_base on outside-voice falls back to rangeBase (!= merge_base) and must fail closed in both readVerifiedScopedReuseManifest and validateManifestBindings
+    const badVoiceDir = path.join(fx.workDir, 'mf-bad-voice');
+    fs.mkdirSync(badVoiceDir, { recursive: true });
+    const badVoiceMf = fx.makeManifest(d1.head, d2.head, { readers: [{ reader: 'outside-voice', role: 'outside-voice', stage: 'voices' }] });
+    fs.writeFileSync(path.join(badVoiceDir, 'pass-manifest.json'), JSON.stringify(badVoiceMf));
+    expect(readVerifiedScopedReuseManifest({ out: badVoiceDir }, d1.head, d2.head, d2.tree, 'main', baseMb).reason).toBe('reader_diff_base_mismatch');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: d2.head, base: 'main', env: fx.env, manifest: badVoiceMf }).reasons).toContain('reader_diff_base_mismatch');
+
+    // Symlinked pass-manifest.json fails closed
+    const symDir = path.join(fx.workDir, 'mf-sym');
+    fs.mkdirSync(symDir, { recursive: true });
+    fs.symlinkSync(path.join(mfDir, 'pass-manifest.json'), path.join(symDir, 'pass-manifest.json'));
+    expect(readVerifiedScopedReuseManifest({ out: symDir }, d1.head, d2.head, d2.tree, 'main', baseMb).reason).toBe('symlinked_scoped_manifest');
+  }, 60_000);
+
+  test('verifyNarrowRecheckRange hydrates kept deferred pure deletes and enforces wholeClassInput.excluded', () => {
+    const fx = makeRepo('feat/deferred-hydration');
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['assets/**', 'scripts/**'],
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: add exclude policy']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    const baseSha = fx.git(['rev-parse', 'origin/main']);
+    fx.git(['checkout', '-q', '-B', 'feat/deferred-hydration', 'main']);
+
+    fx.commitFile('assets/out.json', '{"v":1}\n', 'chore: add asset');
+    const h1 = fx.commitFile('scripts/worker.py', 'def keep():\n    return 1\n\ndef drop():\n    return 2\n', 'feat: add worker');
+    const h2 = fx.commitFile('scripts/worker.py', 'def keep():\n    return 1\n', 'refactor: drop python fn');
+
+    // deferExcludedDeletes=true leaves removed[] empty and blocks[p]=[] until hydrateRemoved runs with anchorPolicy.excluded
+    const deferredCommit = collectCommit(fx.dir, h1.head, h2.head, { deferExcludedDeletes: true });
+    expect(deferredCommit.deferredRemoved).toContain('scripts/worker.py');
+    const wholeCommit = collectCommit(fx.dir, baseSha, h2.head);
+    const rangeRes = verifyNarrowRecheckRange({
+      root: fx.dir, policyRef: baseSha, ref: 'main', rangeBase: h1.head, rangeHead: h2.head,
+      priorPaths: new Set(['scripts/worker.py', 'assets/out.json']),
+      wholeClassInput: { ...wholeCommit, scope: { SCOPE_BACKEND: 'true' }, gateTagged: 0 },
+      stamps: new Set(), scope: { SCOPE_BACKEND: 'true' }, gateTagged: 0, gateTaggedPaths: new Set(),
+      context: 'test', commit: deferredCommit,
+    });
+    expect(rangeRes.ok).toBe(false);
+    expect(rangeRes.reasons).toContain('non_js_ts_pure_delete: scripts/worker.py');
+
+    // wholeClassInput.excluded path fails closed even when not excluded on the narrow range
+    const h3 = fx.commitFile('assets/out.json', '{"v":2}\n', 'chore: update asset');
+    const c3 = collectCommit(fx.dir, h2.head, h3.head);
+    const wholeExclRes = verifyNarrowRecheckRange({
+      root: fx.dir, policyRef: baseSha, ref: 'main', rangeBase: h2.head, rangeHead: h3.head,
+      priorPaths: new Set(['scripts/worker.py', 'assets/out.json']),
+      wholeClassInput: { ...wholeCommit, scope: { SCOPE_BACKEND: 'true' }, gateTagged: 0, excluded: new Set(['assets/out.json']) },
+      stamps: new Set(), scope: { SCOPE_DOCS: 'true' }, gateTagged: 0, gateTaggedPaths: new Set(),
+      context: 'test', commit: c3,
+    });
+    expect(wholeExclRes.ok).toBe(false);
+    expect(wholeExclRes.reasons).toContain('narrow_excluded_path');
+  }, 60_000);
+
+  test('verifyNarrowRecheckManifest rejects money-targeted data files and fails closed on gate-diff failure', () => {
+    const fx = makeRepo('feat/targeted-money');
+    fx.commitFile('src/app.ts', bigModule('export const ok = 1;'), 'feat: app');
+    const h1 = fx.commitFile('data/billing.json', '{"spend_cap": 500}\n', 'feat: add billing config');
+    const h2 = fx.commitFile('src/app.ts', bigModule('export const ok = 1; // tweak'), 'fix: tiny comment');
+    const moneyVer = verifyNarrowRecheckManifest({ workdir: fx.dir, head: h2.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, h2.head) });
+    expect(moneyVer.ok).toBe(false);
+    expect(moneyVer.reasons).toContain('whole_or_prior_targeted_risk');
+
+    // Broken gate-diff fails closed even on a clean non-money PR
+    const fx2 = makeRepo('feat/gate-diff-fail');
+    const g1 = fx2.commitFile('src/ok.ts', bigModule('export const x = 1;'), 'feat: ok');
+    const g2 = fx2.commitFile('src/ok.ts', bigModule('export const x = 1; // note'), 'fix: note');
+    const emptyBin = path.join(fx2.workDir, 'empty-bin');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    const failGate = verifyNarrowRecheckManifest({
+      workdir: fx2.dir, head: g2.head, base: 'main',
+      env: { ...fx2.env, PATH: emptyBin },
+      manifest: fx2.makeManifest(g1.head, g2.head),
+    });
+    expect(failGate.ok).toBe(false);
+    expect(failGate.reasons).toContain('gate_scan_unavailable');
   }, 60_000);
 });
 

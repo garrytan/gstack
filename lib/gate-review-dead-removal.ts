@@ -24,6 +24,7 @@ import { parseRegistry } from './regen';
 import { runDiffScope } from './diff-scope';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { matchRisk } from './review-risk';
+import { targetedClasses } from './review-targeted';
 
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const JS_TS_PATH_RE = /\.(?:[cm]?[jt]sx?)$/i;
@@ -236,8 +237,14 @@ const SCOPE_NODE_TYPES = new Set([
   'CatchClause', 'ForStatement', 'ForInStatement', 'ForOfStatement',
 ]);
 
-function recordSpreadTarget(arg: AstNode | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap): void {
+function recordSpreadTarget(
+  arg: AstNode | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap, prevExports?: ReadonlySet<string>,
+): void {
   const expr = unwrapExpr(arg);
+  if (prevExports && isExportsRootNode(expr)) {
+    for (const k of prevExports) target.add(k);
+    return;
+  }
   const binding = expr?.type === 'Identifier' && typeof expr.name === 'string' ? localObjects.get(expr.name) : undefined;
   if (binding) {
     for (const k of binding.props) target.add(k);
@@ -246,9 +253,15 @@ function recordSpreadTarget(arg: AstNode | undefined, code: string, target: Set<
   target.add(`cjs:dyn:spread:${normSlice(code, arg)}`);
 }
 
-function collectObjectKeys(node: AstNode | null | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap): boolean {
+function collectObjectKeys(
+  node: AstNode | null | undefined, code: string, target: Set<string>, localObjects: LocalObjectMap, prevExports?: ReadonlySet<string>,
+): boolean {
   const cur = unwrapExpr(node);
   if (!cur) return false;
+  if (prevExports && isExportsRootNode(cur)) {
+    for (const k of prevExports) target.add(k);
+    return true;
+  }
   if (cur.type === 'Identifier' && typeof cur.name === 'string') {
     const binding = localObjects.get(cur.name);
     if (!binding) return false;
@@ -258,14 +271,14 @@ function collectObjectKeys(node: AstNode | null | undefined, code: string, targe
   const assignArgs = isObjectStaticCall(cur, ['assign']);
   if (assignArgs) {
     for (const arg of assignArgs) {
-      if (arg.type === 'SpreadElement') recordSpreadTarget(arg.argument as AstNode | undefined, code, target, localObjects);
-      else if (!collectObjectKeys(arg, code, target, localObjects)) target.add(`cjs:dyn:arg:${normSlice(code, arg)}`);
+      if (arg.type === 'SpreadElement') recordSpreadTarget(arg.argument as AstNode | undefined, code, target, localObjects, prevExports);
+      else if (!collectObjectKeys(arg, code, target, localObjects, prevExports)) target.add(`cjs:dyn:arg:${normSlice(code, arg)}`);
     }
     return true;
   }
   if (cur.type === 'ObjectExpression') {
     for (const prop of (cur.properties as AstNode[] | undefined) ?? []) {
-      if (prop.type === 'SpreadElement') recordSpreadTarget(prop.argument as AstNode | undefined, code, target, localObjects);
+      if (prop.type === 'SpreadElement') recordSpreadTarget(prop.argument as AstNode | undefined, code, target, localObjects, prevExports);
       else {
         const key = staticPropKey(prop.key as AstNode | undefined, Boolean(prop.computed));
         target.add(key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, prop.key as AstNode | undefined)}`);
@@ -279,13 +292,14 @@ function collectObjectKeys(node: AstNode | null | undefined, code: string, targe
 function extractCjsObjectProps(
   node: AstNode | null | undefined, code: string, target: Set<string>,
   allowDefaultFallback: boolean, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
+  prevExports?: ReadonlySet<string>,
 ): void {
   let cur = unwrapExpr(node);
   while (cur?.type === 'AssignmentExpression' && cur.operator === '=' && isExportsRootNode(cur.left as AstNode | undefined)) {
     cur = unwrapExpr(cur.right as AstNode | undefined);
   }
   if (!cur) return;
-  if (allowDefaultFallback && cur.type === 'Identifier' && typeof cur.name === 'string') {
+  if (allowDefaultFallback && cur.type === 'Identifier' && typeof cur.name === 'string' && !isExportsRootNode(cur)) {
     let binding = localObjects.get(cur.name);
     if (!binding) {
       binding = { props: new Set(), resolved: false };
@@ -294,82 +308,119 @@ function extractCjsObjectProps(
     exportedBindings.add(binding);
   }
   const beforeSize = target.size;
-  if (collectObjectKeys(cur, code, target, localObjects)) {
+  if (collectObjectKeys(cur, code, target, localObjects, prevExports)) {
     if (allowDefaultFallback && target.size === beforeSize) target.add('cjs:default');
     return;
   }
   target.add(allowDefaultFallback ? 'cjs:default' : `cjs:dyn:arg:${normSlice(code, cur)}`);
 }
 
-function collectEsmTopLevel(stmt: AstNode, exportsSet: Set<string>): void {
-  if (stmt.type === 'ExportDefaultDeclaration') {
+function collectEsmTopLevel(stmt: AstNode, exportsSet: Set<string>, nsPrefix = ''): void {
+  const qual = (kind: string, name: string) => exportsSet.add(`${kind}:${nsPrefix}${name}`);
+  if (!nsPrefix && stmt.type === 'ExportDefaultDeclaration') {
     exportsSet.add(`${stmt.exportKind === 'type' ? 'type' : 'val'}:default`);
     return;
   }
-  if (stmt.type === 'ExportAllDeclaration') {
+  if (!nsPrefix && stmt.type === 'ExportAllDeclaration') {
     exportsSet.add(`${stmt.exportKind === 'type' ? 'type' : 'val'}:*:${(stmt.source as { value?: string } | undefined)?.value ?? ''}`);
     return;
   }
-  if (stmt.type === 'TSExportAssignment') { exportsSet.add('cjs:export='); return; }
+  if (!nsPrefix && stmt.type === 'TSExportAssignment') { exportsSet.add('cjs:export='); return; }
+  if (stmt.type === 'TSImportEqualsDeclaration' && stmt.isExport) {
+    const id = stmt.id as { name?: string } | undefined;
+    if (id?.name) qual('val', id.name);
+    return;
+  }
   if (stmt.type !== 'ExportNamedDeclaration') return;
   const declKind = stmt.exportKind === 'type' ? 'type' : 'val';
   const decl = stmt.declaration as AstNode | undefined;
   if (decl) {
     const id = decl.id as { name?: string; value?: string } | undefined;
-    if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration' || decl.type === 'TSDeclareFunction' || decl.type === 'TSEnumDeclaration') {
-      if (id?.name) exportsSet.add(`val:${id.name}`);
+    if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration' || decl.type === 'TSDeclareFunction' || decl.type === 'TSEnumDeclaration' || decl.type === 'TSImportEqualsDeclaration') {
+      if (id?.name) qual('val', id.name);
     } else if (decl.type === 'TSInterfaceDeclaration' || decl.type === 'TSTypeAliasDeclaration') {
-      if (id?.name) exportsSet.add(`type:${id.name}`);
+      if (id?.name) qual('type', id.name);
     } else if (decl.type === 'TSModuleDeclaration') {
-      if (id?.name ?? id?.value) exportsSet.add(`${declKind}:${id?.name ?? id?.value}`);
+      const nsName = id?.name ?? id?.value;
+      if (nsName) {
+        qual(declKind, nsName);
+        let body = decl.body as AstNode | undefined;
+        let subPrefix = `${nsPrefix}${nsName}.`;
+        while (body?.type === 'TSModuleDeclaration') {
+          const innerId = body.id as { name?: string; value?: string } | undefined;
+          const innerName = innerId?.name ?? innerId?.value;
+          if (!innerName) break;
+          exportsSet.add(`${declKind}:${subPrefix}${innerName}`);
+          subPrefix += `${innerName}.`;
+          body = body.body as AstNode | undefined;
+        }
+        if (body?.type === 'TSModuleBlock') {
+          for (const inner of (body.body as AstNode[] | undefined) ?? []) collectEsmTopLevel(inner, exportsSet, subPrefix);
+        }
+      }
     } else if (decl.type === 'VariableDeclaration') {
       for (const d of (decl.declarations as AstNode[] | undefined) ?? []) {
         const names: string[] = [];
         collectPatternNames(d.id as AstNode | undefined, names);
-        for (const n of names) exportsSet.add(`${declKind}:${n}`);
+        for (const n of names) qual(declKind, n);
       }
     }
   }
   for (const spec of (stmt.specifiers as AstNode[] | undefined) ?? []) {
     if (spec.type === 'ExportNamespaceSpecifier') {
       const name = (spec.exported as { name?: string } | undefined)?.name;
-      if (name) exportsSet.add(`val:*as:${name}`);
+      if (name) qual(declKind, `*as:${name}`);
     } else if (spec.type === 'ExportDefaultSpecifier') {
-      exportsSet.add('val:default');
+      qual('val', 'default');
     } else if (spec.type === 'ExportSpecifier') {
       const kind = (declKind === 'type' || spec.exportKind === 'type') ? 'type' : 'val';
       const exp = spec.exported as { name?: string; value?: string } | undefined;
       const name = exp?.name ?? exp?.value;
-      if (name) exportsSet.add(`${kind}:${name}`);
+      if (name) qual(kind, name);
     }
   }
 }
 
 function collectObjectMutationArgs(
   method: string | undefined, objArgs: readonly AstNode[], code: string,
-  target: Set<string>, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>, strictFallback: boolean,
+  target: Set<string>, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
+  strictFallback: boolean, prevExports?: ReadonlySet<string>,
 ): void {
   if (method === 'assign') {
     for (let i = 1; i < objArgs.length; i++) {
       const arg = objArgs[i]!;
-      if (arg.type === 'SpreadElement') recordSpreadTarget(arg.argument as AstNode | undefined, code, target, localObjects);
-      else if (strictFallback) extractCjsObjectProps(arg, code, target, false, localObjects, exportedBindings);
-      else collectObjectKeys(arg, code, target, localObjects);
+      if (arg.type === 'SpreadElement') recordSpreadTarget(arg.argument as AstNode | undefined, code, target, localObjects, prevExports);
+      else if (strictFallback) extractCjsObjectProps(arg, code, target, false, localObjects, exportedBindings, prevExports);
+      else collectObjectKeys(arg, code, target, localObjects, prevExports);
     }
   } else if (method === 'defineProperty') {
     const key = staticPropKey(objArgs[1], true);
     target.add(key !== null ? `cjs:${key}` : `cjs:dyn:key:${normSlice(code, objArgs[1])}`);
   } else if (method === 'defineProperties') {
-    if (strictFallback) extractCjsObjectProps(objArgs[1], code, target, false, localObjects, exportedBindings);
-    else collectObjectKeys(objArgs[1], code, target, localObjects);
+    if (strictFallback) extractCjsObjectProps(objArgs[1], code, target, false, localObjects, exportedBindings, prevExports);
+    else collectObjectKeys(objArgs[1], code, target, localObjects, prevExports);
   }
 }
 
 function recordLocalObjectUpdate(
   node: AstNode, code: string, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
+  liveExportsRef: { current: LocalObjectBinding },
 ): void {
   const bind = (name: string, expr: AstNode | undefined) => {
     const unwrapped = unwrapExpr(expr);
+    if (isExportsRootNode(unwrapped)) {
+      localObjects.set(name, liveExportsRef.current);
+      exportedBindings.add(liveExportsRef.current);
+      return;
+    }
+    if (unwrapped?.type === 'AssignmentExpression' && unwrapped.operator === '=' && isExportsRootNode(unwrapped.left as AstNode | undefined)) {
+      const props = new Set<string>();
+      const resolved = collectObjectKeys(unwrapped.right as AstNode | undefined, code, props, localObjects);
+      const b: LocalObjectBinding = { props, resolved };
+      localObjects.set(name, b);
+      exportedBindings.add(b);
+      return;
+    }
     if (unwrapped?.type === 'Identifier' && typeof unwrapped.name === 'string' && localObjects.has(unwrapped.name)) {
       localObjects.set(name, localObjects.get(unwrapped.name)!);
       return;
@@ -427,12 +478,19 @@ function recordLocalObjectUpdate(
 function recordCjsNode(
   node: AstNode, code: string, target: Set<string>, isDirectTopLevelStmt: boolean,
   localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>,
+  liveExportsRef: { current: LocalObjectBinding },
 ): void {
   if (node.type === 'AssignmentExpression' && node.operator === '=') {
     const left = node.left as AstNode | undefined;
     if (isModuleExportsNode(left)) {
-      if (isDirectTopLevelStmt) { target.clear(); exportedBindings.clear(); }
-      extractCjsObjectProps(node.right as AstNode | undefined, code, target, true, localObjects, exportedBindings);
+      const prevExports = new Set<string>(target);
+      for (const b of exportedBindings) for (const k of b.props) prevExports.add(k);
+      if (isDirectTopLevelStmt) {
+        target.clear();
+        exportedBindings.clear();
+        liveExportsRef.current = { props: new Set(), resolved: false };
+      }
+      extractCjsObjectProps(node.right as AstNode | undefined, code, target, true, localObjects, exportedBindings, prevExports);
       return;
     }
     if (left?.type === 'MemberExpression' && isExportsRootNode(left.object as AstNode | undefined)) {
@@ -443,15 +501,18 @@ function recordCjsNode(
   }
   const objArgs = isObjectStaticCall(node, ['assign', 'defineProperty', 'defineProperties']);
   if (objArgs && objArgs.length >= 2 && isExportsRootNode(objArgs[0])) {
-    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, target, localObjects, exportedBindings, true);
+    const prevExports = new Set<string>(target);
+    for (const b of exportedBindings) for (const k of b.props) prevExports.add(k);
+    collectObjectMutationArgs(((node.callee as AstNode).property as { name?: string }).name, objArgs, code, target, localObjects, exportedBindings, true, prevExports);
   }
 }
 
 function walkCjsSubtree(
-  node: unknown, code: string, target: Set<string>, localObjects: LocalObjectMap, exportedBindings: Set<LocalObjectBinding>, depth = 0,
+  node: unknown, code: string, target: Set<string>, localObjects: LocalObjectMap,
+  exportedBindings: Set<LocalObjectBinding>, liveExportsRef: { current: LocalObjectBinding }, depth = 0,
 ): void {
   if (!node || typeof node !== 'object' || depth > 256) return;
-  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, depth + 1); return; }
+  if (Array.isArray(node)) { for (const item of node) walkCjsSubtree(item, code, target, localObjects, exportedBindings, liveExportsRef, depth + 1); return; }
   const ast = node as AstNode;
   if (typeof ast.type !== 'string') return;
   const scopeObjs = SCOPE_NODE_TYPES.has(ast.type) ? new Map(localObjects) : localObjects;
@@ -468,12 +529,12 @@ function walkCjsSubtree(
     for (const p of (ast.params as AstNode[] | undefined) ?? []) collectPatternNames(p, paramNames);
     for (const pn of paramNames) scopeObjs.set(pn, { props: new Set(), resolved: false });
   } else {
-    recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings);
+    recordLocalObjectUpdate(ast, code, scopeObjs, exportedBindings, liveExportsRef);
   }
-  recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings);
+  recordCjsNode(ast, code, target, false, scopeObjs, exportedBindings, liveExportsRef);
   for (const [k, v] of Object.entries(ast)) {
     if (k === 'loc' || k === 'start' || k === 'end' || k === 'leadingComments' || k === 'trailingComments' || k === 'innerComments') continue;
-    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, depth + 1);
+    if (v && typeof v === 'object') walkCjsSubtree(v, code, target, scopeObjs, exportedBindings, liveExportsRef, depth + 1);
   }
 }
 
@@ -486,25 +547,30 @@ export function extractJsTsExports(filePath: string, code: string): { ok: true; 
   const localObjects: LocalObjectMap = new Map();
   const topExportedBindings = new Set<LocalObjectBinding>();
   const nestedExportedBindings = new Set<LocalObjectBinding>();
+  const liveExportsRef = { current: { props: new Set<string>(), resolved: false } as LocalObjectBinding };
   const body = (parsed.program.body as AstNode[] | undefined) ?? [];
   for (const stmt of body) {
-    recordLocalObjectUpdate(stmt, code, localObjects, topExportedBindings);
+    recordLocalObjectUpdate(stmt, code, localObjects, topExportedBindings, liveExportsRef);
     collectEsmTopLevel(stmt, exportsSet);
+    if (stmt.type === 'TSExportAssignment') {
+      extractCjsObjectProps(stmt.expression as AstNode | undefined, code, topLevelCjs, true, localObjects, topExportedBindings);
+      continue;
+    }
     if (stmt.type === 'ExpressionStatement') {
       const expr = stmt.expression as AstNode | undefined;
       if (expr && (expr.type === 'AssignmentExpression' || expr.type === 'CallExpression')) {
-        recordLocalObjectUpdate(expr, code, localObjects, topExportedBindings);
-        recordCjsNode(expr, code, topLevelCjs, true, localObjects, topExportedBindings);
+        recordLocalObjectUpdate(expr, code, localObjects, topExportedBindings, liveExportsRef);
+        recordCjsNode(expr, code, topLevelCjs, true, localObjects, topExportedBindings, liveExportsRef);
         if (expr.type === 'AssignmentExpression' && !isModuleExportsNode(expr.left as AstNode | undefined)) {
-          walkCjsSubtree(expr.right, code, nestedCjs, localObjects, nestedExportedBindings, 1);
+          walkCjsSubtree(expr.right, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
         } else if (expr.type === 'CallExpression') {
-          walkCjsSubtree(expr.callee, code, nestedCjs, localObjects, nestedExportedBindings, 1);
-          for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, nestedCjs, localObjects, nestedExportedBindings, 1);
+          walkCjsSubtree(expr.callee, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
+          for (const a of (expr.arguments as AstNode[] | undefined) ?? []) walkCjsSubtree(a, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
         }
         continue;
       }
     }
-    walkCjsSubtree(stmt, code, nestedCjs, localObjects, nestedExportedBindings, 1);
+    walkCjsSubtree(stmt, code, nestedCjs, localObjects, nestedExportedBindings, liveExportsRef, 1);
   }
   for (const k of topLevelCjs) exportsSet.add(k);
   for (const k of nestedCjs) exportsSet.add(k);
@@ -526,7 +592,7 @@ function hasPureDeletionHunk(
   removed?: Readonly<Record<string, readonly string[]>>,
 ): boolean {
   const fileBlocks = blocks?.[filePath];
-  if (fileBlocks !== undefined) return fileBlocks.some(b => b.removed.some(l => l.trim().length > 0) && !b.added.some(l => l.trim().length > 0));
+  if (fileBlocks && fileBlocks.length > 0) return fileBlocks.some(b => b.removed.some(l => l.trim().length > 0) && !b.added.some(l => l.trim().length > 0));
   return (removed?.[filePath] ?? []).some(l => l.trim().length > 0);
 }
 
@@ -656,7 +722,7 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   if (!anchorPolicy.ok) return fail([anchorPolicy.reason ?? 'anchor_policy_unavailable'], anchorPolicy.riskPaths, anchorPolicy.excluded);
   if (commit.deferredRemoved?.length) {
     const keepRemoved = commit.deferredRemoved.filter(p => !anchorPolicy.excluded.has(p));
-    if (keepRemoved.length > 0 && !hydrateRemoved(input.root, [input.rangeBase, input.rangeHead], commit, new Set(keepRemoved))) {
+    if (keepRemoved.length > 0 && !hydrateRemoved(input.root, [input.rangeBase, input.rangeHead], commit, anchorPolicy.excluded)) {
       return fail(['range_hydrate_removed_failed'], anchorPolicy.riskPaths, anchorPolicy.excluded);
     }
   }
@@ -667,6 +733,7 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   };
   const range = depthOfCommitInput(rangeClassInput);
   const reasons: string[] = [];
+  if (input.gateTagged === null) reasons.push('range_gate_scan_unavailable');
   if (range.errors.length > 0) reasons.push('range_depth_error');
   if (range.class === 'gate') reasons.push('range_gate_class');
   if (range.risk.length > 0) reasons.push(`range_risk:${range.risk.join(',')}`);
@@ -680,7 +747,12 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   );
   if (hasNewCodePath) reasons.push('new_code_path');
   const hasNarrowExcluded = commit.paths.some(
-    p => !input.stamps.has(p) && (anchorPolicy.excluded.has(p) || isNarrowExcludedPath(rangeClassInput, p) || isNarrowExcludedPath(input.wholeClassInput, p)),
+    p => !input.stamps.has(p) && (
+      anchorPolicy.excluded.has(p)
+      || Boolean(input.wholeClassInput.excluded?.has(p))
+      || isNarrowExcludedPath(rangeClassInput, p)
+      || isNarrowExcludedPath(input.wholeClassInput, p)
+    ),
   );
   if (hasNarrowExcluded) reasons.push('narrow_excluded_path');
   if (reasons.length > 0) return fail(reasons, anchorPolicy.riskPaths, anchorPolicy.excluded, range.runtimeLines);
@@ -696,35 +768,75 @@ export function verifyNarrowRecheckRange(input: NarrowRecheckRangeInput): Narrow
   return { ok: reasons.length === 0, reasons, runtimeLines: range.runtimeLines, riskPaths: anchorPolicy.riskPaths, excluded: anchorPolicy.excluded, deletionGuard };
 }
 
-/** Verify that a dispatched scoped round's pass-manifest.json binds to the expected anchor, head, and tree. */
+function validateManifestReaders(
+  readers: readonly NarrowRecheckManifestReader[] | undefined,
+  rangeBase: string,
+  manifestMb: string | null,
+  manifestDiffBase: string | undefined,
+): boolean {
+  for (const r of readers ?? []) {
+    const eff = typeof r.diff_base === 'string' ? r.diff_base : manifestDiffBase;
+    const needsMergeBase = r.role === 'outside-voice' || r.role === 'adversarial-native' || r.role === 'targeted' || r.stage === 'voices';
+    const expected = needsMergeBase ? manifestMb : rangeBase;
+    if (!expected || typeof eff !== 'string' || !SHA40_RE.test(eff) || eff.toLowerCase() !== expected) return false;
+  }
+  return true;
+}
+
+/** Verify that a dispatched scoped round's pass-manifest.json binds to the expected anchor, head, tree, base, merge_base, and reader diff_bases. */
 export function readVerifiedScopedReuseManifest(
-  rec: ScopedReuseRecordLike, expectedRangeBase: string, expectedHead: string, expectedTree: string,
+  rec: ScopedReuseRecordLike,
+  expectedRangeBase: string,
+  expectedHead: string,
+  expectedTree: string,
+  expectedBaseName?: string,
+  expectedMergeBase?: string,
 ): VerifiedScopedReuseManifestResult {
   const manifestPath = rec.out
     ? path.join(rec.out, 'pass-manifest.json')
     : rec.evidence_paths?.find(p => path.basename(p) === 'pass-manifest.json');
   if (!manifestPath) return { ok: false, reason: 'missing_scoped_manifest' };
+  try {
+    if (rec.out && fs.lstatSync(rec.out).isSymbolicLink()) return { ok: false, reason: 'symlinked_scoped_manifest' };
+    if (fs.lstatSync(path.dirname(manifestPath)).isSymbolicLink() || fs.lstatSync(manifestPath).isSymbolicLink()) {
+      return { ok: false, reason: 'symlinked_scoped_manifest' };
+    }
+  } catch {
+    return { ok: false, reason: 'unreadable_scoped_manifest' };
+  }
   let parsed: unknown;
   try { parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { return { ok: false, reason: 'unreadable_scoped_manifest' }; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'invalid_scoped_manifest' };
   const mf = parsed as NarrowRecheckManifestShape;
   if (mf.next !== 'scoped' || mf.narrow_recheck !== true) return { ok: false, reason: 'not_scoped_manifest' };
   if (mf.voices_only || mf.citation || mf.read_only) return { ok: false, reason: 'disallowed_manifest_mode' };
-  if (typeof mf.range_base !== 'string' || mf.range_base.toLowerCase() !== expectedRangeBase.toLowerCase()) return { ok: false, reason: 'range_base_mismatch' };
-  if (typeof mf.diff_base !== 'string' || mf.diff_base.toLowerCase() !== expectedRangeBase.toLowerCase()) return { ok: false, reason: 'diff_base_mismatch' };
+  if (expectedBaseName !== undefined) {
+    if (typeof mf.base !== 'string' || !mf.base.trim() || mf.base.trim().replace(/^origin\//, '') !== expectedBaseName) {
+      return { ok: false, reason: 'base_mismatch' };
+    }
+  }
+  const mfMb = typeof mf.merge_base === 'string' && SHA40_RE.test(mf.merge_base) ? mf.merge_base.toLowerCase() : null;
+  if (expectedMergeBase !== undefined) {
+    if (!mfMb || mfMb !== expectedMergeBase.toLowerCase()) return { ok: false, reason: 'merge_base_mismatch' };
+  }
+  const expRb = expectedRangeBase.toLowerCase();
+  if (typeof mf.range_base !== 'string' || mf.range_base.toLowerCase() !== expRb) return { ok: false, reason: 'range_base_mismatch' };
+  if (typeof mf.diff_base !== 'string' || mf.diff_base.toLowerCase() !== expRb) return { ok: false, reason: 'diff_base_mismatch' };
   if (typeof mf.bound_head !== 'string' || mf.bound_head.toLowerCase() !== expectedHead.toLowerCase()) return { ok: false, reason: 'bound_head_mismatch' };
   if (typeof mf.bound_tree !== 'string' || mf.bound_tree.toLowerCase() !== expectedTree.toLowerCase()) return { ok: false, reason: 'bound_tree_mismatch' };
+  if (!validateManifestReaders(mf.readers, expRb, mfMb, mf.diff_base)) return { ok: false, reason: 'reader_diff_base_mismatch' };
   return { ok: true, manifest: mf };
 }
 
-function runGateSummary(workdir: string, env: NodeJS.ProcessEnv, args: string[]): { count: number | null; paths: Set<string> } {
+function runGateSummary(workdir: string, env: NodeJS.ProcessEnv, args: string[]): { count: number | null; paths: Set<string> | null } {
   const g = runScriptSync(path.join(BIN_DIR, 'gstack-gate-diff'), [...args, '--format', 'summary'], {
     cwd: workdir, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024,
   });
-  if (g.status !== 0 || !g.stdout) return { count: null, paths: new Set() };
+  if (g.status !== 0 || !g.stdout) return { count: null, paths: null };
   const lines = g.stdout.split('\n');
   const m = /tagged=\{([^}]*)\}/.exec(lines[0] ?? '');
   const count = m ? m[1]!.split(',').reduce((n, p) => n + (Number(p.split(':')[1]) || 0), 0) : null;
+  if (count === null) return { count: null, paths: null };
   const paths = new Set<string>();
   for (const line of lines.slice(1)) {
     try { const row = JSON.parse(line) as { path?: string; tags?: unknown[] }; if (row.path && row.tags?.length) paths.add(row.path); } catch {}
@@ -762,10 +874,8 @@ function validateManifestBindings(
   if (typeof manifest.diff_base !== 'string' || !SHA40_RE.test(manifest.diff_base) || manifest.diff_base.toLowerCase() !== rangeBase) {
     return { ok: false, reason: 'diff_base_mismatch' };
   }
-  for (const r of manifest.readers ?? []) {
-    if (typeof r.diff_base !== 'string') continue;
-    const expected = (r.role === 'outside-voice' || r.role === 'adversarial-native' || r.role === 'targeted' || r.stage === 'voices') ? manifestMb : rangeBase;
-    if (!SHA40_RE.test(r.diff_base) || r.diff_base.toLowerCase() !== expected) return { ok: false, reason: 'reader_diff_base_mismatch' };
+  if (!validateManifestReaders(manifest.readers, rangeBase, manifestMb, manifest.diff_base)) {
+    return { ok: false, reason: 'reader_diff_base_mismatch' };
   }
   return { ok: true, rangeBase, manifestMb };
 }
@@ -831,17 +941,28 @@ export function verifyNarrowRecheckManifest(input: NarrowRecheckManifestInput): 
   });
   if (!wholePolicy.ok || !priorPolicy.ok) return fail(wholePolicy.reason ?? priorPolicy.reason ?? 'anchor_policy_unavailable', policyRef);
 
+  const wholeScope = scopeMap(workdir, env, [manifestMb, '--head', head]);
+  const priorScope = scopeMap(workdir, env, [manifestMb, '--head', rangeBase]);
   const wholeClassInput: ClassInput = {
-    ...wholeCommit, scope: scopeMap(workdir, env, [manifestMb, '--head', head]), gateTagged: wholeGate.count,
+    ...wholeCommit, scope: wholeScope, gateTagged: wholeGate.count,
     ...(wholePolicy.riskPaths.length ? { riskPaths: wholePolicy.riskPaths } : {}),
     ...(wholePolicy.excluded.size ? { excluded: wholePolicy.excluded } : {}),
   };
-  const wholeDepth = depthOfCommitInput(wholeClassInput);
-  const priorDepth = depthOfCommitInput({
-    ...priorCommit, scope: scopeMap(workdir, env, [manifestMb, '--head', rangeBase]), gateTagged: priorGate.count,
+  const priorClassInput: ClassInput = {
+    ...priorCommit, scope: priorScope, gateTagged: priorGate.count,
     ...(priorPolicy.riskPaths.length ? { riskPaths: priorPolicy.riskPaths } : {}),
     ...(priorPolicy.excluded.size ? { excluded: priorPolicy.excluded } : {}),
-  });
+  };
+  const wholeDepth = depthOfCommitInput(wholeClassInput);
+  const priorDepth = depthOfCommitInput(priorClassInput);
+  const wholeTargeted = targetedClasses({ ...wholeClassInput, scope: wholeScope, gateTagged: wholeGate.count });
+  const priorTargeted = targetedClasses({ ...priorClassInput, scope: priorScope, gateTagged: priorGate.count });
+  if (wholeGate.count === null || priorGate.count === null || wholeTargeted.errors.length > 0 || wholeTargeted.classes.length > 0 || priorTargeted.errors.length > 0 || priorTargeted.classes.length > 0) {
+    return fail(
+      wholeGate.count === null || priorGate.count === null ? 'gate_scan_unavailable' : 'whole_or_prior_targeted_risk',
+      policyRef, wholePolicy.riskPaths, [...wholePolicy.excluded].sort(),
+    );
+  }
   const priorOutputs = priorCommit.registry.outputs ?? [];
   const curOutputs = wholeCommit.registry.outputs ?? [];
   const priorStampOnly = new Set(priorCommit.stampOnly ?? []);
