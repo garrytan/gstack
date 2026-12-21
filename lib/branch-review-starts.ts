@@ -41,6 +41,7 @@ import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
 
 export const START_UUID = /^[0-9a-f-]{36}$/i;
+export const ABORTABLE_START_SKILLS = new Set(['review', 'adversarial-review']);
 const START_SKILLS = new Set(['review', 'review-fix-check', 'adversarial-review', 'edge-case-audit', 'codex-review', 'ship']);
 const VOICE_START_SKILLS = new Set(['adversarial-review', 'edge-case-audit', 'codex-review']);
 const SHA40_RE = /^[0-9a-f]{40,64}$/i;
@@ -1111,7 +1112,7 @@ export function readUnconsumedStarts(
       if (
         suffix === '.json'
         && !isSymlink
-        && skill === 'review'
+        && ABORTABLE_START_SKILLS.has(skill)
         && Boolean(repo) && Boolean(branch) && Boolean(startedAt)
         && parsedHead && parsedTree && parsedWtree
         && rev.head && rev.tree && rev.wtree && !rev.dirty && rev.wtree === rev.tree

@@ -309,8 +309,8 @@ describe.skipIf(IS_WIN)('CLI contract backing Step 9 & Step 11 dispatch-before-s
   //   before pass --voices stops refusing or standalone pass --voices -> --start -> mark fails to stage voices;
   //   seam=bin/gstack-review-dispatch (--voices) + bin/gstack-review-log
   test('standalone Step 11 pass --voices refuses early --start and stages voices after pass --voices -> --start -> mark', () => {
-    // 1. Negative control: taking --start adversarial-review before pass --voices refuses AMBIGUOUS_REVIEW_START
-    //    (and --abort-start refuses non-review starts, making pass-first order mandatory in Step 11).
+    // 1. Negative control: taking --start adversarial-review before pass --voices refuses AMBIGUOUS_REVIEW_START,
+    //    zero-reader --abort-start recovers cleanly, and unsupported non-abortable skills still refuse.
     const bad = setupFixtureRepo();
     const earlyVoice = bad.runBin('gstack-review-log', ['--start', 'adversarial-review']);
     expect(earlyVoice.status, earlyVoice.stderr).toBe(0);
@@ -324,9 +324,15 @@ describe.skipIf(IS_WIN)('CLI contract backing Step 9 & Step 11 dispatch-before-s
     expect(refusedVoicesPass.stdout + refusedVoicesPass.stderr).toContain('AMBIGUOUS_REVIEW_START');
     expect(fs.existsSync(path.join(earlyVoicesOut, 'pass-manifest.json'))).toBe(false);
 
-    const refusedAbort = bad.runBin('gstack-review-log', ['--abort-start', earlyVoiceToken]);
-    expect(refusedAbort.status).toBe(1);
-    expect(refusedAbort.stdout + refusedAbort.stderr).toContain('ABORT_START_REFUSED');
+    const recoveredAbort = bad.runBin('gstack-review-log', ['--abort-start', earlyVoiceToken]);
+    expect(recoveredAbort.status, recoveredAbort.stderr).toBe(0);
+    expect(recoveredAbort.stdout).toContain('REVIEW_START_ABORTED:');
+
+    const unblockedVoicesPass = bad.runBin('gstack-review-dispatch', [
+      'pass', '--voices', '--base', 'main', '--out', earlyVoicesOut, '--pass', 'p1-voices', '--', '--gate-tagged', '0', '--depth-floor', 'full',
+    ]);
+    expect(unblockedVoicesPass.status, unblockedVoicesPass.stderr).toBe(0);
+    expect(fs.existsSync(path.join(earlyVoicesOut, 'pass-manifest.json'))).toBe(true);
 
     // 2. Documented Step 11 standalone order: pass --voices -> --start adversarial-review -> mark --log-start -> stage.
     const ok = setupFixtureRepo();
