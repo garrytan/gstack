@@ -1,0 +1,646 @@
+/**
+ * Unit, CLI, and planner/verifier parity tests for the fail-closed in-file
+ * scoped deletion guard, GATE_PATH self-protection, manifest binding validation,
+ * and anchor-head policy parity.
+ *
+ * Value: protects=scoped follow-up rechecks stay narrow for private helper
+ *   cleanups and ordinary bug fixes while failing closed on whole-file deletes,
+ *   removed or commented-out ESM/TS/CommonJS exports, sensitive or gate-path
+ *   deletions, non-JS/TS pure deletions, manifest tampering, class/stampOnly
+ *   escalations, and anchor-policy drift across both bin/gstack-review-plan
+ *   and verifyNarrowRecheckManifest;
+ * fails_when=a commented-out or removed export, sensitive/gate deletion,
+ *   non-JS/TS pure deletion, tampered manifest, docs/stampOnly escalation,
+ *   or policy drift routes to NEXT: scoped or verifies ok;
+ * why_new=guards the new lib/gate-review-dead-removal.ts AST export guard,
+ *   batched git cat-file loader, manifest binding checks, and GATE_PATH protection;
+ * seam=lib/gate-review-dead-removal.ts, bin/gstack-review-plan,
+ *   lib/review-exact-head-clearing.ts, lib/review-depth.ts;
+ * no_claim=live LLM reviewer quality
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { promptHash } from '../lib/review-brief-check';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import { readBranchRoundLedger, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { depthOfCommitInput, isGatePath, SCOPED_RANGE_LINES } from '../lib/review-depth';
+import {
+  evaluateScopedDeletionGuard,
+  extractJsTsExports,
+  loadJsTsTexts,
+  readVerifiedScopedReuseManifest,
+  verifyNarrowRecheckManifest,
+  type NarrowRecheckManifestShape,
+} from '../lib/gate-review-dead-removal';
+import {
+  computeExactHeadClearedPasses,
+  verifyNarrowRecheckManifest as reexportedVerifyManifest,
+} from '../lib/review-exact-head-clearing';
+import { collectCommit } from '../lib/review-collect';
+
+const ROOT = path.resolve(import.meta.dir, '..');
+const PLAN_BIN = path.join(ROOT, 'bin', 'gstack-review-plan');
+
+const tmps: string[] = [];
+afterAll(() => {
+  for (const d of tmps) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function makeRepo(branch = 'feat/dead-removal') {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-dead-removal-'));
+  tmps.push(base);
+  const dir = path.join(base, 'repo');
+  const origin = path.join(base, 'origin.git');
+  const home = path.join(base, 'home');
+  const stateRoot = path.join(base, 'state');
+  const workDir = path.join(base, 'work');
+  for (const d of [dir, home, stateRoot, workDir]) fs.mkdirSync(d, { recursive: true });
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    GSTACK_STATE_ROOT: stateRoot,
+    GSTACK_HOME: stateRoot,
+    GSTACK_NO_VOICE: '1',
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+
+  const git = (args: string[], cwd = dir) => {
+    const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: 30_000 });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr || r.stdout}`);
+    return (r.stdout ?? '').trim();
+  };
+
+  git(['init', '--bare', origin], base);
+  git(['init', '-b', 'main'], dir);
+  git(['remote', 'add', 'origin', origin], dir);
+  fs.writeFileSync(path.join(dir, 'README.md'), '# Demo repo\n');
+  git(['add', 'README.md']);
+  git(['commit', '-qm', 'init']);
+  git(['push', '-q', '-u', 'origin', 'main']);
+  git(['checkout', '-q', '-b', branch]);
+  const slugRes = spawnSync(path.join(ROOT, 'bin', 'gstack-slug'), [], { cwd: dir, env, encoding: 'utf8', timeout: 15_000 });
+  if (slugRes.status !== 0) throw new Error(`gstack-slug failed: ${slugRes.stderr}`);
+
+  const commitFile = (rel: string, content: string, msg: string) => {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    git(['add', rel]);
+    git(['commit', '-qm', msg]);
+    return { head: git(['rev-parse', 'HEAD']), tree: git(['rev-parse', 'HEAD^{tree}']) };
+  };
+
+  const runPlan = (args: string[]) =>
+    spawnSync('bun', ['--no-env-file', '--config=/dev/null', PLAN_BIN, ...args], {
+      cwd: dir, env, encoding: 'utf8', timeout: 60_000,
+    });
+
+  const seedCleanFull = (head: string, tree: string, baseSha?: string) => {
+    const summary = readBranchRoundSummary(dir, env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(summary.file), { recursive: true });
+    fs.mkdirSync(path.dirname(summary.review_log), { recursive: true });
+    const ledger = readBranchRoundLedger(summary.file, summary.branch, summary.slug);
+    const ts = new Date().toISOString();
+    const mb = git(['merge-base', 'origin/main', head]);
+    ledger.rounds = [{
+      id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:1:seed`,
+      round_kind: 'full', source: 'dispatch', run: 'run-seed', pass_id: 'p1',
+      head, tree, wtree: tree, base: 'main', merge_base: mb,
+      ...(baseSha ? { base_sha: baseSha } : {}),
+      started_at: ts, completed_at: ts, status: 'clean', blocking_open: [], evidence_paths: [],
+    }];
+    ledger.stops = [];
+    const logLines = [
+      JSON.stringify({
+        skill: 'review', via: 'ship', timestamp: ts, pass: 1, status: 'clean',
+        review_scope: 'frozen', completed: true, converged: true, commit: head.slice(0, 7),
+        commit_full: head, tree, wtree: tree, dirty: false, issues_found: 0, critical: 0,
+        findings: [], review_binding: { state: 'verified', started_at: ts, start_wtree: tree, end_wtree: tree },
+      }),
+      JSON.stringify({
+        skill: 'adversarial-review', via: 'ship', timestamp: ts, pass: 1, status: 'clean',
+        completed: true, converged: true, commit: head.slice(0, 7), commit_full: head,
+        tree, wtree: tree, dirty: false, findings: [],
+        review_binding: { state: 'verified', started_at: ts, start_wtree: tree, end_wtree: tree },
+      }),
+      JSON.stringify({
+        skill: 'codex-review', via: 'ship', source: 'outside', outside_provider: 'anthropic',
+        outside_status: 'completed', timestamp: ts, pass: 1, status: 'clean', completed: true,
+        converged: true, commit: head.slice(0, 7), commit_full: head, tree, wtree: tree,
+        dirty: false, findings: [],
+        review_binding: { state: 'verified', started_at: ts, start_wtree: tree, end_wtree: tree },
+      }),
+    ];
+    fs.writeFileSync(summary.file, JSON.stringify(ledger, null, 2) + '\n');
+    fs.writeFileSync(summary.review_log, logLines.join('\n') + '\n');
+  };
+
+  const makeManifest = (rangeBase: string, head: string, overrides: Partial<NarrowRecheckManifestShape> = {}): NarrowRecheckManifestShape => ({
+    version: 1,
+    pass: 'p2',
+    base: 'main',
+    diff_base: rangeBase,
+    next: 'scoped',
+    narrow_recheck: true,
+    range_base: rangeBase,
+    merge_base: git(['merge-base', 'origin/main', head]),
+    bound_head: head,
+    bound_tree: git(['rev-parse', `${head}^{tree}`]),
+    readers: [],
+    ...overrides,
+  });
+
+  return { dir, workDir, env, git, commitFile, runPlan, seedCleanFull, makeManifest };
+}
+
+const bigModule = (extra = '') => [
+  'export function compute(x: number): number {',
+  '  let total = x;',
+  ...Array.from({ length: 16 }, (_, i) => `  total += ${i + 1};`),
+  '  return total;',
+  '}',
+  extra,
+].join('\n') + '\n';
+
+describe('GATE_PATH self-protection for lib/gate-review-dead-removal.ts', () => {
+  test('lib/gate-review-dead-removal.ts matches GATE_PATH, classifies as gate/full, and rejects in-file deletions', () => {
+    expect(isGatePath('lib/gate-review-dead-removal.ts')).toBe(true);
+    const depth = depthOfCommitInput({
+      paths: ['lib/gate-review-dead-removal.ts'],
+      perPath: [{ path: 'lib/gate-review-dead-removal.ts', lines: 4, binary: false }],
+      added: { 'lib/gate-review-dead-removal.ts': ['const x = 1;'] },
+      removed: { 'lib/gate-review-dead-removal.ts': ['const x = 0;'] },
+      scope: {},
+      gateTagged: 0,
+    });
+    expect(depth.class).toBe('gate');
+    expect(depth.depth).toBe('full');
+
+    const guard = evaluateScopedDeletionGuard({
+      paths: ['lib/gate-review-dead-removal.ts'],
+      removed: { 'lib/gate-review-dead-removal.ts': ['function helper() { return 1; }'] },
+      added: { 'lib/gate-review-dead-removal.ts': [] },
+      beforeText: { 'lib/gate-review-dead-removal.ts': 'function helper() { return 1; }\nexport const ok = true;\n' },
+      afterText: { 'lib/gate-review-dead-removal.ts': 'export const ok = true;\n' },
+    });
+    expect(guard.allowScoped).toBe(false);
+    expect(guard.reasons).toContain('sensitive_delete: lib/gate-review-dead-removal.ts');
+  });
+});
+
+describe('AST-backed scoped deletion guard (ESM, TS, TSX, CJS, sensitive, non-JS/TS)', () => {
+  test('allows unreferenced private helper removal, narrow replacement fixes, export style refactor, and untouched TSX generics / dynamic CJS', () => {
+    const priv = evaluateScopedDeletionGuard({
+      paths: ['src/formatter.ts'],
+      removed: { 'src/formatter.ts': ['function deadHelper(n: number) { return n + 1; }'] },
+      added: { 'src/formatter.ts': [] },
+      beforeText: { 'src/formatter.ts': 'function deadHelper(n: number) { return n + 1; }\nexport function format(x: string) { return x.trim(); }\n' },
+      afterText: { 'src/formatter.ts': 'export function format(x: string) { return x.trim(); }\n' },
+    });
+    expect(priv.allowScoped).toBe(true);
+
+    const tsxGeneric = evaluateScopedDeletionGuard({
+      paths: ['src/util.tsx'],
+      removed: { 'src/util.tsx': ['function unused() { return 0; }'] },
+      added: { 'src/util.tsx': [] },
+      beforeText: { 'src/util.tsx': 'function unused() { return 0; }\nexport const id = <T,>(x: T) => x;\n' },
+      afterText: { 'src/util.tsx': 'export const id = <T,>(x: T) => x;\n' },
+    });
+    expect(tsxGeneric.allowScoped).toBe(true);
+
+    const refactorStyle = evaluateScopedDeletionGuard({
+      paths: ['src/math.ts'],
+      removed: { 'src/math.ts': ['export function add(a: number, b: number) { return a + b; }'] },
+      added: { 'src/math.ts': ['function add(a: number, b: number) { return a + b; }', 'export { add };'] },
+      beforeText: { 'src/math.ts': 'export function add(a: number, b: number) { return a + b; }\n' },
+      afterText: { 'src/math.ts': 'function add(a: number, b: number) { return a + b; }\nexport { add };\n' },
+    });
+    expect(refactorStyle.allowScoped).toBe(true);
+
+    const dynUnchanged = evaluateScopedDeletionGuard({
+      paths: ['src/cjs.js'],
+      removed: { 'src/cjs.js': ['function dead() {}'] },
+      added: { 'src/cjs.js': [] },
+      beforeText: { 'src/cjs.js': 'function dead() {}\nconst KEY = "foo";\nmodule.exports[KEY] = 1;\n' },
+      afterText: { 'src/cjs.js': 'const KEY = "foo";\nmodule.exports[KEY] = 1;\n' },
+    });
+    expect(dynUnchanged.allowScoped).toBe(true);
+  });
+
+  test('fails closed on block-commented exports (0 removed lines), stringified exports, */ literals, and line-split export', () => {
+    const wrappedFn = evaluateScopedDeletionGuard({
+      paths: ['src/api.ts'],
+      removed: { 'src/api.ts': [] },
+      added: { 'src/api.ts': ['/*', '*/'] },
+      beforeText: { 'src/api.ts': 'export function api() { return 1; }\n' },
+      afterText: { 'src/api.ts': '/*\nexport function api() { return 1; }\n*/\n' },
+    });
+    expect(wrappedFn.allowScoped).toBe(false);
+    expect(wrappedFn.reasons[0]).toContain('removed_export: src/api.ts');
+
+    const stringified = evaluateScopedDeletionGuard({
+      paths: ['src/api.ts'],
+      removed: { 'src/api.ts': ['export function api() { return 1; }'] },
+      added: { 'src/api.ts': ['const s = `export function api() { return 1; }`;'] },
+      beforeText: { 'src/api.ts': 'export function api() { return 1; }\n' },
+      afterText: { 'src/api.ts': 'const s = `export function api() { return 1; }`;\n' },
+    });
+    expect(stringified.allowScoped).toBe(false);
+
+    const starSlashLit = evaluateScopedDeletionGuard({
+      paths: ['src/api.ts'],
+      removed: { 'src/api.ts': ['export function stripEnd(s: string) { return s.replace("*/", ""); }'] },
+      added: { 'src/api.ts': [] },
+      beforeText: { 'src/api.ts': 'export function stripEnd(s: string) { return s.replace("*/", ""); }\n' },
+      afterText: { 'src/api.ts': '\n' },
+    });
+    expect(starSlashLit.allowScoped).toBe(false);
+
+    const lineSplit = evaluateScopedDeletionGuard({
+      paths: ['src/api.ts'],
+      removed: { 'src/api.ts': ['export', 'function api() {}'] },
+      added: { 'src/api.ts': [] },
+      beforeText: { 'src/api.ts': 'export\nfunction api() {}\n' },
+      afterText: { 'src/api.ts': '\n' },
+    });
+    expect(lineSplit.allowScoped).toBe(false);
+  });
+
+  test('fails closed on semicolon-less regex, nested template literals, TSX apostrophes, multiline unions, and runtime-vs-type export drops', () => {
+    const afterRegex = evaluateScopedDeletionGuard({
+      paths: ['src/re.ts'],
+      removed: { 'src/re.ts': ['  b,'] },
+      added: { 'src/re.ts': [] },
+      beforeText: { 'src/re.ts': 'const a = 1, b = 2;\nexport const R = /x/g\nexport {\n  a,\n  b,\n};\n' },
+      afterText: { 'src/re.ts': 'const a = 1, b = 2;\nexport const R = /x/g\nexport {\n  a,\n};\n' },
+    });
+    expect(afterRegex.allowScoped).toBe(false);
+
+    const nestedTpl = evaluateScopedDeletionGuard({
+      paths: ['src/tpl.ts'],
+      removed: { 'src/tpl.ts': ['  bar,'] },
+      added: { 'src/tpl.ts': [] },
+      beforeText: { 'src/tpl.ts': 'const q = (s: string) => `\'${s.replace(/\'/g, `\'\\\'\'`)}\'`;\nconst foo = 1, bar = 2;\nexport {\n  foo,\n  bar,\n};\n' },
+      afterText: { 'src/tpl.ts': 'const q = (s: string) => `\'${s.replace(/\'/g, `\'\\\'\'`)}\'`;\nconst foo = 1, bar = 2;\nexport {\n  foo,\n};\n' },
+    });
+    expect(nestedTpl.allowScoped).toBe(false);
+
+    const tsxApos = evaluateScopedDeletionGuard({
+      paths: ['src/view.tsx'],
+      removed: { 'src/view.tsx': ['export function api() { return 1; }'] },
+      added: { 'src/view.tsx': [] },
+      beforeText: { 'src/view.tsx': 'export function View() { return <p>Don\'t panic</p>; }\nexport function api() { return 1; }\n' },
+      afterText: { 'src/view.tsx': 'export function View() { return <p>Don\'t panic</p>; }\n' },
+    });
+    expect(tsxApos.allowScoped).toBe(false);
+
+    const unionMulti = evaluateScopedDeletionGuard({
+      paths: ['src/u.ts'],
+      removed: { 'src/u.ts': ['  secondExport = 2;'] },
+      added: { 'src/u.ts': [] },
+      beforeText: { 'src/u.ts': 'type Foo = string; type Bar = number;\nexport const first:\n  | Foo\n  | Bar = "a",\n  secondExport = 2;\n' },
+      afterText: { 'src/u.ts': 'type Foo = string; type Bar = number;\nexport const first:\n  | Foo\n  | Bar = "a";\n' },
+    });
+    expect(unionMulti.allowScoped).toBe(false);
+
+    const runtimeVsType = evaluateScopedDeletionGuard({
+      paths: ['src/rt.ts'],
+      removed: { 'src/rt.ts': ['export const Foo = 1;'] },
+      added: { 'src/rt.ts': [] },
+      beforeText: { 'src/rt.ts': 'export type Foo = number;\nexport const Foo = 1;\n' },
+      afterText: { 'src/rt.ts': 'export type Foo = number;\n' },
+    });
+    expect(runtimeVsType.allowScoped).toBe(false);
+    expect(runtimeVsType.reasons[0]).toContain('val:Foo');
+  });
+
+  test('fails closed on CJS UMD/IIFE, multi-arg Object.assign, Object.freeze, local alias, trailing overwrite, and parse errors', () => {
+    const umd = evaluateScopedDeletionGuard({
+      paths: ['src/umd.js'],
+      removed: { 'src/umd.js': ['  beta,'] },
+      added: { 'src/umd.js': [] },
+      beforeText: { 'src/umd.js': '(function () { if (typeof module !== "undefined") { module.exports = { alpha: 1, beta: 2 }; } })();\n' },
+      afterText: { 'src/umd.js': '(function () { if (typeof module !== "undefined") { module.exports = { alpha: 1 }; } })();\n' },
+    });
+    expect(umd.allowScoped).toBe(false);
+
+    const multiAssign = evaluateScopedDeletionGuard({
+      paths: ['src/a.js'],
+      removed: { 'src/a.js': ['Object.assign(module.exports, { a: 1 }, { b: 2 });'] },
+      added: { 'src/a.js': ['Object.assign(module.exports, { a: 1 });'] },
+      beforeText: { 'src/a.js': 'Object.assign(module.exports, { a: 1 }, { b: 2 });\n' },
+      afterText: { 'src/a.js': 'Object.assign(module.exports, { a: 1 });\n' },
+    });
+    expect(multiAssign.allowScoped).toBe(false);
+
+    const frozen = evaluateScopedDeletionGuard({
+      paths: ['src/f.js'],
+      removed: { 'src/f.js': ['module.exports = Object.freeze({ a: 1, b: 2 });'] },
+      added: { 'src/f.js': ['module.exports = Object.freeze({ a: 1 });'] },
+      beforeText: { 'src/f.js': 'module.exports = Object.freeze({ a: 1, b: 2 });\n' },
+      afterText: { 'src/f.js': 'module.exports = Object.freeze({ a: 1 });\n' },
+    });
+    expect(frozen.allowScoped).toBe(false);
+
+    const overwrite = evaluateScopedDeletionGuard({
+      paths: ['src/ov.js'],
+      removed: { 'src/ov.js': [] },
+      added: { 'src/ov.js': ['module.exports = {};'] },
+      beforeText: { 'src/ov.js': 'module.exports = { a: 1, b: 2 };\n' },
+      afterText: { 'src/ov.js': 'module.exports = { a: 1, b: 2 };\nmodule.exports = {};\n' },
+    });
+    expect(overwrite.allowScoped).toBe(false);
+
+    const aliasObj = evaluateScopedDeletionGuard({
+      paths: ['src/al.js'],
+      removed: { 'src/al.js': ['  b: 2,'] },
+      added: { 'src/al.js': [] },
+      beforeText: { 'src/al.js': 'const api = { a: 1, b: 2 };\nmodule.exports = api;\n' },
+      afterText: { 'src/al.js': 'const api = { a: 1 };\nmodule.exports = api;\n' },
+    });
+    expect(aliasObj.allowScoped).toBe(false);
+
+    const parseFail = evaluateScopedDeletionGuard({
+      paths: ['src/broken.ts'],
+      removed: { 'src/broken.ts': ['x'] },
+      added: { 'src/broken.ts': [] },
+      beforeText: { 'src/broken.ts': 'export const a = 1;\n' },
+      afterText: { 'src/broken.ts': 'export const a = {{{;\n' },
+    });
+    expect(parseFail.allowScoped).toBe(false);
+    expect(parseFail.reasons[0]).toContain('export_parse_failed');
+
+    const extracted = extractJsTsExports('src/all.ts', 'export default class C {}\nexport * from "./x";\nexport namespace N {}\nexport enum E { A }\nexport interface I {}\n');
+    expect(extracted.ok).toBe(true);
+    if (extracted.ok) {
+      expect(extracted.exports.has('val:default')).toBe(true);
+      expect(extracted.exports.has('val:*:./x')).toBe(true);
+      expect(extracted.exports.has('val:N')).toBe(true);
+      expect(extracted.exports.has('val:E')).toBe(true);
+      expect(extracted.exports.has('type:I')).toBe(true);
+    }
+  });
+
+  test('fails closed on whole-file delete, sensitive paths, and non-JS/TS pure deletes while allowing non-JS/TS replacements', () => {
+    expect(evaluateScopedDeletionGuard({ paths: ['src/old.ts'], deleted: ['src/old.ts'] }).allowScoped).toBe(false);
+    expect(evaluateScopedDeletionGuard({
+      paths: ['src/auth/token.ts'],
+      removed: { 'src/auth/token.ts': ['function dead() {}'] },
+      added: { 'src/auth/token.ts': [] },
+      beforeText: { 'src/auth/token.ts': 'function dead() {}\nexport const ok = 1;\n' },
+      afterText: { 'src/auth/token.ts': 'export const ok = 1;\n' },
+    }).reasons).toContain('sensitive_delete: src/auth/token.ts');
+
+    const shPureDel = evaluateScopedDeletionGuard({
+      paths: ['scripts/util.sh'],
+      removed: { 'scripts/util.sh': ['echo old'] },
+      added: { 'scripts/util.sh': [] },
+      blocks: { 'scripts/util.sh': [{ removed: ['echo old'], added: [] }] },
+    });
+    expect(shPureDel.allowScoped).toBe(false);
+    expect(shPureDel.reasons).toContain('non_js_ts_pure_delete: scripts/util.sh');
+
+    const shReplace = evaluateScopedDeletionGuard({
+      paths: ['scripts/util.sh'],
+      removed: { 'scripts/util.sh': ['echo old'] },
+      added: { 'scripts/util.sh': ['echo new'] },
+      blocks: { 'scripts/util.sh': [{ removed: ['echo old'], added: ['echo new'] }] },
+    });
+    expect(shReplace.allowScoped).toBe(true);
+  });
+});
+
+describe('CLI planner & verifyNarrowRecheckManifest parity, bindings, drift, and batched loading', () => {
+  test('positive, negative, manifest tampering, commented-out exports, runtimeLines 150/151, base-merge parity, and anchor_policy_drift', () => {
+    expect(reexportedVerifyManifest).toBe(verifyNarrowRecheckManifest);
+    const fx = makeRepo('feat/parity-full');
+    fx.git(['checkout', '-q', 'main']);
+    fs.mkdirSync(path.join(fx.dir, '.gstack'), { recursive: true });
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: ['generated/**'],
+      review: { risk_paths: ['src/critical/**'] },
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: add base policy']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    const base1 = fx.git(['rev-parse', 'origin/main']);
+    fx.git(['checkout', '-q', '-B', 'feat/parity-full', 'main']);
+
+    const baseSrc = [
+      'function deadLocalHelper(n: number): number {',
+      '  return n + 1;',
+      '}',
+      bigModule('export function publicApi(x: number): number { return x * 2; }'),
+    ].join('\n');
+    fx.commitFile('generated/summary.md', '# generated\n', 'chore: add generated file');
+    fx.commitFile('scripts/util.sh', 'echo "one"\necho "two"\n', 'chore: add shell util');
+    const h1 = fx.commitFile('src/formatter.ts', baseSrc, 'feat: formatter with private helper and export');
+    fx.seedCleanFull(h1.head, h1.tree, base1);
+
+    // 1. Positive: private helper removal + multi-byte UTF-8 comment stays scoped in BOTH planner and verifier
+    const hPriv = fx.commitFile('src/formatter.ts', '// café — résumé\n' + bigModule('export function publicApi(x: number): number { return x * 2; }'), 'refactor: drop private helper');
+    const privPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const privVer = verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head) });
+    expect(privPlan.next.step).toBe('scoped');
+    expect(privVer.ok).toBe(true);
+    expect(privVer.excluded).toEqual(['generated/summary.md']);
+    expect(privVer.riskPaths).toEqual(['src/critical/**']);
+
+    // 2. Manifest tampering checks fail closed
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { diff_base: hPriv.head }) }).reasons).toContain('diff_base_mismatch');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { bound_head: undefined }) }).reasons).toContain('bound_head_mismatch');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { bound_tree: '0'.repeat(40) }) }).reasons).toContain('bound_tree_mismatch');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { base: 'wrong-branch' }) }).reasons).toContain('base_mismatch');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { voices_only: true }) }).reasons).toContain('disallowed_manifest_mode');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', diff_base: hPriv.head }] }) }).reasons).toContain('reader_diff_base_mismatch');
+
+    // 3. Commented-out export (0 removed lines!) fails closed in BOTH planner and verifier
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hComment = fx.commitFile('src/formatter.ts', baseSrc.replace('export function publicApi(x: number): number { return x * 2; }', '/*\nexport function publicApi(x: number): number { return x * 2; }\n*/'), 'refactor: comment out export');
+    const cmtPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const cmtVer = verifyNarrowRecheckManifest({ workdir: fx.dir, head: hComment.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hComment.head) });
+    expect(cmtPlan.next.step).toBe('full');
+    expect(cmtVer.ok).toBe(false);
+    expect(cmtVer.reasons.some(r => r.startsWith('removed_export:'))).toBe(true);
+
+    // 4. runtimeLines 150 vs 151 boundary in BOTH planner and verifier
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const lines150 = Array.from({ length: SCOPED_RANGE_LINES }, (_, i) => `const v${i} = ${i};`).join('\n');
+    const h150 = fx.commitFile('src/formatter.ts', baseSrc + lines150 + '\n', 'feat: 150 lines');
+    const plan150 = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const ver150 = verifyNarrowRecheckManifest({ workdir: fx.dir, head: h150.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, h150.head) });
+    expect(plan150.next.step).toBe('scoped');
+    expect(ver150.ok).toBe(true);
+
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const lines151 = Array.from({ length: SCOPED_RANGE_LINES + 1 }, (_, i) => `const v${i} = ${i};`).join('\n');
+    const h151 = fx.commitFile('src/formatter.ts', baseSrc + lines151 + '\n', 'feat: 151 lines');
+    const plan151 = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const ver151 = verifyNarrowRecheckManifest({ workdir: fx.dir, head: h151.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, h151.head) });
+    expect(plan151.next.step).toBe('full');
+    expect(ver151.ok).toBe(false);
+    expect(ver151.reasons).toContain('runtime_lines_over_limit');
+
+    // 5. Non-JS/TS pure delete & risk_paths fail closed in BOTH planner and verifier
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hSh = fx.commitFile('scripts/util.sh', 'echo "one"\n', 'refactor: drop shell line');
+    expect(JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout).next.step).toBe('full');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hSh.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hSh.head) }).reasons.some(r => r.startsWith('non_js_ts_pure_delete:'))).toBe(true);
+
+    fx.git(['reset', '--hard', '-q', h1.head]);
+    const hRisk = fx.commitFile('src/critical/core.ts', 'export const CORE = 1;\n', 'feat: risk path');
+    expect(JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout).next.step).toBe('full');
+    expect(verifyNarrowRecheckManifest({ workdir: fx.dir, head: hRisk.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hRisk.head) }).ok).toBe(false);
+
+    // 6. Anchor policy drift on origin/main fails closed in BOTH planner and verifier
+    fx.git(['reset', '--hard', '-q', hPriv.head]);
+    fx.git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(fx.dir, '.gstack', 'ship-policy.json'), JSON.stringify({
+      min_gstack_version: '1.109.1.0',
+      review_exclude_paths: [],
+      review: { risk_paths: ['src/critical/**'] },
+    }, null, 2) + '\n');
+    fx.git(['add', '-A']);
+    fx.git(['commit', '-qm', 'chore: change ship-policy on main']);
+    fx.git(['push', '-q', 'origin', 'main']);
+    fx.git(['checkout', '-q', 'feat/parity-full']);
+    const driftPlan = JSON.parse(fx.runPlan(['--base', 'main', '--pass', '1', '--last', 'full', '--fixed-below', '--range-base', h1.head, '--gate-tagged', '0', '--json']).stdout);
+    const driftVer = verifyNarrowRecheckManifest({ workdir: fx.dir, head: hPriv.head, base: 'main', env: fx.env, manifest: fx.makeManifest(h1.head, hPriv.head, { base_sha: base1 }) });
+    expect(driftPlan.next.step).toBe('full');
+    expect(driftVer.ok).toBe(false);
+    expect(driftVer.reasons).toContain('anchor_policy_drift');
+
+    // 7. loadJsTsTexts fails closed on unreadable ref
+    const badCommit = collectCommit(fx.dir, h1.head, hPriv.head);
+    const badLoad = loadJsTsTexts(fx.dir, '0'.repeat(40), hPriv.head, badCommit, new Set());
+    expect(badLoad.ok).toBe(false);
+  }, 120_000);
+
+  test('verifyNarrowRecheckManifest rejects docs -> tests class escalation and readVerifiedScopedReuseManifest validates bindings', () => {
+    const fx = makeRepo('feat/docs-to-tests');
+    const d1 = fx.commitFile('docs/guide.md', '# Guide\nHello\n', 'docs: add guide');
+    const d2 = fx.commitFile('test/new.test.ts', 'export const x = 1;\n', 'test: add test');
+    const res = verifyNarrowRecheckManifest({ workdir: fx.dir, head: d2.head, base: 'main', env: fx.env, manifest: fx.makeManifest(d1.head, d2.head) });
+    expect(res.ok).toBe(false);
+    expect(res.reasons).toContain('whole_or_prior_escalated');
+
+    expect(readVerifiedScopedReuseManifest({}, d1.head, d2.head, d2.tree).ok).toBe(false);
+    const mfDir = path.join(fx.workDir, 'mf-check');
+    fs.mkdirSync(mfDir, { recursive: true });
+    fs.writeFileSync(path.join(mfDir, 'pass-manifest.json'), JSON.stringify(fx.makeManifest(d1.head, d2.head)));
+    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d1.head, d2.head, d2.tree).ok).toBe(true);
+    expect(readVerifiedScopedReuseManifest({ out: mfDir }, d2.head, d2.head, d2.tree).reason).toBe('range_base_mismatch');
+  }, 60_000);
+});
+
+describe('computeExactHeadClearedPasses full-pass-only invariant (non-vacuous control vs scoped)', () => {
+  test('clears Pass 1 when Pass 2 is full, and refuses clearing when the exact same Pass 2 is scoped', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-clearing-nonvac-'));
+    tmps.push(tmp);
+    const work = path.join(tmp, 'repo');
+    const runRoot = path.join(tmp, 'ship-run');
+    fs.mkdirSync(path.join(work, 'src'), { recursive: true });
+    fs.mkdirSync(runRoot, { recursive: true });
+
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', args, { cwd: work, encoding: 'utf8', timeout: 30_000 });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+      return (r.stdout ?? '').trim();
+    };
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'Test Author');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 1;\n');
+    git('add', '.'); git('commit', '-qm', 'base');
+    const baseSha = git('rev-parse', 'HEAD');
+    git('checkout', '-qb', 'feat');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 2;\n');
+    git('add', '.'); git('commit', '-qm', 'p1 change');
+    const c1 = git('rev-parse', 'HEAD'), t1 = git('rev-parse', 'HEAD^{tree}');
+    fs.writeFileSync(path.join(work, 'src', 'a.ts'), 'export const a = 3;\n');
+    git('add', '.'); git('commit', '-qm', 'p2 fix');
+    const c2 = git('rev-parse', 'HEAD'), t2 = git('rev-parse', 'HEAD^{tree}');
+
+    const shaOf = (s: string) => promptHash(s);
+    const t1Full = `${t1} ${work}`, t2Full = `${t2} ${work}`;
+    const SINCE = '2026-12-17T00:00:00Z';
+
+    const writePass = (dirName: string, treeFull: string, nextStep: 'full' | 'scoped', diffBase: string) => {
+      const dir = path.join(runRoot, dirName);
+      fs.mkdirSync(dir, { recursive: true });
+      const pf = path.join(dir, 'sb.prompt.md');
+      const of = path.join(dir, 'sb.out.txt');
+      const pt = `prompt ${dirName} ${treeFull}`;
+      const ot = `REVIEWED_TREE: ${treeFull}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`;
+      fs.writeFileSync(pf, pt);
+      fs.writeFileSync(of, ot);
+      const merged = path.join(dir, 'merged.jsonl');
+      const judged = path.join(dir, 'judged.jsonl');
+      const ledger = path.join(dir, 'review-ledger.jsonl');
+      const manifest = path.join(dir, 'pass-manifest.json');
+      fs.writeFileSync(merged, '');
+      fs.writeFileSync(judged, '');
+      const events = [
+        { event: 'rendered', reader: 'specialist-batched', role: 'specialist-batched', pass: dirName, tree: treeFull, file: pf, sha256: shaOf(pt), diff_base: diffBase },
+        { event: 'sent', reader: 'specialist-batched', pass: dirName, sha256: shaOf(pt) },
+        { event: 'output', reader: 'specialist-batched', pass: dirName, tree: treeFull, reported_tree: treeFull, tree_ok: true, file: of, sha256: shaOf(ot), review: true, ids: [], merged },
+        { event: 'judge', ok: true, judged, judged_sha256: shaOf(''), merged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0 },
+      ];
+      fs.writeFileSync(ledger, events.map(e => JSON.stringify(e)).join('\n') + '\n');
+      fs.writeFileSync(manifest, JSON.stringify({
+        version: 1, pass: dirName, base: 'main', diff_base: diffBase, next: nextStep,
+        ...(nextStep === 'scoped' ? { narrow_recheck: true, range_base: c1, merge_base: baseSha, bound_head: c2, bound_tree: t2 } : {}),
+        out: dir, ledger, merged, review_exclude: { state: 'none' },
+        readers: [{ reader: 'specialist-batched', role: 'specialist-batched', stage: 'specialists', state: 'collected', checklists: ['testing'], diff_base: diffBase }],
+      }, null, 2));
+      return { ledger };
+    };
+
+    const mkRow = (pass: number, commit: string, tree: string, clean: boolean, extra?: Record<string, unknown>) => ({
+      skill: 'review', via: 'ship', pass, review_scope: 'all', completed: true, converged: clean,
+      status: clean ? 'clean' : 'issues_found', commit_full: commit, tree, wtree: tree,
+      timestamp: `2026-12-17T00:0${pass}:00Z`,
+      review_binding: { state: 'verified', started_at: `2026-12-17T00:0${pass}:00Z`, start_wtree: tree, end_wtree: tree },
+      findings: [], ...(extra ?? {}),
+    });
+
+    const stages = {
+      review_complete: true, workdir_clean: true, tree: t2, incomplete: [], stale: [],
+      bound: [{ reader: 'specialist-batched', stage: 'specialists', role: 'specialist-batched', lane: 'functional', mandatory: true, status: 'bound', tree: t2 }],
+    } as any;
+    const p1Blockers = [{ id: 'specialist-batched#1', key: 'p1/specialist-batched#1', locus: 'src/a.ts:1' }];
+    const ledgerPasses = [{ name: 'p1', started: 1000, fixCheck: false }, { name: 'p2', started: 2000, fixCheck: false }];
+
+    // Control: full Pass 2 MUST clear Pass 1 (proves fixture is non-vacuous)
+    const p1 = writePass('p1', t1Full, 'full', baseSha);
+    const p2Full = writePass('p2', t2Full, 'full', baseSha);
+    const fullRes = computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2Full.ledger],
+      rows: [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true)],
+      ledgers: [p1Blockers, []],
+      ledgerPasses,
+      runStages: stages,
+    });
+    expect([...fullRes.clearedPassNumbers]).toEqual([1]);
+
+    // Scoped Pass 2 on exact same fixture MUST NOT clear Pass 1
+    const p2Scoped = writePass('p2', t2Full, 'scoped', c1);
+    const scopedRes = computeExactHeadClearedPasses({
+      workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,
+      files: [p1.ledger, p2Scoped.ledger],
+      rows: [mkRow(1, c1, t1, false), mkRow(2, c2, t2, true, { scope: 'scoped' })],
+      ledgers: [p1Blockers, []],
+      ledgerPasses,
+      runStages: stages,
+    });
+    expect([...scopedRes.clearedPassNumbers]).toEqual([]);
+  }, 60_000);
+});
