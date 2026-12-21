@@ -54,6 +54,7 @@ export interface Graph {
 }
 
 const scanner = new Bun.Transpiler({ loader: 'tsx' });
+const tsScanner = new Bun.Transpiler({ loader: 'ts' });
 // `( ) [ ] +` appear in framework route paths: Next.js route groups `(app)`,
 // dynamic segments `[id]` / `[[...slug]]`, SvelteKit `+page.svelte`. A literal
 // that matches more text only gains an edge when it resolves to a repo file.
@@ -445,41 +446,69 @@ function pythonPatchTarget(files: Set<string>, ref: string): string[] {
   return [];
 }
 
-const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|return|default|yield|await)$/;
+const GLIMMER_EXPR_PREV = /^(?:=|\(|\[|,|:|\?|=>|&&|\|\||\?\?|\$\{|return|default|yield|await)$/;
+const GLIMMER_REGEX_PUNCT = '(,=:[!&|?{};+-*%<>~^';
+const GLIMMER_REGEX_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'default']);
 
-/** Replace Glimmer `<template>...</template>` blocks outside strings/comments so Bun's TSX scanner can parse `.gjs`/`.gts` imports. */
+/** Replace Glimmer `<template>...</template>` blocks outside strings/comments/regexes so Bun's TS scanner can parse `.gjs`/`.gts` imports. */
 function stripGlimmerTemplates(source: string): string {
   let out = '';
   let lastTok = '';
   let sep = false;
+  let regexOk = true;
+  const tplBraces: number[] = [];
+  const scanTemplate = (start: number): number => {
+    let j = start;
+    while (j < source.length) {
+      if (source[j] === '\\') { j += 2; continue; }
+      if (source[j] === '`') { out += source.slice(start, j + 1); lastTok = '`'; sep = false; regexOk = false; return j + 1; }
+      if (source[j] === '$' && source[j + 1] === '{') { out += source.slice(start, j + 2); tplBraces.push(0); lastTok = '${'; sep = true; regexOk = true; return j + 2; }
+      j++;
+    }
+    out += source.slice(start);
+    return source.length;
+  };
   for (let i = 0; i < source.length;) {
     const c = source[i]!;
     if (c === '/' && source[i + 1] === '/') { const e = source.indexOf('\n', i); const stop = e < 0 ? source.length : e; out += source.slice(i, stop); sep = true; i = stop; continue; }
     if (c === '/' && source[i + 1] === '*') { const e = source.indexOf('*/', i + 2); const stop = e < 0 ? source.length : e + 2; out += source.slice(i, stop); sep = true; i = stop; continue; }
-    if (c === '"' || c === "'" || c === '`') {
+    if (c === '/' && regexOk) {
+      let j = i + 1, inClass = false;
+      while (j < source.length && source[j] !== '\n') {
+        if (source[j] === '\\') { j += 2; continue; }
+        if (source[j] === '[') inClass = true; else if (source[j] === ']') inClass = false; else if (source[j] === '/' && !inClass) { j++; break; }
+        j++;
+      }
+      out += source.slice(i, j); lastTok = '/'; sep = false; regexOk = false; i = j; continue;
+    }
+    if (c === '"' || c === "'") {
       let j = i + 1;
-      while (j < source.length && source[j] !== c) j += source[j] === '\\' ? 2 : 1;
+      while (j < source.length && source[j] !== c && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1;
       const stop = Math.min(source.length, j + 1);
-      out += source.slice(i, stop);
-      lastTok = c;
-      sep = false;
-      i = stop;
-      continue;
+      out += source.slice(i, stop); lastTok = c; sep = false; regexOk = false; i = stop; continue;
+    }
+    if (c === '`') { out += c; i = scanTemplate(i + 1); continue; }
+    if (c === '{' && tplBraces.length) tplBraces[tplBraces.length - 1]!++;
+    if (c === '}' && tplBraces.length) {
+      if (tplBraces[tplBraces.length - 1] === 0) { tplBraces.pop(); out += c; i = scanTemplate(i + 1); continue; }
+      tplBraces[tplBraces.length - 1]!--;
     }
     if (source.startsWith('<template>', i)) {
-      const close = source.indexOf('</template>', i + 10);
-      const stop = close < 0 ? source.length : close + 11;
+      let j = i + 10, depth = 1;
+      while (j < source.length && depth > 0) {
+        const nextOpen = source.indexOf('<template', j), nextClose = source.indexOf('</template>', j);
+        if (nextClose < 0) { j = source.length; break; }
+        if (nextOpen >= 0 && nextOpen < nextClose) { if (/^[\s>]/.test(source[nextOpen + 9] ?? '')) depth++; j = nextOpen + 9; }
+        else { depth--; j = nextClose + 11; }
+      }
       out += GLIMMER_EXPR_PREV.test(lastTok) ? 'null' : ';';
-      lastTok = ';';
-      sep = true;
-      i = stop;
-      continue;
+      lastTok = ';'; sep = true; regexOk = true; i = j; continue;
     }
     out += c;
     if (/\s/.test(c)) sep = true;
     else {
-      if (/[A-Za-z0-9_$]/.test(c)) lastTok = !sep && /[A-Za-z0-9_$]$/.test(lastTok) ? lastTok + c : c;
-      else lastTok = !sep && ((lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?')) ? lastTok + c : c;
+      if (/[A-Za-z0-9_$]/.test(c)) { lastTok = !sep && /[A-Za-z0-9_$]$/.test(lastTok) ? lastTok + c : c; regexOk = GLIMMER_REGEX_WORDS.has(lastTok); }
+      else { lastTok = !sep && ((lastTok === '=' && c === '>') || (lastTok === '&' && c === '&') || (lastTok === '|' && c === '|') || (lastTok === '?' && c === '?')) ? lastTok + c : c; regexOk = GLIMMER_REGEX_PUNCT.includes(c); }
       sep = false;
     }
     i++;
@@ -509,9 +538,10 @@ export function referencesIn(files: Set<string>, dirs: Set<string>, rel: string,
     if (targets.length === 0 && unresolved && pathLike(config, spec) && !unresolved.includes(spec)) unresolved.push(spec);
   };
   if (/\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(rel)) {
-    const scanText = /\.g[jt]s$/.test(rel) ? stripGlimmerTemplates(source) : source;
+    const isGlimmer = /\.g[jt]s$/.test(rel);
+    const scanText = isGlimmer ? stripGlimmerTemplates(source) : source;
     let imports: Array<{ path: string }> = [];
-    try { imports = scanner.scanImports(scanText); } catch { imports = []; }
+    try { imports = (isGlimmer ? tsScanner : scanner).scanImports(scanText); } catch { imports = []; }
     for (const { path: spec } of imports) importOf(spec);
     // The transpiler erases type-only imports; a types module still binds its importers' contracts.
     for (const m of scanText.matchAll(/^\s*(?:import|export)\s+type\b[^;'"]*?\bfrom\s+['"]([^'"]+)['"]/gm)) importOf(m[1]!);

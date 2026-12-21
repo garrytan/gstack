@@ -131,15 +131,17 @@ function sameEcosystemCommand(runner: LocalTestRunner, command: string): boolean
 }
 
 function describeNestedJsRunner(root: string, file: string): string | null {
+  const glimmer = /\.g[jt]s$/.test(file);
   let dir = path.posix.dirname(file);
   while (dir && dir !== '.') {
     const pkgText = readRepoFile(root, path.posix.join(dir, 'package.json'));
     if (pkgText !== null) {
       try {
         const pkg = JSON.parse(pkgText) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; scripts?: Record<string, string> };
+        if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return null;
         const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-        const script = pkg.scripts?.test ?? '';
-        const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : deps.jest || /\bjest\b/.test(script) ? 'jest' : null;
+        const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
+        const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : !glimmer && (deps.jest || /\bjest\b/.test(script)) ? 'jest' : null;
         if (tool) return `${tool} (${dir})`;
       } catch { /* unreadable nested package.json */ }
       return null;
@@ -159,8 +161,8 @@ function describeExtraRunners(ctx: PregateContext, runner: LocalTestRunner, file
     if (/\.py$/.test(f)) out.add('python3 -m pytest {files}');
     else if (/\.rs$/.test(f)) out.add('cargo test');
     else if (/\.dart$/.test(f)) out.add('dart/flutter test {files}');
-    else if (/\.[cm]?[jt]sx?$/.test(f)) {
-      if (playwrightSpec(ctx.repoRoot, f)) out.add('playwright test {files}');
+    else if (/\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f)) {
+      if (/\.[cm]?[jt]sx?$/.test(f) && playwrightSpec(ctx.repoRoot, f)) out.add('playwright test {files}');
       else {
         const nested = describeNestedJsRunner(ctx.repoRoot, f);
         if (nested) out.add(nested);

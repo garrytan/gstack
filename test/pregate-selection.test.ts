@@ -1587,6 +1587,24 @@ describe('Ember-style -test files (#5377)', () => {
           '});',
           '',
         ].join('\n'),
+        'app/utils/quote.ts': 'export const quote = (s: string) => s;\n',
+        'app/components/tricky.gts': [
+          "import { quote } from '../utils/quote';",
+          "const clean = (s: string) => s.replace(/'/g, '');",
+          "const msg = `prefix ${`don't`} suffix`;",
+          'const id = <T>(v: T): T => v;',
+          'export const Tricky = <template><template shadowrootmode="open"><span>{{quote (id @text)}}</span></template></template>;',
+          'export { clean, msg };',
+          '',
+        ].join('\n'),
+        'tests/integration/components/tricky-test.gts': [
+          "import { module, test } from 'qunit';",
+          "import { Tricky } from '../../../app/components/tricky';",
+          "module('Integration | Component | tricky', function () {",
+          "  test('it renders', async function () { await render(<template><Tricky @text=\"hi\" /></template>); });",
+          '});',
+          '',
+        ].join('\n'),
       },
     });
     const g = buildGraph(repo.work);
@@ -1598,6 +1616,8 @@ describe('Ember-style -test files (#5377)', () => {
     expect(testsFor(g, 'app/utils/label.js').tests).toEqual(['tests/integration/components/pill-test.gjs']);
     expect(testsFor(g, 'app/components/badge.gts').tests).toEqual(['tests/integration/components/badge-test.gts']);
     expect(testsFor(g, 'app/utils/format.ts').tests).toEqual(['tests/integration/components/badge-test.gts']);
+    expect(testsFor(g, 'app/components/tricky.gts').tests).toEqual(['tests/integration/components/tricky-test.gts']);
+    expect(testsFor(g, 'app/utils/quote.ts').tests).toEqual(['tests/integration/components/tricky-test.gts']);
     expect(isDocsEmptyLane('app/components/card.gjs')).toBe(false);
     expect(isDocsEmptyLane('app/components/badge.gts')).toBe(false);
   });
@@ -1697,15 +1717,59 @@ describe('Ember-style -test files (#5377)', () => {
       { runner: 'npx mocha {files}', cwd: '', files: ['test/calc-test.js'] },
     ]);
 
-    // Positive controls: Ember + Vitest keeps vitest; plain repo without Ember/Mocha keeps node --test; trust hash tracks Ember deps.
+    // Nested {"type":"module"} inside an unmanaged Ember package still stays unclaimed; nested vitest child stops unmanaged walk;
+    // nested jest package does NOT claim .gjs/.gts files while still claiming .ts files.
+    const nestedCases = fixture({
+      pregate: null,
+      baseFiles: {
+        'bun.lock': '# root lock\n',
+        'packages/web/package.json': JSON.stringify({ name: 'web', devDependencies: { 'ember-qunit': '^8.1.0' } }) + '\n',
+        'packages/web/tests/package.json': JSON.stringify({ type: 'module' }) + '\n',
+        'packages/web/tests/unit/foo-test.js': "import { module } from 'qunit';\n",
+        'packages/web/vitest-child/package.json': JSON.stringify({ name: 'vitest-child', devDependencies: { vitest: '^3.2.0' } }) + '\n',
+        'packages/web/vitest-child/tests/ok-test.gts': "import { test } from 'vitest';\n",
+        'packages/legacy/package.json': JSON.stringify({ name: 'legacy', devDependencies: { jest: '^29.0.0' } }) + '\n',
+        'packages/legacy/tests/unit-test.ts': "test('ok', () => {});\n",
+        'packages/legacy/tests/card-test.gts': "import { module } from 'qunit';\n",
+      },
+    });
+    const nestedPlan = planRuns(ctxFor(nestedCases), [
+      'packages/web/tests/unit/foo-test.js',
+      'packages/web/vitest-child/tests/ok-test.gts',
+      'packages/legacy/tests/unit-test.ts',
+      'packages/legacy/tests/card-test.gts',
+    ]);
+    expect(nestedPlan.unclaimed).toEqual(['packages/web/tests/unit/foo-test.js', 'packages/legacy/tests/card-test.gts']);
+    expect(nestedPlan.groups).toEqual([
+      { runner: 'bun x jest {files}', cwd: 'packages/legacy', files: ['tests/unit-test.ts'] },
+      { runner: 'bun x vitest run {files}', cwd: 'packages/web/vitest-child', files: ['tests/ok-test.gts'] },
+    ]);
+
+    // Root Ember package mentioning vitest only in scripts.test (without vitest dep) stays unmanaged instead of falling through to bun test.
+    const hybridScript = fixture({
+      pregate: null,
+      baseFiles: {
+        'bun.lock': '# lock\n',
+        'package.json': JSON.stringify({ name: 'hybrid', devDependencies: { 'ember-cli': '^5.12.0' }, scripts: { test: 'ember test && vitest run' } }) + '\n',
+        'tests/unit/a-test.js': "import { module } from 'qunit';\n",
+      },
+    });
+    expect(detectRunner(ctxFor(hybridScript), ['tests/unit/a-test.js'])).toBeNull();
+
+    // Positive controls: Ember + Vitest runs both .ts and .gjs/.gts via vitest; plain repo without Ember/Mocha keeps node --test; trust hash tracks Ember deps.
     const emberVitest = fixture({
       pregate: null,
       baseFiles: {
         'package.json': JSON.stringify({ name: 'vite-ember', devDependencies: { 'ember-source': '^6.0.0', 'ember-qunit': '^8.1.0', vitest: '^3.2.0' } }) + '\n',
         'tests/unit/a-test.ts': "import { test } from 'vitest';\n",
+        'tests/unit/b-test.gts': "import { test } from 'vitest';\n",
       },
     });
     expect(detectRunner(ctxFor(emberVitest), ['tests/unit/a-test.ts'])).toBe('npx vitest run {files}');
+    expect(detectRunner(ctxFor(emberVitest), ['tests/unit/b-test.gts'])).toBe('npx vitest run {files}');
+    expect(planRuns(ctxFor(emberVitest), ['tests/unit/a-test.ts', 'tests/unit/b-test.gts']).groups).toEqual([
+      { runner: 'npx vitest run {files}', cwd: '', files: ['tests/unit/a-test.ts', 'tests/unit/b-test.gts'] },
+    ]);
     const plain = fixture({ pregate: null, baseFiles: { 'package.json': JSON.stringify({ name: 'plain' }) + '\n', 'test/util.test.js': 'module.exports = 1;\n' } });
     expect(detectRunner(ctxFor(plain), ['test/util.test.js'])).toBe('node --test {files}');
     const setPlain = commandSet(plain.work, [], DEFAULT_CONFIG);

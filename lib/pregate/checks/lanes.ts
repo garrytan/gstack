@@ -60,9 +60,10 @@ export function detectRunner(ctx: Pick<PregateContext, 'config' | 'repoRoot'>, f
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const unmanaged = isUnmanagedJsPackage(pkg);
   const jsts = files.every(f => /\.[cm]?[jt]sx?$/.test(f));
+  const vitestFiles = files.length > 0 && files.every(f => /\.(?:[cm]?[jt]sx?|gjs|gts)$/.test(f));
   if (jsts && !unmanaged && (has('bunfig.toml') || has('bun.lock') || has('bun.lockb'))) return 'bun test {files}';
   if (files.length && files.every(f => /\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? ''))) return 'node --test {files}';
-  if (jsts && deps.vitest) return 'npx vitest run {files}';
+  if (vitestFiles && deps.vitest) return 'npx vitest run {files}';
   if (jsts && deps.jest) return 'npx jest {files}';
   if (files.every(f => /\.py$/.test(f)) && files.length) return PYTEST;
   if (unmanaged) return null;
@@ -162,11 +163,10 @@ function isUnmanagedJsPackage(pkg: PackageJson | null): boolean {
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
   if (deps.vitest || deps.jest) return false;
   const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
-  if (/\b(?:vitest|jest)\b/.test(script)) return false;
   return Boolean(deps['ember-cli'] || deps['ember-qunit'] || deps['ember-mocha'] || deps.mocha) || UNMANAGED_JS_SCRIPT.test(script);
 }
 
-/** Whether `dir` sits inside an unmanaged Ember/Mocha package (walking past bare nested package.json files like `{"type":"module"}`, stopping at vitest/jest). */
+/** Whether `dir` sits inside an unmanaged Ember/Mocha package (walking past bare nested package.json files like `{"type":"module"}`, stopping at vitest/jest deps). */
 function hasUnmanagedJsScope(repoRoot: string, dir: string, cache: Map<string, boolean>): boolean {
   if (cache.has(dir)) return cache.get(dir)!;
   let result = false;
@@ -175,8 +175,7 @@ function hasUnmanagedJsScope(repoRoot: string, dir: string, cache: Map<string, b
     const pkg = readPackageJson(repoRoot, rel);
     if (pkg) {
       const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-      const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
-      if (deps.vitest || deps.jest || /\b(?:vitest|jest)\b/.test(script)) break;
+      if (deps.vitest || deps.jest) break;
       if (isUnmanagedJsPackage(pkg)) { result = true; break; }
     }
     if (rel === '') break;
@@ -207,12 +206,12 @@ function packageManager(repoRoot: string, dir: string): string {
  * neither, so its files stay with the root runner. `missing` names a package
  * manager that is not on PATH.
  */
-function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv): { runner: string } | { missing: string } | null {
+function packageRunner(repoRoot: string, dir: string, env: NodeJS.ProcessEnv, glimmer = false): { runner: string } | { missing: string } | null {
   const pkg = readPackageJson(repoRoot, dir);
   if (!pkg) return null;
   const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-  const script = pkg.scripts?.test ?? '';
-  const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : deps.jest || /\bjest\b/.test(script) ? 'jest' : null;
+  const script = typeof pkg.scripts?.test === 'string' ? pkg.scripts.test : '';
+  const tool = deps.vitest || /\bvitest\b/.test(script) ? 'vitest run' : !glimmer && (deps.jest || /\bjest\b/.test(script)) ? 'jest' : null;
   if (!tool) return null;
   const pm = packageManager(repoRoot, dir);
   const bin = pm === 'npm' ? 'npx' : pm;
@@ -293,10 +292,12 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     if (pkg !== null && /\.[cm]?[jt]sx?$/.test(f) && playwrightSpec(ctx.repoRoot, f)) { add(playwright, pkg, under(pkg, f)); continue; }
     if (/\.[cm]?js$/.test(f) && importsNodeTest(readRepoFile(ctx.repoRoot, f) ?? '')) { nodeTests.push(f); continue; }
     if (pkg) {
-      if (!pkgRunners.has(pkg)) pkgRunners.set(pkg, packageRunner(ctx.repoRoot, pkg, ctx.env));
-      const r = pkgRunners.get(pkg);
+      const glimmer = /\.g[jt]s$/.test(f);
+      const pk = `${pkg}\0${glimmer ? 'g' : 'j'}`;
+      if (!pkgRunners.has(pk)) pkgRunners.set(pk, packageRunner(ctx.repoRoot, pkg, ctx.env, glimmer));
+      const r = pkgRunners.get(pk);
       if (r && 'missing' in r) { missing.add(r.missing); unclaimed.push(f); continue; }
-      if (r) { add(packages, pkg, under(pkg, f)); continue; }
+      if (r) { add(packages, pk, under(pkg, f)); continue; }
       if (hasUnmanagedJsScope(ctx.repoRoot, pkg, unmanagedScope)) { unclaimed.push(f); continue; }
     }
     if (!f.endsWith('.dart')) { rest.push(f); continue; }
@@ -314,7 +315,7 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     if (r) missing.add(r.missing);
     unclaimed.push(...c.files.map(f => (c.cwd ? `${c.cwd}/${f}` : f)));
   }
-  const language = (f: string) => (/\.py$/.test(f) ? 'py' : /\.[cm]?js$/.test(f) ? 'js' : /\.[cm]?[jt]sx?$/.test(f) ? 'ts' : f);
+  const language = (f: string) => (/\.py$/.test(f) ? 'py' : /\.[cm]?js$/.test(f) ? 'js' : /\.[cm]?[jt]sx?$/.test(f) ? 'ts' : /\.g[jt]s$/.test(f) ? 'glimmer' : f);
   const parts = [...(!rest.length ? [] : detectRunner(ctx, rest) ? [rest] : Map.groupBy(rest, language).values()), ...(nodeTests.length ? [nodeTests] : [])];
   const byRunner = new Map<string, string[]>();
   for (const part of parts) {
@@ -325,7 +326,15 @@ export function planRuns(ctx: PregateContext, files: readonly string[]): RunPlan
     else unclaimed.push(...part);
   }
   for (const [runner, list] of byRunner) groups.push({ runner, cwd: '', files: list });
-  for (const [root, list] of [...packages].sort(([a], [b]) => a.localeCompare(b))) groups.push({ runner: (pkgRunners.get(root) as { runner: string }).runner, cwd: root, files: list });
+  const mergedPkg = new Map<string, { runner: string; cwd: string; files: string[] }>();
+  for (const [pk, list] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {
+    const cwd = pk.slice(0, pk.indexOf('\0'));
+    const runner = (pkgRunners.get(pk) as { runner: string }).runner;
+    const mk = `${cwd}\0${runner}`;
+    const cur = mergedPkg.get(mk);
+    if (cur) cur.files.push(...list); else mergedPkg.set(mk, { runner, cwd, files: [...list] });
+  }
+  for (const g of mergedPkg.values()) groups.push(g);
   for (const [root, list] of [...playwright].sort(([a], [b]) => a.localeCompare(b))) {
     const pm = packageManager(ctx.repoRoot, root);
     const bin = pm === 'npm' ? 'npx' : pm;

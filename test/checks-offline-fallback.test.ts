@@ -651,6 +651,20 @@ describe('gstack-checks offline and no-remote local-fallback CLI', () => {
     expect(detPy.out).toContain('TRUST untrusted');
     expect(goPy.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
 
+    // 2b. Adding a Glimmer .gts test under a nested vitest package in a trusted Go repo invalidates trust and requires consent before running vitest.
+    const goGts = makeLocalRepo({
+      'go.mod': 'module example.com/gogts\n\ngo 1.21\n',
+      'f.go': 'package gogts\n\nfunc Val() int { return 1 }\n',
+    });
+    expect(goGts.checks(['trust'], { GSTACK_OFFLINE: '1' }).status).toBe(0);
+    write(goGts.work, 'packages/ui/package.json', JSON.stringify({ name: 'ui', devDependencies: { vitest: '^3.2.0' } }) + '\n');
+    write(goGts.work, 'packages/ui/tests/card-test.gts', "import { test } from 'vitest';\ntest('ok', () => {});\n");
+    const detGts = goGts.checks(['detect'], { GSTACK_OFFLINE: '1' });
+    expect(detGts.status, detGts.err).toBe(0);
+    expect(detGts.out).toContain('vitest run (packages/ui)');
+    expect(detGts.out).toContain('TRUST untrusted');
+    expect(goGts.checks(['run'], { GSTACK_OFFLINE: '1' }).status).toBe(3);
+
     // 3. Unrelated README edit on local main with no test script and committed failing tests stays UNMAPPED (never READY_LOCAL).
     const readmeMain = makeLocalRepo({
       'package.json': JSON.stringify({ name: 'notest', scripts: { typecheck: 'node -e "process.exit(0)"' } }) + '\n',
