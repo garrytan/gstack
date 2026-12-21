@@ -36,6 +36,7 @@ import {
   isRank4Severity,
   isVerifiedInteractiveGateAcceptance,
   mapSeverity,
+  resolveAuthoritativeRowFindings,
   resolveFindingBlockingAndSeverity,
   stampGateFindings,
   visibleNonBlockingNotes,
@@ -520,6 +521,32 @@ describe('single-owner review policy helper ratchet', () => {
     expect(isCatastrophicOrOneWayFinding({ raised_by: 'src/security.ts:10', severity: 'INVESTIGATE' })).toBe(false);
     expect(isCatastrophicOrOneWayFinding({ fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' })).toBe(false);
     expect(isCatastrophicOrOneWayFinding({ fingerprint: 'src/n.ts:8:logic', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'red-team' })).toBe(false);
+    // Shared derived-file hydration: deriveFromFindings, hydrateRowFindings, withCollectedFindings, and resolveAuthoritativeRowFindings enforce colocated merged.jsonl attributes
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-coloc-derive-'));
+    try {
+      const mPath = path.join(tmpDir, 'merged.jsonl');
+      const jPath = path.join(tmpDir, 'judged.jsonl');
+      fs.writeFileSync(mPath, JSON.stringify({
+        id: 'specialist-batched#1', reader: 'specialist-batched', label: 'CRITICAL',
+        raw: JSON.stringify({ category: 'security', one_way: true, gate: 'RH-1', gate_id: 'G-1', severity: 'CRITICAL', path: 'src/auth.ts', line: 1 }),
+        output_sha256: 'c1',
+      }) + '\n');
+      const jText = JSON.stringify({ id: 'specialist-batched#1', severity: 'CRITICAL', blocking: false, action: 'noted' }) + '\n';
+      fs.writeFileSync(jPath, jText);
+      const der = deriveFromFindings({ skill: 'review', via: 'ship', pass: 1 }, jPath, 'unattended', { stateRoot: tmpDir, cwd: tmpDir });
+      expect(der.status).toBe('issues_open');
+      expect(der.findings_open).toBe(1);
+      const forgedClean = { ...der, status: 'clean', findings_open: 0, unresolved: 0, critical_gaps: 0, findings_resolved: 1 };
+      expect(hydrateRowFindings(forgedClean, { stateRoot: tmpDir, cwd: tmpDir }).ok).toBe(false);
+      expect(resolveAuthoritativeRowFindings(forgedClean, tmpDir, tmpDir).ok).toBe(false);
+      const liveRows = [structuredClone(der)];
+      withCollectedFindings(liveRows, { stateRoot: tmpDir, cwd: tmpDir });
+      expect(liveRows[0]!.findings?.[0]?.one_way).toBe(true);
+      expect(liveRows[0]!.findings?.[0]?.gate).toBe('RH-1');
+      expect(liveRows[0]!.findings?.[0]?.category).toBe('security');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test('consolidated single-owner module stays compact within size headroom', () => {

@@ -2313,6 +2313,27 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
     expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseCleanRows, inlineClaimed], open }))).toHaveLength(1);
     expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: [...baseCleanRows, inlineClaimed], open }))).toHaveLength(1);
 
+    // 3b. Real pass directory (p2/judged.jsonl + colocated p2/merged.jsonl holding the gate) also clears once verified owner gate disposition exists (and fails closed if stripped without approval)
+    const passDir = path.join(g.f.root, 'p2-coloc');
+    fs.mkdirSync(passDir, { recursive: true });
+    const passGateFile = path.join(passDir, 'judged.jsonl');
+    fs.writeFileSync(path.join(passDir, 'merged.jsonl'), JSON.stringify({
+      id: 'specialist-batched#1', reader: 'specialist-batched', label: 'CRITICAL',
+      raw: JSON.stringify({ fingerprint: gateFp, gate: 'RH-1', gate_id: gateId, severity: 'CRITICAL', blocking: true, action: 'open' }),
+      output_sha256: 'g1',
+    }) + '\n');
+    fs.writeFileSync(passGateFile, JSON.stringify({
+      id: 'specialist-batched#1', fingerprint: gateFp, gate: 'RH-1', gate_id: gateId, severity: 'CRITICAL', blocking: true, action: 'open',
+    }) + '\n');
+    const colocStart = ok(g.run('gstack-review-log', ['--start', 'adversarial-review'])).trim();
+    ok(g.run('gstack-review-log', ['--findings', passGateFile, JSON.stringify({
+      skill: 'adversarial-review', timestamp: new Date(Date.now() + 2000).toISOString(), via: 'ship', review_scope: 'frozen',
+      source: 'outside-voice', phase: 'adversarial', gate: 'informational', completed: true,
+    }), '--finish', colocStart]));
+    const rowsColoc = rowsOf(g);
+    expect(withState(() => clearByReview(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsColoc, open })), 'colocated merged gate clears with verified owner approval').toHaveLength(1);
+    expect(withState(() => clearByTrailer(g.f.work, { head: fixHead, baseRef: 'origin/main', rows: rowsColoc, open })), 'colocated merged gate trailer clears with verified owner approval').toHaveLength(1);
+
     // 4. Negative controls on hydrated derived gate row: tampered reason, wrong approval id, interactive actor, or extra item fail closed
     const badHydratedCases: Array<[string, Record<string, unknown>[]]> = [
       ['tampered reason', [{ ...hydrated.findings[0], reason: 'tampered reason' }]],

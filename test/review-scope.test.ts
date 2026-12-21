@@ -543,7 +543,8 @@ describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
       { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/sec#1', severity: 'low', action: 'deferred' }] },
     ], '2026-12-13T01:00:00Z');
     expect(secDef.open).toContain('p1/sec#1');
-    expect(secDef.deferred).toBe(0);
+    expect(secDef.unrecorded).toBe(1);
+    expect(secDef.deferred).toBe(1);
     const owSkip = summarizeReviewLoop([
       { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/ow#1', one_way: true, severity: 'HIGH', action: 'open' }] },
       { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/ow#1', severity: 'HIGH', action: 'skipped' }] },
@@ -555,6 +556,35 @@ describe('gstack-review-scope classify on a diff past 64 MB (GST-1855)', () => {
     ], '2026-12-13T01:00:00Z');
     expect(gateFix.open).toContain('p1/gt#1');
     expect(gateFix.unrecorded).toBe(1);
+    // Multi-pass interactive gate restoration and kept+reason close string-tagged gates while rejecting boolean/bare/stripped gates
+    for (const [label, p2Patch, shouldClose] of [
+      ['interactive restored', { gate: 'RH-15', gate_id: 'g-1', actor: 'interactive', action: 'restored' }, true],
+      ['interactive kept+reason', { gate: 'RH-15', gate_id: 'g-1', actor: 'interactive', action: 'kept', reason: 'verified intentional' }, true],
+      ['interactive bare kept', { gate: 'RH-15', gate_id: 'g-1', actor: 'interactive', action: 'kept' }, false],
+      ['stripped gate restored', { actor: 'interactive', action: 'restored' }, false],
+      ['boolean gate restored', { gate: true, actor: 'interactive', action: 'restored' }, false],
+    ] as const) {
+      const s = summarizeReviewLoop([
+        { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/gt#1', gate: 'RH-15', gate_id: 'g-1', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+        { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/gt#1', severity: 'CRITICAL', blocking: true, ...p2Patch }] },
+      ], '2026-12-13T01:00:00Z');
+      expect(s.open, label).toEqual(shouldClose ? undefined : ['p1/gt#1']);
+      expect(s.unrecorded, label).toBe(shouldClose ? undefined : 1);
+    }
+    // Category-only gate-integrity closes on Pass 2 action:fixed while still rejecting noted/deferred/blocking:false
+    const catGateFixed = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(catGateFixed.open).toBeUndefined();
+    expect(catGateFixed.unrecorded).toBeUndefined();
+    expect(catGateFixed.fixed).toBe(1);
+    const catGateNoted = summarizeReviewLoop([
+      { skill: 'review', via: 'ship', pass: 1, timestamp: '2026-12-13T01:05:00Z', commit_full: 'a'.repeat(40), tree: '1'.repeat(40), findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+      { skill: 'review', via: 'ship', pass: 2, timestamp: '2026-12-13T01:10:00Z', commit_full: 'b'.repeat(40), tree: '2'.repeat(40), findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: false, action: 'noted' }] },
+    ], '2026-12-13T01:00:00Z');
+    expect(catGateNoted.open).toContain('p1/cg#1');
+    expect(catGateNoted.unrecorded).toBe(1);
   });
 
   test('scopeFindings never downgrades protected one_way/malformed rows to note and recognizes P0/severity_tier state-matrix blockers', () => {

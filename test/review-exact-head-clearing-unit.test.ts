@@ -1913,7 +1913,8 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
         fs.writeFileSync(out, outText);
         const outSha = promptHash(outText);
         const merged = path.join(dir, 'merged.jsonl');
-        fs.writeFileSync(merged, '');
+        const mergedText = blkIds.map(id => JSON.stringify({ id, reader: 'red-team', label: 'CRITICAL', raw: '[CRITICAL] issue', output_sha256: outSha })).join('\n') + (blkIds.length ? '\n' : '');
+        fs.writeFileSync(merged, mergedText);
         const judged = path.join(dir, 'judged.jsonl');
         const judgedText = judgedRows.map(x => JSON.stringify(x)).join('\n') + (judgedRows.length ? '\n' : '');
         fs.writeFileSync(judged, judgedText);
@@ -1924,7 +1925,7 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
           { event: 'rendered', reader: 'red-team', role: 'red-team', pass: passName, tree: treeFull, file: brief, sha256: briefSha, diff_base: diffBase },
           { event: 'sent', reader: 'red-team', pass: passName, sha256: briefSha },
           { event: 'output', reader: 'red-team', pass: passName, tree: treeFull, reported_tree: treeFull, tree_ok: true, file: out, sha256: outSha, review: true, ids: blkIds, merged },
-          { event: 'judge', ok: true, judged, judged_sha256: judgedSha, merged, merged_ids: [] },
+          { event: 'judge', ok: true, judged, judged_sha256: judgedSha, merged, merged_ids: blkIds },
         ];
         fs.writeFileSync(ledger, events.map(e => JSON.stringify(e)).join('\n') + '\n');
         fs.writeFileSync(path.join(dir, 'pass-manifest.json'), JSON.stringify({
@@ -2626,6 +2627,30 @@ describe('review-clean-row-dedupe & review-scope unit hardening', () => {
       ...p2Row, status_source: 'derived', findings_file: colJudged, findings_sha256: colJSha,
       issues_found: 1, findings_total: 1, findings_open: 0, unresolved: 0, critical_gaps: 0, findings_resolved: 1,
     }, runRoot), 'isVerifiedCleanPassRow rejects colocated merged one_way').toBe(false);
+    // Dropped merged blocker, ledger_id-only row, custom basename beside merged.jsonl, and standalone badLabel all fail closed
+    const dropDir = path.join(runRoot, 'fc-dropped');
+    fs.mkdirSync(dropDir, { recursive: true });
+    fs.writeFileSync(path.join(dropDir, 'merged.jsonl'), JSON.stringify({ id: 'specialist-batched#1', reader: 'specialist-batched', label: 'CRITICAL', raw: JSON.stringify({ category: 'security', one_way: true, severity: 'CRITICAL', path: 'src/auth.ts', line: 1 }), output_sha256: 'd1' }) + '\n');
+    const emptyJ = path.join(dropDir, 'judged.jsonl');
+    fs.writeFileSync(emptyJ, '');
+    expect(hasZeroBlockersInFindingsFile(emptyJ, undefined, runRoot), 'empty judged beside merged blocker fails closed').toBe(false);
+    const customF = path.join(dropDir, 'findings.jsonl');
+    fs.writeFileSync(customF, JSON.stringify({ ledger_id: 'p2/specialist-batched#1', severity: 'CRITICAL', blocking: false, action: 'noted' }) + '\n');
+    expect(hasZeroBlockersInFindingsFile(customF, undefined, runRoot), 'custom basename + ledger_id-only row hydrates merged one_way').toBe(false);
+    const badLblDir = path.join(runRoot, 'fc-badlbl');
+    fs.mkdirSync(badLblDir, { recursive: true });
+    fs.writeFileSync(path.join(badLblDir, 'merged.jsonl'), JSON.stringify({ id: 's#1', reader: 'specialist-batched', label: 'SEV0', raw: '{}', output_sha256: 'b1' }) + '\n');
+    const badLblJ = path.join(badLblDir, 'judged.jsonl');
+    fs.writeFileSync(badLblJ, JSON.stringify({ id: 's#1', severity: 'LOW', blocking: false, action: 'noted' }) + '\n');
+    expect(hasZeroBlockersInFindingsFile(badLblJ, undefined, runRoot), 'standalone merged badLabel fails closed').toBe(false);
+    // Zero-active-id output with empty or missing merged path does NOT false-fail clean passes
+    const zeroDir = path.join(runRoot, 'fc-zero-id');
+    fs.mkdirSync(zeroDir, { recursive: true });
+    const zeroJ = path.join(zeroDir, 'judged.jsonl');
+    fs.writeFileSync(zeroJ, '');
+    fs.writeFileSync(path.join(zeroDir, 'review-ledger.jsonl'), JSON.stringify({ event: 'output', reader: 'outside-voice', ids: [], merged: '' }) + '\n' + JSON.stringify({ event: 'output', reader: 'specialist-batched', ids: [], merged: path.join(zeroDir, 'missing-merged.jsonl') }) + '\n');
+    expect(hasZeroBlockersInFindingsFile(zeroJ, undefined, runRoot), 'zero-id empty/missing merged passes clean').toBe(true);
+    expect(isOpenFindingEntry({ category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' }, false), 'category-only gate-integrity closes on inline fixed').toBe(false);
     const p1BlkTrue = mkPass('p1', t1Full, [{ id: 'specialist-batched#1', severity: 'HIGH', blocking: true, path: 'src/auth.ts', line: 1 }], baseSha);
     expect(computeExactHeadClearedPasses({
       workdir: work, head: c2, base: 'main', since: SINCE, run: runRoot,

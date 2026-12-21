@@ -24,6 +24,7 @@ import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenan
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
 import { findingBlocks, hasGateTag, hasInvalidSeverity, isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isCriticalFinding, isEnforcedGateFinding, isGateFinding, isProtectedBlocker, isRank4Severity, isReopenedFinding, MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES } from './review-finding-state';
+import { parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isSecurityFinding, isSecurityRaiser } from './security-findings';
 
 export type ReviewBlockedKind = 'pre_dispatch_incompatible' | 'returned_refusal';
@@ -1248,27 +1249,55 @@ function legacyLineLocus(raw: string): string | null {
   return PATH_LOCUS.exec(raw)?.[0]?.replace(/^\.\//, '') ?? null;
 }
 const MERGED_CARRY_KEYS = [
-  'category', 'kind', 'specialist', 'fingerprint', 'path', 'file', 'line', 'raised_by',
+  'category', 'kind', 'specialist', 'fingerprint', 'path', 'file', 'line', 'raised_by', 'cause',
   'gate', 'gate_id', 'reopened', 'is_regression', 'catastrophic', 'one_way', 'reversibility',
   'consequence', 'harm', 'severity_tier', 'stated', 'blocking',
 ] as const;
 
-/** Extract semantic finding attributes from a merged.jsonl JSON raw line (including ` | ` continuation-suffixed JSON; ignores prose lines). */
-export function parseRawFindingAttrs(raw: unknown): Record<string, unknown> | null {
-  if (typeof raw !== 'string') return null;
-  const t = raw.trim();
-  if (!t.startsWith('{')) return null;
-  let o: any = null;
-  try { o = JSON.parse(t); } catch {
-    for (let sep = t.lastIndexOf(' | '); sep > 0 && o === null; sep = t.lastIndexOf(' | ', sep - 1)) {
-      try { o = JSON.parse(t.slice(0, sep)); } catch { o = null; }
+const RAW_REOPENED_RE = /(?:"(?:reopened|is_regression)"\s*:\s*true|(?:^|[\s|,(*_`[-])(?:reopened|is_regression)[*_`]*\s*[:=][*_`]*\s*[*_`"']*true\b|"(?:action|status|disposition)"\s*:\s*"(?:reopened|new_regression|regression)"|(?:^|[\s|,(*_`[-])(?:action|status|disposition)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:reopened|new_regression|regression)\b|\breopened[*_`]*\s*[:=]|\bnew_regression\b)/i;
+const RAW_GATE_RE = /(?:"(?:category|kind)"\s*:\s*"(?:gate|gate-integrity|prereg-with-results)"|(?:^|[\s|,(*_`[-])(?:category|kind)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?:gate|gate-integrity|prereg-with-results)\b|"(?:gate|gate_id)"\s*:\s*(?!false\b|null\b|""|0\b)(?:true|"[^"\s][^"]*"|[1-9]\d*)|(?:^|[\s|,(*_`[-])(?:gate|gate_id)[*_`]*\s*[:=][*_`]*\s*[*_`"']*(?!false\b|null\b|none\b|0\b)[A-Za-z0-9_.-]+|\b(?:gate-integrity|prereg-with-results)\b)/i;
+
+function parseRawJsonWithTail(raw: unknown): { obj: Record<string, unknown> | null; tail: string; trimmed: string } {
+  if (typeof raw !== 'string') return { obj: null, tail: '', trimmed: '' };
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return { obj: null, tail: '', trimmed };
+  try {
+    const o = JSON.parse(trimmed);
+    if (o && typeof o === 'object' && !Array.isArray(o)) return { obj: o as Record<string, unknown>, tail: '', trimmed };
+  } catch {
+    for (let sep = trimmed.lastIndexOf(' | '); sep > 0; sep = trimmed.lastIndexOf(' | ', sep - 1)) {
+      try {
+        const o = JSON.parse(trimmed.slice(0, sep));
+        if (o && typeof o === 'object' && !Array.isArray(o)) return { obj: o as Record<string, unknown>, tail: trimmed.slice(sep + 3), trimmed };
+      } catch { /* keep searching */ }
     }
   }
-  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  return { obj: null, tail: '', trimmed };
+}
+
+/** Extract semantic finding attributes from a merged.jsonl JSON raw line (including ` | ` continuation-suffixed JSON; ignores prose lines). */
+export function parseRawFindingAttrs(raw: unknown): Record<string, unknown> | null {
+  const { obj: o } = parseRawJsonWithTail(raw);
+  if (!o) return null;
   const out: Record<string, unknown> = {};
   for (const k of MERGED_CARRY_KEYS) if (Object.hasOwn(o, k) && o[k] !== undefined) out[k] = o[k];
   if (isReopenedFinding(o)) out.reopened = true;
   return Object.keys(out).length ? out : null;
+}
+
+const badLabelValue = (label: unknown): string | undefined =>
+  typeof label === 'string' && rank(label) !== null ? undefined : (typeof label === 'string' && label.trim() ? label : '__missing_label__');
+
+export function findingBareIds(f: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  if (typeof f.id === 'string' && f.id.trim()) out.push(f.id.trim());
+  if (typeof f.ledger_id === 'string' && f.ledger_id.trim()) {
+    const raw = f.ledger_id.trim();
+    const parsed = parsePassQualifiedLedgerId(raw)?.bareId;
+    if (parsed && !out.includes(parsed)) out.push(parsed);
+    if (!out.includes(raw)) out.push(raw);
+  }
+  return out;
 }
 
 /** Monotonically hydrate a judged row with SHA-verified merged.jsonl attributes so judged.jsonl can only strengthen, never erase, protection or redirect locus. */
@@ -1286,21 +1315,55 @@ export function hydrateJudgedMonotonic<T extends Record<string, unknown>>(
   if (attrs.is_regression === true) out.is_regression = true;
   if (isEnforcedGateFinding(attrs)) out.gate = attrs.gate;
   if (hasGateTag(attrs) && typeof attrs.gate_id === 'string' && attrs.gate_id.trim()) out.gate_id = attrs.gate_id;
-  if (isCatastrophicOrOneWayFinding(attrs)) {
+  const mergedId: Record<string, unknown> = { ...attrs, ...(j.id !== undefined ? { id: j.id } : {}), ...(j.ledger_id !== undefined ? { ledger_id: j.ledger_id } : {}) };
+  if (isCatastrophicOrOneWayFinding(mergedId)) {
     for (const k of ['reversibility', 'consequence', 'harm'] as const) if (attrs[k] !== undefined) out[k] = attrs[k];
   }
-  if (isGateFinding(attrs) || isSecurityFinding(attrs) || isCatastrophicOrOneWayFinding({ ...attrs, severity: 'CRITICAL' }) || isSecurityRaiser(attrs.raised_by)) {
+  const attrsProtectedCat = isCatastrophicOrOneWayFinding({ ...mergedId, severity: 'CRITICAL' });
+  if (isGateFinding(attrs) || isSecurityFinding(mergedId) || attrsProtectedCat || isSecurityRaiser(attrs.raised_by)) {
     for (const k of ['category', 'kind', 'specialist', 'fingerprint', 'raised_by'] as const) if (attrs[k] !== undefined) out[k] = attrs[k];
   }
-  if (isRank4Severity(attrs.severity_tier) || hasInvalidSeverity({ severity_tier: attrs.severity_tier })) out.severity_tier = attrs.severity_tier;
+  if (attrsProtectedCat) {
+    if (attrs.category === undefined) delete out.category;
+    if (attrs.fingerprint === undefined) delete out.fingerprint;
+  }
+  if (attrs.fingerprint !== undefined) out.fingerprint = attrs.fingerprint;
+  if (attrs.cause !== undefined) out.cause = attrs.cause;
+  const malformedSecTier = attrs.severity_tier !== undefined
+    && isCatastrophicOrOneWayFinding({ ...mergedId, severity: 'HIGH' })
+    && !isCatastrophicOrOneWayFinding({ ...mergedId, severity: 'HIGH', severity_tier: 'high' });
+  if (isRank4Severity(attrs.severity_tier) || hasInvalidSeverity({ severity_tier: attrs.severity_tier }) || malformedSecTier) out.severity_tier = attrs.severity_tier;
   if (attrs.blocking === true && !opts?.stripBlocking) out.blocking = true;
+  const fpHasPath = typeof attrs.fingerprint === 'string' && /^[^:?][^:]*:/.test(attrs.fingerprint.trim());
   for (const k of ['path', 'file', 'line'] as const) if (attrs[k] !== undefined) out[k] = attrs[k];
   if (attrs.path !== undefined && attrs.file === undefined) delete out.file;
   if (attrs.file !== undefined && attrs.path === undefined) delete out.path;
+  if (attrs.path === undefined && attrs.file === undefined && fpHasPath) { delete out.path; delete out.file; delete out.line; }
   return out as T & Record<string, unknown>;
 }
 
-/** Collect verified parsed raw-JSON finding attributes keyed by merged id for a ledger's non-quarantined outputs; fails closed (ok=false) on containment, size, or parse errors. */
+function readSafeMergedJsonl(candidate: string, allowedDirReal: string | null): MergedLine[] | null {
+  try {
+    const resolvedInput = !path.isAbsolute(candidate) && allowedDirReal ? path.resolve(allowedDirReal, candidate) : candidate;
+    const st = fs.lstatSync(resolvedInput);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) return null;
+    const rp = fs.realpathSync(resolvedInput);
+    if (allowedDirReal) {
+      const rel = path.relative(allowedDirReal, rp);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    }
+    const out: MergedLine[] = [];
+    for (const rawLine of fs.readFileSync(rp, 'utf8').split('\n')) {
+      if (!rawLine.trim()) continue;
+      const parsed = JSON.parse(rawLine);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      out.push(parsed as MergedLine);
+    }
+    return out;
+  } catch { return null; }
+}
+
+/** Collect verified parsed raw-JSON finding attributes keyed by merged id for a ledger's non-quarantined outputs; fails closed (ok=false) on containment, size, missing id, or parse errors. */
 export function mergedFindingAttrsFromEvents(
   events: readonly LedgerEvent[],
   allowedDir?: string,
@@ -1313,32 +1376,213 @@ export function mergedFindingAttrsFromEvents(
   }
   const cache = new Map<string, MergedLine[]>();
   for (const o of events) {
-    if (o.event !== 'output' || typeof o.merged !== 'string') continue;
+    if (o.event !== 'output' || typeof o.merged !== 'string' || !o.merged.trim()) continue;
     const ids = idsOf(o).filter(id => !gone.has(id));
     if (!ids.length) continue;
     const resolvedInput = !path.isAbsolute(o.merged) && dirReal ? path.resolve(dirReal, o.merged) : o.merged;
     let lines = cache.get(resolvedInput);
     if (!lines) {
-      try {
-        const st = fs.lstatSync(resolvedInput);
-        if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) return { ok: false, attrs };
-        const rp = fs.realpathSync(resolvedInput);
-        if (dirReal) {
-          const rel = path.relative(dirReal, rp);
-          if (rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, attrs };
-        }
-        lines = fs.readFileSync(rp, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as MergedLine);
-      } catch { return { ok: false, attrs }; }
+      const loaded = readSafeMergedJsonl(o.merged, dirReal);
+      if (!loaded) return { ok: false, attrs };
+      lines = loaded;
       cache.set(resolvedInput, lines);
     }
     for (const id of ids) {
       const line = lines.find(l => l.id === id);
-      const a = line ? parseRawFindingAttrs(line.raw) : null;
-      const badLabel = line && rank(line.label) === null ? line.label : undefined;
+      if (!line) return { ok: false, attrs };
+      const a = parseRawFindingAttrs(line.raw);
+      const badLabel = badLabelValue(line.label);
       if (a || badLabel !== undefined) attrs.set(id, { ...(a ?? {}), ...(badLabel !== undefined ? { severity_tier: badLabel } : {}) });
     }
   }
   return { ok: true, attrs };
+}
+
+export function scanMergedRowGateReopened(row: Record<string, unknown>): { reopened: boolean; gate: boolean; unparsedGate: boolean } {
+  let reopened = isReopenedFinding(row), gate = isGateFinding(row), unparsedGate = false;
+  const { obj, tail, trimmed } = parseRawJsonWithTail(row.raw);
+  if (obj) {
+    if (isReopenedFinding(obj)) reopened = true;
+    if (isGateFinding(obj)) gate = true;
+    if (tail) {
+      if (RAW_REOPENED_RE.test(tail)) reopened = true;
+      if (RAW_GATE_RE.test(tail)) { gate = true; unparsedGate = true; }
+    }
+  } else if (trimmed) {
+    if (RAW_REOPENED_RE.test(trimmed)) reopened = true;
+    if (RAW_GATE_RE.test(trimmed)) { gate = true; unparsedGate = true; }
+  }
+  return { reopened, gate, unparsedGate };
+}
+
+export interface ColocatedMergedInspection {
+  ok: boolean;
+  reason?: string;
+  attrs: Map<string, Record<string, unknown>>;
+  hasReopened: boolean;
+  hasGate: boolean;
+  hasReopenedOrGate: boolean;
+  hasUnrepresentedGate: boolean;
+  rows: Array<Record<string, unknown>>;
+}
+
+function resolveContainedRegularFile(candidate: string, allowedDirReal: string): string | null {
+  try {
+    const abs = path.isAbsolute(candidate) ? candidate : path.resolve(allowedDirReal, candidate);
+    const st = fs.lstatSync(abs);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_AUTHORITATIVE_FINDINGS_FILE_BYTES) return null;
+    const rp = fs.realpathSync(abs);
+    const rel = path.relative(allowedDirReal, rp);
+    return rel.startsWith('..') || path.isAbsolute(rel) ? null : rp;
+  } catch { return null; }
+}
+
+/**
+ * Inspect colocated review-ledger.jsonl / merged.jsonl beside any derived findings file and
+ * monotonically hydrate derived rows. Fails closed on containment/size/parse errors, rejected
+ * or mismatched judge verdicts, missing collected merged ids, or dropped merged blockers.
+ */
+export function inspectColocatedMerged(
+  findingsFileReal: string,
+  rows?: readonly Record<string, unknown>[],
+  opts?: { runDirReal?: string; rawBuf?: Buffer },
+): ColocatedMergedInspection {
+  const emptyRows = rows ? rows.map(r => ({ ...r })) : [];
+  const fail = (reason: string): ColocatedMergedInspection => ({
+    ok: false, reason, attrs: new Map(), hasReopened: true, hasGate: true, hasReopenedOrGate: true, hasUnrepresentedGate: true, rows: emptyRows,
+  });
+  const base = path.basename(findingsFileReal);
+  if (base === 'merged.jsonl' || base === 'review-ledger.jsonl') {
+    return { ok: true, attrs: new Map(), hasReopened: false, hasGate: false, hasReopenedOrGate: false, hasUnrepresentedGate: false, rows: emptyRows };
+  }
+  const dir = path.dirname(findingsFileReal);
+  let dirReal: string;
+  try { dirReal = fs.realpathSync(dir); } catch { return fail('colocated_dir_unreadable'); }
+  const allowedRoot = opts?.runDirReal ?? dirReal;
+  const ledgerPath = path.join(dirReal, 'review-ledger.jsonl');
+  const colocatedMergedPath = path.join(dirReal, 'merged.jsonl');
+  const hasLedger = fs.existsSync(ledgerPath);
+  const hasMerged = fs.existsSync(colocatedMergedPath);
+  if (!hasLedger && !hasMerged) {
+    return { ok: true, attrs: new Map(), hasReopened: false, hasGate: false, hasReopenedOrGate: false, hasUnrepresentedGate: false, rows: emptyRows };
+  }
+  const attrs = new Map<string, Record<string, unknown>>();
+  const requiredIds = new Set<string>();
+  const gateIds = new Set<string>();
+  let hasReopened = false, hasGate = false, hasUnparsedGate = false, hasUnkeyedRequired = false;
+  const processLine = (line: MergedLine): void => {
+    const id = typeof line.id === 'string' && line.id.trim() ? line.id.trim() : '';
+    const a = parseRawFindingAttrs(line.raw);
+    const badLabel = badLabelValue(line.label);
+    const mergedAttr: Record<string, unknown> | null = a || badLabel !== undefined ? { ...(a ?? {}), ...(badLabel !== undefined ? { severity_tier: badLabel } : {}) } : null;
+    if (id && mergedAttr) attrs.set(id, mergedAttr);
+    const gr = scanMergedRowGateReopened(line as unknown as Record<string, unknown>);
+    if (gr.reopened) hasReopened = true;
+    if (gr.gate) {
+      hasGate = true;
+      if (gr.unparsedGate || !id) hasUnparsedGate = true;
+      else gateIds.add(id);
+    }
+    const noBlk = typeof line.raw === 'string' && statesNoBlocks(line.raw);
+    const mergedObj: Record<string, unknown> = {
+      ...(mergedAttr ?? {}),
+      ...(id ? { id } : {}),
+      severity: line.label,
+      ...(noBlk && mergedAttr?.stated === undefined ? { stated: { blocks: 'no' } } : {}),
+    };
+    const r = rank(line.label);
+    const mustKeep = findingBlocks(mergedObj) || isProtectedBlocker(mergedObj) || gr.gate || gr.reopened || badLabel !== undefined || (r !== null && r >= 4 && !noBlk);
+    if (mustKeep) {
+      if (id) requiredIds.add(id);
+      else hasUnkeyedRequired = true;
+    }
+  };
+  if (hasLedger) {
+    const ledgerReal = resolveContainedRegularFile(ledgerPath, allowedRoot);
+    if (!ledgerReal) return fail('colocated_ledger_unsafe');
+    let events: LedgerEvent[];
+    try { events = readLedger(ledgerReal); } catch { return fail('colocated_ledger_unreadable'); }
+    const verdict = [...events].reverse().find(e => e.event === 'judge');
+    if (verdict) {
+      if (verdict.ok !== true) return fail('colocated_judge_rejected');
+      if (typeof verdict.judged === 'string' && typeof verdict.judged_sha256 === 'string') {
+        const judgedReal = resolveContainedRegularFile(verdict.judged, dirReal);
+        if (judgedReal === findingsFileReal) {
+          try {
+            const text = opts?.rawBuf ? opts.rawBuf.toString('utf8') : fs.readFileSync(findingsFileReal, 'utf8');
+            if (promptHash(text) !== verdict.judged_sha256) return fail('colocated_judge_sha_mismatch');
+          } catch { return fail('colocated_judged_unreadable'); }
+        }
+      }
+    }
+    const qIds = quarantinedIds(events);
+    const activeByFile = new Map<string, Set<string>>();
+    const cl = classifyLedgerEvents(events);
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!;
+      if (e.event !== 'output' || typeof e.merged !== 'string' || !e.merged.trim()) continue;
+      const co = cl.outputs.get(i);
+      if (co && (co.quarantined || co.kind === 'superseded_quarantined' || co.kind === 'superseded_refusal' || co.kind === 'superseded_unavailable' || co.kind === 'voided_replaced')) continue;
+      const activeIds = idsOf(e).filter(id => !qIds.has(id));
+      const candidate = path.isAbsolute(e.merged) ? e.merged : path.resolve(dirReal, e.merged);
+      if (!activeIds.length && !fs.existsSync(candidate)) continue;
+      const set = activeByFile.get(candidate) ?? new Set<string>();
+      for (const id of activeIds) set.add(id);
+      activeByFile.set(candidate, set);
+    }
+    if (hasMerged && !activeByFile.has(colocatedMergedPath)) activeByFile.set(colocatedMergedPath, new Set<string>());
+    for (const [mf, expectedIds] of activeByFile) {
+      const lines = readSafeMergedJsonl(mf, dirReal);
+      if (!lines) return fail('colocated_merged_unreadable');
+      if (expectedIds.size > 0) {
+        for (const id of expectedIds) {
+          const line = lines.find(l => l.id === id);
+          if (!line) return fail('colocated_merged_id_missing');
+          processLine(line);
+        }
+      } else {
+        for (const line of lines) {
+          if (typeof line.id === 'string' && qIds.has(line.id)) continue;
+          processLine(line);
+        }
+      }
+    }
+  } else {
+    const mergedReal = resolveContainedRegularFile(colocatedMergedPath, allowedRoot);
+    if (!mergedReal) return fail('colocated_merged_unsafe');
+    const lines = readSafeMergedJsonl(mergedReal, dirReal);
+    if (!lines) return fail('colocated_merged_unreadable');
+    for (const line of lines) processLine(line);
+  }
+  const hydrated = emptyRows.map(f => {
+    const ids = findingBareIds(f);
+    for (const bid of ids) {
+      const a = attrs.get(bid);
+      if (a) return hydrateJudgedMonotonic(f, a);
+    }
+    return f;
+  });
+  if (rows !== undefined) {
+    if (hasUnkeyedRequired) return fail('colocated_merged_unkeyed_blocker');
+    const presentIds = new Set<string>();
+    for (const f of hydrated) for (const bid of findingBareIds(f)) presentIds.add(bid);
+    for (const reqId of requiredIds) if (!presentIds.has(reqId)) return fail('colocated_merged_blocker_dropped');
+  }
+  const hasUnrepresentedGate = hasUnparsedGate || (rows !== undefined && [...gateIds].some(gid => {
+    const matches = hydrated.filter(f => findingBareIds(f).includes(gid));
+    return matches.length === 0 || matches.some(m => !isGateFinding(m));
+  }));
+  return { ok: true, attrs, hasReopened, hasGate, hasReopenedOrGate: hasReopened || hasGate, hasUnrepresentedGate, rows: hydrated };
+}
+
+export function hydrateColocatedDerivedRows(
+  findingsFileReal: string,
+  rows: readonly Record<string, unknown>[],
+  rawBuf?: Buffer,
+  runDirReal?: string,
+): { ok: true; rows: Array<Record<string, unknown>> } | { ok: false; reason: string } {
+  const res = inspectColocatedMerged(findingsFileReal, rows, { rawBuf, runDirReal });
+  return res.ok ? { ok: true, rows: res.rows } : { ok: false, reason: res.reason ?? 'colocated_merged_unreadable' };
 }
 
 function lineLocus(raw: string): string | null {
@@ -1409,8 +1653,10 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       if (noBlk) unblocking.set(id, r);
       raws.set(id, line.raw);
       const attrs = parseRawFindingAttrs(line.raw);
-      if (attrs) rawAttrs.set(id, attrs);
-      const mergedObj: Record<string, unknown> = { ...(attrs ?? {}), id, severity: line.label, ...(noBlk && attrs?.stated === undefined ? { stated: { blocks: 'no' } } : {}) };
+      const badLabel = badLabelValue(line.label);
+      const mergedAttr: Record<string, unknown> | null = attrs || badLabel !== undefined ? { ...(attrs ?? {}), ...(badLabel !== undefined ? { severity_tier: badLabel } : {}) } : null;
+      if (mergedAttr) rawAttrs.set(id, mergedAttr);
+      const mergedObj: Record<string, unknown> = { ...(mergedAttr ?? {}), id, severity: line.label, ...(noBlk && mergedAttr?.stated === undefined ? { stated: { blocks: 'no' } } : {}) };
       if (findingBlocks(mergedObj)) forcedBlockers.add(id);
       if (line.summary_candidate === true) candidates.add(id);
       readers.set(id, reader);

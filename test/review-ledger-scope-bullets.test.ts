@@ -2739,7 +2739,7 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
   });
 
   test('ledgerBlockers unifies judged.jsonl blocking predicates and duplicate_of promotion while preserving Blocks: no controls', () => {
-    const withJudged = (judgedRows: Record<string, unknown>[], mergedLines: Array<{ id: string; reader: string; label: string; raw: string }> = []) => {
+    const withJudged = (judgedRows: Record<string, unknown>[], mergedLines: Array<{ id: string; reader: string; label: string; raw: string; summary_candidate?: boolean }> = []) => {
       const pass = mkPassDir('p1-unified');
       fs.writeFileSync(pass.merged, mergedLines.map(m => JSON.stringify({ ...m, output_sha256: 'h' })).join('\n') + (mergedLines.length ? '\n' : ''));
       if (mergedLines.length) {
@@ -2842,6 +2842,34 @@ describe('isolated block-level pre-pass invariants: unbounded starts, pre-Classi
       [{ id: 'red-team#1', severity: 'Low', duplicate_of: 'lead#1' }, { id: 'lead#1', severity: 'Low' }],
     ).ok).toBe(false);
     expect(hydrateJudgedMonotonic({ id: 's#1', severity: 'HIGH', one_way: false, file: 'src/other.ts' }, { one_way: true, path: 'src/auth.ts', line: 1 })).toMatchObject({ one_way: true, path: 'src/auth.ts', line: 1 });
+    // raised_by:security survives injected category:logic; fingerprint-only locus drops injected path/line; cause & security INVESTIGATE severity_tier survive
+    const secRaised = hydrateJudgedMonotonic({ id: 's#1', severity: 'CRITICAL', category: 'logic', blocking: false, action: 'noted' }, { raised_by: 'security', path: 'src/auth.ts', line: 1 });
+    expect(secRaised.category).toBeUndefined();
+    const fpOnly = hydrateJudgedMonotonic({ id: 's#2', severity: 'CRITICAL', path: 'README.md', line: 1 }, { fingerprint: 'src/auth.ts:10:security' });
+    expect(fpOnly.fingerprint).toBe('src/auth.ts:10:security');
+    expect(fpOnly.path).toBeUndefined();
+    expect(fpOnly.line).toBeUndefined();
+    const withCause = hydrateJudgedMonotonic({ id: 's#3', severity: 'CRITICAL', path: 'untouched.ts', action: 'deferred', locus: 'outside', scope: 'defer' }, { path: 'untouched.ts', cause: { path: 'changed.ts', line: 1 } });
+    expect(withCause.cause).toEqual({ path: 'changed.ts', line: 1 });
+    const secTier = hydrateJudgedMonotonic({ id: 's#4', severity: 'HIGH', severity_tier: 'high' }, { category: 'security', severity_tier: 'INVESTIGATE' });
+    expect(secTier.severity_tier).toBe('INVESTIGATE');
     expect(mergedFindingAttrsFromEvents([], '/nonexistent-dir-gstack-test-0000').ok).toBe(false);
+    // mergedFindingAttrsFromEvents fails closed without throwing on null JSON line, missing collected id, and missing label; ledgerBlockers aligns on badLabel summary_candidate
+    const { dir: badDir } = mkPassDir('p-bad-merged');
+    const nullMerged = path.join(badDir, 'null.jsonl');
+    fs.writeFileSync(nullMerged, 'null\n');
+    expect(mergedFindingAttrsFromEvents([{ event: 'output', reader: 'specialist-batched', merged: nullMerged, ids: ['specialist-batched#1'] } as any], badDir).ok).toBe(false);
+    const emptyMerged = path.join(badDir, 'empty.jsonl');
+    fs.writeFileSync(emptyMerged, '');
+    expect(mergedFindingAttrsFromEvents([{ event: 'output', reader: 'specialist-batched', merged: emptyMerged, ids: ['specialist-batched#1'] } as any], badDir).ok).toBe(false);
+    const noLabelMerged = path.join(badDir, 'nolabel.jsonl');
+    fs.writeFileSync(noLabelMerged, JSON.stringify({ id: 'specialist-batched#1', raw: '{}' }) + '\n');
+    const noLabelRes = mergedFindingAttrsFromEvents([{ event: 'output', reader: 'specialist-batched', merged: noLabelMerged, ids: ['specialist-batched#1'] } as any], badDir);
+    expect(noLabelRes.ok).toBe(true);
+    expect(noLabelRes.attrs.get('specialist-batched#1')?.severity_tier).toBe('__missing_label__');
+    expect(withJudged(
+      [{ id: 'specialist-batched#1', severity: 'INFORMATIONAL', reason: 'dismissed summary' }],
+      [{ id: 'specialist-batched#1', reader: 'specialist-batched', label: 'SEV0', summary_candidate: true, raw: 'SEV0: suspicious finding in src/auth.ts:4' }],
+    )).toHaveLength(1);
   });
 });

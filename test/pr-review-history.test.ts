@@ -357,6 +357,15 @@ describe('prReviewHistory', () => {
       ];
       expect(stopReviewLoop(escalated, since).blocking_found, label).toBe(1);
     }
+    // Contradictory/reopened/untagged closures never count as fixed in stopReviewLoop; category-only gate-integrity closes on valid fixed
+    expect(stopReviewLoop([
+      { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+      { ...rows[1]!, pass: 2, findings: [{ ledger_id: 'p1/sec#1', category: 'security', severity: 'CRITICAL', blocking: true, action: 'fixed', status: 'open', reopened: true }] },
+    ], since).fixed).toBeUndefined();
+    expect(stopReviewLoop([
+      { ...rows[0]!, pass: 1, findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'open' }] },
+      { ...rows[1]!, pass: 2, findings: [{ ledger_id: 'p1/cg#1', category: 'gate-integrity', severity: 'CRITICAL', blocking: true, action: 'fixed' }] },
+    ], since)).toMatchObject({ blocking_found: 1, fixed: 1 });
   });
 
   test('official outside-only passes with passes=0 and rounds=2 preserve cumulative 2 across receipts and stops without breaking legacy fix_checks or 0-round stops', () => {

@@ -20,7 +20,6 @@ import {
 import { parsePassQualifiedLedgerId, rowFindingMatchesOpenId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import { colocatedMergedContext } from './review-clean-row-dedupe';
-import { hydrateJudgedMonotonic } from './review-ledger';
 import { parseFixTrailers, rowTime } from './review-scope';
 import { readRuledNotes, traceFinding, type RuledNote } from './ruled-notes';
 import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
@@ -326,12 +325,12 @@ function derivedFindingsOpenOrUnreadable(
   const stateRoot = resolveStateRoot(process.env);
   const h = hydrateRowFindings(r, { stateRoot, cwd: repoRoot, allowHydratedFrom: hydratedInline !== undefined, verifySha256: true });
   if (!h.ok) return true;
+  const stamped = h.findings as Row[];
   const rawFile = typeof r.findings_file === 'string' && r.findings_file ? r.findings_file : (typeof r.findings_from === 'string' ? r.findings_from : '');
   const vp = rawFile ? validateAuthoritativeFindingsPath(rawFile, stateRoot, repoRoot) : null;
-  const ctx = vp && vp.ok ? colocatedMergedContext(vp.realPath) : { ok: false, hasReopenedOrGate: true };
-  if (!ctx.ok || ctx.hasReopenedOrGate) return true;
-  const stamped = h.findings as Row[];
-  const hydrated = ctx.attrs?.size ? stamped.map(f => (typeof f.id === 'string' && ctx.attrs!.has(f.id) ? hydrateJudgedMonotonic(f, ctx.attrs!.get(f.id)) : f)) : stamped;
+  const ctx = vp && vp.ok ? colocatedMergedContext(vp.realPath, undefined, stamped) : { ok: false, hasReopened: true, hasUnrepresentedGate: true };
+  if (!ctx.ok || ctx.hasReopened || ctx.hasUnrepresentedGate) return true;
+  const hydrated = stamped;
   if (typeof r.critical === 'number' && r.critical > hydrated.filter(f => isCriticalFinding(f)).length) return true;
   const verifiedGates = resolveGateDisps?.(hydrated);
   if (hydratedInline !== undefined && (hydratedInline.length !== stamped.length

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { resultLine, type ResultCodeName } from './result-codes';
 import { recordFinishProof } from './review-finish-proof';
 import { validateShipRow } from './review-eligibility';
+import { hydrateColocatedDerivedRows } from './review-ledger';
 import { isWellFormedBareLedgerId, parsePassQualifiedLedgerId } from './review-ledger-id';
 import { isVerifiedOutsideDeferred, prOutsideDiffChecker } from './review-outside-defer';
 import {
@@ -396,8 +397,11 @@ function deriveWithRows(
   const parsed = parseFindingsJsonlBuffer(rawBuf, checked.realPath);
   if (parsed.error) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${parsed.error.path}: ${parsed.error.message}`));
   validateFindingLedgerIds(parsed.rows, rec);
-  stampDerivedGateFindings(parsed.rows, sessionKind);
-  const derived = deriveReviewStatus(parsed.rows);
+  const col = hydrateColocatedDerivedRows(checked.realPath, parsed.rows, rawBuf);
+  if (!col.ok) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${checked.realPath}: colocated merged verification failed (${col.reason})`));
+  const hydratedRows = col.rows;
+  stampDerivedGateFindings(hydratedRows, sessionKind);
+  const derived = deriveReviewStatus(hydratedRows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
     .map(key => `claimed ${key} ${JSON.stringify(rec[key])}, findings file has ${JSON.stringify(derived[key])}`);
   if (mismatches.length) {
@@ -407,7 +411,7 @@ function deriveWithRows(
   const { findings: _emptyFindings, ...baseRec } = rec;
   return {
     rec: { ...baseRec, ...derived, status_source: 'derived', findings_file: checked.filePath, findings_sha256: findingsSha },
-    rows: parsed.rows,
+    rows: hydratedRows,
   };
 }
 

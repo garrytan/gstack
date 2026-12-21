@@ -11,7 +11,7 @@ import type { ShipReceipt } from './headless-artifacts';
 import { withAgentNotes, splitAgentNotes } from './agent-notes';
 import { extractReceipt, keptRuns, receiptRun, receiptRuns, runId, RUNS_FENCE, RUNS_RE, sameRun, type ReceiptRun } from './ship-receipt';
 import { FULL_PASS_CAP } from './review-depth';
-import { findingBlocks, hasInvalidSeverity, isCriticalFinding, isGateFinding, isProtectedBlocker, isVerifiedInteractiveGateAcceptance } from './review-finding-state';
+import { classifyFindingState, findingBlocks, hasInvalidSeverity, isCriticalFinding, isGateFinding, isProtectedBlocker } from './review-finding-state';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, stampToolProvenance } from './lab-provenance';
 
 export interface PrReviewHistory {
@@ -583,7 +583,7 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
   const passes = loopRows.filter(r => r.skill === 'review');
   const scoped = passes.filter(r => r.scope === 'scoped').length;
   const fixChecks = loopRows.filter(r => r.skill === 'review-fix-check').length;
-  const seen = new Map<string, { classified: boolean; blocks: boolean; protected: boolean; gate: boolean; critical: boolean }>();
+  const seen = new Map<string, { classified: boolean; blocks: boolean; protected: boolean; gate: boolean; tagGate: boolean; critical: boolean }>();
   const deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   let scope: string | undefined;
   for (const row of loopRows) {
@@ -593,14 +593,19 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const id = stopFindingId(f);
       const prior = seen.get(id);
       const classified = typeof f.blocking === 'boolean';
-      const isGate = Boolean(prior?.gate) || isGateFinding(f);
+      const cs = classifyFindingState(f, { mode: 'disposition' });
+      const hasTagGate = cs.hasGate || Boolean(prior?.tagGate);
+      const isGate = hasTagGate || Boolean(prior?.gate) || isGateFinding(f);
       const isProt = Boolean(prior?.protected) || isGate || isProtectedBlocker(f);
       const act = typeof f.action === 'string' ? f.action.trim().toLowerCase() : '';
       const st = typeof f.status === 'string' ? f.status.trim().toLowerCase() : '';
       const disp = typeof f.disposition === 'string' ? f.disposition.trim().toLowerCase() : '';
-      const gateClosed = isGate && ((act === 'restored' && f.actor === 'interactive') || isVerifiedInteractiveGateAcceptance(f));
-      const protClosed = gateClosed || (!isGate && f.blocking !== false && (act === 'fixed' || act === 'auto-fixed'));
-      const protDowngrade = Boolean(prior?.protected || prior?.gate) && !protClosed;
+      const gateClosed = hasTagGate && cs.hasGate && cs.isClosed;
+      const protClosed = hasTagGate
+        ? gateClosed
+        : (f.blocking !== false && !cs.isOpen && (act === 'fixed' || act === 'auto-fixed'));
+      const isExplicitOpen = act === 'open' || (!act && (st === 'open' || disp === 'open'));
+      const protDowngrade = Boolean(prior?.protected || prior?.gate) && !protClosed && (!isExplicitOpen || f.blocking === false || !findingBlocks(f));
       const blocksNow = findingBlocks(f) || protDowngrade;
       const isCrit = isCriticalFinding(f);
       const isNotedRepeat = act === 'noted' && (!st || st === 'noted') && (!disp || disp === 'noted');
@@ -608,10 +613,10 @@ export function stopReviewLoop(rows: readonly Record<string, any>[], since: stri
       const blocks = classified
         ? (blocksNow || (Boolean(prior?.protected || prior?.gate) && !!prior?.blocks))
         : (nonEscRepeat ? false : (!!prior?.blocks || blocksNow));
-      seen.set(id, { classified: classified || !!prior?.classified, blocks, protected: isProt, gate: isGate, critical: (classified && !blocks && isCrit) || Boolean(prior?.critical && !blocks) });
+      seen.set(id, { classified: classified || !!prior?.classified, blocks, protected: isProt, gate: isGate, tagGate: hasTagGate, critical: (classified && !blocks && isCrit) || Boolean(prior?.critical && !blocks) });
       if (f.action === 'deferred' && !protDowngrade) deferred.add(id);
-      if (f.action === 'noted' && !protDowngrade) noted.add(id);
-      if ((f.action === 'fixed' || f.action === 'auto-fixed') && !protDowngrade) fixed.add(id);
+      if (f.action === 'noted' && !protDowngrade && !blocks) noted.add(id);
+      if ((f.action === 'fixed' || f.action === 'auto-fixed') && !protDowngrade && !cs.isOpen) fixed.add(id);
     }
   }
   const blockingFound = [...seen.values()].filter(s => s.blocks).length;

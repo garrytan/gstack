@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { hydrateColocatedDerivedRows } from './review-ledger';
 import { GATE_CATEGORIES, isVerifiedOutsideDeferred } from './review-outside-defer';
 import { isSecurityFinding, isSecurityLedgerId, isSecurityRaiser } from './security-findings';
 import type { FindingSeverity as Severity } from './review-convergence-types';
@@ -224,10 +225,7 @@ function matchDerivedFindings(row: Record<string, unknown>, findings: Array<Reco
   return { matched: matches(legacy) ? stamped : null, derived };
 }
 
-export function hydrateRowFindings(
-  row: Record<string, unknown>,
-  ctx: { stateRoot: string; cwd: string; requireAllDerivedKeys?: boolean; allowHydratedFrom?: boolean; requireSha256?: boolean; verifySha256?: boolean },
-): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string } {
+export function hydrateRowFindings(row: Record<string, unknown>, ctx: { stateRoot: string; cwd: string; requireAllDerivedKeys?: boolean; allowHydratedFrom?: boolean; requireSha256?: boolean; verifySha256?: boolean }): { ok: true; findings: Array<Record<string, unknown>>; derived: Record<string, unknown> } | { ok: false; reason: string; detail: string } {
   if (typeof row.findings_file !== 'string' || !row.findings_file.trim()) return { ok: false, reason: 'findings_file_invalid', detail: 'findings_file is empty or invalid' };
   if (row.status_source !== 'derived') return { ok: false, reason: 'findings_file_not_derived', detail: 'findings_file requires status_source=derived' };
   const hydratedFrom = ctx.allowHydratedFrom === true && typeof row.findings_from === 'string' && row.findings_from === row.findings_file;
@@ -250,10 +248,11 @@ export function hydrateRowFindings(
     if (!line.trim()) continue;
     let parsed: unknown;
     try { parsed = JSON.parse(line); } catch { return { ok: false, reason: 'findings_file_malformed', detail: `its findings file ${rawFp} no longer holds what the row recorded (malformed)` }; }
-    if (!isPlainObj(parsed)) return { ok: false, reason: 'findings_file_malformed', detail: `its findings file ${rawFp} no longer holds what the row recorded (malformed)` };
-    rows.push(parsed);
+    if (!isPlainObj(parsed)) return { ok: false, reason: 'findings_file_malformed', detail: `its findings file ${rawFp} no longer holds what the row recorded (malformed)` }; else rows.push(parsed);
   }
-  const { matched, derived } = matchDerivedFindings(row, rows, ctx.requireAllDerivedKeys === true);
+  const col = hydrateColocatedDerivedRows(checked.realPath, rows, rawBuf);
+  if (!col.ok) return { ok: false, reason: 'colocated_merged_unreadable', detail: `its findings file ${rawFp} failed colocated merged verification (${col.reason})` };
+  const { matched, derived } = matchDerivedFindings(row, col.rows, ctx.requireAllDerivedKeys === true);
   if (!matched || !derived) return { ok: false, reason: 'findings_file_derived_mismatch', detail: `its findings file ${rawFp} no longer holds what the row recorded (${derived?.findings_open ?? '?'} open of ${derived?.findings_total ?? '?'} now, ${row.findings_open} of ${row.findings_total} logged)` };
   if (badDigest) return badDigest;
   return { ok: true, findings: matched, derived };
