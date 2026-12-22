@@ -512,9 +512,10 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
      reviews. Treat recurring defects as an engineering lead: when a defect class
      repeats, test the shared premise and simplify the in-scope approach rather
      than piling on patches. Then repeat Steps 3–5 with a new REVIEW_START, unless
-     the user holds or a fix left the same defect open twice. In those two cases
-     report what is still open and any coverage gap as a handoff (never ship
-     unverified), and STOP this invocation without a clean summary.
+     there is an explicit user hold or a fix left the same defect open twice. In
+     those two cases separate whether this version can ship from whether the goal
+     is worth pursuing, report what is still open and any coverage gap as a handoff
+     (never ship unverified), and STOP this invocation without a clean summary.
    - No edits: after a full pass, fill the record below. A fix-range pass is never
      final: repeat Steps 3–5 with a full start.
 2. On a repeat, execute Steps 3–5 in order. At Step 4.7, an edited pass supersedes

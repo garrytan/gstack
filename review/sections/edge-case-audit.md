@@ -103,7 +103,7 @@ trap 'rm -r "$_OUTSIDE_TMP"' EXIT
 Use Bash `timeout: 600000` in the foreground, never `run_in_background`; show the full response in a `tool-output` fence. Only `OUTSIDE_STATUS: completed` is outside coverage; `unverified` is missing coverage, and any other status (refusal, empty or malformed output, timeout, CLI failure) means `outside_status: unavailable` for the reason it names. P0/P1 findings block like native ones. No native reviewer stands in for a failed run. After either outcome, delete only your private prompt; scratch cleanup is automatic.
 
 Present the full output verbatim. A Critical, High or `Blocks: yes` finding is CRITICAL; `Blocks: no` never lowers one, and only a named policy ground drops it.
-Queue its findings for Step 5.
+Queue its findings for Step 5 Fix-First without editing during Step 4.8.
 
 **Error handling:** a failed run is missing coverage. Say so; it is never a pass, and the cross-cutting review does not replace it.
 - **Auth failure:** If stderr contains "auth", "login", "unauthorized", or "API key": "Codex authentication failed. Run \`codex login\` to authenticate."

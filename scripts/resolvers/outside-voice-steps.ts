@@ -150,7 +150,7 @@ Outside prompt (supply repository context from the parent):
 ${!isShip && v.id === 'codex' ? outsideVoiceHelperInvocation(ctx, { pass: 'edge-case', gate: 'review' }) : outsideVoiceInvocation(ctx, { timeoutMs: 540000, nativeAlreadyRequired: true, provenance: isShip, respectDeadline: !isShip, diffCommand: 'DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE"' })}
 
 Present the full output verbatim. A Critical, High or \`Blocks: yes\` finding is CRITICAL; \`Blocks: no\` never lowers one, and only a named policy ground drops it.
-Queue its findings for ${isShip ? "Step 9.4; edit nothing in Step 11" : "Step 5"}.
+Queue its findings for ${isShip ? "Step 9.4; edit nothing in Step 11" : "Step 5 Fix-First without editing during Step 4.8"}.
 
 **Error handling:** a failed run is missing coverage. Say so; it is never a pass, and the ${isShip ? 'Red Team' : 'cross-cutting review'} does not replace it.
 ${outsideVoiceFailurePolicy(ctx, { timeoutMinutes: 9, onTimeout: 'missing-coverage', stderrOnEmpty: true, fallback: 'none', escape: 1 })}

@@ -1414,9 +1414,15 @@ every dispatched pass, and the review log. The refusal names the review and give
 
 `--abort-start` still drops a start nobody read; without `--reason` it counts as unfinished until a reason is recorded with `--cancel`
 or a later review finishes. A pass that was planned and never sent to a reviewer doesn't count, and neither does a row saying that no
-review ran. When a pass has no start token and its run folder is gone, a later finished
-review of its kind answers this check, but `ready` still refuses because it can't count that pass. A review started on another
-machine isn't seen here.
+review ran. A review started on another machine isn't seen here.
+
+- **When its run folder is gone,** nobody can say what the review found, and it can't be cancelled. For a pass with no start token, a
+  later finished review of its kind answers `verify --pin` and `land`, but `ready` still refuses unless that review ran through
+  `gstack-review-dispatch`. Otherwise the owner decides: each refusal prints a `gstack-approvals add` command with
+  `--scope "lost_review <id>"`. The id stands for that one review and the commit about to ship, so it covers no other review and no
+  later commit. The approval needs the owner's own words. If the base branch's ship policy lists `maintainers`, only one of them may
+  give it. If the folder comes back, its review counts again, and a later rejection takes the approval back. Findings already on
+  record stay open.
 
 <a id="bounded-post-review-edits"></a>
 ### Bounded post-review edits (GST-1276, GST-1311)

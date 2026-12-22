@@ -47,7 +47,7 @@ Base:`gh pr view --json baseRefName -q .baseRefName`,`glab mr view`,`origin/HEAD
 1. No diff:"Nothing to review";stop
 2. `[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
 3. `gstack-contributor-mode detect`(`--contributor`;`CONTRIBUTOR_MODE: on`:Steps 4–5&5.8).
-4. **One shell call before reading the diff:** 1.2-1.3, `gstack-review-log --start review` (keep `REVIEW_START`), and the gate scan `gstack-gate-diff "$DIFF_BASE"` (keep `GATE_SUMMARY:` and its read-level hunks).
+4. **One shell call before reading the diff:** 1.2-1.3, `gstack-review-log --start review` (keep its token), and the gate scan `gstack-gate-diff "$DIFF_BASE"` (keep `GATE_SUMMARY:` and its read-level hunks).
 5. **Two reviewers, always both:** the cross-cutting review (Step 4) and the outside voice (Step 4.8). Run no checklist, specialist, edge-case audit or second native reader, even when asked for a "full" or "deep" review.
 ## Step 1.5: Scope Drift Detection
 Only with a plan file:
@@ -78,7 +78,7 @@ Read-only: report/stop. Interactive: Step 4.7 QA first (`full-workflow.md`)
 A skipped shared-code finding from an earlier review:
 {{SECTION:shared-code-reuse}}
 ## Step 5.8: Persist Eng Review result
-`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"specialists":<Step 4.6>,"completed":<B>,"converged":<B>}' --finish <REVIEW_START>` (`clean` iff 0 defects+`completed:true`; `completed` needs both reviewers' results, or the outside voice's printed reason it could not run). `full-workflow.md` has the full record.
+`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"specialists":<Step 4.6>,"completed":<B>,"converged":<B>}' --finish <tok>` (`clean` iff 0 defects+`completed:true`; `completed` needs both reviewers' results, or the outside voice's printed reason it could not run). `full-workflow.md` has the full record.
 Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.
 ## Important Rules
 Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean,no nits);no commit/push/PR (`/gstack-ship`).
