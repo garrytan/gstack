@@ -11,6 +11,8 @@
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
 import { isCriticalOnlyStop, isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { FUTURE_CLOCK_SKEW_MS, parseIsoUtcMsStrict } from "./review-convergence-approvals";
+import type { LogScanOpts, ScannedReviewRound } from "./review-convergence-log";
 
 export type CanonicalVoiceClass = "step9" | "adversarial-native" | "outside-voice" | "targeted" | "fix-check";
 
@@ -311,3 +313,32 @@ export const mirrorsLocalCriticalStop = (r: LocalStopMatchLike, localStops: read
 
 export const isHardReceiptStop = (r: LocalStopMatchLike & { mark?: string }, localStops?: readonly LocalStopMatchLike[]): boolean =>
   r.mark === "stop" && !mirrorsLocalCriticalStop(r, localStops) && isHardPermanentStopLock({ ...r, source: "stop" });
+
+/** Marks the round a read-only pass and a fix pass on one commit share as the read-only one. */
+export function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: LogScanOpts): void {
+  if (!opts?.readOnlyKeys || !opts?.fixKeys) return;
+  const byKey = new Map<string, number[]>();
+  for (let i = 0; i < shipRounds.length; i += 1) {
+    const k = `${shipRounds[i]!.head}:${shipRounds[i]!.tree}`;
+    if (opts.readOnlyKeys.has(k) && opts.fixKeys.has(k)) { const a = byKey.get(k) ?? []; a.push(i); byKey.set(k, a); }
+  }
+  for (const [k, idxs] of byKey.entries()) {
+    if (idxs.length < 2 || idxs.some((i) => shipRounds[i]!.readOnly)) continue;
+    const win = opts.roWindowByKey?.get(k);
+    let pick: ScannedReviewRound | null = null;
+    if (win) {
+      const cands = idxs.map((idx) => shipRounds[idx]!).filter((c) => c.bindingState !== "changed").map((c) => ({ c, ts: parseIsoUtcMsStrict(c.timestamp) }));
+      const post = cands.filter((x) => x.ts !== null && x.ts >= win.startMs);
+      if (post.length > 0) {
+        pick = win.completedMs !== undefined ? post.reduce((b, x) => (Math.abs(x.ts! - win.completedMs!) <= Math.abs(b.ts! - win.completedMs!) ? x : b)).c : post[post.length - 1]!.c;
+      } else {
+        const skew = cands.filter((x) => x.ts !== null && x.ts >= win.startMs - FUTURE_CLOCK_SKEW_MS);
+        if (skew.length > 0) pick = skew[skew.length - 1]!.c;
+      }
+    } else {
+      const last = shipRounds[idxs[idxs.length - 1]!]!;
+      if (last.bindingState !== "changed") pick = last;
+    }
+    if (pick) pick.readOnly = true;
+  }
+}

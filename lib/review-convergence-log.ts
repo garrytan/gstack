@@ -10,7 +10,7 @@ import { fingerprintPath } from "./review-hunks";
 import { FUTURE_CLOCK_SKEW_MS, canonicalRootCauseKey, classifyFindingOpenState, convergenceStatePath, isSafePathUnderProjects, isValidSkippedVoiceRow, mapFindingEvidence, normText, parseIsoUtcMsStrict, reconcileScannedVoiceRows, resolveAuthoritativeRowFindings, resolveFindingBlockingAndSeverity, type ReconcileVoiceLike } from "./review-convergence-approvals";
 export { resolveAuthoritativeRowFindings };
 import { CONVERGENCE_SCHEMA_VERSION_V2, CONVERGENCE_TOGGLE_ENV, clampLiveCosts, computeActiveReviewSeconds, earliestRecordStartMs, parseEnvUsdStrict, resolveExplicitCostCap, resolveExplicitElapsedCap, type DecisionPointInput, type Finding, type ObjectiveLineage, type PilotPolicyConfig, type PredecessorAttempt, type RoundSnapshot, type FindingSeverity as Severity, type StopDisposition, type ShadowBranchLedger, type ShadowBranchRound, type ShadowBranchSummary } from "./review-convergence-types";
-import { inferRawFindingVoiceClass, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
+import { inferRawFindingVoiceClass, markTrailingReadOnlyOverlaps, normalizeVoiceClass, pinStep9FindingsVoiceClass } from "./review-convergence-voices";
 import { resolveStateRoot } from "./state-root";
 type Env = NodeJS.ProcessEnv;
 
@@ -27,8 +27,9 @@ export interface ScannedReviewRound {
   rangeBase?: string | null; reviewScope?: string | null; readOnly?: boolean; legacyPreUpgrade?: boolean; completedVoices?: Set<string>;
   status: string; findings: Array<Record<string, unknown>>;
 }
-export interface AuthoritativeLogScan { ok: boolean; reason?: string; rounds: ScannedReviewRound[]; earliestTsMs: number | null }
-export interface AuthoritativeDerivationResult { ok: boolean; reason?: string; input?: DecisionPointInput; r4ApprovalId?: string | null; r4MirrorError?: string }
+/** `untrusted` names the first pass that never finished, was never logged or matches nothing: no evidence of a loop, no clean credit, never a stop by itself. */
+export interface AuthoritativeLogScan { ok: boolean; reason?: string; untrusted?: string; rounds: ScannedReviewRound[]; earliestTsMs: number | null }
+export interface AuthoritativeDerivationResult { ok: boolean; reason?: string; untrusted?: { scopeDrift: boolean; stopLocked: boolean }; input?: DecisionPointInput; r4ApprovalId?: string | null; r4MirrorError?: string }
 
 const SAFE_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 const isSafeSlug = (slug: string): boolean => SAFE_SLUG_RE.test(slug) && slug !== "." && slug !== "..";
@@ -181,37 +182,10 @@ export function isPersistedRollbackActive(env: Env, slug: string, branch: string
   return { active: false, state: parsed };
 }
 
-interface LogScanOpts {
+export interface LogScanOpts {
   expectedBranchId?: string; allowedBranchIds?: ReadonlySet<string>; readOnlyKeys?: ReadonlySet<string>; fixKeys?: ReadonlySet<string>;
   fixCommits?: ReadonlySet<string>; fixTrees?: ReadonlySet<string>; roWindowByKey?: ReadonlyMap<string, { startMs: number; completedMs?: number }>; env?: Env;
   voiceSink?: { voices: ReconcileVoiceLike[]; unavailable: ReconcileVoiceLike[]; offset: number };
-}
-function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: LogScanOpts): void {
-  if (!opts?.readOnlyKeys || !opts?.fixKeys) return;
-  const byKey = new Map<string, number[]>();
-  for (let i = 0; i < shipRounds.length; i += 1) {
-    const k = `${shipRounds[i]!.head}:${shipRounds[i]!.tree}`;
-    if (opts.readOnlyKeys.has(k) && opts.fixKeys.has(k)) { const a = byKey.get(k) ?? []; a.push(i); byKey.set(k, a); }
-  }
-  for (const [k, idxs] of byKey.entries()) {
-    if (idxs.length < 2 || idxs.some((i) => shipRounds[i]!.readOnly)) continue;
-    const win = opts.roWindowByKey?.get(k);
-    let pick: ScannedReviewRound | null = null;
-    if (win) {
-      const cands = idxs.map((idx) => shipRounds[idx]!).filter((c) => c.bindingState !== "changed").map((c) => ({ c, ts: parseIsoUtcMsStrict(c.timestamp) }));
-      const post = cands.filter((x) => x.ts !== null && x.ts >= win.startMs);
-      if (post.length > 0) {
-        pick = win.completedMs !== undefined ? post.reduce((b, x) => (Math.abs(x.ts! - win.completedMs!) <= Math.abs(b.ts! - win.completedMs!) ? x : b)).c : post[post.length - 1]!.c;
-      } else {
-        const skew = cands.filter((x) => x.ts !== null && x.ts >= win.startMs - FUTURE_CLOCK_SKEW_MS);
-        if (skew.length > 0) pick = skew[skew.length - 1]!.c;
-      }
-    } else {
-      const last = shipRounds[idxs[idxs.length - 1]!]!;
-      if (last.bindingState !== "changed") pick = last;
-    }
-    if (pick) pick.readOnly = true;
-  }
 }
 export function scanAuthoritativeReviewLog(
   reviewLogPath: string,
@@ -229,7 +203,7 @@ export function scanAuthoritativeReviewLog(
   let raw = "";
   try { raw = fs.readFileSync(reviewLogPath, "utf8"); } catch { return { ok: false, reason: "review_log_unreadable", rounds: [], earliestTsMs: null }; }
 
-  let earliestTsMs: number | null = null;
+  let earliestTsMs: number | null = null, untrusted: string | undefined;
   const indexedShipRounds: Array<{ idx: number; round: ScannedReviewRound }> = [];
   const legacyCandidates: Array<{ idx: number; round: ScannedReviewRound; tsMs: number | null }> = [];
   const shipReviewKeys = new Set<string>();
@@ -283,15 +257,15 @@ export function scanAuthoritativeReviewLog(
       const isNonNativeOut = vSource !== "in-host" && vSource !== "claude" && (skill === "codex-review" || Boolean(vOutProv) || Boolean(vSource) || Boolean(vOutSt));
       const outFailedStatus = isNonNativeOut && vOutSt !== null && vOutSt !== "completed" && vOutSt !== "disabled" && vOutSt !== "skipped";
       if (rawStatus === "unavailable" || outFailedStatus) {
-        if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_unavailable_voice_row", rounds: [], earliestTsMs };
+        if (!isValidSkippedVoiceRow(parsed)) { untrusted ??= "tainted_unavailable_voice_row"; continue; }
         unavailableVoices.push({ skill, idx: lineIdx, pass: passNum, head, tree, bindingState, startWtree, endWtree, source: vSource, phase: vPhase, outsideProvider: vOutProv, outsideStatus: vOutSt, completed: vComp });
         continue;
       }
       if (rawStatus === "skipped") {
-        if (!isValidSkippedVoiceRow(parsed)) return { ok: false, reason: "tainted_skipped_voice_row", rounds: [], earliestTsMs };
+        if (!isValidSkippedVoiceRow(parsed)) untrusted ??= "tainted_skipped_voice_row";
         continue;
       }
-      if (vComp === false || bindingState === "uncaptured") return { ok: false, reason: "incomplete_authoritative_voice_row", rounds: [], earliestTsMs };
+      if (vComp === false || bindingState === "uncaptured") { untrusted ??= "incomplete_authoritative_voice_row"; continue; }
     }
     const resolved = resolveAuthoritativeRowFindings(parsed, stateRoot, cwd);
     if (!resolved.ok) return { ok: false, reason: resolved.reason, rounds: [], earliestTsMs };
@@ -332,11 +306,10 @@ export function scanAuthoritativeReviewLog(
     const off = opts.voiceSink.offset; opts.voiceSink.offset += lines.length + 1;
     for (const v of voiceRows) opts.voiceSink.voices.push({ ...v, idx: off + v.idx });
     for (const u of unavailableVoices) opts.voiceSink.unavailable.push({ ...u, idx: off + u.idx });
-    return { ok: true, rounds: shipRounds, earliestTsMs };
+    return { ok: true, untrusted, rounds: shipRounds, earliestTsMs };
   }
   const reconciled = reconcileScannedVoiceRows(shipRounds, voiceRows, unavailableVoices);
-  if (!reconciled.ok) return { ok: false, reason: reconciled.reason, rounds: [], earliestTsMs };
-  return { ok: true, rounds: shipRounds, earliestTsMs };
+  return { ok: true, untrusted: untrusted ?? (reconciled.ok ? undefined : reconciled.reason), rounds: shipRounds, earliestTsMs };
 }
 
 const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, high: 3, critical: 4 };
@@ -599,7 +572,8 @@ function mergeMonotonicLineage(
 function buildAuthoritativeSnapshots(
   cwd: string, env: Env, fixRecords: ShadowBranchRound[], scannedRounds: ScannedReviewRound[],
   initEarliestMs: number, nowMs: number, prRef: string, liveHead: string, base?: string,
-): { ok: true; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
+): { ok: true; untrusted?: string; snapshots: RoundSnapshot[]; prevHead: string; prevTree: string; earliestMs: number } | { ok: false; reason: string } {
+  let untrusted: string | undefined;
   const rowMatchesRec = (cand: ScannedReviewRound, rec: ShadowBranchRound): boolean => {
     const rH = rec.head.toLowerCase(); const rT = rec.tree.toLowerCase();
     if (cand.bindingState === "changed") {
@@ -609,17 +583,18 @@ function buildAuthoritativeSnapshots(
     return cand.head === rH && cand.tree === rT;
   };
   const fixScanned = scannedRounds.filter((r) => !r.readOnly);
-  const matchedIdx = new Array<number>(fixRecords.length);
+  const matchedIdx: number[] = [], logged: ShadowBranchRound[] = [];
   let bound = fixScanned.length - 1;
   for (let i = fixRecords.length - 1; i >= 0; i -= 1) {
     let found = -1;
     for (let j = bound; j >= 0; j -= 1) {
       if (rowMatchesRec(fixScanned[j]!, fixRecords[i]!)) { found = j; break; }
     }
-    if (found < 0) return { ok: false, reason: "missing_authoritative_review_log_row" };
-    matchedIdx[i] = found;
+    if (found < 0) { untrusted = "missing_authoritative_review_log_row"; continue; }
+    matchedIdx.unshift(found); logged.unshift(fixRecords[i]!);
     bound = found - 1;
   }
+  fixRecords = logged;
   const matchedRows = matchedIdx.map((idx) => ({ ...fixScanned[idx]!, findings: [...fixScanned[idx]!.findings], completedVoices: new Set(fixScanned[idx]!.completedVoices ?? ["step9"]) }));
   const consumed = new Set<number>(matchedIdx);
   for (let j = 0; j < fixScanned.length; j += 1) {
@@ -654,13 +629,13 @@ function buildAuthoritativeSnapshots(
     const isStep94ChangedPass = row.bindingState === "changed";
     const isStep94CommitThenLog = isStep94ChangedPass && row.startWtree === recTree && row.startWtree !== row.tree;
     const rowHasLegacyScalar = row.findings.some((f) => f._legacy_scalar === true);
-    if (i === matchedRows.length - 1 && (row.legacyPreUpgrade === true || rowHasLegacyScalar)) return { ok: false, reason: "legacy_scalar_latest_round_unverified" };
-    if (prevWasLegacyScalar && rowHasLegacyScalar) return { ok: false, reason: "consecutive_legacy_scalar_rounds_unverified" };
+    let gap: string | undefined = i === matchedRows.length - 1 && (row.legacyPreUpgrade === true || rowHasLegacyScalar) ? "legacy_scalar_latest_round_unverified"
+      : prevWasLegacyScalar && rowHasLegacyScalar ? "consecutive_legacy_scalar_rounds_unverified" : row.completed ? undefined : "unfinished_review_pass";
     prevWasLegacyScalar = rowHasLegacyScalar;
     const isPriorLegacy = row.legacyPreUpgrade === true && i < matchedRows.length - 1;
     const missingBindingLegacy = isPriorLegacy && !row.bindingState;
-    if (!row.completed || (!missingBindingLegacy && row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass)) return { ok: false, reason: "unverified_review_binding" };
-    if ((rec.status === "stopped" && !isStep94ChangedPass && !(isPriorLegacy && row.status.toLowerCase() !== "stopped")) || (rec.unlocated_blocking === true && !(isPriorLegacy && rowHasLegacyScalar))) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
+    if (!missingBindingLegacy && row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass) return { ok: false, reason: "unverified_review_binding" };
+    if ((rec.status === "stopped" && !isStep94ChangedPass && !(isPriorLegacy && row.status.toLowerCase() !== "stopped")) || (rec.unlocated_blocking === true && !(isPriorLegacy && rowHasLegacyScalar))) gap ??= "incomplete_or_unlocated_round_record";
     const evalHead = isStep94CommitThenLog ? recHead : row.head;
     const evalTree = isStep94CommitThenLog ? recTree : row.tree;
     if (!SHA40_RE.test(row.head) || !SHA40_RE.test(row.tree) || !SHA40_RE.test(evalHead) || !SHA40_RE.test(evalTree)) return { ok: false, reason: "invalid_round_commit_or_tree" };
@@ -687,24 +662,25 @@ function buildAuthoritativeSnapshots(
       allowedImplicitFiles = diffFiles ?? new Set<string>();
     }
     const mapped = mapLogFindingsForRound(effectiveRow, roundNumber, prevOpen, treeChanged, evalHead, allowedImplicitFiles, makeLazyOutsideDiff(cwd, base, env));
-    if (!mapped.ok) return { ok: false, reason: mapped.reason };
+    if (!mapped.ok) gap ??= mapped.reason;
     const recStartMs = earliestRecordStartMs([rec], earliestMs);
     if (recStartMs < earliestMs) earliestMs = recStartMs;
     const evalTsMs = parseIsoUtcMsStrict(row.timestamp) ?? (Number.isFinite(Date.parse(rec.completed_at ?? "")) ? Date.parse(rec.completed_at!) : nowMs);
     if (evalTsMs > nowMs + FUTURE_CLOCK_SKEW_MS) return { ok: false, reason: "future_round_timestamp" };
     if (evalTsMs < prevEvalTsMs) return { ok: false, reason: "non_monotonic_round_timestamps" };
     prevEvalTsMs = evalTsMs;
+    prevHead = evalHead;
+    prevTree = evalTree;
+    lastRowHead = row.head;
+    if (gap || !mapped.ok) { untrusted ??= gap; continue; }
     const roles = new Set<string>(row.completedVoices ?? ["step9"]);
     roles.add("step9");
     for (const rf of row.findings) roles.add(inferRawFindingVoiceClass(rf));
     snapshots.push({ round_number: roundNumber, pr_ref: prRef, evaluated_head_sha: evalHead, evaluated_tree_sha: evalTree, evaluated_at_utc: new Date(evalTsMs).toISOString(), review_roles_completed: [...roles].sort(), scope_drift_detected: row.scopeDriftDetected === true, risk_escalation_detected: row.riskEscalationDetected === true, findings: mapped.findings });
     prevOpen = mapped.openMap;
-    prevHead = evalHead;
-    prevTree = evalTree;
-    lastRowHead = row.head;
   }
-  if (!gitIsAncestor(cwd, prevHead, liveHead, env) || (lastRowHead && !gitIsAncestor(cwd, lastRowHead, liveHead, env))) return { ok: false, reason: "live_head_not_descendant_of_reviewed_head" };
-  return { ok: true, snapshots, prevHead, prevTree, earliestMs };
+  if ((prevHead && !gitIsAncestor(cwd, prevHead, liveHead, env)) || (lastRowHead && !gitIsAncestor(cwd, lastRowHead, liveHead, env))) return { ok: false, reason: "live_head_not_descendant_of_reviewed_head" };
+  return { ok: true, untrusted, snapshots, prevHead, prevTree, earliestMs };
 }
 
 export function deriveAuthoritativeConvergenceInput(
@@ -742,24 +718,27 @@ export function deriveAuthoritativeConvergenceInput(
   if (logExists(summary.review_log) || logGroups.size === 0) (logGroups.get(summary.review_log) ?? logGroups.set(summary.review_log, new Set()).get(summary.review_log)!).add(expectedBranchId);
   const voiceSink = { voices: [] as ReconcileVoiceLike[], unavailable: [] as ReconcileVoiceLike[], offset: 0 };
   const scan: AuthoritativeLogScan = { ok: true, rounds: [], earliestTsMs: null };
+  let untrusted: string | undefined;
   for (const [p, allowedBranchIds] of logGroups) {
     const s = scanAuthoritativeReviewLog(p, stateRoot, cwd, { allowedBranchIds, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env, voiceSink });
+    if (s.reason === "review_log_missing") { untrusted ??= s.reason; continue; }
     if (!s.ok) return { ok: false, reason: s.reason };
-    scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
+    untrusted ??= s.untrusted; scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
   const recon = reconcileScannedVoiceRows(scan.rounds, voiceSink.voices, voiceSink.unavailable, { head: rev.head, tree: rev.tree });
-  if (!recon.ok) return { ok: false, reason: recon.reason };
+  if (!recon.ok) untrusted ??= recon.reason;
   const roundAtRev = scan.rounds.some((r) => r.head === rev.head || r.tree === rev.tree);
   if (!roundAtRev) fixRecords = fixRecords.filter((r) => !(r.head === rev.head && r.tree === rev.tree && (r.voices_only || (r.source === "review-log" && ["adversarial-review", "codex-review"].includes(r.log_skill ?? "")))));
-  for (let i = 0; i < fixRecords.length; i += 1) {
-    const r = fixRecords[i]!;
-    if (r.status === "clean" || r.status === "issues_found" || r.status === "stopped") continue;
+  fixRecords = fixRecords.filter((r, i) => {
+    if (r.status === "clean" || r.status === "issues_found" || r.status === "stopped") return true;
     const legacyOk = i < fixRecords.length - 1 && scan.rounds.some((sr) => sr.legacyPreUpgrade === true && sr.completed && sr.head === r.head.toLowerCase() && sr.tree === r.tree.toLowerCase());
-    if (!legacyOk) return { ok: false, reason: "incomplete_or_unlocated_round_record" };
-  }
+    if (!legacyOk) untrusted ??= "incomplete_or_unlocated_round_record";
+    return legacyOk;
+  });
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
   if (!snapRes.ok) return snapRes;
+  untrusted ??= snapRes.untrusted;
   const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
@@ -782,6 +761,7 @@ export function deriveAuthoritativeConvergenceInput(
   const elapsedPolicy = resolveExplicitElapsedCap(env, maxHours); if (!elapsedPolicy.ok) return { ok: false, reason: elapsedPolicy.reason };
   const lineageRes = mergeMonotonicLineage(env, summary, ledger, args.persistedState, earliestMs, nowMs, predPriorStopLocked, args.prNumber, { maxHours, startedMs: predStartedMs, predStates, requireStrictCostEnv: costPolicy.maxCostUsd !== null });
   if (!lineageRes.ok) return { ok: false, reason: lineageRes.reason };
+  if (untrusted) return { ok: false, reason: untrusted, untrusted: { scopeDrift: scan.rounds.findLast((r) => !r.readOnly)?.scopeDriftDetected === true, stopLocked: lineageRes.lineage.prior_r171_stop_locked } };
   const mergedPilotConfig: PilotPolicyConfig = {
     pilot_enabled: pilotEnabled, toggle_env_var: CONVERGENCE_TOGGLE_ENV, review_cap_mode: capMode, max_rounds: null,
     max_cumulative_cost_usd: costPolicy.maxCostUsd, max_cumulative_elapsed_hours: elapsedPolicy.maxHours,

@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
+import { SCOPE_DRIFT_STOP } from "./review-scope-drift";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
@@ -286,6 +287,8 @@ function findPredecessorPersistedRollback(env: Env, summary: ShadowBranchSummary
   return null;
 }
 
+const UNFIXED_ON_REVIEWED_HEAD = "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass";
+
 /** With fewer than 2 local rounds there is no pair of rounds to compare for a loop, but every explicit ceiling still applies. */
 function admitBeforeLoopEvidence(
   env: Env,
@@ -355,7 +358,21 @@ export function evaluateLiveConvergenceGate(
     summary, ledger, base: args.base, persistedState: persisted.state, priorStopLocked: false, prNumber: args.prNumber, nowMs: args.nowMs,
   });
   if (!derived.ok || !derived.input) {
-    if (derived.reason === "insufficient_local_rounds_for_loop_check") return admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
+    // An earlier pass that cannot be trusted earns a fresh full review: it proves no loop, and it never counts as clean.
+    if (derived.untrusted) {
+      if (derived.untrusted.stopLocked) return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
+      if (derived.untrusted.scopeDrift) return failClosed("material_scope_drift", SCOPE_DRIFT_STOP);
+      const { head, tree } = summary.revision;
+      const unfixedHere = args.requireNewCommitForOpenBlockers !== false && summary.unresolved_blockers.length > 0
+        && summary.records.some((r) => (r.head === head || r.tree === tree) && (r.status === "clean" || r.status === "issues_found") && (r.blocking_open?.length ?? 0) > 0);
+      if (unfixedHere) return failClosed("unfixed_blockers_on_reviewed_head", UNFIXED_ON_REVIEWED_HEAD);
+    }
+    if (derived.untrusted || derived.reason === "insufficient_local_rounds_for_loop_check") {
+      const admitted = admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
+      return admitted.allowed && derived.untrusted
+        ? { ...admitted, reason: `untrusted earlier pass (${derived.reason})`, lines: [`UNTRUSTED_EARLIER_PASS: branch=${summary.branch} reason=${derived.reason} head=${summary.revision.head.slice(0, 12)}: this commit needs a fresh full review; the earlier pass is not clean and its findings stay open`] }
+        : admitted;
+    }
     const r = derived.reason ?? "evidence_incomplete";
     return failClosed(r, `convergence fail-closed: ${r}`);
   }
@@ -396,7 +413,7 @@ export function evaluateLiveConvergenceGate(
         stopReasons: ["unfixed_blockers_on_reviewed_head"],
         advisorySignals: decision.advisory_signals,
         asyncAuditSignal: decision.async_audit_signal,
-        reason: "convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
+        reason: UNFIXED_ON_REVIEWED_HEAD,
         lines: auditLines,
       };
     }
