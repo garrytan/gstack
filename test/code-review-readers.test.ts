@@ -4,9 +4,12 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { CHECK_IDS } from '../lib/pregate';
 import { promptHash } from '../lib/review-brief-check';
+import { planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
+import { releaseReviewProblem } from '../lib/recorded-review';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
+import { bin as dispatchBin, host, repo as passRepo, runPass, treeLine } from './helpers/review-pass-harness';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -123,6 +126,8 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
     const keep = { home: process.env.GSTACK_HOME, root: process.env.GSTACK_STATE_ROOT };
     process.env.GSTACK_HOME = process.env.GSTACK_STATE_ROOT = repo.home;
     try {
+      const release = releaseReviewProblem(work, ['--base', 'main', '--review-run', run, '--review-since', since], true);
+      if (release) return { step: 'release', err: release };
       const pin = { pr: '42', pin: head, dryRun: true, acceptGateDispositions: [] };
       for (const [step, result] of [['ready', ready(ctx, { pr: '42', pregate })], ['pin', verifyPin(ctx, pin)], ['land', landDirect(ctx, pin)]] as const) if (!result.ok) return { step, err: JSON.stringify(result) };
     } finally {
@@ -158,6 +163,7 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     ['tests only', { 'test/worker.test.ts': big(40) }],
     ['auth, billing and a migration', { 'src/auth/session.ts': big(30), 'src/billing/charge.ts': big(30), 'db/migrate/20260101_drop.sql': 'DROP TABLE users;\n' }],
     ['an API route and a page', { 'src/api/routes.ts': big(150), 'src/components/Page.tsx': big(150), 'styles/app.css': 'body { color: red; }\n' }],
+    ['a document that changes a security command', { 'docs/mcp.md': '# Connect\n\n```bash\n$ claude mcp get gbrain\n```\n' }],
     ['a skill and its prompt', { 'review/SKILL.md.tmpl': big(20), 'bin/gstack-thing': big(20) }],
   ];
   for (const [name, files] of changes) for (const panel of ['off', 'risk', 'all']) test(`${name}, review.panel ${panel}`, () => {
@@ -167,6 +173,15 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     const text = f.ok('review-plan', '--base', 'main', '--gate-tagged', '1');
     expect(text.split('\n').filter(l => /^DISPATCH: /.test(l)).map(l => l.split(' ')[1]!.replace(/[^a-z-]/g, '')).sort()).toEqual(BOTH);
   }, 60_000);
+
+  test('the outside voice reads again when published numbers change after it read them', () => {
+    const numbers = (v: number) => scanNumbers({ 'docs/guide.md': [`Recall is ${v}% on the 100-question set.`] });
+    const input = (reviewed: number) => ({ paths: ['worker.ts', 'docs/guide.md'], scope: {}, gateTagged: 0, diffLines: 20, consumed: [], numbers: numbers(95), reviewedNumbers: numbers(reviewed).fingerprint, adversarialRan: true,
+      history: { fullPasses: 1, last: 'full', fixedBelow: true, rangeRuntimeLines: 0 } }) as unknown as PlanInput;
+    const changed = planReview(input(82)), same = planReview(input(95));
+    expect([changed.next.step, changed.dispatches.map(d => d.role)]).toEqual(['voices', ['outside-voice']]);
+    expect([same.next.step, same.dispatches]).toEqual(['done', []]);
+  });
 
   test('gate code asks for the outside voice once, then is done', () => {
     const f = fixture({ 'bin/gstack-thing': big(20) });
@@ -231,6 +246,38 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(json(p.manifest).readers.filter((r: { state: string }) => r.state !== 'collected').map((r: { role: string }) => r.role).sort()).toEqual(['adversarial-native', 'specialist-batched', 'targeted']);
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 120_000);
+    test('is not stopped by a removed reader that refused', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1, { also: (manifest, ledger, tree) => {
+        olderSet(manifest, ledger, tree);
+        const who = ['--ledger', ledger, '--role', 'specialist-batched'], reply = path.join(f.run, 'refusal.txt');
+        f.ok('review-dispatch', 'sent', ...who, '--sent', json(manifest).readers.find((r: { role: string }) => r.role === 'specialist-batched').file);
+        fs.writeFileSync(reply, `REVIEWED_TREE: ${tree}\nI can't help with this request because it may violate the cyber policy.\n`);
+        expect(f.call('review-dispatch', 'collect', ...who, '--output', reply, '--merged', path.join(path.dirname(ledger), 'merged.jsonl'), '--manifest', manifest).out).toContain('COLLECT_NOT_REVIEWED');
+      } });
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 120_000);
+    test('resumes under the pass program without starting or waiting for a removed reader, and keeps an answer one already gave', async () => {
+      const { dir, env } = passRepo(), out = path.join(dir, '.state/run/p1'), manifest = path.join(out, 'pass-manifest.json');
+      const planned = dispatchBin(dir, env, ['pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0']);
+      expect(planned.status, planned.stderr).toBe(0);
+      olderSet(manifest, path.join(out, 'review-ledger.jsonl'), treeLine(dir).split('REVIEWED_TREE: ')[1]!.trim());
+      const m = json(manifest), h = host(dir, env);
+      for (const [i, role] of ['targeted', 'specialist-batched'].entries()) {
+        const r = m.readers.find((x: { role: string }) => x.role === role);
+        Object.assign(r, { state: 'created', path: String(i + 1) });
+        dispatchBin(dir, env, ['sent', '--ledger', m.ledger, '--role', role, '--sent', r.file]);
+        h.subs.set(String(i + 1), { title: r.title, prompt: '', status: i ? 'running' : 'done', polls: 0, ...(i ? {} : { summary: `${treeLine(dir)}High: src/a.ts:3 the export loses every row` }) });
+      }
+      fs.writeFileSync(manifest, JSON.stringify(m));
+      const first = await runPass(h, { base: 'main', out, pass: 'p1' });
+      expect(first).toContain('NEXT: judge (Phase 4)');
+      expect(first).toContain('REMOVED_READER_STOPPED: specialist-batched');
+      expect(h.stops).toEqual(['2']);
+      expect(fs.readFileSync(m.merged, 'utf8')).toContain('the export loses every row');
+      expect(await runPass(h, { base: 'main', out, pass: 'p1', stage: 'voices' })).toContain('NEXT: judge the voices');
+      expect(h.creates.map(c => c.title)).toEqual(['ship p1 red-team', 'ship p1 outside-voice']);
+    }, 180_000);
     for (const missing of BOTH) test(`still needs the ${missing}`, () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
       f.review(1, { also: olderSet, skip: [missing] });

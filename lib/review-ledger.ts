@@ -1849,7 +1849,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
           ...(renderTreeSha(render) ? { tree: renderTreeSha(render) } : {}),
           code: refusal.code,
         };
-        blocked.push(rec);
+        if (!isRetiredReader(reader)) blocked.push(rec);
         status = 'NOT_REVIEWED';
         notes.push('no_finding_no_clean_marker', `kind=${rec.kind}`, 'review_complete=false', `next_action=${rec.next_action}`, `reason=${JSON.stringify(rec.reason)}`);
       }
