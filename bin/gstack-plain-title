@@ -13,23 +13,26 @@ import * as path from 'node:path';
 import { bodyFindingLine, checkBodyShape, foldSections, keepFor, type BodyFinding } from '../lib/pr-body-shape';
 import { PLAIN_TITLE_POLICY_PATH, checkBranch, checkChangelogEntry, checkCommitSubject, checkOpening, checkTitle, loadPlainTitlePolicy, type PlainFinding, type PlainTitlePolicy } from '../lib/plain-title';
 import { resultLine } from '../lib/result-codes';
+import { warningAnnotation } from '../lib/workflow-command';
 
 const HELP = `gstack-plain-title — check that titles, branch names, PR openings and changelog entries read in plain words (docs/ship-policy.md#plain-titles)
 
   check [--title <t> | --title-file <f>] [--branch <b>] [--body-file <f> [--head-branch <b>]] [--changelog <f>]
-        [--commits-file <f>] [--created-at <iso>] [--mode refuse|warn] [--json]
+        [--commits-file <f>] [--created-at <iso>] [--mode warn|refuse] [--annotate] [--json]
         check each input against ${PLAIN_TITLE_POLICY_PATH}; --commits-file holds one commit
         subject per line and only ever warns; a PR created before the policy's since date is exempt;
+        wording is reported, never a stop: --mode warn is the default, and only --mode refuse exits 1;
+        --annotate also prints each finding as a GitHub Actions ::warning line;
         --body-file also checks the body's shape once folded (docs/writing-prs.md: at most 3 lines
         and 600 characters before the first fold, listed words below the Agent notes fold; sections named in
         unfolded_headings stay open and are skipped), printed as
-        PLAIN_BODY: lines, which only warn for a PR created before the policy's body_since date or
+        PLAIN_BODY: lines, which warn even under --mode refuse for a PR created before the policy's body_since date or
         whose --head-branch starts with one of its exempt_branch_prefixes (a generated release PR)
   validate              check ${PLAIN_TITLE_POLICY_PATH} against its schema
   init [--force]        write an example ${PLAIN_TITLE_POLICY_PATH}
 
 Last line: PLAIN_TITLE: ok | refused=<n> | warned=<n> | exempt (created before <since>) | none (no policy)
-Exit codes: 0 ok, none, exempt or warnings only · 1 refused · 2 usage · 3 invalid policy`;
+Exit codes: 0 ok, none, exempt or warnings only · 1 refused (--mode refuse only) · 2 usage · 3 invalid policy`;
 
 const EXAMPLE = {
   $schema: 'https://github.com/garrytan/gstack/blob/main/docs/ship-policy.md#plain-titles',
@@ -63,10 +66,11 @@ const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f"]/g, ' ').slice(0, 
 
 function check(args: string[]): number {
   const opts: Record<string, string> = {};
-  let json = false;
+  let json = false, annotate = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === '--json') { json = true; continue; }
+    if (a === '--annotate') { annotate = true; continue; }
     if (!VALUE_FLAGS.includes(a)) return usage(`unknown flag ${a}`);
     const v = args[++i];
     if (v === undefined) return usage(`${a} needs a value`);
@@ -74,8 +78,9 @@ function check(args: string[]): number {
   }
   if (opts['--title'] !== undefined && opts['--title-file'] !== undefined) return usage('pass --title or --title-file, not both');
   if (!['--title', '--title-file', '--branch', '--body-file', '--changelog', '--commits-file'].some(f => opts[f] !== undefined)) return usage('nothing to check; pass a title, branch, body, changelog or commits file');
-  const mode = opts['--mode'] ?? 'refuse';
-  if (mode !== 'refuse' && mode !== 'warn') return usage(`--mode must be refuse or warn, not ${clean(mode)}`);
+  if (json && annotate) return usage('--annotate and --json are different outputs; pass one');
+  const mode = opts['--mode'] ?? 'warn';
+  if (mode !== 'refuse' && mode !== 'warn') return usage(`--mode must be warn or refuse, not ${clean(mode)}`);
   const createdAt = opts['--created-at'];
   if (createdAt !== undefined && Number.isNaN(Date.parse(createdAt))) return usage(`--created-at is not a date: ${clean(createdAt)}`);
   const read: Record<string, string> = {};
@@ -112,6 +117,7 @@ function check(args: string[]): number {
     if (!json) for (const f of shape) process.stdout.write(bodyFindingLine(f, older || severity === 'warned') + '\n');
     findings.push(...shape.map(f => ({ ...f, severity: older ? 'warned' : severity })));
   }
+  if (annotate) for (const f of findings) if (f.severity === 'warned') process.stdout.write(warningAnnotation('Wording, does not block', `"${clean(f.match)}" (${f.code} ${f.kind}): ${f.hint}`) + '\n');
   const refused = findings.filter(f => f.severity === 'refused').length;
   const warned = findings.length - refused;
   return done(refused ? `refused=${refused}${warned ? ` warned=${warned}` : ''}` : warned ? `warned=${warned}` : 'ok', findings);

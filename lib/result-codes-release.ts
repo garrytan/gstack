@@ -423,7 +423,7 @@ export const RELEASE_RESULT_CODES = {
   PROSE_LINT_FOUND: {
     anchor: 'prose-lint-found',
     summary: 'the prose /ship is about to publish (a CHANGELOG entry or a PR body) carries an AI tell a regular expression can decide',
-    fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file',
+    fix: 'rewrite each PROSE: line in the draft the way its hint says, then rerun gstack-prose-lint on the same file; --gate is opt-in, and without it findings are warnings',
   },
   RECEIPT_BLOCKER_OPEN: {
     anchor: 'receipt-blocker-open', doc: 'crew/docs/troubleshooting.md',

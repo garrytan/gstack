@@ -79,7 +79,7 @@ approvals; `VERSION: skipped|kept`: no write.
 ## 6. Notes and documentation: Steps 13, 14, 14.5
 
 Step 13: user entry where `NEXT:` says;
-`gstack-prose-lint <it> --base origin/<base> --gate` until `PROSE_LINT: ok`. Step 14 is skipped (L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
+`gstack-prose-lint <it> --base origin/<base>` (warnings: rewrite once, go on). Step 14 is skipped (L). Step 14.5, every ship: read `sections/documentation.md` and run its audit as written, as
 one program (above), then `gstack-ship-receipt docs-caps --base <base>`; print `Documentation:`.
 One re-audit at most. Edit discovered docs only, never `SKILL.md`/`.tmpl` (new round).
 
@@ -91,8 +91,8 @@ STALE or MISSING reruns once), `PREGATE:`; print them, the last `Gate edits:` an
 
 ## 8. Publish: Steps 18, 19, 19-C, 20, 21, 22
 
-- Step 18: the open-PR lookup; a plain `v<NEW_VERSION> ` title (`gstack-plain-title check`). `UNATTENDED_SHIP:` updates an open PR at HEAD only (no push/`pr-create`), else Step 18-H.
-- Step 19 body: plain lead, `sections/pr-body.md`, led under `CAPY_PR: on` (Step 19-C) by What changed/Why/Blast radius; Agent notes last (receipt, `gstack-approvals render --plan`, `REVIEW_LOOP:`). `gstack-prose-lint <top> --sections 'Why,Summary,Blast radius' --gate`; `gstack-issue-links`; `gstack-review-scope summary --since "$REVIEW_SINCE" --run <dir> && gstack-ship-receipt write --pr <n> --run <run dir name> --base <base> --gate @<f> --pregate <f> --issues @<f> --review-loop @<f> --docs @<f> --budget-record <rec> [--review-exclude <d>] [--outside-voice @<f>] [--review-targeted @<f>] --body <body>`; `gstack-post pr-body` and `pr-title` (open PR at pushed HEAD only; no `pr-create`). `SHIP_RECEIPT:` opens your report.
+- Step 18: the open-PR lookup; a plain `v<NEW_VERSION> ` title (`gstack-plain-title check` warns only). `UNATTENDED_SHIP:` updates an open PR at HEAD only (no push/`pr-create`), else Step 18-H.
+- Step 19 body: plain lead, `sections/pr-body.md`, led under `CAPY_PR: on` (Step 19-C) by What changed/Why/Blast radius; Agent notes last (receipt, `gstack-approvals render --plan`, `REVIEW_LOOP:`). `gstack-prose-lint <top> --sections 'Why,Summary,Blast radius'` (warns only); `gstack-issue-links`; `gstack-review-scope summary --since "$REVIEW_SINCE" --run <dir> && gstack-ship-receipt write --pr <n> --run <run dir name> --base <base> --gate @<f> --pregate <f> --issues @<f> --review-loop @<f> --docs @<f> --budget-record <rec> [--review-exclude <d>] [--outside-voice @<f>] [--review-targeted @<f>] --body <body>`; `gstack-post pr-body` and `pr-title` (open PR at pushed HEAD only; no `pr-create`). `SHIP_RECEIPT:` opens your report.
 - Steps 20-21 are skipped (L; no /retro row).
 - Step 22: `gstack-ship-budget close --reading R --credits C` (report `BUDGET_FINAL:`, `BUDGET_TIMELINE:`, any `METER:` line), then `gstack-ship-receipt result --pr <n>`: `GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`. Merge queue: `gstack-ship-queue ready --pr <n> [--screen|--no-screen]` at pushed head; paste output.
 
