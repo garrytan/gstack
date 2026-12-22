@@ -1188,7 +1188,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     fs.writeFileSync(prBodyZeroPass, outPass2Body);
     const histZeroPass = fFreshZeroPass.run('gstack-ship-receipt', ['history', '--body', prBodyZeroPass, '--pr', '97']);
     expect(histZeroPass.status).toBe(0);
-    expect(String(histZeroPass.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#97 rounds=2 cap=2 full=2 /m);
+    expect(String(histZeroPass.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#97 rounds=2 full=2 /m);
     expect(String(histZeroPass.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     const dispZeroPass = fFreshZeroPass.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'zero-pass-try'), '--pass', 'p1', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
     expect(dispZeroPass.status).toBe(3);
@@ -1382,7 +1382,7 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const freshHolder = makeFixture('feat-fresh-holder-2to15');
     const freshHist = freshHolder.run('gstack-ship-receipt', ['history', '--body', stopBody, '--pr', '98']);
     expect(freshHist.status, String(freshHist.stderr)).toBe(0);
-    expect(String(freshHist.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#98 rounds=2 cap=2 full=2 /m);
+    expect(String(freshHist.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#98 rounds=2 full=2 /m);
     expect(String(freshHist.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
     const freshPrJson = path.join(runsRoot, 'fresh-2to15-pr.json');
     fs.writeFileSync(freshPrJson, JSON.stringify({ body: fs.readFileSync(stopBody, 'utf8') }));

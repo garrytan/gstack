@@ -26,13 +26,15 @@ function repo() {
 }
 
 describe('gstack-review-plan with the PR round count', () => {
-  test('two prior full rounds stop with PR_ROUND_CAP even with no local branch state; --round-grant is refused (GST-3562 part 4)', () => {
+  test('two or a hundred prior full rounds plan the same full pass; --round-grant is refused (GST-3562 part 4)', () => {
     const r = repo();
-    const stop = r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--pr', '5']);
-    expect(stop.status).toBe(0);
-    expect(stop.stdout).toMatch(/REVIEW_PLAN: class=\S+ pass=0 pr_rounds=2 next=stop /);
-    expect(stop.stdout).toMatch(/^NEXT: stop \(PR_ROUND_CAP:/m);
-    expect(stop.stdout).not.toMatch(/^DISPATCH: /m);
+    for (const n of ['2', '100']) {
+      const p = r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', n, '--prior-full', n, '--pr', '5']);
+      expect(p.status).toBe(0);
+      expect(p.stdout).toMatch(new RegExp(`REVIEW_PLAN: class=\\S+ pass=0 pr_rounds=${n} next=full `));
+      expect(p.stdout).not.toContain('PR_ROUND_CAP');
+      expect(p.stdout).toMatch(/^DISPATCH: /m);
+    }
     expect(r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--pr', '5', '--round-grant', 'a-0123456789ab']).status).toBe(2);
     expect(r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-full', 'x']).status).toBe(2);
   });
@@ -69,15 +71,15 @@ describe('gstack-ship-receipt history and stub', () => {
     fs.writeFileSync(body, '## Summary\nprose\n\n```gstack-ship-receipt\n' + JSON.stringify({ schema_version: 1, head: 'a'.repeat(40), run: 'r1', review_loop: loop }) + '\n```\n');
     const h = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '5']);
     expect(h.status).toBe(0);
-    expect(h.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#5 rounds=1 cap=2 full=1 /m);
+    expect(h.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#5 rounds=1 full=1 /m);
     expect(h.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1\n');
-    expect(h.stdout).toMatch(/^PR_REVIEW_ROUTE: final \(the PR had 1 full review round; this head gets a fresh full review/m);
+    expect(h.stdout).toMatch(/^PR_REVIEW_ROUTE: full \(the PR has 1 prior full review round .*this head gets a fresh full review/m);
     expect(h.stdout).not.toMatch(/drift|recheck_blocked/);
     const s = r.run('gstack-ship-receipt', ['stub', '--body', body, '--run', 'r2', '--review-loop', JSON.stringify({ ...loop, fix_checks: 1, rounds: 2 })]);
     expect(s.stdout).toContain('RUN_STUB: run=r2 status=started rounds=1');
     const after = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '5']).stdout;
     expect(after).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2\n');
-    expect(after).toMatch(/^PR_REVIEW_ROUTE: read-only \(.*no fix round/m);
+    expect(after).toMatch(/^PR_REVIEW_ROUTE: full \(.*no fix round/m);
     expect(fs.readFileSync(body, 'utf8').startsWith('## Summary\nprose\n')).toBe(true);
     expect(r.run('gstack-ship-receipt', ['stub', '--body', body]).status).toBe(2);
   });
@@ -147,9 +149,9 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
 
     const hist = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '195']);
     expect(hist.status, hist.stderr).toBe(0);
-    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#195 rounds=3 cap=2 full=3 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=1 /m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#195 rounds=3 full=3 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=1 /m);
     expect(hist.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3\n');
-    expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: read-only \(/m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: full \(/m);
   }, 120_000);
 
   // Value: protects=stub + stop on the same run never double-counts rounds;
@@ -174,9 +176,9 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
 
     const hist = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '196']);
     expect(hist.status, hist.stderr).toBe(0);
-    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#196 rounds=2 cap=2 full=2 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=1 /m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#196 rounds=2 full=2 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=1 /m);
     expect(hist.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2\n');
-    expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: read-only \(/m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: full \(/m);
   }, 120_000);
 
   // Value: protects=0-round pre-review stop stays at 0 rounds and first route;
@@ -193,7 +195,7 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
 
     const hist = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '197']);
     expect(hist.status, hist.stderr).toBe(0);
-    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#197 rounds=0 cap=2 full=0 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=0 /m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#197 rounds=0 full=0 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=0 /m);
     expect(hist.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 0 --prior-full 0\n');
     expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: first \(/m);
   }, 120_000);
@@ -231,9 +233,9 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
 
     const hist = r.run('gstack-ship-receipt', ['history', '--body', freshBody, '--pr', '198']);
     expect(hist.status, hist.stderr).toBe(0);
-    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#198 rounds=3 cap=2 full=3 scoped=0 fix_checks=0 rechecks=0 runs=1 stubs=1 /m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_HISTORY: pr=#198 rounds=3 full=3 scoped=0 fix_checks=0 rechecks=0 runs=1 stubs=1 /m);
     expect(hist.stdout).toContain('PR_REVIEW_FLAGS: --prior-rounds 3 --prior-full 3\n');
-    expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: read-only \(/m);
+    expect(hist.stdout).toMatch(/^PR_REVIEW_ROUTE: full \(/m);
   }, 120_000);
 
   // Value: protects=cmdStop refuses malformed --since values instead of dropping the lower bound and attributing earlier runs' rounds;

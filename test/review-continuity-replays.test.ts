@@ -819,7 +819,7 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
       const pass3Rebound = evaluateConvergence(buildOscillationInput(seq4.slice(0, 3), true));
       expect(pass3Rebound.allow_continue).toBe(false);
       expect(pass3Rebound.can_ship).toBe(false);
-      expect(pass3Rebound.stop_reasons).toEqual(['ineffective_fix_loop']);
+      expect(pass3Rebound.stop_reasons).toEqual(['ineffective_fix_loop', 'repeated_identical_findings']);
 
       const pass4AfterStop = buildOscillationInput(seq4, true);
       pass4AfterStop.lineage.prior_r171_stop_locked = true;

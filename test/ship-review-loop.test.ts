@@ -48,6 +48,6 @@ describe('/ship review fix loop (#2391)', () => {
 
   test('the non-convergence stop is a blocker report, not a rerun request', () => {
     const content = fs.readFileSync(path.join(ROOT, 'ship/sections/review-army.md'), 'utf-8');
-    expect(content).toContain('**Convergence or cap stop reached (`NEXT: stop` / `PR_ROUND_CAP` on churn, ceiling, or `fixed2` `CYCLES >= 2`):** STOP and report recurring or unresolved findings');
+    expect(content).toContain('**Convergence or safety/budget stop reached (`NEXT: stop` on repeated identical findings, ineffective fix loop, scope drift, or explicit ceiling/stop):** STOP and report recurring or unresolved findings');
   });
 });

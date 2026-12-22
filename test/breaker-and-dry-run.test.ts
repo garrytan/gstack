@@ -804,7 +804,6 @@ describe('retired two-round cap switches', () => {
   test('no combination of the retired switches caps fix rounds', () => {
     expect(runBin(CONFIG_BIN, ['set', 'review_cap_mode', 'convergence'], CLEAN_CAP_ENV).status).toBe(0);
 
-    // 1. ROLLBACK overrides DISABLED, PILOT=0, CAP_MODE=convergence, and config=convergence
     const p1 = {
       GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1',
       GSTACK_CONVERGENCE_DISABLED: '1',
@@ -814,7 +813,6 @@ describe('retired two-round cap switches', () => {
     expect(resolveReviewCapMode(capEnv(p1))).toMatchObject({ mode: 'convergence', rollbackActive: false });
     expect(runBin(BREAKER_BIN, ['init', '--run', 'prec-1'], { ...CLEAN_CAP_ENV, ...p1 }).stdout).toContain('fix_round=0/unbounded');
 
-    // 2. DISABLED overrides PILOT=0, CAP_MODE=convergence, and config=convergence
     const p2 = {
       GSTACK_CONVERGENCE_DISABLED: '1',
       GSTACK_REVIEW_CONVERGENCE_PILOT: '0',
@@ -823,7 +821,6 @@ describe('retired two-round cap switches', () => {
     expect(resolveReviewCapMode(capEnv(p2))).toMatchObject({ mode: 'convergence', rollbackActive: false });
     expect(runBin(BREAKER_BIN, ['init', '--run', 'prec-2'], { ...CLEAN_CAP_ENV, ...p2 }).stdout).toContain('fix_round=0/unbounded');
 
-    // 3. PILOT=0 overrides CAP_MODE=convergence and config=convergence
     const p3 = {
       GSTACK_REVIEW_CONVERGENCE_PILOT: '0',
       GSTACK_REVIEW_CAP_MODE: 'convergence',
@@ -831,7 +828,6 @@ describe('retired two-round cap switches', () => {
     expect(resolveReviewCapMode(capEnv(p3))).toMatchObject({ mode: 'convergence', rollbackActive: false });
     expect(runBin(BREAKER_BIN, ['init', '--run', 'prec-3'], { ...CLEAN_CAP_ENV, ...p3 }).stdout).toContain('fix_round=0/unbounded');
 
-    // 4. CAP_MODE=fixed2 overrides config=convergence (and PILOT=1 does not override CAP_MODE=fixed2)
     const p4 = {
       GSTACK_REVIEW_CONVERGENCE_PILOT: '1',
       GSTACK_REVIEW_CAP_MODE: 'fixed2',
@@ -839,7 +835,6 @@ describe('retired two-round cap switches', () => {
     expect(resolveReviewCapMode(capEnv(p4))).toMatchObject({ mode: 'convergence', rollbackActive: false });
     expect(runBin(BREAKER_BIN, ['init', '--run', 'prec-4'], { ...CLEAN_CAP_ENV, ...p4 }).stdout).toContain('fix_round=0/unbounded');
 
-    // 5. CAP_MODE=convergence overrides config=fixed2, while PILOT=1 alone does not
     expect(runBin(CONFIG_BIN, ['set', 'review_cap_mode', 'fixed2'], CLEAN_CAP_ENV).status).toBe(0);
     const p5a = { GSTACK_REVIEW_CONVERGENCE_PILOT: '1' };
     expect(resolveReviewCapMode(capEnv(p5a))).toMatchObject({ mode: 'convergence', rollbackActive: false });

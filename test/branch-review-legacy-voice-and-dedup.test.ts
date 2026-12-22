@@ -211,13 +211,13 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     expect(preSummary.unresolved_blockers).toEqual(['docs/DEVICE_GUIDE.md:41:unsupported-citation']);
     expect(preSummary.evidence.valid).toBe(false);
 
-    // gstack-ship-preflight --base main emits PR_REVIEW_HISTORY (rounds=1 cap=2), PR_REVIEW_FLAGS, and PR_REVIEW_ROUTE: final (1 remaining).
+    // gstack-ship-preflight --base main emits PR_REVIEW_HISTORY (rounds=1 cap=2), PR_REVIEW_FLAGS, and PR_REVIEW_ROUTE: full (1 remaining).
     const leaseDir = path.join(f.workDir, 'leases');
     const preflight = f.run('gstack-ship-preflight', ['--base', 'main', '--run', 'legacy-r2'], { GSTACK_LEASE_DIR: leaseDir });
     expect(preflight.status, preflight.out + preflight.err).toBe(EXIT.ok);
-    expect(preflight.out).toContain('PR_REVIEW_HISTORY: pr=none branch=docs/sdk-prereqs-legacy-1of2 rounds=1 cap=2 full=1');
+    expect(preflight.out).toContain('PR_REVIEW_HISTORY: pr=none branch=docs/sdk-prereqs-legacy-1of2 rounds=1 full=1');
     expect(preflight.out).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
-    expect(preflight.out).toContain('PR_REVIEW_ROUTE: final');
+    expect(preflight.out).toContain('PR_REVIEW_ROUTE: full');
     expect(preflight.out).toContain('1 full review round remains');
     expect(preflight.out).toContain('rounds=1/2');
 

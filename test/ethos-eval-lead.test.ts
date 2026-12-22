@@ -250,7 +250,7 @@ describe('Principle 12: A Failed Evaluation Is an Engineering Lead', () => {
     expect(skillsDoc).toContain('failing check/error count stops shrinking, or the same root cause recurs after testing its premise');
     expect(skillsDoc).not.toContain('rather than a subagent, two review rounds,');
     expect(skillsDoc).toContain('check convergence state before stopping a converging loop');
-    expect(skillsDoc).toContain('convergence-gated review loops');
+    expect(skillsDoc).toContain('review loops that stop on evidence');
   });
 
   test('runaway-stopper aligns failed evaluations and stopped runs with Principle 12 while preserving observational-only telemetry', () => {

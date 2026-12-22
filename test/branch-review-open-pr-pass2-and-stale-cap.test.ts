@@ -569,7 +569,7 @@ describe.skipIf(process.platform === 'win32')('open-PR Pass 2 hydration and stal
     const hist = runBin(f, 'gstack-ship-receipt', ['history', '--pr', '41', '--base', 'main'], pr.ghEnv);
     expect(hist.status, hist.out + hist.err).toBe(EXIT.ok);
     expect(hist.out).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
-    expect(hist.out).toContain('PR_REVIEW_ROUTE: final');
+    expect(hist.out).toContain('PR_REVIEW_ROUTE: full');
 
     // Pass 1 on fresh checkout hydrates external PR history and runs as Round 2/2 (even with --prior-rounds omitted)
     const p1Out = path.join(f.workDir, 'run/p1');

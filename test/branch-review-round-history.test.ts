@@ -263,9 +263,9 @@ describe('persisted write/stop round history separates run-local executions from
     freshAfterHead.commitFile('src/a.ts', 'export const a = 3;\n', 'feat: post-write head change');
     const histFresh = freshAfterHead.run('gstack-ship-receipt', ['history', '--body', bodyU, '--pr', '610']);
     expect(histFresh.status, String(histFresh.stderr)).toBe(0);
-    expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#610 rounds=2 cap=2 full=2 scoped=0 fix_checks=0 rechecks=0 runs=2 stubs=0 /m);
+    expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_HISTORY: pr=#610 rounds=2 full=2 scoped=0 fix_checks=0 rechecks=0 runs=2 stubs=0 /m);
     expect(String(histFresh.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');
-    expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_ROUTE: read-only /m);
+    expect(String(histFresh.stdout)).toMatch(/^PR_REVIEW_ROUTE: full /m);
 
     const planCap = freshAfterHead.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2']);
     expect(planCap.status, String(planCap.stderr)).toBe(0);
@@ -444,8 +444,8 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prReviewHistory(fs.readFileSync(bodyP1r, 'utf8'))).toMatchObject({ rounds: 1, full: 1, runs: 1, stubs: 0 });
     const hist1r = p1r.run('gstack-ship-receipt', ['history', '--body', bodyP1r]);
     expect(hist1r.status).toBe(0);
-    expect(String(hist1r.stdout)).toContain('rounds=1 cap=2 full=1');
-    expect(String(hist1r.stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(hist1r.stdout)).toContain('rounds=1 full=1');
+    expect(String(hist1r.stdout)).toContain('PR_REVIEW_ROUTE: full');
 
     // 4. Two genuinely independent same-head executions (unattributed voices_only A + attributed full B on exact same HEAD H1):
     // B must NOT conflate A's voices_only round or erase A by head matching -> cumulative stays 2.
@@ -493,7 +493,7 @@ describe('persisted write/stop round history separates run-local executions from
     expect(prReviewHistory(fs.readFileSync(bodyOwnW, 'utf8'))).toMatchObject({ rounds: 2, full: 2, runs: 2, stubs: 0 });
     const histOwnW = ownW.run('gstack-ship-receipt', ['history', '--body', bodyOwnW]);
     expect(histOwnW.status).toBe(0);
-    expect(String(histOwnW.stdout)).toContain('rounds=2 cap=2 full=2');
+    expect(String(histOwnW.stdout)).toContain('rounds=2 full=2');
     expect(String(histOwnW.stdout)).toContain('PR_REVIEW_ROUTE: read-only');
 
     // 6. Writer's own pre---since record on stop (same run-B): stop keeps mark:prior uncovered and total at 2 (never self-retired to 1).
@@ -534,9 +534,9 @@ describe('persisted write/stop round history separates run-local executions from
     expect(zero.run('gstack-ship-run', ['skill-end', '--run', 'run-0']).status).toBe(0);
     const preOne = zero.run('gstack-ship-preflight', ['--base', 'main', '--run', 'run-1'], { GSTACK_LEASE_DIR: leaseZero });
     expect(preOne.status, String(preOne.stderr)).toBe(0);
-    expect(String(preOne.stdout)).toContain('PR_REVIEW_HISTORY: pr=none branch=feat rounds=1 cap=2 full=1');
+    expect(String(preOne.stdout)).toContain('PR_REVIEW_HISTORY: pr=none branch=feat rounds=1 full=1');
     expect(String(preOne.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 1 --prior-full 1');
-    expect(String(preOne.stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(preOne.stdout)).toContain('PR_REVIEW_ROUTE: full');
 
     zero.commitFile('src/a.ts', 'export const a = 2;\n', 'fix: round 1 fix');
     expect(zero.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(zero.ext, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0', '--prior-rounds', '1', '--prior-full', '1']).status).toBe(0);
@@ -573,7 +573,7 @@ describe('persisted write/stop round history separates run-local executions from
     fs.writeFileSync(h1, receiptBody('1'.repeat(40), 'run-1', 1, 1));
     fs.writeFileSync(h2, receiptBody('2'.repeat(40), 'run-2', 2, 2));
     expect(String(open.run('gstack-ship-receipt', ['history', '--body', h0]).stdout)).toContain('PR_REVIEW_ROUTE: first');
-    expect(String(open.run('gstack-ship-receipt', ['history', '--body', h1]).stdout)).toContain('PR_REVIEW_ROUTE: final');
+    expect(String(open.run('gstack-ship-receipt', ['history', '--body', h1]).stdout)).toContain('PR_REVIEW_ROUTE: full');
     const hist2 = open.run('gstack-ship-receipt', ['history', '--body', h2]);
     expect(String(hist2.stdout)).toContain('PR_REVIEW_ROUTE: read-only');
     expect(String(hist2.stdout)).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2');

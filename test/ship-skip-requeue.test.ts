@@ -77,7 +77,7 @@ describe.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s ship skip/requeue co
     expectMentions(finish, [
       ['never', 'resets', 'history'],
       ['never', 'round', 'convergence'],
-      ['churn', 'regression', 'STOP'],
+      ['repeated findings', 'STOP'],
     ], 'finish');
     expect(review).toContain('Set CYCLES to 0 on first entry only');
     expect(review).toContain('Increment CYCLES once if fixes were applied');

@@ -1020,6 +1020,42 @@ describe('an open critical finding blocks shipping, never the review that verifi
     }, 240_000);
   }
 
+  test('old count, ratio and critical-only stops admit both the normal review and an approved exact-head read-only one; mixed stops admit neither', () => {
+    const fx = makeTempRepo('feat/old-stop-matrix');
+    const fix = seedRounds(fx, 3, 'critical');
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+    const reviewed = ledger.rounds.at(-1);
+    const wrap = (why: string) => `PR_ROUND_CAP: branch=${fx.branch} rounds=3/2 (${why})`;
+    const repeat = (why: string) => wrap(`prior permanent stop lock (${wrap(why)}) prohibits further review rounds (stop_retroactive_unlock_forbidden)`);
+    const row = (rev: { head: string; tree: string }, reason: string, source: string) => ({ at: new Date().toISOString(), head: rev.head, tree: rev.tree, rounds: 3, cap: 2, source, reason, unresolved_blockers: ['src.ts:1:rc-3'], evidence_paths: [] });
+    const gate = (o: object) => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', ...o })!;
+    const add = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${fix.head}`, '--scope', `read_only_review ${fix.head}`, '--words', 'Approved for this head', '--by', 'Maintainer Lead', '--outcome', 'approved', '--branch', fx.branch]);
+    expect(add.status, add.stderr).toBe(0);
+    const stopped = (reasons: string) => `convergence stopped (${reasons})`;
+    const countOnly = ['reached the 2-round review cap (3/2)', stopped('stop_captain_rescope: closures_not_greater_than_new')];
+    const cases: Array<[string, boolean]> = [
+      ...countOnly.map((why): [string, boolean] => [why, true]),
+      [stopped('stop_critical_defect: unresolved_critical_defect'), true],
+      [stopped('stop_captain_rescope: closures_not_greater_than_new,material_scope_drift'), false],
+      [stopped('stop_captain_rescope: closures_not_greater_than_new,repeated_identical_findings'), false],
+      [stopped('stop_critical_defect: unresolved_critical_defect,material_scope_drift'), false],
+      [stopped('stop_objective_cost_ceiling: objective_cost_ceiling_reached,objective_elapsed_time_ceiling_reached'), false],
+    ];
+    for (const [why, admitted] of cases) {
+      for (const source of ['cap-refusal', 'stop']) {
+        for (const stops of [[row(reviewed, wrap(why), source)], [row(reviewed, wrap(why), source), row(fix, repeat(why), 'cap-refusal')]]) {
+          fs.writeFileSync(sum.file, JSON.stringify({ ...ledger, stops }, null, 2));
+          for (const o of [{}, { readOnly: true }, { postReview: true }]) {
+            const g = gate(o);
+            expect(g.allowed, `${why} source=${source} stops=${stops.length} ${JSON.stringify(o)}: ${g.reason}`).toBe(admitted);
+          }
+          expect(branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: fix.head, tree: fix.tree, base: 'main' }).blocked, `${why} source=${source} stops=${stops.length}`).toBe(!countOnly.includes(why) || stops.length > 1);
+        }
+      }
+    }
+  }, 240_000);
+
   test('scope drift or an unmoved repeat of the critical finding still stops the round, post-review included', () => {
     for (const label of ['material_scope_drift', 'repeated_identical_findings'] as const) {
       const fx = makeTempRepo(`feat/critical-${label.slice(0, 8)}`);

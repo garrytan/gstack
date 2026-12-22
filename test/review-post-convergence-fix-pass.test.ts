@@ -418,7 +418,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     expect(dirtyGate?.allowed).toBe(false);
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 5;\n");
 
-    // 6. Same HEAD or identical tree in evaluateConvergence must stay fail-closed
+    // 6. A new finding on the same HEAD or an identical tree keeps the loop open and never ships
     const sameHead = evaluateConvergence(mkConvergenceInput([
       { round_number: 1, pr_ref: "example/repo#42", evaluated_head_sha: c3!.head, evaluated_tree_sha: c3!.tree, evaluated_at_utc: t1, scope_drift_detected: false, findings: [] },
       {
@@ -430,8 +430,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         }],
       },
     ], c3!.head, c3!.tree));
-    expect(sameHead.allow_continue).toBe(false);
-    expect(sameHead.decision).toBe("stop_captain_rescope");
+    expect(sameHead.allow_continue).toBe(true);
+    expect(sameHead.can_ship).toBe(false);
 
     const sameTree = evaluateConvergence(mkConvergenceInput([
       { round_number: 1, pr_ref: "example/repo#42", evaluated_head_sha: c3!.head, evaluated_tree_sha: c3!.tree, evaluated_at_utc: t1, scope_drift_detected: false, findings: [] },
@@ -444,8 +444,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
         }],
       },
     ], c4!.head, c3!.tree));
-    expect(sameTree.allow_continue).toBe(false);
-    expect(sameTree.decision).toBe("stop_captain_rescope");
+    expect(sameTree.allow_continue).toBe(true);
+    expect(sameTree.can_ship).toBe(false);
 
     // 7. Critical defect, serious regression, and scope drift still stop even when prevOpen === 0 on new HEAD
     const critStop = evaluateConvergence(mkConvergenceInput([
@@ -680,8 +680,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(afGate?.reason).toContain("must be fixed in a new commit");
     }
 
-    // 4c. Tainted R1 with scope_drift_detected stays fail-closed on R2 -> R3; dead risk_escalation_detected no longer blocks
-    for (const [flag, expectedAllowed] of [["scope_drift_detected", false], ["risk_escalation_detected", true]] as const) {
+    // 4c. Scope drift stops from the latest review only (test/review-round-limit-ablation.test.ts); drift R2 no longer reports, and the dead risk_escalation_detected, do not block R3
+    for (const [flag, expectedAllowed] of [["scope_drift_detected", true], ["risk_escalation_detected", true]] as const) {
       const fx = initTestRepo();
       const [d1, d2] = fx.commits;
       const sum = readBranchRoundSummary(fx.repo, fx.env, { base: "main" })!;
@@ -741,10 +741,10 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(true);
 
       fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { pilot_enabled: true, review_cap_mode: "fixed2" } }));
-      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(true);
 
       fs.writeFileSync(stateFile, JSON.stringify({ pilot_config: { pilot_enabled: false, review_cap_mode: "convergence" } }));
-      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(true);
 
       fs.writeFileSync(stateFile, JSON.stringify({ lineage: { prior_r171_stop_locked: true } }));
       const lockedGate = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
@@ -753,7 +753,7 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       fs.rmSync(stateFile, { force: true });
 
       // Non-clean Step-11 adversarial-review voice row on c2:
-      // (a) when r1 and r2 both have an open Step-11 adversarial-review blocker (1 -> 1 flat matched voice), postConvergenceNewHead cannot bypass it on c3
+      // (a) when r1 and r2 both have an open Step-11 adversarial-review blocker but they are different findings, the fix on c3 is reviewed
       fs.writeFileSync(sum.review_log, [
         advRows[0]!,
         {
@@ -772,9 +772,8 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
           skill: "adversarial-review",
         },
       ].map((r) => JSON.stringify(r)).join("\n") + "\n");
-      const voiceFlatBlocked = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
-      expect(voiceFlatBlocked?.allowed).toBe(false);
-      expect(voiceFlatBlocked?.reason).not.toContain("missing_authoritative_review_log_row");
+      const voiceNewFinding = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" });
+      expect(voiceNewFinding?.allowed).toBe(true);
 
       // (b) when r1 was clean (0 -> 1 voice blocker on c2) and HEAD is still c2, sameUnfixedReviewedHead blocks re-dispatch
       fs.writeFileSync(sum.review_log, [

@@ -204,7 +204,9 @@ The old switches for a two-round cap (`GSTACK_REVIEW_CAP_MODE=fixed2`,
 `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT=0`,
 `GSTACK_CONVERGENCE_DISABLED`, `review_cap_mode: fixed2` in `config.yaml`, and
 `fixed2`, `max_rounds` or `rollback_state` in a branch's persisted convergence
-state) are still read without an error and no longer cap anything. A stop an
+state) are still read without an error and no longer cap anything. That state
+(`<state root>/projects/<slug>/review-convergence/<branchKey>.json`) still refuses
+when it is corrupt, unsafe or holds a recorded stop lock. A stop an
 older gstack recorded only because of a round count, or only because new findings
 outnumbered closed ones (`closures_not_greater_than_new`), stays in the ledger as
 written and no longer blocks dispatch, the receipt or the queue. A stop that also
