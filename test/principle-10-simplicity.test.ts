@@ -137,12 +137,12 @@ describe('Principle 10: Clear Thinking, Fewer Moving Parts', () => {
       { label: 'plan-eng-review/sections/review-sections.md.tmpl', text: read('plan-eng-review/sections/review-sections.md.tmpl') },
       { label: 'plan-eng-review/sections/review-sections.md', text: read('plan-eng-review/sections/review-sections.md') },
       { label: 'codex plan-eng-review/sections/review-sections.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-plan-eng-review/sections/review-sections.md'), 'utf8').replace(/\r\n/g, '\n') },
-      { label: 'codex autoplan/plan-eng-review.md', text: fs.readFileSync(path.join(renderedCodexDir, '.agents/skills/gstack-autoplan/plan-eng-review.md'), 'utf8').replace(/\r\n/g, '\n') },
       { label: 'qm gstack-plan/SKILL.md', text: read('qm/sandbox/skills/gstack-plan/SKILL.md') },
     ];
     for (const { label, text } of scopeSurfaces) {
       expect(text.replace(/\s+/g, ' '), `${label}: missing founding-engineer Scope Challenge lens`).toContain(FOUNDING_LENS);
     }
+    expect(read('autoplan/SKILL.md')).toContain('For every new moving part, what simpler thing did you reject, and why?');
 
     const implSurfaces = scopeSurfaces;
     for (const { label, text } of implSurfaces) {

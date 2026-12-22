@@ -29,7 +29,7 @@ allowed-tools:
 
 # /autoplan: one plan, one approval
 
-Turn a request, a design doc or a draft plan into one plan the owner can approve. You do the thinking, once. No model reviews the plan, and nothing you write may suggest one did. Nothing is built before the owner answers.
+Turn a request, a design doc or a draft plan into one plan the owner can approve. No model reviews the plan, and nothing you write may suggest one did. Nothing is built before the owner answers.
 
 ## Which run this is
 
@@ -52,7 +52,7 @@ BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null || tru
 
 ## 2. Think it through once
 
-One pass, by you: no subagent, no outside model, no second round. Settle each question and write the answer into the plan.
+One pass, by you: no subagent, no outside model, no second round. Write each answer into the plan.
 
 - **CEO:** Is this the right problem? What already solves part of it? What is the smallest version that gives the person what they asked for? For any LLM step, what would plain code get? If there is a bigger idea worth having, name it as an option; do not add it.
 - **Engineer:** What can fail, and what happens then? What existing code does this reuse? Which tests prove it? For every new moving part, what simpler thing did you reject, and why?
@@ -116,9 +116,8 @@ Send everything above its `---` line, word for word: it holds the choices, the a
 
 - **They approve or pick options:** `~/.claude/skills/gstack/bin/gstack-autoplan answer --out "<RUN>" --gate-rev <n> --reply "<their reply>" --by human`. An `APPLY:` line is a change they accepted: edit the plan file, then run the printed `revise`.
 - **They want something different:** edit the plan file, run `gstack-autoplan revise --out "<RUN>" --plan "<PLAN FILE>"`, and show the new brief. No model reads the edit unless it adds a harm nobody read.
-- **They ask a question:** answer it, then ask again.
-- **They say no:** stop.
+- **They ask a question:** answer it, then ask again. **They say no:** stop.
 
-Once approved, run `~/.claude/skills/gstack/bin/gstack-autoplan export --out "<RUN>"`, name the plan file, and build it. `/gstack-ship` tests and lands the code.
+Once approved, run `~/.claude/skills/gstack/bin/gstack-autoplan export --out "<RUN>"`, name the plan file, and build it. `/gstack-ship` lands the code.
 
 End with `GSTACK_RESULT: skill=autoplan status=<status> run=<RUN>`, the last line the command printed.
