@@ -6,8 +6,8 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CAPS, locate, readRecord, type ApprovalRow, type StoreLocation } from './approval-record';
-import { isAuthoritativeForChannel, validateApprovalSchemaVersion } from './lab-provenance';
+import { CAPS, locate, probeCapyDriveApprovalMirrors, type ApprovalRow, type StoreLocation } from './approval-record';
+import { isAuthoritativeForChannel, isLabOriginatedRecord, validateApprovalSchemaVersion } from './lab-provenance';
 import { scan as scanSecrets } from './redact-engine';
 import { evaluateLiveConvergenceGate } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
@@ -28,7 +28,8 @@ export const RESCOPE_SUCCESSOR_SCOPE_RE = /^rescope_successor\s+task=([^\s]+)\s+
 export const RESCOPE_SUCCESSOR_SOURCE_PREFIX = 'rescope_successor:';
 const DISALLOWED_RESCOPE_ACTORS = new Set(['agent', 'bot', 'self', 'gstack', 'claude', 'codex', 'gemini', 'assistant', 'ai', 'llm', 'automation', 'auto']);
 const STOP_CAPTAIN_RESCOPE_RE = /\bstop_captain_rescope\b/i;
-const DISQUALIFYING_CONV_REASON_RE = /critical_defect|severe_regression|scope_drift|anti_hindsight|reset_detected|ceiling|rollback|prior_r171|explicit_human/i;
+const MACHINE_RESCOPE_STOP_RE = /^(?:PR_ROUND_CAP:\s*(?:branch=\S+\s+rounds=\d+\/\d+(?:\s+(?:head|tree|wtree|dirty)=\S+)*\s*\()?)?(?:convergence stopped\s*\(\s*)?stop_captain_rescope(?:\s*:\s*[a-z0-9_]+(?:\s*[,;]\s*[a-z0-9_]+)*)?\s*\)?\)?$/i;
+const DISQUALIFYING_CONV_REASON_RE = /critical_defect|severe_regression|scope_drift|anti_hindsight|reset_detected|ceiling|rollback|prior_r171|explicit_human|stop_churning/i;
 const NON_PRODUCT_PATH_RE = /(?:^|\/)(?:__tests__|tests?|spec|docs?|changelog\.d)(?:\/|$)|\.(?:md|markdown|txt|rst|test\.[a-z0-9]+|spec\.[a-z0-9]+)$/i;
 const GIT_ENV: Env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
 const MAX_LOG_BYTES = 8 * 1024 * 1024;
@@ -104,37 +105,57 @@ function locateWithEnvSlug(cwd: string, env: Env, branch: string): StoreLocation
   }
 }
 
-function readStrictApprovalFiles(loc: StoreLocation): { ok: true; rows: ApprovalRow[]; localIds: Set<string>; mirrorIds: Set<string> } | { ok: false; error: string } {
-  const files = [...new Set([...(loc.read_also ?? []), loc.mirror, loc.file].filter((f): f is string => Boolean(f)))];
+function readStrictApprovalFiles(
+  loc: StoreLocation,
+  extraFiles: readonly string[] = [],
+  revocationOnlyFiles: readonly string[] = [],
+): { ok: true; rows: ApprovalRow[]; localIds: Set<string>; mirrorIds: Set<string> } | { ok: false; error: string } {
+  const revOnlySet = new Set(revocationOnlyFiles.filter(Boolean));
+  const mirrorSet = new Set([loc.mirror, ...extraFiles].filter((f): f is string => Boolean(f)));
+  const orderedFiles = [...new Set([...revocationOnlyFiles, ...extraFiles, ...(loc.read_also ?? []), loc.mirror, loc.file].filter((f): f is string => Boolean(f)))];
   const localIds = new Set<string>(), mirrorIds = new Set<string>();
-  for (const file of files) {
+  const byId = new Map<string, ApprovalRow>();
+  for (const file of orderedFiles) {
     let st: fs.Stats;
     try { st = fs.lstatSync(file); } catch (e) { if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') continue; return { ok: false, error: `approval store unreadable: ${file}` }; }
     if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_APPROVAL_BYTES) return { ok: false, error: `approval store symlink, non-file, or oversize: ${file}` };
     let raw = '';
     try { raw = fs.readFileSync(file, 'utf8'); } catch { return { ok: false, error: `approval store read failed: ${file}` }; }
+    const revOnly = revOnlySet.has(file) && !mirrorSet.has(file) && file !== loc.file && !(loc.read_also ?? []).includes(file);
     for (const line of raw.split('\n')) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       let parsed: unknown;
       try { parsed = JSON.parse(trimmed); } catch { return { ok: false, error: `malformed JSON in approval store: ${file}` }; }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, error: `non-object row in approval store: ${file}` };
-      const sv = validateApprovalSchemaVersion(parsed as Record<string, unknown>, file);
+      const obj = parsed as Record<string, unknown>;
+      const sv = validateApprovalSchemaVersion(obj, file);
       if (!sv.ok) return { ok: false, error: sv.error };
-      const id = typeof (parsed as Record<string, unknown>).id === 'string' ? (parsed as Record<string, unknown>).id as string : '';
-      if (id) { if (file === loc.file) localIds.add(id); if (loc.mirror && file === loc.mirror) mirrorIds.add(id); }
+      if (typeof obj.id !== 'string' || !obj.id.trim() || typeof obj.recorded_at !== 'string' || !obj.recorded_at.trim()) {
+        return { ok: false, error: `approval row missing valid string id or recorded_at in ${file}` };
+      }
+      const row = obj as unknown as ApprovalRow;
+      if (revOnly && row.outcome !== 'rejected') continue;
+      if (file === loc.file) localIds.add(row.id);
+      if (mirrorSet.has(file)) mirrorIds.add(row.id);
+      const prev = byId.get(row.id);
+      if (prev && !isLabOriginatedRecord(prev) && isLabOriginatedRecord(row)) continue;
+      if (prev && prev.outcome === 'rejected' && row.outcome !== 'rejected') continue;
+      byId.set(row.id, row);
     }
   }
-  return { ok: true, rows: readRecord(loc).rows, localIds, mirrorIds };
+  const rows = [...byId.values()].sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
+  return { ok: true, rows, localIds, mirrorIds };
 }
 
 function predecessorStopDisqualificationReason(s: BranchRoundStop): string | null {
   if (s.explicit_human_stop === true) return 'rescope_disqualified_explicit_human_stop';
-  const reason = s.reason ?? '';
+  const reason = (s.reason ?? '').trim();
   if (s.source === 'stop' && !STOP_CAPTAIN_RESCOPE_RE.test(reason)) return 'rescope_disqualified_receipt_stop';
-  if (isPreservedMachineLocalStopReason(reason)) return 'rescope_disqualified_cost_or_preserved_stop';
   const stripped = reason.replace(/\bstop_captain_rescope\b/gi, '');
+  if (isPreservedMachineLocalStopReason(stripped)) return 'rescope_disqualified_cost_or_preserved_stop';
   if (DISQUALIFYING_CONV_REASON_RE.test(stripped)) return 'rescope_disqualified_reason';
+  if (s.source === 'stop' && !MACHINE_RESCOPE_STOP_RE.test(reason)) return 'rescope_disqualified_receipt_stop';
   const checkStop = s.source === 'stop' ? { ...s, source: 'cap-refusal' as const, reason: stripped } : { ...s, reason: stripped };
   if (isHardPermanentStopLock(checkStop)) return 'rescope_disqualified_permanent_stop';
   return null;
@@ -216,7 +237,9 @@ export function verifyRescopeApprovalStore(
   if (expectedBindingSha256 && expectedBindingSha256.toLowerCase() !== computedBinding) return { ok: false, reason: 'rescope_approval_binding_digest_mismatch' };
   const loc = locateWithEnvSlug(cwd, { ...env, GSTACK_PROJECT_SLUG: slug }, toBranch);
   if ('code' in loc) return { ok: false, reason: `rescope_approval_store_unavailable: ${loc.message}` };
-  const strict = readStrictApprovalFiles(loc);
+  const probe = probeCapyDriveApprovalMirrors(cwd, env, loc.slug || slug, toBranch);
+  if ('error' in probe) return { ok: false, reason: `rescope_approval_store_unavailable: ${probe.error}` };
+  const strict = readStrictApprovalFiles(loc, probe.files, probe.revocationCaptainFiles);
   if (!strict.ok) return { ok: false, reason: `rescope_approval_store_corrupt: ${strict.error}` };
 
   const targetFrom = fromHead.toLowerCase(), targetTo = toHeadAtBind.toLowerCase();
@@ -275,20 +298,34 @@ export function extractPredecessorFailureFiles(cwd: string, env: Env, stateRoot:
   return [...files].sort();
 }
 
-function stripCommentsAndNormalize(src: string): string {
-  let out = '', inBlock = false, quote: string | null = null;
+const HASH_COMMENT_FILE_RE = /(?:^|\/)(?:Makefile|Dockerfile|Containerfile|Brewfile|Gemfile|Rakefile|Procfile|\.env(?:\..*)?)$|\.(?:sh|bash|zsh|fish|py|pyi|rb|pl|pm|r|yaml|yml|toml|ini|cfg|conf|mk|cmake|dockerfile|gitignore|gitattributes|editorconfig|properties)$/i;
+const DASH_COMMENT_FILE_RE = /\.(?:sql|lua|hs|elm|ada|vhd|vhdl)$/i;
+const HTML_COMMENT_FILE_RE = /\.(?:html|htm|xml|svg|vue|svelte)$/i;
+
+function commentStyleFor(file: string, src: string): { cStyle: boolean; hash: boolean; dash: boolean; html: boolean } {
+  if (HTML_COMMENT_FILE_RE.test(file)) return { cStyle: true, hash: false, dash: false, html: true };
+  if (DASH_COMMENT_FILE_RE.test(file)) return { cStyle: /\.sql$/i.test(file), hash: false, dash: true, html: false };
+  if (HASH_COMMENT_FILE_RE.test(file) || (!path.extname(file) && src.startsWith('#!'))) return { cStyle: false, hash: true, dash: false, html: false };
+  return { cStyle: true, hash: false, dash: false, html: false };
+}
+
+function stripCommentsAndNormalize(src: string, file = ''): string {
+  const style = commentStyleFor(file, src);
+  let out = '', inBlock = false, inHtml = false, quote: string | null = null;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i]!, nxt = src[i + 1] ?? '';
     if (inBlock) { if (ch === '*' && nxt === '/') { inBlock = false; i++; out += ' '; } continue; }
+    if (inHtml) { if (ch === '-' && nxt === '-' && src[i + 2] === '>') { inHtml = false; i += 2; out += ' '; } continue; }
     if (quote) {
       out += ch;
       if (ch === '\\' && i + 1 < src.length) { out += src[++i]!; continue; }
-      if (ch === quote) quote = null;
+      if (ch === quote || (ch === '\n' && quote !== '`')) quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ch; continue; }
-    if (ch === '/' && nxt === '*') { inBlock = true; i++; continue; }
-    if ((ch === '/' && nxt === '/') || (ch === '-' && nxt === '-') || ch === '#') {
+    if (ch === '"' || ch === "'" || (style.cStyle && ch === '`')) { quote = ch; out += ch; continue; }
+    if (style.html && ch === '<' && nxt === '!' && src[i + 2] === '-' && src[i + 3] === '-') { inHtml = true; i += 3; continue; }
+    if (style.cStyle && ch === '/' && nxt === '*') { inBlock = true; i++; continue; }
+    if ((style.cStyle && ch === '/' && nxt === '/') || (style.dash && ch === '-' && nxt === '-') || (style.hash && ch === '#')) {
       while (i < src.length && src[i] !== '\n') i++;
       out += ' ';
       continue;
@@ -304,7 +341,7 @@ function fileHasSubstantiveCodeDelta(cwd: string, fromTree: string, toTree: stri
   if (/^Binary files .* differ$/m.test(diff)) return true;
   const before = gitOut(cwd, ['show', `${fromTree}:${file}`]) ?? '';
   const after = gitOut(cwd, ['show', `${toTree}:${file}`]) ?? '';
-  return stripCommentsAndNormalize(before) !== stripCommentsAndNormalize(after);
+  return stripCommentsAndNormalize(before, file) !== stripCommentsAndNormalize(after, file);
 }
 
 /** Refinement 3a/3b: Substantive non-cosmetic redesign overlapping predecessor failure surface. */
@@ -479,7 +516,9 @@ export function verifyReadOnlyHeadApproval(cwd: string, env: Env, branch: string
   if (!SHA40_RE.test(trimmedHead)) return { ok: false, code: 'APPROVAL_RECORD_INVALID', reason: '--read-only-head requires a 40-hex commit SHA' };
   const loc = locateWithEnvSlug(cwd, env, branch);
   if ('code' in loc) return { ok: false, code: 'APPROVAL_RECORD_UNAVAILABLE', reason: loc.message };
-  const strict = readStrictApprovalFiles(loc);
+  const probe = probeCapyDriveApprovalMirrors(cwd, env, loc.slug, loc.branch);
+  if ('error' in probe) return { ok: false, code: 'APPROVAL_RECORD_UNAVAILABLE', reason: probe.error };
+  const strict = readStrictApprovalFiles(loc, probe.files, probe.revocationCaptainFiles);
   if (!strict.ok) return { ok: false, code: 'APPROVAL_RECORD_UNAVAILABLE', reason: strict.error };
   let latest: { outcome: 'approved' | 'rejected'; ts: number; row: ApprovalRow } | null = null;
   for (const r of strict.rows) {

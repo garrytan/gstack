@@ -43,7 +43,7 @@ export interface PlanRecord { line: string; state: 'approved' | 'exempt'; ref?: 
 export interface PlanFailure { code: ResultCodeName; message: string; fix: string }
 export type PlanResolution = { ok: true; record: PlanRecord; summary: string } | { ok: false; failure: PlanFailure };
 
-const NOT_PLAN_ROW = /\b(ruled_note|gate_disposition|review_loop_grant|review_loop_exception|review_round_grant|test_lane_exception)\b/;
+const NOT_PLAN_ROW = /\b(ruled_note|gate_disposition|review_loop_grant|review_loop_exception|review_round_grant|test_lane_exception|rescope_successor|read_only_review)\b/i;
 const ROW_ID = /^a-[0-9a-f]{12}$/;
 const RECORD_ID = /^r-[0-9a-f]{12}$/;
 const LOCAL_SOURCE = 'state-root config';
@@ -295,7 +295,7 @@ function resolveApproved(decl: Extract<PlanDecl, { kind: 'approved' }>, o: { cwd
     row = store.rows.find(r => (byRecord ? planRecordId(r.id) : r.id) === decl.token);
     if (!row && byRecord) return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: `${decl.line}: no approval row behind record ${decl.token} in ${store.dirs.join(', ')}${blockRecordIds(store.rows).has(decl.token) ? `; ${decl.token} is the Approvals block's id for a whole record, not a Plan line's` : ''}`, fix: 'paste the Plan line gstack-approvals render --plan printed, run ready where the plan was approved, or gstack-approvals sync, then rerun' } };
     if (!row) return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: `${decl.line}: no approval row ${decl.token} in ${store.dirs.join(', ')}`, fix: 'record the owner\'s words with gstack-approvals add (or import --autoplan), then cite the row id it prints' } };
-    if (NOT_PLAN_ROW.test(row.ask) || NOT_PLAN_ROW.test(row.scope)) return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: `${decl.line}: row ${byRecord ? `behind ${decl.token}` : row.id} is a ruling or grant, not a plan approval`, fix: 'cite the row that recorded the owner\'s plan approval' } };
+    if (NOT_PLAN_ROW.test(row.ask) || NOT_PLAN_ROW.test(row.scope) || /^rescope_successor:/i.test(row.source ?? '')) return { ok: false, failure: { code: 'PLAN_UNRESOLVED', message: `${decl.line}: row ${byRecord ? `behind ${decl.token}` : row.id} is a ruling or grant, not a plan approval`, fix: 'cite the row that recorded the owner\'s plan approval' } };
   }
   let run: string | undefined;
   if (row) {

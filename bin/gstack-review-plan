@@ -958,7 +958,7 @@ function main(): number {
   if (taskContinuity && taskContinuity.decision.review_action === 'blocked_by_hold') {
     const holdReason = branchGate && !branchGate.allowed && branchGate.reason
       ? branchGate.reason
-      : (taskContinuity.status !== 'ambiguous_fail_closed' && taskContinuity.active_holds.stop_owner_hold && !taskContinuity.carried_history?.permanent_stop_locked && !taskContinuity.carried_history?.persisted_convergence_rollback
+      : (taskContinuity.status !== 'ambiguous_fail_closed' && taskContinuity.active_holds.stop_owner_hold && (taskContinuity.rescope_successor?.verified === true || !taskContinuity.carried_history?.permanent_stop_locked) && !taskContinuity.carried_history?.persisted_convergence_rollback
         ? 'TASK_CONTINUITY_HOLD: stop_owner_hold active'
         : taskContinuity.status === 'ambiguous_fail_closed'
           ? `TASK_CONTINUITY_HOLD: ${taskContinuity.reason}`

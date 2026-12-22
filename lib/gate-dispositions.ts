@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
-import { appendRows, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
+import { appendRows, approvalRowId, CAPS, locate, readRecord, repoVisibility, type ApprovalRow, type Env, type RecordError, type RepoVisibility, type StoreLocation } from './approval-record';
 import { isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession } from './lab-provenance';
 import type { ShipReceipt } from './headless-artifacts';
 import type { ResultCodeName } from './result-codes';
@@ -45,13 +45,14 @@ export const gateDispositionDigest = (r: Record<string, unknown>) => 'sha256:' +
     ...(isLabOriginatedRecord(r) ? ['lab'] : []),
   ])).digest('hex');
 /** Whether a row has every field the writer writes, in the writer's shape, for the store's own branch. */
-function writerShaped(r: Record<string, any>, branch: string): boolean {
-  const str = (v: unknown) => typeof v === 'string' && v.trim() === v && v !== '';
+function writerShaped(r: ApprovalRow, branch: string): boolean {
+  const str = (v: unknown, cap: number) => typeof v === 'string' && v.trim() === v && v !== '' && v.length <= cap && ONE_LINE.test(v);
+  const lab = isLabOriginatedRecord(r);
   return r.schema_version === 1 && typeof r.id === 'string' && APPROVAL_ID.test(r.id) && r.source === GATE_SOURCE && r.outcome === 'approved' &&
-    r.pending === 'none' && str(r.by) && ONE_LINE.test(r.by) && !isGstackActor(r.by) && str(r.words) && ONE_LINE.test(r.words) && typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
-    typeof r.recorded_at === 'string' && ISO_TIME.test(r.recorded_at) && r.branch === branch && typeof r.ask === 'string' && typeof r.scope === 'string' &&
-    r.id === 'a-' + createHash('sha256').update((isLabOriginatedRecord(r) ? ['lab', r.source, r.date, r.ask, r.words, r.by] : [r.source, r.date, r.ask, r.words, r.by]).join('\u0000')).digest('hex').slice(0, 12) &&
-    r.digest === gateDispositionDigest(r);
+    r.pending === 'none' && str(r.by, CAPS.by) && !isGstackActor(r.by) && str(r.words, CAPS.words) && typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
+    typeof r.recorded_at === 'string' && ISO_TIME.test(r.recorded_at) && r.branch === branch && str(r.ask, CAPS.ask) && str(r.scope, CAPS.scope) &&
+    (r.id === approvalRowId(r, lab) || r.id === approvalRowId(r, lab, 'legacy')) &&
+    r.digest === gateDispositionDigest(r as unknown as Record<string, unknown>);
 }
 /** The key a disposition and a gate finding share: the fingerprint and the hunk identity the gate scan gave it. */
 export const gateKey = (finding: unknown, gateId: unknown) => `${finding} ${gateId}`;
@@ -65,8 +66,9 @@ export const gateDispositionRow = (finding: string, gateId: string, head: string
 export function gateDispositions(rows: readonly ApprovalRow[], branch: string): GateDisposition[] {
   const byFinding = new Map<string, GateDisposition>();
   for (const r of rows) {
+    if (!r || !writerShaped(r, branch)) continue;
     const scope = SCOPE.exec(r.scope), ask = ASK.exec(r.ask);
-    if (!scope || !ask || ask[1] !== scope[1] || ask[2] !== scope[2] || ask[3] !== scope[3] || !validGateId(scope[2]) || !writerShaped(r as Record<string, any>, branch)) continue;
+    if (!scope || !ask || ask[1] !== scope[1] || ask[2] !== scope[2] || ask[3] !== scope[3] || !validGateId(scope[2])) continue;
     const [, finding, gate_id, head] = scope as unknown as [string, string, string, string], key = `${finding} ${gate_id} ${head}`;
     byFinding.delete(key);
     byFinding.set(key, { finding, gate_id, head, by: r.by, reason: ask[4]!, words: r.words, at: r.recorded_at, approval: r.id });
@@ -141,7 +143,9 @@ export function recordGateDisposition(cwd: string, loc: StoreLocation, row: Appr
   const held = withGateLock(cwd, () => {
     const open = openShipRunsOn(cwd, loc.branch, env);
     if (open.length) return { code: 'APPROVAL_RECORD_INVALID' as const, message: `/gstack-ship run ${open.map(o => o.text).join('; /gstack-ship run ')} (branch ${loc.branch}): a gate disposition is the owner's, never the lane's own runner's; record it from the owner's session once no /gstack-ship run is open on the branch (${open.map(o => o.detail).filter(Boolean).join('; ')})` };
-    return appendRows(loc, [signed], env);
+    const legacyId = approvalRowId(signed, isLabOriginatedRecord(signed), 'legacy');
+    const legacy = readRecord(loc).rows.find(r => r.id === legacyId && gateDispositions([r], loc.branch).length);
+    return appendRows(loc, [legacy ?? signed], env);
   });
   return held;
 }

@@ -188,6 +188,82 @@ export function captainApprovalsDir(env: Env): string | undefined {
   try { return fs.statSync(approvals).isDirectory() ? approvals : undefined; } catch { return undefined; }
 }
 
+function probeMirrorPath(p: string): 'exists' | 'absent' | 'unreadable' {
+  try { fs.lstatSync(p); } catch (err) { return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unreadable'; }
+  try { fs.statSync(p); return 'exists'; } catch { return 'unreadable'; }
+}
+
+function probeMirrorDirEntry(p: string): 'dir' | 'file' | 'absent' | 'unreadable' {
+  let lstat: fs.Stats;
+  try { lstat = fs.lstatSync(p); } catch (err) { return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unreadable'; }
+  if (!lstat.isSymbolicLink()) return lstat.isDirectory() ? 'dir' : 'file';
+  try { return fs.statSync(p).isDirectory() ? 'dir' : 'file'; } catch { return 'unreadable'; }
+}
+
+/** Fail-closed probe of Capy Drive approval mirror paths for a given (slug, branch). */
+export function probeCapyDriveApprovalMirrors(
+  cwd: string,
+  env: Env,
+  slug: string,
+  branch: string,
+): { files: string[]; revocationCaptainFiles: string[]; anchorRoots: string[] } | { error: string } {
+  if (env.GSTACK_CAPY !== '1' || env.GSTACK_APPROVALS_MIRROR === '0') {
+    return { files: [], revocationCaptainFiles: [], anchorRoots: [] };
+  }
+  const drive = path.join(env.HOME || os.homedir(), '.capy', 'drive');
+  const tmpRoot = resolvedTarget(os.tmpdir());
+  const stateRoot = resolveStateRoot(env);
+  const topRes = git(cwd, ['rev-parse', '--show-toplevel']);
+  const top = topRes.status === 0 ? topRes.stdout.trim() : undefined;
+  const underTmp = (p: string) => p === tmpRoot || p.startsWith(tmpRoot + path.sep);
+  const isFixture = env.NODE_ENV === 'test' || underTmp(resolvedTarget(stateRoot)) || Boolean(top && underTmp(resolvedTarget(top)));
+  if (isFixture && !underTmp(resolvedTarget(drive))) return { files: [], revocationCaptainFiles: [], anchorRoots: [] };
+  const driveState = probeMirrorPath(drive);
+  if (driveState === 'absent') return { files: [], revocationCaptainFiles: [], anchorRoots: [] };
+  if (driveState === 'unreadable') return { error: `unreadable Capy Drive directory ${drive}` };
+  let entries: string[];
+  try { entries = fs.readdirSync(drive); } catch (err) {
+    return { error: `unreadable Capy Drive directory ${drive} (${err instanceof Error ? err.message : String(err)})` };
+  }
+  const files: string[] = [], revocationCaptainFiles: string[] = [], anchorRoots: string[] = [drive];
+  const fileName = `${branchKey(branch)}.jsonl`, captainDirs: string[] = [];
+  const allProjectUsers = entries.filter(n => n.startsWith('project-user-'));
+  const repoBase = top ? path.basename(top) : undefined;
+  const targetProjectUsers = allProjectUsers.length > 1 && repoBase
+    ? allProjectUsers.filter(n => n.startsWith(`project-user-${repoBase}-`))
+    : allProjectUsers;
+  for (const name of entries) {
+    if (!name.startsWith('captain-')) continue;
+    const capPath = path.join(drive, name);
+    const kind = probeMirrorDirEntry(capPath);
+    if (kind === 'unreadable') return { error: `unreadable Captain Drive entry ${capPath}` };
+    if (kind === 'dir') captainDirs.push(capPath);
+  }
+  for (const name of targetProjectUsers) {
+    const puPath = path.join(drive, name);
+    const kind = probeMirrorDirEntry(puPath);
+    if (kind === 'unreadable') return { error: `unreadable project-user Drive entry ${puPath}` };
+    if (kind === 'dir') {
+      const appDir = path.join(puPath, 'approvals');
+      const appState = probeMirrorDirEntry(appDir);
+      if (appState === 'unreadable' || appState === 'file') return { error: `unreadable approvals directory ${appDir}` };
+      if (appState === 'dir') { anchorRoots.push(appDir); files.push(path.join(appDir, slug, fileName)); }
+    }
+  }
+  for (const capDir of captainDirs) {
+    const appDir = path.join(capDir, 'approvals');
+    const appState = probeMirrorDirEntry(appDir);
+    if (appState === 'unreadable' || appState === 'file') return { error: `unreadable Captain approvals directory ${appDir}` };
+    if (appState === 'dir') {
+      anchorRoots.push(appDir);
+      const target = path.join(appDir, slug, fileName);
+      if (captainDirs.length === 1) files.push(target);
+      else revocationCaptainFiles.push(target);
+    }
+  }
+  return { files, revocationCaptainFiles, anchorRoots };
+}
+
 function readRows(file: string | undefined): ApprovalRow[] {
   if (!file || !fs.existsSync(file)) return [];
   const rows: ApprovalRow[] = [];
@@ -212,7 +288,7 @@ export function readRecord(loc: StoreLocation): ReadResult {
     if (prev && prev.outcome === 'rejected' && r.outcome !== 'rejected') continue;
     byId.set(r.id, r);
   }
-  const rows = [...byId.values()].sort((a, b) => a.recorded_at.localeCompare(b.recorded_at));
+  const rows = [...byId.values()].sort((a, b) => String(a.recorded_at ?? '').localeCompare(String(b.recorded_at ?? '')));
   const hasReadAlsoBacking = !loc.mirror_refused && (loc.read_also ?? []).some(p => fs.existsSync(path.dirname(path.dirname(p))));
   const known = fs.existsSync(loc.file)
     || (loc.mirror !== undefined && fs.existsSync(loc.mirror))
@@ -229,6 +305,20 @@ function validDate(d: string): boolean {
 }
 
 export interface NewRow { ask: string; words: string; by: string; scope: string; pending?: string; outcome?: string; date?: string; source?: string }
+
+export function approvalRowId(
+  row: Pick<ApprovalRow, 'source' | 'date' | 'ask' | 'words' | 'by' | 'scope' | 'outcome'>,
+  lab: boolean,
+  format: 'canonical' | 'legacy' = 'canonical',
+): string {
+  const fields = [row.source, row.date, row.ask, row.words, row.by];
+  if (format === 'canonical') fields.push(row.scope, row.outcome);
+  return hashApprovalId(lab ? ['lab', ...fields] : fields);
+}
+
+function hashApprovalId(fields: string[]): string {
+  return 'a-' + createHash('sha256').update(fields.join('\u0000')).digest('hex').slice(0, 12);
+}
 
 /**
  * An autoplan run id as gstack-autoplan mints it: the run directory's name, a hyphen, six random letters (since GST-3015), a hyphen, then a
@@ -295,12 +385,8 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
     if (s.oversize || hits.length) return { code: 'APPROVAL_RECORD_SECRET', message: `field ${k}: ${s.oversize ? 'oversize input' : [...new Set(hits.map(f => f.id))].join(', ')}` };
   }
   const prov = stampToolProvenance(env);
-  const scopePart = fields.scope.trim();
-  const idParts = prov.tool_channel === 'lab'
-    ? ['lab', fields.source, date, fields.ask, fields.words, fields.by, scopePart, outcome]
-    : [fields.source, date, fields.ask, fields.words, fields.by, scopePart, outcome];
-  const id = 'a-' + createHash('sha256').update(idParts.join('\u0000')).digest('hex').slice(0, 12);
-  return { schema_version: 1, id, date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...prov };
+  const row = { date, ask: fields.ask.trim(), words: fields.words.trim(), by: fields.by.trim(), scope: fields.scope.trim(), pending: fields.pending.trim(), outcome, source: fields.source, branch, recorded_at: now.toISOString(), ...prov };
+  return { schema_version: 1, id: approvalRowId(row, prov.tool_channel === 'lab'), ...row };
 }
 
 function readNonV1Lines(file: string | undefined): string[] {
@@ -376,28 +462,60 @@ function writeMirror(loc: StoreLocation, rows: ApprovalRow[]): RecordError | und
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `mirror ${loc.mirror}: ${e.code ?? e.message} (the local row is kept)` }; }
 }
 
-export interface AppendResult { added: ApprovalRow[]; skipped: number; mirrorError?: RecordError }
+export interface AppendResult { added: ApprovalRow[]; skipped: number; replayedId?: string; mirrorError?: RecordError }
 
 const isSharedDriveMirror = (loc: StoreLocation) => loc.mirror_source === 'captain drive' || loc.mirror_source === 'project-user drive';
 
 /** Append rows not already present (by id) as fsync-flushed appends, verify readback, then mirror the merged record. */
 export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = process.env): AppendResult | RecordError {
   for (const r of rows) {
-    if (!r || typeof r !== 'object' || (r as any).schema_version !== 1) {
-      return { code: 'APPROVAL_RECORD_INVALID', message: 'approval row must have schema_version 1' };
+    if (!r || r.schema_version !== 1 || typeof r.scope !== 'string' || typeof r.source !== 'string') {
+      return { code: 'APPROVAL_RECORD_INVALID', message: 'approval row must have schema_version 1, scope and source' };
     }
   }
   const inLab = isLabSession(env);
   if (!inLab && rows.some(r => isLabOriginatedRecord(r))) {
     return { code: 'APPROVAL_RECORD_INVALID', message: 'refusing to append a lab-originated approval row in a stable session' };
   }
-  const have = new Set(readRecord(loc).rows.filter(r => inLab || !isLabOriginatedRecord(r)).map(r => r.id));
+  const existingAuth = readRecord(loc).rows.filter(r => inLab || !isLabOriginatedRecord(r));
+  const have = new Set(existingAuth.map(r => r.id));
+  const latestByKey = new Map<string, ApprovalRow>();
+  for (const r of existingAuth) {
+    if (typeof r.scope === 'string') latestByKey.set(`${r.branch}\0${r.scope.trim()}`, r);
+  }
   const prov = stampToolProvenance(env);
-  const fresh = rows.filter(r => !have.has(r.id)).map(r => {
+  const fresh: ApprovalRow[] = [];
+  let replayedId: string | undefined;
+  for (const r of rows) {
+    const key = `${r.branch}\0${r.scope.trim()}`;
+    const prev = latestByKey.get(key);
+    const isReplayBatch = r.source === 'gate' || /^autoplan:/i.test(r.source);
+    const transitionBack = have.has(r.id) && !isReplayBatch && prev !== undefined && prev.outcome !== r.outcome;
+    if (have.has(r.id) && !transitionBack) {
+      if (rows.length === 1) replayedId = prev && approvalRowId(prev, isLabOriginatedRecord(prev)) === r.id ? prev.id : r.id;
+      continue;
+    }
     const clean: Record<string, unknown> = { ...(r as unknown as Record<string, unknown>) };
     for (const k of PROVENANCE_SPOOF_KEYS) delete clean[k];
-    return { ...clean, ...prov } as unknown as ApprovalRow;
-  });
+    let effRecordedAt = r.recorded_at;
+    if (!isReplayBatch && prev && prev.outcome !== r.outcome) {
+      const prevMs = Date.parse(prev.recorded_at), curMs = Date.parse(effRecordedAt);
+      if (Number.isFinite(prevMs) && (!Number.isFinite(curMs) || curMs <= prevMs)) {
+        effRecordedAt = new Date(prevMs + 1).toISOString();
+      }
+    }
+    let effId = r.id;
+    if (transitionBack) {
+      let salt = 0;
+      while (have.has(effId)) {
+        effId = hashApprovalId([r.id, effRecordedAt, String(salt++)]);
+      }
+    }
+    const nextRow = { ...clean, ...prov, id: effId, recorded_at: effRecordedAt } as unknown as ApprovalRow;
+    have.add(nextRow.id);
+    latestByKey.set(key, nextRow);
+    fresh.push(nextRow);
+  }
   try {
     appendLinesFsync(loc.file, fresh.map(r => JSON.stringify(r)));
   } catch (e: any) { return { code: 'APPROVAL_RECORD_WRITE_FAILED', message: `${loc.file}: ${e.code ?? e.message}` }; }
@@ -415,7 +533,7 @@ export function appendRows(loc: StoreLocation, rows: ApprovalRow[], env: Env = p
     const mirroredIds = (inLab ? fresh : fresh.filter(r => !isLabOriginatedRecord(r))).map(r => r.id);
     mirrorError = verifyPersistedRows(loc, mirroredIds, true);
   }
-  return { added: fresh, skipped: rows.length - fresh.length, ...(mirrorError ? { mirrorError } : {}) };
+  return { added: fresh, skipped: rows.length - fresh.length, ...(replayedId ? { replayedId } : {}), ...(mirrorError ? { mirrorError } : {}) };
 }
 
 /** Re-mirror the merged record (after a failed mirror write, or to restore a local copy from the mirror). */
@@ -635,4 +753,3 @@ export function importAutoplan(runDir: string, branch: string, by?: string, env:
   }
   return out;
 }
-

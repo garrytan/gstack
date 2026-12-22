@@ -14,7 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { branchKey, locate, readRecord, type Env } from './approval-record';
+import { branchKey, locate, probeCapyDriveApprovalMirrors, readRecord, type Env } from './approval-record';
 import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin-context';
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
@@ -242,92 +242,6 @@ function probeAncestors(filePath: string, anchorRoots: readonly string[]): strin
     cur = parent;
   }
   return null;
-}
-
-function resolvedNearestPath(p: string): string {
-  const rest: string[] = [];
-  for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
-    try { return path.join(fs.realpathSync(cur), ...rest.reverse()); } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return path.resolve(p);
-      rest.push(path.basename(cur));
-    }
-  }
-}
-
-function probeCapyDriveApprovalMirrors(
-  cwd: string,
-  env: Env,
-  slug: string,
-  branch: string,
-): { files: string[]; anchorRoots: string[] } | { error: string } {
-  if (env.GSTACK_CAPY !== '1' || env.GSTACK_APPROVALS_MIRROR === '0') {
-    return { files: [], anchorRoots: [] };
-  }
-  const drive = path.join(env.HOME || os.homedir(), '.capy', 'drive');
-  const tmpRoot = resolvedNearestPath(os.tmpdir());
-  const stateRoot = resolveStateRoot(env);
-  const top = git(cwd, ['rev-parse', '--show-toplevel']);
-  const underTmp = (p: string) => p === tmpRoot || p.startsWith(tmpRoot + path.sep);
-  const isFixture = env.NODE_ENV === 'test'
-    || underTmp(resolvedNearestPath(stateRoot))
-    || Boolean(top && underTmp(resolvedNearestPath(top)));
-  if (isFixture && !underTmp(resolvedNearestPath(drive))) {
-    return { files: [], anchorRoots: [] };
-  }
-  const driveState = probePath(drive);
-  if (driveState === 'absent') return { files: [], anchorRoots: [] };
-  if (driveState === 'unreadable') return { error: `unreadable Capy Drive directory ${drive}` };
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(drive);
-  } catch (err) {
-    return { error: `unreadable Capy Drive directory ${drive} (${err instanceof Error ? err.message : String(err)})` };
-  }
-  const files: string[] = [];
-  const anchorRoots: string[] = [drive];
-  const fileName = `${branchKey(branch)}.jsonl`;
-  const captainDirs: string[] = [];
-  const allProjectUsers = entries.filter(n => n.startsWith('project-user-'));
-  const repoBase = top ? path.basename(top) : undefined;
-  const targetProjectUsers = allProjectUsers.length > 1 && repoBase
-    ? allProjectUsers.filter(n => n.startsWith(`project-user-${repoBase}-`))
-    : allProjectUsers;
-  for (const name of entries) {
-    if (!name.startsWith('captain-')) continue;
-    const capPath = path.join(drive, name);
-    const kind = probeDirEntryKind(capPath);
-    if (kind === 'unreadable') return { error: `unreadable Captain Drive entry ${capPath}` };
-    if (kind === 'dir') captainDirs.push(capPath);
-  }
-  for (const name of targetProjectUsers) {
-    const puPath = path.join(drive, name);
-    const kind = probeDirEntryKind(puPath);
-    if (kind === 'unreadable') return { error: `unreadable project-user Drive entry ${puPath}` };
-    if (kind === 'dir') {
-      const appDir = path.join(puPath, 'approvals');
-      const appState = probeDirEntryKind(appDir);
-      if (appState === 'unreadable' || appState === 'file') {
-        return { error: `unreadable approvals directory ${appDir}` };
-      }
-      if (appState === 'dir') {
-        anchorRoots.push(appDir);
-        files.push(path.join(appDir, slug, fileName));
-      }
-    }
-  }
-  if (captainDirs.length === 1) {
-    const appDir = path.join(captainDirs[0]!, 'approvals');
-    const appState = probeDirEntryKind(appDir);
-    if (appState === 'unreadable' || appState === 'file') {
-      return { error: `unreadable Captain approvals directory ${appDir}` };
-    }
-    if (appState === 'dir') {
-      anchorRoots.push(appDir);
-      files.push(path.join(appDir, slug, fileName));
-    }
-  }
-  return { files, anchorRoots };
 }
 
 function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env: Env): boolean {
@@ -2034,7 +1948,14 @@ export function readBranchRoundSummary(
       for (const p of r.evidence_paths) if (!target.evidence_paths.includes(p)) target.evidence_paths.push(p);
     }
   }
-  const isVerifiedRescope = Boolean(taskContinuity?.rescope_successor?.verified === true && taskContinuity.status === 'verified_changed' && !taskContinuity.active_holds.blocking_dispatch);
+  const isVerifiedRescope = Boolean(
+    taskContinuity?.rescope_successor?.verified === true
+    && taskContinuity.status === 'verified_changed'
+    && (!taskContinuity.active_holds.blocking_dispatch
+      || (taskContinuity.active_holds.stop_owner_hold
+        && taskContinuity.reason === 'stop_owner_hold active'
+        && !taskContinuity.carried_history?.persisted_convergence_rollback)),
+  );
   const localUniqueRecords = carried && !isVerifiedRescope ? records.filter(r => !isSharedLogDup(r) && !isLocalVoiceOnCarried(r)) : records;
   const localUniqueCompletedSub = isVerifiedRescope ? authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r)) : authCompleted.filter(r => !r.read_only && !isStandaloneVoiceRow(r) && !isSharedLogDup(r));
   const localFullCleanAtHead = isLocalSubstantiveCleanAtHead(localUniqueCompletedSub).fullClean;
@@ -2802,11 +2723,12 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
 
   if (opts.auditOnly) return { allowed: true, mode: 'non-round', summary, lines: [] };
   if (summary.task_continuity?.active_holds.blocking_dispatch) {
+    const rescopeClearsPredStop = summary.task_continuity.rescope_successor?.verified === true;
     const isClearableOwnerHold = Boolean(
       summary.task_continuity.status !== 'ambiguous_fail_closed'
       && summary.task_continuity.active_holds.stop_owner_hold
       && summary.task_continuity.reason === 'stop_owner_hold active'
-      && !summary.task_continuity.carried_history?.permanent_stop_locked
+      && (rescopeClearsPredStop || !summary.task_continuity.carried_history?.permanent_stop_locked)
       && !summary.task_continuity.carried_history?.persisted_convergence_rollback,
     );
     const why = isClearableOwnerHold
@@ -2841,10 +2763,16 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   if (summary.rescope_predecessor_hint && !((opts.kind === 'plan' || opts.kind === 'pass') && opts.nextStep === 'done')) {
     const rescopeCeiling = checkExplicitConvergenceCeilings(env, summary);
     if (rescopeCeiling) {
-      const code = /elapsed/i.test(rescopeCeiling) ? 'stop_objective_elapsed_ceiling' : /cost/i.test(rescopeCeiling) ? 'stop_objective_cost_ceiling' : 'stop_rollback_active';
-      const why = `convergence stopped (${code}: ${rescopeCeiling})`;
+      const isAttemptOnly = isAttemptScopedStopReason(rescopeCeiling);
+      const why = /cumulative objective elapsed time\b[^;\n]*reached ceiling/i.test(rescopeCeiling)
+        ? `convergence stopped (stop_objective_elapsed_ceiling: ${rescopeCeiling})`
+        : /cumulative objective cost\b[^;\n]*reached ceiling/i.test(rescopeCeiling)
+          ? `convergence stopped (stop_objective_cost_ceiling: ${rescopeCeiling})`
+          : isAttemptOnly
+            ? `convergence fail-closed: ${rescopeCeiling}`
+            : `convergence stopped (stop_rollback_active: ${rescopeCeiling})`;
       const lines = formatCapEscalation(summary, why, env);
-      return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
+      return { allowed: false, mode: 'blocked', summary, reason: lines[0], ...(isAttemptOnly ? { transientRefusal: true } : {}), lines };
     }
   }
 

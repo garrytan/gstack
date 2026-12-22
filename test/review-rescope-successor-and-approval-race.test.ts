@@ -26,6 +26,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -44,7 +45,11 @@ import { checkExplicitConvergenceCeilings } from '../lib/review-convergence-brid
 import { collectMergedPredecessorAttempts } from '../lib/review-convergence-log';
 import { EXIT } from '../lib/headless-artifacts';
 import { scan as scanSecrets } from '../lib/redact-engine';
-import { buildRescopeApprovalRowInput } from '../lib/review-rescope-successor';
+import { appendRows, branchKey, buildRow, locate, readRecord, type ApprovalRow } from '../lib/approval-record';
+import { GATE_SOURCE, gateDispositionDigest, gateDispositionRow, gateDispositions, readGateDispositions, recordGateDisposition } from '../lib/gate-dispositions';
+import { parsePlanLine, planRecordId, resolvePlan } from '../lib/plan-record';
+import { buildRescopeApprovalRowInput, isPredecessorStopDisqualifyingForRescope, verifyReadOnlyHeadApproval } from '../lib/review-rescope-successor';
+import { activeRejectedShipHolds } from '../lib/review-stop-policy';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import {
   evaluateTaskContinuity,
@@ -1067,7 +1072,7 @@ describe.skipIf(process.platform === 'win32')('r5: bounded rescope_successor tra
   }, 60_000);
 });
 
-describe('Pass 1 review regression suite (continuity, ceilings, outside-repo, approval race)', () => {
+describe.skipIf(process.platform === 'win32')('Pass 1 review regression suite (continuity, ceilings, outside-repo, approval race)', () => {
   test('incomplete in_progress round at bind commit does NOT unlock hasLocalRoundAtBind to bypass revision binding', () => {
     const predBranch = 'fix/bind-bypass-pred';
     const succBranch = 'fix/bind-bypass-succ';
@@ -1426,7 +1431,7 @@ describe('Pass 1 review regression suite (continuity, ceilings, outside-repo, ap
   }, 60_000);
 });
 
-describe('Pass 2 review regression suite (ID uniqueness, outside-repo revocation, read-only parity, receipt stop, elapsed start, comment strip)', () => {
+describe.skipIf(process.platform === 'win32')('Pass 2 review regression suite (ID uniqueness, outside-repo revocation, read-only parity, receipt stop, elapsed start, comment strip)', () => {
   test('same-day rescope revocation & second-HEAD read_only_review never collide on id; outside-repo check fails closed on revocation or store deletion', () => {
     const predBranch = 'fix/p2-revoke-pred';
     const succBranch = 'fix/p2-revoke-succ';
@@ -1592,5 +1597,373 @@ describe('Pass 2 review regression suite (ID uniqueness, outside-repo revocation
     tmpDirs.push(outDir);
     const outEnv = { ...fx.env, GSTACK_PROJECT_SLUG: branchRoundsPath(fx.dir, fx.env, succBranch).slug };
     expect(checkOutsideRepoHoldsAndStops(outDir, outEnv, { branch: succBranch, head: succTip.head, tree: succTip.tree }).blocked).toBe(false);
+  }, 60_000);
+});
+
+describe.skipIf(process.platform === 'win32')('Pass 3 review & dual-control approval-record regression suite', () => {
+  test('gstack-approvals gate roundtrips the canonical ID and replays it idempotently', () => {
+    const branch = 'fix/p3-dual-control';
+    const fx = makeFixture(branch);
+    const tip = fx.commitFile('src/dual.ts', 'export const dual = 1;\n', 'seed dual');
+    const loc = locate({ cwd: fx.dir, env: fx.env, branch });
+    if ('code' in loc) throw new Error(loc.message);
+    const args = [
+      'gate', '--finding', 'src/dual.ts:2:gate', '--gate-id', 'gate-hunk-2', '--head', tip.head,
+      '--reason', 'valid gate change', '--words', 'Do it', '--by', 'Release Owner', '--branch', branch, '--date', '2026-12-21',
+    ];
+    const first = fx.run('gstack-approvals', args);
+    expect(first.status, String(first.stderr)).toBe(0);
+    const [row] = readRecord(loc).rows;
+    expect(row).toBeDefined();
+    const expectedId = 'a-' + createHash('sha256').update([
+      row!.source, row!.date, row!.ask, row!.words, row!.by, row!.scope, row!.outcome,
+    ].join('\0')).digest('hex').slice(0, 12);
+    expect(String(first.stdout)).toContain(`APPROVAL_RECORDED: ${expectedId} `);
+    expect(readGateDispositions(fx.dir, fx.env, branch)).toEqual([expect.objectContaining({ approval: expectedId, head: tip.head })]);
+    const replay = fx.run('gstack-approvals', args);
+    expect(replay.status, String(replay.stderr)).toBe(0);
+    expect(String(replay.stdout)).toContain(`APPROVAL_RECORDED: ${expectedId} (already present)`);
+    expect(readRecord(loc).rows).toHaveLength(1);
+  }, 60_000);
+
+  test('verified historical 5-field gate rows read from disk, while invalid or tampered rows do not count', () => {
+    const branch = 'fix/p3-legacy-gate';
+    const fx = makeFixture(branch);
+    const tip = fx.commitFile('src/dual.ts', 'export const dual = 1;\n', 'seed dual');
+    const loc = locate({ cwd: fx.dir, env: fx.env, branch });
+    if ('code' in loc) throw new Error(loc.message);
+    const finding = 'src/dual.ts:1:gate', gateId = 'gate-hunk-1', reason = 'verified gate change';
+    const seed = {
+      schema_version: 1 as const, ...gateDispositionRow(finding, gateId, tip.head, reason),
+      date: '2026-12-21', words: 'Keep gate change', by: 'Release Owner', pending: 'none', outcome: 'approved' as const,
+      source: GATE_SOURCE, branch, recorded_at: '2026-12-21T10:00:00.000Z',
+    };
+    const id = 'a-' + createHash('sha256').update([seed.source, seed.date, seed.ask, seed.words, seed.by].join('\0')).digest('hex').slice(0, 12);
+    const unsigned = { ...seed, id };
+    const legacy = { ...unsigned, digest: gateDispositionDigest(unsigned) };
+    fs.mkdirSync(path.dirname(loc.file), { recursive: true });
+    fs.writeFileSync(loc.file, JSON.stringify(legacy) + '\n');
+    expect(readGateDispositions(fx.dir, fx.env, branch)).toEqual([expect.objectContaining({ approval: id, head: tip.head })]);
+
+    const replay = fx.run('gstack-approvals', [
+      'gate', '--finding', finding, '--gate-id', gateId, '--head', tip.head,
+      '--reason', reason, '--words', seed.words, '--by', seed.by, '--branch', branch, '--date', seed.date,
+    ]);
+    expect(replay.status, String(replay.stderr)).toBe(0);
+    expect(String(replay.stdout)).toContain(`APPROVAL_RECORDED: ${id} (already present)`);
+    expect(readRecord(loc).rows).toEqual([legacy]);
+
+    for (const tampered of [{ ...legacy, words: 'Changed after write' }, { ...legacy, scope: legacy.scope.replace(gateId, 'other-hunk') }, { ...legacy, recorded_at: undefined }]) {
+      expect(gateDispositions([tampered] as ApprovalRow[], branch)).toEqual([]);
+      fs.writeFileSync(loc.file, JSON.stringify(tampered) + '\n');
+      expect(readGateDispositions(fx.dir, fx.env, branch)).toEqual([]);
+    }
+    const wrongId = recordGateDisposition(fx.dir, loc, { ...legacy, id: 'a-000000000000' }, fx.env);
+    expect('code' in wrongId && wrongId.code).toBe('APPROVAL_RECORD_INVALID');
+  }, 60_000);
+
+  test('malformed, missing-field, invalid-enum and over-cap records refuse with APPROVAL_RECORD_INVALID', () => {
+    const branch = 'fix/p3-bad-approval';
+    const fx = makeFixture(branch);
+    const tip = fx.commitFile('src/dual.ts', 'export const dual = 1;\n', 'seed dual');
+    const loc = locate({ cwd: fx.dir, env: fx.env, branch });
+    if ('code' in loc) throw new Error(loc.message);
+    const invalidInputs = [
+      { ask: '', words: 'ok', by: 'Owner', scope: 's' },
+      { ask: 'a', words: '   ', by: 'Owner', scope: 's' },
+      { ask: 'a', words: 'ok', by: '', scope: 's' },
+      { ask: 'a', words: 'ok', by: 'Owner', scope: '' },
+      { ask: 'a', words: 'ok', by: 'Owner', scope: 's', outcome: 'bogus_enum' },
+      { ask: 'a', words: 'ok', by: 'Owner', scope: 's', date: '2026-02-30' },
+      { ask: 'x'.repeat(301), words: 'ok', by: 'Owner', scope: 's' },
+      { ask: 'a', words: 'x'.repeat(2001), by: 'Owner', scope: 's' },
+      { ask: 'a', words: 'ok', by: 'x'.repeat(121), scope: 's' },
+      { ask: 'a', words: 'ok', by: 'Owner', scope: 'x'.repeat(301) },
+    ];
+    for (const bad of invalidInputs) {
+      const built = buildRow(bad, branch);
+      expect('code' in built && built.code).toBe('APPROVAL_RECORD_INVALID');
+    }
+    const badSchema = appendRows(loc, [{ schema_version: 2, id: 'a-000000000000' } as unknown as ApprovalRow], fx.env);
+    expect('code' in badSchema && badSchema.code).toBe('APPROVAL_RECORD_INVALID');
+    const badGate = fx.run('gstack-approvals', [
+      'gate', '--finding', 'src/dual.ts:3:gate', '--gate-id', 'undefined', '--head', tip.head,
+      '--reason', 'bad gate id', '--words', 'Do it', '--by', 'Release Owner', '--branch', branch,
+    ]);
+    expect(badGate.status).toBe(EXIT.usage);
+    expect(String(badGate.stderr)).toContain('APPROVAL_RECORD_INVALID');
+    expect(readRecord(loc).rows).toEqual([]);
+  }, 60_000);
+
+  test('same-day approve, reject and re-approve give distinct IDs; replay reports the active ID', () => {
+    const branch = 'fix/p3-reapprove';
+    const fx = makeFixture(branch);
+    const tip = fx.commitFile('src/dual.ts', 'export const dual = 1;\n', 'seed dual');
+    const addArgs = [
+      'add', '--ask', 'Read-only verify at HEAD', '--words', 'Approve exact head', '--by', 'Captain Lead',
+      '--scope', `read_only_review ${tip.head}`, '--date', '2026-12-22', '--branch', branch,
+    ];
+    const appr1 = fx.run('gstack-approvals', [...addArgs, '--outcome', 'approved']);
+    expect(appr1.status, String(appr1.stderr)).toBe(0);
+    const id1 = /^APPROVAL_RECORDED: (a-[0-9a-f]{12})/.exec(String(appr1.stdout))?.[1];
+    expect(id1).toBeTruthy();
+    expect(verifyReadOnlyHeadApproval(fx.dir, fx.env, branch, tip.head).ok).toBe(true);
+
+    const rej = fx.run('gstack-approvals', [...addArgs, '--outcome', 'rejected']);
+    expect(rej.status, String(rej.stderr)).toBe(0);
+    const rejectedId = /^APPROVAL_RECORDED: (a-[0-9a-f]{12})/.exec(String(rej.stdout))?.[1];
+    expect(rejectedId).toBeTruthy();
+    expect(rejectedId).not.toBe(id1);
+    expect(verifyReadOnlyHeadApproval(fx.dir, fx.env, branch, tip.head).ok).toBe(false);
+    expect(readAuthorizedReadOnlyReview(fx.dir, fx.env, branch, tip.head)).toBeNull();
+
+    const appr2 = fx.run('gstack-approvals', [...addArgs, '--outcome', 'approved']);
+    expect(appr2.status, String(appr2.stderr)).toBe(0);
+    expect(String(appr2.stdout)).not.toContain('(already present)');
+    const id2 = /^APPROVAL_RECORDED: (a-[0-9a-f]{12})/.exec(String(appr2.stdout))?.[1];
+    expect(id2).toBeTruthy();
+    expect(id2).not.toBe(id1 ?? '');
+    expect(id2).not.toBe(rejectedId);
+    const ver2 = verifyReadOnlyHeadApproval(fx.dir, fx.env, branch, tip.head);
+    expect(ver2.ok).toBe(true);
+    if (ver2.ok) expect(ver2.id).toBe(id2!);
+    expect(readAuthorizedReadOnlyReview(fx.dir, fx.env, branch, tip.head)?.id).toBe(id2);
+
+    const appr3 = fx.run('gstack-approvals', [...addArgs, '--outcome', 'approved']);
+    expect(appr3.status, String(appr3.stderr)).toBe(0);
+    expect(String(appr3.stdout)).toContain(`APPROVAL_RECORDED: ${id2} (already present)`);
+  }, 60_000);
+
+  test('plan-record rejects rescope_successor & read_only_review rows (by a-id and r-id), and rejected rescope_successor with ship-hold task id never triggers false RejectedShipHold', () => {
+    const predBranch = 'fix/p3-plan-pred';
+    const succBranch = 'fix/p3-plan-succ';
+    const taskId = 'ship-hold-task-99';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 31; }\n', 'redesign');
+
+    const rescopeAppr = fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved rescope', '--by', 'Captain Lead', '--branch', succBranch,
+    ]);
+    expect(rescopeAppr.status, String(rescopeAppr.stderr)).toBe(0);
+    const rescopeId = /^APPROVAL_RECORDED: (a-[0-9a-f]{12})/.exec(String(rescopeAppr.stdout))?.[1]!;
+    const roAppr = fx.run('gstack-approvals', [
+      'add', '--ask', 'Read only verify', '--words', 'Approved read only', '--by', 'Captain Lead',
+      '--scope', `read_only_review ${succTip.head}`, '--branch', succBranch,
+    ]);
+    expect(roAppr.status, String(roAppr.stderr)).toBe(0);
+    const roId = /^APPROVAL_RECORDED: (a-[0-9a-f]{12})/.exec(String(roAppr.stdout))?.[1]!;
+
+    for (const token of [rescopeId, planRecordId(rescopeId), roId, planRecordId(roId)]) {
+      const decl = parsePlanLine(`Plan: approved: ${token}`);
+      expect(decl?.kind).toBe('approved');
+      const res = resolvePlan(decl!, { cwd: fx.dir, env: fx.env });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.failure.code).toBe('PLAN_UNRESOLVED');
+    }
+
+    // Rejected rescope_successor with taskId='ship-hold-task-99' must NOT trigger activeRejectedShipHolds
+    const rescopeRej = fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Rejected rescope', '--by', 'Captain Lead',
+      '--outcome', 'rejected', '--branch', succBranch,
+    ]);
+    expect(rescopeRej.status, String(rescopeRej.stderr)).toBe(0);
+    const loc = locate({ cwd: fx.dir, env: fx.env, branch: succBranch });
+    expect('code' in loc).toBe(false);
+    if (!('code' in loc)) {
+      const rawRows = fs.readFileSync(loc.file, 'utf8').trim().split('\n').map(l => JSON.parse(l) as ApprovalRow);
+      expect(activeRejectedShipHolds(rawRows, () => true)).toEqual([]);
+    }
+  }, 60_000);
+
+  test('disqualifies stop_captain_rescope combined with stop_churning, cost ceiling, or human receipt prose; malformed env does not brick rescope; stop_owner_hold clears cleanly; language-aware comment strip handles --, #, and apostrophes', () => {
+    // 1. Disqualification matrix (targeted#2)
+    expect(isPredecessorStopDisqualifyingForRescope({
+      at: '2026-12-22T01:00:00Z', head: 'a'.repeat(40), tree: 'b'.repeat(40), source: 'cap-refusal',
+      reason: 'convergence stopped (stop_captain_rescope; stop_churning)', rounds: 3, cap: 2, unresolved_blockers: [], evidence_paths: [],
+    })).toBe(true);
+    expect(isPredecessorStopDisqualifyingForRescope({
+      at: '2026-12-22T01:00:00Z', head: 'a'.repeat(40), tree: 'b'.repeat(40), source: 'cap-refusal',
+      reason: 'convergence stopped (stop_captain_rescope; stop_objective_cost_ceiling)', rounds: 3, cap: 2, unresolved_blockers: [], evidence_paths: [],
+    })).toBe(true);
+    expect(isPredecessorStopDisqualifyingForRescope({
+      at: '2026-12-22T01:00:00Z', head: 'a'.repeat(40), tree: 'b'.repeat(40), source: 'stop',
+      reason: 'stop_captain_rescope: owner halted due to architecture risk', rounds: 3, cap: 2, unresolved_blockers: [], evidence_paths: [],
+    })).toBe(true);
+    expect(isPredecessorStopDisqualifyingForRescope({
+      at: '2026-12-22T01:00:00Z', head: 'a'.repeat(40), tree: 'b'.repeat(40), source: 'stop',
+      reason: 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)', rounds: 3, cap: 2, unresolved_blockers: [], evidence_paths: [],
+    })).toBe(false);
+
+    // 2. Malformed env vars stay attempt-scoped + stop_owner_hold clears cleanly + --/# edits count as substantive
+    const predBranch = 'fix/p3-hold-env-pred';
+    const succBranch = 'fix/p3-hold-env-succ';
+    const taskId = 'TASK-P3-HOLD-ENV';
+    const fx = makeFixture(predBranch);
+    const baseSrc = [
+      'export class Lock {',
+      '  #n = 1;',
+      '  step(count: number, total: number, x: number): number {',
+      '    const re = /[^\']/;',
+      '    count--; total += x;',
+      '    return this.#n + count + total + (re.test("a") ? 1 : 0);',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    fx.commitFile('src/session-lock.ts', baseSrc, 'seed operators');
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const subSrc = baseSrc.replace('#n = 1;', '#n = 2;').replace('total += x;', 'total += 2 * x;');
+    const succTip = fx.commitFile('src/session-lock.ts', subSrc, 'substantive edit after -- and #');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-p3he-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', succBranch,
+    ]).status).toBe(0);
+    const trRes = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--from-head', predTip.head, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fenced lock redesign', '--redesign-rationale', 'Fix decrement and private counter logic on lock',
+      '--architectural-delta', 'Update Lock.#n and step arithmetic after decrement',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-p3he-1',
+    ]);
+    expect(trRes.status, String(trRes.stderr)).toBe(0);
+
+    // 2a. Malformed GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS refuses without permanently bricking the branch
+    const badEnvDisp = fx.run('gstack-review-dispatch', [
+      'pass', '--pass', 'p1', '--base', 'main', '--out', path.join(fx.dir, '.tmp-bad-env'),
+    ], { GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: 'not-a-number' });
+    expect(badEnvDisp.status).not.toBe(0);
+    const badEnvOut = String(badEnvDisp.stdout) + String(badEnvDisp.stderr);
+    expect(badEnvOut).toContain('invalid GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS');
+    expect(badEnvOut).not.toContain('stop_objective_elapsed_ceiling');
+
+    // Fixing the env var immediately allows Round 1!
+    const afterBadEnv = evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(afterBadEnv?.allowed, String(afterBadEnv?.reason)).toBe(true);
+
+    // 2b. Setting then clearing stop_owner_hold must treat hold as clearable and NOT deadlock Round 1
+    expect(recordTaskHold(fx.dir, fx.env, { taskId, kind: 'stop_owner_hold', clear: false, reason: 'temporary pause', by: 'Owner' }).ok).toBe(true);
+    const holdGate = evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(holdGate?.allowed).toBe(false);
+    expect(holdGate?.transientRefusal).toBe(true);
+    expect(holdGate?.reason).toContain('stop_owner_hold active');
+    expect(holdGate?.reason).not.toContain('stop_retroactive_unlock_forbidden');
+    const holdPlan = fx.run('gstack-review-plan', ['--base', 'main', '--json']);
+    const holdPlanObj = JSON.parse(String(holdPlan.stdout).split('\n').find(l => l.trim().startsWith('{')) || '{}');
+    expect(holdPlanObj.next?.step).toBe('stop');
+    expect(String(holdPlanObj.next?.reason ?? '')).toContain('stop_owner_hold active');
+    const holdDisp = fx.run('gstack-review-dispatch', [
+      'pass', '--pass', 'p1', '--base', 'main', '--out', path.join(fx.dir, '.tmp-hold-disp'),
+    ]);
+    expect(holdDisp.status).not.toBe(0);
+
+    // Clear the hold -> Round 1 MUST now be allowed cleanly!
+    expect(recordTaskHold(fx.dir, fx.env, { taskId, kind: 'stop_owner_hold', clear: true, reason: 'resumed', by: 'Owner' }).ok).toBe(true);
+    const afterClearGate = evaluateDispatchGate(fx.dir, fx.env, { kind: 'pass', base: 'main', nextStep: 'full' });
+    expect(afterClearGate?.allowed, String(afterClearGate?.reason)).toBe(true);
+
+    // 2c. Negative control: comment-only edit AFTER an unclosed apostrophe inside a JS regex (/[^']/) is STILL rejected as cosmetic
+    const succCosm = 'fix/p3-regex-cosm';
+    fx.git('checkout', '-qb', succCosm, predTip.head);
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const predCurSrc = fs.readFileSync(path.join(fx.dir, 'src/session-lock.ts'), 'utf8');
+    const cosmTip = fx.commitFile('src/session-lock.ts', predCurSrc + '// cosmetic comment after regex apostrophe\n', 'comment only after regex');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-p3c-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succCosm, '--to-head', cosmTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', succCosm,
+    ]).status).toBe(0);
+    const cosmTr = fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--from-head', predTip.head, '--to', succCosm, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fenced lock redesign', '--redesign-rationale', 'Only added comment after regex',
+      '--architectural-delta', 'No functional delta in session-lock.ts',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-p3c-1',
+    ]);
+    expect(cosmTr.status).toBe(EXIT.refused);
+    expect(String(cosmTr.stderr)).toContain('rescope_cosmetic_only_on_failure_surface');
+  }, 60_000);
+
+  test('outside-repo rescope & read_only_review discover Drive-mirrored revocations across multiple project-user/captain dirs, fail closed on missing recorded_at, and capy-review-pass handles READ_ONLY_APPROVAL_MISSING + targeted cost cap', () => {
+    const predBranch = 'fix/p3-drive-pred';
+    const succBranch = 'fix/p3-drive-succ';
+    const taskId = 'TASK-P3-DRIVE';
+    const fx = makeFixture(predBranch);
+    const { lastCommit: predTip } = seedMultiPassChurnPredecessor(fx, predBranch, { withStopCaptainRescope: true });
+    fx.git('checkout', '-qb', succBranch, 'main');
+    fx.commitFile('test/session-lock.repro.test.ts', 'test("r", () => {});\n', 'add repro');
+    const succTip = fx.commitFile('src/session-lock.ts', 'export function acquireFencedLock(owner: string): number { return owner.length + 55; }\n', 'redesign');
+    expect(recordTaskTestReceipt(fx.dir, fx.env, { taskId, base: 'main', id: 'rcpt-p3d-1', command: 'bun test test/session-lock.repro.test.ts', status: 'pass' }).ok).toBe(true);
+    expect(fx.run('gstack-approvals', [
+      'rescope-successor', '--task', taskId, '--from', predBranch, '--from-head', predTip.head,
+      '--to', succBranch, '--to-head', succTip.head, '--scope-summary', 'Fenced lock redesign',
+      '--reason', 'stop_captain_rescope: lock churn', '--words', 'Approved', '--by', 'Captain Lead', '--branch', succBranch,
+    ]).status).toBe(0);
+    expect(fx.run('gstack-review-continuity', [
+      'transition', '--task', taskId, '--from', predBranch, '--from-head', predTip.head, '--to', succBranch, '--base', 'main',
+      '--kind', 'rescope_successor', '--rejection-reason', 'stop_captain_rescope: lock churn',
+      '--scope-summary', 'Fenced lock redesign', '--redesign-rationale', 'Fencing token lock redesign',
+      '--architectural-delta', 'Replace lock in src/session-lock.ts',
+      '--reproducer', 'repro-1:test/session-lock.repro.test.ts:rcpt-p3d-1',
+    ]).status).toBe(0);
+    expect(recordExactHeadApproval(fx.dir, fx.env, { taskId, scope: 'ship ok', by: 'Release Owner' }).ok).toBe(true);
+
+    // Outside-repo check with TWO project-user-* dirs where second holds a Drive-mirrored rejection
+    const slug = branchRoundsPath(fx.dir, fx.env, succBranch).slug;
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'p3-drive-home-'));
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p3-drive-out-'));
+    tmpDirs.push(fakeHome, outDir);
+    const pu1 = path.join(fakeHome, '.capy', 'drive', 'project-user-other-user', 'approvals', slug);
+    const pu2 = path.join(fakeHome, '.capy', 'drive', 'project-user-repo-user', 'approvals', slug);
+    fs.mkdirSync(pu1, { recursive: true });
+    fs.mkdirSync(pu2, { recursive: true });
+    const specRow = buildRescopeApprovalRowInput({
+      task_id: taskId, slug, from_branch: predBranch, from_head: predTip.head, from_tree: predTip.tree,
+      to_branch: succBranch, to_head: succTip.head, to_tree: succTip.tree,
+      scope_summary: 'Fenced lock redesign', rejection_reason: 'stop_captain_rescope: lock churn',
+    });
+    const rejRow = buildRow({
+      ask: specRow.ask, scope: specRow.scope, source: specRow.source,
+      words: 'Revoked via Drive mirror', by: 'Captain Lead', outcome: 'rejected',
+    }, succBranch, new Date(Date.now() + 60_000));
+    expect('code' in rejRow).toBe(false);
+    if (!('code' in rejRow)) {
+      fs.writeFileSync(path.join(pu2, `${branchKey(succBranch)}.jsonl`), JSON.stringify({ ...rejRow, digest: specRow.digest }) + '\n');
+    }
+    const driveEnv = { ...fx.env, HOME: fakeHome, GSTACK_CAPY: '1', GSTACK_PROJECT_SLUG: slug };
+    const blockedOutside = checkOutsideRepoHoldsAndStops(outDir, driveEnv, { branch: succBranch, head: succTip.head, tree: succTip.tree });
+    expect(blockedOutside.blocked).toBe(true);
+    if (blockedOutside.blocked) expect(blockedOutside.reason).toContain('rescope_approval_rejected');
+
+    // Missing recorded_at string in approval row fails closed cleanly (no uncaught TypeError)
+    const corruptBranch = 'fix/p3-missing-ts';
+    fx.git('checkout', '-qb', corruptBranch, 'main');
+    const cTip = fx.commitFile('src/c.ts', 'export const c = 1;\n', 'seed c');
+    const cLoc = locate({ cwd: fx.dir, env: fx.env, branch: corruptBranch });
+    expect('code' in cLoc).toBe(false);
+    if (!('code' in cLoc)) {
+      fs.mkdirSync(path.dirname(cLoc.file), { recursive: true });
+      fs.writeFileSync(cLoc.file, JSON.stringify({ schema_version: 1, id: 'a-111111111111', branch: corruptBranch, scope: `read_only_review ${cTip.head}`, outcome: 'approved', by: 'Owner', words: 'ok' }) + '\n');
+      const vCorrupt = verifyReadOnlyHeadApproval(fx.dir, fx.env, corruptBranch, cTip.head);
+      expect(vCorrupt.ok).toBe(false);
+      if (!vCorrupt.ok) expect(vCorrupt.code).toBe('APPROVAL_RECORD_UNAVAILABLE');
+    }
+
+    // Verify lib/capy-review-pass.js source contracts (targeted#1 + red-team#5)
+    const passSrc = fs.readFileSync(path.join(ROOT, 'lib/capy-review-pass.js'), 'utf8');
+    expect(passSrc).toContain('READ_ONLY_APPROVAL_MISSING): /');
+    expect(passSrc).toContain("code: 'READ_ONLY_APPROVAL_MISSING', transient: true");
+    expect(passSrc).not.toContain("mfObj.next === 'audit' || mfObj.next === 'targeted'");
   }, 60_000);
 });

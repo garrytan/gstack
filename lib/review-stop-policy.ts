@@ -201,7 +201,7 @@ export function isHardPermanentStopLock(stop: PermanentStopLike): boolean {
   return raw.length > 0 && !/^PR_ROUND_CAP$/i.test(raw);
 }
 
-const NON_SHIP_HOLD_SCOPE_RE = /^(?:ruled_note|gate_disposition|test_lane_exception|read_only_review)\b/i;
+const NON_SHIP_HOLD_SCOPE_RE = /^(?:ruled_note|gate_disposition|test_lane_exception|read_only_review|rescope_successor)\b/i;
 const SHIP_HOLD_SCOPE_RE =
   /(?:^|[\s:/_-])(?:ship(?:ping)?[_-]hold|merge[_-]hold|release[_-]hold|owner[_-]hold|publish[_-]hold|land[_-]hold|deploy[_-]hold|ship(?:ping)?[_-]auth(?:orization)?|merge[_-]auth(?:orization)?|release[_-]auth(?:orization)?)(?:$|[\s:/_-])|\b(?:hold\s+(?:ship|shipping|merge|release|publish|land)|(?:ship|shipping|merge|release|publish|land)\s+hold)\b|^(?:ship|shipping|merge|release|publish|land)(?:\s+(?:authorization|approval|this\b|pr\b|branch\b|changes?\b|release\b)|$)/i;
 
