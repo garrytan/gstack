@@ -218,6 +218,11 @@ describe.skipIf(process.platform === 'win32')('two machines that both changed th
     expect(b.git('checkout', '--ours', '--', PROFILE, JOURNEY).status).toBe(0);
     b.ok('gstack-decision-log', ['--rebuild-snapshot', 'acme-app']);
     expect(b.git('add', '-f', '--', PROFILE, JOURNEY, SNAP).status).toBe(0);
+    // A sync whose push retry is due leaves the merge under way alone.
+    const [resolved, incoming] = [b.git('ls-files', '-s').out, b.git('rev-parse', 'MERGE_HEAD').out];
+    fs.rmSync(path.join(b.state, '.brain-last-push-attempt'));
+    expect(b.once().message).toContain(JOURNEY);
+    expect([b.git('ls-files', '-s').out, b.git('rev-parse', 'MERGE_HEAD').out, b.git('stash', 'list').out]).toEqual([resolved, incoming, '']);
     expect(b.git(...me, 'commit', '-q', '--no-edit').status).toBe(0);
     expect(b.git('push', '-q', 'origin', 'HEAD').status).toBe(0);
     const s = b.once();

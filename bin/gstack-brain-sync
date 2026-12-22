@@ -1342,17 +1342,19 @@ guard_unpublished_range() {
 
 # After a rejected push: fetch origin, merge it, and push the result, each send
 # receipted fail-closed. Returns 0 when the push reached the remote; otherwise
-# MERGE_ERR says why the merge failed, if it did.
+# MERGE_ERR says why the merge failed, if it did. A merge someone has under way
+# in $GSTACK_HOME is never touched: its resolutions exist nowhere else yet.
 merge_and_push() {
   local host="$1" branch
+  git -C "$GSTACK_HOME" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && return 1
   GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$host" curated-memory-git-fetch "artifacts_sync_mode!=off" \
-    bash -c 'git -C "$1" fetch origin 2>/dev/null' _ "$GSTACK_HOME" || return 1
+    bash -c 'GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 -C "$1" fetch origin 2>/dev/null' _ "$GSTACK_HOME" || return 1
   MERGE_ERR=""
   branch=$(git -C "$GSTACK_HOME" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
   merge_origin_keeping_local_edits "$branch" && guard_unpublished_range || return 1
   validate_outgoing_paths || exit 0
   GSTACK_HOME="$GSTACK_HOME" _receipted_git closed brain-sync "$host" curated-memory-git-push "artifacts_sync_mode!=off" \
-    bash -c 'git -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME" || return 1
+    bash -c 'GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 -C "$1" push origin HEAD 2>/dev/null' _ "$GSTACK_HOME" || return 1
   date -u +%Y-%m-%dT%H:%M:%SZ > "$LAST_PUSH_FILE"
   date +%s > "$LAST_PULL_FILE" 2>/dev/null || true
   rm -f "$PULL_STATUS_FILE" 2>/dev/null || true
