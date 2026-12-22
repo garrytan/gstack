@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createSnapshot, prepareMethodology, stripMacOsAsideBlocks } from '../bin/gstack-autoplan-snapshot';
+import { createSnapshot, prepareMethodology, adaptMacOsAsideBlocks } from '../bin/gstack-autoplan-snapshot';
 import { AUTOPLAN_SIBLING_METHODOLOGIES } from '../scripts/discover-skills';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -54,7 +54,7 @@ describe('installed methodology identities', () => {
       expect(bundle.sources).toHaveLength(f.carved ? 2 : 1);
       if (layout !== 'inlineCodex') expect(f.carved).toBe(true);
       const bytes = readFileSync(bundle.methodologyPath);
-      for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(Buffer.from(stripMacOsAsideBlocks(readFileSync(source.path, 'utf8')), 'utf8'));
+      for (const source of bundle.sources) expect(bytes.subarray(source.startByte, source.endByte)).toEqual(Buffer.from(adaptMacOsAsideBlocks(readFileSync(source.path, 'utf8')), 'utf8'));
       const darwinBundle = prepareMethodology(phase, f.file, f.restore, 'darwin');
       const darwinBytes = readFileSync(darwinBundle.methodologyPath);
       for (const source of darwinBundle.sources) expect(darwinBytes.subarray(source.startByte, source.endByte)).toEqual(readFileSync(source.path));
