@@ -107,6 +107,8 @@ const RED = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'st
 export const WINDOW_DAYS = 7;
 export const WINDOW_COMMITS = 200;
 const HOUR = 3_600_000;
+/** How long a tag whose cut never moved stable stays first in line: past the next daily run, a late one included. */
+export const STARTED_HOURS = 48;
 
 export const runGh: Gh = (args) => {
   const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
@@ -289,9 +291,9 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
 /** A release tag on main that stable does not contain: stable was rolled back from it (published), or its cut stopped before moving stable. */
 export interface NewerRelease { sha: string; tag: string; at: number; published: boolean }
 
-/** The annotated v<VERSION> tags on main that stable does not contain, the newest 20 by tag date. A release that cannot be read fails the whole read. */
+/** The annotated v<VERSION> tags on main that stable does not contain, newest tag first. A release that cannot be read fails the whole read. */
 export function releasesPastStable(git: Git, gh: Gh, repo: string, stable: string | null): { ok: true; releases: NewerRelease[] } | { ok: false; why: string } {
-  const listed = git(['for-each-ref', '--sort=-creatordate', '--count=20', '--merged=refs/remotes/origin/main', ...(stable ? ['--no-merged=' + stable] : []), '--format=%(objecttype)%09%(refname:strip=2)%09%(*objectname)', 'refs/tags/v[0-9]*']);
+  const listed = git(['for-each-ref', '--sort=-creatordate', '--merged=refs/remotes/origin/main', ...(stable ? ['--no-merged=' + stable] : []), '--format=%(objecttype)%09%(refname:strip=2)%09%(*objectname)', 'refs/tags/v[0-9]*']);
   if (!listed.ok) return { ok: false, why: 'cannot list the release tags past stable (' + listed.out.slice(0, 120) + '), so the last release cannot be dated' };
   const releases: NewerRelease[] = [];
   for (const [type, tag, sha] of listed.out.split('\n').map(l => l.split('\t'))) {
@@ -541,12 +543,14 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (prevStable && moved && moved.at !== null && !moved.published) {
       candidates = [prevStable];
     } else {
-      const since = new Date((o.now?.() ?? Date.now()) - windowDays * 86_400_000).toISOString();
-      // A cut that pushed its tag and stopped before moving stable is finished too, for as long as its tag holds the gap against every other commit.
-      const past = prevStable ? releasesPastStable(git, gh, repo, prevStable) : null;
-      const started = past?.ok ? past.releases.find(r => !r.published && (o.now?.() ?? Date.now()) - r.at < MIN_GAP_HOURS * HOUR) : undefined;
+      const now = o.now?.() ?? Date.now();
+      const since = new Date(now - windowDays * 86_400_000).toISOString();
       const list = git(['rev-list', '--first-parent', '--max-count=' + (o.windowCommits ?? WINDOW_COMMITS), '--since=' + since, 'refs/remotes/origin/main']);
-      candidates = [...new Set([...(started ? [started.sha] : []), ...(list.ok && list.out ? list.out.split('\n') : [])])];
+      const mainline = list.ok && list.out ? list.out.split('\n') : [];
+      // A cut that pushed its tag and stopped before moving stable is finished too, by the next daily run at the latest.
+      const past = prevStable ? releasesPastStable(git, gh, repo, prevStable) : null;
+      const started = past?.ok ? past.releases.find(r => !r.published && now - r.at < STARTED_HOURS * HOUR && mainline.includes(r.sha)) : undefined;
+      candidates = started ? [started.sha, ...mainline.filter(c => c !== started.sha)] : mainline;
       if (candidates.length === 0) {
         if (prevStable && moved && moved.at === null && moved.unreadable) {
           return { ok: false, code: 'FLOOR_UNKNOWN', message: moved.why + '; cannot verify whether stable has an unpublished release', next: 'once the release for stable can be read' };
@@ -632,7 +636,8 @@ export function planRelease(o: PlanOptions): PlanResult {
   // release PR landed (docs/ship-policy.md#release-stamp). Anywhere else, a version was stamped twice.
   if (tagExists === 'other' && git(['merge-base', '--is-ancestor', existing.out, sha]).ok) return { ok: false, code: 'NO_RELEASE_PR', sha, message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', an earlier commit, not ' + sha.slice(0, 12) + ': VERSION has not moved since that release, so no release PR landed; the Captain runs gstack-release-stamp open and lands it, then the cut runs' };
   if (tagExists === 'other') return { ok: false, code: 'REFUSED', message: 'tag ' + tag + ' already names ' + existing.out.slice(0, 12) + ', not ' + sha.slice(0, 12) + '; a version is stamped once per merge, so this needs a look' };
-  if (prevStable === sha && tagExists === 'same' && gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName']).status === 0) {
+  if (prevStable && tagExists === 'same' && gh(['release', 'view', tag, '--repo', repo, '--json', 'tagName']).status === 0) {
+    if (prevStable !== sha) return { ok: false, code: 'REFUSED', message: tag + ' was already released and stable was rolled back from it; a withdrawn version is not released again, so the fix ships as a new version (crew/docs/release-cut.md#rolling-stable-back)' };
     if (unstampedGreen) return refuseUnstamped(unstampedGreen.sha, unstampedGreen.files);
     return { ok: false, code: 'NOTHING_NEW', message: 'origin/main ' + sha.slice(0, 12) + ' is already released as ' + tag + '; nothing newer is green' };
   }
@@ -670,7 +675,8 @@ export function planRelease(o: PlanOptions): PlanResult {
     const verified = verifySecurity({ reason, git, gh, repo, from: before, to: sha });
     if (!verified.ok) return { ok: false, code: 'REFUSED_SECURITY', message: verified.why };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
-    if (approval !== undefined && !new RegExp('(?<![\\w.])' + tag.replace(/\./g, '\\.') + '(?!\\w|\\.\\d)').test(approval)) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for: one approval covers one release' };
+    if (approval !== undefined && [...new Set(approval.match(/(?<![\w.])v\d+(?:\.\d+)+(?!\w)/g))].join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
+    if (approval !== undefined && tagExists === 'same' && recorded?.approval !== approval) return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records ' + (recorded?.approval ? 'the approval "' + recorded.approval + '"; run it again with that same approval' : 'no approval, and a tag never changes; stamp and land a new release PR and have that version approved, or wait out the ' + MIN_GAP_HOURS + ' h and run it without an approval') };
     exception = { kind: 'security', reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
   const name = releaseName(repo, git);
@@ -797,6 +803,7 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
     return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [], important: [] };
   }
   if (planned.ok && planned.plan.stableAt) return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [], important: [] };
+  if (planned.ok && planned.plan.tagExists === 'same') return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that pushed the tag ' + planned.plan.tag + ')'] }, lines: [], important: [] };
   const important = importantChanges(git, prev, sha, effectiveFragDir);
   const newer = newestPast(past.releases, sha);
   const decision = decideDaily({

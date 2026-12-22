@@ -247,6 +247,7 @@ gh workflow run weekly-release.yml -f daily=true -f dry_run=false
 | any other refusal (a freeze, `NO_GREEN_COMMIT`, `FLOOR_UNKNOWN`, a non-fast-forward, a version tagged on an unrelated commit) | exit 1, as for any cut | as for any dry run |
 
 <a id="the-23-hour-gap"></a>
+<a id="the-72-hour-floor"></a>
 ## The 23-hour gap and the 72-hour floor
 
 Two limits hold every cut, scheduled or by hand, with or without `ref`:
@@ -293,9 +294,14 @@ cut pushes its tag, then moves `stable`, then publishes the release:
 
 - stopped after `stable` moved: finishing it is not a new release, and a run
   without `ref` finishes it before it considers anything newer.
-- stopped after the tag: the tag holds the gap against every other commit. For
-  those 23 hours a run without `ref` picks that commit first, while its checks
-  are still green, so a retry finishes the release it started.
+- stopped after the tag: the tag holds the gap against every other commit, and
+  for 48 hours a run without `ref` picks that commit first, while its checks are
+  still green. So a retry, or the next daily run on any day of the week, finishes
+  the release it started. After 48 hours the newest commit goes first again.
+
+The tool cannot tell a cut that stopped after its tag from one that moved
+`stable`, failed to create its release and was then rolled back. That is why the
+[rollback](#rolling-stable-back) creates a missing release as withdrawn.
 
 The first cut, before `stable` exists, has no floor to measure.
 
@@ -349,8 +355,11 @@ that release**, each time, in `security_approval`:
 gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHSA-xxxx-xxxx-xxxx: tar path traversal" -f security_approval="Garry approved v<X> on <date>: <his words>" -f dry_run=false
 ```
 
-The approval must name the `v<VERSION>` being released, so one approval never
-covers a second release. Without it the cut is `REFUSED_FLOOR` with the time it
+The approval must name the `v<VERSION>` being released and no other version, so
+one approval never covers a second release. A tag never changes, so when an
+earlier attempt already pushed this version's tag, the approval must be the one
+that tag records; a tag with none needs a new release PR and an approval of that
+version, or the rest of the 23 hours. Without it the cut is `REFUSED_FLOOR` with the time it
 could go without one. The text goes into the public tag message as `Approved:`
 and into the run's log. **The tool records the approval and cannot check it:**
 anyone who can start the workflow can type it, so it is a statement by the
@@ -499,7 +508,8 @@ before it merges.
 install backwards, so a rollback stops the bad release from reaching more
 installs and the fix ships forward. Installs that already updated stay on the
 bad release until the fix-forward cut. Do the steps in order; step 1 matters,
-because a daily run would otherwise cut the bad commit again once the gap ends.
+because a run that starts in between can release on top of the bad version. The
+tool never releases a withdrawn version again; the fix is always a new one.
 Neither limit holds the rollback itself: it moves `stable` back by hand, any
 time, right after a release included.
 
@@ -522,11 +532,15 @@ time, right after a release included.
 
    Team installs that have not updated yet now stay on `v<good version>` at
    their next hourly check. The bad tag and its release stay (a tag never
-   changes); say so on the release, which release-cut reads only for existence
-   and publish time (never delete it: the gap counts from it):
+   changes). Mark the release withdrawn, and create it if the cut failed before
+   it could. Do this before step 4 and never delete the release: the gap counts
+   from it, and a bad tag without one looks like an unfinished cut, which the
+   next run would finish by moving `stable` back to it.
 
    ```bash
-   gh release edit v<bad version> --prerelease --title "gstack v<bad version> (withdrawn)"
+   TITLE="gstack v<bad version> (withdrawn)"
+   gh release view v<bad version> || gh release create v<bad version> --verify-tag --prerelease --title "$TITLE" --notes "Withdrawn."
+   gh release edit v<bad version> --prerelease --title "$TITLE"
    ```
 
 3. Fix forward on main: a revert or fix PR whose fragment carries
@@ -567,11 +581,12 @@ reset --hard 'v<good version>'`. Its next update check fast-forwards it to
 | `REFUSED: release gate red on <sha> (<cases>) and no gate on a later commit is green; ...` | the release gate's hold: land the revert or fix-forward, stamp and land a release PR under `changelog_fragments`, then run `gstack-release-gate run --ignore-cadence` ([docs/ship-policy.md#release-gate](../../docs/ship-policy.md#release-gate)) |
 | `REFUSED: --ref/candidate <sha> carries unstamped <dir> fragment(s): ...` | the candidate still holds unstamped changelog fragments; stamp a release PR before cutting |
 | `REFUSED: stale version <v> at <sha> does not advance past stable <prevVersion>` | the candidate's VERSION is not strictly newer than `stable` (fail-closed stale-candidate guard) |
+| `REFUSED: v<X> was already released and stable was rolled back from it; ...` | the candidate is a [withdrawn](#rolling-stable-back) version; land the fix and its release PR |
 | `REFUSED: tag v<X> already names <other sha>` | a version was stamped twice (the tag is on a commit that is not an ancestor of the candidate); needs a look before anything is cut |
 | `REFUSED_FLOOR: stable moved to v<X> at <time>, <h> h ago; ...` (or `stable was rolled back from v<X>, ...`, `an unfinished cut tagged v<X> ...`) | inside the 72-hour floor or the 23-hour gap; nothing changed. Exit 1 by hand, 0 on the schedule or a dry run |
 | `NEXT_ALLOWED: <time> for a hand-run cut; <time> for a scheduled run` | follows every `REFUSED_FLOOR` (and `FLOOR_UNKNOWN`, where it says why there is no time) |
 | `FLOOR_UNKNOWN: ...` | stable's last move cannot be dated (no annotated `v<VERSION>` tag, an unreadable release, or an unpublished release under a `ref` cut) or a newer release cannot be read; exit 1 on every trigger |
-| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>`, a reason the tool cannot tie to the released commits, a security tag that never moved stable run without `security`, or a rerun whose reason differs from the one its unmoved tag recorded; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
+| `REFUSED_SECURITY: ...` | `security` without `ref`, `security_approval` without `security` or not naming the release's `v<VERSION>` and only that, an approval the version's already pushed tag does not record, a reason the tool cannot tie to the released commits, a security tag that never moved stable run without `security`, or a rerun whose reason differs from the one its unmoved tag recorded; exit 1 on every trigger (the workflow stops `security` without `ref` before the script runs) |
 | `FLOOR: clear|refused|unknown|none|not applied|bypassed by the (approved) security exception (...)` | the floor verdict, in every plan |
 | ``SECURITY: `<reason>` (verified: <evidence>)``, ``APPROVED: `<approval>` (recorded as given; ...)``, `RIDING_ALONG: <n> other versions ship with the fix` | a security cut's plan |
 | `TAG:`, `STABLE:`, `RELEASE:` | what the cut did; a re-run reports each step as already done and finishes a step an earlier run did not reach |

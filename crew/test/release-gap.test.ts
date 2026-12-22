@@ -46,17 +46,18 @@ function world(start = TUESDAY) {
     return must('rev-parse', 'HEAD');
   };
   /** An important change and the release PR that stamps it; returns the stamped commit. */
-  const land = (important = 'regression') => {
+  const land = (important: string | null = 'regression') => {
     const version = '1.0.' + ++patch;
     log = '## [' + version + '] - 2026-12-15\n\n- **Change ' + version + '.**\n\n' + log;
-    commit('fix ' + version + ' (GHSA-2345-cfgh-jmpq)', { 'changelog.d/fix.md': '---\nimportant: ' + important + '\n---\n- **The important fix works again.**\n' });
+    commit('fix ' + version + ' (GHSA-2345-cfgh-jmpq)', { 'changelog.d/fix.md': (important ? '---\nimportant: ' + important + '\n---\n' : '') + '- **The important fix works again.**\n' });
     return commit('release ' + version, { VERSION: version + '\n', 'CHANGELOG.md': '# Changelog\n\n' + log, 'changelog.d/fix.md': null });
   };
   const published = new Map<string, number>();
-  const broken = { create: false };
+  const broken = { create: false, view: '' };
   const gh: Gh = (args) => {
     const rest = ciRest(args, { check_runs: GREEN });
     if (rest) return rest;
+    if (args[1] === 'view' && args[2] === broken.view) return { status: 1, stdout: '', stderr: 'HTTP 503' };
     const at = published.get(args[2]!);
     if (args[0] === 'release' && args[1] === 'view' && at !== undefined) return { status: 0, stdout: JSON.stringify({ publishedAt: new Date(at).toISOString(), tagName: args[2] }), stderr: '' };
     if (args[0] === 'release' && args[1] === 'create' && !broken.create) { published.set(args[2]!, clock.now); return { status: 0, stdout: '', stderr: '' }; }
@@ -77,10 +78,19 @@ function world(start = TUESDAY) {
     return { cut: done.ok ? planned.plan.tag : null, why: done.lines.join('\n'), planned };
   };
   const stable = () => must('ls-remote', origin, 'refs/heads/stable').split('\t')[0]!;
+  /** git as it is when the push that moves stable fails. */
+  const noStable: Git = (args) => (args[0] === 'push' && args.at(-1)!.endsWith(':refs/heads/stable') ? { ok: false, out: 'connection reset' } : git(args));
+  /** The rollback runbook's bash block holding the marker, run as written with its versions filled in. */
+  const runbook = (marker: string, shim?: string) => {
+    const doc = fs.readFileSync(path.join(ROOT, 'crew/docs/release-cut.md'), 'utf8');
+    const block = [...doc.matchAll(/^ *```bash\n([\s\S]*?)^ *```$/gm)].map(m => m[1]!).find(b => b.includes(marker))!;
+    const r = spawnSync('bash', ['-euo', 'pipefail', '-c', block.replaceAll('v<good version>', 'v1.0.0').replaceAll('v<bad version>', 'v1.0.1')], { cwd: work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...(shim ? { PATH: shim + path.delimiter + process.env.PATH } : {}) } });
+    if (r.status !== 0) throw new Error(r.stdout + r.stderr);
+  };
   const base = land();
   run({});
   if (stable() !== base) throw new Error('v1.0.0 was not released');
-  return { root, origin, work, clock, land, run, stable, published, broken, must, base, git };
+  return { root, origin, work, clock, land, run, stable, published, broken, must, commit, base, git, noStable, runbook };
 }
 
 const gaps = (published: Map<string, number>) => { const at = [...published.values()].sort((a, b) => a - b); return at.slice(1).map((t, i) => t - at[i]!); };
@@ -135,7 +145,7 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
       const first = w.land();
       w.clock.now = TUESDAY + 24 * H;
       w.broken.create = stop === 'stable';
-      const half = w.run(SCHEDULE, stop === 'tag' ? { git: (args) => (args[0] === 'push' && args.at(-1)!.endsWith(':refs/heads/stable') ? { ok: false, out: 'connection reset' } : w.git(args)) } : {});
+      const half = w.run(SCHEDULE, stop === 'tag' ? { git: w.noStable } : {});
       expect(half.cut, half.why).toBeNull();
       expect(w.stable()).toBe(stop === 'tag' ? w.base : first);
       expect([...w.published.keys()]).toEqual(['v1.0.0']);
@@ -165,11 +175,8 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     expect(w.run(SCHEDULE).cut).toBe('v1.0.1');
     const released = w.clock.now;
 
-    const doc = fs.readFileSync(path.join(ROOT, 'crew/docs/release-cut.md'), 'utf8');
-    const block = [...doc.matchAll(/^ *```bash\n([\s\S]*?)^ *```$/gm)].map(m => m[1]!).find(b => b.includes('GOOD=$(git rev-parse'))!;
     w.clock.now = released + 5 * M;
-    const back = spawnSync('bash', ['-euo', 'pipefail', '-c', block.replace('v<good version>', 'v1.0.0')], { cwd: w.work, encoding: 'utf8', timeout: 30_000 });
-    expect(back.status, back.stdout + back.stderr).toBe(0);
+    w.runbook('GOOD=$(git rev-parse');
     expect(w.stable()).toBe(w.base);
 
     for (const kind of [SCHEDULE, {}, { ref: bad }]) { const again = w.run(kind); expect(again.cut, again.why).toBeNull(); }
@@ -180,8 +187,68 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     }
     expect(w.stable()).toBe(w.base);
     w.clock.now = released + GAP;
+    expect(w.run({ ref: bad }).why).toStartWith('REFUSED: v1.0.1 was already released and stable was rolled back from it');
+    w.broken.view = 'v1.0.1';
+    for (const kind of [SCHEDULE, { ref: fix }]) expect(w.run(kind).why).toStartWith('FLOOR_UNKNOWN: cannot read the release for v1.0.1');
+    w.broken.view = '';
+    for (let n = 0; n < 25; n++) w.must('tag', 'v9.9.' + n, fix);
+    w.clock.now = released + GAP - M;
+    expect(w.run(SCHEDULE).why).toContain('stable was rolled back from v1.0.1, released');
+    w.clock.now = released + GAP;
     expect(w.run(SCHEDULE).cut).toBe('v1.0.2');
     expect(w.stable()).toBe(fix);
+  }, 60_000);
+
+  // Value: protects=a bad commit that stable was rolled back from although its release was never created; fails_when=following the runbook leaves its tag looking like an unfinished cut,
+  // so the next run moves stable back to it ahead of the fix; why_new=only a published release was rolled back; seam=a failed gh release create and a gh shim for the runbook's commands
+  test('a rolled-back release that was never published is not released again ahead of its fix', () => {
+    const w = world();
+    const bad = w.land();
+    w.clock.now = TUESDAY + 24 * H;
+    w.broken.create = true;
+    expect(w.run(SCHEDULE).cut).toBeNull();
+    expect(w.stable()).toBe(bad);
+    w.broken.create = false;
+    w.clock.now += H;
+    w.runbook('GOOD=$(git rev-parse');
+    const shim = path.join(w.root, 'shim'), calls = path.join(w.root, 'calls');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> ' + calls + '\n[ "$2" != view ]\n', { mode: 0o755 });
+    w.runbook('gh release create', shim);
+    expect(fs.readFileSync(calls, 'utf8')).toContain('release create v1.0.1 --verify-tag --prerelease');
+    w.published.set('v1.0.1', w.clock.now);
+    const withdrawn = w.clock.now;
+
+    const fix = w.land();
+    for (const kind of [SCHEDULE, DAILY_BY_HAND, {}, { ref: bad }, { ref: fix }]) { const early = w.run(kind); expect(early.cut, early.why).toBeNull(); }
+    expect(w.stable()).toBe(w.base);
+    w.clock.now = withdrawn + GAP;
+    expect(w.run(SCHEDULE).cut).toBe('v1.0.2');
+  }, 60_000);
+
+  // Value: protects=an ordinary cut that stopped after its tag being finished by the next day's run, which has no trigger of its own that day; fails_when=that run does nothing, releases
+  // the newer commit and leaves a public tag with no release, a dead tag stays first past two days, or a tag on a merged side branch moves stable off main; why_new=the retry was only tested
+  // minutes later with an important change waiting; seam=a refused stable push and the clock
+  test('the next daily run finishes a tagged cut on a day with no trigger; after two days, or on a side branch, the tag is passed over', () => {
+    for (const [wait, cut] of [[19 * H, 'v1.0.1'], [47 * H, 'v1.0.1'], [48 * H, 'v1.0.2']] as const) {
+      const w = world();
+      w.land(null);
+      w.clock.now = TUESDAY + 77 * H;
+      expect(w.run({}, { git: w.noStable }).why).toContain('STABLE: push failed');
+      w.land();
+      w.clock.now += wait;
+      const next = w.run(SCHEDULE);
+      expect(next.cut, next.why).toBe(cut);
+    }
+    const w = world();
+    w.must('checkout', '-q', '-b', 'side');
+    w.commit('side', { VERSION: '1.0.0.1\n', 'CHANGELOG.md': '## [1.0.0.1] - 2026-12-15\n\n- **Side.**\n' });
+    w.must('tag', '-a', 'v1.0.0.1', '-m', 'made by hand');
+    w.must('checkout', '-q', 'main');
+    w.must('merge', '-q', '--no-ff', '-m', 'merge side', 'side');
+    w.land();
+    w.clock.now += 24 * H;
+    expect(w.run(SCHEDULE).cut).toBe('v1.0.1');
   }, 60_000);
 
   // Value: protects=Garry's approval, given for that release, being the only way through the gap; fails_when=a verified security cut passes inside 23 h without one, one approval covers
@@ -196,9 +263,9 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.0 h ago; two stable releases are at least 23 h apart, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T13:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
-      expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for');
+      expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
     }
     expect(w.run({ ref: fix, securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: --security-approval needs --security');
     expect(w.run({ ref: fix, security: 'urgent', securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: the reason names no');
@@ -211,6 +278,13 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     const next = w.land('security');
     w.clock.now += GAP;
     expect(w.run({ ref: next, security }).cut).toBe('v1.0.2');
+
+    // An ordinary cut's tag is already public without an approval, so it cannot go out early on one it does not record.
+    const tagged = w.land('security');
+    w.must('tag', '-a', 'v1.0.3', '-m', 'gstack v1.0.3', tagged);
+    const late = w.run({ ref: tagged, security, securityApproval: 'Garry approved v1.0.3' });
+    expect(late.why).toStartWith('REFUSED_SECURITY: tag v1.0.3 is already public and records no approval');
+    expect(w.stable()).toBe(next);
   }, 60_000);
 
   // Value: protects=Thursday's regular cut after a Monday one, which finishes minutes after its run started, and the week-old cut, the two reasons the scheduled slack stays on those
