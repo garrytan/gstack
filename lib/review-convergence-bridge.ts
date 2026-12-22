@@ -363,7 +363,7 @@ export function evaluateLiveConvergenceGate(
       if (derived.untrusted.stopLocked) return failClosed("stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)");
       if (derived.untrusted.scopeDrift) return failClosed("material_scope_drift", SCOPE_DRIFT_STOP);
       const { head, tree } = summary.revision;
-      const unfixedHere = args.requireNewCommitForOpenBlockers !== false && summary.unresolved_blockers.length > 0
+      const unfixedHere = summary.unresolved_blockers.length > 0
         && summary.records.some((r) => (r.head === head || r.tree === tree) && (r.status === "clean" || r.status === "issues_found") && (r.blocking_open?.length ?? 0) > 0);
       if (unfixedHere) return failClosed("unfixed_blockers_on_reviewed_head", UNFIXED_ON_REVIEWED_HEAD);
     }

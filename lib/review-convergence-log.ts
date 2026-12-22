@@ -268,6 +268,7 @@ export function scanAuthoritativeReviewLog(
       if (vComp === false || bindingState === "uncaptured") { untrusted ??= "incomplete_authoritative_voice_row"; continue; }
     }
     const resolved = resolveAuthoritativeRowFindings(parsed, stateRoot, cwd);
+    if (!resolved.ok && resolved.reason === "review_row_missing_findings_payload") { untrusted ??= resolved.reason; continue; }
     if (!resolved.ok) return { ok: false, reason: resolved.reason, rounds: [], earliestTsMs };
 
     if (skill === "review") {
@@ -630,16 +631,16 @@ function buildAuthoritativeSnapshots(
     const isStep94CommitThenLog = isStep94ChangedPass && row.startWtree === recTree && row.startWtree !== row.tree;
     const rowHasLegacyScalar = row.findings.some((f) => f._legacy_scalar === true);
     let gap: string | undefined = i === matchedRows.length - 1 && (row.legacyPreUpgrade === true || rowHasLegacyScalar) ? "legacy_scalar_latest_round_unverified"
-      : prevWasLegacyScalar && rowHasLegacyScalar ? "consecutive_legacy_scalar_rounds_unverified" : row.completed ? undefined : "unfinished_review_pass";
+      : prevWasLegacyScalar && rowHasLegacyScalar ? "consecutive_legacy_scalar_rounds_unverified" : row.completed && row.bindingState !== "uncaptured" ? undefined : "unfinished_review_pass";
     prevWasLegacyScalar = rowHasLegacyScalar;
     const isPriorLegacy = row.legacyPreUpgrade === true && i < matchedRows.length - 1;
-    const missingBindingLegacy = isPriorLegacy && !row.bindingState;
-    if (!missingBindingLegacy && row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass) return { ok: false, reason: "unverified_review_binding" };
+    const unbound = row.bindingState === "uncaptured" || (row.legacyPreUpgrade === true && !row.bindingState);
+    if (!unbound && row.bindingState !== "verified" && row.bindingState !== "incomplete" && !isStep94ChangedPass) return { ok: false, reason: "unverified_review_binding" };
     if ((rec.status === "stopped" && !isStep94ChangedPass && !(isPriorLegacy && row.status.toLowerCase() !== "stopped")) || (rec.unlocated_blocking === true && !(isPriorLegacy && rowHasLegacyScalar))) gap ??= "incomplete_or_unlocated_round_record";
     const evalHead = isStep94CommitThenLog ? recHead : row.head;
     const evalTree = isStep94CommitThenLog ? recTree : row.tree;
     if (!SHA40_RE.test(row.head) || !SHA40_RE.test(row.tree) || !SHA40_RE.test(evalHead) || !SHA40_RE.test(evalTree)) return { ok: false, reason: "invalid_round_commit_or_tree" };
-    const wtreeOk = missingBindingLegacy
+    const wtreeOk = unbound
       ? true
       : isStep94CommitThenLog
         ? (row.startWtree === evalTree && row.endWtree === row.tree && gitIsAncestor(cwd, evalHead, row.head, env))
@@ -706,7 +707,7 @@ export function deriveAuthoritativeConvergenceInput(
     const sMs = Date.parse(r.started_at), cMs = r.completed_at ? Date.parse(r.completed_at) : NaN;
     if (Number.isFinite(sMs) && (!roWindowByKey.has(k) || sMs >= roWindowByKey.get(k)!.startMs)) roWindowByKey.set(k, { startMs: sMs, ...(Number.isFinite(cMs) ? { completedMs: cMs } : {}) });
   }
-  const fixKeys = new Set(fixRecords.map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
+  const fixKeys = new Set(fixRecords.filter((r) => r.status !== "in_progress").map((r) => `${r.head.toLowerCase()}:${r.tree.toLowerCase()}`));
   const fixCommits = new Set(fixRecords.map((r) => r.head.toLowerCase()));
   const fixTrees = new Set(fixRecords.map((r) => r.tree.toLowerCase()));
   const logExists = (p: string) => { try { fs.lstatSync(p); return true; } catch (e) { return (e as NodeJS.ErrnoException | undefined)?.code !== "ENOENT"; } };
