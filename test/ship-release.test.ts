@@ -411,6 +411,9 @@ describe('push (Step 17)', () => {
     expect(r.status, r.stdout + r.stderr).toBe(3);
     expect(lineOf(r.stdout, 'BRANCH')).toContain('BRANCH: refused');
     expect(r.stdout).toContain('is not plain words');
+    const below = path.join(f.work, 'below');
+    fs.mkdirSync(below);
+    expect(f.run(RELEASE, ['push', '--branch', 'gst-1825-pregate-fix'], {}, below).stdout).toContain('is not plain words');
     f.git('branch', '-m', 'faster-checks-gst-1825');
     const ok = f.run(RELEASE, ['push', '--branch', 'faster-checks-gst-1825']);
     expect(ok.status, ok.stdout + ok.stderr).toBe(0);
