@@ -31,6 +31,7 @@ import {
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import {
   hasTypedTextBesideCount,
+  isMachineWrittenStopReason,
   isHardPermanentStopLock,
   isPermanentStopLock,
   isStaleCapOnlyStop,
@@ -1176,6 +1177,9 @@ describe('A stop is released only when nothing but count or ratio text is in it'
   const RATIO = 'convergence stopped (stop_captain_rescope: closures_not_greater_than_new)';
   const TYPED = [
     'PR_ROUND_CAP: owner hold',
+    'PR_ROUND_CAP: TASK_CONTINUITY_HOLD owner hold, do not ship',
+    'PR_ROUND_CAP: hosted PR history unavailable, and the owner said do not ship',
+    'PR_ROUND_CAP: branch has 1 unconsumed unmatched review start(s), customer data exposed',
     'PR_ROUND_CAP: owner said STOP, do not ship',
     'PR_ROUND_CAP: security incident',
     'PR_ROUND_CAP: owner rejected this ship',
@@ -1218,8 +1222,29 @@ describe('A stop is released only when nothing but count or ratio text is in it'
     }
   });
 
+  test('a new stop is a machine stop only when gstack wrote every word of it', () => {
+    const machine = [
+      ...COUNT_ONLY, ...TRANSIENT,
+      'AMBIGUOUS_REVIEW_START',
+      'AMBIGUOUS_REVIEW_START: unconsumed unmatched review start on branch',
+      `AMBIGUOUS_REVIEW_START: branch=x rounds=1 unconsumed_starts=1 head=${sha} tree=${sha} wtree=${sha} dirty=false (branch x has 1 unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=1); refusing to assume zero prior dispatch or launch a new pass)`,
+      'PR_HISTORY_UNAVAILABLE: branch=x rounds=1/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)',
+      'TASK_CONTINUITY_HOLD (ship_hold): ship_hold active',
+      'TASK_CONTINUITY_HOLD: branch_binding_unreadable: identity_mismatch',
+      'TASK_CONTINUITY_HOLD: verified task t-1 changed (3 file(s), dirty=false, base_moved=false): retaining 1 prior round(s) and blockers; full review and fresh approval required',
+      'convergence fail-closed: cumulative objective cost ceiling reached ($150.00 >= $150.00)',
+      'convergence fail-closed: hosted PR history unavailable (gh api 503)',
+      'convergence rollback is active; halting active convergence round',
+      'working_tree_dirty', 'stop_critical_defect', 'persisted_state_corrupt_json',
+    ];
+    for (const reason of machine) expect(isMachineWrittenStopReason(reason), reason).toBe(true);
+    for (const reason of [...TYPED, 'AMBIGUOUS_REVIEW_START: owner rejected this ship', 'TASK_CONTINUITY_HOLD: owner hold', 'PR_HISTORY_UNAVAILABLE: do not ship', '--blocking-open: owner hold', 'convergence fail-closed: owner says stop']) {
+      expect(isMachineWrittenStopReason(reason), reason).toBe(false);
+    }
+  });
+
   test('gstack-ship-receipt stop records a typed hold as a person\'s stop, and review and shipping both stay blocked', () => {
-    for (const [i, reason] of TYPED.slice(0, 7).entries()) {
+    for (const [i, reason] of [...TYPED.slice(0, 10), 'AMBIGUOUS_REVIEW_START: owner rejected this ship', 'TASK_CONTINUITY_HOLD: owner hold'].entries()) {
       const fx = makeTempRepo(`feat/typed-hold-${i}`);
       const fix = seedRounds(fx, 1);
       const body = path.join(fx.root, 'body.md');

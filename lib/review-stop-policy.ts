@@ -91,17 +91,33 @@ const COUNT_STOP_TEXT_RE = new RegExp([
   "prior (?:(?:local/)?PR |permanent )?stop lock\\b", "prohibits further review rounds", "prohibits (?:continuing active convergence round|retroactive unlock)", "\\bstop_retroactive_unlock_forbidden\\b",
 ].join("|"), "gi");
 
+const TASK_CONTINUITY_TEXT = [
+  "(?:stop_owner_hold|ship_hold|explicit hold) active", "(?:carried )?persisted convergence rollback (?:or stop lock )?active",
+  "(?:carried )?permanent stop lock (?:active|prohibits further review rounds) \\(stop_retroactive_unlock_forbidden\\)",
+  "origin branch owned by task continuity", "no cross-branch task continuity binding for this branch",
+  "unbound_branch_for_claimed_task \\(\\S+\\): task name alone never transfers review continuity or approval",
+  "claimed_task_mismatch: expected \\S+, got \\S+", "[a-z0-9]+(?:_[a-z0-9]+)+(?:: [a-z0-9]+(?:_[a-z0-9]+)+)?(?: \\([\\w./-]+\\))?",
+  "verified identical task \\S+ \\(\\S+ -> \\S+\\): \\d+ verified round\\(s\\) retained on unchanged tree\\+diff",
+  "verified task \\S+ unchanged on \\S+ but predecessor has unreviewed head, open blockers, or unverified status",
+  "verified task \\S+ changed \\(\\d+ file\\(s\\), dirty=\\w+, base_moved=\\w+\\): retaining \\d+ prior round\\(s\\) and blockers; full review and fresh approval required",
+];
+
 /** gstack's refusals that are not about a count. A stop may carry one beside the count text without anyone having typed it. */
 const OTHER_REFUSAL_TEXT_RE = new RegExp([
-  "(?:branch (?:<redacted> )?)?has \\d+ unconsumed unmatched review start\\(s\\)[^;]*(?:; refusing to assume zero prior rounds)?",
-  "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed unmatched review start\\(s\\)", "\\bAMBIGUOUS_REVIEW_START\\b:?",
-  "(?:PR_HISTORY_UNAVAILABLE\\b|hosted_pr_history_unavailable\\b|hosted PR history (?:check failed|unavailable))[^;]*",
-  "\\bTASK_CONTINUITY_HOLD\\b[^\\n]*", "--blocking-open: fix open blockers before dispatching another pass", "--blocking-open",
+  "(?:branch (?:<redacted> )?)?(?:has )?\\d+ unconsumed unmatched review start\\(s\\)(?: not bound to a recorded round)?(?: on branch <redacted>)?",
+  "manifest <redacted> does not match the unconsumed unmatched review start\\(s\\) on branch <redacted>", "\\(?verified rounds=\\d+(?:/\\d+)?\\)?", "\\brounds=\\d+(?:/\\d+)?", "\\bunconsumed_starts=\\d+",
+  "refusing to assume zero prior (?:rounds|dispatch(?: or launch a new pass| until reconciled)?)", "refusing unrelated manifest dispatch",
+  "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed (?:unmatched review )?start(?:\\(s\\)| on branch)?", "\\bAMBIGUOUS_REVIEW_START\\b:?",
+  "PR_HISTORY_UNAVAILABLE: (?:hosted PR history check failed: [^;\\n]*|(?:transient )?gh (?:offline|timeout|auth failed))",
+  "(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\((?:[^()\\n]|\\([^()\\n]*\\))*\\))?", "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
+  "discovered PR review history could not be persisted", "branch <redacted> stop reached \\(see the reason above; round counts never stop a review\\)",
+  `\\bTASK_CONTINUITY_HOLD\\b(?: \\((?:stop_owner_hold|ship_hold)\\))?(?:: (?:${TASK_CONTINUITY_TEXT.join("|")}))?`,
+  "--blocking-open: fix open blockers before dispatching another pass", "--blocking-open",
   "working_tree_dirty(?:: clean or commit edits before post-review read-only verification)?", "\\bdirty_tree\\b", "working tree changed during active convergence round(?: \\d+)?(?: \\([0-9a-f]+/[0-9a-f]+\\))?",
   "open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
-  "convergence fail-closed: [a-z0-9]+(?:_[a-z0-9]+)+(?: \\([a-z0-9_:.-]+\\))?",
-  "convergence stopped \\([a-z0-9_]+: [a-z0-9_]+(?:,[a-z0-9_]+)*\\)",
-  "invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\([a-z0-9_]+\\))?",
+  "convergence fail-closed: (?:predecessor )?[a-z0-9]+(?:_[a-z0-9]+)+(?: \\([a-z0-9_:.-]+\\))?", "persisted convergence state invalid",
+  "convergence stopped \\([a-z0-9_]+: [a-z0-9_]+(?:,[a-z0-9_]+)*\\)", "(?:halting )?active convergence round(?: \\d+)?(?: blocked)?",
+  "invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\([a-z0-9_]+\\))?", "\\b(?:invalid_(?:elapsed_hours_env|cost_env|fail_closed)|persisted_state_corrupt_json)\\b",
   "explicit rejected shipping authorization hold active(?: on branch(?:=\\S+| <redacted>))? \\([^()]*\\)",
 ].join("|"), "gi");
 
@@ -109,14 +125,20 @@ const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, 
 
 const hasCountStopText = (sanitized: string): boolean => /^PR_ROUND_CAP\b/i.test(sanitized) || /closures_not_greater_than_new/i.test(sanitized) || STALE_CAP_ONLY_REASON_RE.test(sanitized);
 
-/** True when a round-count or ratio stop also says something gstack never writes, such as an owner's typed hold. Only that text is known not to be about the count, so the stop stays locked. */
-export function hasTypedTextBesideCount(reason: string | undefined): boolean {
-  if (!reason) return false;
-  const sanitized = sanitizeStopReason(reason).trim();
-  return hasCountStopText(sanitized)
-    && !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, ""))
+function hasTypedText(sanitized: string): boolean {
+  return !DIRECT_PERMANENT_CONVERGENCE_STOP_RE.test(sanitized.replace(/stop_captain_rescope/gi, ""))
     && leftover(sanitized, OTHER_REFUSAL_TEXT_RE, COUNT_STOP_TEXT_RE, ATTEMPT_SCOPED_TEXT_RE) !== "";
 }
+
+/** True when a round-count or ratio stop also says something gstack never writes, such as an owner's typed hold. Only that text is known not to be about the count, so the stop stays locked. */
+export function hasTypedTextBesideCount(reason: string | undefined): boolean {
+  const sanitized = sanitizeStopReason(reason ?? "").trim();
+  return hasCountStopText(sanitized) && hasTypedText(sanitized);
+}
+
+/** True when a new stop is gstack's own words from start to end. A machine prefix with anything typed after it is a person's stop. */
+export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
+  isMachineStopReason(reason) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
