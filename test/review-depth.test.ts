@@ -50,19 +50,14 @@ describe('nextStep: the transition table', () => {
   test('a fixed blocker earns full pass 2', () => expect(nextStep({ fullPasses: 1, last: 'full', fixedBlocking: true }).step).toBe('full'));
   test('below-floor fixes after pass 1 earn a full pass on the range, never a fix-check (GST-3562 A)', () => expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true })).toMatchObject({ step: 'full', reason: expect.stringContaining('GST-3562 A') }));
   test('a fix touching gate code earns a full pass instead of a fix-check', () => expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, touchedGate: true }).step).toBe('full'));
-  // R51: two rounds is the cap. A fix made in round 2 gets one read-only full review of the final head with no fix round
-  //   (GST-3562 A), unless a light diff's below-floor fixes change no runtime lines; a fix after that review stops for the lane's
-  //   Captain; a blocker left open stops; a light pass whose fixes change no runtime lines is done.
-  const readOnly = { step: 'full', reason: expect.stringMatching(/^read-only final review \(R51\).*\(GST-3562 A\)/) };
-  test('a blocker fixed in round 2 gets one read-only full review, and a fix after it stops for the lane\'s Captain, never a fix round', () => {
-    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', fixedBlocking: true })).toMatchObject(readOnly);
-    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', fixedBlocking: true, touchedGate: true })).toMatchObject(readOnly);
-    expect(nextStep({ fullPasses: FULL_PASS_CAP + 1, last: 'full', fixedBlocking: true })).toMatchObject({ step: 'stop', reason: expect.stringContaining("a fix followed the read-only final review: the lane's Captain decides") });
-  });
-  test('below-floor fixes in round 2 get the read-only full review unless a light diff\'s fixes change no runtime lines', () => {
-    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', fixedBelow: true })).toMatchObject(readOnly);
-    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', fixedBelow: true, rangeRuntimeLines: 0 }, 'light')).toMatchObject({ step: 'done', reason: expect.stringContaining('notes') });
-    expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', fixedBelow: true, rangeRuntimeLines: 0 }, 'standard')).toMatchObject(readOnly);
+  // No round limit: a fix gets the same next step at every count, a blocker left open stops, and a light pass whose fixes change
+  //   no runtime lines is done.
+  test('a fix in round 2, 3 or 100 plans what the same fix in round 1 plans', () => {
+    for (const fix of [{ fixedBlocking: true }, { fixedBlocking: true, touchedGate: true }, { fixedBelow: true }, { fixedBelow: true, rangeRuntimeLines: 0 }, { touchedGate: true }, { blockingOpen: true }, {}])
+      for (const depth of ['light', 'standard', 'full'] as const) for (const fullPasses of [2, 3, 100])
+        expect(nextStep({ fullPasses, last: 'full', ...fix }, depth)).toEqual(nextStep({ fullPasses: 1, last: 'full', ...fix }, depth));
+    expect(nextStep({ fullPasses: 100, last: 'full', fixedBlocking: true })).toMatchObject({ step: 'full', reason: expect.stringContaining('full pass on the range') });
+    expect(nextStep({ fullPasses: 100, last: 'full', fixedBelow: true, rangeRuntimeLines: 0 }, 'light')).toMatchObject({ step: 'done', reason: expect.stringContaining('notes') });
   });
   test('a light pass 1 whose below-floor fixes change no runtime lines is done; a runtime fix or a deeper diff gets the full pass on the range (GST-3562 A)', () => {
     expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, rangeRuntimeLines: 0 }, 'light').step).toBe('done');
@@ -70,42 +65,38 @@ describe('nextStep: the transition table', () => {
       expect(nextStep({ fullPasses: 1, last: 'full', fixedBelow: true, rangeRuntimeLines }, depth)).toMatchObject({ step: 'full', reason: expect.stringContaining('never a fix-check (R51, GST-3562 A)') });
     }
   });
-  test('a blocker open at the cap stops', () => expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', blockingOpen: true }).step).toBe('stop'));
+  test('a blocker left open after a later round stops', () => expect(nextStep({ fullPasses: 2, last: 'full', blockingOpen: true }).step).toBe('stop'));
   test('a blocker open with no fix stops', () => expect(nextStep({ fullPasses: 1, last: 'full', blockingOpen: true }).step).toBe('stop'));
 });
 
-// Value: protects=on gate class Step 11's adversarial, outside and targeted voices run before any Captain or owner exit the round cap reaches (since GST-3562 A a round-2 fix first gets the read-only full review, which dispatches them); fails_when=a gate-class stop at the cap comes before Step 11 (C6-36 after-opus: next=stop, no voice ran);
+// Value: protects=on gate class Step 11's adversarial, outside and targeted voices run before any owner exit, at any round; fails_when=a gate-class stop comes before Step 11 (C6-36 after-opus: next=stop, no voice ran), or a fix in a later round stops instead of being reviewed;
 //   why_new=GST-967; seam=nextStep, planReview; no_claim=the voices' verdicts
-describe('GST-967: the round cap limits fix rounds, not the gate-class voices', () => {
-  const capStop = { fullPasses: FULL_PASS_CAP, last: 'full', fixedBlocking: true } as const;
-  // GST-3562 A: a blocker fixed in round 2 now gets one read-only full review of the final head, so the Captain stop moves to a fix
-  //   after that review (readOnlyStop); a blocker left open and a fix-check's blocker still stop at round 2.
-  const readOnlyStop = { ...capStop, fullPasses: FULL_PASS_CAP + 1 };
-  test('a gate-class blocker stop at the cap runs Step 11\'s voices before the Captain or owner stop, then stops', () => {
-    expect(nextStep({ ...readOnlyStop, gate: true })).toMatchObject({ step: 'voices', reason: expect.stringContaining("Step 11's voices") });
-    for (const o of [{ fullPasses: FULL_PASS_CAP, blockingOpen: true }, { fixedBlocking: false, fixedBelow: true, touchedGate: true }, { fullPasses: 1, blockingOpen: true }]) expect(nextStep({ ...readOnlyStop, gate: true, ...o }).step).toBe('voices');
-    expect(nextStep({ ...readOnlyStop, gate: true, adversarialRan: true }).step).toBe('stop');
-    expect(nextStep(readOnlyStop).step).toBe('stop');
-    expect(nextStep({ ...capStop, gate: true })).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
+describe('GST-967: an owner stop never comes before the gate-class voices', () => {
+  const open = { fullPasses: 2, last: 'full', blockingOpen: true } as const;
+  test('a gate-class blocker stop runs Step 11\'s voices first, then stops; a fix in a later round is reviewed instead', () => {
+    for (const fullPasses of [1, 2, 3, 100]) {
+      expect(nextStep({ ...open, fullPasses, gate: true })).toMatchObject({ step: 'voices', reason: expect.stringContaining("Step 11's voices") });
+      expect(nextStep({ ...open, fullPasses, gate: true, adversarialRan: true }).step).toBe('stop');
+      expect(nextStep({ ...open, fullPasses }).step).toBe('stop');
+      expect(nextStep({ fullPasses, last: 'full', fixedBlocking: true, gate: true })).toMatchObject({ step: 'full', reason: expect.stringContaining('full pass on the range') });
+    }
   });
-  test('C6-36 run 1 replanned: round 2\'s fix gets the read-only full review with Step 11\'s three voices; after it, a fix lists the voices, and once they ran the stop stands', () => {
-    const h = { ...capStop, touchedGate: true };
-    const p = planReview(base({ gateTagged: 1, targeted: { classes: ['gate'] }, history: h }));
-    expect([p.class, p.next.step, roles(p)]).toEqual(['gate', 'full', ['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host', 'targeted:targeted:full']]);
-    const after = { ...h, fullPasses: FULL_PASS_CAP + 1 };
-    const v = planReview(base({ gateTagged: 1, targeted: { classes: ['gate'] }, history: after }));
+  test('C6-36 run 1 replanned: a later round\'s fix gets a full pass with Step 11\'s three voices; a blocker left open lists the voices, and once they ran the stop stands', () => {
+    for (const fullPasses of [2, 3]) {
+      const p = planReview(base({ gateTagged: 1, targeted: { classes: ['gate'] }, history: { fullPasses, last: 'full', fixedBlocking: true, touchedGate: true } }));
+      expect([p.class, p.next.step, roles(p)]).toEqual(['gate', 'full', ['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host', 'targeted:targeted:full']]);
+    }
+    const v = planReview(base({ gateTagged: 1, targeted: { classes: ['gate'] }, history: open }));
     expect([v.class, v.next.step, roles(v)]).toEqual(['gate', 'voices', ['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host', 'targeted:targeted:full']]);
-    expect(planReview(base({ gateTagged: 1, adversarialRan: true, targeted: { classes: ['gate'] }, history: after })).next.step).toBe('stop');
+    expect(planReview(base({ gateTagged: 1, adversarialRan: true, targeted: { classes: ['gate'] }, history: open })).next.step).toBe('stop');
   });
   test('docs/review-policy.md\'s transitions table and rule 3 say both', () => {
     const doc = fs.readFileSync(path.join(ROOT, 'docs', 'review-policy.md'), 'utf8');
     const table = doc.slice(doc.indexOf('<a id="transitions"></a>'), doc.indexOf('<a id="scoped-pass"></a>'));
     expect(table).toContain("| a stop (any row above) on gate class before Step 11's voices ran | Step 11's voices (adversarial, outside, targeted), then ask again with `--adversarial-ran` |");
+    expect(table).toContain('| a later round that fixed anything, blocking or below the floor | full pass on the range |');
     expect(table).not.toContain('granted before GST-3562');
-    const rule3 = doc.slice(doc.indexOf('3. **Two rounds is the cap**'), doc.indexOf('<a id="transitions"></a>')).replace(/\s+/g, ' ');
-    expect(rule3).toContain("The cap limits fix rounds, not Step 11's voices");
-    expect(rule3).toContain('/gstack-ship plans no fix-check (GST-3562 A)');
-    expect(rule3).toContain('Owner grants of a fix-check and round grants are gone (GST-3562 part 4)');
+    expect(doc).toContain('3. **No round limit**');
   });
 });
 
@@ -183,10 +174,10 @@ const R51_CASES = 28;
  * grid case with main's transition table at 0408128, checks that every case the branch changes is an allowed kind, and reads it
  * back as main's plan before the GST-3187 and R51 adapters run. On this grid: (a) 20 fix-checks become a full pass on the
  * range, (d) 10 cases main left done with an unread below-floor fix get their review, and (e) 60 stops (or voices before a stop)
- * on a blocker fixed or a gate edit at the cap become one read-only full review of the final head; (h) the 480 cases whose last
+ * on a blocker fixed or a gate edit at the cap become a full pass on the range, (b) 80 open-blocker stops drop the round cap from their reason; (h) the 480 cases whose last
  * step was a fix-check are histories gstack-review-plan no longer accepts (GST-3562 part 4) and read back as main's plan.
  */
-const GST3562_967_CASES = { a: 20, d: 10, e: 60, h: 480 };
+const GST3562_967_CASES = { a: 20, b: 80, d: 10, e: 60, h: 480 };
 /**
  * GST-4140 adds readers and drops none (test/helpers/gst4140-replay.ts): after Step 11 ran, a full pass at standard or full depth
  * on code or gate class lists the outside voice again, and the read-only final review lists the native adversarial again too.
@@ -286,10 +277,10 @@ const MAIN_972_PLANS = '798e56faf8a44c182b77e1638b9a80c554a5d727bb56a84786b1c115
  * merge. A replaces narrow re-checks with full rounds…"): both grids, the real paths (0) and the stand-ins (1), go through
  * asMainBeforeGst3562 first, which checks each changed step is an allowed kind and plans it with main's table at 0408128, so this
  * check still compares only the GST-972 class and depth moves. Per grid: (a) 16 fix-checks become a full pass on the range,
- * (d) 8 unread below-floor fixes get their review, (e) 48 cap stops become one read-only full review, (h) 384 fix-check histories
+ * (d) 8 unread below-floor fixes get their review, (e) 48 cap stops become a full pass on the range, (b) 64 open-blocker stops drop the round cap from their reason, (h) 384 fix-check histories
  * are retired inputs (GST-3562 part 4).
  */
-const GST3562_972_CASES = { '0:a': 16, '0:d': 8, '0:e': 48, '0:h': 384, '1:a': 16, '1:d': 8, '1:e': 48, '1:h': 384 };
+const GST3562_972_CASES = { '0:a': 16, '0:b': 64, '0:d': 8, '0:e': 48, '0:h': 384, '1:a': 16, '1:b': 64, '1:d': 8, '1:e': 48, '1:h': 384 };
 describe('GST-972 follow-up no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: the GST-972 follow-up drops no reviewer main dispatched and lowers no class, depth or effort beyond the named Red Team split; fails_when=a stand-in stops matching main's plans, a reader disappears, a class or depth falls, or an effort falls anywhere else;
   //   why_new=GST-972 follow-up; seam=planReview; no_claim=what the added readers find (they only add coverage)
@@ -753,8 +744,8 @@ describe('planReview', () => {
     expect(planReview(base({ diffLines: 20 })).dispatches.filter(d => d.role === 'specialist').map(d => d.name)).toEqual(['batched']);
   });
   // Value: protects=R51's second-model read of the final head (GST-4140): code that fixes changed after Step 11 ran is read again
-  //   by the outside voice; fails_when=a code or gate full pass 2 or read-only final review drops the outside voice after
-  //   --adversarial-ran, the read-only review drops the native adversarial, or a light docs or tests diff without numbers gains one; seam=planReview
+  //   by the outside voice; fails_when=a code or gate full pass 2 or later drops the outside voice after
+  //   --adversarial-ran, or a light docs or tests diff without numbers gains one; seam=planReview
   test('pass 2 reruns the army on the range and the outside voice, but not the native adversarial, once Step 11 ran (GST-4140)', () => {
     const p = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
     expect([p.next.step, p.stepDepth, p.class]).toEqual(['full', 'standard', 'code']);
@@ -767,15 +758,14 @@ describe('planReview', () => {
     expect([p.next.step, p.class]).toEqual(['full', 'gate']);
     expect(roles(p)).toContain('outside-voice:outside-voice:host');
   });
-  test('the read-only final review of a code or gate diff lists both voices again after Step 11 ran (GST-4140)', () => {
-    for (const o of [{}, { gateTagged: 1 }]) {
-      const p = planReview(base({ ...o, adversarialRan: true, history: { fullPasses: 2, last: 'full', fixedBlocking: true } }));
-      expect([p.next.step, p.next.readOnly]).toEqual(['full', true]);
-      expect(roles(p)).toEqual(expect.arrayContaining(['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']));
-      expect(p.skipped.some(s => s.includes('run once per invocation'))).toBe(false);
+  test('a later round of a code or gate diff lists what round 2 lists: the outside voice again, the native adversarial once per invocation (GST-4140)', () => {
+    for (const o of [{}, { gateTagged: 1 }]) for (const fullPasses of [2, 3]) {
+      const at = (n: number) => planReview(base({ ...o, adversarialRan: true, history: { fullPasses: n, last: 'full', fixedBlocking: true } }));
+      expect([at(fullPasses).next, roles(at(fullPasses)), at(fullPasses).skipped]).toEqual([at(1).next, roles(at(1)), at(1).skipped]);
+      expect(roles(at(fullPasses))).toContain('outside-voice:outside-voice:host');
     }
-    const priorFull = planReview(base({ gateTagged: 1, adversarialRan: true, history: { fullPasses: 0, last: 'none', priorFull: 2 } }));
-    expect([priorFull.next.readOnly, roles(priorFull)]).toEqual([true, expect.arrayContaining(['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host'])]);
+    const priorFull = planReview(base({ gateTagged: 1, history: { fullPasses: 0, last: 'none', priorFull: 2 } }));
+    expect([priorFull.next.readOnly, roles(priorFull)]).toEqual([undefined, expect.arrayContaining(['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host'])]);
   });
   test('a pass 2 whose fix range changes no runtime lines keeps the earlier outside read; light docs and tests diffs without numbers never gain one (GST-4140)', () => {
     const quiet = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, touchedGate: true, rangeRuntimeLines: 0 } }));
@@ -1063,8 +1053,8 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
     expect([p.next.step, p.stepDepth, fixCheck(p)]).toEqual(['full', 'standard', false]);
     expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']);
   });
-  test('the full round 2 counts toward the cap: a fix after it gets the read-only full review, a blocker it leaves stops for the owner, and an old scoped row still counts as a round', () => {
-    expect(nextStep(fixed(10, { fullPasses: FULL_PASS_CAP }), 'standard')).toMatchObject({ step: 'full', reason: expect.stringContaining('read-only final review (R51)') });
+  test('a fix after round 2 gets another full pass, a blocker it leaves stops for the owner, and an old scoped row still counts as a round', () => {
+    expect(nextStep(fixed(10, { fullPasses: FULL_PASS_CAP }), 'standard')).toEqual(nextStep(fixed(10), 'standard'));
     expect(nextStep({ fullPasses: FULL_PASS_CAP, last: 'full', blockingOpen: true, rangeRuntimeLines: 10 }, 'light').step).toBe('stop');
     const at = (m: number) => new Date(Date.UTC(2026, 9, 28, 10, m)).toISOString();
     const rows = [

@@ -325,6 +325,7 @@ interface RoundAnalysis {
   invalidFindingEnum: boolean;
   severityEscalated: boolean;
   unchangedOpen: number;
+  reopenedAgain: boolean;
   trendNewSubstantive: number;
   trendOpenCount: number;
   trendMaxSeverityRank: number;
@@ -348,12 +349,14 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
   let missingEvidence = false;
   let staleEvidenceSha = false;
   const previouslyClosed = new Set<string>();
+  const reopenedEarlier = new Set<string>();
   for (const p of predecessors) for (const k of p?.closed_root_cause_ids ?? []) { const nk = normPriorKey(k); if (nk) previouslyClosed.add(nk); }
   let priorOpen: Array<Set<string>> = [];
   for (let i = 0; i < rounds.length - 1; i += 1) {
     const round = rounds[i]!;
     const rd = dedupRoundSubstantive(round, isV2);
     if (rd.invalidEnum) invalidFindingEnum = true;
+    for (const rc of rd.byRootCause.values()) if (rc.is_open && [...rc.aliases].some((a) => previouslyClosed.has(a))) for (const a of rc.aliases) reopenedEarlier.add(a);
     const invalidClosedRcs = new Set<string>();
     for (const f of round.findings ?? []) {
       if (!f || f.classification === "cosmetic_advisory" || f.status !== "verified_closed") continue;
@@ -421,6 +424,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     invalidFindingEnum,
     severityEscalated,
     unchangedOpen,
+    reopenedAgain: [...curDedup.byRootCause.values()].some((rc) => rc.is_open && [...rc.aliases].some((a) => reopenedEarlier.has(a))),
     trendNewSubstantive: trend.trendNewSubstantive,
     trendOpenCount: trend.trendOpenCount,
     trendMaxSeverityRank: trend.trendMaxSeverityRank,
@@ -513,7 +517,7 @@ function evaluateRoundTwoPlus(
   gates: GateResults,
   dedupSummary: DedupSummary,
   make: DecisionBuilder,
-  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; asyncAuditSignal: AsyncAuditSignal | null },
+  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; reopenedAgain: boolean; asyncAuditSignal: AsyncAuditSignal | null },
 ): ConvergenceDecision {
   const zeroRecur = dedupSummary.recurring_closed_count === 0;
   const advisorySignals: string[] = [];
@@ -523,14 +527,6 @@ function evaluateRoundTwoPlus(
   const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
   const bothTrees = Boolean(prevRound && nonEmpty(prevRound.evaluated_tree_sha) && nonEmpty(currentRound.evaluated_tree_sha));
-  // One reopen after a clean round is a fix that missed, not a loop; only a finding that comes back after a second clean round loops.
-  let reopenedAfterClean = 0;
-  let prevClean = false;
-  for (const r of input.rounds.slice(0, -1)) {
-    const hasOpen = r.findings.some((f) => f.classification === "substantive_blocker" && f.status !== "verified_closed");
-    if (hasOpen && prevClean) reopenedAfterClean += 1;
-    prevClean = !hasOpen;
-  }
   const prevConvergedNewHead = prevOpen === 0
     && Boolean(
       prevRound
@@ -556,7 +552,8 @@ function evaluateRoundTwoPlus(
     && prevOpen > 0
     && dedupSummary.verified_closures_count === 0
     && cfg.unchangedOpen > 0;
-  const ineffectiveFixLoop = !(prevConvergedNewHead && reopenedAfterClean === 0)
+  // A finding's first reopen after a clean round is a fix that missed, not a loop.
+  const ineffectiveFixLoop = !(prevConvergedNewHead && !cfg.reopenedAgain)
     && dedupSummary.recurring_closed_count > 0
     && dedupSummary.verified_closures_count <= dedupSummary.recurring_closed_count;
 
@@ -712,7 +709,7 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     return make("allow_normal_r2", "converging", [], { allowContinue: true, nextRound: 2, disposition: null, gates, dedup: dedupSummary, asyncAuditSignal });
   }
 
-  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, asyncAuditSignal });
+  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, reopenedAgain: analysis.reopenedAgain, asyncAuditSignal });
 }
 
 export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecision {

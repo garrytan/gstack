@@ -58,7 +58,7 @@ describe('the fix range counts only the PR\'s own change after a main merge (GST
     const p = merged(small);
     expect(p.status, p.stderr).toBe(0);
     expect(Number(/^FIX_RANGE: runtime_lines=(\d+) /.exec(lineOf(p.stdout, 'FIX_RANGE'))?.[1])).toBeLessThan(10);
-    expect(lineOf(p.stdout, 'NEXT')).toStartWith('NEXT: full (below-floor fixes changed code after round 1');
+    expect(lineOf(p.stdout, 'NEXT')).toStartWith('NEXT: full (below-floor fixes changed code: follow-up pass');
     expect(p.stdout).not.toContain('gate-class');
   });
 

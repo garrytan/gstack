@@ -2875,7 +2875,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   }
   const earlyCeilingErr = checkExplicitConvergenceCeilings(env, summary);
   const spendUnreadable = earlyCeilingErr !== null && /^invalid GSTACK_OBJECTIVE_LIST_COST_USD\b/.test(earlyCeilingErr);
-  if (earlyCeilingErr && !(spendUnreadable && readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head))) {
+  const approvedReadOnlyPass = (opts.readOnly === true || (opts.postReview === true && opts.nextStep === 'full'))
+    && readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head) !== null;
+  if (earlyCeilingErr && !(spendUnreadable && approvedReadOnlyPass)) {
     const lines = formatCapEscalation(summary, earlyCeilingErr, env);
     return { allowed: false, mode: 'blocked', summary, reason: lines[0], lines };
   }

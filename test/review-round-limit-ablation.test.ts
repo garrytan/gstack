@@ -755,6 +755,18 @@ describe('Negative controls remain strictly fail-closed', () => {
     expect(twice.stop_reasons).toEqual(['ineffective_fix_loop']);
   });
 
+  test('each finding gets its own first reopen: another finding that opened and closed in between does not use it up', () => {
+    const steps = [['rc-a', 'open'], ['rc-a', 'verified_closed'], ['rc-b', 'open'], ['rc-b', 'verified_closed'], ['rc-a', 'reopened'], ['rc-a', 'verified_closed'], ['rc-a', 'reopened']] as const;
+    const rounds = steps.map(([rc, status], i) => ({
+      round_number: i + 1, pr_ref: 'example/repo#99', evaluated_head_sha: shaHex(i + 1), evaluated_tree_sha: shaHex(101 + i), evaluated_at_utc: `2026-12-22T00:1${i}:00Z`, scope_drift_detected: false,
+      findings: [mkFinding(`f${i + 1}`, rc, 'high', status, shaHex(i + 1))],
+    }));
+    const first = evaluateConvergence(mkConvInput(rounds.slice(0, 5)));
+    expect([first.allow_continue, first.can_ship, first.stop_reasons]).toEqual([true, false, []]);
+    const second = evaluateConvergence(mkConvInput(rounds));
+    expect([second.allow_continue, second.can_ship, second.stop_reasons]).toEqual([false, false, ['ineffective_fix_loop']]);
+  });
+
   test('unresolved security/privacy/data-loss blockers, scope drift, explicit spend ceiling, and explicit human stop still block cleanly', () => {
     const h1 = shaHex(1);
     const h2 = shaHex(2);
@@ -1055,6 +1067,20 @@ describe('an open critical finding blocks shipping, never the review that verifi
       }
     }
   }, 240_000);
+
+  test('unreadable spend under a cost cap stops an ordinary pass even with an approved read-only review; only that review gets past it', () => {
+    for (const rounds of [1, 3]) {
+      const fx = makeTempRepo(`feat/spend-unreadable-${rounds}`);
+      const fix = seedRounds(fx, rounds);
+      const env = { ...fx.env, GSTACK_OBJECTIVE_MAX_COST_USD: '150', GSTACK_OBJECTIVE_LIST_COST_USD: 'unavailable' };
+      const gate = (o: object) => branchRounds.evaluateDispatchGate(fx.repoDir, env, { kind: 'pass', nextStep: 'full', base: 'main', ...o })!;
+      const all = [{}, { readOnly: true }, { postReview: true }];
+      for (const o of all) expect(gate(o).allowed, `unapproved ${rounds} ${JSON.stringify(o)}`).toBe(false);
+      const add = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${fix.head}`, '--scope', `read_only_review ${fix.head}`, '--words', 'Approved for this head', '--by', 'Maintainer Lead', '--outcome', 'approved', '--branch', fx.branch]);
+      expect(add.status, add.stderr).toBe(0);
+      expect(all.map(o => gate(o).allowed)).toEqual([false, true, true]);
+    }
+  }, 120_000);
 
   test('scope drift or an unmoved repeat of the critical finding still stops the round, post-review included', () => {
     for (const label of ['material_scope_drift', 'repeated_identical_findings'] as const) {

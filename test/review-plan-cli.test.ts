@@ -112,7 +112,7 @@ describe('gstack-review-plan', () => {
   });
   test('a below-floor fix after pass 1 plans the full pass on the range as round 2, never a fix-check (GST-3562 A)', () => {
     const r = run(repo({ 'src/a.ts': 'export const a = 1;\n' }), ['--pass', '1', '--last', 'full', '--fixed-below']);
-    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code after round 1: round 2 is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
+    expect(r.stdout).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=2 .*reason="below-floor fixes changed code: follow-up pass is a full pass on the range, never a fix-check \(R51, GST-3562 A\)"$/m);
     expect(r.stdout).toContain('DISPATCH: specialist batched effort=full checklists=testing,state-machines,reliability brief=light-reliability');
     expect(r.stdout).toContain('DISPATCH: adversarial-native adversarial effort=full brief=light-reliability');
     expect(r.stdout).not.toContain('DISPATCH: fix-check');
@@ -304,11 +304,11 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
   });
 });
 
-// Value: protects=the stop after an edit that followed the read-only final review names the exact command that records the
+// Value: protects=a post-review edit gets a full pass at any round, and a post-review stop on an open blocker names the exact command that records the
 //   owner's ship-with-the-note ruling, with the edited paths and the stop head (GST-3775, GBRA-795); fails_when=the stop
 //   says "ship with it as a ruled note" and names no command finish reads; seam=bin/gstack-review-plan --post-review
 describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)', () => {
-  test('a fix after the read-only final review prints gstack-approvals rule --finding edit:<path> at the stop head', () => {
+  test('an edit after the review bound plans a full pass; with a blocker open the stop prints gstack-approvals rule --finding edit:<path> at the stop head', () => {
     const r = repo({ 'src/a.ts': 'export const a = 1;\n', 'src/gone.ts': 'export const g = 0;\n', 'src/old b.ts': 'export const s = 0;\n' });
     const git = (...a: string[]) => spawnSync('git', a, { cwd: r.dir, encoding: 'utf8', timeout: 10_000 }).stdout.trim();
     const passHead = git('rev-parse', 'HEAD');
@@ -318,9 +318,10 @@ describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)
     fs.writeFileSync(path.join(r.dir, odd), 'export const d = 4;\n');
     git('add', '.'); git('commit', '-qm', 'edit after the final review');
     const head = git('rev-parse', 'HEAD');
-    const p = run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--post-review']);
+    expect(run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--post-review']).stdout).toMatch(/^NEXT: full \(edits after the review bound/m);
+    const p = run(r, ['--pass', '3', '--last', 'full', '--range-base', passHead, '--post-review', '--blocking-open']);
     expect(p.status, p.stderr).toBe(0);
-    expect(p.stdout).toContain("a fix followed the read-only final review: the lane's Captain decides (R51)");
+    expect(p.stdout).toContain('a blocking finding is still open in fix scope: name it for the owner');
     expect(p.stdout).toContain(`record that ruling once per changed path, a deleted path too and both paths of a rename (each path shell-quoted; the owner-ref is the relay this open /gstack-ship run needs): gstack-approvals rule --finding 'edit:src/a.ts' --head ${head} --reason '<why`);
     expect(p.stdout).toContain("'src/a b.ts', 'src/old b.ts' cannot be ruled (a finding holds no whitespace)");
     expect(p.stdout).not.toContain('runs /gstack-ship again');
@@ -335,7 +336,7 @@ describe('gstack-review-plan --post-review stop names the edit ruling (GST-3775)
 
 // Value: protects=an owner's edit:<path> ruling on an edit after the read-only final review is honoured by the plan as finish
 //   honours it, so the ruled edit ships as a note and only the targeted reader receipt write asks for, or nothing, follows;
-//   fails_when=the plan still counts the ruled range as a fix (FIX_RANGE runtime_lines>0, NEXT: stop or voices, GST-3814 on
+//   fails_when=the plan still counts the ruled range as a fix (FIX_RANGE runtime_lines>0, NEXT: full or voices, GST-3814 on
 //   #4819), or a ruling clears a path it does not name or bytes edited after it; seam=bin/gstack-review-plan --range-base reading
 //   the approval record
 describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', () => {
@@ -351,9 +352,9 @@ describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', 
     git('add', '.'); git('commit', '-qm', message);
     return { r, git, passHead, head: git('rev-parse', 'HEAD') };
   }
-  test('every path ruled at the head: the range plans as no fix and the stop is gone', () => {
+  test('every path ruled at the head: the range plans as no fix and the extra pass is gone', () => {
     const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' });
-    expect(plan(r, [...after, '--range-base', passHead]).stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(plan(r, [...after, '--range-base', passHead]).stdout).toMatch(/^NEXT: full \(below-floor fixes changed code/m);
     expect(rule(r, 'src/a.ts', head).status).toBe(0);
     const p = plan(r, [...after, '--range-base', passHead]);
     expect(p.status, p.stderr).toBe(0);
@@ -374,24 +375,24 @@ describe('gstack-review-plan honours edit rulings in the fix range (GST-3814)', 
     expect(p.stdout).toMatch(/^NEXT: targeted \(the loop is done and every edit since --range-base is ruled a note, but no targeted record covers the ruled bytes: one targeted reader reads HEAD/m);
     expect(p.stdout).toMatch(/^DISPATCH: targeted targeted /m);
   }, 60_000);
-  test('a gate finding no file ruling covers (a CI skip marker in the commit message) keeps the stop', () => {
+  test('a gate finding no file ruling covers (a CI skip marker in the commit message) keeps the full pass', () => {
     const { r, passHead, head } = edited({ 'src/a.ts': 'export const c = 3;\n' }, 'docs audit edit [skip ci]');
     expect(rule(r, 'src/a.ts', head).status).toBe(0);
     const p = plan(r, [...after, '--range-base', passHead]);
     expect(p.stdout).toContain('RULED_EDIT: src/a.ts');
-    expect(p.stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(p.stdout).toMatch(/^NEXT: full \(below-floor fixes changed code/m);
   }, 60_000);
-  test('a path with no ruling, or edited again after its ruling, still stops', () => {
+  test('a path with no ruling, or edited again after its ruling, still gets a full pass', () => {
     const partial = edited({ 'src/a.ts': 'export const c = 3;\n', 'src/b.ts': 'export const d = 4;\n' });
     expect(rule(partial.r, 'src/a.ts', partial.head).status).toBe(0);
     const p = plan(partial.r, [...after, '--range-base', partial.passHead]);
-    expect(p.stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(p.stdout).toMatch(/^NEXT: full \(below-floor fixes changed code/m);
     expect(p.stdout).toContain('RULED_EDIT: src/a.ts');
     const later = edited({ 'src/a.ts': 'export const c = 3;\n' });
     expect(rule(later.r, 'src/a.ts', later.head).status).toBe(0);
     fs.appendFileSync(path.join(later.r.dir, 'src/a.ts'), 'export const e = 5;\n'); later.git('commit', '-qam', 'edit it again');
     const q = plan(later.r, [...after, '--range-base', later.passHead]);
-    expect(q.stdout).toMatch(/^NEXT: stop \(a fix followed the read-only final review/m);
+    expect(q.stdout).toMatch(/^NEXT: full \(below-floor fixes changed code/m);
     expect(q.stdout).toContain('RULED_EDIT_REFUSED: src/a.ts (');
     expect(q.stdout).not.toMatch(/^RULED_EDIT: /m);
   }, 60_000);

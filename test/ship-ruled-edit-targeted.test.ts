@@ -66,13 +66,13 @@ function bind(repo: FixtureRepo, read: string, head: string) {
 
 describe('a Captain-ruled edit after the read-only final review (HARN-1)', () => {
   // Value: protects=a ruled edit outside every targeted class ships on the record the final review's targeted reader made, with
-  //   the rulings recorded; fails_when=the plan stops on the release stamps in the fix range, or the receipt refuses the record
+  //   the rulings recorded; fails_when=the plan reviews the release stamps in the fix range, or the receipt refuses the record
   //   read before the ruled edit (RECEIPT_INVALID), forcing a whole new read-only full review; seam=bin/gstack-review-plan
   //   --range-base and parseReviewTargeted with ruledChangeSince
   test('a ruled edit with no targeted class: the plan is done and the receipt carries the record, naming the ruling', () => {
     const { repo, passHead, head } = shipped({ 'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()') });
     const ran = patchAt(repo, passHead);
-    expect(next(plan(repo, ['--range-base', passHead, '--targeted-ran', ran]).stdout)).toStartWith('NEXT: stop (');
+    expect(next(plan(repo, ['--range-base', passHead, '--targeted-ran', ran]).stdout)).toStartWith('NEXT: full (edits after the review bound');
     expect(bind(repo, passHead, head).ok).toBe(false);
     expect(rule(repo, 'src/util.ts', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
@@ -105,14 +105,16 @@ describe('a Captain-ruled edit after the read-only final review (HARN-1)', () =>
 
   // Value: protects=the fail-closed negative controls; fails_when=an unruled edit, or a ruling that misses one changed path,
   //   plans no reader or carries the record; seam=bin/gstack-review-plan and parseReviewTargeted
-  test('an unruled path, or a ruling that misses one of the edited paths, still stops and still refuses the record', () => {
+  test('an unruled path, or a ruling that misses one of the edited paths, still gets a full pass and still refuses the record', () => {
     const { repo, passHead, head } = shipped({ 'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()'), 'src/other.ts': 'export const o = 1;\n' });
     const ran = patchAt(repo, passHead);
     expect(rule(repo, 'src/util.ts', head).status).toBe(0);
     const p = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
-    expect(next(p.stdout)).toStartWith('NEXT: stop (');
-    expect(p.stdout).toContain(`--finding 'edit:src/other.ts' --head ${head}`);
-    expect(p.stdout).not.toContain("--finding 'edit:VERSION'");
+    expect(next(p.stdout)).toStartWith('NEXT: full (edits after the review bound');
+    const stop = plan(repo, ['--range-base', passHead, '--targeted-ran', ran, '--blocking-open']);
+    expect(next(stop.stdout)).toStartWith('NEXT: stop (');
+    expect(stop.stdout).toContain(`--finding 'edit:src/other.ts' --head ${head}`);
+    expect(stop.stdout).not.toContain("--finding 'edit:VERSION'");
     expect(bind(repo, passHead, head).ok).toBe(false);
   });
 
@@ -141,16 +143,17 @@ const LEGACY_BILLING = 'export const legacyCapUsd = 50;\nexport function legacyC
 //   ruled rename, or a ruled deletion of targeted-class code or a claim carries the old record; seam=bin/gstack-review-plan
 //   --range-base, ruledChangeSince, targetedClassesSince and docsChangeSince
 describe('a ruled deletion or rename after the read-only final review (GST-4139)', () => {
-  test('a ruled code edit and a renamed changelog fragment: the stop prints every ruling, and with all three the plan is done and the receipt carries', () => {
+  test('a ruled code edit and a renamed changelog fragment: the plan is a full pass, a stop prints every ruling, and with all three the plan is done and the receipt carries', () => {
     const { repo, passHead, head } = shipped({ 'src/util.ts': UTIL.replace('trim()', 'trim().toLowerCase()'), 'changelog.d/feat.md': null, 'changelog.d/ruled-deletions.md': FRAGMENT }, { 'changelog.d/feat.md': FRAGMENT });
     useRepo(repo);
     const ran = patchAt(repo, passHead);
-    const stop = plan(repo, ['--range-base', passHead, '--targeted-ran', ran]);
+    expect(next(plan(repo, ['--range-base', passHead, '--targeted-ran', ran]).stdout)).toStartWith('NEXT: full (edits after the review bound');
+    const stop = plan(repo, ['--range-base', passHead, '--targeted-ran', ran, '--blocking-open']);
     expect(next(stop.stdout)).toStartWith('NEXT: stop (');
     for (const p of ['src/util.ts', 'changelog.d/feat.md', 'changelog.d/ruled-deletions.md']) expect(stop.stdout).toContain(`--finding 'edit:${p}' --head ${head}`);
     expect(stop.stdout).not.toContain('cannot be ruled');
     for (const p of ['src/util.ts', 'changelog.d/ruled-deletions.md']) expect(rule(repo, p, head).status).toBe(0);
-    expect(next(plan(repo, ['--range-base', passHead, '--targeted-ran', ran]).stdout)).toStartWith('NEXT: stop (');
+    expect(next(plan(repo, ['--range-base', passHead, '--targeted-ran', ran]).stdout)).toStartWith('NEXT: full (edits after the review bound');
     expect(bind(repo, passHead, head).ok).toBe(false);
     expect(ruledChangeSince(repo.work, passHead, head, 'main')).toBeNull();
     expect(rule(repo, 'changelog.d/feat.md', head).status).toBe(0);
