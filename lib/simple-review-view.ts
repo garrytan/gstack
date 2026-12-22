@@ -38,7 +38,7 @@ const FORMAT_VERSION_LINE = /(?:schema|protocol|wire|format|storage)[_-]?version
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*(?:[\s\/]|$)|#(?:[\s!#]|$)|--\s)/;
 const NOT_A_NAME = 'if|for|while|switch|catch|else|return|with|do|try|new|await|throw';
 /** A declared name: after a keyword, bound to a function, or a method or shell function that opens a body on its line. */
-const DECLARED = new RegExp(String.raw`\b(?:function\b\s*\*?|class\b|def\b|func\b(?:\s*\([^()]*\))?|fn\b|sub\b)\s*[\w.]+|\b(?:const|let|var)\s+\w+\s*(?::[^=;]{1,200})?=\s*(?:async\s*)?(?:function\b|\(|\w+\s*=>)|^\s*(?!(?:${NOT_A_NAME})\b)(?:[\w<>\[\],.?*]+\s+)*#?[\w-]+(?=\s*\([^()]*\)[^;={}]*\{)`, 'g');
+const DECLARED = new RegExp(String.raw`\b(?:function\b\s*\*?|class\b|def\b|func\b(?:\s*\([^()]*\))?|fn\b|sub\b)\s*[\w.]+|\b(?:const|let|var)\s+\w+\s*(?::[^=]{1,200})?=\s*(?:async\s*)?(?:function\b|\(|\w+\s*=>)|^\s*(?!(?:${NOT_A_NAME})\b)(?:[\w<>\[\],.?*]+\s+)*#?[\w-]+(?=\s*\([^()]*\)[^;={}]*\{)`, 'g');
 
 export function lastingHarm(files: readonly string[], lines: Readonly<Record<string, readonly string[]>>, inside: Readonly<Record<string, readonly string[]>>): string[] {
   const why = new Map<string, string>();

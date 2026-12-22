@@ -310,6 +310,7 @@ describe('harm that undoing the change does not repair', () => {
     ['a new method that deletes', 'src/store.ts', 'export class Store {\n}\n', 'export class Store {\n  async purgeExpired(days: number): Promise<void> {\n  }\n}\n', 'permanent deletion'],
     ['a new Go method that deletes', 'store.go', 'package a\n', 'package a\nfunc (s *Store) DeleteAll() error {\n', 'permanent deletion'],
     ['a new shell function that deletes', 'bin/clean.sh', 'a=1\n', 'a=1\nprune_old() {\n', 'permanent deletion'],
+    ['a new typed function that deletes', 'src/store.ts', 'export const a = 1;\n', 'export const a = 1;\nconst purgeAll: { (): void; force: boolean } = async () => {\n', 'permanent deletion'],
     ['a new Java method that deletes', 'src/Store.java', 'class A {}\n', 'class A {}\n  public void deleteUser(String id) {\n', 'permanent deletion'],
     ['a preview check', 'src/cli.ts', 'export const go = 1;\n', "export const go = args.includes('--dry-run') ? 0 : 1;\n", 'a preview that must not act'],
   ])('%s is rated sensitive', (_, path, before, after, why) => {
