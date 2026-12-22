@@ -439,6 +439,7 @@ describe('single-owner review policy helper ratchet', () => {
     for (const nonSec of [
       { id: 'cross-cutting#2', ledger_id: 'p1/cross-cutting#2', raised_by: 'cross-cutting', category: 'logic', fingerprint: 'src/a.ts:10:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
       { id: 'red-team#1', ledger_id: 'p1/red-team#1', raised_by: 'red-team', category: 'correctness', fingerprint: 'src/a.ts:11:correctness', severity: 'CRITICAL', blocking: false, action: 'noted' },
+      { fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' },
       { id: 'specialist/testing#1', severity: 'INVESTIGATE' },
       { raised_by: 'src/security.ts:10', severity: 'INVESTIGATE' },
       { id: 'p1/cross-cutting#2', category: 'logic', severity: 'INVESTIGATE', blocking: false, action: 'noted' },
@@ -452,7 +453,7 @@ describe('single-owner review policy helper ratchet', () => {
       { id: 'p1/cross-cutting#2', category: 'logic', severity: 'BOGUS', blocking: false, action: 'noted' },
       { id: 'sf-0123456789ab', category: 'logic', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
       { id: 'specialist/security#1', fingerprint: 'src/a.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted' },
-      { fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', advisory: true, action: 'noted', raised_by: 'security' },
+      { fingerprint: 'src/c.ts:1:logic', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'security' },
       { fingerprint: 'src/c.ts:2:logic', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'auth' },
       { fingerprint: 'src/c.ts:3:logic', severity: 'CRITICAL', blocking: false, action: 'noted', raised_by: 'secret' },
       { id: 'targeted/auth#1', severity: 'BOGUS' },
