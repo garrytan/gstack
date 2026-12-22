@@ -549,14 +549,19 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     const summary = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" });
     expect(summary!.rounds).toBe(3);
 
-    // After Round 3 closes the remaining 3 blockers (12 -> 3 -> 0), unresolvedCapStopAt allows ship
+    // After Round 3 answers the remaining blockers by id (12 -> 3 -> 0), unresolvedCapStopAt allows ship
+    const r3Open = branchRounds.unprovenFindingsAt(fx.repoDir, fx.env, summary!, { head: h3, base: "main" }).map((f) => f.finding);
+    expect(r3Open.length).toBeGreaterThan(0);
     fx.appendReviewRow(
       mkVerifiedReviewRow({
         pass: 3,
         head: h3,
         tree: fx.tree(),
         ts: new Date().toISOString(),
-        findings: [],
+        findings: r3Open.map((fingerprint) => ({
+          fingerprint, severity: "medium", blocking: true, status: "verified_closed",
+          evidence: { reproducer_type: "trace_or_diff_proof", reproducer_ref: fingerprint, verification_receipt: "reviewer: read the fixed code" },
+        })) as unknown as FindingSpec[],
         status: "clean",
       }),
     );
@@ -4503,12 +4508,13 @@ EOF`);
       const gate = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: "plan", nextStep: "done", base })!;
       return { sum, gate, cap: branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { branch: fx.branch, head: c2.head, tree: c2.tree, base }) };
     };
+    const answered = { fingerprint: "app.ts:1:bug", severity: "CRITICAL", blocking: true, status: "verified_closed", evidence: { reproducer_type: "trace_or_diff_proof", reproducer_ref: "app.ts:1", verification_receipt: "reviewer: read the fixed code" } };
     const cleanCases = [
-      runCase("feat/r2-restored", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [{ fingerprint: "app.ts:1:gate", severity: "CRITICAL", gate: "sec", gate_id: "g1", action: "restored", blocking: true, path: "app.ts", line: 1 }] }, { CLAUDE_CODE_ENTRYPOINT: "cli" })),
-      runCase("feat/r2-out-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [{ fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }] }), "master"),
+      runCase("feat/r2-restored", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [answered, { fingerprint: "app.ts:1:gate", severity: "CRITICAL", gate: "sec", gate_id: "g1", action: "restored", blocking: true, path: "app.ts", line: 1 }] }, { CLAUDE_CODE_ENTRYPOINT: "cli" })),
+      runCase("feat/r2-out-def", (fx, h) => logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [answered, { fingerprint: "untouched.ts:1:bug", severity: "CRITICAL", locus: "outside", scope: "defer", action: "deferred", blocking: true, path: "untouched.ts", line: 1 }] }), "master"),
       runCase("feat/r2-der-fix", (fx, h) => {
         const f = path.join(fx.stateRoot, "r2f.jsonl");
-        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-f", phase: "review", voice: "native", severity: "Critical", title: "F", file: "app.ts", line: 1, disposition: "fixed" }) + "\n");
+        fs.writeFileSync(f, JSON.stringify({ schema_version: 1, run: "r1", id: "F-f", phase: "review", voice: "native", severity: "Critical", title: "F", file: "app.ts", line: 1, disposition: "fixed" }) + "\n" + JSON.stringify({ schema_version: 1, run: "r1", id: "F-b", phase: "review", voice: "native", title: "B", file: "app.ts", line: 1, ...answered }) + "\n");
         logCli(fx, { skill: "review", via: "ship", pass: 2, review_scope: "frozen", commit: h.slice(0, 7), status: "clean", completed: true, converged: true, findings: [] }, {}, f);
       }),
     ];

@@ -325,7 +325,8 @@ function cmdSummary(rest: string[], json: boolean): number {
     if (final) {
       try {
         const root = git(['rev-parse', '--show-toplevel'], process.cwd()).out.trim();
-        citationClearance(root, final, summary, git(['rev-parse', 'HEAD'], root).out.trim(), { files });
+        const { id } = citationClearance(root, final, summary, git(['rev-parse', 'HEAD'], root).out.trim(), { files });
+        summary.open = summary.open?.map(o => (typeof o === 'string' && o !== id ? { id, fingerprint: o } : o));
         citationVerified = true;
         summary.rounds = 2;
       } catch (e) { return refuse('summary', 'REVIEW_SCOPE_LEDGER', (e as Error).message); }

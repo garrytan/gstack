@@ -1263,7 +1263,10 @@ describe('pre-PR two-round branch review cap (4a-4f)', () => {
     const dispR2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outR2, '--pass', 'p2', '--', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--pass1-depth', 'light', '--range-base', orig.head, '--adversarial-ran', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1']);
     expect(dispR2.status, String(dispR2.stderr)).toBe(0);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
-    f.logReview({ status: 'clean', completed: true, converged: true, issues_found: 0, findings: [] }, 'codex-review');
+    f.logReview({ status: 'clean', completed: true, converged: true, issues_found: 0, findings: [{
+      fingerprint: 'docs/bench.md:3:citation', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+      evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/bench.md:3', verification_receipt: 'reviewer: read the fixed code' },
+    }] }, 'codex-review');
     const afterR2 = readBranchRoundSummary(f.dir, f.env)!;
     expect(afterR2.rounds).toBe(2);
     expect(afterR2.evidence.valid).toBe(true);

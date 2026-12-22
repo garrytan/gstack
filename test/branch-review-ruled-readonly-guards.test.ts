@@ -960,7 +960,10 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     completeReadersInStage(f, p2Mf, new Set(['voices']), t6Line);
     judgeAndVerify(f, p2Mf);
     logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [] });
-    logReviewRow(f, 'adversarial-review', { pass: 2, status: 'clean', findings: [] });
+    logReviewRow(f, 'adversarial-review', { pass: 2, status: 'clean', findings: [{
+      fingerprint: 'src/billing.ts:2:h5-voice-blocker', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+      evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/billing.ts:2', verification_receipt: 'reviewer: read the fixed code' },
+    }] });
 
     // H7: small post-review edit ruled by owner + close the orphaned H5 start token at H7 as stopped/completed=false/movedCommit=true + prior cap-refusal
     const rev7 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, Math.floor(cents * 100)); }\n', 'fix: ruled h7 tweak');

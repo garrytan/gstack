@@ -247,7 +247,11 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       JSON.stringify({
         skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen',
         timestamp: new Date().toISOString(), completed: true, converged: true, status: 'clean',
-        issues_found: 0, critical: 0, informational: 0, findings: [],
+        issues_found: 0, critical: 0, informational: 0,
+        findings: [{
+          fingerprint: 'docs/DEVICE_GUIDE.md:41:unsupported-citation', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+          evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/DEVICE_GUIDE.md:3', verification_receipt: 'reviewer: read the fixed code' },
+        }],
       }),
       '--finish', start2.out.trim(),
     ]);
@@ -630,7 +634,10 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
         skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', timestamp: '2026-12-14T12:10:00.000Z',
         status: 'clean', completed: true, converged: true, commit_full: rev2.head, tree: rev2.tree, wtree: rev2.tree,
         review_binding: { state: 'verified', start_wtree: rev2.tree, end_wtree: rev2.tree },
-        findings: [],
+        findings: ['docs/DEVICE_GUIDE.md:5:real-blocker', 'docs/DEVICE_GUIDE.md:9:id-blocker', 'docs/DEVICE_GUIDE.md:14:file-blocker'].map(fingerprint => ({
+          fingerprint, severity: 'CRITICAL', blocking: true, status: 'verified_closed',
+          evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/DEVICE_GUIDE.md:3', verification_receipt: 'reviewer: read the fixed code' },
+        })),
       },
       {
         skill: 'adversarial-review', via: 'ship', pass: 2, timestamp: '2026-12-14T12:11:00.000Z',

@@ -490,7 +490,9 @@ Verify what each date denotes: a capture date alone does not establish
 when the build ran or the measurements were taken. Collect, judge, verify and log the
 actual `adversarial-review` result. A clean verdict alone never closes the
 finding: the factual reviewer must also explicitly confirm the original
-finding ID, new commit and payload digest as requested in the brief.
+finding ID, new commit and payload digest as requested in the brief. The log row
+carries that confirmation as the finding's `verified_closed` entry, like
+[any other answer by id](#what-closes-a-finding).
 
 Run `gstack-review-scope summary` from the original start time with both
 `--ledger` files. It keeps `passes=0`, `rounds=2` and the open finding

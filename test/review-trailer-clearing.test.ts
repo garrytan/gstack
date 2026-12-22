@@ -39,10 +39,19 @@ function logRow(g: Pick<LoggedRun, 'run'>, skill: string, row: Record<string, un
 
 const rowsOf = (g: LoggedRun) => g.run('gstack-review-read', []).stdout.split('\n---CONFIG---')[0]!.split('\n').flatMap(l => { try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
 
-/** /ship Step 19: the summary since the stopped run began, then write for the fix run. */
-function summaryThenWrite(g: LoggedRun, extra: string[] = []) {
+/** The reviewer's own answer to a finding, by its id, at the committed HEAD (docs/review-policy.md#what-closes-a-finding). */
+function answer(g: LoggedRun, fingerprint: string) {
+  logRow(g, 'adversarial-review', {
+    status: 'clean', source: 'claude', phase: 'adversarial', gate: 'informational', completed: true, issues_found: 0, critical: 0,
+    findings: [{ fingerprint, severity: 'CRITICAL', action: 'fixed', status: 'verified_closed', evidence: { revision_sha: headOf(g.f), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/x.ts:1', verification_receipt: 'adversarial-native: read the fixed line' } }],
+  });
+}
+
+/** /ship Step 19: the summary since the stopped run began, then write for the fix run; `answered` logs a reviewer's answer to that id in between. */
+function summaryThenWrite(g: LoggedRun, extra: string[] = [], answered?: string) {
   const loop = path.join(g.f.root, 'loop.json');
   ok(g.run('gstack-review-scope', ['summary', '--since', g.since, '--no-ledger', '--out', loop]));
+  if (answered) answer(g, answered);
   return { loop: JSON.parse(fs.readFileSync(loop, 'utf8')), w: g.run('gstack-ship-receipt', ['write', '--pr', '7', '--run', g.fixRun, '--base', 'main', '--session-kind', 'unattended', '--review-loop', '@' + loop, '--body', g.body, ...extra]) };
 }
 
@@ -62,7 +71,10 @@ describe('a Review-Finding trailer plus a later clean full round closes the find
     const before = summaryThenWrite(g);
     expect(before.w.status).toBe(3);
     logRow(g, 'review', { pass: 2, ...CLEAN });
-    const { loop, w } = summaryThenWrite(g);
+    const unanswered = summaryThenWrite(g).w;
+    expect(unanswered.status).toBe(3);
+    expect(unanswered.stderr).toContain('no later review has answered');
+    const { loop, w } = summaryThenWrite(g, [], FP);
     expect(loop.open).toEqual([{ id: ID, fingerprint: FP }]);
     expect(w.status, w.stderr).toBe(0);
     expect(w.stderr).toContain('TRAILER_CLEAR: ' + ID + ' (fixed by ' + headOf(f).slice(0, 12));
@@ -129,7 +141,10 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     g.f.git('add', '-A'); g.f.git('commit', '-qm', 'fix the outside voice blocker');
     expect(summaryThenWrite(g).w.status).toBe(3);
     logRow(g, 'review', { pass: 2, ...CLEAN });
-    const { loop, w } = summaryThenWrite(g);
+    const unanswered = summaryThenWrite(g).w;
+    expect(unanswered.status).toBe(3);
+    expect(unanswered.stderr).toContain('no later review has answered');
+    const { loop, w } = summaryThenWrite(g, [], FP);
     expect(loop.open).toEqual([{ id: ID, fingerprint: FP }]);
     expect(w.status, w.stderr).toBe(0);
     expect(w.stderr).toContain('REVIEW_CLEAR: ' + ID + ' (fixed by ' + headOf(g.f).slice(0, 12));
@@ -239,7 +254,7 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
       { id: secId, commit: fixHead, review: fixHead },
     ]);
 
-    const { loop, w } = summaryThenWrite(g);
+    const { loop, w } = summaryThenWrite(g, [], secFp);
     expect(loop.open).toEqual(open);
     expect(w.status, w.stderr).toBe(0);
     expect(w.stderr).toContain('REVIEW_CLEAR: ' + secId);
@@ -1749,7 +1764,7 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
       { id: secId, commit: fixHead, review: fixHead },
     ]);
     expect(withStateEnv(() => checkReviewSummary(g.f.work, ['--base', 'main', '--since', g.since, '--no-ledger']))).toBeUndefined();
-    const { w } = summaryThenWrite(g);
+    const { w } = summaryThenWrite(g, [], secFp);
     expect(w.status, w.stderr).toBe(0);
     expect(w.stderr).toContain('REVIEW_CLEAR: ' + secId);
     // Negative control: adding an unruled second finding or a gate finding on the sibling still blocks!
@@ -2658,7 +2673,7 @@ describe('Round-2 surgical rebuild: range diff-union, conjunctive openness, stri
     const dispLines = ok(g.run('gstack-approvals', ['dispositions'])).trim();
     expect(dispLines).toContain('approval ' + critApproval);
     fs.writeFileSync(g.body, 'Fixes a thing.\n\n' + dispLines + '\n');
-    const { w } = summaryThenWrite(g);
+    const { w } = summaryThenWrite(g, [], FP);
     expect(w.status, w.stderr).toBe(0);
     const receipt = extractReceipt(fs.readFileSync(g.body, 'utf8')).receipt;
     expect(receipt?.cleared_by_trailer).toEqual([{ id: ID, commit: fixHead, review: fixHead }]);

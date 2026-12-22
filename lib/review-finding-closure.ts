@@ -91,7 +91,7 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       const held = open.get(key);
       if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || state.isVerifiedOutsideDeferred)) open.delete(key);
-      else if (text(f.status).toLowerCase() === 'verified_closed' && classifyFindingState(f).isClosed && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
+      else if (text(f.status).toLowerCase() === 'verified_closed' && state.isClosed && hasClosureEvidence(f, commit) && readsOneCommit(r)) {
         for (const x of open.values()) x.closures.push({ key, row: r });
       }
     }

@@ -378,8 +378,13 @@ function setupAndCheckIsolatedParityCell(
   kind: StopKindSpec,
   relation: CandidateRelation,
   unresolvedBlockers: string[],
+  answered = true,
 ): CapStopCheck {
   const fx = makeRepoFixture(`feat/parity-${kind.id}-${relation}`);
+  const cleanFindings = kind.source === 'cap-refusal' && answered ? unresolvedBlockers.map(fingerprint => ({
+    fingerprint, severity: 'CRITICAL', status: 'verified_closed',
+    evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/mod.ts:1', verification_receipt: 'reviewer: read the fixed code' },
+  })) : [];
   const baseSha = fx.head();
   const r1 = fx.commitFile('src/mod.ts', `export const v = ${JSON.stringify(kind.id)};\n`, 'feat: initial');
 
@@ -429,12 +434,12 @@ function setupAndCheckIsolatedParityCell(
   } else if (relation === 'unrelated_non_ancestor_clean') {
     fx.git('reset', '--hard', baseSha);
     const revSib = fx.commitFile('src/mod.ts', "export const v = 'sibling';\n", 'feat: unrelated non-ancestor');
-    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: cleanFindings });
     checkHead = revSib.head;
     checkTree = revSib.tree;
   } else if (relation === 'strict_descendant_new_tree_clean') {
     const desc = fx.commitFile('src/mod.ts', "export const v = 'descendant';\n", 'fix: strict descendant repair');
-    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] });
+    fx.logReview({ pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0, findings: cleanFindings });
     checkHead = desc.head;
     checkTree = desc.tree;
   }
@@ -890,6 +895,8 @@ describe('Suite (iii): multi-pass stop-loop oscillation characterization and iso
         }
       }
       expect(evaluatedCells).toBe(24);
+      const unanswered = setupAndCheckIsolatedParityCell(fx3.stop_kinds.find(k => k.source === 'cap-refusal')!, 'strict_descendant_new_tree_clean', ['src/mod.ts:1:open-bug'], false);
+      expect(unanswered.blocked && unanswered.blockers).toEqual(['src/mod.ts:1:open-bug']);
     }, 60_000);
 
     test('zero-blocker permanent stops enforce permanent stop lock (stop_retroactive_unlock_forbidden) across all 4 candidate relations', () => {

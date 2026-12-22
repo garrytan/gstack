@@ -119,6 +119,7 @@ onPosix('an open blocking finding does not disappear', () => {
     ['the same run lowers a critical to a MEDIUM note', critical, () => {}, [note(PRIVACY)]],
     ['a new run lowers a blocking HIGH to a note', blockingHigh, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, [note(CORRECTNESS)]],
     ['a new run rewords its category', critical, b => { b.commit('src/other.ts', 'export const other = 3;\n'); b.newRun(); }, [note('src/app.ts:3:maintainability')]],
+    ['the author\'s own fixed row after the line changed', critical, b => b.commit('src/app.ts', b.app('fixed')), [{ ...critical, action: 'fixed' }]],
     ['a row says only auto-fixed after the line changed', critical, b => b.commit('src/app.ts', b.app('fixed')), [{ ...critical, action: 'auto-fixed' }]],
   ];
   for (const [name, first, between, second] of later) {
@@ -155,18 +156,18 @@ onPosix('an open blocking finding does not disappear', () => {
 });
 
 onPosix('a finding that a review or its owner answers still ships', () => {
-  test('a real fix clears in the one review that runs anyway, across runs', () => {
+  test('a real fix clears in the one review that runs anyway, across runs, with or without an action beside verified_closed', () => {
     const b = branch();
     b.review([critical, blockingHigh]);
     b.commit('src/app.ts', b.app('fixed'));
     b.newRun();
-    b.review([b.closed(critical), b.closed(blockingHigh)]);
+    b.review([{ ...b.closed(critical), action: 'fixed' }, { ...b.closed(blockingHigh), action: 'closed' }]);
     expectShips(b);
   }, 120_000);
 
   test('a false alarm answered with evidence at the same commit ships', () => {
     const b = branch();
-    b.review([critical]);
+    b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }]);
     b.review([b.closed(critical)], { pass: 2 });
     expectShips(b);
   }, 120_000);
