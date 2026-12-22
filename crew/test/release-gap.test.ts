@@ -89,6 +89,7 @@ function world(start = TUESDAY) {
     const block = [...doc.matchAll(/^ *```bash\n([\s\S]*?)^ *```$/gm)].map(m => m[1]!).find(b => b.includes(marker))!;
     const r = spawnSync('bash', ['-euo', 'pipefail', '-c', block.replaceAll('v<good version>', 'v1.0.0').replaceAll('v<bad version>', 'v1.0.1')], { cwd: work, encoding: 'utf8', timeout: 30_000, env: { ...process.env, ...(shim ? { PATH: shim + path.delimiter + process.env.PATH } : {}) } });
     if (r.status !== 0) throw new Error(r.stdout + r.stderr);
+    return r.stdout;
   };
   const base = land();
   run({});
@@ -227,8 +228,9 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     for (const kind of [SCHEDULE, { ref: fix }]) expect(w.run(kind).why).toStartWith('FLOOR_UNKNOWN: cannot read the release for v1.0.1');
     w.broken.view = '';
     // Only gh's own answer means there is no release; a failed read whose text happens to say "not found" does not.
-    const proxy: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && args.includes('publishedAt') ? { status: 1, stdout: '', stderr: 'HTTP 503: backend not found' } : w.gh(args));
-    expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
+    let stderr = '';
+    const proxy: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && args.includes('publishedAt') ? { status: 1, stdout: '', stderr } : w.gh(args));
+    for (stderr of ['HTTP 503: backend not found', 'HTTP 503: release not found']) expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
     w.broken.tagRead = 'v1.0.1';
     expect(w.run({ ref: bad }).why).toStartWith('REFUSED: v1.0.1 was already released and stable was rolled back from it');
     w.broken.tagRead = '';
@@ -242,6 +244,16 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.clock.now = released + GAP;
     expect(w.run(SCHEDULE).cut).toBe('v1.0.2');
     expect(w.stable()).toBe(fix);
+
+    // On Friday nothing important waits, so the daily check cuts nothing. If its second read of stable fails, the released fix must not count as new again.
+    w.land(null);
+    let stableReads = 0;
+    const git: Git = (args) => (args.includes('refs/remotes/origin/stable^{commit}') && stableReads++ > 0 ? { ok: false, out: '' } : w.git(args));
+    const friday = { repo: 'o/r', gh: w.gh, now: () => released + GAP + 24 * H, scheduled: true };
+    w.must('fetch', '-q', 'origin');
+    expect(planDaily({ ...friday, git: w.git }).decision?.action).toBe('noop');
+    expect(planDaily({ ...friday, git })).toMatchObject({ decision: null, planned: { ok: false, code: 'FLOOR_UNKNOWN' } });
+    expect(stableReads).toBeGreaterThan(1);
   }, 60_000);
 
   // Value: protects=a bad commit that stable was rolled back from although its release was never created; fails_when=following the runbook leaves its tag looking like an unfinished cut,
@@ -263,7 +275,9 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.clock.now += H;
     const shim = path.join(w.root, 'shim'), calls = path.join(w.root, 'calls');
     fs.mkdirSync(shim);
-    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> ' + calls + '\n[ "$2" != view ]\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\necho "$*" >> ' + calls + '\n[ "$2" != view ] || exit 1\ncase "$*" in\n  *"--status in_progress"*) echo "7 stalled" ;;\n  "run list"*--status*) ;;\n  "run list"*) echo "9 completed" ;;\nesac\n', { mode: 0o755 });
+    // A stalled run started before many newer ones is still on step 1's list: runs that already finished cannot push it off.
+    expect(w.runbook('gh run list', shim)).toBe('7 stalled\n');
     w.runbook('gh release create', shim);
     expect(fs.readFileSync(calls, 'utf8')).toContain('release create v1.0.1 --verify-tag --prerelease');
     w.published.set('v1.0.1', w.clock.now);
@@ -355,7 +369,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
       expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
     }
@@ -363,10 +377,10 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(w.run({ ref: fix, securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: --security-approval needs --security');
     expect(w.run({ ref: fix, security: 'urgent', securityApproval: 'Garry approved v1.0.1' }).why).toStartWith('REFUSED_SECURITY: the reason names no');
     expect(w.stable()).toBe(w.base);
-    const approved = w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.1 (CVSS 9.8) on 2026-12-16:\n"ship it"' });
+    const approved = w.run({ ref: fix, security, securityApproval: 'Garry approved v1.0.1 on 2026-12-16:\n"ship it"' });
     expect(approved.cut, approved.why).toBe('v1.0.1');
     if (approved.planned.ok) expect(approved.planned.plan.floor.line).toStartWith('FLOOR: bypassed by the approved security exception (stable moved to v1.0.0');
-    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 (CVSS 9.8) on 2026-12-16: "ship it"');
+    expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 on 2026-12-16: "ship it"');
 
     const next = w.land('security');
     w.clock.now += HAND;

@@ -332,12 +332,14 @@ future holds from now, not from that date.
 job that pushes `stable` directly; that would take a branch ruleset limiting
 `stable` to the Actions bot. "Re-run jobs" on an old workflow run also uses the
 release tool as it was at that run's commit, with that commit's limits, for the
-30 days GitHub allows re-runs. Start a new run instead. And a cut someone runs
-on their own machine, outside the workflow's one-at-a-time queue, can stall
-between its last check and its push. If another cut releases and is rolled back
-during that stall, `stable` is back where the stalled cut last saw it, so its
-push still goes through. Cut through the workflow, and stop any such cut before
-a [rollback](#rolling-stable-back).
+30 days GitHub allows re-runs. Start a new run instead.
+
+A cut can also stall between its last check and its push. If another cut releases
+during that stall and is rolled back, `stable` is back where the stalled cut last
+saw it, so its push still goes through. The workflow runs one cut at a time, so
+this takes a cut on someone's own machine at the same time as another. Cut
+through the workflow, and stop every other cut before a
+[rollback](#rolling-stable-back).
 
 Any other breakage waits for the limits; an affected install can
 follow main meanwhile (`gstack-config set update_channel main`) and the next
@@ -375,7 +377,8 @@ gh workflow run weekly-release.yml -f ref=<full sha of the fix> -f security="GHS
 ```
 
 The approval must name the `v<VERSION>` being released and no other version, so
-one approval never covers a second release. A tag never changes, so when an
+one approval never covers a second release. Any other number with a dot in it, a
+CVSS score included, counts as another version. A tag never changes, so when an
 earlier attempt already pushed this version's tag, the approval must be the one
 that tag records; a tag with none needs a new release PR and an approval of that
 version, or the rest of the 24 hours. Without it the cut is `REFUSED_FLOOR` with the time it
@@ -532,11 +535,14 @@ tool never releases a withdrawn version again; the fix is always a new one.
 Neither limit holds the rollback itself: it moves `stable` back by hand, any
 time, right after a release included.
 
-1. Hold every cut, scheduled and hand-run, and cancel any run this lists:
+1. Hold every cut, scheduled and hand-run. Cancel each run this lists, and run it
+   again until it lists none:
 
    ```bash
    gh workflow disable weekly-release.yml
-   gh run list --workflow weekly-release.yml --limit 5 --json databaseId,status --jq '.[] | select(.status != "completed")'
+   for s in in_progress queued pending waiting requested; do
+     gh run list --workflow weekly-release.yml --all --status "$s" --limit 100 --json databaseId,event,status --jq '.[]'
+   done
    ```
 
    That list does not show a cut someone is running on their own machine. Stop

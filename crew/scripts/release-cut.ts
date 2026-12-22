@@ -280,7 +280,7 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const at = Number(created) * 1000;
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
-    if (/release not found|HTTP 404/i.test(view.stderr)) return { tag, at, published: false };
+    if (/release not found|HTTP 404/i.test(view.stderr) && !/HTTP (?!404)\d/i.test(view.stderr)) return { tag, at, published: false };
     return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
   const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
@@ -358,8 +358,8 @@ export function sanitizeReason(reason: string): string {
   return reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`/g, "'").replace(/\s+/g, ' ').trim().slice(0, 300).trim();
 }
 
-/** Each word that holds a version, without the punctuation around it: v1.2, 1.2.3 and v1.2.3-rc.1 are versions, 9.8 is not. */
-const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /v\d+\.\d|\d\.\d+\.\d/i.test(w)).map(w => w.replace(/^["'([*]+|["')\].,;:!?*]+$/g, '')))];
+/** Each word that holds a dotted number, without the punctuation around it. A score such as 9.8 counts, because 1.2 can be a version. */
+const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /\d\.\d/.test(w)).map(w => w.replace(/^["'([*]+|["')\].,;:!?*]+$/g, '')))];
 
 /**
  * Ties a security reason to the commits in (from, to]. The reason must name a
@@ -688,7 +688,7 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!verified.ok) return { ok: false, code: 'REFUSED_SECURITY', message: verified.why };
     if ((o.securityApproval ?? '').length > 300) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval is over 300 characters, so the tag could not record all of it; shorten it' };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
-    if (approval !== undefined && versionsNamed(approval).join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
+    if (approval !== undefined && versionsNamed(approval).join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release (leave out any other number with a dot, such as a CVSS score)' };
     if (approval !== undefined && tagExists === 'same' && recorded?.approval !== approval) return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records ' + (recorded?.approval ? 'the approval "' + recorded.approval + '"; run it again with that same approval' : 'no approval, and a tag never changes; stamp and land a new release PR and have that version approved, or wait out the one-a-day gap and run it without an approval') };
     exception = { kind: 'security', reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
@@ -820,10 +820,11 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
   const effectiveFragDir = fragResolved.ok && fragResolved.dir ? fragResolved.dir : o.fragmentsDir;
   const moved = prev ? stableMovedAt(git, gh, repo, prev) : null;
   const past = releasesPastStable(git, gh, repo, prev);
+  const moving = Boolean(planned.plan) && planned.plan!.prevStable !== prev;
   const mixed = past.ok && planned.ok && Boolean(prev) && wasReleased(past.releases, planned.plan.sha);
-  if (!sha || !main.ok || !past.ok || mixed || (moved && moved.at === null)) {
+  if (!sha || !main.ok || !past.ok || moving || mixed || (moved && moved.at === null)) {
     const waiting = main.ok ? importantChanges(git, prev, main.out, effectiveFragDir) : [];
-    const why = moved && moved.at === null ? moved.why : !past.ok ? past.why : mixed ? MIXED_READ : 'origin/main does not resolve';
+    const why = moved && moved.at === null ? moved.why : !past.ok ? past.why : mixed ? MIXED_READ : moving ? 'stable read differently the second time' : 'origin/main does not resolve';
     const held: PlanResult = planned.ok ? { ok: false, code: 'FLOOR_UNKNOWN', message: why + '; the daily check cannot pick a trigger, so nothing is cut', next: 'none until the next daily run can date stable', plan: planned.plan } : planned;
     return { planned: held, decision: null, lines: waiting.length ? ['IMPORTANT_UNGATED: ' + waiting.map(c => c.kind + ' in ' + (c.pr ? '#' + c.pr : c.commit.slice(0, 12))).join(', ') + ' is on main but no cut can run (below)'] : [], important: [] };
   }
