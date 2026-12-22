@@ -913,6 +913,7 @@ export interface ManifestStartMeta {
   out?: string; pass?: string; next?: string; ledger?: string; diff_base?: string;
   voices_only?: boolean; log_starts?: Record<string, unknown>;
   plan_lines?: string[];
+  earlier_open?: unknown[];
   readers?: ManifestReaderMeta[];
   sweeps?: Record<string, { start?: unknown; end?: unknown; history?: unknown[] }>;
 }
@@ -966,11 +967,15 @@ export function isGateClassManifest(meta: ManifestStartMeta | null | undefined):
   return Boolean(meta && Array.isArray(meta.plan_lines) && meta.plan_lines.some(l => l.startsWith('REVIEW_CLASS: gate ')));
 }
 
-/** True ONLY when a manifest is a genuine non-round targeted pass (next='targeted', non-voices_only, every reader is role='targeted' in stage='voices' with no custom prompt_file). */
+/**
+ * True ONLY when a manifest is a genuine non-round pass (next='targeted', non-voices_only, stage='voices', no custom prompt_file): every
+ * reader is role='targeted', or its one native reader answers the earlier findings the plan handed it (lib/review-finding-closure.ts).
+ */
 export function isGenuineTargetedManifest(meta: ManifestStartMeta | null | undefined): boolean {
   if (!meta || meta.next !== 'targeted' || meta.voices_only) return false;
   if (!Array.isArray(meta.readers) || meta.readers.length === 0) return false;
-  return meta.readers.every(r => r.role === 'targeted' && r.stage === 'voices' && !r.prompt_file);
+  const answersEarlier = meta.readers.length === 1 && Array.isArray(meta.earlier_open) && meta.earlier_open.length > 0;
+  return meta.readers.every(r => (r.role === 'targeted' || (answersEarlier && r.role === 'adversarial-native')) && r.stage === 'voices' && !r.prompt_file);
 }
 
 /** True only for a historical false self-deadlock cap-refusal written before Step 11 could continue on a clean Step 9 manifest. */

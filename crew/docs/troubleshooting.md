@@ -4425,9 +4425,18 @@ also trigger `RECEIPT_BLOCKER_OPEN` on `gstack-ship-receipt write` and on
 (manifest-bearing receipts emit `RECEIPT_INVALID: review_loop: …` with exit 1).
 Gate findings keep their own path (an `open` gate finding makes the
 PR a draft) and are not counted here.
+It also refuses when any earlier review of this branch, in this run or an older
+one, left a blocking finding open that no later review has answered by id. The
+line names each id.
 
-**Fix.** While below the two-round cap, fix the finding, commit, and run
-/gstack-ship again on the new head so its Step 9 row records it `fixed`. Once
+**Fix.** For a finding an earlier review left open, run `gstack-review-plan` and
+follow its `NEXT:`: the reviewers' briefs list each id, and `NEXT: targeted` sends
+one reader for the ids alone. Log each one the reader found closed in that review's
+row with `"status":"verified_closed"` and its `evidence`
+([what closes a finding](../../docs/review-policy.md#what-closes-a-finding)).
+
+For a finding this run left open while below the two-round cap, fix it, commit, and
+run /gstack-ship again on the new head, whose review answers it by id. Once
 two rounds are already recorded, editing invalidates clean credit without
 resetting round counts and dispatch stops with `PR_ROUND_CAP`, so unresolved
 blockers must be dispositioned or parked. If an ordinary (non-gate) blocker should ship unfixed, record a ruled note

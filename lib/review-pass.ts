@@ -16,7 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AgentModelError, resolveAgentModel } from './agent-model';
 import { newestModel } from './model-families';
-import { BriefError, briefFile, checkoutRoot, checkoutTree, promptHash, renderBrief, sliceDiff, sliceNote, withWorkspace, type BriefRole, type SectionTexts, type Slots } from './review-brief';
+import { BriefError, briefFile, checkoutRoot, checkoutTree, earlierOpenText, promptHash, renderBrief, sliceDiff, sliceNote, withWorkspace, type BriefRole, type EarlierOpenFinding, type SectionTexts, type Slots } from './review-brief';
 import { REVIEW_DIFF_MAX_BYTES, disclosureDigest } from './review-exclude';
 import { appendEvent, canonicalPath, readerKey } from './review-ledger';
 import { policySelection, selectFor } from './review-selection';
@@ -70,6 +70,8 @@ export interface Manifest {
   citation?: CitationProof;
   version: 1; pass: string; out: string; ledger: string; merged: string; base: string; diff_base: string;
   stack: string; test_fw: string; learnings: string | null; checklist_root: string;
+  /** Blocking findings earlier reviews of the branch left open and nothing has closed; every brief asks about them. */
+  earlier_open?: EarlierOpenFinding[];
   next: string; plan_lines: string[]; readers: PassReader[]; before?: { tokens: number; credits: number };
   /** Step 11's own reading at its first dispatch, so its note never counts the pass's readers again. */
   before_voices?: { tokens: number; credits: number };
@@ -176,7 +178,7 @@ export function assertPassLedgerDir(out: string, ledger: string): void {
 /** The manifest for one pass from the plan's dispatches. A fix-check reader needs decision 3.5's files. `voices` keeps only Step 11's readers. */
 export function buildManifest(o: {
   pass: string; out: string; ledger: string; base: string; diffBase: string; root: string; checklistRoot: string;
-  dispatches: Array<Dispatch & { excerpt?: string[] }>; next: string; planLines: string[]; learnings?: string | null; extras?: Extra[];
+  dispatches: Array<Dispatch & { excerpt?: string[] }>; next: string; planLines: string[]; learnings?: string | null; earlierOpen?: EarlierOpenFinding[]; extras?: Extra[];
   targetedClasses?: readonly string[]; mergeBase?: string; baseSha?: string; rangeBase?: string; voiceBase?: string; outsideVoiceBase?: string; fixCheck?: FixCheckFiles; reviewExclude?: Record<string, unknown>; disclosure?: string; readers?: EffectiveReaders; voices?: boolean; outsideDocsOnly?: boolean; narrowRecheck?: boolean;
 }): Manifest {
   assertPassLedgerDir(o.out, o.ledger);
@@ -218,7 +220,7 @@ export function buildManifest(o: {
   const out = path.resolve(o.out);
   return {
     version: 1, pass: o.pass, out, ledger: path.resolve(o.ledger), merged: path.join(out, 'merged.jsonl'), base: o.base, diff_base: o.diffBase,
-    stack: detectStack(o.root), test_fw: detectTestFw(o.root), learnings: o.learnings ?? null, checklist_root: o.checklistRoot,
+    stack: detectStack(o.root), test_fw: detectTestFw(o.root), learnings: o.learnings ?? null, checklist_root: o.checklistRoot, ...(o.earlierOpen?.length ? { earlier_open: o.earlierOpen } : {}),
     next: o.next, plan_lines: o.planLines, readers, ...(o.voices ? { voices_only: true as const } : {}), ...(o.narrowRecheck ? { narrow_recheck: true as const } : {}), ...(o.rangeBase ? { range_base: o.rangeBase } : {}), ...(o.mergeBase ? { merge_base: o.mergeBase } : {}), ...(o.baseSha ? { base_sha: o.baseSha } : {}), ...(o.reviewExclude ? { review_exclude: o.reviewExclude } : {}), ...(o.disclosure ? { disclosure: o.disclosure } : {}), ...(o.readers ? { fetch_policy: o.readers } : {}),
     ...(o.fixCheck ? { fix_check: Object.fromEntries(Object.entries(o.fixCheck).filter(([, v]) => v).map(([k, v]) => [k, path.resolve(v as string)])) as unknown as FixCheckFiles } : {}),
   };
@@ -318,7 +320,7 @@ function renderOneReader(m: Manifest, r: PassReader, stage: Stage, t: SectionTex
     }
     const role = r.role!;
     const lightReliability = r.brief_profile === 'light-reliability';
-    const slots: Slots = { name: r.name, diff_base: r.diff_base ?? m.diff_base, exclude: r.exclude, stack: m.stack, test_fw: m.test_fw, learnings: m.learnings ?? undefined,
+    const slots: Slots = { name: r.name, diff_base: r.diff_base ?? m.diff_base, exclude: r.exclude, stack: m.stack, test_fw: m.test_fw, learnings: m.learnings ?? undefined, ...(m.earlier_open?.length ? { earlier_open: earlierOpenText(m.earlier_open) } : {}),
       checklists: r.checklists?.map(n => checklistFile(m.checklist_root, n, { lightReliability })).join(','),
       ...(lightReliability ? { light_reliability: '1' } : {}),
       policy_exclude: r.policy_exclude, ...(m.disclosure ? { disclosure: m.disclosure, keep: r.keep?.map(shellQuote).join(' ') } : {}),

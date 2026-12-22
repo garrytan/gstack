@@ -28,6 +28,7 @@ import { isPersistedRollbackActive, validatePersistedConvergenceState } from './
 import { activeRejectedShipHolds, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isTransientRefusalReason, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from './review-convergence-voices';
+import { blockingFindingsWithoutProof, type UnprovenFinding } from './review-finding-closure';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -4152,6 +4153,27 @@ export function recordBranchReceiptRounds(
   } catch (e: unknown) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
 }
 
+/** The blocking findings earlier reviews of this branch left open that nothing has closed at `head`; the briefs, gstack-review-plan and every ship check read this one answer. */
+export function unprovenFindingsAt(
+  cwd: string, env: Env, summary: BranchRoundSummary,
+  opts: { head: string; tree?: string; base?: string },
+): UnprovenFinding[] {
+  const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
+  const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
+  const canReadApprovals = hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env);
+  let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
+  return blockingFindingsWithoutProof(cwd, env, {
+    reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
+    head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+    isRuled: (finding, gate) => canReadApprovals && isFindingClosed(cwd, head, finding,
+      ruled ??= readRuledNotes(cwd, env, summary.branch), gated ??= readGateDispositions(cwd, env, summary.branch), gate ? new Set([finding]) : undefined),
+  });
+}
+
+export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
+  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a review must record each id with status verified_closed and the evidence it checked, or its owner must rule on it (docs/review-policy.md#what-closes-a-finding)`;
+}
+
 export type CapStopCheck =
   | { blocked: false }
   | { blocked: true; reason: string; blockers: string[]; head: string; tree: string; evidence_paths: string[] };
@@ -4320,6 +4342,13 @@ export function unresolvedCapStopAt(
           blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
         };
       }
+    }
+    const unproven = unprovenFindingsAt(cwd, env, summary, { head, tree, base: opts.base });
+    if (unproven.length > 0) {
+      return {
+        blocked: true, reason: unprovenFindingsReason(unproven, head),
+        blockers: unproven.map(f => f.finding), head, tree, evidence_paths: summary.preserved_evidence,
+      };
     }
   }
 

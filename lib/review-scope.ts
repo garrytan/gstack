@@ -331,7 +331,7 @@ function rowDispatches(row: Record<string, any>): Array<{ role: string; bytes: n
 
 /** Row actions that record what happened to a finding. */
 const DISPOSITIONS = ['fixed', 'auto-fixed', 'deferred', 'noted', 'skipped', 'kept', 'restored', 'open'];
-function rowGateDisposed(row: Record<string, any>, f: Record<string, any>): boolean {
+export function rowGateDisposed(row: Record<string, any>, f: Record<string, any>): boolean {
   if (!Array.isArray(row.gate_dispositions) || typeof f.disposition !== 'string' || !f.disposition) return false;
   return row.gate_dispositions.includes(f.disposition) && (f.action === 'kept' || f.action === 'restored');
 }
@@ -708,7 +708,7 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const reopenedPreviouslyClosed = Boolean(hasConcreteId && prior?.disposed && prior.action !== 'open' && entryBlocks && isOpenNow && !hydratedInitialOpen);
       const reopenedNow = (entryBlocks && !verifiedGateClosed && csReopened) || reopenedPreviouslyClosed;
       const openForSummary = isOpenNow && !hydratedInitialOpen && (reopenedNow || cs.hasGate || hasAnyStateToken);
-      const closedWithoutAction = Boolean(hydratedFile && !hasActionToken && hasAnyStateToken && cs.isClosed);
+      const closedWithoutAction = Boolean((hydratedFile || statusTok === 'verified_closed') && !hasActionToken && hasAnyStateToken && cs.isClosed);
       const disposedNow = verifiedGateClosed || ((hasActionToken || closedWithoutAction) && !((actTok === 'fixed' || actTok === 'auto-fixed') && isOpenNow) && !(cs.hasGate && isOpenNow));
       const undisposedAnonAfterClosed = Boolean(!hasConcreteId && prior?.disposed && !disposedNow && entryBlocks);
       const unrecordedOpen = !disposedNow && (openForSummary || reopenedNow || undisposedAnonAfterClosed);
