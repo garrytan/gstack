@@ -352,6 +352,30 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     }, 180_000);
   }
 
+  test('an interrupted review whose folder is gone never blocks the next full review, and one whose folder is still there does', () => {
+    for (const bound of [false, true]) {
+      const b = branch(), run = path.join(b.root, 'run'), out = path.join(run, 'p1');
+      const pass = (dir: string) => b.bin('gstack-review-dispatch', 'pass', '--base', 'main', '--out', path.join(b.root, dir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0');
+      b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
+      const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!, mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf);
+      if (bound) b.ok('gstack-review-dispatch', 'mark', '--manifest', mf, '--log-start', 'pass:review', '--token', token);
+      else expect(pass('blocked').err).toContain('AMBIGUOUS_REVIEW_START');
+      const first = m.readers.filter(r => r.file)[0]!, reply = path.join(b.root, 'reply.txt');
+      const who = ['--ledger', m.ledger, '--role', first.role ?? 'specialist', ...(first.name ? ['--name', first.name] : [])];
+      const { blocking: _b, action: _a, ...found } = critical;
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n\n${JSON.stringify(found)}\nRecommendation: hold because a private field is disclosed\n`);
+      b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', first.file!);
+      b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', m.merged, '--manifest', mf);
+      fs.rmSync(run, { recursive: true });
+      const next = pass('again');
+      expect(next.status, next.err).toBe(0);
+      expect(next.out).toContain('NEXT: full');
+      expect(next.out).toContain(`EARLIER_OPEN: ${PRIVACY}`);
+      b.ok('gstack-review-log', '--start', 'review');
+      expect(pass('third').err).toContain('AMBIGUOUS_REVIEW_START');
+    }
+  }, 180_000);
+
   test('the next review pass puts the open finding in its readers\' briefs', () => {
     const b = branch();
     b.review([critical]);

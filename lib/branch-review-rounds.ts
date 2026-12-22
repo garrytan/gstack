@@ -1963,8 +1963,8 @@ export function readBranchRoundSummary(
     return true;
   };
   const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, [
-    ...ledger.rounds.filter(r => isAuthoritativeForChannel(r, env)).map(r => r.out),
-    ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)).map(v => v.out),
+    ...ledger.rounds.filter(r => isAuthoritativeForChannel(r, env)),
+    ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)),
   ], { isStaleZeroReaderStart });
   const rejected_ship_holds = readActiveRejectedShipHolds(cwd, env, rev.branch);
   const evidenceRev: ExactRevision = targetHead === rev.head

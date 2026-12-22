@@ -1106,11 +1106,22 @@ function manifestLogStartTokens(manifestFile?: string): string[] {
   } catch { return []; }
 }
 
+/** The pass a start belongs to, the last one recorded before it on its commit, lost its run folder: nothing can still be running there. */
+function runFolderGone(passes: readonly RecordedPass[], head: string | undefined, startedAt: string | undefined): boolean {
+  const at = Date.parse(startedAt ?? '');
+  const own = passes.filter(p => p.out && p.head.toLowerCase() === head && Date.parse(p.started_at) <= at)
+    .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at)).at(-1);
+  if (!own?.out) return false;
+  try { fs.lstatSync(own.out); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT'; }
+}
+
+export interface RecordedPass { out?: string; head: string; started_at: string }
+
 export function readUnconsumedStarts(
   cwd: string,
   env: Env,
   rev: { branch: string; slug: string; head?: string; tree?: string; wtree?: string; dirty?: boolean },
-  recordedOuts: readonly (string | undefined)[],
+  passes: readonly RecordedPass[],
   opts?: {
     isStaleZeroReaderStart?: (start: { token: string; skill: string; head: string; tree: string; wtree: string; started_at: string }) => boolean;
   },
@@ -1118,7 +1129,7 @@ export function readUnconsumedStarts(
   const startsDir = path.join(resolveStateRoot(env), 'projects', rev.slug, '.review-starts');
   if (!fs.existsSync(startsDir)) return [];
   const boundTokens = new Set<string>();
-  for (const out of recordedOuts) {
+  for (const { out } of passes) {
     if (!out) continue;
     for (const tok of manifestLogStartTokens(path.join(out, 'pass-manifest.json'))) boundTokens.add(tok);
   }
@@ -1146,6 +1157,7 @@ export function readUnconsumedStarts(
       const parsedWtree = typeof parsed.wtree === 'string' && SHA40_RE.test(parsed.wtree.trim()) ? parsed.wtree.trim().toLowerCase() : undefined;
       const startedAt = typeof parsed.started_at === 'string' && parsed.started_at.trim() ? parsed.started_at.trim() : undefined;
       const isSymlink = (() => { try { return fs.lstatSync(full).isSymbolicLink(); } catch { return true; } })();
+      if (suffix === '.json' && !isSymlink && runFolderGone(passes, parsedHead, startedAt)) continue;
       if (
         suffix === '.json'
         && !isSymlink
