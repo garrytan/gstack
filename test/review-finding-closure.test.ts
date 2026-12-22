@@ -482,10 +482,11 @@ onPosix('a finding that a review or its owner answers still ships', () => {
       expect(refused.err).toContain(PRIVACY);
       for (const accepted of ['"fixed"', '"deferred"', '"accepted"', '"partially_accepted"', '"rejected"', '"open"']) expect(refused.err).toContain(accepted);
     }
+    saveReaderAnswers(b, [PRIVACY]);
     expect(finish('fixed').status).toBe(0);
     expectShips(b);
     const log = fs.readdirSync(path.join(b.root, 's'), { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('reviews.jsonl')).map(f => path.join(b.root, 's', f))[0]!;
-    fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replaceAll('"disposition":"fixed"', '"disposition":"closed"'));
+    fs.writeFileSync(log, fs.readFileSync(log, 'utf8').split('\n').filter(l => !l.includes('"skill":"reader-answer"')).join('\n').replaceAll('"disposition":"fixed"', '"disposition":"closed"'));
     expectRefused(b, PRIVACY);
     b.commit('src/app.ts', b.app('fixed'));
     b.newRun();
@@ -599,6 +600,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     const b = branch();
     b.review([critical]);
     const answer = b.closed(critical), noted = note('src/other.ts:1:maintainability', 'INFORMATIONAL');
+    saveReaderAnswers(b, [PRIVACY]);
     const statusOf = (o: Finding, findings: Finding[]) => {
       const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
       const logged = b.bin('gstack-review-log', '--finish', token, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, informational: 1, completed: true, converged: true, ...o, findings }));

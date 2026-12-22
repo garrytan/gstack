@@ -276,7 +276,7 @@ export class ReviewLogError extends Error {
 }
 
 /** "closed" does not say how a finding was settled, and a finding that was only ruled out of scope would leave the open list with it. */
-function validateFindingDispositions(findings: unknown): void {
+export function validateFindingDispositions(findings: unknown): void {
   if (!Array.isArray(findings)) return;
   const bad = findings.find(f => record(f) && typeof f.disposition === 'string' && f.disposition.trim().toLowerCase() === 'closed') as { fingerprint?: unknown; ledger_id?: unknown } | undefined;
   if (!bad) return;

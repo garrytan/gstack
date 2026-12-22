@@ -450,7 +450,7 @@ fi
 # validation failure reaches stderr as its own line (never folded into
 # "invalid JSON"), and exits 1 with nothing written.
 STAMPED=$(printf '%s' "$INPUT" | GSTACK_REVIEW_TOKEN="$TOKEN" GSTACK_REVIEW_FINDINGS="$FINDINGS" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "
-const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTACK_REVIEW_LIB);
+const { bindReview, isCrossChannelReviewToken, validateFindingDispositions } = await import(process.env.GSTACK_REVIEW_LIB);
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
@@ -460,6 +460,7 @@ if (rec.via === 'ship' && /verified_closed/i.test(claims)) {
   const lib = name => import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts\$/, name + '.ts'));
   const { unprovenClaims } = await lib('branch-review-rounds');
   const findings = process.env.GSTACK_REVIEW_FINDINGS ? claims.split('\\n').flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } }) : rec.findings;
+  try { validateFindingDispositions(findings); } catch (e) { console.error(e.message); process.exit(1); }
   const unproven = unprovenClaims(process.cwd(), process.env, findings);
   if (unproven) { console.error((await lib('result-codes')).resultLine('review-log', 'REVIEW_ANSWER_UNPROVEN', unproven)); process.exit(1); }
 }
