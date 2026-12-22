@@ -408,6 +408,7 @@ gstack_result_anchor() {
     APPROVAL_RECORD_NO_BRANCH) printf '%s' 'approval-record-no-branch' ;;
     APPROVAL_RECORD_UNAVAILABLE) printf '%s' 'approval-record-unavailable' ;;
     APPROVAL_RECORD_WRITE_FAILED) printf '%s' 'approval-record-write-failed' ;;
+    READ_ONLY_APPROVAL_MISSING) printf '%s' 'read-only-approval-missing' ;;
     APPROVAL_IMPORT_UNANSWERED) printf '%s' 'approval-import-unanswered' ;;
     CAPTAIN_BRIEF_INCOMPLETE) printf '%s' 'captain-brief-incomplete' ;;
     CAPTAIN_BRIEF_WILL_REOPEN) printf '%s' 'captain-brief-will-reopen' ;;
@@ -921,6 +922,7 @@ gstack_result_doc() {
     APPROVAL_RECORD_NO_BRANCH) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_UNAVAILABLE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_RECORD_WRITE_FAILED) printf '%s' 'crew/docs/troubleshooting.md' ;;
+    READ_ONLY_APPROVAL_MISSING) printf '%s' 'crew/docs/troubleshooting.md' ;;
     APPROVAL_IMPORT_UNANSWERED) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CAPTAIN_BRIEF_INCOMPLETE) printf '%s' 'crew/docs/troubleshooting.md' ;;
     CAPTAIN_BRIEF_WILL_REOPEN) printf '%s' 'crew/docs/troubleshooting.md' ;;
