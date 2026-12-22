@@ -74,7 +74,7 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
     { event: 'rendered', reader, role: reader, name: null, file: prompt, sha256: promptHash(brief), bytes: brief.length, pass, stage: 'voices', workdir: fs.realpathSync(o.work), tree: boundTree, verdict: 1, at },
     { event: 'sent', reader, sha256: promptHash(brief), rendered: promptHash(brief), match: true, at },
     { event: 'output', reader, sha256: promptHash(reply), file: output, merged, ids: found.map(m => m.id), review: true, tree: boundTree, reported_tree: boundTree, tree_ok: true, verdict: { state: 'valid', parsed: found.length, declared: found.length, agrees: true }, at },
-    { event: 'judge', ok: true, judged, judged_sha256: sha256(judgedText), merged, merged_ids: found.map(m => m.id), dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0, at },
+    { event: 'judge', ok: true, judged, judged_sha256: promptHash(judgedText), merged, merged_ids: found.map(m => m.id), dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0, at },
   ].map(e => JSON.stringify(e) + '\n').join(''));
   file('pass-manifest.json', JSON.stringify({
     version: 1, pass, out, ledger, merged, base, diff_base: mergeBase, next: 'full', plan_lines: [], merge_base: mergeBase, bound_head: head, bound_tree: tree,
