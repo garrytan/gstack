@@ -77,7 +77,8 @@ export function repoKey(fx: TrainFixture): string {
 
 /** The PR body /ship leaves behind: the receipt block first (lib/ship-receipt.ts), bound to `head`, then prose. */
 export function shippedBody(pr: string, head: string, extra: Partial<ShipReceipt> = {}): string {
-  return renderReceiptBlock(orderReceipt({ schema_version: 1, pr: Number(pr), head, base: 'main', queue_mode: 'stamp-at-merge', ...extra })) + `\n## What changed\n\n#${pr} change\n`;
+  return renderReceiptBlock(orderReceipt({ schema_version: 1, pr: Number(pr), head, base: 'main', queue_mode: 'stamp-at-merge',
+    review_loop: { passes: 1, blocking_found: 0, deferred: 0, scope: 'frozen', ledgers_read: 1 }, ...extra })) + `\n## What changed\n\n#${pr} change\n`;
 }
 
 /** Set a shimmed PR's body (`shippedBody` for a receipt bound to another head, '' for none). */

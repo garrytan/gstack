@@ -7,7 +7,7 @@ it. Content changes during or after verification restart at
 stage 1 and complete all five stages before Step 17. Content-preserving commits keep evidence valid.
 
 **One call for stages 1–4:** `~/.claude/skills/gstack/bin/gstack-ship-release finish --base <base> --review-run .gstack/tmp/<SESSION_ID> --reviewed-tree <tree> --reviewed-base <mb> --docs-post <audit-id>-post.json --lane <label>=<Step 5 command>... [--build <cmd>]... --trailer '<trailer>' [--plan "<Plan line>"] [--host <platform>]`
-also makes Step 15's item-3 commit and runs the pregate (omit `--review-run`, here and in Step 17, when the plan had no `DISPATCH:` line; `--docs-rechecked`,
+also makes Step 15's item-3 commit and runs the pregate (`--docs-rechecked`,
 `--no-lanes-approved` record stage 2.2 and Step 5's approval).
 
 ### 1. Finish writers and prepare outputs

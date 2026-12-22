@@ -72,7 +72,7 @@ import {
 import { checkDocsCaps, docsCapLine, docsExceptionLine, parseReceiptDocs } from '../lib/ship-receipt-docs';
 import { absorbedByBase, comparePath, contextPacket, PACKET_SECTION_CAP, readScopedReview, touchedPaths } from '../lib/ship-patch';
 import { planRecheck, recheckPacket } from '../crew/lib/ship-recheck';
-import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptEvidenceProblem, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
+import { baseMovedSince, carryExcludeBinds, deeper, depthBelow, exceptionProblems, hasDocsClaimSince, parseReviewTargeted, plainDocsSince, platformReceiptDepth, ruledEditsSince, receiptReviewers, receiptExclude, receiptExcludeFallback, receiptReviewAtHead, receiptTargetedAtHead, targetedClassesSince, writeExcludeBinds } from '../lib/ship-receipt-depth';
 import { builtVerifiedAfterReviewHint } from '../lib/review-built';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
 import { checkReceiptProse, proseLine } from '../lib/ship-receipt-prose';
@@ -768,7 +768,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
       }
     }
     const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined)
-      ?? recordedReviewProblem(repoRoot, base, { platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { reviewLoop = withRunVoices(parseReviewLoop(s)); } });
+      ?? recordedReviewProblem(repoRoot, base, { platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; reviewLoop = reviewLoop ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ledgers_read: recorded.ledgers_read } : withRunVoices(recorded); } });
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
       return EXIT.refused;
@@ -2580,7 +2580,9 @@ function cmdVerify(rest: string[], json: boolean): number {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.tool_channel', message: 'receipt was written by an experimental lab session and is not authoritative in stable mode' });
   }
   const reviewProblem = receiptReviewProblem(receiptObj, rootDir ?? process.cwd(), undefined, (root, baseName, baseRef, commit) => productPatchAgainstBase(root, productRules(root, baseName, []), baseRef, commit));
-  const evidenceProblem = reviewProblem ?? (ex.errors.length ? undefined : receiptEvidenceProblem(git(['rev-parse', '--show-toplevel'], rootDir) ?? process.cwd(), String(receiptObj.base), ex.receipt, liveHead ?? String(receiptObj.head)));
+  const reviewers = reviewProblem || ex.errors.length ? {} : receiptReviewers(git(['rev-parse', '--show-toplevel'], rootDir) ?? process.cwd(), String(receiptObj.base), ex.receipt, liveHead ?? String(receiptObj.head));
+  if (reviewers.note) process.stderr.write(reviewers.note + '\n');
+  const evidenceProblem = reviewProblem ?? reviewers.problem;
   if (evidenceProblem && !ex.errors.some(e => e.path === 'ship-receipt.review_loop')) {
     ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: evidenceProblem });
   }

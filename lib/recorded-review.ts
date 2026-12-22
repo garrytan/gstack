@@ -7,10 +7,11 @@ import * as path from 'node:path';
 import { branchRoundsPath, readBranchRoundLedger } from './branch-review-rounds';
 import { isAuthoritativeForChannel, isLabSession, stampToolProvenance } from './lab-provenance';
 import { ambiguous, checkReviewSummary, git, missing, parseBaseArgs, readReviewRows, resolveDefaultBase, resolveValidatedBase } from './review-eligibility';
+import { readLedger } from './review-ledger';
 import { rowTime } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
 import { isWorkdirClean } from './review-stages-validate';
-import { needsNoReader, platformReceiptDepth, receiptReviewAtHead } from './ship-receipt-depth';
+import { needsNoReader, platformReceiptDepth, receiptReviewAtHead, REVIEWERS_NOT_REQUIRED } from './ship-receipt-depth';
 import { BIN_DIR } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
 
@@ -24,7 +25,18 @@ function hasLedgersInDir(dir: string): boolean {
 
 interface RecordedRun { dir: string; since: string }
 
-/** The newest review run gstack-review-dispatch recorded for this branch, found without the caller naming it. */
+/** Whether any reviewer of the run in `dir` returned something. A run whose files are gone counts: what it found can no longer be ruled out. */
+function reviewersReturned(dir: string): boolean {
+  try {
+    const ledgers = (fs.readdirSync(dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl');
+    return !ledgers.length || ledgers.some(p => readLedger(path.join(dir, p)).some(e => e.event !== 'rendered' && e.event !== 'sent'));
+  } catch { return true; }
+}
+
+/**
+ * The newest review run gstack-review-dispatch recorded for this branch, found without the caller naming it. A run started and
+ * dropped before any reviewer answered says nothing about the code, so it never makes an earlier finished review run again.
+ */
 function recordedReviewRun(root: string, env = process.env): RecordedRun | undefined {
   const loc = branchRoundsPath(root, env);
   const ledger = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
@@ -34,7 +46,8 @@ function recordedReviewRun(root: string, env = process.env): RecordedRun | undef
     ...ledger.rounds.filter(r => r.source === 'dispatch').flatMap(r => at(r, !r.voices_only)),
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
   ].sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
-  const latest = all.findLast(r => r.review) ?? all.at(-1);
+  const reviews = all.filter(r => r.review);
+  const latest = reviews.findLast(r => reviewersReturned(r.dir)) ?? reviews.at(-1) ?? all.at(-1);
   return latest && { dir: latest.dir, since: all.find(r => r.dir === latest.dir)!.at };
 }
 
@@ -61,8 +74,8 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
 /**
  * Why this branch's own records do not clear shipping; undefined when they do. A reviewer run counts only through the ledgers
  * gstack-review-dispatch wrote, read back at HEAD's tree: a review-log row or a count someone passes in is a claim, not a run.
- * With no recorded run, only the two cases where the review plan runs no reader pass: a docs diff, and a platform review that
- * GitHub shows at HEAD. `checkedRun` names a run directory whose ledgers the caller already read; `onSummary` gets the summary.
+ * With no recorded run, only the two cases where the review plan runs no reader clear: a docs diff, printed as not required and
+ * never as passed, and a platform review that GitHub shows at HEAD. `checkedRun` names a run directory whose ledgers the caller already read; `onSummary` gets the summary.
  */
 export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; checkedRun?: string; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
   let recorded: RecordedRun | undefined;
@@ -78,15 +91,20 @@ export function recordedReviewProblem(root: string, base: string, o: { since?: s
     return;
   }
   const latest = readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review').sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
-  if (!latest) return `${missing}: no review is recorded for this branch; run the review step, then retry`;
-  const since = o.since && rowTime(latest) >= Date.parse(o.since) ? o.since : new Date(rowTime(latest)).toISOString();
-  const problem = checkReviewSummary(root, ['--since', since, '--no-ledger', ...args], undefined, o.onSummary);
-  if (problem || o.platform) return problem;
   const head = git(root, ['rev-parse', 'HEAD']);
-  const covered = rowCoversHead(root, base, head, latest);
-  if (covered && needsNoReader(root, base, head)) return;
-  if (covered && latest.depth === 'platform' && platformReceiptDepth(root, base, receiptReviewAtHead(root, base, BIN_DIR, head).depth, head, undefined, undefined, String(latest.commit_full)).ok) return;
-  return `${missing}: the review log has a review, but no reviewer run is recorded for it; run the reviewers with gstack-review-dispatch, then log the pass`;
+  const notRequired = needsNoReader(root, base, head);
+  if (!latest && !notRequired) return `${missing}: no review is recorded for this branch; run the review step, then retry`;
+  if (latest) {
+    const since = o.since && rowTime(latest) >= Date.parse(o.since) ? o.since : new Date(rowTime(latest)).toISOString();
+    const problem = checkReviewSummary(root, ['--since', since, '--no-ledger', ...args], undefined, o.onSummary);
+    if (problem || o.platform) return problem;
+  }
+  if (notRequired) {
+    process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
+    return;
+  }
+  if (latest!.depth === 'platform' && rowCoversHead(root, base, head, latest!) && platformReceiptDepth(root, base, receiptReviewAtHead(root, base, BIN_DIR, head).depth, head, undefined, undefined, String(latest!.commit_full)).ok) return;
+  return `${missing}: the review log has a review, but no reviewer run is recorded for it. Record replies you already have with gstack-review-dispatch (pass, then sent and collect for each); run a reviewer only when there is no reply for this code`;
 }
 
 interface FinishReviewContext {
@@ -126,7 +144,7 @@ export function saveFinishReviewContext(root: string, argv: readonly string[]): 
   const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
-  const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
+  const run = [flag('--review-run'), phaseRun].find(dir => dir && hasLedgersInDir(dir));
   const since = flag('--review-since') ?? active?.started_at ?? recordedSince(root, run);
   if (!since && !run) return;
   const file = finishContextFile(root);
@@ -159,7 +177,7 @@ export function releaseReviewProblem(root: string, argv: readonly string[], allo
   const active = record.kind === 'record' && record.record.state === 'open' ? record.record : undefined;
   const phase = process.env.GSTACK_SHIP_PHASE_LOG;
   const phaseRun = phase ? path.resolve(path.dirname(phase), '../..') : undefined;
-  const run = flag('--review-run') ?? (phaseRun && hasLedgersInDir(phaseRun) ? phaseRun : undefined);
+  const run = [flag('--review-run'), phaseRun].find(dir => dir && hasLedgersInDir(dir));
   const head = git(root, ['rev-parse', 'HEAD']);
   const headTree = git(root, ['rev-parse', '--verify', 'HEAD^{tree}']);
   const saved = readFinishReviewContext(root, process.env, head, headTree);

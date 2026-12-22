@@ -22,8 +22,10 @@ export interface RecordedReviewOptions {
   /** The tree the reviewer read; HEAD's by default. */
   tree?: string;
   base?: string;
-  /** Merged into the review-log row. */
-  row?: Record<string, unknown>;
+  /** Merged into the review-log row; null when the test logs its own rows. */
+  row?: Record<string, unknown> | null;
+  /** When the run started; now by default. */
+  at?: string;
 }
 
 export function seedRecordedReview(o: RecordedReviewOptions): { run: string; since: string } {
@@ -38,7 +40,7 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const tree = o.tree ?? git('rev-parse', 'HEAD^{tree}');
   const mergeBase = git('merge-base', `origin/${base}`, 'HEAD');
   const boundTree = `${tree} ${fs.realpathSync(o.work)}`;
-  const at = new Date().toISOString();
+  const at = o.at ?? new Date().toISOString();
   const runs = path.join(o.root, 'recorded-reviews');
   fs.mkdirSync(runs, { recursive: true });
   const run = fs.mkdtempSync(path.join(runs, 'run-'));
@@ -68,7 +70,7 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   } as (typeof rounds.rounds)[number]);
   fs.mkdirSync(path.dirname(loc.file), { recursive: true });
   fs.writeFileSync(loc.file, JSON.stringify(rounds));
-  fs.appendFileSync(loc.reviewLog, JSON.stringify({
+  if (o.row !== null) fs.appendFileSync(loc.reviewLog, JSON.stringify({
     skill: 'review', via: 'ship', timestamp: at, status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, cycles: 0,
     pass: 1, review_scope: 'frozen', findings: [], commit_full: head, commit: head.slice(0, 7), tree, wtree: tree, merge_base: mergeBase,
     review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: at }, ...o.row,
@@ -76,12 +78,21 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   return { run, since: at };
 }
 
-/** seedRecordedReview for a branch whose record holds no review run yet; a checkout it cannot describe (detached, no base) is left alone. */
+/** seedRecordedReview at HEAD unless the branch's record holds a run this helper did not write; a checkout it cannot describe (detached, no base) is left alone. */
 export function ensureRecordedReview(o: RecordedReviewOptions): void {
   const env = { ...process.env, ...o.env };
   try {
     const loc = branchRoundsPath(o.work, env);
-    if (readBranchRoundLedger(loc.file, loc.branch, loc.slug).rounds.some(r => r.source === 'dispatch')) return;
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout.trim();
+    const runs = readBranchRoundLedger(loc.file, loc.branch, loc.slug).rounds.filter(r => r.source === 'dispatch');
+    if (runs.some(r => r.head === head || path.basename(path.dirname(path.dirname(String(r.out)))) !== 'recorded-reviews')) return;
     seedRecordedReview(o);
   } catch { /* the command under test reports the same problem */ }
+}
+
+/** A fixture's `gstack-ship-receipt write` runs on a recorded clean review unless the repo sets `reviewed: false`. */
+export function reviewBeforeWrite(repo: { root: string; env: Record<string, string>; reviewed?: boolean }, name: string, args: readonly string[], extraEnv: Record<string, string>, cwd: string): void {
+  if (name !== 'gstack-ship-receipt' || args[0] !== 'write' || repo.reviewed === false) return;
+  const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : undefined;
+  ensureRecordedReview({ work: cwd, env: { ...repo.env, ...extraEnv }, root: repo.root, ...(base ? { base: base.replace(/^origin\//, '') } : {}) });
 }

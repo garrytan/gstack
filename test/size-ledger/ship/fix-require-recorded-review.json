@@ -1,4 +1,4 @@
 {
-  "bytes": 909,
-  "why": "Every /gstack-ship reader runs through gstack-review-dispatch, and finish, push and the summary name its run directory"
+  "bytes": 828,
+  "why": "Every planned reviewer reply is recorded once through gstack-review-dispatch and the final steps name that run"
 }

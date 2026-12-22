@@ -30,6 +30,7 @@ function fixture() {
     changelog_fragments: { dir: 'changelog.d', required_checks: ['unit-tests'] },
   } });
   repos.push(repo);
+  repo.reviewed = false;
   Object.assign(repo.env, { GSTACK_MODEL_FAMILY: 'google', GSTACK_SESSION_KIND: 'spawned' });
   const { git, work, root } = repo;
   fs.mkdirSync(path.join(work, 'changelog.d'), { recursive: true });
@@ -411,7 +412,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       const f = fixture();
       dispatch(f);
       const s = finalSteps(f);
-      const w = s.write('--review-loop', forged);
+      const w = s.write();
       expect(w.status, w.err + w.out).toBe(0);
       const receipt = extractReceipt(s.p.text()).receipt!;
       expect(receipt.review_loop).toMatchObject({ passes: 1, noted: 4, ledgers_read: 2, scope: 'frozen' });
@@ -424,21 +425,53 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       }
     }, 180_000);
 
-    test('a docs change the plan gives no reader still ships on its logged core read', () => {
+    test('a docs change the plan gives no reader ships as not required, with no reviewer and no log row', () => {
       const f = fixture();
+      const s = finalSteps(f);
       f.repo.git('reset', '-q', '--hard', 'origin/main');
+      fs.rmSync(f.log);
       fs.writeFileSync(path.join(f.work, 'GUIDE.md'), '# Guide\n\nRun the worker from the project folder.\n');
       f.repo.git('add', 'GUIDE.md');
       f.repo.git('commit', '-qm', 'docs: add a guide');
       expect(f.call('review-plan', '--base', 'main').out).toContain('dispatches=0');
-      const push = () => { const r = f.call('ship-release', 'push', '--branch', branch); return r.out + r.err; };
-      expect(push()).toContain('REVIEW_SUBSTANTIVE_MISSING');
-      f.ok('review-log', '--finish', f.start(), JSON.stringify(pass));
-      expect(push()).not.toContain('REVIEW_');
+      const cleared = (r: { status: number | null; out: string; err: string }) => {
+        expect(r.out + r.err).not.toContain('REVIEW_SUBSTANTIVE_MISSING');
+        expect(r.err).toContain('REVIEWERS: not_required');
+      };
+      cleared(f.call('ship-release', 'push', '--branch', branch));
       fs.writeFileSync(path.join(f.work, 'VERSION'), '9.0.0.0\n');
       f.repo.git('add', 'VERSION');
       f.repo.git('commit', '-qm', 'chore: bump version');
-      expect(push()).not.toContain('REVIEW_');
+      cleared(f.call('ship-release', 'push', '--branch', branch));
+      const w = f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended', '--body', s.p.body);
+      expect(w.status, w.err).toBe(0);
+      cleared(w);
+      expect(extractReceipt(s.p.text()).receipt!.review_loop).toBeUndefined();
+      const v = f.call('ship-receipt', 'verify', '--body', s.p.body, '--root', f.work);
+      expect(v.status, v.err + v.out).toBe(0);
+      cleared(v);
+      fs.writeFileSync(path.join(f.work, 'worker.ts'), 'export const size = 2;\n');
+      f.repo.git('commit', '-qam', 'change code too');
+      const code = f.call('ship-release', 'push', '--branch', branch);
+      expect(code.status).toBe(3);
+      expect(code.out + code.err).toContain('REVIEW_SUBSTANTIVE_MISSING');
+    }, 120_000);
+
+    test('a run dropped before any reviewer answered does not repeat a finished review; one that answered does count', () => {
+      const f = fixture();
+      dispatch(f);
+      const s = finalSteps(f);
+      const out = path.join(f.root, 'third', 'p1');
+      f.ok('review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--prior-rounds', '1', '--prior-full', '1', '--depth-floor', 'full', '--gate-tagged', '1');
+      const w = s.write();
+      expect(w.status, w.err + w.out).toBe(0);
+      const reader = json(path.join(out, 'pass-manifest.json')).readers.find((r: any) => r.role === 'red-team') ?? json(path.join(out, 'pass-manifest.json')).readers[0];
+      const reply = path.join(out, 'reply.md');
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${f.tree} ${f.work}\nREVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Check size\nBlocks: yes\n`);
+      const who = ['--ledger', path.join(out, 'review-ledger.jsonl'), '--role', reader.role];
+      f.ok('review-dispatch', 'sent', ...who, '--sent', reader.file);
+      f.ok('review-dispatch', 'collect', ...who, '--output', reply, '--merged', path.join(out, 'merged.jsonl'), '--manifest', path.join(out, 'pass-manifest.json'));
+      expect(s.write().status).toBe(3);
     }, 120_000);
   });
 
