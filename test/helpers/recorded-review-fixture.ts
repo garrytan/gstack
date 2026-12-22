@@ -32,6 +32,8 @@ export interface RecordedReviewOptions {
   run?: string;
   /** Record the pass's Step 11 directory (p<N>-voices) instead of p<N>. */
   voices?: boolean;
+  /** Critical findings its reader raised, which no row answers; none by default. */
+  blockers?: number;
 }
 
 const reviewRow = (head: string, tree: string, mergeBase: string, at: string, row: Record<string, unknown> = {}) => JSON.stringify({
@@ -63,13 +65,16 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   fs.mkdirSync(out);
   const reader = 'adversarial-native';
   const brief = 'Review the diff.\n';
-  const reply = `REVIEWED_TREE: ${boundTree}\nREVIEW_VERDICT: blocking=0\n\nNO FINDINGS\n`;
-  const [prompt, output, merged, judged] = [file('brief.prompt.md', brief), file('reader.out', reply), file('merged.jsonl', ''), file('judged.jsonl', '')];
+  const found = Array.from({ length: o.blockers ?? 0 }, (_, i) => ({ id: `${reader}#${i + 1}`, reader, label: 'CRITICAL', raw: `[CRITICAL] worker.ts:${i + 1} — Check size\nBlocks: yes`, stated: { severity: 'CRITICAL', blocks: 'yes' } }));
+  const reply = `REVIEWED_TREE: ${boundTree}\nREVIEW_VERDICT: blocking=${found.length}\n\n${found.map(m => m.raw).join('\n\n') || 'NO FINDINGS'}\n`;
+  const jsonl = (rows: object[]) => rows.map(r => JSON.stringify(r) + '\n').join('');
+  const [mergedText, judgedText] = [jsonl(found), jsonl(found.map(m => ({ id: m.id, severity: 'CRITICAL' })))];
+  const [prompt, output, merged, judged] = [file('brief.prompt.md', brief), file('reader.out', reply), file('merged.jsonl', mergedText), file('judged.jsonl', judgedText)];
   const ledger = file('review-ledger.jsonl', [
     { event: 'rendered', reader, role: reader, name: null, file: prompt, sha256: promptHash(brief), bytes: brief.length, pass, stage: 'voices', workdir: fs.realpathSync(o.work), tree: boundTree, verdict: 1, at },
     { event: 'sent', reader, sha256: promptHash(brief), rendered: promptHash(brief), match: true, at },
-    { event: 'output', reader, sha256: promptHash(reply), file: output, merged, ids: [], review: true, tree: boundTree, reported_tree: boundTree, tree_ok: true, verdict: { state: 'valid', parsed: 0, declared: 0, agrees: true }, at },
-    { event: 'judge', ok: true, judged, judged_sha256: sha256(''), merged, merged_ids: [], dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0, at },
+    { event: 'output', reader, sha256: promptHash(reply), file: output, merged, ids: found.map(m => m.id), review: true, tree: boundTree, reported_tree: boundTree, tree_ok: true, verdict: { state: 'valid', parsed: found.length, declared: found.length, agrees: true }, at },
+    { event: 'judge', ok: true, judged, judged_sha256: sha256(judgedText), merged, merged_ids: found.map(m => m.id), dropped: [], downgraded: [], unexplained: [], invalid: [], added: 0, promoted: 0, folded: 0, dismissed: 0, at },
   ].map(e => JSON.stringify(e) + '\n').join(''));
   file('pass-manifest.json', JSON.stringify({
     version: 1, pass, out, ledger, merged, base, diff_base: mergeBase, next: 'full', plan_lines: [], merge_base: mergeBase, bound_head: head, bound_tree: tree,
@@ -79,7 +84,7 @@ export function seedRecordedReview(o: RecordedReviewOptions): { run: string; sin
   const loc = branchRoundsPath(o.work, env);
   const rounds = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
   rounds.rounds.push({
-    id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:${path.basename(run)}:${path.basename(out)}`, round_kind: 'full', source: 'dispatch', pass_id: pass, out, ledger, merged, head, tree, wtree: tree,
+    id: `dispatch:${head.slice(0, 12)}:${tree.slice(0, 12)}:${path.basename(run)}:${path.basename(out)}`, round_kind: 'full', source: 'dispatch', ...(o.voices ? { voices_only: true } : {}), pass_id: pass, out, ledger, merged, head, tree, wtree: tree,
     base, merge_base: mergeBase, started_at: at, status: 'clean', blocking_open: [], evidence_paths: [ledger],
   } as (typeof rounds.rounds)[number]);
   fs.mkdirSync(path.dirname(loc.file), { recursive: true });
@@ -153,7 +158,7 @@ export function ensureRecordedReview(o: RecordedReviewOptions): void {
     // git log --since reads whole seconds, so a run that starts within a commit's own second also covers that commit's trailers.
     const [time, ...bodies] = spawnSync('git', ['log', '-20', '--format=%ct%n%B'], { cwd: o.work, encoding: 'utf8', env, timeout: 30_000 }).stdout.split('\n');
     const committed = 1000 * Number(time) + (bodies.some(l => l.startsWith('Review-Finding:')) ? 1000 : 0);
-    const starts = logged.map(r => String(r.review_binding?.started_at ?? r.timestamp)).filter(t => Date.parse(t) >= committed).sort();
+    const starts = logged.filter(r => r.commit_full === head).map(r => String(r.review_binding?.started_at ?? r.timestamp)).filter(t => Date.parse(t) >= committed).sort();
     if (clean && Date.parse(at) >= committed) return void seedRecordedReview({ ...o, at: starts[0] ?? at, pass: last.pass, row: null });
     while (Date.now() < committed) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, committed - Date.now());
     seedRecordedReview(o);

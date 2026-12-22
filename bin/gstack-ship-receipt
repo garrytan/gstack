@@ -769,9 +769,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
     }
     let ledgersRead = false;
     const problem = checkReviewWrite(repoRoot, base, at, headTreeSha ?? undefined, runFlag(rest), loopRaw, ledgerArg, rest.includes('--legacy-unique-proof'), citationReview ? byTrailer : undefined)
-      ?? recordedReviewProblem(repoRoot, base, { carries: (tree, run) => (!targetedFreshAtHead || targetedReadRecorded(run, headTreeSha ?? '')) && stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; ledgersRead = recorded.ledgers_read !== undefined; reviewLoop = reviewLoop && reviewLoop.passes < recorded.passes
-        ? { ...reviewLoop, scope: reviewLoop.scope ?? recorded.scope, ...(ledgersRead ? { ledgers_read: recorded.ledgers_read } : {}) }
-        : withRunVoices({ ...(reviewLoop?.dispatches ? { dispatches: reviewLoop.dispatches } : {}), ...recorded }); } });
+      ?? recordedReviewProblem(repoRoot, base, { carries: (tree, run) => (!targetedFreshAtHead || targetedReadRecorded(run, headTreeSha ?? '')) && stageCarry.checkCarry({ ...stageCarry, recordedTree: `${tree} ${fs.realpathSync(repoRoot)}`, expectedTree: headTree, workdirClean }).ok, platform: platformId !== undefined, args: rest.includes('--legacy-unique-proof') ? ['--legacy-unique-proof'] : [], onSummary: s => { const recorded = parseReviewLoop(s)!; ledgersRead = recorded.ledgers_read !== undefined; reviewLoop = withRunVoices({ ...(reviewLoop?.dispatches ? { dispatches: reviewLoop.dispatches } : {}), ...recorded }); } });
     if (reviewLoop && !ledgersRead) delete reviewLoop.ledgers_read;
     if (problem) {
       process.stderr.write(`gstack-ship-receipt write: ${problem}; nothing written\n`);
