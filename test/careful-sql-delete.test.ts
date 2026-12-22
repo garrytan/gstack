@@ -19,7 +19,7 @@ const ROOT = path.resolve(import.meta.dir, '..');
 const CHECK = path.join(ROOT, 'careful', 'bin', 'check-careful.sh');
 const CLAUDE_HOOK = path.join(ROOT, 'hosts', 'claude', 'hooks', 'destructive-guard-hook');
 const CODEX_HOOK = path.join(ROOT, 'hosts', 'codex', 'hooks', 'codex-destructive-guard-hook');
-usePrivateStateRoot();
+const state = usePrivateStateRoot();
 
 type Decision = 'ask' | 'deny' | 'allow';
 const SCOPED = "DELETE FROM customers WHERE status = 'suspended'";
@@ -72,11 +72,12 @@ const rowsLeft = () => ({
 });
 const UNTOUCHED = { suspended: 6, active: 14, invoices: 3 };
 
+/** The hook sees only this environment, so how the test run was started can't change its answer. */
 function hook(script: string, payload: Record<string, unknown>, env: Record<string, string> = {}): Record<string, any> {
   const r = spawnSync('bash', [script], {
     input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd: base, ...payload }),
     cwd: base,
-    env: { ...process.env, ...env },
+    env: { PATH: process.env.PATH ?? '', HOME: base, GSTACK_STATE_ROOT: state.dir, ...env },
     encoding: 'utf8',
     timeout: 25_000,
   });
@@ -245,7 +246,13 @@ describe('spellings that delete rows ask', () => {
   });
 });
 
-test('a long batch of plans is answered promptly, and a delete at its end asks', () => {
+test('a short batch of plans runs, and a delete at its end asks', () => {
+  const plans = 'EXPLAIN DELETE FROM customers WHERE id = 1;\n'.repeat(15);
+  expect(check(`psql <<SQL\n${plans}SQL`).decision).toBe('allow');
+  expect(check(`psql <<SQL\n${plans}DELETE FROM customers WHERE id = 1;\nSQL`).decision).toBe('ask');
+});
+
+test('a long batch of plans with a delete at its end is answered promptly, and asks', () => {
   const plans = 'EXPLAIN DELETE FROM customers WHERE id = 1;\n'.repeat(3000);
   const started = Date.now();
   expect(check(`psql <<SQL\n${plans}DELETE FROM customers WHERE id = 1;\nSQL`).decision).toBe('ask');
