@@ -4127,7 +4127,7 @@ export function unprovenFindingsAt(
   const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
   return blockingFindingsWithoutProof(cwd, env, {
     reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex') })), stateRoot: resolveStateRoot(env),
-    head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+    branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
