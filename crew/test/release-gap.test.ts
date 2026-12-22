@@ -63,6 +63,7 @@ function world(start = TUESDAY) {
     if (args[1] === 'view' && args[2] === broken.tagRead && args.includes('tagName')) return { status: 1, stdout: '', stderr: 'release not found (HTTP 404)' };
     const at = published.get(args[2]!);
     if (args[0] === 'release' && args[1] === 'view' && at !== undefined) return { status: 0, stdout: JSON.stringify({ publishedAt: new Date(at).toISOString(), tagName: args[2] }), stderr: '' };
+    if (args[0] === 'release' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([...published.keys()].map(tagName => ({ tagName }))), stderr: '' };
     if (args[0] === 'release' && args[1] === 'create' && !broken.create) { published.set(args[2]!, clock.now); return { status: 0, stdout: '', stderr: '' }; }
     return { status: 1, stdout: '', stderr: args[1] === 'create' ? 'HTTP 502' : 'release not found (HTTP 404)' };
   };
@@ -97,6 +98,16 @@ function world(start = TUESDAY) {
   return { root, origin, work, clock, land, run, stable, published, broken, must, commit, base, git, gh, noStable, runbook };
 }
 
+/** gh that has never heard of a release when wrong() says so, in the lookup and in the list it is checked against. */
+const forgets = (gh: Gh, tag: string, wrong: () => boolean): Gh => {
+  let lie = false;
+  return (args) => {
+    if (args[1] === 'view' && args[2] === tag) lie = wrong();
+    if (lie && args[1] === 'view' && args[2] === tag) return { status: 1, stdout: '', stderr: 'release not found' };
+    const r = gh(args);
+    return lie && args[1] === 'list' ? { ...r, stdout: JSON.stringify((JSON.parse(r.stdout) as Array<{ tagName: string }>).filter(x => x.tagName !== tag)) } : r;
+  };
+};
 /** git that fails the read or fetch naming ref once a cut has fetched origin again, after letting `first` of them through. */
 const failsLate = (git: Git, ref: string, first = 0): Git => {
   let late = false, seen = 0;
@@ -211,7 +222,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     // One of the daily check's three reads says the bad version was released; the others wrongly say it was not.
     for (const honest of [0, 1, 2]) {
       let reads = 0;
-      const gh: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && reads++ !== honest ? { status: 1, stdout: '', stderr: 'release not found (HTTP 404)' } : w.gh(args));
+      const gh = forgets(w.gh, 'v1.0.1', () => reads++ !== honest);
       const day = planDaily({ repo: 'o/r', git: w.git, gh, now: () => released + 24 * H, scheduled: true });
       expect(day.planned.ok, 'read ' + honest).toBe(false);
       expect(reads).toBeGreaterThan(honest);
@@ -227,10 +238,10 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     w.broken.view = 'v1.0.1';
     for (const kind of [SCHEDULE, { ref: fix }]) expect(w.run(kind).why).toStartWith('FLOOR_UNKNOWN: cannot read the release for v1.0.1');
     w.broken.view = '';
-    // Only gh's own answer means there is no release; a failed read whose text happens to say "not found" does not.
+    // A failed lookup never proves there is no release, whatever it says: the list of releases still has it.
     let stderr = '';
     const proxy: Gh = (args) => (args[1] === 'view' && args[2] === 'v1.0.1' && args.includes('publishedAt') ? { status: 1, stdout: '', stderr } : w.gh(args));
-    for (stderr of ['HTTP 503: backend not found', 'HTTP 503: release not found', 'HTTP/2 503: release not found']) expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
+    for (stderr of ['release not found', 'HTTP 503: release not found', 'HTTP/2 503: release not found']) expect(planRelease({ repo: 'o/r', git: w.git, gh: proxy, now: () => w.clock.now, ref: bad })).toMatchObject({ ok: false, code: 'FLOOR_UNKNOWN' });
     w.broken.tagRead = 'v1.0.1';
     expect(w.run({ ref: bad }).why).toStartWith('REFUSED: v1.0.1 was already released and stable was rolled back from it');
     w.broken.tagRead = '';
@@ -254,6 +265,38 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(planDaily({ ...friday, git: w.git }).decision?.action).toBe('noop');
     expect(planDaily({ ...friday, git })).toMatchObject({ decision: null, planned: { ok: false, code: 'FLOOR_UNKNOWN' } });
     expect(stableReads).toBeGreaterThan(1);
+  }, 60_000);
+
+  // Value: protects=an ordinary change waiting its 72 hours when one read about the last release is wrong; fails_when=a tag from eight days ago whose release came out yesterday counts as
+  // eight days old, or the check before the push does not decide the day again; why_new=the repeated check compared the gap and the tags, not the reason the daily run was due;
+  // seam=gh, wrong once at each read in turn; no_claim=GitHub answering wrongly every time
+  test('one wrong "no such release" answer, at any point of a daily run, never makes an ordinary release early', () => {
+    const w = world();
+    const first = w.land();
+    w.clock.now = TUESDAY + 72 * H;
+    w.broken.create = true;
+    expect(w.run({ ref: first }).why).toContain('RELEASE: create failed');
+    w.broken.create = false;
+    w.clock.now += 7 * 24 * H;
+    expect(w.run({}).cut).toBe('v1.0.1');
+    w.clock.now += 25 * H;
+    w.land(null);
+    w.must('fetch', '-q', 'origin');
+    let cuts = 0, reads = 1;
+    for (let wrong = 0; wrong < reads; wrong++) {
+      let n = 0;
+      const gh = forgets(w.gh, 'v1.0.1', () => n++ === wrong);
+      const day = planDaily({ repo: 'o/r', git: w.git, gh, now: () => w.clock.now, scheduled: true });
+      if (day.planned.ok && day.decision?.action === 'cut') {
+        cuts++;
+        expect(cutRelease(day.planned.plan, { repo: 'o/r', git: w.git, gh, notesDir: w.root }).lines.at(-1)).toContain('STABLE: refused: this changed after the run planned it: FLOOR_UNKNOWN: the daily check answered differently the second time');
+        w.must('push', '-q', 'origin', '--delete', 'v1.0.2');
+        w.must('tag', '-d', 'v1.0.2');
+      }
+      expect(w.stable(), 'read ' + wrong).toBe(first);
+      reads = Math.max(reads, n);
+    }
+    expect(cuts, reads + ' reads').toBeGreaterThan(0);
   }, 60_000);
 
   // Value: protects=a bad commit that stable was rolled back from although its release was never created; fails_when=following the runbook leaves its tag looking like an unfinished cut,
@@ -369,7 +412,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
     expect(bare.cut, bare.why).toBeNull();
     expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
     expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
-    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+', 'Garry approved v1.0.1.*']) {
+    for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2', 'Garry approved v1.0.1..v1.0.2', 'Garry approved v1.0.1, not 1.0.2', 'Garry approved version 1.2; hold v1.0.1', 'Garry approved v1.0.1 (CVSS 9.8)', 'Garry approved v1.0.1-rc.1', 'Garry approved v1.0.1~rc1', 'Garry approved v1.0.1+', 'Garry approved v1.0.1.*', 'Garry approved v1.0.1?', 'Garry approved [v1.0.1]']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
       expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
     }
@@ -466,6 +509,7 @@ describe.skipIf(process.platform === 'win32')('at most one stable release a day'
       fs.mkdirSync(state); fs.mkdirSync(shim);
       fs.writeFileSync(path.join(state, 'v1.0.0'), JSON.stringify({ publishedAt: new Date(w.clock.now).toISOString() }));
       fs.writeFileSync(path.join(shim, 'gh'), '#!/usr/bin/env bash\nS=' + state + '\ncase "$*" in\n' + ciShimCases(GREEN)
+        + '  "release list --repo o/r "*) (cd "$S" && ls | sed -n \'s/^v.*/{"tagName":"&"}/p\' | paste -sd, | sed "s/.*/[&]/") ;;\n'
         + '  "release list "*) touch "$S/planned.$$"; for _ in $(seq 1 300); do [ "$(ls "$S" | grep -c planned)" -ge 2 ] && break; sleep 0.1; done; echo "[]" ;;\n'
         + '  "release view "*) cat "$S/$3" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;\n'
         + '  "release create "*) set -C; { echo "{\\"publishedAt\\":\\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\\"}" > "$S/$3"; } 2>/dev/null || { echo "already exists" >&2; exit 1; } ;;\n  *) echo "HTTP 404" >&2; exit 1 ;;\nesac\n', { mode: 0o755 });

@@ -54,6 +54,7 @@ function fakeGh(state: State): Gh {
     if (rest) return rest;
     if (api && state.api && api in state.api) return { status: 0, stdout: JSON.stringify(state.api[api]), stderr: '' };
     if (api) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+    if (args[0] === 'release' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([...state.released].map(tagName => ({ tagName }))), stderr: '' };
     if (args[0] === 'release' && args[1] === 'view') return state.released.has(args[2]!) ? { status: 0, stdout: '{}', stderr: '' } : { status: 1, stdout: '', stderr: 'release not found' };
     if (args[0] === 'release' && args[1] === 'create') {
       if (state.createFails === args[2]) return { status: 1, stdout: '', stderr: 'HTTP 502 Bad Gateway' };

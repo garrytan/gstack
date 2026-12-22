@@ -1828,6 +1828,7 @@ describe('release gate: unconditional open-gate reconciliation, positive stamp p
         : [{ name: REQUIRED_CHECK, status: 'completed', conclusion: 'success' }, { name: BACKSTOP_CHECK, status: 'completed', conclusion: 'success' }];
       const rest = sha && ciRest(args, { check_runs: checks, workflow_runs: [] });
       if (rest) return rest;
+      if (args[0] === 'release' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([...released].map(tagName => ({ tagName }))), stderr: '' };
       if (args[0] === 'release' && args[1] === 'view') return released.has(args[2]!) ? { status: 0, stdout: '{}', stderr: '' } : { status: 1, stdout: '', stderr: 'not found' };
       if (args[0] === 'release' && args[1] === 'create') { released.add(args[2]!); return { status: 0, stdout: 'https://github.com/o/r/releases/tag/' + args[2], stderr: '' }; }
       return { status: 1, stdout: '', stderr: 'unexpected cut gh ' + args.join(' ') };

@@ -259,6 +259,8 @@ export function readTrainNotes(git: Git, notesRef = NOTES_REF): TrainNotes {
 /** A verified security cut: the sanitized reason, what tied it to the released commits, and Garry's approval as the person running the cut gave it. */
 export interface Exception { kind: 'security'; reason: string; evidence: string; approval?: string }
 
+/** More releases than this cannot be listed in full, so none of them can be shown to be missing. */
+const ALL_RELEASES = 1000;
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 /**
@@ -267,7 +269,8 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
  * on that commit is ignored, so a hand-made extra tag cannot date the move or
  * pin later runs to stable. published is false when the release does not exist
  * yet (a half-done cut, whose tag may predate the stable push); a release that
- * cannot be read leaves the move undated.
+ * cannot be read leaves the move undated. A lookup that finds nothing is not
+ * proof: the full list of releases must be readable and lack the tag too.
  */
 export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): { at: number; tag: string; published: boolean } | { at: null; why: string; unreadable?: boolean } {
   const version = git(['show', stable + ':VERSION']);
@@ -280,7 +283,9 @@ export function stableMovedAt(git: Git, gh: Gh, repo: string, stable: string): {
   const at = Number(created) * 1000;
   const view = gh(['release', 'view', tag, '--repo', repo, '--json', 'publishedAt']);
   if (view.status !== 0) {
-    if (/^(?:release )?not found(?: \(HTTP 404\))?$|^HTTP 404\b/i.test(view.stderr.trim())) return { tag, at, published: false };
+    const missing = /not found|HTTP 404/i.test(view.stderr);
+    const all = missing ? parseJson<Array<{ tagName?: string }>>(gh(['release', 'list', '--repo', repo, '--limit', String(ALL_RELEASES), '--json', 'tagName'])) : null;
+    if (Array.isArray(all) && all.length < ALL_RELEASES && !all.some(r => r.tagName === tag)) return { tag, at, published: false };
     return { at: null, unreadable: true, why: 'cannot read the release for ' + tag + ' (' + (view.stderr.trim().slice(0, 120) || 'gh exit ' + view.status) + '), so its last move cannot be dated' };
   }
   const published = Date.parse(parseJson<{ publishedAt?: string }>(view)?.publishedAt ?? '');
@@ -359,7 +364,7 @@ export function sanitizeReason(reason: string): string {
 }
 
 /** Each word that holds a dotted number, without the punctuation around it. A score such as 9.8 counts, because 1.2 can be a version. */
-const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /\d\.\d/.test(w)).map(w => w.replace(/^["'([]+|["')\].,;:!?]+$/g, '')))];
+const versionsNamed = (text: string) => [...new Set(text.split(' ').filter(w => /\d\.\d/.test(w)).map(w => w.replace(/^["'(]+|["').,;:!]+$/g, '')))];
 
 /**
  * Ties a security reason to the commits in (from, to]. The reason must name a
@@ -830,12 +835,19 @@ export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned
   }
   if (planned.ok && planned.plan.stableAt) return { planned, decision: { action: 'cut', trigger: null, lines: ['DAILY: cut (finishing the cut that already moved stable)'] }, lines: [], important: [] };
   const important = importantChanges(git, prev, sha, effectiveFragDir);
-  const newer = newestPast(past.releases, sha);
+  const newer = newestPast(o.pushing ? past.releases.filter(r => r.published) : past.releases, sha);
   const decision = decideDaily({
     now: o.now?.() ?? Date.now(), scheduled: Boolean(o.scheduled), candidate: sha, stableMovedAt: moved?.at ?? null, newer: newer && { at: newer.at, what: pastName(newer) }, gatedChanges: sha !== prev, mainAhead: main.out !== prev,
     important, ungated: importantChanges(git, sha, main.out, effectiveFragDir), releasePr: !noReleasePr,
   });
-  return { planned, decision, lines: [], important };
+  if (!planned.ok || decision.action !== 'cut') return { planned, decision, lines: [], important };
+  // The check right before the push decides the day again too: a misread that made this run due must not outlive it.
+  const recheck = (): PlanResult => {
+    const again = planDaily({ ...o, ref: sha, pushing: true });
+    if (!again.planned.ok || (again.decision?.action === 'cut' && again.decision.trigger === decision.trigger)) return again.planned;
+    return { ok: false, code: 'FLOOR_UNKNOWN', message: 'the daily check answered differently the second time, so nothing is cut: ' + [...(again.decision?.lines ?? []), ...again.lines].join(' '), next: 'the next daily run decides again' };
+  };
+  return { planned: { ok: true, plan: { ...planned.plan, recheck } }, decision, lines: [], important };
 }
 
 function arg(name: string): string | undefined {

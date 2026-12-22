@@ -301,7 +301,8 @@ dry run prints the plan and the limits' verdict (`FLOOR:` line) and exits 0.
 a time, and the push that moves `stable` fails if `stable` moved after the run
 read it, so of two cuts racing each other one releases and the other fails.
 Right before that push the run reads origin again and repeats every check, so a
-release, tag or rollback made since it planned stops it. A
+release, tag or rollback made since it planned stops it. The daily check also
+decides again whether a release is due, and stops if the answer changed. A
 cut pushes its tag, then moves `stable`, then publishes the release:
 
 - If it stopped after `stable` moved, finishing it is not a new release. A run
@@ -323,8 +324,8 @@ A date that cannot be read fails closed. These cases are `FLOOR_UNKNOWN`, red on
 every trigger, and only a security cut with Garry's approval gets past them,
 since nothing shows that the gap has passed: a `stable` that no annotated
 `v<VERSION>` tag dates (only this tool moves `stable` and it tags first, so that
-state means someone moved it by hand), a release that cannot be read (a GitHub
-API error is not "no release"), and a `ref` cut while `stable`'s own release is
+state means someone moved it by hand), a release that cannot be read (a "not
+found" answer counts only when GitHub's full list of releases lacks it too), and a `ref` cut while `stable`'s own release is
 still unpublished (its tag may be days older than the push). A tag dated in the
 future holds from now, not from that date.
 
