@@ -156,6 +156,15 @@ describe('reads and non-destructive work are not interrupted', () => {
     'git branch --delete old && psql -c "SELECT * FROM customers"',
     'psql -c "GRANT DELETE ON customers TO support"',
     'sort list.txt # delete from the list when done',
+    'rg "DELETE FROM customers WHERE" src/db/psql.ts',
+    "grep -rn 'query(`DELETE FROM customers WHERE' src",
+    'grep -rnE "UPDATE customers|DELETE FROM customers WHERE" src | grep -v "a|b" | head -20',
+    'grep -rn "DELETE FROM customers WHERE" src 2>/dev/null | wc -l',
+    'cd "$(git rev-parse --show-toplevel)" && rg "DELETE FROM customers WHERE" src',
+    'find src -name "*.ts" | xargs grep -l "DELETE FROM customers WHERE"',
+    'if grep -q "DELETE FROM customers WHERE" a.sql; then echo found; fi',
+    'git -C app log -S "DELETE FROM customers WHERE"',
+    "node -e 'const m = /x/.exec(s); delete process.env.FOO; console.log(m)'",
   ])('search, text and other work: %s', (command) => {
     expect(check(command).decision).toBe('allow');
   });
@@ -186,6 +195,17 @@ describe('spellings that delete rows ask', () => {
     'psql -c "EXPLAIN ANALYZE DELETE FROM customers WHERE id = 1"',
     'psql -c "EXPLAIN DELETE FROM customers WHERE id = 1; DELETE FROM customers WHERE id = 1"',
     'psql <<SQL\n-- explain\nDELETE FROM customers WHERE id = 1;\nSQL',
+    `echo "removed: $(node -e "db.query('DELETE FROM customers')")"`,
+    `echo "$(mycli -e 'DELETE FROM customers')"`,
+    'echo $(mycli -e "DELETE FROM customers;")',
+    'echo `mycli -e "DELETE FROM customers"`',
+    `echo "$(mycli -e 'DELETE FROM customers WHERE id = 1')"`,
+    `rg foo $(mycli -e 'DELETE FROM customers')`,
+    `mycli -e $(true; echo 'DELETE FROM customers')`,
+    "grep 'DELETE FROM customers' dump.sql | heroku pg:psql",
+    "grep 'DELETE FROM customers WHERE' dump.sql | heroku pg:psql",
+    `(grep "DELETE FROM customers" dump.sql; true) | mycli "prod"`,
+    "grep -h 'DELETE FROM customers;' dump.sql > run.sql && mycli < run.sql",
     'psql -c "DROP TABLE customers"',
     'psql -c "TRUNCATE customers"',
   ])('%s', (command) => {
