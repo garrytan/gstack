@@ -114,7 +114,8 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   /** The answer still holds at the commit being shipped: the finding's files are as that review read them, or everything since is what a review carries across. */
   const stillHolds = (x: OpenFinding, r: Row): boolean => {
     const at = text(r.commit_full).toLowerCase();
-    return (x.paths.length > 0 && isAncestor(at, o.head) && ok(['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff', '--no-textconv', at, o.head, '--', ...x.paths.map(p => `:/${p}`)]))
+    const known = x.paths.length > 0 && x.paths.every(p => ok(['cat-file', '-e', `${x.commit}:${p}`]) || ok(['cat-file', '-e', `${at}:${p}`]));
+    return (known && isAncestor(at, o.head) && ok(['diff', '--quiet', '--no-ext-diff', '--no-textconv', at, o.head, '--', ...x.paths.map(p => `:(top,literal)${p}`)]))
       || checkStageTreeCarry({ workdir: cwd, base: o.base, head: o.head, env, recordedTree: text(r.tree).toLowerCase(), expectedTree: o.tree, workdirClean: true }).ok;
   };
   return open.filter(x => {

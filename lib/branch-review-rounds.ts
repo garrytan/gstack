@@ -4162,11 +4162,15 @@ export function unprovenFindingsAt(
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
   const canReadApprovals = hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env);
   let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
+  const getRuled = () => (ruled ??= canReadApprovals ? readRuledNotes(cwd, env, summary.branch) : []);
+  const getGated = () => (gated ??= canReadApprovals ? readGateDispositions(cwd, env, summary.branch) : []);
   return blockingFindingsWithoutProof(cwd, env, {
     reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
     head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
-    isRuled: (finding, gate) => canReadApprovals && isFindingClosed(cwd, head, finding,
-      ruled ??= readRuledNotes(cwd, env, summary.branch), gated ??= readGateDispositions(cwd, env, summary.branch), gate ? new Set([finding]) : undefined),
+    isRuled: (finding, gate) => {
+      const gateIds = gate ? new Set([finding]) : undefined;
+      return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
+    },
   });
 }
 
