@@ -40,6 +40,7 @@ import { isHardPermanentStopLock, isTypedStop } from '../lib/review-stop-policy'
 import { renderAgentNotes } from '../lib/agent-notes';
 import { LASTING_CODES } from './helpers/lasting-stop-codes';
 import { receiptRuns } from '../lib/ship-receipt';
+import { placeRunEntry } from '../lib/pr-review-history';
 import { buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
 
 const REQUIRED = ['free-tests', 'Check VERSION is not stale vs queue'];
@@ -70,7 +71,7 @@ function setup(policy: Record<string, unknown> = POLICY): Fx {
     "  let head='';try{head=g('rev-parse','refs/heads/'+p.headRefName)}catch{};",
     "  console.log(JSON.stringify({mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',...p,headRefOid:p.headRefOid??head,mergeCommit:p.mergeSha?{oid:p.mergeSha}:null}));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='list'&&d.listPrs){if(d.offline){console.error('error connecting to api.github.com');process.exit(1)}",
-    "  const h=a[a.indexOf('--head')+1];console.log(JSON.stringify(Object.entries(d.prs).filter(([,p])=>p.headRefName===h&&p.state==='OPEN').map(([n,p])=>({number:+n,isCrossRepository:p.isCrossRepository}))));process.exit(0)}",
+    "  const h=a[a.indexOf('--head')+1];console.log(JSON.stringify(Object.entries(d.prs).filter(([,p])=>p.headRefName===h&&p.state==='OPEN').map(([n,p])=>({number:+n,isCrossRepository:p.isCrossRepository,body:p.body}))));process.exit(0)}",
     "if(a[0]==='pr'&&a[1]==='edit'&&d.listPrs){if(d.offline){console.error('error connecting to api.github.com');process.exit(1)}",
     "  d.prs[a[2]].body=fs.readFileSync(a[a.indexOf('--body-file')+1],'utf8');save();process.exit(0)}",
     "if(a[0]==='api'&&/actions\\/runs\\?head_sha=/.test(a[1])){console.log(JSON.stringify({total_count:0,workflow_runs:[]}));process.exit(0)}",
@@ -264,26 +265,79 @@ describe('a hold typed on one machine stops every machine', () => {
     expect(fx.read().mergeArgs).toBeUndefined();
   }, 120_000);
 
-  test('a critical logged on another machine after READY is not seen where the PR lands; a hold typed there stops ready, verify --pin and land', () => {
-    const fx = setup(), pr = '65';
-    const pin = openPr(fx, pr);
+  /** PR `pr`, READY, on whose branch `other` has just logged a critical; `at` runs a queue command on the machine that would land it. */
+  const criticalElsewhere = (pr: string, offline = false) => {
+    const fx = setup(), pin = openPr(fx, pr), finding = `pr-${pr}.txt:1:security`;
     onGitHub(fx, pr);
-    fx.repo.git('checkout', '-q', 'pr-65');
-    const other = authorMachine(fx, pin);
-    const here = (...args: string[]) => runBin(fx.repo, 'gstack-ship-queue', args, fx.env);
-    const started = runBin(fx.repo, 'gstack-review-log', ['--start', 'review'], other);
-    expect(started.status, started.err).toBe(EXIT.ok);
-    const logged = runBin(fx.repo, 'gstack-review-log', ['--finish', started.out.trim(), JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
-      findings: [{ fingerprint: 'pr-65.txt:1:security', severity: 'CRITICAL', blocking: true, action: 'open' }] })], other);
-    expect(logged.status, logged.err).toBe(EXIT.ok);
+    fx.repo.git('checkout', '-q', `pr-${pr}`);
+    const other = authorMachine(fx, pin), lander = { ...fx.env, GSTACK_PROJECT_SLUG: 'held-repo', GSTACK_CAPY: '' };
     expect(land(fx, pr, pin, ['--dry-run']).status).toBe(EXIT.ok);
-    expect(typeHold(fx, other, 'stop_critical_defect: customer data exposed').err).toContain('HOLD_SHARED: PR #65');
-    for (const refused of [here('ready', '--pr', pr, '--no-screen'), here('verify', '--pr', pr, '--pin', pin), land(fx, pr, pin)]) {
-      expect(refused.err + refused.out).toContain('stop lock');
+    if (offline) fx.write(d => { d.offline = true; });
+    const started = runBin(fx.repo, 'gstack-review-log', ['--start', 'review'], other);
+    const logged = runBin(fx.repo, 'gstack-review-log', ['--finish', started.out.trim(), JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: false, status: 'issues_found', issues_found: 1, critical: 1,
+      findings: [{ fingerprint: finding, severity: 'CRITICAL', blocking: true, action: 'open', summary: 'customer data exposed' }] })], other);
+    expect(logged.status, logged.err).toBe(EXIT.ok);
+    const at = (head: string) => [['ready', '--pr', pr, '--no-screen'], ['verify', '--pr', pr, '--pin', head], ['land', '--pr', pr, '--pin', head, '--base', 'main', '--dry-run']].map(args => runBin(fx.repo, 'gstack-ship-queue', args, lander));
+    const marker = () => receiptRuns(fx.read().prs[pr].body).filter(r => r.mark === 'finding');
+    const rule = (id: string, machine: Record<string, string>) => runBin(fx.repo, 'gstack-approvals', ['rule', '--finding', id, '--head', pin, '--reason', 'the owner accepts it', '--words', 'ship it', '--by', 'Test Owner', '--owner-ref', 'TEST-1:1'], machine);
+    return { fx, pin, finding, other, lander, logged, at, marker, rule };
+  };
+
+  test('a critical logged on another machine after READY stops ready, verify --pin and land everywhere, and the PR never says what it is', () => {
+    const { fx, pin, finding, other, logged, at, marker, rule } = criticalElsewhere('65');
+    expect(logged.err).toContain('FINDING_SHARED: PR #65 shows finding-');
+    const [mark] = marker(), body = fx.read().prs['65'].body as string;
+    expect(mark!.head).toBe(pin);
+    expect(mark!.run).toMatch(/^finding-[0-9a-f]{12}$/);
+    for (const secret of ['customer', 'security', 'pr-65.txt:1']) expect(body).not.toContain(secret);
+    for (const refused of at(pin)) {
+      expect(refused.err + refused.out).toContain(mark!.run!);
       expect(refused.status).toBe(EXIT.refused);
     }
+    expect(runBin(fx.repo, 'gstack-ship-receipt', ['hold'], other).status).toBe(EXIT.ok);
+    expect(fx.read().prs['65'].body).toBe(body);
+    const ruled = rule(finding, other);
+    expect(ruled.status, ruled.err).toBe(0);
+    expect(runBin(fx.repo, 'gstack-ship-receipt', ['hold'], other).err).toContain(`FINDING_CLOSED_ON_PR: PR #65 no longer shows ${mark!.run}`);
+    expect(marker()).toEqual([]);
+    expect(land(fx, '65', pin, ['--dry-run']).status).toBe(EXIT.ok);
     expect(fx.read().mergeArgs).toBeUndefined();
-  }, 120_000);
+  }, 180_000);
+
+  test("the machine that lands can close it without the one that logged it: by the owner's ruling on its id, or by a test", () => {
+    const { fx, pin, lander, at, marker, rule } = criticalElsewhere('66');
+    const id = marker()[0]!.run!, before = fx.read().prs['66'].body as string;
+    const ruled = rule(id, lander);
+    expect(ruled.status, ruled.err).toBe(0);
+    const landed = at(pin)[2]!;
+    expect(landed.status, landed.err).toBe(EXIT.ok);
+    expect(marker()).toHaveLength(1);
+
+    const third = { ...lander, GSTACK_STATE_ROOT: path.join(fx.repo.root, 'third'), GSTACK_HOME: path.join(fx.repo.root, 'third') };
+    fs.writeFileSync(path.join(fx.repo.work, 'pr-66.txt'), 'fixed\n');
+    fs.mkdirSync(path.join(fx.repo.work, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(fx.repo.work, 'test', 'row.test.ts'), "import { expect, test } from 'bun:test';\nimport { readFileSync } from 'node:fs';\ntest('the row is private', () => { expect(readFileSync(import.meta.dir + '/../pr-66.txt', 'utf8')).toBe('fixed\\n'); });\n");
+    fx.repo.git('add', '-A'); fx.repo.git('commit', '-qm', 'fix'); fx.repo.git('push', '-q', 'origin', 'HEAD:refs/heads/pr-66');
+    const fixed = fx.repo.git('rev-parse', 'HEAD');
+    fx.write(d => { d.prs['66'].body = placeRunEntry(shippedBody('66', fixed), receiptRuns(before).find(r => r.mark === 'finding')!); });
+    markReady(fx, '66', fixed);
+    const landing = () => runBin(fx.repo, 'gstack-ship-queue', ['land', '--pr', '66', '--pin', fixed, '--base', 'main', '--dry-run'], third);
+    expect(landing().err).toContain(id);
+    const proved = runBin(fx.repo, 'gstack-review-log', ['--fixed', id, '--test', 'test/row.test.ts'], third);
+    expect(proved.out, proved.err).toContain(`FINDING_PROVED: ${id}`);
+    expect(proved.err).toContain(`FINDING_CLOSED_ON_PR: PR #66 no longer shows ${id}`);
+    expect(landing().status).toBe(EXIT.ok);
+  }, 240_000);
+
+  test('when GitHub cannot be reached the finding is not shared, and ready on that machine shows the finding later', () => {
+    const { fx, pin, other, logged, at, marker } = criticalElsewhere('67', true);
+    expect(logged.err).not.toContain('FINDING_SHARED');
+    expect(runBin(fx.repo, 'gstack-ship-receipt', ['hold', '--pr', '67'], other).err).toContain('FINDING_NOT_SHARED: ');
+    expect(marker()).toEqual([]);
+    fx.write(d => { d.offline = false; });
+    expect(runBin(fx.repo, 'gstack-ship-queue', ['ready', '--pr', '67', '--no-screen'], other).err).toContain('FINDING_SHARED: PR #67');
+    expect(at(pin)[2]!.err).toContain(marker()[0]!.run!);
+  }, 180_000);
 
   test('a PR opened after the hold gets the marker from ready, or from a refused receipt write', () => {
     for (const via of ['ready', 'write'] as const) {

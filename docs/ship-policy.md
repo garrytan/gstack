@@ -2168,6 +2168,20 @@ record the landing machine reads. An approval that doesn't name the hold lifts
 nothing, a later hold blocks again, and gstack's own stops, open findings and
 rejected approvals still block.
 
+**Findings another machine logged.** When `gstack-review-log` records a blocking
+finding on a branch with an open pull request, the pull request gets a marker: an
+id (`finding-` and 12 random characters), the commit the finding was raised on and
+the time (`FINDING_SHARED:`). It never says what the finding is, which file it is
+in or what kind it is; that stays in the review log on the machine that has it.
+`ready`, `verify` and `land` on every machine refuse while the marker is there. The
+marker goes away when the machine that logged the finding closes it and runs
+`gstack-review-log --fixed`, `gstack-ship-queue ready`, `gstack-ship-receipt write`
+or `gstack-ship-receipt hold`. If that machine is gone, any other one can close the
+finding by its id: `gstack-review-log --fixed '<id>' --test <file>`, or the owner's
+`gstack-approvals rule --finding '<id>'`. If GitHub can't take the marker, the
+command prints `FINDING_NOT_SHARED`; until one of those commands runs again there,
+other machines can't see the finding.
+
 <a id="ruled-notes"></a>
 **Ruled notes (GST-1537).** R51's other answer to an open finding is a ruling
 that it ships as a disclosed note, with the note listed, recorded one finding per

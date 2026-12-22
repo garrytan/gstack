@@ -377,7 +377,12 @@ if [ "$MODE" = fixed ] || [ "$MODE" = not-a-bug ]; then
     const { recordFindingProof } = await lib("finding-proof-log");
     const { GSTACK_PROVE_CLAIM: claim, GSTACK_PROVE_FINDING: finding, GSTACK_PROVE_TEST: test } = process.env;
     const done = recordFindingProof(process.cwd(), process.env, { finding, test, claim });
-    if (done.ok) { console.log(done.line); process.exit(0); }
+    if (done.ok) {
+      console.log(done.line);
+      const { BIN_DIR, runScriptSync } = await lib("script-invocation");
+      process.stderr.write(String(runScriptSync(BIN_DIR + "/gstack-ship-receipt", ["hold"], { encoding: "utf8", timeout: 180000 }).stderr ?? ""));
+      process.exit(0);
+    }
     console.error((await lib("result-codes")).resultLine("review-log", "FINDING_NOT_PROVED", done.line));
     process.exit(1);
   '
@@ -502,6 +507,11 @@ if (process.env.GSTACK_REVIEW_TOKEN && !crossChan) try { (await import(process.e
 ") || exit 1
 
 echo "$STAMPED" >> "$GSTACK_HOME/projects/$SLUG/$BRANCH-reviews.jsonl"
+
+# A serious finding also gets a marker on the branch's open pull request, so no other machine lands it. A failure is printed and never undoes the row.
+case "$STAMPED" in
+  *'"blocking":true'*|*'"critical":'[1-9]*|*'"gate":"fail"'*) "$SCRIPT_DIR/gstack-ship-receipt" hold >&2 || true ;;
+esac
 
 # A finished pass settles the budget reservation its start consumed (its
 # completion receipt) and every other dispatch reservation started in the same

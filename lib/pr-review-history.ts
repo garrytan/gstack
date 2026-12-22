@@ -230,16 +230,18 @@ export const priorMarker = (o: { head: string; rounds: number; full?: number; ru
   };
 };
 
-export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN, env: NodeJS.ProcessEnv = process.env): string {
-  if (!RUNS_RE.test(body)) return body;
-  const existing = receiptRuns(body);
-  const callerLab = isLabSession(env);
-  const runs = existing.filter(r => !(r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run) && isLabOriginatedRecord(r) === callerLab));
+/** `body` without the entries `drop` names; its runs block goes too when none is left. */
+export function withoutRunEntries(body: string, drop: (r: ReceiptRun) => boolean): string {
+  const existing = receiptRuns(body), runs = existing.filter(r => !drop(r));
   if (runs.length === existing.length) return body;
   if (!runs.length) return body.replace(RUNS_RE, '');
-  const kept = keptRuns(runs);
-  const block = '```' + RUNS_FENCE + '\n' + kept.map(r => JSON.stringify(r)).join('\n') + '\n```\n';
+  const block = '```' + RUNS_FENCE + '\n' + keptRuns(runs).map(r => JSON.stringify(r)).join('\n') + '\n```\n';
   return body.replace(RUNS_RE, () => block);
+}
+
+export function removePriorEntry(body: string, run: string = PRIOR_HISTORY_RUN, env: NodeJS.ProcessEnv = process.env): string {
+  const callerLab = isLabSession(env);
+  return withoutRunEntries(body, r => r.mark === 'prior' && sameRun(r.run ?? PRIOR_HISTORY_RUN, run) && isLabOriginatedRecord(r) === callerLab);
 }
 
 export function retirePriorMarkInBody(

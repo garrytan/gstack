@@ -43,6 +43,7 @@ import { pregateMirrorPath, readPregateFile } from './pregate';
 import { convergenceStatePath } from './review-convergence-approvals';
 import { clearsRefusal } from './review-refusals';
 import { latestReviewScopeDriftStop } from './review-scope-drift';
+import { rowsFromOtherMachines, shownFindings } from './shared-finding-rows';
 import { extractReceipt, receiptRuns, sameRun, type ReceiptRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, needsNoReader, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import type { ShipReceipt } from './headless-artifacts';
@@ -134,6 +135,8 @@ export interface BranchRoundSummary {
   rejected_ship_holds: RejectedShipHold[];
   /** Typed holds the owner lifted, by hold id, and how the owner lifts the ones that still block. */
   lifted_holds?: LiftedHolds; hold_hint?: string;
+  /** Markers the pull request shows for blocking findings a machine logged. */
+  shown_findings?: ReceiptRun[];
   evidence: ExactRevisionEvidence;
   task_continuity?: TaskContinuityEvaluation;
   carried_record_ids?: string[];
@@ -2192,7 +2195,7 @@ export function readBranchRoundSummary(
     })()),
     ...((ledger.external_prior_stop_locked && !externalIsMirror) || bodyStopLock || opts.externalStopLocked || carried?.permanent_stop_locked ? { external_prior_stop_locked: true as const } : {}),
     ...((ledger.external_prior_hard_stop_locked === true && !externalIsMirror) || bodyHardStopLock || opts.externalHardStopLocked || carried?.hard_stop_locked ? { external_prior_hard_stop_locked: true } : (ledger.external_prior_hard_stop_locked === false ? { external_prior_hard_stop_locked: false } : {})),
-    records: effRecords, stops, ...(lifted.size ? { lifted_holds: lifted } : {}), ...(holdHint ? { hold_hint: holdHint } : {}), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
+    records: effRecords, stops, ...(lifted.size ? { lifted_holds: lifted } : {}), ...(holdHint ? { hold_hint: holdHint } : {}), ...(bodyRuns.some(r => r.mark === 'finding') ? { shown_findings: shownFindings(prBody!, env) } : {}), preserved_evidence: effPreserved, unresolved_blockers: effBlockers,
     ...(gateBlockerIds.size > 0 ? { gate_blocker_ids: [...gateBlockerIds].sort() } : {}),
     unanswered_findings: unanswered,
     unlocated_blocking: Boolean(hasUnlocatedOpen || carriedUnlocatedActive || hasSameTreeUnchangedFail),
@@ -4269,7 +4272,7 @@ function closureAt(
   return findingClosureAt(cwd, env, {
     reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex'), carried: l.branch !== summary.branch })), stateRoot: resolveStateRoot(env),
     ...(opts.claimed ? { claimed: opts.claimed } : {}), onTested: opts.onTested, branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
-    unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows,
+    unlogged: [...unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows, ...rowsFromOtherMachines(summary.shown_findings ?? [], lineage.map(l => l.file))],
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);

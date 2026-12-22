@@ -45,6 +45,7 @@ import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnl
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
 import { holdId, holdsNotIn, typedHolds, withHoldMarkers, holdMarkerReason } from '../lib/owner-hold';
+import { hasFindingsToShare, withFindingMarkers } from '../lib/shared-findings';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -148,8 +149,9 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       (crew/docs/troubleshooting.md#stop-unbound)
                                       A hold you type in --reason without --pr goes into the branch's open PR as a time and an id, never its text
                                       (HOLD_SHARED:); when that fails, other machines cannot see the hold and stop exits 1
-  hold [--pr <n>] [--repo <r>]        put the holds typed on this machine into the branch's open PR the same way; write and
-                                      gstack-ship-queue ready do this first
+  hold [--pr <n>] [--repo <r>]        put the holds typed on this machine, and a marker for each blocking finding open on it, into the
+                                      branch's open PR the same way, and take down the marker of a finding closed here (FINDING_SHARED:,
+                                      FINDING_CLOSED_ON_PR:); write, gstack-ship-queue ready and gstack-review-log do this
   abandoned --pr <n> | --body <file> --run <id> --by <who> --reason <one line>
                                       gstack-ship-run abandon's PR-body half: a mark:abandoned entry in the runs block (RUN_ABANDON_MARK:)
   docs-caps [--base <ref>]            /ship Step 14.5: one DOCS_CAP: <path> <bytes>/<max> ok|over line per docs.caps entry of the
@@ -1876,13 +1878,14 @@ function prOffBranch(rest: string[], pr: string): string | null {
   return v.state === 'OPEN' ? null : `PR #${pr} is ${typeof v.state === 'string' ? v.state.toLowerCase() : 'in a state gh pr view did not name'}, not open`;
 }
 
-/** Puts this machine's typed holds into the branch's open PRs, without their text. False when a PR may be missing one. */
-function shareHolds(repoRoot: string, rest: string[]): boolean {
-  const holds = typedHolds(repoRoot);
-  if (!holds.length) return true;
+/** Puts this machine's typed holds and open blocking findings into the branch's open PRs, without their text, and takes a closed finding's marker down. False when a PR may be missing one. */
+function shareWithPr(repoRoot: string, rest: string[]): boolean {
+  const holds = typedHolds(repoRoot), findings = hasFindingsToShare(repoRoot);
+  if (!holds.length && !findings) return true;
   const repo = flag(rest, '--repo') ? ['--repo', flag(rest, '--repo')!] : [], named = flag(rest, '--pr');
   const unseen = (why: string) => {
-    process.stderr.write(`HOLD_NOT_SHARED: other machines cannot see the owner hold on this branch (${why}); until they can, one of them may land it. fix: gstack-ship-receipt hold --pr <n>\n`);
+    if (holds.length) process.stderr.write(`HOLD_NOT_SHARED: other machines cannot see the owner hold on this branch (${why}); until they can, one of them may land it. fix: gstack-ship-receipt hold --pr <n>\n`);
+    if (findings) process.stderr.write(`FINDING_NOT_SHARED: other machines cannot see which blocking findings are open here (${why}); until they can, one of them may land this branch. fix: gstack-ship-receipt hold --pr <n>\n`);
     return false;
   };
   let prs = named ? [named] : [];
@@ -1892,6 +1895,7 @@ function shareHolds(repoRoot: string, rest: string[]): boolean {
     const r = gh(['pr', 'list', '--head', branch, '--state', 'open', ...repo, '--json', 'number,isCrossRepository']);
     let found: Array<{ number?: unknown }> | undefined;
     try { found = r.ok ? JSON.parse(r.out) : undefined; } catch { found = undefined; }
+    if (!Array.isArray(found) && !holds.length && detectGitHost(repoRoot).host !== 'github') return true;
     if (!Array.isArray(found)) return unseen(`gh pr list failed: ${r.err.split('\n')[0] || 'no JSON'}`);
     prs = found.map(p => String(p.number));
   }
@@ -1903,14 +1907,24 @@ function shareHolds(repoRoot: string, rest: string[]): boolean {
     const read = readBody(['--pr', pr, ...repo]);
     if (!read.ok) { shared = unseen(read.why); continue; }
     const missing = holdsNotIn(read.body, holds);
-    if (!missing.length) continue;
-    const next = withHoldMarkers(read.body, missing);
+    let next = withHoldMarkers(read.body, missing);
     if (holdsNotIn(next, missing).length) { shared = unseen(`PR #${pr}'s text has no place for the marker that every machine reads`); continue; }
+    const live = gh(['pr', 'view', pr, ...repo, '--json', 'headRefOid']);
+    let oid = '';
+    try { oid = String(JSON.parse(live.out).headRefOid ?? ''); } catch { oid = ''; }
+    const heads = [...new Set([oid, git(['rev-parse', 'HEAD'], repoRoot) ?? ''])].filter(Boolean);
+    if (findings && !(oid && git(['cat-file', '-e', `${oid}^{commit}`], repoRoot) !== null)) { shared = unseen(`this checkout does not have PR #${pr}'s head${oid ? ` ${oid.slice(0, 12)}` : ''}; fetch it`); continue; }
+    const marks = findings ? withFindingMarkers(repoRoot, process.env, next, { heads }) : { body: next, added: [], removed: [] };
+    next = marks.body;
+    if (next === read.body) continue;
     const err = postBody(repo, pr, next, { stderrHandoff: true });
     if (err) { shared = unseen(err); continue; }
-    process.stderr.write(`HOLD_SHARED: PR #${pr} shows owner hold ${missing.map(holdId).join(', ')} without its text${hostPublishes() ? '; other machines cannot see it until the HOST_PUBLISH: edit above is made' : ''}\n`);
+    const later = hostPublishes() ? '; other machines cannot see it until the HOST_PUBLISH: edit above is made' : '';
+    if (missing.length) process.stderr.write(`HOLD_SHARED: PR #${pr} shows owner hold ${missing.map(holdId).join(', ')} without its text${later}\n`);
+    if (marks.added.length) process.stderr.write(`FINDING_SHARED: PR #${pr} shows ${marks.added.join(', ')} without what it says, so no machine lands it while that finding is open${later}\n`);
+    if (marks.removed.length) process.stderr.write(`FINDING_CLOSED_ON_PR: PR #${pr} no longer shows ${marks.removed.join(', ')}, which is closed here${later}\n`);
   }
-  if (!onBranch && !named && shared) process.stderr.write('HOLD_LOCAL: this branch has no open PR, so only this machine has the hold; gstack-ship-receipt write --pr and gstack-ship-queue ready put it into the PR once there is one\n');
+  if (!onBranch && !named && shared && holds.length) process.stderr.write('HOLD_LOCAL: this branch has no open PR, so only this machine has the hold; gstack-ship-receipt write --pr and gstack-ship-queue ready put it into the PR once there is one\n');
   return shared;
 }
 
@@ -2463,7 +2477,7 @@ function cmdStop(rest: string[]): number {
     : '';
   const unlocatedLine = unlocatedActive ? 'UNLOCATED_BLOCKERS: true\n' : '';
   process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${unlocatedLine}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#pr-round-cap)\n`);
-  return read || !isExplicitHumanStop || shareHolds(repoRoot, rest) ? EXIT.ok : EXIT.fail;
+  return read || !isExplicitHumanStop || shareWithPr(repoRoot, rest) ? EXIT.ok : EXIT.fail;
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
@@ -2739,10 +2753,10 @@ async function main(argv: string[]): Promise<number> {
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
   if (cmd === 'write') {
-    if (/^[1-9]\d*$/.test(flag(rest, '--pr') ?? '')) shareHolds(git(['rev-parse', '--show-toplevel']) ?? process.cwd(), rest);
+    if (/^[1-9]\d*$/.test(flag(rest, '--pr') ?? '')) shareWithPr(git(['rev-parse', '--show-toplevel']) ?? process.cwd(), rest);
     return cmdWrite(rest, json);
   }
-  if (cmd === 'hold') return shareHolds(git(['rev-parse', '--show-toplevel']) ?? process.cwd(), rest) ? EXIT.ok : EXIT.fail;
+  if (cmd === 'hold') return shareWithPr(git(['rev-parse', '--show-toplevel']) ?? process.cwd(), rest) ? EXIT.ok : EXIT.fail;
   if (cmd === 'read') return cmdRead(rest, json);
   if (cmd === 'verify') return cmdVerify(rest, json);
   if (cmd === 'manifest-hash') return cmdManifestHash(rest, json);

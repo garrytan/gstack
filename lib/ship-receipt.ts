@@ -116,7 +116,7 @@ export function receiptSource(body: string): string {
 }
 
 const RUNS_OPEN_RE = /(?:^|\r?\n)```gstack-receipt-runs[ \t]*(?:\r?\n|$)/;
-const RUN_STATUSES = new Set(['started', 'voided']), RUN_MARKS = new Set(['stop', 'grant', 'abandoned', 'prior']);
+const RUN_STATUSES = new Set(['started', 'voided']), RUN_MARKS = new Set(['stop', 'grant', 'abandoned', 'prior', 'finding']);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const posInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0;
 const nonEmptyRunId = (run: unknown): string | null => (typeof run === 'string' && run.trim() ? runId(run.trim()).trim() || null : null);
@@ -253,7 +253,7 @@ export const RUNS_RE = /```gstack-receipt-runs[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]
  * carries), `carry` for any other hop. status: a /ship run that
  * started and wrote no receipt yet (`started`, its counters so far) or ended on an infrastructure failure (`voided`).
  */
-export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop' | 'tool_channel' | 'lab_name' | 'tool_sha'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior'; tree?: string; grant?: string; by?: string; reason?: string; explicit_human_stop?: true; at?: string; covered_runs?: string[] };
+export type ReceiptRun = Pick<ShipReceipt, 'head' | 'version' | 'gstack_version' | 'run' | 'review_loop' | 'tool_channel' | 'lab_name' | 'tool_sha'> & { depth?: string; carried_from?: string; carry_kind?: 'carry' | 'recheck'; status?: 'started' | 'voided'; mark?: 'stop' | 'grant' | 'abandoned' | 'prior' | 'finding'; tree?: string; grant?: string; by?: string; reason?: string; explicit_human_stop?: true; at?: string; covered_runs?: string[] };
 /** The runs block keeps the newest RECEIPT_RUNS_KEPT run entries and every stop, grant or abandoned marker (lib/pr-review-history.ts), in order. */
 export function keptRuns(runs: readonly ReceiptRun[]): ReceiptRun[] {
   const keep = new Set(runs.filter(r => !r.mark).slice(-RECEIPT_RUNS_KEPT));

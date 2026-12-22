@@ -9,6 +9,7 @@ import { holdId, MARKER_RE } from './owner-hold-lift';
 import { placeRunEntry, stopMarker } from './pr-review-history';
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
+import { hasFindingsToShare } from './shared-findings';
 import { publicReceiptLeaks, receiptRuns } from './ship-receipt';
 
 export { holdId } from './owner-hold-lift';
@@ -37,9 +38,9 @@ export const withHoldMarkers = (body: string, holds: readonly Hold[], env?: Node
   head: h.head, tree: h.tree, run: publicReceiptLeaks({ run: h.run }).length ? holdId(h) : h.run ?? 'unknown', at: h.at, explicit_human_stop: true, env, reason: holdMarkerReason(h),
 })), body);
 
-/** `gstack-ship-queue ready`'s call: put this machine's holds into the pull request before anything else can refuse. */
+/** `gstack-ship-queue ready`'s call: put this machine's holds and open findings into the pull request before anything else can refuse. */
 export function shareHoldsWithPr(cwd: string, pr: string): string[] {
-  if (!typedHolds(cwd).length) return [];
+  if (!typedHolds(cwd).length && !hasFindingsToShare(cwd)) return [];
   const r = runScriptSync(path.join(BIN_DIR, 'gstack-ship-receipt'), ['hold', '--pr', pr], { cwd, encoding: 'utf8', timeout: 180_000 });
   return `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').filter(Boolean);
 }
