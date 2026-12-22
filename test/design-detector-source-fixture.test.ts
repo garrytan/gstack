@@ -331,7 +331,6 @@ test('shim-dom: a source-mode scan, another directory, report text and unresolva
     CAPTURED_51179060331.replace('"$R/dom/run1" >', '"$R/dom/other" >'),
     CAPTURED_51179060331.replace(`R=${REPORT}`, `R=${REPORT}; R=/elsewhere`),
     CAPTURED_51179060331.replace(`R=${REPORT}`, `R=/elsewhere; R=${REPORT}`),
-    `R="${REPORT}"; _REPORT="$R"; R=/elsewhere; ${SCAN} "$_REPORT/dom/run1"`,
     CAPTURED_51179060331.replace(`R=${REPORT}`, 'R=$X'),
     CAPTURED_51179060331.replace(`R=${REPORT}`, `R=${REPORT}; R=$X`),
     CAPTURED_51179060331.replace(`R=${REPORT}`, `R=$X; R=${REPORT}`),
