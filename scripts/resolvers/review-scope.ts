@@ -54,7 +54,7 @@ const ORDINARY_SKIP_EVIDENCE_LINES = [
 export function generateCrossReviewDedup(ctx: TemplateContext): string {
   if (ctx.skillName === 'ship') return `### Step 9.3: Cross-review finding dedup
 
-Apply this procedure to checklist, specialist, exploratory QA and queued Steps
+Apply this procedure to Red Team, exploratory QA and queued Steps
 10–11 findings before classification or requeueing:
 
 1. **Validate severity.** For CRITICAL/advisory contradictions, remove \`advisory\`,
@@ -111,7 +111,7 @@ If skipped fingerprints exist, shortlist files changed in committed, staged, and
 git diff --name-only <prior-review-commit>
 \`\`\`
 
-For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
+For every combined finding, including gate scan, Red Team, exploratory QA, outside voice and valid actionable Greptile findings, check:
 - Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
 - ${ORDINARY_SKIP_EVIDENCE_LINES.join('\n  ')}
 
