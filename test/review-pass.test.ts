@@ -309,7 +309,7 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
     fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.state/plan.md'), 'Check the plan items against the fix.\n');
     fs.writeFileSync(extras, JSON.stringify([{ name: 'plan', prompt_file: path.join(dir, '.state/plan.md') }]));
-    const args = ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--extras', extras, ...(diffBase ? ['--diff-base', diffBase === 'merge' ? mergeBase : rangeBase] : []), '--', '--pass', '1', '--last', 'full', '--pass1-depth', 'standard', '--fixed-blocking', ...flags, '--range-base', rangeBase.slice(0, 7)];
+    const args = ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--extras', extras, ...(diffBase ? ['--diff-base', diffBase === 'merge' ? mergeBase : rangeBase] : []), '--', '--pass', '1', '--last', 'full', '--pass1-depth', 'standard', '--depth-floor', 'standard', '--fixed-blocking', ...flags, '--range-base', rangeBase.slice(0, 7)];
     const p = bin(dir, env, args);
     expect(p.status, p.stdout + p.stderr).toBe(0);
     expect(p.stdout).toMatch(/^NEXT: full .*never a scoped pass/m);

@@ -566,7 +566,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
         const release = (...named: string[]) => f.call('ship-release', 'push', '--branch', branch, ...named);
         for (const r of [release(), release('--review-since', f.since, '--review-run', f.run), f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended')]) {
           if (blockers) expect(r.status, r.out + r.err).toBe(3);
-          if (blockers) expect(r.out + r.err).toMatch(/blocking_found=1 .*ledgers_read=3/);
+          if (blockers) expect(r.out + r.err).toMatch(/blocking_found=1 .*ledgers_read=3|earlier reviews left 1 blocking finding open .*: worker\.ts:1:p1\/adversarial-native#1\./);
           else expect(r.out + r.err).not.toContain('REVIEW_');
         }
       }

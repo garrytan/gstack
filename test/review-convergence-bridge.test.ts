@@ -740,7 +740,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fxPers.root, 'out-p3-persisted'),
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(resPers).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(hPers.creates).toHaveLength(0);
@@ -757,7 +757,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         out: path.join(fxPers.root, 'out-p3-persisted-mid'),
         pass: 'p3',
         logStart: ['review'],
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(resPersMid).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(resPersMid).not.toContain('NEXT: judge');
@@ -780,7 +780,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fx.root, 'out-p3'),
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(res, label).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(res, label).toContain('NEXT: stop');
@@ -883,7 +883,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fx.root, 'out-p3'),
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(res).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(h.creates.some(c => c.title.includes('red-team'))).toBe(false);
@@ -905,7 +905,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         pass: 'p3',
         budgetMs: 1,
         tickMs: 1,
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(res1).toContain('NEXT: poll');
       failGet = true;
@@ -913,7 +913,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out,
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(res2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(res2).toContain('existing active subagent(s) 1 left running');
@@ -1064,7 +1064,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fx.root, 'out-p3-missing'),
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(resMissing).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(hMissing.creates).toHaveLength(0);
@@ -1278,7 +1278,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           base: 'main',
           out: path.join(fx.root, 'out-p3'),
           pass: 'p3',
-          planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+          planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
         });
         expect(resK, label).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
         expect(resK, label).not.toContain('PR_ROUND_CAP');
@@ -1302,7 +1302,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           base: 'main',
           out: path.join(fxP.root, 'out-p3'),
           pass: 'p3',
-          planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+          planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
         });
         expect(resP).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
         expect(resP).not.toContain('PR_ROUND_CAP');
@@ -1324,7 +1324,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         pass: 'p3',
         budgetMs: 1,
         tickMs: 1,
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(r1).toContain('NEXT: poll');
       failAct = true;
@@ -1344,7 +1344,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outAct,
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(r2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(r2).not.toContain('PR_ROUND_CAP');
@@ -1365,7 +1365,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outFailed,
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(resFailed).toContain('STOP:');
       const rDirR = path.join(fxR.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-rounds');
@@ -1383,7 +1383,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outRetry,
         pass: 'p3-retry',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(resRetryOutage).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(hR.creates.length).toBe(createsBeforeR);
@@ -1398,7 +1398,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: outRetry,
         pass: 'p3-retry',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(resRetryOk).not.toContain('STOP:');
       expect(resRetryOk).toContain('NEXT: judge');
@@ -1416,7 +1416,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         base: 'main',
         out: path.join(fx.root, 'out-p3'),
         pass: 'p3',
-        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+        planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
       });
       expect(res).toContain('NEXT: judge');
       expect(res).not.toContain('STOP:');
@@ -1436,7 +1436,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       pass: 'p3',
       budgetMs: 1,
       tickMs: 1,
-      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
     });
     expect(res1).toContain('NEXT: poll');
     const mfPath = path.join(out, 'pass-manifest.json');
@@ -1457,7 +1457,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       base: 'main',
       out,
       pass: 'p3',
-      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
     });
     expect(res2).toContain('STOP: PR_ROUND_CAP:');
     expect(res2).toContain('unresolved intent reader(s) ' + String(spec.reader));
@@ -1486,7 +1486,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       base: 'main',
       out,
       pass: 'p3',
-      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
+      planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0', '--depth-floor', 'full'],
     });
     expect(resOwned).toContain('STOP: PR_ROUND_CAP:');
     expect(resOwned).toContain('unresolved intent reader(s) ' + String(red.reader));

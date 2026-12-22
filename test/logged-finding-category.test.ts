@@ -181,13 +181,15 @@ onPosix('a serious finding is logged under the category its review recorded', ()
   }, 120_000);
 
   const closings: Finding[] = [{ action: undefined }, { action: 'open' }, { action: 'accepted' }, { action: undefined, disposition: 'accepted' }, { action: undefined, disposition: 'rejected', category: 'performance' }];
-  test('no entry but a fix lets a protected HIGH leave the open list', () => {
+  test('no entry but a fix a reviewer confirmed lets a protected HIGH leave the open list', () => {
     const b = branch(), pass = recordPass(b, specialist('privacy')), token = start(b);
     for (const f of closings) {
       const r = log(b, token, noted(pass.id, f));
       expect([r.status, r.err.includes('REVIEW_NOTE_CATEGORY')], `${JSON.stringify(f)} ${r.err}`).toEqual([1, true]);
     }
     expect(log(b, token, noted(pass.id, { action: 'fixed' })).status).toBe(0);
+    expect(summary(b)).toMatch(/ fixed=1 .*\bopen=1/);
+    saveReaderAnswers(b, ['src/app.ts:3:privacy']);
     expect(summary(b)).toMatch(/ fixed=1 /);
     expect(summary(b)).not.toMatch(/\b(?:open|unrecorded)=/);
   }, 120_000);

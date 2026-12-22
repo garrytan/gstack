@@ -279,7 +279,7 @@ function cmdSummary(rest: string[], json: boolean): number {
   if (capStop.blocked) {
     process.stderr.write(`REVIEW_CAP_STOP: ${capStop.reason}\n`);
     if (capStop.blockers.length) {
-      const existing = new Set((summary.open ?? []).map((b: any) => (typeof b === 'string' ? b : b?.fingerprint ?? b?.id)));
+      const existing = new Set((summary.open ?? []).flatMap((b: any) => (typeof b === 'string' ? [b] : [b?.id, b?.fingerprint].filter(Boolean))));
       const mergedOpen = [...(summary.open ?? [])];
       for (const id of capStop.blockers) if (!existing.has(id)) mergedOpen.push({ id, fingerprint: id });
       summary.open = mergedOpen;
