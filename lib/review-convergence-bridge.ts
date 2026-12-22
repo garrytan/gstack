@@ -305,12 +305,12 @@ function admitBeforeLoopEvidence(
 }
 
 /** What still refuses a review after an earlier pass that cannot be trusted. The pass itself never does: it proves no loop, and it never counts as clean. */
-function untrustedPassRefusal(derived: AuthoritativeDerivationResult, summary: ShadowBranchSummary): [string, string] | null {
+function untrustedPassRefusal(derived: AuthoritativeDerivationResult, summary: ShadowBranchSummary, needsFix: boolean): [string, string] | null {
   if (!derived.untrusted) return null;
   if (derived.untrusted.stopLocked) return ["stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)"];
   if (derived.untrusted.scopeDrift) return ["material_scope_drift", SCOPE_DRIFT_STOP];
   const { head, tree } = summary.revision;
-  const unfixedHere = summary.unresolved_blockers.length > 0
+  const unfixedHere = needsFix && summary.unresolved_blockers.length > 0
     && summary.records.some((r) => (r.head === head || r.tree === tree) && (r.status === "clean" || r.status === "issues_found") && (r.blocking_open?.length ?? 0) > 0);
   return unfixedHere ? ["unfixed_blockers_on_reviewed_head", UNFIXED_ON_REVIEWED_HEAD] : null;
 }
@@ -373,7 +373,7 @@ export function evaluateLiveConvergenceGate(
   });
   if (!derived.ok || !derived.input) {
     if (derived.untrusted || derived.reason === "insufficient_local_rounds_for_loop_check") {
-      const refusal = untrustedPassRefusal(derived, summary);
+      const refusal = untrustedPassRefusal(derived, summary, args.requireNewCommitForOpenBlockers !== false);
       if (refusal) return failClosed(refusal[0], refusal[1]);
       const admitted = admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
       return admitted.allowed && derived.untrusted ? { ...admitted, reason: `untrusted earlier pass (${derived.reason})`, lines: [untrustedPassLine(summary, derived.reason)] } : admitted;

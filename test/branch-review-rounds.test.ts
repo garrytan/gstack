@@ -967,7 +967,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     // Attempt 3rd dispatch BEFORE recording owner ruling -> persists source='cap-refusal' stop.
     const capRef = f3.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(runsRoot, 'cr-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
     expect(capRef.status).toBe(3);
-    expect(String(capRef.stdout)).toContain('convergence fail-closed: incomplete_or_unlocated_round_record');
+    expect(String(capRef.stdout)).toContain('open blockers on reviewed HEAD must be fixed in a new commit');
     expect(readBranchRoundSummary(f3.dir, f3.env)!.stops.some(s => s.source === 'cap-refusal')).toBe(true);
 
     // Owner rules the blocker via gstack-approvals rule -> receipt write & verify unblock cleanly.
