@@ -33,6 +33,7 @@ import { platformReviewAt } from './review-platform';
 import { reviewPolicy, type ReviewPolicy } from './ship-policy-review';
 import { TARGETED_CLASSES, classList, targetedClasses, type TargetedClass } from './review-targeted';
 import { runDiffScope } from './diff-scope';
+import { normalizeLockfile } from './evidence-bundle';
 import { runScriptSync } from './script-invocation';
 import { parseUnifiedDiff, versionAtRef } from './restamp';
 import { branchSides } from './stamp-only';
@@ -549,17 +550,27 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
   return { ok: false, line, message: `the receipt ${why}, but head ${head.slice(0, 12)} needs ${need.depth} (${need.reasons.join(', ')}${errs ? `; ${errs}` : ''}); the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
 }
 
+/** Whether an npm lockfile changed only its root version, which the version step rewrites along with package.json. */
+function lockfileStampOnly(root: string, from: string | null | undefined, head: string, p: string): boolean {
+  if (!from || !/(?:^|\/)(?:package-lock|npm-shrinkwrap)\.json$/.test(p)) return false;
+  const [before, after] = [from, head].map(rev => spawnSync('git', ['show', `${rev}:${p}`], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }));
+  const name = path.basename(p);
+  return before!.status === 0 && after!.status === 0 && normalizeLockfile(name, before!.stdout) === normalizeLockfile(name, after!.stdout);
+}
+
 /**
  * Whether the review plan runs no reader on `head`: a light docs diff with no numeric claims and no targeted class. Recomputed
  * from git; only the gate scan, which reads a checkout and decides what the base policy excludes, comes from `receipt` where there is none. An input that cannot be read
  * counts as needing one.
  */
-export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs): boolean {
+export function needsNoReader(root: string, base: string, head: string, receipt?: ShipReceipt, at?: HeadInputs, declared = (receipt?.review_depth?.declared ?? []) as readonly RiskClass[]): boolean {
   const { ref, sha } = writeBase(root, base);
   const live = receipt ? undefined : receiptReviewAtHead(root, base, BIN_DIR, head);
-  const h = { ...(at ?? headInputs(root, ref, head, receipt)), ...(live ? { x: live.exclude } : {}) };
+  const read = at ?? headInputs(root, ref, head, receipt);
+  const stampOnly = [...(read.c.stampOnly ?? []), ...read.c.paths.filter(p => lockfileStampOnly(root, read.c.mergeBase, head, p))];
+  const h = { ...read, c: { ...read.c, stampOnly }, ...(live ? { x: live.exclude } : {}) };
   const gateTagged = !gateScanNeeded(h.c.paths, h.c.root) ? 0 : live ? live.depth.gate_scan?.tagged ?? null : boundScan(receipt!, head);
-  const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
+  const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, declared, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
   const excluded = h.x.state === 'active' ? h.x.excluded : new Set<string>();
   const added = Object.fromEntries(Object.entries(h.c.added).filter(([p]) => !excluded.has(p)));
   return need.class === 'docs' && need.depth === 'light' && !scanNumbers(added).publishes && !targetedAt(h, gateTagged).classes.length;

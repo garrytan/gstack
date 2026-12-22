@@ -15,6 +15,7 @@ import { needsNoReader, platformReceiptDepth, receiptReviewAtHead, REVIEWERS_NOT
 import { patchId } from './ship-receipt-patch';
 import { BIN_DIR } from './script-invocation';
 import { readRunRecord } from './ship-run-record';
+import type { RiskClass } from './review-risk';
 import { spawnSync } from './spawn-sync';
 
 function hasLedgersInDir(dir: string): boolean {
@@ -25,14 +26,32 @@ function hasLedgersInDir(dir: string): boolean {
   }
 }
 
-/** `apart`: ledgers of Step 11 readers that answered after this run started, saved in another run directory, as when a second session resumed it. */
-interface RecordedRun { dir: string; since: string; tree: string; mergeBase?: string; apart: string[] }
+/** `apart`: ledgers of Step 11 readers that answered after this run started, saved in another run directory, as when a second session resumed it. `lost`: passes whose ledger no longer shows what they found. */
+interface RecordedRun { dir: string; since: string; tree: string; mergeBase?: string; apart: string[]; lost: string[] }
 
-/** Whether any reviewer of the run in `dir` returned something. A run whose files are gone counts: what it found can no longer be ruled out. */
-function reviewersReturned(dir: string): boolean {
+/** What the pass directory `out` shows: its ledger's events, and its manifest's readers when it has one. */
+function passFiles(out: string): { events: ReturnType<typeof readLedger>; readers?: { reader: string; state?: string }[] } {
+  const [ledger, manifest] = ['review-ledger.jsonl', 'pass-manifest.json'].map(f => path.join(out, f)) as [string, string];
+  return {
+    events: fs.existsSync(ledger) ? readLedger(ledger) : [],
+    ...(fs.existsSync(manifest) ? { readers: JSON.parse(fs.readFileSync(manifest, 'utf8')).readers } : {}),
+  };
+}
+
+/** Whether a reviewer of the pass in `out` returned something. A pass whose files are gone counts: what it found can no longer be ruled out. */
+function reviewersReturned(out: string): boolean {
   try {
-    const ledgers = (fs.readdirSync(dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl');
-    return !ledgers.length || ledgers.some(p => readLedger(path.join(dir, p)).some(e => e.event === 'output'));
+    const { events, readers } = passFiles(out);
+    return events.some(e => e.event === 'output') || (readers ? readers.some(r => r.state === 'collected') : !events.length);
+  } catch { return true; }
+}
+
+/** Whether the pass in `out` lost its ledger, or a reply its manifest says was collected: what it found is unknown. */
+function ledgerLost(out: string): boolean {
+  try {
+    const { events, readers } = passFiles(out);
+    if (!readers) return !events.length;
+    return readers.some(r => (events.length ? r.state === 'collected' && !events.some(e => e.event === 'output' && e.reader === r.reader) : r.state !== 'planned'));
   } catch { return true; }
 }
 
@@ -68,10 +87,13 @@ function recordedReviewRun(root: string, env = process.env): RecordedRun | undef
     ...(ledger.voice_slots ?? []).flatMap(r => at(r, false)),
   ].filter(r => !plannedNoReader(r.dir)).sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   const reviews = all.filter(r => r.review);
-  const latest = reviews.findLast(r => reviewersReturned(r.dir)) ?? reviews.at(-1) ?? all.at(-1);
-  const first = latest && all.find(r => r.dir === latest.dir)!;
-  const apart = all.filter(r => !r.review && r.dir !== latest!.dir && Date.parse(r.at) >= Date.parse(first!.at) && reviewersReturned(r.dir));
-  return latest && { dir: latest.dir, since: first!.at, tree: latest.tree, mergeBase: first!.mergeBase, apart: [...new Set(apart.map(r => path.join(r.out, 'review-ledger.jsonl')))] };
+  const latest = reviews.findLast(r => all.some(p => p.dir === r.dir && reviewersReturned(p.out))) ?? reviews.at(-1) ?? all.at(-1);
+  if (!latest) return;
+  const inRun = all.filter(r => r.dir === latest.dir);
+  const apart = all.filter(r => !r.review && r.dir !== latest.dir && Date.parse(r.at) >= Date.parse(inRun[0]!.at) && reviewersReturned(r.out));
+  const outs = (rs: typeof all) => [...new Set(rs.map(r => r.out))];
+  return { dir: latest.dir, since: inRun[0]!.at, tree: latest.tree, mergeBase: inRun[0]!.mergeBase,
+    apart: outs(apart).map(out => path.join(out, 'review-ledger.jsonl')), lost: outs([...inRun, ...apart]).filter(ledgerLost) };
 }
 
 /** When the run in `dir` started, or the newest recorded one; undefined when the ledger holds none or cannot be read. */
@@ -104,38 +126,33 @@ function rowCoversHead(root: string, base: string, head: string, row: Record<str
 
 /**
  * Whether HEAD ships code on `base` that the run never read: commits below where it started that this base lacks, as when a stacked
- * branch is retargeted. The same patch over both ranges, as after the parent was squash-merged, was read.
+ * branch is retargeted. Code this base already holds, as after the parent was squash-merged, was read, and so was the same patch over both ranges.
  */
 function readFromLaterBase(root: string, base: string, run: RecordedRun): boolean {
   const { ref } = writeBase(root, base);
   const now = git(root, ['merge-base', ref, 'HEAD']);
   if (!run.mergeBase || !now || now === run.mergeBase || git(root, ['rev-list', '--count', run.mergeBase, `^${now}`]) === '0') return false;
+  const changed = (from: string) => {
+    const r = spawnSync('git', ['diff', '--name-only', '--no-renames', '-z', from, run.mergeBase!], { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout.split('\0').filter(Boolean) : undefined;
+  };
+  const [below, differs] = [changed(git(root, ['merge-base', now, run.mergeBase])), changed(now)];
+  if (below && differs && !below.some(p => differs.includes(p))) return false;
   const read = patchId(root, run.mergeBase, run.tree, []);
   return typeof read !== 'string' || read !== patchId(root, now, 'HEAD', []);
 }
 
-/** The recorded passes of the run in `dir` whose reviewers were sent something and whose ledger is gone: what they found is unknown. */
-function lostLedgers(root: string, dir: string): string[] {
-  const loc = branchRoundsPath(root);
-  const { rounds, voice_slots = [] } = readBranchRoundLedger(loc.file, loc.branch, loc.slug);
-  const outs = [...rounds.filter(r => r.source === 'dispatch'), ...voice_slots].map(r => r.out).filter((out): out is string => typeof out === 'string' && sameDir(path.dirname(out), dir));
-  return [...new Set(outs)].filter(out => {
-    if (fs.existsSync(path.join(out, 'review-ledger.jsonl'))) return false;
-    try { return JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')).readers.some((r: { state?: string }) => r.state !== 'planned'); } catch { return true; }
-  }).map(out => path.basename(out));
-}
-
 /** Whether the recorded run read other code, its last pass left no blocker, and the review plan runs no reviewer on what HEAD ships now. */
-function pastRunOutlived(root: string, base: string, run: RecordedRun): boolean {
+function pastRunOutlived(root: string, base: string, run: RecordedRun, declared?: readonly RiskClass[]): boolean {
   const head = git(root, ['rev-parse', 'HEAD']);
-  if (git(root, ['rev-parse', 'HEAD^{tree}']) === run.tree || !needsNoReader(root, base, head)) return false;
+  if (git(root, ['rev-parse', 'HEAD^{tree}']) === run.tree || !needsNoReader(root, base, head, undefined, undefined, declared)) return false;
   const branch = readBranchRoundSummary(root);
   if (!branch || branch.unresolved_blockers.length || branch.unlocated_blocking) return false;
   try {
     const ledgers = (fs.readdirSync(run.dir, { recursive: true }) as string[]).filter(p => path.basename(p) === 'review-ledger.jsonl');
     const passOf = (p: string) => Number(/^p(\d+)(?:-voices)?$/.exec(path.basename(path.dirname(p)))?.[1] ?? Infinity);
     const last = Math.max(...ledgers.map(passOf));
-    return ledgers.every(p => passOf(p) !== last || !ledgerBlockers(path.join(run.dir, p)).length);
+    return [...ledgers.filter(p => passOf(p) === last).map(p => path.join(run.dir, p)), ...run.apart].every(f => !ledgerBlockers(f).length);
   } catch { return false; }
 }
 
@@ -144,33 +161,32 @@ function pastRunOutlived(root: string, base: string, run: RecordedRun): boolean 
  * gstack-review-dispatch wrote, read back at HEAD's tree: a review-log row or a count someone passes in is a claim, not a run.
  * With no recorded run, only the two cases where the review plan runs no reader clear: a docs diff, printed as not required and
  * never as passed, and a platform review that GitHub shows at HEAD. `checkedRun` names a run directory whose ledgers the caller already read; `carries` says whether a review of that tree still
- * covers HEAD by the caller's own evidence (a targeted read, a scoped review); `onSummary` gets the summary.
+ * covers HEAD by the caller's own evidence (a targeted read, a scoped review); `declared` are risk classes the caller raised the review with; `onSummary` gets the summary.
  */
-export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; checkedRun?: string; carries?: (tree: string, run: string) => boolean; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
+export function recordedReviewProblem(root: string, base: string, o: { since?: string; platform?: boolean; args?: readonly string[]; declared?: readonly RiskClass[]; checkedRun?: string; carries?: (tree: string, run: string) => boolean; onSummary?: (summary: Record<string, any>) => void } = {}): string | undefined {
   let recorded: RecordedRun | undefined;
   try { recorded = recordedReviewRun(root); } catch (e) { return `${ambiguous}: the branch's recorded review runs are unreadable (${(e as Error).message})`; }
   const args = ['--base', base, ...(o.args ?? [])];
   if (recorded && readFromLaterBase(root, base, recorded)) return `${mismatch}: the recorded review started at ${recorded.mergeBase!.slice(0, 12)}, but on ${base} this branch also ships the commits before it, which no reviewer read; run the review step against ${base}`;
-  const lost = recorded ? lostLedgers(root, recorded.dir) : [];
-  if (recorded && !lost.length && !recorded.apart.length && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
+  if (recorded && !recorded.lost.length && !recorded.apart.length && o.checkedRun && sameDir(o.checkedRun, recorded.dir)) return;
   if (recorded) {
     let summary: Record<string, any> = {};
     const since = reviewLogged(root, recorded);
     const check = (...extra: string[]) => checkReviewSummary(root, ['--since', since, '--run', recorded.dir, ...recorded.apart.flatMap(f => ['--ledger', f]), ...args, ...extra], undefined, s => { summary = s; });
     const problem = check();
     if (problem && !((o.carries?.(recorded.tree, recorded.dir) || finishedReviewedTree(root) === recorded.tree) && !check('--reviewed-tree', recorded.tree))) {
-      if (lost.length || !pastRunOutlived(root, base, recorded)) return problem;
+      if (recorded.lost.length || !pastRunOutlived(root, base, recorded, o.declared)) return problem;
       process.stderr.write(REVIEWERS_NOT_REQUIRED + '\n');
       return;
     }
-    if (lost.length) return `${missing}: the reviewer ledger of ${lost.join(', ')} in ${recorded.dir} is gone, so what it found is unknown; restore it, or run the review step again in a new run directory`;
+    if (recorded.lost.length) return `${missing}: the reviewer ledger in ${recorded.lost.join(', ')} is gone or cut short, so what it found is unknown; restore it, or run the review step again in a new run directory`;
     if (summary.review_complete !== true) return `${missing}: ${recorded.dir} holds no completed reviewer run; run the reviewers with gstack-review-dispatch, then log the pass`;
     o.onSummary?.(summary);
     return;
   }
   const latest = readReviewRows(root).filter(r => r.via === 'ship' && r.skill === 'review').sort((x, y) => rowTime(x) - rowTime(y)).at(-1);
   const head = git(root, ['rev-parse', 'HEAD']);
-  const notRequired = needsNoReader(root, base, head);
+  const notRequired = needsNoReader(root, base, head, undefined, undefined, o.declared);
   if (!latest && !notRequired) return `${missing}: no review is recorded for this branch; run the review step, then retry`;
   if (latest) {
     const since = o.since && rowTime(latest) >= Date.parse(o.since) ? o.since : new Date(rowTime(latest)).toISOString();
