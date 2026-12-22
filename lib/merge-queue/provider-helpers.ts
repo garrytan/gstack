@@ -1,5 +1,6 @@
 import { bucketClass, parseChecks, runCiGate, type CiGateResult, type GhRunner } from '../ci-gate';
 import { headCheckRows } from '../ci-head-checks';
+import { isNotReviewed } from '../not-reviewed';
 import type { ShipReceipt } from '../headless-artifacts';
 import type { ShipPolicy } from '../ship-policy';
 import { reviewPolicy } from '../ship-policy-review';
@@ -171,6 +172,7 @@ export function verifyUnfetchedReceiptDepth(
   policy: ShipPolicy | null | undefined,
 ): string[] {
   const problems: string[] = [];
+  if (isNotReviewed(receipt)) return problems;
   if (receipt.gstack_version && !receipt.review_depth) {
     problems.push('Run /gstack-ship: receipt records gstack_version without review_depth');
   }

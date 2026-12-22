@@ -1,2 +1,0 @@
-### Changed
-- Sharpen ETHOS Principle 10 (`ETHOS.md`), `/plan-eng-review` Scope Challenge, `/review` full-workflow fix guidance, and the QM `gstack-plan` edition with the founding-engineer lens, four concrete simplification examples (single source of truth over sync, valid state modeling over flag combinations, removing unnecessary dependencies before retry logic, recording events over reconstructing history), and deletion-first review guidance while preserving full user outcome, safety, tests, and approvals and shrinking regenerated prompt context net.

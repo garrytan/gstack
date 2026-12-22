@@ -37,6 +37,7 @@ import { extractReceipt, placeReceipt, type ReceiptRun } from '../lib/ship-recei
 import { checkReceiptProse } from '../lib/ship-receipt-prose';
 import { openingLines } from '../lib/squash-message';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+import { LISTED_REVIEW } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const CONFIG_BIN = path.join(ROOT, 'bin', 'gstack-config');
@@ -550,6 +551,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
       schema_version: 1,
       head: head2,
       base: 'main',
+      reviews: [LISTED_REVIEW],
       base_red: { cases: ['c1'], files: ['a.ts'], base: head1, lane: 'free', expires_at: '2026-12-02T00:00:00Z' },
     };
     fs.writeFileSync(bodyPaused, placeReceiptFooter(placeReceipt(OPENING, pausedReceipt), staleLine));
@@ -579,6 +581,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
       pr: 7,
       head,
       base: 'main',
+      reviews: [LISTED_REVIEW],
       review_loop: { passes: 1, blocking_found: 0, deferred: 0 },
     });
     const shimDir = path.join(repo.root, 'gh-full');
@@ -744,6 +747,7 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-ship-receipt CLI integ
       head,
       base: 'main',
       run: 'run-orig',
+      reviews: [LISTED_REVIEW],
       review_loop: { passes: 1, blocking_found: 0, deferred: 0 },
     }));
     const r1 = runBin(repo, 'gstack-ship-receipt', ['result', '--body', bodyFile, '--out', path.join(repo.root, 'run-before-stop')], env);

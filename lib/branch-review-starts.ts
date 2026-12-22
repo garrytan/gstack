@@ -363,6 +363,13 @@ export function withLedgerFileLock<T>(
   return withResolvedLedgerLock(file, () => fn(), 'withLedgerFileLock', lockOpts);
 }
 
+/** A clean round no review stands behind: earlier versions added these so a branch's count matched its receipt or stop. No reader sees them, so they clear nothing and shrink no review. */
+export function isClaimedRound(r: unknown): boolean {
+  if (!r || typeof r !== 'object') return false;
+  const { id, source, status } = r as { id?: unknown; source?: unknown; status?: unknown };
+  return source === 'receipt' || /^(?:lab:)?receipt:/.test(String(id)) || (source === 'stop' && status === 'clean');
+}
+
 export function readLedgerFileJson<T extends BranchLedgerFileBase>(
   file: string,
   branch: string,
@@ -386,7 +393,7 @@ export function readLedgerFileJson<T extends BranchLedgerFileBase>(
     branch: typeof parsed.branch === 'string' ? parsed.branch : branch,
     slug: typeof parsed.slug === 'string' ? parsed.slug : slug,
     updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : new Date().toISOString(),
-    rounds: parsed.rounds,
+    rounds: parsed.rounds.filter(r => !isClaimedRound(r)),
     stops: parsed.stops,
     ...(Array.isArray(parsed.voice_slots) && parsed.voice_slots.length > 0 ? { voice_slots: parsed.voice_slots } : {}),
     ...(typeof parsed.external_prior_rounds === 'number' && parsed.external_prior_rounds > 0 ? { external_prior_rounds: parsed.external_prior_rounds } : {}),
@@ -1497,7 +1504,7 @@ export function discoverOpenPrHistory(
 }
 
 export interface PersistedRoundLike {
-  source: 'dispatch' | 'review-log' | 'stop' | 'receipt';
+  source: 'dispatch' | 'review-log' | 'stop';
   round_kind: 'full' | 'scoped';
   run?: string;
   voices_only?: true;

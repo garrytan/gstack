@@ -16,6 +16,7 @@ import * as path from 'node:path';
 import type { ShipReceipt } from '../../lib/headless-artifacts';
 import { TRAIN_KEYS_VERSION } from '../../lib/ship-policy';
 import { orderReceipt, renderReceiptBlock } from '../../lib/ship-receipt';
+import { LISTED_REVIEW } from './recorded-review-fixture';
 import { BASE_POLICY, makeFixtureRepo, runBin, type FixtureRepo } from './restamp-fixture';
 
 export const TRAIN_BLOCK = {
@@ -77,7 +78,7 @@ export function repoKey(fx: TrainFixture): string {
 
 /** The PR body /ship leaves behind: the receipt block first (lib/ship-receipt.ts), bound to `head`, then prose. */
 export function shippedBody(pr: string, head: string, extra: Partial<ShipReceipt> = {}): string {
-  return renderReceiptBlock(orderReceipt({ schema_version: 1, pr: Number(pr), head, base: 'main', queue_mode: 'stamp-at-merge', ...extra })) + `\n## What changed\n\n#${pr} change\n`;
+  return renderReceiptBlock(orderReceipt({ schema_version: 1, pr: Number(pr), head, base: 'main', queue_mode: 'stamp-at-merge', reviews: [LISTED_REVIEW], ...extra })) + `\n## What changed\n\n#${pr} change\n`;
 }
 
 /** Set a shimmed PR's body (`shippedBody` for a receipt bound to another head, '' for none). */

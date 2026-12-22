@@ -44,6 +44,7 @@ import {
 } from '../lib/branch-review-rounds';
 import { evaluateTaskContinuity, recordTaskBranchTransition, recordTaskSnapshot } from '../lib/review-task-continuity';
 import { gitArgvIn } from './helpers/scratch-repo';
+import { withRecordedReview } from './helpers/recorded-review-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -140,13 +141,13 @@ function makeFixture(branch: string): Fixture {
 }
 
 function runBin(f: Fixture, name: string, args: string[], envOverride?: Record<string, string>) {
-  const r = runScriptSync(path.join(BIN, name), args, {
+  const r = withRecordedReview({ env: (envOverride ?? f.env) }, name, args, {}, f.dir, () => runScriptSync(path.join(BIN, name), args, {
     cwd: f.dir,
     env: envOverride ?? f.env,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 32 * 1024 * 1024,
-  });
+  }));
   return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') };
 }
 

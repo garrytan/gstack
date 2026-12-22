@@ -2139,6 +2139,15 @@ block until abandoned. The record guards against mistakes, such as a base merge
 under a run's readers; it is not proof of who
 the owner is.
 
+**Holds typed into `stop`.** Words you type in `gstack-ship-receipt stop --reason`
+hold the branch for review and landing. With `--pr`, they go into the pull
+request as you typed them. Without it they stay on that machine, and the open
+pull request gets a marker with the time and an id, so other machines stop too.
+If GitHub can't take the marker, `stop` prints `HOLD_NOT_SHARED` and exits 1. A
+pull request opened later gets the marker from `gstack-ship-receipt write` or
+`gstack-ship-queue ready` on that machine, or from `gstack-ship-receipt hold`;
+until one of them runs, other machines can't see the hold.
+
 <a id="ruled-notes"></a>
 **Ruled notes (GST-1537).** R51's other answer to an open finding is a ruling
 that it ships as a disclosed note, with the note listed, recorded one finding per

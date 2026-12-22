@@ -78,6 +78,7 @@ Operate multi-agent workflows, ship policies, review convergence, pre-gates, rel
 | [Installing gstack on a Capy cloud machine](capy-install.md) | reference | Three-layer bootstrapper, wrapper, and installer architecture for cloud worker machines. |
 | [Repo ship policy (`.gstack/ship-policy.json`)](ship-policy.md) | reference | Schema and operations for merge queues, merge trains, changelog fragments, and release stamps. |
 | [Review policy](review-policy.md) | reference | Canonical blocking floor, review depth by diff class, convergence rules, and ship receipts. |
+| [The small review path](simple-review.md) | reference | `gstack-simple-review`: one independent review of the final diff, one record per branch, and what may ship. Off by default. |
 | [The pre-gate (`.gstack/pregate.json`)](pregate.md) | reference | Free pre-gate checks: generated-file freshness, docs-only lanes, CI carry, and credential scanning. |
 | [Crew troubleshooting](../crew/docs/troubleshooting.md) | reference | Lookup table for Capy crew, pre-gate, ship-queue, receipt, token-budget, unattended-artifact, and field-wave result codes. |
 | [Release-cut runbook](../crew/docs/release-cut.md) | reference | Maintainer runbook for direct merges, `changelog.d/` fragments, release PRs, the daily check, the one-a-day gap, security cuts, weekly benchmark holds, and rollbacks. |
