@@ -52,8 +52,8 @@ category out or gives an ordinary one to a protected finding
 (`REVIEW_NOTE_CATEGORY`). The run summary counts a protected finding the ledger
 holds until a row records it fixed, outside the diff or ruled on, whatever its
 note says. A `HIGH` or `CRITICAL` note with no category anywhere blocks. A row
-logged before this rule needs one answer to that finding
-([what closes a finding](#what-closes-a-finding-gst-3260)), not a new review.
+logged before this rule needs one later row that answers the finding by its
+`ledger_id`, such as `action: "fixed"` with the evidence, not a new review.
 
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`
