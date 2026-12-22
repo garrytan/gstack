@@ -244,8 +244,8 @@ gstack wrote without naming its reviewer run still lands once `ready` has read t
 `land`, `land --pin`, `verify --pin`, `train build`, `train land` and `verify --train`
 refuse with `QUEUE_NOT_READY` a receipt that counts more passes than the note, and a note
 without a review (an older gstack wrote it). That refusal prints the command to run on the
-machine that reviewed the pull request, from its checkout: it runs `ready` from a fresh
-clone of gstack's main, because the installed gstack may be the one that wrote the note.
+machine that reviewed the pull request, from its checkout: `ready` with the gstack build
+that is running, which reads the review already on record there and starts no reviewer.
 On any other machine `ready` keeps the review origin's note already records for that head. The note is public, so it
 holds commits, counts, reviewer roles, model names and hashes, never a reviewer's words,
 a file path or a machine name. A release PR needs no READY note, so none of this applies

@@ -2013,7 +2013,7 @@ describe('the review a READY note records (lib/ready-review.ts)', () => {
     markReady(fx, '64', pin, null);
     for (const r of lander(fx, '64', pin)) {
       expect([r.status, r.err]).toEqual([EXIT.refused, expect.stringContaining('does not say whether reviewers ran; an older gstack wrote it')]);
-      expect(r.err).toContain('git clone -q --depth 1 https://github.com/garrytan/gstack "$D" && "$D/bin/gstack-ship-queue" ready --pr 64 --no-screen; it reads the review already on record there');
+      expect(r.err).toContain('on the machine that reviewed the pull request, from its checkout, run gstack-ship-queue ready --pr 64 --no-screen with this same gstack build');
     }
     expect(fx.read().mergeArgs).toBeUndefined();
     expect(ready(fx, '64').status).toBe(EXIT.ok);
