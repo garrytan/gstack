@@ -26,16 +26,17 @@ A blocker needs proof, one of:
 - "repro": steps you ran, with the output;
 - "trace": the path through the code, step by step with file:line, from a real trigger to the harm.
 If you cannot give proof, write it in notes. Style, naming and "what if" ideas are notes. Notes never stop a release.
-${v.risk.length ? `\nThis change is sensitive. Check these first:\n${list(v.risk)}\n` : ''}${v.excluded.length ? `\nThe base branch marks these changed files as generated or data. Skim them, and read any that carry logic:\n${list(v.excluded)}\n` : ''}${open.length ? `\nOpen blockers. Give a verdict with proof for every one. One you leave out stays open:\n${list(open.map(b => `${b.id} ${b.path}:${b.line} ${b.harm}\n  proof given: ${b.proof}`))}\n` : ''}${claims.length ? `\nAn earlier reviewer claimed these without proof. Answer every one in recheck, with proof. If it is real, use the verdict "real" and add the blocker:\n${list(claims.map(c => `${c.id} ${c.text}`))}\n` : ''}${closed.length ? `\nFixed earlier. Confirm none has come back; report it as a new blocker if it has:\n${list(closed.map(r => r.harm))}\n` : ''}
+${v.risk.length ? `\nThis change is sensitive. Check these first:\n${list(v.risk)}\n` : ''}${v.excluded.length ? `\nThe base branch marks these changed files as generated or data. Skim them, and read any that carry logic:\n${list(v.excluded)}\n` : ''}${open.length ? `\nOpen blockers. Give a verdict with proof for every one. One you leave out stays open:\n${list(open.map(b => `${b.id} ${b.path}:${b.line} ${b.harm}\n  proof given: ${b.proof}`))}\n` : ''}${claims.length ? `\nAn earlier reviewer claimed these without proof. Answer every one: if it is real, add a blocker with its id as "claim"; if not, give the verdict "not_a_bug" or "fixed" with proof:\n${list(claims.map(c => `${c.id} ${c.text}`))}\n` : ''}${closed.length ? `\nFixed earlier. Confirm none has come back; report it as a new blocker if it has:\n${list(closed.map(r => r.harm))}\n` : ''}
 End with one fenced json block and nothing after it:
 \`\`\`json
 {
   "commit": "${v.commit}",
   "tree": "${v.tree}",
+  "base": "${v.mergeBase}",
   "mode": "${mode}",
   "checked": ["file:line and what you confirmed there"],
-  "blockers": [{"path": "src/a.ts", "line": 1, "harm": "what breaks and for whom", "proof": {"kind": "test|repro|trace", "detail": "the evidence"}, "security": false}],
-  "recheck": [{"id": "blocker id", "verdict": "fixed|not_fixed|not_a_bug|real", "proof": "what you ran or traced"}],
+  "blockers": [{"path": "src/a.ts", "line": 1, "harm": "what breaks and for whom", "proof": {"kind": "test|repro|trace", "detail": "the evidence"}, "security": false, "claim": "id of the claim it proves, or empty"}],
+  "recheck": [{"id": "blocker id", "verdict": "fixed|not_fixed|not_a_bug", "proof": "what you ran or traced"}],
   "notes": ["anything else worth saying"]
 }
 \`\`\`

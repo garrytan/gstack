@@ -1,8 +1,7 @@
 /**
  * simple-review-view: what lib/simple-review.ts reviews. The branch's exact
- * commit and tree, the files it changes against the base, whether any of them
- * is risky enough to need a second reviewer, and an id of the diff's content
- * that a clean merge of the base leaves unchanged.
+ * commit and tree, the files it changes against the base, and whether any of
+ * them is risky enough to need a second reviewer.
  */
 import { createHash } from 'node:crypto';
 import { isAuthPath } from './diff-scope';
@@ -16,7 +15,6 @@ export interface View {
   files: string[];
   /** The files that are neither tests nor prose: a new one here needs a full review, not a recheck. */
   product: string[];
-  diffId: string;
   /** Why this diff needs a second reviewer from another model family; empty when it does not. */
   risk: string[];
   /** Files the base branch's policy marks as generated or data. Named to the reviewer, never hidden. */
@@ -40,6 +38,12 @@ const isProduct = (p: string) => RELEASE_PATH.test(p) || (!TEST_PATH.test(p) && 
 export function isAncestor(cwd: string, older: string, newer: string): boolean {
   const r = spawnSync('git', ['merge-base', '--is-ancestor', older, newer], { cwd, encoding: 'utf8', timeout: 30_000 });
   return r.status === 0;
+}
+
+/** The tree git gets from merging `base` into `commit` with no conflict; null on a conflict or when git cannot say. */
+export function mergedTree(cwd: string, commit: string, base: string): string | null {
+  const r = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', commit, base], { cwd, encoding: 'utf8', timeout: 60_000 });
+  return r.status === 0 ? r.stdout.trim() : null;
 }
 
 function changedLines(cwd: string, from: string, to: string, paths: readonly string[]) {
@@ -90,13 +94,11 @@ export function readView(cwd: string, baseArg?: string): View {
   const mergeBase = git(cwd, ['merge-base', `origin/${base}`, commit]).trim();
   const files = names(cwd, [mergeBase, commit]);
   const { excludes, riskPaths } = basePolicy(cwd, mergeBase, base);
-  const text = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--binary', '--full-index', mergeBase, commit]);
   return {
     branch, base, mergeBase, commit, files,
     tree: git(cwd, ['rev-parse', 'HEAD^{tree}']).trim(),
     clean: git(cwd, ['status', '--porcelain', '--untracked-files=normal']).trim() === '',
     product: files.filter(isProduct),
-    diffId: sha256(text.replace(/^index [0-9a-f]+\.\.[0-9a-f]+/gm, 'index').replace(/^@@ -[\d,]+ \+[\d,]+ @@.*$/gm, '@@')),
     risk: riskOf(cwd, mergeBase, commit, files, riskPaths),
     excluded: excludes.length ? names(cwd, [mergeBase, commit, '--', ...excludes.map(p => `:(top,glob)${p}`)]) : [],
   };

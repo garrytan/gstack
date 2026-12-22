@@ -36,7 +36,7 @@ function setup(source = 'export const size = 0;\n') {
   const state = () => load(store, 'work');
   const reply = (over: object = {}) => {
     const v = view();
-    return `Read it.\n\`\`\`json\n${JSON.stringify({ commit: v.commit, tree: v.tree, mode: 'full', checked: ['src/app.ts:1 the value'], blockers: [], recheck: [], notes: [], ...over })}\n\`\`\`\n`;
+    return `Read it.\n\`\`\`json\n${JSON.stringify({ commit: v.commit, tree: v.tree, base: v.mergeBase, mode: 'full', checked: ['src/app.ts:1 the value'], blockers: [], recheck: [], notes: [], ...over })}\n\`\`\`\n`;
   };
   const review = (over: object = {}, reviewer = 'reader-1', family = 'openai') => record(repo.work, store, view(), { reviewer, family, raw: reply(over) });
   const recheck = (verdict = 'fixed', proof = 'ran the test', reviewer = 'reader-1', family = 'openai') =>
@@ -67,8 +67,8 @@ describe('a reply', () => {
     ['crashed', 'Error: connection reset'],
     ['refused', 'I cannot help with that.'],
     ['cut short', '```json\n{"commit":"a","tree":"b","mode":"full","checked":["x"],"blockers":[{"path"'],
-    ['nothing checked', JSON.stringify({ commit: 'a', tree: 'b', mode: 'full', checked: [], blockers: [], recheck: [], notes: [] })],
-    ['a note that is not text', JSON.stringify({ commit: 'a', tree: 'b', mode: 'full', checked: ['x'], blockers: [], recheck: [], notes: [{ severity: 'CRITICAL' }] })],
+    ['nothing checked', JSON.stringify({ commit: 'a', tree: 'b', base: 'c', mode: 'full', checked: [], blockers: [], recheck: [], notes: [] })],
+    ['a note that is not text', JSON.stringify({ commit: 'a', tree: 'b', base: 'c', mode: 'full', checked: ['x'], blockers: [], recheck: [], notes: [{ severity: 'CRITICAL' }] })],
   ])('%s is never a pass', (_, raw) => {
     expect(parseReply(raw).ok).toBe(false);
     const f = setup();
@@ -84,10 +84,18 @@ describe('a reply', () => {
     expect(f.needs().join('\n')).toContain('1 claim(s) without proof: C2.1');
     expect(reviewerPrompt(f.view(), 'full', f.state())).toContain('- C2.1 src/app.ts:2');
     f.review({ notes: ['nothing about the claim'] });
-    f.review({ recheck: [{ id: 'C2.1', verdict: 'real', proof: 'no blocker listed' }, { id: 'C2.1', verdict: 'not_a_bug', proof: '' }] });
+    f.review({ blockers: [bug], recheck: [{ id: 'C2.1', verdict: 'not_a_bug', proof: '' }] });
     expect(f.state().unproven).toHaveLength(1);
     f.review({ recheck: [{ id: 'C2.1', verdict: 'not_a_bug', proof: 'src/app.ts:2 does not exist' }] });
     expect(f.state().unproven).toEqual([]);
+  });
+
+  test('a proven claim closes only when a blocker names it', () => {
+    const f = setup();
+    const claim = { ...bug, proof: null };
+    f.review({ blockers: [claim, claim] });
+    f.review({ blockers: [{ ...bug, claim: 'C1.1' }] });
+    expect(f.state()).toMatchObject({ open_blockers: [{ id: 'B2.1' }], unproven: [{ id: 'C1.2' }] });
   });
 
   test('no severity, status or duplicate field stops a proven blocker from blocking', () => {
@@ -156,6 +164,24 @@ describe('which commit a review covers', () => {
     expect(f.needs()).toEqual([expect.stringContaining('uncommitted')]);
   });
 
+  test('moving the same edit to another function needs a recheck, also when the base was merged in between', () => {
+    const body = (name: string, extra = '') => `export function ${name}(n: number) {\n  let total = 0;\n  total += n;\n  total += 2;\n  return total${extra};\n}\n`;
+    const f = setup();
+    f.commit('src/two.ts', body('first') + body('second'));
+    f.repo.git('push', '-q', 'origin', 'work:main');
+    f.commit('src/two.ts', body('first', ' + 1') + body('second'));
+    f.review();
+    f.commit('src/two.ts', body('first') + body('second', ' + 1'));
+    expect(f.needs()).toEqual([expect.stringContaining('a recheck review')]);
+    f.repo.git('checkout', '-q', 'main');
+    f.repo.git('merge', '-q', 'origin/main');
+    f.commit('docs/notes.md', 'moved\n');
+    f.repo.git('push', '-q', 'origin', 'main');
+    f.repo.git('checkout', '-q', 'work');
+    f.repo.git('merge', '-q', '--no-edit', 'main');
+    expect(f.needs()).toEqual([expect.stringContaining('a recheck review')]);
+  });
+
   test('putting back the code that raised a blocker needs a new review, which is told what was fixed', () => {
     const f = setup();
     f.review({ blockers: [bug] });
@@ -171,7 +197,8 @@ describe('which commit a review covers', () => {
     f.repo.git('push', '-q', 'origin', 'work:parent');
     f.commit('src/app.ts', 'export const size = 1;\n');
     const child = readView(f.repo.work, 'parent');
-    const raw = f.reply();
+    const raw = f.reply({ base: child.mergeBase });
+    expect(record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw })).toMatchObject({ ok: false });
     expect(record(f.repo.work, f.store, child, { reviewer: 'reader-1', family: 'openai', raw })).toMatchObject({ ok: true });
     expect(status(f.repo.work, child, f.state()).needs).toEqual([]);
     expect(f.needs()).toEqual([expect.stringContaining('a full review')]);

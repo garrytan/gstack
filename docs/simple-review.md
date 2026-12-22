@@ -16,7 +16,7 @@ After a fix, run the same three steps. There is no round count and nothing to ap
 - **A blocker needs proof:** a failing test, a reproduction, or a traced path to the harm. Everything else is a note, and notes never stop a release. A blocker claimed without proof leaves the review unfinished until another reviewer proves or dismisses it.
 - **Only a reviewer closes a blocker.** The reviewer must name it, give proof, and see changed code. The reviewer who raised it may also withdraw it. A later review that does not mention it leaves it open.
 - **A recheck covers more than the changed lines.** The reviewer checks the original problem and, for a change in behavior, the callers and paths that depend on it. A new source file needs a full review.
-- **The last review must cover this exact commit and contents.** Any later change needs a recheck, including putting old code back. A clean merge of the base branch that leaves the branch's own diff the same does not. Moving the pull request to a wider base needs a full review.
+- **The last review must cover this exact commit and contents.** Any later change needs a recheck, including putting old code back. Merging a newer base branch with no conflict and no other edit does not. Moving the pull request to a wider base needs a full review.
 - **A crashed, empty, refused or cut-off reply is never a pass.** Run it again.
 - **Shipping needs** a clean checkout, the reviews above, no open blocker, no owner hold, green required checks, satisfied branch rules, and a pull request at the same commit.
 - **Spend:** `GSTACK_OBJECTIVE_MAX_COST_USD` stops new reviews once reached. Record costs with `--cost`.

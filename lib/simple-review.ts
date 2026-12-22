@@ -18,21 +18,21 @@ import { atomicWriteSync } from './fs-atomic';
 import { isGstackActor } from './ruled-notes';
 import { withFileLock } from './spend-ledger';
 import { resolveStateRoot } from './state-root';
-import { basePolicy, isAncestor, readView, riskOf, sha256, type View } from './simple-review-view';
+import { basePolicy, isAncestor, mergedTree, readView, riskOf, sha256, type View } from './simple-review-view';
 
 type Env = NodeJS.ProcessEnv;
 export type Mode = 'full' | 'recheck';
-export interface Blocker { id: string; path: string; line: number; harm: string; proof: string; security: boolean; raised_by: string; raised_diff: string }
+export interface Blocker { id: string; path: string; line: number; harm: string; proof: string; security: boolean; raised_by: string; raised_tree: string }
 /** A blocker a reviewer claimed without proof. It holds the review open until a later reviewer answers it with proof. */
 export interface Claim { id: string; text: string }
 export interface Resolution { id: string; verdict: 'fixed' | 'not_a_bug'; by: string; commit: string; harm: string; proof: string; security: boolean; review: number }
-export interface Review { reviewer: string; family: string; mode: Mode; complete: boolean; commit: string; tree: string; merge_base: string; diff_id: string; product: string[]; reply: string; reply_sha256: string; at: string }
+export interface Review { reviewer: string; family: string; mode: Mode; complete: boolean; commit: string; tree: string; merge_base: string; product: string[]; reply: string; reply_sha256: string; at: string }
 export interface State {
   version: 1; branch: string; commit: string | null; reviewer: string[]; open_blockers: Blocker[]; resolutions: Resolution[]; unproven: Claim[];
   reviews: Review[];
   spent_usd: number; unpriced: number;
 }
-export interface Reply { commit: string; tree: string; mode: Mode; checked: string[]; blockers: Array<{ path: string; line: number; harm: string; proof: string; security: boolean }>; claims: string[]; recheck: Array<{ id: string; verdict: string; proof: string }>; notes: string[] }
+export interface Reply { commit: string; tree: string; base: string; mode: Mode; checked: string[]; blockers: Array<{ path: string; line: number; harm: string; proof: string; security: boolean; claim: string }>; claims: string[]; recheck: Array<{ id: string; verdict: string; proof: string }>; notes: string[] }
 export interface Status { open: Blocker[]; needs: string[]; families: string[] }
 
 const REVIEW_REJECTION = /^\s*read_only_review\b/i;
@@ -46,17 +46,17 @@ export function parseReply(raw: string): { ok: true; reply: Reply } | { ok: fals
   const fences = [...raw.matchAll(/^```json\s*\n([\s\S]*?)\n```\s*$/gm)];
   let r: any;
   try { r = JSON.parse(fences.length ? fences.at(-1)![1]! : raw); } catch { return no('the reply has no complete json result (crashed, refused or cut short)'); }
-  if (!r || typeof r !== 'object' || !text(r.commit) || !text(r.tree) || (r.mode !== 'full' && r.mode !== 'recheck')) return no('the reply does not name the commit, tree and mode it reviewed');
+  if (!r || typeof r !== 'object' || !text(r.commit) || !text(r.tree) || !text(r.base) || (r.mode !== 'full' && r.mode !== 'recheck')) return no('the reply does not name the commit, tree, base and mode it reviewed');
   if (!texts(r.checked) || !r.checked.length) return no('the reply does not say what was checked');
   if (!Array.isArray(r.blockers) || !Array.isArray(r.recheck) || !texts(r.notes)) return no('blockers, recheck and notes must be lists, and every note must be text');
   const claims: string[] = [], blockers: Reply['blockers'] = [];
   for (const b of r.blockers) {
     const proven = b && text(b.harm) && b.proof && ['test', 'repro', 'trace'].includes(b.proof.kind) && text(b.proof.detail);
     if (!proven) claims.push(`${b?.path ?? 'unknown file'}:${b?.line ?? '?'} ${b?.harm ?? 'no description'}`);
-    else blockers.push({ path: text(b.path) ? b.path : 'unknown file', line: Number.isInteger(b.line) ? b.line : 0, harm: b.harm, proof: `${b.proof.kind}: ${b.proof.detail}`, security: b.security !== false });
+    else blockers.push({ path: text(b.path) ? b.path : 'unknown file', line: Number.isInteger(b.line) ? b.line : 0, harm: b.harm, proof: `${b.proof.kind}: ${b.proof.detail}`, security: b.security !== false, claim: text(b.claim) ? b.claim : '' });
   }
   const recheck = r.recheck.filter((c: any) => c && text(c.id) && text(c.verdict)).map((c: any) => ({ id: c.id, verdict: c.verdict, proof: text(c.proof) ? c.proof : '' }));
-  return { ok: true, reply: { commit: r.commit, tree: r.tree, mode: r.mode, checked: r.checked, blockers, claims, recheck, notes: r.notes } };
+  return { ok: true, reply: { commit: r.commit, tree: r.tree, base: r.base, mode: r.mode, checked: r.checked, blockers, claims, recheck, notes: r.notes } };
 }
 
 export interface Store { file: string; replies: string }
@@ -72,15 +72,18 @@ function fold(reviews: readonly Review[], replies: readonly Reply[]): Pick<State
   reviews.forEach((review, i) => {
     const reply = replies[i]!;
     for (const c of reply.recheck) {
-      if (c.proof && (['fixed', 'not_a_bug'].includes(c.verdict) || (c.verdict === 'real' && reply.blockers.length))) unproven = unproven.filter(u => u.id !== c.id);
+      if (c.proof && ['fixed', 'not_a_bug'].includes(c.verdict)) unproven = unproven.filter(u => u.id !== c.id);
       const b = open.find(o => o.id === c.id);
       if (!b || !c.proof) continue;
-      const closes = c.verdict === 'fixed' ? review.diff_id !== b.raised_diff : c.verdict === 'not_a_bug' && review.reviewer === b.raised_by;
+      const closes = c.verdict === 'fixed' ? review.tree !== b.raised_tree : c.verdict === 'not_a_bug' && review.reviewer === b.raised_by;
       if (!closes) continue;
       open = open.filter(o => o !== b);
       resolutions.push({ id: b.id, verdict: c.verdict as Resolution['verdict'], by: review.reviewer, commit: review.commit, harm: `${b.path}:${b.line} ${b.harm}`, proof: c.proof, security: b.security, review: i });
     }
-    reply.blockers.forEach((b, n) => open.push({ id: `B${i + 1}.${n + 1}`, ...b, raised_by: review.reviewer, raised_diff: review.diff_id }));
+    reply.blockers.forEach(({ claim, ...b }, n) => {
+      unproven = unproven.filter(u => u.id !== claim);
+      open.push({ id: `B${i + 1}.${n + 1}`, ...b, raised_by: review.reviewer, raised_tree: review.tree });
+    });
     reply.claims.forEach((text, n) => unproven.push({ id: `C${i + 1}.${n + 1}`, text }));
   });
   return { open_blockers: open, resolutions, unproven };
@@ -102,7 +105,7 @@ export function load(store: Store, branch: string, retrying?: string): State {
     if (sha256(raw) !== r.reply_sha256) throw new Error(`the saved reply from ${r.reviewer} no longer matches its hash (${file}); restore it`);
     const p = parseReply(raw);
     if (!p.ok) throw new Error(`the saved reply from ${r.reviewer} is not complete: ${p.reason}`);
-    if (p.reply.commit !== r.commit || p.reply.tree !== r.tree || p.reply.mode !== r.mode || r.complete !== !p.reply.claims.length) throw new Error(`the record of the review by ${r.reviewer} does not match its saved reply; restore ${store.file}`);
+    if (p.reply.commit !== r.commit || p.reply.tree !== r.tree || p.reply.base !== r.merge_base || p.reply.mode !== r.mode || r.complete !== !p.reply.claims.length) throw new Error(`the record of the review by ${r.reviewer} does not match its saved reply; restore ${store.file}`);
     return p.reply;
   });
   const known = new Set(s.reviews.map(r => path.basename(r.reply))), stray = saved.find(f => !known.has(f));
@@ -117,11 +120,13 @@ const covered = (cwd: string, v: View, reviews: readonly Review[]) => {
   const full = reviews.filter(r => r.complete && r.mode === 'full' && isAncestor(cwd, r.merge_base, v.mergeBase)), read = new Set(full.flatMap(r => r.product));
   return full.length > 0 && v.product.every(p => read.has(p));
 };
-const current = (cwd: string, v: View, r: Review) => r.diff_id === v.diffId && isAncestor(cwd, r.commit, v.commit);
+/** Whether a review saw what is here now: this tree on this base, or that tree with a newer base merged in and nothing else. */
+const current = (cwd: string, v: View, r: Review) => isAncestor(cwd, r.commit, v.commit)
+  && (r.merge_base === v.mergeBase ? r.tree === v.tree : isAncestor(cwd, r.merge_base, v.mergeBase) && mergedTree(cwd, r.commit, v.mergeBase) === v.tree);
 /** The last complete review, by one family or by anyone. An older review never counts: later ones may have fixed what it saw. */
 export const lastReview = (s: State, family?: string) => s.reviews.findLast(r => r.complete && (!family || r.family === family));
 
-/** Whether a family's last review still stands: it saw this exact diff, or nothing risky changed since; and no security blocker was closed after it. */
+/** Whether a family's last review still stands: it saw exactly this, or nothing risky changed since; and no security blocker was closed after it. */
 function stands(cwd: string, v: View, s: State, family: string): boolean {
   const r = lastReview(s, family);
   if (!r || s.resolutions.some(x => x.security && x.review > s.reviews.indexOf(r))) return false;
@@ -180,13 +185,13 @@ export function record(cwd: string, store: Store, v: View, input: RecordInput): 
     if (input.cost === undefined) s.unpriced += 1; else s.spent_usd += input.cost;
     const p = parseReply(input.raw);
     if (!p.ok) return refuse(`${p.reason}. Nothing passed; run the review again`);
-    if (!v.clean || p.reply.commit !== v.commit || p.reply.tree !== v.tree) return refuse('the code changed since this review started. Run the review again on the current commit');
+    if (!v.clean || p.reply.commit !== v.commit || p.reply.tree !== v.tree || p.reply.base !== v.mergeBase) return refuse('the code or its base changed since this review started. Run the review again on the current commit');
     const need = modeFor(cwd, v, s, family);
     if (need === 'full' && p.reply.mode !== 'full') return refuse('this commit needs a full review, and the reply only rechecked corrections');
     const name = `${String(s.reviews.length + 1).padStart(3, '0')}-${sha256(input.raw).slice(0, 12)}.txt`;
     fs.mkdirSync(store.replies, { recursive: true, mode: 0o700 });
     atomicWriteSync(path.join(store.replies, name), input.raw, { mode: 0o600 });
-    s.reviews.push({ reviewer, family, mode: p.reply.mode, complete: !p.reply.claims.length, commit: v.commit, tree: v.tree, merge_base: v.mergeBase, diff_id: v.diffId, product: v.product, reply: name, reply_sha256: sha256(input.raw), at: new Date().toISOString() });
+    s.reviews.push({ reviewer, family, mode: p.reply.mode, complete: !p.reply.claims.length, commit: v.commit, tree: v.tree, merge_base: v.mergeBase, product: v.product, reply: name, reply_sha256: sha256(input.raw), at: new Date().toISOString() });
     const replies = s.reviews.map(r => parseReply(fs.readFileSync(path.join(store.replies, r.reply), 'utf8'))).map(r => (r as { reply: Reply }).reply);
     Object.assign(s, fold(s.reviews, replies), { commit: v.commit, reviewer: [...new Set(s.reviews.filter(r => r.complete && current(cwd, v, r)).map(r => r.reviewer))] });
     save();
