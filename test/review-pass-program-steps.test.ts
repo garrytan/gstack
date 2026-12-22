@@ -196,6 +196,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     const at = (m: M, r: { diff_base?: string }) => r.diff_base ?? m.diff_base;
     const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--pass1-depth', 'standard', '--range-base', rangeBase];
     for (const [pass, flags, voiceBases] of [['x22s2', planFlags, [mergeBase]], ['x22s3', [...planFlags, '--adversarial-ran'], []]] as const) {
+      if (!voiceBases.length) seedRecordedReview({ work: dir, env, root: path.join(dir, '.state'), tree: sh(`git rev-parse ${rangeBase}^{tree}`).stdout.trim(), voices: true, row: { skill: 'adversarial-review', source: 'codex', outside_provider: 'codex', outside_status: 'completed' } });
       const out = path.join(dir, '.state/run', pass);
       const res = await runPass(host(dir, env), { base: 'main', out, pass, diffBase: rangeBase, planFlags: [...flags] as string[] });
       expect(res).toContain('next=full');

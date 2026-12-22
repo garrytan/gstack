@@ -437,7 +437,7 @@ export function chunkOf(text: string, index: number): string {
 }
 
 const NEXT_STATE: Record<ReaderState, ReaderState[]> = {
-  planned: [], rendered: ['intent', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['collected', 'failed'], collected: [], failed: [],
+  planned: [], rendered: ['intent', 'failed'], intent: ['created', 'queued', 'failed'], queued: ['created', 'failed'], created: ['created', 'collected', 'failed'], collected: [], failed: [],
 };
 
 /** Record one transition: intent before create, a subagent path with created or queued, never backward. */

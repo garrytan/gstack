@@ -31,7 +31,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { BRIEF_ROLES, BriefError, briefFile, checkRequiredInput, checkReviewedTree, checkoutRoot, checkoutTree, isDocsOnlyOutsideScope, promptHash, earlierOpenText, renderBrief, sectionTextsAll, sliceDiff, sliceNote, withWorkspace, type BriefRole, type EarlierOpenFinding, type Slots, type TreeCheck } from '../lib/review-brief';
-import { ledgerFindings, activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
+import { unreadReplies, ledgerFindings, activeBlocked, activeCancel, canonicalPath, cleanMarkers, collect, collectedMergedPath, DEFAULT_BLOCKED_NEXT_ACTION, fixableRaises, formatReviewBlockedLine, hasCleanMarker, mayBeUnavailable, outsideVoiceRecord, parseReply, readJsonl, readLedger, readerKey, recordCancelled, recordJudgment, recordPreDispatchIncompatible, recordSent, roleOf, appendEvent, verify, type JudgedLine, type MergedLine, type VerdictCheck, type VerifyRow } from '../lib/review-ledger';
 import { clearUnacceptedAnswer, recordReaderAnswers, recordUnacceptedAnswer } from '../lib/reader-answer';
 import { withFileLock } from '../lib/spend-ledger';
 import { citationOut, citationSend, recheckCitation, type CitationProof } from '../lib/review-citation';
@@ -169,7 +169,9 @@ const HELP = `gstack-review-dispatch — verbatim reviewer briefs and loss-free 
       the reader's raw output: hashes it and appends each finding to merged.jsonl with its label as written. A reply with
       no finding must carry its brief's clean marker (NO FINDINGS; the Recommendation: line for the voices); without one it is
       COLLECT_NOT_REVIEWED (exit 1): a refusal, an empty reply, a reader that never saw the diff, or a reader that reported a missing or unreadable required review input (with missing_required_input=<reason>, nothing merged, and failed in the manifest), and verify reports NOT_COLLECTED
-      until the brief is re-sent and answered with a review, which voids it. A reply whose REVIEWED_TREE line is missing or names
+      until the brief is re-sent and answered with a review, which voids it. A reply with no finding, no NO FINDINGS line and no
+      usable REVIEW_VERDICT line, when its brief asked for one, is kind=unreadable_reply: next=ask_again the first time, next=stop the
+      second. A reply whose REVIEWED_TREE line is missing or names
       another checkout or tree than its brief was rendered on is COLLECT_WRONG_TREE (COLLECT_TREE_MOVED when only the tree
       moved; exit 1, nothing merged, verify reports NOT_COLLECTED, and with --manifest <f> the reader becomes failed); the
       outside voice's, when it holds no finding, is recorded as unavailable coverage instead --unavailable '<reason>' (the outside voice only; refused when the
@@ -1402,6 +1404,10 @@ function main(): number {
       const asked = rendered?.verdict === 1;
       const held = () => parseReply(reader, output, true, asked).findings.length;
       if (unavailable !== undefined && held()) { process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output holds findings; collect it without --unavailable so none is lost\n`); return EXIT.usage; }
+      if (unavailable !== undefined && unreadReplies(ledgerEvents, reader).size) {
+        process.stderr.write(`gstack-review-dispatch collect: ${reader} already sent a reply nobody could read, so it cannot be recorded as unavailable: that reply may hold a blocking finding. Collect a readable reply from it, or start a new pass under a new --pass and --out\n`);
+        return EXIT.usage;
+      }
       if (unavailable !== undefined && !args.includes('--host-error') && detectReturnedRefusal(output)) {
         process.stderr.write(`gstack-review-dispatch collect: ${reader}'s output is a policy refusal; collect it without --unavailable so returned_refusal is recorded\n`);
         return EXIT.usage;
@@ -1451,6 +1457,14 @@ function main(): number {
         const briefSha = typeof rendered?.sha256 === 'string' ? rendered.sha256 : 'none';
         process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} kind=returned_refusal refusal_code=${r.returnedRefusal.code} review_complete=false next_action=${nextAction} reason=${JSON.stringify(r.returnedRefusal.reason)} (returned refusal is not a review; mandatory review remains incomplete)\n`);
         process.stdout.write(`${formatReviewBlockedLine({ kind: 'returned_refusal', role: roleOf(reader), pass: passId, brief_sha: briefSha, next_action: nextAction, reason: r.returnedRefusal.reason })}\n`);
+        return EXIT.fail;
+      }
+      if (r.unread) {
+        const again = unreadReplies(readLedger(ledger), reader).size < 2;
+        const why = `its REVIEW_VERDICT line is ${r.verdict!.state === 'missing' ? 'missing' : `malformed: ${r.verdict!.why}`}, no finding could be read, and it has no NO FINDINGS line`;
+        if (mf && plan && !again) { markReader(plan, reader, 'failed', { output: outFile, error: `two unreadable replies: ${why}` }); writeManifest(mf, plan); }
+        process.stdout.write(`COLLECT_NOT_REVIEWED: reader=${reader} findings=0 sha256=${r.sha} kind=unreadable_reply next=${again ? 'ask_again' : 'stop'} (${why}. ${again ? 'Ask the same reader to send its whole reply again in the form its brief asks for, then collect that reply' : 'This is its second reply nobody can read, so the review stays incomplete and nothing ships on it. Read what it wrote, then start a new pass under a new --pass and --out'})\n`);
+        holdUnaccepted(reader, output, outFile!, 'nobody can read what it found');
         return EXIT.fail;
       }
       if (!r.review) {

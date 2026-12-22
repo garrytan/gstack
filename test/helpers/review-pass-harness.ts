@@ -47,9 +47,9 @@ export function repo(): { dir: string; env: NodeJS.ProcessEnv } {
   return { dir, env };
 }
 
-export interface Sub { title: string; prompt: string; status: string; polls: number; model?: unknown; summary?: string; late?: boolean; error?: string }
+export interface Sub { title: string; prompt: string; status: string; polls: number; model?: unknown; summary?: string; asked?: string; late?: boolean; error?: string }
 /** A fake Capy host: the shell is real (the repository's bins), subagents are scripted. */
-export const cleanReply = (title: string) => (title.endsWith('outside-voice') ? 'Recommendation: ship as-is because no finding survived' : 'NO FINDINGS');
+export const cleanReply = (title: string) => (title.endsWith('outside-voice') ? 'REVIEW_VERDICT: blocking=0\n\nRecommendation: ship as-is because no finding survived' : 'NO FINDINGS');
 /** The REVIEWED_TREE line a reader prints from dir (its brief's checkout when it follows the workspace paragraph); '' outside a checkout. */
 export function treeLine(dir: string): string {
   if (!dir) return '';
@@ -58,14 +58,15 @@ export function treeLine(dir: string): string {
   return tree.status === 0 && top.status === 0 ? `REVIEWED_TREE: ${tree.stdout.trim()} ${top.stdout.trim()}\n` : '';
 }
 export const briefDir = (prompt: string) => /Workspace: the checkout under review is (.+?)\. Your shell and file tools/.exec(prompt)?.[1] ?? '';
-export function host(dir: string, env: NodeJS.ProcessEnv, o: { output?: (title: string) => string; reportFrom?: (title: string) => string; fail?: (title: string) => boolean; reject?: (title: string) => boolean; createThrows?: (title: string) => 'before' | 'after' | undefined; pollsToFinish?: number; lateSummary?: boolean; hang?: (title: string) => boolean; stopped?: (title: string) => boolean; keepSummary?: boolean; epoch?: number; error?: (title: string) => string | undefined; write?: 'unknown' | 'absent' | 'present' } = {}) {
+export function host(dir: string, env: NodeJS.ProcessEnv, o: { output?: (title: string, asked: boolean) => string; reportFrom?: (title: string) => string; fail?: (title: string) => boolean; reject?: (title: string) => boolean; createThrows?: (title: string) => 'before' | 'after' | undefined; pollsToFinish?: number; lateSummary?: boolean; hang?: (title: string) => boolean; stopped?: (title: string) => boolean; keepSummary?: boolean; epoch?: number; error?: (title: string) => string | undefined; write?: 'unknown' | 'absent' | 'present' } = {}) {
   let clock = 0;
   const subs = new Map<string, Sub>();
   const creates: Sub[] = [];
   const starts: number[][] = [];
   const stops: string[] = [];
+  const asks: string[] = [];
   const writes: string[] = [];
-  const reply = (s: Sub) => treeLine(o.reportFrom?.(s.title) ?? briefDir(s.prompt)) + (o.output?.(s.title) ?? cleanReply(s.title));
+  const reply = (s: Sub) => treeLine(o.reportFrom?.(s.title) ?? briefDir(s.prompt)) + (o.output?.(s.title, !!s.asked) ?? cleanReply(s.title));
   const advance = () => {
     for (const s of subs.values()) {
       if (s.late && !s.summary) { s.summary = reply(s); continue; }
@@ -111,9 +112,10 @@ export function host(dir: string, env: NodeJS.ProcessEnv, o: { output?: (title: 
       get: async ({ path: p }: { path: string }) => ({ path: p, status: subs.get(p)!.status, summary: subs.get(p)!.summary, ...(subs.get(p)!.error ? { latest_error: subs.get(p)!.error } : {}) }),
       stop: async ({ paths }: { paths: string[] }) => { stops.push(...paths); for (const p of paths) subs.get(p)!.status = 'stopped'; return { results: paths.map(p => ({ path: p, ok: true })) }; },
     },
+    message: { agent: async ({ to, text }: { to: string; text: string }) => { asks.push(to); const s = subs.get(to)!; Object.assign(s, { status: 'working', polls: 0, asked: text }); return {}; } },
     thread: { get: async () => ({ cost: { tokens: 1000 + clock, credits: 1 + clock / 1000 } }) },
   };
-  return { tools, subs, creates, starts, stops, writes, sleep: async (ms: number) => { clock += ms; }, now: async () => (o.epoch ?? 1_000_000) + clock };
+  return { tools, subs, creates, starts, stops, asks, writes, sleep: async (ms: number) => { clock += ms; }, now: async () => (o.epoch ?? 1_000_000) + clock };
 }
 
 export const PROGRAM = fs.readFileSync(path.join(ROOT, 'lib/capy-review-pass.js'), 'utf8');

@@ -1103,12 +1103,18 @@ const CLEAN_MARKERS: Record<string, Array<[string, RegExp]>> = {
 export const cleanMarkers = (reader: string) => CLEAN_MARKERS[roleOf(reader)] ?? [NO_FINDINGS, RECOMMENDATION];
 export const hasCleanMarker = (reader: string, output: string) => output.replace(/\r\n/g, '\n').split('\n').some(l => cleanMarkers(reader).some(([, re]) => re.test(l.trim())));
 
+/** Replies to `reader`'s latest brief that nobody could read (docs/review-policy.md#verdict-line), by hash. */
+export function unreadReplies(events: readonly LedgerEvent[], reader: string): Set<unknown> {
+  const from = events.findLastIndex(e => e.event === 'rendered' && e.reader === reader);
+  return new Set(events.slice(from + 1).filter(e => e.event === 'output' && e.reader === reader && e.unread === true).map(e => e.sha256));
+}
+
 /**
  * collect: hash the raw output, append its findings to merged.jsonl and record both; a reply with no finding and no clean marker records
- * review: false. With unavailable (the outside voice only) the output is its failure text, recorded as missing coverage. With a
+ * review: false, and so does one with no finding, no NO FINDINGS line and no usable REVIEW_VERDICT line when its brief asked for that line. With unavailable (the outside voice only) the output is its failure text, recorded as missing coverage. With a
  * failed tree check (GST-482: the reply reviewed another checkout, or names none) nothing is merged and the output is no review.
  */
-export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; verdict?: VerdictCheck; incompleteInput?: string; returnedRefusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string } } {
+export function collect(ledger: string, reader: string, output: string, mergedFile: string, outputFile?: string, unavailable?: string, tree?: TreeCheck, raises = true, outside?: OutsideProvenance): { sha: string; lines: MergedLine[]; review: boolean; unread?: true; verdict?: VerdictCheck; incompleteInput?: string; returnedRefusal?: { code: 'cyber_policy_refused' | 'review_refused'; reason: string } } {
   const sha = promptHash(output);
   const events = readLedger(ledger);
   const prior = events.filter(e => e.event === 'output' && e.reader === reader).length;
@@ -1125,12 +1131,14 @@ export function collect(ledger: string, reader: string, output: string, mergedFi
     const id = `${reader}#${prior ? `${prior + 1}.` : ''}${f.synthetic ? `v${++addedNo}` : ++parsedNo}`;
     return { id, reader, label: f.label, ...(s ? { stated: s } : {}), ...(f.summary || summaryCandidate(f.raw) ? { summary_candidate: true as const } : {}), raw: f.raw, output_sha256: sha };
   });
-  const review = !unavailable && !wrongTree && !incomplete && !policyRefusal && (lines.length > 0 || hasCleanMarker(reader, output));
+  const unread = !unavailable && !wrongTree && !incomplete && !policyRefusal && !lines.length && 'verdict' in reply && !!reply.verdict && reply.verdict.state !== 'valid'
+    && !output.split(/\r?\n/).some(l => NO_FINDINGS[1].test(l.trim()));
+  const review = !unavailable && !wrongTree && !incomplete && !policyRefusal && !unread && (lines.length > 0 || hasCleanMarker(reader, output));
   const returnedRefusal = !unavailable && !wrongTree && !incomplete && !review ? policyRefusal ?? undefined : undefined;
   fs.appendFileSync(mergedFile, lines.map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 });
-  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
+  appendEvent(ledger, { event: 'output', reader, sha256: sha, file: outputFile ? path.resolve(outputFile) : null, merged: path.resolve(mergedFile), ids: lines.map(l => l.id), review, ...(unread ? { unread } : {}), ...(unavailable ? { unavailable } : {}), ...(incomplete ? { incomplete_input: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { blocked_kind: 'returned_refusal', refusal_code: returnedRefusal.code, refusal_reason: returnedRefusal.reason, review_complete: false, next_action: DEFAULT_BLOCKED_NEXT_ACTION.returned_refusal } : {}), ...(raises ? {} : { fixable_raises: false }),
     ...(tree && !unavailable ? { tree: tree.expected, reported_tree: tree.reported, tree_ok: tree.ok } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(outside ? { outside } : {}) });
-  return { sha, lines, review, ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(incomplete ? { incompleteInput: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { returnedRefusal } : {}) };
+  return { sha, lines, review, ...(unread ? { unread } : {}), ...('verdict' in reply && reply.verdict ? { verdict: reply.verdict } : {}), ...(incomplete ? { incompleteInput: inputCheck.reason ?? 'missing required review input' } : {}), ...(returnedRefusal ? { returnedRefusal } : {}) };
 }
 /** The outside voice may fail without blocking (ship/sections/adversarial.md): its failure is recorded as unavailable coverage, never as a review. */
 export const mayBeUnavailable = (reader: string) => roleOf(reader) === 'outside-voice';
@@ -1408,7 +1416,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
  * review field.
  */
 function reviewed(o: LedgerEvent, render?: LedgerEvent): boolean {
-  if (o.tree_ok === false || typeof o.incomplete_input === 'string' || unavailableOutput(o)) return false;
+  if (o.tree_ok === false || o.unread === true || typeof o.incomplete_input === 'string' || unavailableOutput(o)) return false;
   const text = unchangedOutput(o);
   if (!treeHolds(render, text)) return false;
   if (text !== undefined && !checkRequiredInput(text).ok) return false;
@@ -1614,7 +1622,7 @@ function episodeOutputsClean(
     if (hasUnavailableFlag(e)) {
       return unavailableOutput(e) && e.review === false && hasEmptyIds(e) && e.blocked_kind === undefined && !/cyber_policy/i.test(String(e.unavailable));
     }
-    return e.review === false && hasEmptyIds(e) && after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256);
+    return e.review === false && hasEmptyIds(e) && (e.unread === true || after.slice(0, nextReviewPos).some(({ e: ae }) => ae.event === 'sent' && ae.sha256 === r.sha256));
   });
 }
 
@@ -1720,7 +1728,7 @@ function classifyLedgerEventsWithHooks(events: readonly LedgerEvent[], hooks: Cl
 
     const later = events.slice(i + 1, p.next);
     const reviewIdx = later.findIndex(e => e.event === 'output' && e.reader === reader && hooks.isReviewed(e, render));
-    const replacedSameEpisode = reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256);
+    const replacedSameEpisode = (reviewIdx >= 0 && o.unread === true) || (reviewIdx > 0 && later.slice(0, reviewIdx).some(e => e.event === 'sent' && e.reader === reader && e.sha256 === render.sha256));
     const refusal = hooks.refusalOf(reader, o, render);
     const validRefusal = !!refusal && !sameFamilyOutput(o) && o.review === false && hasEmptyIds(o) && !hasUnavail;
 
@@ -1918,7 +1926,7 @@ export function verify(ledger: string): { rows: VerifyRow[]; clean: boolean; bri
       }
       else if (o.tree_ok === false || !treeHolds(render, text)) { status = 'NOT_REVIEWED'; notes.push(`wrong_tree reported=${JSON.stringify(o.reported_tree)} expected=${JSON.stringify(o.tree)}`); }
       else if (typeof o.incomplete_input === 'string' || !inputCheck.ok) { status = 'NOT_REVIEWED'; notes.push(`missing_required_input=${JSON.stringify(!inputCheck.ok ? inputCheck.reason : o.incomplete_input)}`); }
-      else { status = 'NOT_REVIEWED'; notes.push('no_finding_no_clean_marker'); }
+      else { status = 'NOT_REVIEWED'; notes.push(o.unread === true ? 'unreadable_reply' : 'no_finding_no_clean_marker'); }
     }
     rows.push({ kind: 'OUTPUT', reader: p?.label ?? reader, status, detail: `sha=${short(o.sha256)} findings=${ids.length}${notes.length ? ' ' + notes.join(' ') : ''}` });
   }

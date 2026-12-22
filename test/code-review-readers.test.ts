@@ -23,6 +23,7 @@ const lines = (file: string) => fs.existsSync(file) ? fs.readFileSync(file, 'utf
 const RETIRED = ['specialist', 'specialist-batched', 'adversarial-native', 'targeted', 'fix-check'];
 const NAME = 'two-readers';
 const LOGGED = { skill: 'review', via: 'ship', review_scope: 'frozen', completed: true };
+const READ = 'read worker.ts:1, every row is kept', UNTESTABLE = `untestable: this fixture has no test runner | ${READ}`;
 type Said = { id?: string; line: number; text: string };
 
 function fixture(files: Record<string, string>, policy: Record<string, unknown> = {}) {
@@ -59,7 +60,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
   };
   /** One pass through the public commands: every planned reader answers, `says` holds what a reader reports, and `closes` the earlier findings it answers. */
   let outsideRan = false;
-  const review = (n: number, o: { says?: Record<string, Said[]>; closes?: Record<string, string>; retyped?: boolean; skip?: string[]; answer?: string[]; unlogged?: boolean; plan?: string[]; also?: (manifest: string, ledger: string, tree: string) => void; from?: string } = {}) => {
+  const review = (n: number, o: { says?: Record<string, Said[]>; closes?: Record<string, string>; proof?: string; retyped?: boolean; skip?: string[]; answer?: string[]; unlogged?: boolean; plan?: string[]; also?: (manifest: string, ledger: string, tree: string) => void; from?: string } = {}) => {
     const dir = path.join(run, `p${n}`), manifest = path.join(dir, 'pass-manifest.json'), ledger = path.join(dir, 'review-ledger.jsonl');
     const merged = path.join(dir, 'merged.jsonl'), judged = path.join(dir, 'judged.jsonl'), tree = `${git('rev-parse', 'HEAD^{tree}')} ${work}`;
     (o.from ? older(o.from) : ok)('review-dispatch', 'pass', '--base', 'main', '--out', dir, '--pass', `p${n}`, '--', '--gate-tagged', '0', ...(n > 1 ? ['--pass', String(n - 1), '--last', 'full', ...(outsideRan ? ['--adversarial-ran'] : [])] : []), ...(o.plan ?? []));
@@ -92,7 +93,7 @@ function fixture(files: Record<string, string>, policy: Record<string, unknown> 
         mark('intent'); mark('created', '--path', String(readers.indexOf(r) + (stage === 'voices' ? 5 : 1)));
         ok('review-dispatch', 'sent', '--ledger', ledger, '--role', r.role, '--sent', r.file);
         const says = o.says?.[r.role] ?? [], output = path.join(dir, `${r.role}.md`);
-        fs.writeFileSync(output, `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=${says.length}\n${o.closes?.[r.role] ? `EARLIER_CLOSED: ${o.closes[r.role]} | read worker.ts:1, every row is kept\n` : ''}\n${says.map((s, i) => `[CRITICAL] [F-${i + 1}] worker.ts:${s.line} — ${s.text}\nBlocks: yes\n`).join('\n') || 'NO FINDINGS'}\nRecommendation: ship because the checks pass\n`);
+        fs.writeFileSync(output, `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=${says.length}\n${o.closes?.[r.role] ? `EARLIER_CLOSED: ${o.closes[r.role]} | ${o.proof ?? UNTESTABLE}\n` : ''}\n${says.map((s, i) => `[CRITICAL] [F-${i + 1}] worker.ts:${s.line} — ${s.text}\nBlocks: yes\n`).join('\n') || 'NO FINDINGS'}\nRecommendation: ship because the checks pass\n`);
         ok('review-dispatch', 'collect', '--ledger', ledger, '--role', r.role, '--output', output, '--merged', merged, '--manifest', manifest,
           ...(r.role === 'outside-voice' ? ['--outside-model', 'openai/gpt-6.3-astra', '--outside-provider', 'openai', '--native-model', 'google/gemini-4-neon'] : []));
         mark('collected');
@@ -271,9 +272,9 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       findings: [{ severity: 'CRITICAL', action: 'open', blocking: true, summary: 'Sends the invoice twice', category: 'money' }] }));
     f.commit('worker.ts', '// a comment\nexport const size = 1;\n');
     const brief = f.review(2, { plan: ['--fixed-blocking'] }).brief('red-team');
-    expect(brief).toMatch(/`worker\.ts:1:data` \(CRITICAL, worker\.ts:1\): \S+/);
+    expect(brief).toMatch(/^- `worker\.ts:1:data` \(raised at [0-9a-f]{12}\): \S+/m);
     expect(brief.slice(brief.indexOf('Earlier reviews of'))).toContain('Sends the invoice twice');
-    expect(brief).toContain('no file named');
+    expect(brief).toMatch(/^- `adversarial-review@[0-9a-f]{12}-[0-9a-f]{8}` \(raised at [0-9a-f]{12}\): Sends the invoice twice/m);
   }, 180_000);
 
   test('gate code asks for the outside voice once, then is done', () => {
@@ -367,24 +368,44 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(f.roles(next)).toEqual(BOTH);
   }, 120_000);
 
-  const HANDED: Array<[string, { file: string; closes: boolean; retyped?: boolean }]> = [
-    ['after the fix, and its answer closes it', { file: 'worker.ts', closes: true }],
-    ['after the fix, and its answer closes it when the author also logs it', { file: 'worker.ts', closes: true, retyped: true }],
-    ['with no change to its line, and its answer closes the false alarm', { file: 'other.ts', closes: true }],
-    ['after the fix, and silence leaves it open', { file: 'worker.ts', closes: false }],
-  ];
-  for (const [what, o] of HANDED) test(`the outside voice's critical is handed to the red team ${what}`, () => {
+  const SIZE_TEST = (size: number) => `import { expect, test } from 'bun:test';\nimport { size } from './worker';\ntest('every row is kept', () => { expect(size).toBe(${size}); });\n`;
+  /** The outside voice raises a critical on worker.ts, the author commits `file` with a test, and the red team, the only reader planned, is handed the finding. */
+  const handed = (file: 'worker.ts' | 'other.ts', o: { proof?: string; retyped?: boolean; silent?: boolean } = {}) => {
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
     f.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
     expect(f.ship().step).not.toBe('landed');
-    f.commit(o.file, 'export const size = 2;\n');
-    const p = f.review(2, { plan: [o.file === 'worker.ts' ? '--fixed-blocking' : '--blocking-open'], retyped: o.retyped, ...(o.closes ? { closes: { 'red-team': 'worker.ts:1:data' } } : {}) });
+    f.put('worker.test.ts', SIZE_TEST(file === 'worker.ts' ? 2 : 1));
+    f.commit(file, 'export const size = 2;\n');
+    const p = f.review(2, { plan: file === 'worker.ts' ? ['--fixed-blocking'] : [], proof: o.proof, retyped: o.retyped, ...(o.silent ? {} : { closes: { 'red-team': 'worker.ts:1:data' } }) });
     expect(p.planned).toEqual(['red-team']);
     expect(p.brief('red-team')).toContain('`worker.ts:1:data`');
+    return f;
+  };
+  const staysOpen = (f: ReturnType<typeof fixture>, id = 'worker.ts:1:data') => {
     const s = f.ship();
-    if (o.closes) expect(s).toEqual({ step: 'landed', err: '' });
-    else { expect(s.step).not.toBe('landed'); expect(s.err).toContain('worker.ts:1:data'); }
+    expect(s.step).not.toBe('landed');
+    expect(s.err).toContain(id);
+  };
+  const lands = (f: ReturnType<typeof fixture>) => expect(f.ship()).toEqual({ step: 'landed', err: '' });
+
+  for (const retyped of [false, true]) test(`the outside voice's critical is handed to the red team after the fix, and its reason no test can show the fix closes it${retyped ? ' when the author also logs it' : ''}`, () => {
+    lands(handed('worker.ts', { retyped }));
   }, 180_000);
+  test("the outside voice's critical is handed to the red team after the fix, and silence leaves it open", () => {
+    staysOpen(handed('worker.ts', { silent: true }));
+  }, 180_000);
+  test('the only reader of a fix saying it is fixed leaves the critical open, and a test that fails on the bug and passes on the fix closes it', () => {
+    const f = handed('worker.ts', { proof: READ });
+    staysOpen(f);
+    expect(f.ok('review-log', '--fixed', 'worker.ts:1:data', '--test', 'worker.test.ts')).toContain('FINDING_PROVED: worker.ts:1:data');
+    lands(f);
+  }, 240_000);
+  test('a reader saying the critical was never a bug leaves it open, and a test that passes on the code it was raised on closes it', () => {
+    const f = handed('other.ts', { proof: `not a bug | ${READ}` });
+    staysOpen(f, 'p1/outside-voice#1');
+    expect(f.ok('review-log', '--not-a-bug', 'worker.ts:1:data', '--test', 'worker.test.ts')).toContain('FINDING_PROVED: worker.ts:1:data');
+    lands(f);
+  }, 240_000);
 
   describe('a critical /review or /codex logged after a clean review', () => {
     const log = (f: ReturnType<typeof fixture>, row: object) => f.ok('review-log', JSON.stringify({ timestamp: new Date().toISOString(), commit: f.git('rev-parse', '--short', 'HEAD'), ...row }));

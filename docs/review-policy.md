@@ -1669,11 +1669,17 @@ ones, and the arm lost blockers. `bin/gstack-review-dispatch` closes both ends:
 
    | Reply | What collect does |
    |---|---|
-   | No line | Findings as parsed. `COLLECT_VERDICT: reader=<r> declared=missing parsed=<k>`. |
+   | No line | Findings as parsed. `COLLECT_VERDICT: reader=<r> declared=missing parsed=<k>`. With no finding and no `NO FINDINGS` line, see below. |
    | Malformed line (bad count, bad `at=`, more locations than `<n>`, two different lines) | Findings as parsed. `declared=malformed`, with the reason in `why=`. |
    | `blocking=<n>` equals the blocking rows parsed | Findings as parsed. `agrees=yes`. |
    | `<n>` is more than parsed | Every parsed row stays, and collect adds CRITICAL rows (ids `<reader>#v1`, `#v2`…): one per `at=` location that no parsed blocking row names, then one more row for the declared blockers left over. The added rows count toward what blocks like any other. |
    | `<n>` is less than parsed | Nothing is lowered automatically. Each blocking row with no list item, heading, field, lead label or JSON (a file:line in prose is not an anchor, nor, in a reply that says `NO FINDINGS`, is a list item or the FIXABLE or INVESTIGATE tag, GST-2972), and no `Blocks: yes` (a row that blocks only because a sentence uses the word CRITICAL or P0, or because the native voice's FIXABLE raises it) is marked `summary_candidate`, so lead judgment may lower it with a written reason, which `judge` records as `dismissed`. Anchored rows keep blocking. |
+
+   A reply with no line or a malformed one, no finding collect could read, and no plain `NO FINDINGS` line may still say in
+   sentences that something blocks. Collect records it as `review: false` with `unread: true` and prints `COLLECT_NOT_REVIEWED`
+   with `kind=unreadable_reply next=ask_again`. The same reader is asked once to send its whole reply again; a readable second
+   reply replaces the first. When that one can't be read either, collect prints `next=stop` and the reader is `failed`. The
+   review then stays incomplete, and the outside voice can't be recorded as unavailable instead (`test/review-unreadable-reply.test.ts`).
 
    A valid line never lowers a row by itself. FOUN-298's native "nothing blocks … all FIXABLE" sentence with
    `blocking=0` still collects as CRITICAL, as a summary candidate the lead lowers with a reason. An automatic relabel
