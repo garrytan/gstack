@@ -217,8 +217,10 @@ branch nor counts as clean. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
 commit gets a fresh full review; findings from earlier passes stay open until one
 answers them. That includes findings held only in the own files of a pass, or of a
 separate voices pass, that was never logged or whose log row never completed: the
-plan lists them as `EARLIER_OPEN:`, and prints `EARLIER_UNREADABLE:` when those files
-are missing or damaged. An attempt that a retry of the same commit replaced is
+plan lists them as `EARLIER_OPEN:`. Each reply is copied under the state root as it is
+collected (`lib/kept-pass-files.ts`), so losing the run folder loses none of them. The
+plan prints `EARLIER_UNREADABLE:` when the files and that copy are both missing or damaged,
+and the commit still gets its fresh full review. An attempt that a retry of the same commit replaced is
 different: its findings are printed as `EARLIER_ATTEMPT_NOT_CARRIED:` by the plan and
 the receipt, and nothing asks a reviewer to answer them. The two repeated-fix stops at the top of the table need a trusted
 history, so they are off on a branch with such a pass. Everything else in the

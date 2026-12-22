@@ -326,6 +326,32 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     expectRefused(b, id);
   }, 120_000);
 
+  for (const [when, collected] of [['after its replies were collected', true], ['before any reply was collected', false]] as const) {
+    test(`a review folder deleted ${when} ${collected ? 'keeps its critical open until a review answers it' : 'still lets a full review run and ship'}`, () => {
+      const b = branch(), out = path.join(b.root, 'run', 'p1');
+      b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--', '--gate-tagged', '0');
+      const mf = path.join(out, 'pass-manifest.json'), m = readManifest(mf), first = m.readers.filter(r => r.file)[0]!;
+      const who = ['--ledger', m.ledger, '--role', first.role ?? 'specialist', ...(first.name ? ['--name', first.name] : [])], reply = path.join(out, 'reply.txt');
+      const { blocking: _b, action: _a, ...found } = critical;
+      fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n\n${JSON.stringify(found)}\nRecommendation: hold because a private field is disclosed\n`);
+      b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', first.file!);
+      if (collected) b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', m.merged, '--manifest', mf);
+      fs.rmSync(path.join(b.root, 'run'), { recursive: true });
+
+      const plan = JSON.parse(b.ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--json').out);
+      expect(plan.next.step).toBe('full');
+      expect((plan.earlier_open ?? []).map((f: Finding) => f.finding)).toEqual(collected ? [PRIVACY] : []);
+      b.commit('src/app.ts', b.app('fixed'));
+      b.newRun();
+      b.review([], { recorded: true });
+      if (collected) {
+        expectRefused(b, PRIVACY);
+        b.review([b.closed(critical)], { pass: 2 });
+      }
+      expectShips(b);
+    }, 180_000);
+  }
+
   test('the next review pass puts the open finding in its readers\' briefs', () => {
     const b = branch();
     b.review([critical]);

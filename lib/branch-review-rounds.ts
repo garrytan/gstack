@@ -29,6 +29,7 @@ import { activeRejectedShipHolds, isAttemptScopedStopReason, isCriticalOnlyStop,
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalCriticalStop } from './review-convergence-voices';
 import { blockingFindingsWithoutProof, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
+import { keptPassFiles } from './kept-pass-files';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -2173,7 +2174,7 @@ export function readBranchRoundSummary(
     ...(carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
   };
   summary.unlogged_passes = findUnloggedPasses(cwd, env, summary, ledger.voice_slots ?? []);
-  const unlogged = unloggedPassFindings(summary.unlogged_passes);
+  const unlogged = unloggedPassFindings(summary.unlogged_passes, env);
   if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
   if (unlogged.rows.length) summary.open_by_id = unprovenFindingsAt(cwd, env, summary, { head: targetHead, base: opts.base }).map(f => f.finding);
   return summary;
@@ -2187,7 +2188,7 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
   return [
     ...summary.records.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env)).flatMap((r): UnloggedPass[] => {
       if (isUnlogged(r)) return [r];
-      if (!r.ledger || !fs.existsSync(r.ledger)) return [];
+      if (!r.ledger || !(fs.existsSync(r.ledger) || keptPassFiles(r.ledger, env))) return [];
       const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, { reviewLog: summary.review_log, branchId, stateRoot: resolveStateRoot(env) }), r);
       return named ? [{ ...r, named }] : [];
     }),
@@ -4266,7 +4267,7 @@ export function unprovenFindingsAt(
   return blockingFindingsWithoutProof(cwd, env, {
     reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
     head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
-    unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut)).rows,
+    unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
       return isFindingClosed(cwd, head, finding, getRuled(), getGated(), gateIds);
