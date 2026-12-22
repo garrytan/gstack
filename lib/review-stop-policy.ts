@@ -136,9 +136,9 @@ export function hasTypedTextBesideCount(reason: string | undefined): boolean {
   return hasCountStopText(sanitized) && hasTypedText(sanitized);
 }
 
-/** True when a new stop is gstack's own words from start to end. A machine prefix with anything typed after it is a person's stop. */
+/** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop; a `stop_*` code may carry a detail. */
 export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
-  isMachineStopReason(reason) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
+  isMachineStopReason(reason) && (isPreservedMachineLocalStopReason(reason) || /^stop_[a-z_]+\b/i.test(reason!.trim()) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
   if (!reason) return false;
