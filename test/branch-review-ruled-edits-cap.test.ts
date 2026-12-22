@@ -1,5 +1,5 @@
 /**
- * Deterministic CLI regressions for owner ruled-edits after a two-round cap-refusal stop:
+ * Deterministic CLI regressions for owner ruled-edits after a recorded refusal stop (rejected read_only_review):
  *  - Gate A (dispatch): allows non-round targeted review (plan NEXT: targeted, dispatch pass
  *    nextStep='targeted', stage --stage voices on a genuine targeted manifest, render --role
  *    targeted) after a cap-refusal stop strictly when zero unresolved blockers remain, the
@@ -11,12 +11,12 @@
  *    product_patch_id, non-carried, covering every changed targeted class / docs claim) passed.
  *  - Fail-closed negative controls: unruled blocker (including orphan-stopped masking),
  *    unruled edit path, missing/carried/partial/stale targeted review on money/secret ruled
- *    edits, dirty working tree, forged non-targeted manifest, and 3rd full/specialist round.
+ *    edits, dirty working tree, forged non-targeted manifest, and a further full/specialist round.
  *
- * Value: protects=post-cap owner ruled-edits targeted review and receipt write/verify;
+ * Value: protects=post-stop owner ruled-edits targeted review and receipt write/verify;
  * fails_when=owner-ruled edits deadlock at PR_ROUND_CAP or RECEIPT_BLOCKER_OPEN, or any
- * unruled blocker, unruled path, missing targeted read, dirty tree, or 3rd round bypasses;
- * why_new=exercises Gate A and Gate B end-to-end across real CLI binaries after a 2/2 cap-refusal;
+ * unruled blocker, unruled path, missing targeted read, dirty tree, or further round bypasses;
+ * why_new=exercises Gate A and Gate B end-to-end across real CLI binaries after a recorded refusal;
  * seam=lib/branch-review-rounds.ts, lib/branch-review-starts.ts, lib/ruled-notes.ts,
  * lib/gate-dispositions.ts, lib/ship-receipt-depth.ts, bin/gstack-review-plan,
  * bin/gstack-review-dispatch, bin/gstack-ship-receipt;
@@ -287,7 +287,16 @@ function ruledBodyText(f: Fixture, summaryLine = 'Automated ruled-edits cap regr
     : `## Summary\n\n${summaryLine}\n`;
 }
 
-/** Reach 2/2 cap at H6, commit post-R2 edit H7, and trigger a real cap-refusal stop at H7. */
+/** The Captain rejects another review of this exact head; the next pass attempt records that refusal as a stop. */
+function rejectReviewAt(f: Fixture, head: string): void {
+  const r = runBin(f, 'gstack-approvals', [
+    'add', '--ask', `Review ${head} again`, '--scope', `read_only_review ${head}`,
+    '--words', 'No further review of this head', '--by', 'Project Captain', '--outcome', 'rejected',
+  ]);
+  expect(r.status, r.out + r.err).toBe(EXIT.ok);
+}
+
+/** Finish round 2 at H6, commit post-R2 edit H7, and record a real refusal stop at H7 (rejected read_only_review). */
 function reachCappedH7(
   f: Fixture,
   opts: {
@@ -336,21 +345,23 @@ function reachCappedH7(
   f.git('commit', '-qm', 'chore: post-review edit on H7');
   const h7 = f.head();
 
-  // Attempting a 3rd review pass before owner rulings trips PR_ROUND_CAP and writes a cap-refusal stop at H7
+  // A review pass on the rejected head before owner rulings is refused and writes a cap-refusal stop at H7
+  rejectReviewAt(f, h7);
   const capTrip = runBin(f, 'gstack-review-dispatch', [
     'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-blocked'), '--pass', 'p3',
     '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
   ]);
   expect(capTrip.status).toBe(EXIT.refused);
   expect(capTrip.out + capTrip.err).toContain('PR_ROUND_CAP');
+  expect(capTrip.out + capTrip.err).toContain('Captain rejected read_only_review for this HEAD');
 
   const summary = readBranchRoundSummary(f.dir, f.env)!;
   expect(summary.stops.some(s => s.source === 'cap-refusal' && s.head === h7)).toBe(true);
   return { h1, h6, h7, p2Mf };
 }
 
-describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round cap-refusal stop', () => {
-  test('Positive 1: capped money PR with ruled R2 blocker + ruled H7 edit unblocks targeted review (Gate A) and receipt write/verify/queue (Gate B) without adding a 3rd round', () => {
+describe.skipIf(process.platform === 'win32')('owner ruled-edits after a recorded refusal stop', () => {
+  test('Positive 1: stopped money PR with ruled R2 blocker + ruled H7 edit unblocks targeted review (Gate A) and receipt write/verify/queue (Gate B) without adding a round', () => {
     const f = makeFixture({ branch: 'feat/ruled-money-cap', kind: 'money' });
     const blocker = 'src/billing.ts:2:money';
     const { h6, h7 } = reachCappedH7(f, {
@@ -478,7 +489,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     expect(crossCheck).toEqual({ blocked: false });
   }, 120_000);
 
-  test('Positive 2: capped non-targeted PR with ruled H7 code + docs-claim edits clears plan NEXT: done and receipt write/verify with no targeted review required', () => {
+  test('Positive 2: stopped non-targeted PR with ruled H7 code + docs-claim edits clears plan NEXT: done and receipt write/verify with no targeted review required', () => {
     const f = makeFixture({ branch: 'feat/ruled-light-cap', kind: 'light' });
     const { h6 } = reachCappedH7(f, {
       h7Edits: {
@@ -722,7 +733,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     }
   }, 120_000);
 
-  test('Negative 4: dirty working tree, forged targeted manifest, and 3rd full/specialist round all fail closed even with complete owner rulings', () => {
+  test('Negative 4: dirty working tree, forged targeted manifest, and a further full/specialist round all fail closed even with complete owner rulings', () => {
     const f = makeFixture({ branch: 'feat/neg4-dirty-and-3rd-round', kind: 'money' });
     const { h6, h7 } = reachCappedH7(f, {
       h7Edits: {
@@ -766,7 +777,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     // Restore clean working tree
     f.git('checkout', '--', 'src/billing.ts');
 
-    // 4b. 3rd full/specialist/red-team rounds stay strictly refused with PR_ROUND_CAP
+    // 4b. Further full/specialist/red-team rounds stay strictly refused at the rejected head
     const thirdFull = runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/third-full'), '--pass', 'p3-full',
       '--', '--gate-tagged', '0', '--pass', '0', '--last', 'none', '--force', 'all',
@@ -857,6 +868,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('add', '-A');
     f.git('commit', '-qm', 'chore: remove unused secrets file and adjust fee');
     const h7 = f.head();
+    rejectReviewAt(f, h7);
     expect(runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-blocked'), '--pass', 'p3',
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
@@ -917,6 +929,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     const tree7 = f.git('rev-parse', 'HEAD^{tree}');
     const patch6 = f.patchId(h6);
     const patch7 = f.patchId(h7);
+    rejectReviewAt(f, h7);
     expect(runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-h7'), '--pass', 'p3b',
       '--', '--gate-tagged', '0', '--pass', '2', '--last', 'full', '--fixed-blocking', '--range-base', h6,
@@ -1040,9 +1053,9 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     f.git('commit', '-qm', 'h7: ruled auth edit');
     const h7 = f.head();
     const tree7 = f.git('rev-parse', 'HEAD^{tree}');
-    // Cap refusal at H7 (under explicit fixed2 cap)
-    const fFixed2 = { ...f, env: { ...f.env, GSTACK_REVIEW_CAP_MODE: 'fixed2' } };
-    expect(runBin(fFixed2, 'gstack-review-dispatch', [
+    // Refusal stop at H7 (rejected read_only_review)
+    rejectReviewAt(f, h7);
+    expect(runBin(f, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(f.workDir, 'run/p3-cap'), '--pass', 'p3', '--', '--gate-tagged', '0',
     ]).status).toBe(EXIT.refused);
     ruleFinding(f, 'edit:src/auth.ts', h7, 'approved strict auth flag');
@@ -1180,6 +1193,7 @@ describe.skipIf(process.platform === 'win32')('owner ruled-edits after two-round
     fD.git('commit', '-qm', 'h8: ruled edit past intermediate anon voice blocker');
     const h8D = fD.head();
     const tree8D = fD.git('rev-parse', 'HEAD^{tree}');
+    rejectReviewAt(fD, h8D);
     expect(runBin(fD, 'gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fD.workDir, 'run/p3-h8'), '--pass', 'p3', '--', '--gate-tagged', '0',
     ]).status).toBe(EXIT.refused);

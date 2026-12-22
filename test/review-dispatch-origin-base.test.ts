@@ -174,7 +174,8 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       GSTACK_STATE_ROOT: state,
       GSTACK_HOME: state,
       GSTACK_OFFLINE: '1',
-      GSTACK_REVIEW_CAP_MODE: 'fixed2',
+      GSTACK_OBJECTIVE_MAX_COST_USD: '5',
+      GSTACK_OBJECTIVE_LIST_COST_USD: '10',
       GIT_AUTHOR_NAME: 't',
       GIT_AUTHOR_EMAIL: 't@t',
       GIT_COMMITTER_NAME: 't',
@@ -228,7 +229,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     fs.writeFileSync(tests, '1 pass\n');
     fs.writeFileSync(callers, 'none\n');
 
-    // Hydrated fix-check with explicit --base origin/main must fail closed (exit 3) and retain the blocker.
+    // At the reached cost ceiling, hydrated fix-check with explicit --base origin/main must fail closed (exit 3) and retain the blocker.
     const rFix = spawnSync(DISPATCH, ['render', '--role', 'fix-check', '--base', 'origin/main', '--out', path.join(root, 'out-fix-origin'), '--fix-list', fixList, '--hunks', hunks, '--tests', tests, '--callers', callers], {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });
@@ -269,7 +270,8 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       GSTACK_HOME: state,
       GSTACK_STATE_ROOT: state,
       GSTACK_OFFLINE: '0',
-      GSTACK_REVIEW_CAP_MODE: 'fixed2',
+      GSTACK_OBJECTIVE_MAX_COST_USD: '5',
+      GSTACK_OBJECTIVE_LIST_COST_USD: '10',
       GIT_AUTHOR_NAME: 't',
       GIT_AUTHOR_EMAIL: 't@t',
       GIT_COMMITTER_NAME: 't',
@@ -325,10 +327,11 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
       return ledger.stops.at(-1)?.unresolved_blockers ?? [];
     };
 
-    // Allowed standalone render (under cap, no prior rows) must succeed past the dispatch gate (exit 0).
+    // Allowed standalone render (under the cost ceiling, no prior rows) must succeed past the dispatch gate (exit 0).
     fs.rmSync(path.join(projDir, 'feat-reviews.jsonl'), { force: true });
+    const underCeiling = { ...env, GSTACK_OBJECTIVE_LIST_COST_USD: '1' };
     const rAllowed = spawnSync(DISPATCH, ['render', '--role', 'specialist', '--name', 'testing', '--diff-base', c1, '--out', path.join(root, 'out-allowed')], {
-      cwd: work, env, encoding: 'utf8', timeout: 30_000,
+      cwd: work, env: underCeiling, encoding: 'utf8', timeout: 30_000,
     });
     expect(rAllowed.status, rAllowed.stdout + rAllowed.stderr).toBe(0);
     expect(rAllowed.stdout).toContain('BRIEF:');
@@ -415,7 +418,7 @@ describe('pass reads DIFF_BASE from origin/<base> (GST-716)', () => {
     expect(rFixNoHead.stdout).toContain('UNRESOLVED_BLOCKERS: src/main-only.ts:1:security');
     expect(readLatestStopBlockers()).toContain('src/main-only.ts:1:security');
 
-    // Targeted render without --base under the active cap-refusal stop written above refuses with exit 3:
+    // Targeted render without --base at the reached cost ceiling refuses with exit 3:
     const rTargetedNoHead = spawnSync(DISPATCH, ['render', '--role', 'targeted', '--classes', 'auth', '--diff-base', mbRelease, '--out', path.join(root, 'out-targeted-nohead')], {
       cwd: work, env, encoding: 'utf8', timeout: 30_000,
     });

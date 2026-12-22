@@ -15,19 +15,20 @@
  *  4. 0-reader pre-dispatch aborts (shared-machine cwd/reach guard before pass, pre-dispatch
  *     manifest failure, and gstack-review-dispatch cancel before any reader dispatch followed by
  *     HEAD advancing) burn 0 rounds; uncancelled passes and cancelled >=1-reader rounds stay counted.
- *  5. Captain-authorized planned readOnly: true final verification passes at rounds=2/2 admit one
- *     non-mutating full verification pass and bind a real ship receipt without incrementing fix-round
- *     churn; unauthorized calls, gstack self-actors, wrong-HEAD approvals, dirty trees, second
- *     read-only passes, forged manifests, code edits, and open blockers all fail closed.
+ *  5. Captain-authorized readOnly: true final verification passes admit one non-mutating full
+ *     verification pass and bind a real ship receipt without incrementing the review-round count;
+ *     unauthorized read-only calls, gstack self-actors, wrong-HEAD approvals, dirty trees, forged
+ *     manifests, and open blockers all fail closed; an approval covers one read-only pass, and an
+ *     ordinary pass needs no read-only approval at any round count.
  *  6. Orphaned start tokens closed as stopped/completed=false/movedCommit=true at a later HEAD do
  *     not steal historical voice blockers onto that HEAD, and early --review-ledger tree carry
  *     passes targetedAtHead; active or unaddressed current-head voice blockers still block fail-closed.
  *
- * Value: protects=branch two-round review cap precision, ruled-dispositioned Round-2 advancement,
+ * Value: protects=branch review-round count precision, ruled-dispositioned Round-2 advancement,
  * 0-reader abort hygiene, Captain-authorized read-only final verification, stub run-ID integrity,
  * and voice-blocker ownership across stopped/moved commits;
- * fails_when=any of the six false PR_ROUND_CAP deadlocks recurs or any fail-closed negative control
- * bypasses enforcement;
+ * fails_when=any of the six false PR_ROUND_CAP deadlocks recurs, a round count alone stops a pass, or
+ * any fail-closed negative control bypasses enforcement;
  * why_new=exercises all six fixes and negative controls end-to-end across real CLI binaries;
  * seam=lib/branch-review-rounds.ts, lib/branch-review-starts.ts, lib/pr-review-history.ts,
  * lib/capy-review-pass.js, bin/gstack-review-plan, bin/gstack-review-dispatch, bin/gstack-ship-receipt;
@@ -547,7 +548,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(bareSum.records[0]!.status).toBe('stopped');
   }, 60_000);
 
-  test('3. gstack-ship-receipt stub validates/defaults --run, deduplicates sole mismatched started stub, self-heals poisoned external_prior_rounds, and keeps distinct runs fail-closed', () => {
+  test('3. gstack-ship-receipt stub validates/defaults --run, deduplicates sole mismatched started stub, self-heals poisoned external_prior_rounds, and keeps distinct runs counted without stopping the next pass', () => {
     const f = makeFixture({ branch: 'feat/stub-self-dedup', kind: 'light' });
     const leaseDir = path.join(f.workDir, 'leases');
     const h1 = f.head();
@@ -677,12 +678,13 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     const priorAfterStub = readBranchRoundSummary(fPrior.dir, fPrior.env)!;
     expect(priorAfterStub.rounds).toBe(2);
     expect(JSON.parse(fs.readFileSync(priorLoc.file, 'utf8')).external_prior_rounds).toBe(2);
-    const blockedOrdinary = runBin(fPrior, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fPrior.workDir, 'ord-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
-    expect(blockedOrdinary.status).toBe(EXIT.refused);
-    expect(blockedOrdinary.out + blockedOrdinary.err).toContain('PR_ROUND_CAP');
+    const ordinary = runBin(fPrior, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fPrior.workDir, 'ord-p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
+    expect(ordinary.status, ordinary.out + ordinary.err).toBe(EXIT.ok);
+    expect(ordinary.out + ordinary.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fPrior.dir, fPrior.env)!.rounds).toBe(3);
   }, 90_000);
 
-  test('4. 0-reader pre-dispatch aborts (cwd/reach guard and cancel + HEAD advance) burn 0 rounds; uncancelled and >=1-reader cancelled rounds stay counted fail-closed', async () => {
+  test('4. 0-reader pre-dispatch aborts (cwd/reach guard and cancel + HEAD advance) burn 0 rounds; uncancelled and >=1-reader cancelled rounds stay counted', async () => {
     // 4a. Shared-machine worktree/cwd guard aborts BEFORE pass records any round
     const fWt = makeFixture({ branch: 'feat/cwd-guard-zero', kind: 'light' });
     const wtDir = path.join(fWt.workDir, 'wt-sibling');
@@ -763,7 +765,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(fCan, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', real2Out, '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     expect(readBranchRoundSummary(fCan.dir, fCan.env)!.rounds).toBe(2);
 
-    // 4c. Fail-closed negative control: cancelled round with >=1 dispatched reader MUST stay counted after HEAD advances
+    // 4c. Negative control: cancelled round with >=1 dispatched reader MUST stay counted after HEAD advances
     const fDisp = makeFixture({ branch: 'feat/cancel-dispatched-counts', kind: 'light' });
     // Real round 1
     expect(runBin(fDisp, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fDisp.workDir, 'r1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
@@ -780,35 +782,39 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     for (const r of mf2.readers.filter(x => x.file)) {
       expect(runBin(fDisp, 'gstack-review-dispatch', ['cancel', '--ledger', mf2.ledger, ...readerRoleArgs(r), '--reason', 'aborted after dispatch']).status).toBe(EXIT.ok);
     }
-    // Advance HEAD -> cancelled >=1-reader round stays counted -> 2/2 cap refuses Pass 3
+    // Advance HEAD -> cancelled >=1-reader round stays counted, and the count does not stop Pass 3
     fDisp.commitFile('src/app.ts', 'export const r3 = 3;\n', 'feat: r3');
     expect(readBranchRoundSummary(fDisp.dir, fDisp.env)!.rounds).toBe(2);
-    const p3Blocked = runBin(fDisp, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fDisp.workDir, 'r3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(p3Blocked.status).toBe(EXIT.refused);
-    expect(p3Blocked.out + p3Blocked.err).toContain('PR_ROUND_CAP');
+    const p3 = runBin(fDisp, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fDisp.workDir, 'r3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
+    expect(p3.status, p3.out + p3.err).toBe(EXIT.ok);
+    expect(p3.out + p3.err).not.toContain('PR_ROUND_CAP');
+    expect(readBranchRoundSummary(fDisp.dir, fDisp.env)!.rounds).toBe(3);
   }, 120_000);
 
-  test('5. Captain-authorized planned readOnly: true final verification pass at rounds=2/2 binds ship receipt without fix-round churn; all unauthorized/mutated/non-read-only controls fail closed', () => {
+  test('5. Captain-authorized readOnly: true final verification pass after two rounds binds ship receipt without raising the round count; unauthorized/mutated/forged read-only controls fail closed while ordinary passes need no approval', () => {
     const f = makeFixture({ branch: 'feat/readonly-verify-cap', kind: 'money' });
     // Round 1 fixed -> H2
     expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logReviewRow(f, 'review', { pass: 1, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r1', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, cents * 100); }\n', 'fix: round 1');
-    // Round 2 fixed -> H3 (rounds=2/2, unreviewed H3)
+    // Round 2 fixed -> H3 (rounds=2, unreviewed H3)
     expect(runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'p2'), '--pass', 'p2', '--', '--gate-tagged', '0']).status).toBe(EXIT.ok);
     logReviewRow(f, 'review', { pass: 2, status: 'issues_found', findings: [{ fingerprint: 'src/billing.ts:2:r2', severity: 'CRITICAL', action: 'fixed', blocking: true }] });
     const h2Head = f.head();
     const rev3 = f.commitFile('src/billing.ts', 'export const basePriceCents = 100;\nexport function charge(cents: number): number { return Math.max(0, Math.round(cents * 100)); }\n', 'fix: round 2');
     const t3 = checkoutTree(f.dir)!;
 
-    // Negative 5a: WITHOUT Captain authorization, plan and pass refuse PR_ROUND_CAP (writing prior cap-refusal stop at H3)
+    // Negative 5a: WITHOUT Captain authorization the ordinary plan stays a full pass, and only a read-only pass is refused (writing prior cap-refusal stop at H3)
     const unauthPlan = JSON.parse(runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']).out);
-    expect(unauthPlan.next.step).toBe('stop');
-    expect(unauthPlan.branch_round_cap.blocked).toBe(true);
-    expect(unauthPlan.dispatches).toEqual([]);
-    const unauthPass = runBin(f, 'gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(f.workDir, 'unauth-p3'), '--pass', 'p3', '--', '--gate-tagged', '0']);
-    expect(unauthPass.status).toBe(EXIT.refused);
-    expect(unauthPass.out + unauthPass.err).toContain('PR_ROUND_CAP');
+    expect(unauthPlan.next.step).toBe('full');
+    expect(unauthPlan.next.readOnly ?? false).toBe(false);
+    expect(unauthPlan.branch_round_cap.blocked).toBe(false);
+    expect(unauthPlan.dispatches.length).toBeGreaterThan(0);
+    const unauthGate = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', readOnly: true, base: 'main' });
+    expect(unauthGate?.allowed).toBe(false);
+    expect(unauthGate?.reason).toBe('read_only_review authorization required for exact HEAD');
+    recordCapRefusal(f.dir, f.env, { reason: unauthGate!.reason! });
+    expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head }).blocked).toBe(true);
 
     // Negative 5b: gstack self-actor and wrong-HEAD approval rows are rejected
     expect(runBin(f, 'gstack-approvals', [
@@ -839,37 +845,38 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     fs.writeFileSync(billingFile, savedBilling + '// dirty\n');
     const dirtyGate = evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' });
     expect(dirtyGate?.allowed).toBe(false);
-    // Negative control: non-readOnly dispatch refuses even with Captain authorization
+    // Control: the approval covers a read-only pass only, so an ordinary plan never borrows read-only mode
     fs.writeFileSync(billingFile, savedBilling);
     const nonRoGate = evaluateDispatchGate(f.dir, f.env, { kind: 'plan', nextStep: 'full', readOnly: false, base: 'main' });
-    expect(nonRoGate?.allowed).toBe(false);
+    expect(nonRoGate?.allowed).toBe(true);
+    expect(nonRoGate?.mode).not.toBe('read-only-verify');
 
-    // Plan honors verified planned readOnly: true final verification
-    const roPlanRes = runBin(f, 'gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2', '--json']);
+    // Post-review plan honors verified readOnly: true final verification
+    const roFlags = ['--gate-tagged', '0', '--pass', '2', '--last', 'full', '--post-review'];
+    const roPlanRes = runBin(f, 'gstack-review-plan', ['--base', 'main', ...roFlags, '--json']);
     expect(roPlanRes.status, roPlanRes.err).toBe(EXIT.ok);
     const roPlan = JSON.parse(roPlanRes.out);
     expect(roPlan.next.step).toBe('full');
-    expect(roPlan.next.readOnly).toBe(true);
     expect(roPlan.branch_round_cap.blocked).toBe(false);
     expect(roPlan.branch_round_cap.mode).toBe('read-only-verify');
     expect(roPlan.dispatches.length).toBeGreaterThan(0);
 
-    // Dispatch pass admits read-only manifest without incrementing fix-round count (stays 2/2)
+    // Dispatch pass admits read-only manifest without incrementing the round count (stays 2)
     const roOut = path.join(f.workDir, 'ro-verify');
     const roPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
+      'pass', '--base', 'main', '--out', roOut, '--pass', 'p3-ro', '--', ...roFlags,
     ]);
     expect(roPass.status, roPass.out + roPass.err).toBe(EXIT.ok);
     expect(roPass.out).toContain('READ_ONLY_VERIFICATION: authorized');
-    expect(roPass.out).toContain('READ_ONLY:');
     const roMfPath = path.join(roOut, 'pass-manifest.json');
+    expect(readManifest(roMfPath).diff_base).toBe(f.mergeBase());
     expect(readManifest(roMfPath).read_only).toBe(true);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
 
     // While read-only pass is still in progress, prior cap-refusal stop is NOT yet cleared (fail-closed)
     expect(unresolvedCapStopAt(f.dir, f.env, { head: rev3.head }).blocked).toBe(true);
 
-    // Negative control: forged read_only manifest at another out refuses PR_ROUND_CAP
+    // Negative control: forged read_only manifest at another out is refused
     const forgedOut = path.join(f.workDir, 'forged-ro');
     fs.mkdirSync(forgedOut, { recursive: true });
     const forgedMf = path.join(forgedOut, 'pass-manifest.json');
@@ -889,7 +896,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     logReviewRow(f, 'review', { pass: 3, status: 'clean', findings: [] });
     logReviewRow(f, 'adversarial-review', { pass: 3, status: 'clean', findings: [] });
 
-    // Clean completion certifies H3 evidence without incrementing fix-round churn (rounds === 2) and unblocks receipt write
+    // Clean completion certifies H3 evidence without incrementing the round count (rounds === 2) and unblocks receipt write
     const sumAfterRo = readBranchRoundSummary(f.dir, f.env)!;
     expect(sumAfterRo.rounds).toBe(2);
     expect(sumAfterRo.evidence.valid).toBe(true);
@@ -908,18 +915,26 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(wr.status, wr.out + wr.err).toBe(EXIT.ok);
     expect(wr.out).toContain('```gstack-ship-receipt');
 
-    // Negative 5d: second read-only pass on H3 refuses, and code edit to H4 invalidates evidence & refuses PR_ROUND_CAP
-    const secondRo = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-verify-2'), '--pass', 'p4-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
+    // Negative 5d: the approval is single-use, so a second pass on H3 is an ordinary counted round, and code edit to H4 invalidates evidence and needs its own read-only approval
+    const secondOut = path.join(f.workDir, 'ro-verify-2');
+    const second = runBin(f, 'gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', secondOut, '--pass', 'p4-ro', '--', ...roFlags,
     ]);
-    expect(secondRo.status).toBe(EXIT.refused);
+    expect(second.status, second.out + second.err).toBe(EXIT.ok);
+    expect(second.out).not.toContain('READ_ONLY_VERIFICATION');
+    expect(readManifest(path.join(secondOut, 'pass-manifest.json')).read_only ?? false).toBe(false);
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(3);
     f.commitFile('src/billing.ts', savedBilling + 'export const afterRoEdit = 1;\n', 'feat: edit after read-only pass');
     expect(readBranchRoundSummary(f.dir, f.env)!.evidence.valid).toBe(false);
+    const afterEditRo = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', readOnly: true, base: 'main' });
+    expect(afterEditRo?.allowed).toBe(false);
+    expect(afterEditRo?.reason).toBe('read_only_review authorization required for exact HEAD');
     const afterEditPass = runBin(f, 'gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(f.workDir, 'ro-after-edit'), '--pass', 'p5-ro', '--', '--gate-tagged', '0', '--prior-rounds', '2', '--prior-full', '2',
+      'pass', '--base', 'main', '--out', path.join(f.workDir, 'ordinary-after-edit'), '--pass', 'p5', '--', '--gate-tagged', '0',
     ]);
-    expect(afterEditPass.status).toBe(EXIT.refused);
-    expect(afterEditPass.out + afterEditPass.err).toContain('PR_ROUND_CAP');
+    expect(afterEditPass.status, afterEditPass.out + afterEditPass.err).toBe(EXIT.ok);
+    expect(afterEditPass.out).not.toContain('READ_ONLY_VERIFICATION');
+    expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(4);
   }, 120_000);
 
   test('6. Orphaned start closed as stopped/completed=false/movedCommit=true at H7 does not steal H5 voice blockers; early --review-ledger passes targetedAtHead; active H7 voice blocker still blocks fail-closed', () => {
@@ -974,7 +989,15 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
       '--words', 'Ship edit:src/billing.ts as ruled edit with fresh targeted read',
       '--by', 'Captain Reviewer',
     ]).status).toBe(EXIT.ok);
-    recordCapRefusal(f.dir, f.env, { reason: 'PR_ROUND_CAP: prior stop before ruled edit' });
+    expect(runBin(f, 'gstack-approvals', [
+      'add', '--ask', `Authorize read-only final verification review at ${rev7.head}`,
+      '--scope', `read_only_review ${rev7.head}`,
+      '--words', 'Do not run a read-only pass here', '--by', 'Captain Reviewer', '--outcome', 'rejected',
+    ]).status).toBe(EXIT.ok);
+    const rejectedH7 = evaluateDispatchGate(f.dir, f.env, { kind: 'pass', base: 'main' });
+    expect(rejectedH7?.allowed).toBe(false);
+    recordCapRefusal(f.dir, f.env, { reason: rejectedH7!.reason! });
+    expect(readBranchRoundSummary(f.dir, f.env)!.stops.at(-1)?.reason).toContain('Captain rejected read_only_review');
 
     // Positive: H5 voice blocker stays on H5 (NOT stolen onto H7), so unresolved_blockers is empty and NEXT: targeted is allowed
     const sumH7 = readBranchRoundSummary(f.dir, f.env)!;

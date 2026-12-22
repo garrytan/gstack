@@ -119,8 +119,8 @@ describe('GST-1702: release stamps and a docs-audit edit after the targeted read
  * GST-1775 (GBRA-347, gbrain#8730): /ship Step 16 stage 2.1 inserted a Step 9 for edits after the review bound on a gate-class
  * diff. `gstack-review-plan --post-review --pass 2 --last full` printed NEXT: voices with the voices' DISPATCH lines, and Step 11's
  * `gstack-review-dispatch pass --voices` with the same plan flags printed PASS: none, so the voices the plan asked for could not run.
- * Since GST-3562 A a post-review edit at pass 2 gets the read-only full review, so the stop (and the voices before it on gate
- * class) is the edit after that review, pass 3.
+ * A post-review edit now gets an ordinary full review at any pass, which lists the voices itself; NEXT: voices stays the plan
+ * when that review leaves a blocking finding open on a gate-class diff.
  */
 function postReviewBranch(): { repo: FixtureRepo; flags: string[] } {
   const repo = makeFixtureRepo({ prefix: 'gst1775-voices-' });
@@ -142,8 +142,14 @@ describe('GST-1775: a post-review NEXT: voices plan dispatches through pass --vo
   // Value: protects=Step 11 renders exactly the voices a NEXT: voices plan lists, so plan and dispatch agree;
   //   fails_when=pass --voices prints PASS: none for NEXT: voices, or renders a reader the plan does not list;
   //   seam=gstack-review-plan --post-review and gstack-review-dispatch pass --voices; no_claim=the readers' replies
-  test('pass --voices builds the voices manifest the NEXT: voices plan names; without --voices it is still no reviewer pass', () => {
-    const { repo, flags } = postReviewBranch();
+  test('a post-review edit plans a full pass; with a blocker left open, pass --voices builds the voices manifest the NEXT: voices plan names; without --voices it is still no reviewer pass', () => {
+    const { repo, flags: postReview } = postReviewBranch();
+    const full = runBin(repo, 'gstack-review-plan', ['--base', 'main', ...postReview]);
+    expect(full.status, full.err).toBe(0);
+    expect(full.out).toContain('NEXT: full');
+    expect(dispatchLines(full.out)).toEqual(['specialist', 'red-team', 'adversarial-native', 'outside-voice', 'targeted']);
+
+    const flags = [...postReview, '--blocking-open'];
     const plan = runBin(repo, 'gstack-review-plan', ['--base', 'main', ...flags]);
     expect(plan.status, plan.err).toBe(0);
     expect(plan.out).toContain('NEXT: voices');
