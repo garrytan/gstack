@@ -399,18 +399,18 @@ describe('SWITCH_DEFAULT is the one default (a flip PR changes one line)', () =>
     expect(config()).toBe('');
   }
 
-  test('pin: skill_routing defaults to off today (a flip PR changes lib/skill-route.ts line 47 and this pin)', () => {
-    expect(original.split('\n')[46]).toBe("  skill_routing: 'off',");
+  test('pin: skill_routing defaults to off today (a flip PR changes lib/skill-route.ts line 46 and this pin)', () => {
+    expect(original.split('\n')[45]).toBe("  skill_routing: 'off',");
     expect(SWITCH_DEFAULT.skill_routing).toBe('off');
   });
 
-  test('pin: skill_contracts defaults to off today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {
-    expect(original.split('\n')[47]).toBe("  skill_contracts: 'off',");
+  test('pin: skill_contracts defaults to off today (a flip PR changes lib/skill-route.ts line 47 and this pin)', () => {
+    expect(original.split('\n')[46]).toBe("  skill_contracts: 'off',");
     expect(SWITCH_DEFAULT.skill_contracts).toBe('off');
   });
 
-  test('pin: destructive_guard defaults to on today (a flip PR changes lib/skill-route.ts line 49 and this pin)', () => {
-    expect(original.split('\n')[48]).toBe("  destructive_guard: 'on',");
+  test('pin: destructive_guard defaults to on today (a flip PR changes lib/skill-route.ts line 48 and this pin)', () => {
+    expect(original.split('\n')[47]).toBe("  destructive_guard: 'on',");
     expect(SWITCH_DEFAULT.destructive_guard).toBe('on');
   });
 

@@ -72,7 +72,7 @@ describe('hook timeout covers the gate deadline (GST-1615)', () => {
     expect(r.status).toBe(0);
     const hooks = JSON.parse(r.stdout).hooks as Record<string, Array<{ hooks: Array<{ timeout: number }> }>>;
     const timeouts = Object.values(hooks).flatMap(entries => entries.flatMap(e => e.hooks.map(h => h.timeout)));
-    expect(timeouts).toHaveLength(4);
+    expect(timeouts).toHaveLength(2);
     for (const t of timeouts) {
       expect(t * 1000).toBeGreaterThanOrEqual(DEADLINE_MAX_MS + HOOK_MARGIN_MS);
       expect(t).toBe(HOOK_TIMEOUT_S);
