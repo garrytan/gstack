@@ -461,6 +461,13 @@ function setupTwoRoundFixture(
   return { fx, h1, t1, h2: c2.head, t2: c2.tree, h3: c3.head, t3: c3.tree, r1Findings, r2Findings };
 }
 
+/** An outside reader's row that proves nothing never stops the branch and never counts as clean: the commit gets a fresh full review. */
+function expectFreshFullReview(gate: ReturnType<typeof evaluateLiveConvergenceGate>, reason: string) {
+  expect(gate.allowed, gate.reason).toBe(true);
+  expect(gate.lines.join("\n")).toContain("UNTRUSTED_EARLIER_PASS:");
+  expect(gate.lines.join("\n")).toContain(`reason=${reason}`);
+}
+
 function make12To3Fixture(branch: string, opts: { useLedgerIdOnly?: boolean; commitRound3Fix?: boolean } = {}) {
   return setupTwoRoundFixture(
     branch,
@@ -3467,8 +3474,7 @@ EOF`);
 
     fxV.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, commit_full: fxV.h2, tree: fxV.t2, status: "skipped", blocking_count: 1, timestamp: new Date().toISOString() });
     const gateTainted = evaluateLiveConvergenceGate(fxV.fx.repoDir, fxV.fx.env, { summary: sumV, ledger: ledV });
-    expect(gateTainted.allowed).toBe(false);
-    expect(gateTainted.stopReasons).toContain("tainted_skipped_voice_row");
+    expectFreshFullReview(gateTainted, "tainted_skipped_voice_row");
 
     const fxUnavail = make12To3Fixture("feat/voice-unavail-reg");
     fxUnavail.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, commit_full: fxUnavail.h2, tree: fxUnavail.t2, status: "unavailable", findings: [], timestamp: new Date().toISOString() });
@@ -3476,8 +3482,7 @@ EOF`);
       summary: branchRounds.readBranchRoundSummary(fxUnavail.fx.repoDir, fxUnavail.fx.env, { base: "main" })!,
       ledger: JSON.parse(fs.readFileSync(fxUnavail.fx.ledgerPath(), "utf8")),
     });
-    expect(gateU.allowed).toBe(false);
-    expect(gateU.stopReasons).toContain("unavailable_authoritative_voice_row");
+    expectFreshFullReview(gateU, "unavailable_authoritative_voice_row");
 
     const fxOrphan = make12To3Fixture("feat/voice-orphan-reg");
     fxOrphan.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 9, commit_full: "f".repeat(40), tree: "e".repeat(40), status: "clean", findings: [], timestamp: new Date().toISOString() });
@@ -3485,8 +3490,7 @@ EOF`);
       summary: branchRounds.readBranchRoundSummary(fxOrphan.fx.repoDir, fxOrphan.fx.env, { base: "main" })!,
       ledger: JSON.parse(fs.readFileSync(fxOrphan.fx.ledgerPath(), "utf8")),
     });
-    expect(gateOrph.allowed).toBe(false);
-    expect(gateOrph.stopReasons).toContain("unmatched_authoritative_voice_row");
+    expectFreshFullReview(gateOrph, "unmatched_authoritative_voice_row");
 
     const infoOnly = resolveAuthoritativeRowFindings({
       status: "issues_found", findings_total: 1, issues_found: 1, blocking_count: 0,
@@ -4173,8 +4177,7 @@ EOF`);
       summary: branchRounds.readBranchRoundSummary(fxVCh.fx.repoDir, fxVCh.fx.env, { base: "main" })!,
       ledger: JSON.parse(fs.readFileSync(fxVCh.fx.ledgerPath(), "utf8")),
     });
-    expect(gateVCh.allowed).toBe(false);
-    expect(gateVCh.stopReasons).toContain("unavailable_authoritative_voice_row");
+    expectFreshFullReview(gateVCh, "unavailable_authoritative_voice_row");
 
     // 4. Round 3 gate-class plan nextStep=voices with blockingOpen blocks at an explicit cost ceiling and ignores the retired rollback and fixed2 switches
     const fxR3V = make12To3Fixture("feat/r3-voices-guard");
@@ -4276,8 +4279,7 @@ EOF`);
       summary: branchRounds.readBranchRoundSummary(fxOutClean.fx.repoDir, fxOutClean.fx.env, { base: "main" })!,
       ledger: JSON.parse(fs.readFileSync(fxOutClean.fx.ledgerPath(), "utf8")),
     });
-    expect(gOutClean.allowed).toBe(false);
-    expect(gOutClean.stopReasons).toContain("unavailable_authoritative_voice_row");
+    expectFreshFullReview(gOutClean, "unavailable_authoritative_voice_row");
     // Interleaved earlier round row never drops a P2 scope_drift_detected row
     const fxInter = make12To3Fixture("feat/interleaved-round-drop");
     const interRows = fs.readFileSync(fxInter.fx.reviewLogPath(), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -4297,19 +4299,19 @@ EOF`);
       ledger: JSON.parse(fs.readFileSync(fxInter.fx.ledgerPath(), "utf8")),
     });
     expect(gInter.allowed).toBe(false);
-    // Skipped or sourceless non-native voice rows with failing outside_status fail closed
+    // Skipped or sourceless non-native voice rows with failing outside_status prove nothing
     const fxOutSkip = make12To3Fixture("feat/outside-status-skipped");
     fxOutSkip.fx.appendReviewRow({ skill: "codex-review", via: "ship", pass: 2, source: "codex", outside_status: "unavailable", commit_full: fxOutSkip.h2, tree: fxOutSkip.t2, status: "skipped", completed: true, timestamp: tB });
-    expect(evaluateLiveConvergenceGate(fxOutSkip.fx.repoDir, fxOutSkip.fx.env, {
+    expectFreshFullReview(evaluateLiveConvergenceGate(fxOutSkip.fx.repoDir, fxOutSkip.fx.env, {
       summary: branchRounds.readBranchRoundSummary(fxOutSkip.fx.repoDir, fxOutSkip.fx.env, { base: "main" })!,
       ledger: JSON.parse(fs.readFileSync(fxOutSkip.fx.ledgerPath(), "utf8")),
-    }).allowed).toBe(false);
+    }), "unavailable_authoritative_voice_row");
     const fxOutNoSrc = make12To3Fixture("feat/outside-status-nosrc");
     fxOutNoSrc.fx.appendReviewRow({ skill: "adversarial-review", via: "ship", pass: 2, outside_status: "unavailable", commit_full: fxOutNoSrc.h2, tree: fxOutNoSrc.t2, status: "clean", completed: true, findings: [], timestamp: tB });
-    expect(evaluateLiveConvergenceGate(fxOutNoSrc.fx.repoDir, fxOutNoSrc.fx.env, {
+    expectFreshFullReview(evaluateLiveConvergenceGate(fxOutNoSrc.fx.repoDir, fxOutNoSrc.fx.env, {
       summary: branchRounds.readBranchRoundSummary(fxOutNoSrc.fx.repoDir, fxOutNoSrc.fx.env, { base: "main" })!,
       ledger: JSON.parse(fs.readFileSync(fxOutNoSrc.fx.ledgerPath(), "utf8")),
-    }).allowed).toBe(false);
+    }), "unavailable_authoritative_voice_row");
     // Non-allowlisted outside source cannot be superseded by disabled and recovers on completed
     const vOpenAiDis = reconcileScannedVoiceRows(
       [{ pass: 2, head: hV, tree: tV, bindingState: "verified", startWtree: tV, endWtree: tV, findings: [] }],
