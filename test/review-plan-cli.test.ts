@@ -161,7 +161,7 @@ describe('gstack-review-plan', () => {
     const sub = spawnSync(BIN, ['--base', 'main', '--gate-tagged', '0', '--json'], { cwd: path.join(r.dir, 'docs'), encoding: 'utf8', timeout: 60_000, env: { ...process.env, GSTACK_STATE_ROOT: r.state } });
     expect(JSON.parse(sub.stdout).paths).toEqual(['docs/a.md']);
     const code = repo({ 'src/a.ts': Array.from({ length: 80 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n' });
-    const repeat = ['--pass', '1', '--last', 'full', '--fixed-blocking'];
+    const repeat = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--depth-floor', 'standard'];
     expect(run(code, repeat).stdout).toContain('DISPATCH: adversarial-native adversarial effort=full');
     const ran = run(code, [...repeat, '--adversarial-ran']).stdout;
     expect(ran).not.toContain('DISPATCH: adversarial-native');
@@ -231,7 +231,11 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
   const full1 = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--adversarial-ran', '--pass1-depth', 'full'];
   test('--range-base with a small fix range plans a full pass 2 with the batched specialist, the Red Team, the native adversarial and the outside voice, and no fix-check', () => {
     const { r, rangeBase } = fixed(24);
-    const out = run(r, [...pass2, '--range-base', rangeBase]).stdout;
+    const light = run(r, [...pass2, '--range-base', rangeBase]).stdout;
+    expect(light).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=1 /m);
+    expect(light.match(/^DISPATCH: .*$/gm)!.map(l => l.split(' ')[1])).toEqual(['specialist']);
+    const standard = [...pass2, '--depth-floor', 'standard'];
+    const out = run(r, [...standard, '--range-base', rangeBase]).stdout;
     expect(out).toMatch(/^REVIEW_PLAN: class=code pass=2 next=full dispatches=4 /m);
     expect(out).toContain('DISPATCH: outside-voice outside-voice effort=host');
     expect(out).toContain(`FIX_RANGE: runtime_lines=24 base=${rangeBase}`);
@@ -240,7 +244,7 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
     expect(out).toMatch(/^DISPATCH: specialist batched effort=\S+ checklists=/m);
     expect(out).toContain('DISPATCH: red-team red-team effort=full');
     expect(out).toContain('DISPATCH: adversarial-native adversarial effort=full');
-    expect(JSON.parse(run(r, [...pass2, '--range-base', rangeBase, '--json']).stdout)).toMatchObject({ next: { step: 'full', keepReader: true, rangeReaders: true }, fix_range: { base: rangeBase, runtime_lines: 24 } });
+    expect(JSON.parse(run(r, [...standard, '--range-base', rangeBase, '--json']).stdout)).toMatchObject({ next: { step: 'full', keepReader: true, rangeReaders: true }, fix_range: { base: rangeBase, runtime_lines: 24 } });
   });
   test('a 151-line range, no --range-base, an unknown range base and uncommitted fixes keep the full pass 2', () => {
     const big = fixed(151);
@@ -266,7 +270,8 @@ describe('gstack-review-plan: the full round 2 on a small fix range (GSTA-152 D6
     fs.writeFileSync(path.join(r.dir, 'src', 'b.ts'), code(2, 'b'));
     git('add', '.'); git('commit', '-qm', 'fix: revert the workflow edit');
     const out = run(r, [...pass2, '--range-base', rangeBase]).stdout;
-    expect(out).toMatch(/^REVIEW_DEPTH: light .* step=standard$/m);
+    expect(out).toMatch(/^REVIEW_DEPTH: light /m);
+    expect(out).not.toContain('step=standard');
     expect(out).toMatch(/^NEXT: full \(a blocking finding was fixed and a fix touched a gate-class path/m);
     expect(JSON.parse(run(r, [...pass2, '--range-base', rangeBase, '--json']).stdout)).toMatchObject({ next: { step: 'full' }, fix_range: { touched_gate: true } });
   }, 30_000);
