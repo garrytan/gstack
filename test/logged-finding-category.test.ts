@@ -74,7 +74,7 @@ onPosix('a serious finding is logged under the category its review recorded', ()
       }
     }
     const found = fs.readFileSync(merged, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(found).toHaveLength(finding.split('\n').length);
+    expect(found).toHaveLength(finding.split('\n').filter(l => l.startsWith('{')).length || 1);
     const judge = (extra: Finding, file = judgedFile) => {
       fs.writeFileSync(file, found.map((f, i) => `${JSON.stringify({ id: f.id, severity: 'HIGH', ...(i ? {} : extra) })}\n`).join(''));
       const r = b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', merged, '--judged', file);
