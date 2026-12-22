@@ -7,6 +7,7 @@
  * records that id verified_closed (fixed, or no longer applies) with the evidence it checked, while the finding's files are unchanged
  * since; an owner ruling or gate disposition of that finding; or, below critical, a deferral of a file the PR does not touch.
  */
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Env } from './approval-record';
@@ -46,7 +47,7 @@ const holdsOpen = (f: Row, outsideDiff: OutsideDiff): boolean =>
 const unsaidClose = (f: Row): boolean => text(f.disposition).toLowerCase() === 'closed' && !hasGateTag(f);
 
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string }
-interface OpenFinding extends UnprovenFinding { gate: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
+interface OpenFinding extends UnprovenFinding { gate: boolean; uncommitted: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
 export interface FindingClosureInput {
   reviewLog: string; branchId: string; stateRoot: string; head: string; tree: string; base: string; baseRef: string;
@@ -172,16 +173,20 @@ function commitOf(cwd: string, r: Row): string {
 }
 
 /**
- * What a row /review or /codex logged outside /gstack-ship left open without listing it. /codex logs a count and a gate, so the row itself
- * is the finding, under an id its owner can rule on.
+ * What a row /review or /codex logged outside /gstack-ship left open: the findings it lists, and one more when its counts or its gate say
+ * it left a blocker it does not list. /codex logs only a count and a gate. An unlisted or unlocated finding is named after its own
+ * attempt, so a ruling on one attempt never settles the next.
  */
-function unlistedFinding(r: Row): Row[] {
+function standaloneFindings(r: Row): Row[] {
+  const attempt = `${text(r.skill)}@${text(r.commit_full).slice(0, 12) || 'unknown'}-${createHash('sha256').update(JSON.stringify([r.review_binding?.started_at, r.timestamp, r.ts, r.gate, r.findings])).digest('hex').slice(0, 8)}`;
+  const listed = findingsOf(r).map((f, i) => { const key = findingKey(f); return key.includes(':') ? f : { ...f, fingerprint: `${attempt}/${key || i + 1}` }; });
+  const serious = listed.filter(f => findingBlocks(f) || isRank4Severity(f.severity)).length;
   const count = typeof r.findings === 'number' ? r.findings : undefined, left = (count ?? 0) - (Number(r.findings_fixed) || 0);
-  const critical = [r.critical, r.critical_gaps, r.blocking_count].map(Number).find(n => n > 0) ?? 0;
-  if (!critical && !(/^fail(?:ed)?$/i.test(text(r.gate).trim()) && (count === undefined || left > 0))) return [];
-  return [{
-    fingerprint: `${text(r.skill)}@${text(r.commit_full).slice(0, 12) || 'unknown'}`, severity: 'CRITICAL', blocking: true, action: 'open',
-    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical || 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output`,
+  const critical = Math.max(0, ...[r.critical, r.critical_gaps, r.blocking_count].map(n => Number(n) || 0)) - serious;
+  if (critical <= 0 && (serious || !(/^fail(?:ed)?$/i.test(text(r.gate)) && (count === undefined || left > 0)))) return listed;
+  return [...listed, {
+    fingerprint: attempt, severity: 'CRITICAL', blocking: true, action: 'open',
+    summary: `a ${text(r.skill)} review logged ${left > 0 ? left : critical > 0 ? critical : 'an unknown number of'} unfixed blocking finding(s) here without listing them; read the code it read, or its saved output`,
   }];
 }
 
@@ -201,7 +206,7 @@ function readRows(cwd: string, env: Env, o: RowSource, keep: (r: Row) => boolean
     const read: Row = h?.ok ? { ...r, findings: h.findings, findings_from: r.findings_file } : r;
     if (r.via === 'ship') return [read];
     const own: Row = { ...read, commit_full: commitOf(cwd, r) };
-    return [findingsOf(own).length ? own : { ...own, findings: unlistedFinding(own) }];
+    return [{ ...own, findings: standaloneFindings(own) }];
   });
 }
 
@@ -215,7 +220,11 @@ function readsOneCommit(r: Row): boolean {
 
 const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), text(f.file), text(f.cause?.path), LOCATED.exec(key)?.[1] ?? ''].map(p => p.replace(/^\.\//, '')).filter(p => p && p !== '?'))];
 
-/** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. */
+/** The row read content its commit does not hold, so the commit landing says nothing about what it found. */
+const readUncommitted = (r: Row): boolean => r.dirty === true
+  || [r.wtree, r.review_binding?.start_wtree, r.review_binding?.end_wtree].some(t => SHA.test(text(t)) && SHA.test(text(r.tree)) && text(t).toLowerCase() !== text(r.tree).toLowerCase());
+
+/** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. Only a /gstack-ship review closes one: it has a dispatch record, and /review and /codex do not. */
 function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFinding[] {
   const open = new Map<string, OpenFinding>();
   for (const r of rows) {
@@ -225,9 +234,10 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       const commit = text(r.commit_full).toLowerCase();
       if (unsaidClose(f) && (open.has(key) || !findingBlocks(f))) continue;
       if (holdsOpen(f, outsideDiff) || unsaidClose(f)) {
-        open.set(key, { finding: key, severity: text(f.severity) || 'unclassified', summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f), paths: pathsOf(f, key), closures: [] });
+        open.set(key, { finding: key, severity: text(f.severity) || 'unclassified', summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f), uncommitted: readUncommitted(r), paths: pathsOf(f, key), closures: [] });
         continue;
       }
+      if (r.via !== 'ship') continue;
       const state = classifyFindingState(f, { mode: 'disposition', outsideDiff });
       const held = open.get(key);
       if (held && ((held.gate && hasGateTag(f) && (state.isClosed || rowGateDisposed(r, f))) || (state.isVerifiedOutsideDeferred && !isRank4Severity(held.severity)))) open.delete(key);
@@ -277,7 +287,7 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding
     || (sameSpot(c.key, x.finding) && c.key === movedTo(cwd, x.finding, x.commit, text(c.row.commit_full).toLowerCase()));
   return open.filter(x => {
-    if (isAncestor(x.commit, o.baseRef) || (!x.gate && x.closures.some(c => answers(x, c) && namesItsTree(c.row) && stillHolds(x, c.row)))) return false;
+    if ((!x.uncommitted && isAncestor(x.commit, o.baseRef)) || (!x.gate && x.closures.some(c => answers(x, c) && namesItsTree(c.row) && stillHolds(x, c.row)))) return false;
     return !o.isRuled(x.finding, x.gate) && !o.isRuled(movedTo(cwd, x.finding, x.commit, o.head), x.gate);
   }).map(({ finding, severity, summary, commit }) => ({ finding, severity, summary, commit }));
 }

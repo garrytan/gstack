@@ -1142,7 +1142,8 @@ function twoReaders(i: PlanInput, plan: ReviewPlan): ReviewPlan {
   const reader = (role: 'red-team' | 'outside-voice', name: string = role): Dispatch => ({ role, name, effort: ROLE_EFFORT[role], exclude: [...(x?.specs ?? [])], ...(x?.keep.length ? { keep: [...x.keep] } : {}) });
   const planned = (role: Role) => plan.dispatches.find(d => d.role === role)?.name;
   const docs = plan.class === 'docs' && plan.depth !== 'full';
-  const redTeam = step !== 'voices' && (docs ? !!planned('red-team') : true);
+  const answers = i.history.fullPasses > 0 && !!(i.history.fixedBlocking || i.history.touchedGate || i.history.blockingOpen || i.criticalFound);
+  const redTeam = step !== 'voices' && (!docs || answers || !!planned('red-team'));
   const outside = docs ? !!planned('outside-voice') || numbersChanged : i.history.fullPasses === 0 || !i.adversarialRan || numbersChanged;
   return {
     ...plan,

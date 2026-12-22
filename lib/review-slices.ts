@@ -100,12 +100,15 @@ export interface Slice {
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const LITERAL = ':(top,literal)';
 const literal = (p: string) => `${LITERAL}${p}`;
-const SUMMARY = ['test', 'fixture', '.spec.'];
-/** The native summary's '*test*' '*fixture*' '*.spec.*' inside one slice: an item whose path already matches, else the patterns under it. */
-const summaryItems = (positives: readonly string[]) => positives.flatMap(p => {
-  const q = p.slice(LITERAL.length);
-  return SUMMARY.some(w => q.includes(w)) ? [p] : SUMMARY.map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/*' + w + '*');
-});
+/** The test and fixture files a reader sees in summary only. A name that merely contains the word, as `src/latest.ts` does, is read in full. */
+export const TEST_SPECS = ['test/*', 'tests/*', '*[/_.]test[/.]*', '*[/_]tests[/_]*', '*fixture*', '*.spec.*'];
+const IS_TEST = /(^|\/)tests?(\/|$)|[/_.]test[/.]|[/_]tests[/_]|fixture|\.spec\./;
+/** TEST_SPECS inside one slice: an item whose path already matches, else the patterns under it. A file that does not match has nothing to summarise. */
+const summaryItems = (positives: readonly string[], files: readonly string[]): string[] => {
+  const under = (q: string) => TEST_SPECS.map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w);
+  const items = positives.flatMap(p => { const q = p.slice(LITERAL.length); return IS_TEST.test(q) ? [p] : files.includes(q) ? [] : under(q); });
+  return items.length ? items : under(positives[0]!.slice(LITERAL.length));
+};
 const isExclude = (s: string) => /^:(?:\([^)]*\bexclude\b[^)]*\)|[!^])/.test(s);
 export const listSha = (names: readonly string[]) => createHash('sha256').update(names.join('\0')).digest('hex');
 
@@ -157,7 +160,7 @@ export function sliceSelection(root: string, at: string, r: Reader, plan: Array<
     const excerpt = (r.excerpt ?? []).filter(k => s.paths.includes(k.slice(LITERAL.length)));
     const positives = items.size ? [...items].sort().map(literal) : [...keep, ...excerpt];
     if (!positives.length || (!items.size && !excl.length)) return fail('shape', `slice ${i + 1} has no path its main command can name`);
-    const tests = summaryItems(positives);
+    const tests = summaryItems(positives, s.paths);
     const args = Math.max(...[positives, tests].map(l => l.reduce((n, p) => n + Buffer.byteLength(shellQuote(p)) + 1, 0)));
     if (args > KEEP_ARG_MAX_BYTES) return fail(`args=${i + 1}:${args}`, `slice ${i + 1}'s paths take ${args} argument bytes, more than the ${KEEP_ARG_MAX_BYTES} one reader command may carry`);
     const exclude = `-- ${[...positives, ...excl].map(shellQuote).join(' ')}`;

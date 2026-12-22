@@ -194,6 +194,24 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
     expect(next('--adversarial-ran')).toEqual(['gate', 'done', []]);
   }, 60_000);
 
+  test('a fixed blocker in a docs change is read by the red team', () => {
+    for (const history of [{ fixedBlocking: true, pass1Depth: 'full' }, { fixedBlocking: true, pass1Depth: 'light' }, { touchedGate: true }]) {
+      const p = planReview({ paths: ['README.md'], diffLines: 10, scope: {}, numbers: scanNumbers({}), consumed: [], gateTagged: 0, adversarialRan: true, history: { fullPasses: 1, last: 'full', ...history } } as unknown as PlanInput);
+      expect([p.class, p.next.step, p.dispatches.map(d => d.role)]).toEqual(['docs', 'full', ['red-team']]);
+    }
+  });
+  test('the red team reads in full a file whose name only contains the word test, before and after a fix', () => {
+    const f = fixture({ 'src/latest.ts': 'export const newest = 1;\n', 'attest/key.ts': 'export const key = 1;\n', 'test/worker.ts': '1;\n', 'src/worker.test.ts': '1;\n', 'src/__tests__/a.ts': '1;\n', 'src/pay_test.go': 'package pay\n' });
+    const read = (brief: string, base: string) => {
+      const cmd = brief.match(/`(git diff [^`\n]*exclude[^`\n]*)`/)![1]!.replaceAll('"$DIFF_BASE"', base).replace('git diff', 'git diff --name-only');
+      return spawnSync('bash', ['-c', cmd], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n').sort();
+    };
+    expect(read(f.review(1).brief('red-team'), 'main')).toEqual(['attest/key.ts', `changelog.d/${NAME}.md`, 'src/latest.ts']);
+    f.commit('src/attestation.ts', 'export const signed = 1;\n');
+    const fix = f.review(2, { plan: ['--fixed-blocking'] });
+    expect(fix.planned).toEqual(['red-team']);
+    expect(read(fix.brief('red-team'), json(fix.manifest).diff_base)).toContain('src/attestation.ts');
+  }, 180_000);
   test('a removed reviewer cannot be rendered', () => {
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
     for (const role of RETIRED) {
@@ -258,16 +276,52 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
     }, 180_000);
     test('/codex: a failed gate with a count and no list blocks under its own id until the owner rules on it, and a passed or fully fixed one does not', () => {
-      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), id = `codex-review@${f.git('rev-parse', 'HEAD').slice(0, 12)}`;
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' }), at = `codex-review@${f.git('rev-parse', 'HEAD').slice(0, 12)}-`;
       f.review(1);
       log(f, { skill: 'codex-review', status: 'clean', gate: 'pass', findings: 0, findings_fixed: 0 });
       log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 2, findings_fixed: 2 });
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
-      log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0 });
-      expect(f.ship().err).toContain(id);
-      f.ok('approvals', 'rule', '--finding', id, '--head', f.git('rev-parse', 'HEAD'), '--reason', 'the owner accepts it', '--words', 'ship it as a note', '--by', 'Owner');
+      const failed = () => {
+        log(f, { skill: 'codex-review', status: 'issues_found', gate: 'fail', findings: 1, findings_fixed: 0 });
+        const id = f.ship().err.match(new RegExp(`${at}[0-9a-f]{8}`))?.[0];
+        expect(id).toBeString();
+        return id!;
+      };
+      const first = failed();
+      f.ok('approvals', 'rule', '--finding', first, '--head', f.git('rev-parse', 'HEAD'), '--reason', 'the owner accepts it', '--words', 'ship it as a note', '--by', 'Owner');
       expect(f.ship()).toEqual({ step: 'landed', err: '' });
+      expect(failed()).not.toBe(first);
     }, 180_000);
+    const FOUND = { fingerprint: 'worker.ts:1:data', severity: 'CRITICAL', action: 'open', blocking: true, path: 'worker.ts', line: 1, category: 'data', summary: 'Loses every row' };
+    const OPEN = { skill: 'review', status: 'issues_found', issues_found: 1, critical: 1, informational: 0, completed: true, converged: false };
+    test('a critical it counts but does not list, or lists with no path or id, still blocks', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1);
+      log(f, { ...OPEN, findings: [{ ...FOUND, severity: 'INFORMATIONAL', blocking: false, action: 'noted', category: 'naming', fingerprint: 'worker.ts:1:naming' }] });
+      const { fingerprint: _f, path: _p, line: _l, category: _c, ...unplaced } = FOUND;
+      log(f, { ...OPEN, findings: [unplaced] });
+      const { err } = f.ship();
+      expect(new Set(err.match(/review@[0-9a-f]{12}-[0-9a-f]{8}(?:\/1)?/g)).size).toBe(2);
+    }, 120_000);
+    test('another /review cannot close it, because only a /gstack-ship review has a dispatch record', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1);
+      log(f, { ...OPEN, findings: [FOUND] });
+      f.ok('review-log', '--finish', f.ok('review-log', '--start', 'review').split('\n')[0]!, JSON.stringify({ skill: 'review', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings: [{
+        ...FOUND, action: undefined, status: 'verified_closed', disposition: 'fixed',
+        evidence: { revision_sha: f.git('rev-parse', 'HEAD'), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'worker.ts:1', verification_receipt: 'read it' },
+      }] }));
+      expect(f.ship().err).toContain('worker.ts:1:data');
+    }, 120_000);
+    test('one raised on uncommitted work of a new branch stays open once that work is committed', () => {
+      const f = fixture({});
+      f.git('reset', '-q', '--soft', 'main');
+      f.put('worker.ts', 'export const size = 1;\n');
+      f.ok('review-log', '--finish', f.ok('review-log', '--start', 'review').split('\n')[0]!, JSON.stringify({ ...OPEN, findings: [FOUND] }));
+      f.git('add', '.'); f.git('commit', '-qm', 'change'); f.git('push', '-qf', 'origin', NAME);
+      f.review(1);
+      expect(f.ship().err).toContain('worker.ts:1:data');
+    }, 120_000);
   });
 
   describe('a review an older gstack started with its larger set', () => {
@@ -301,6 +355,10 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
         h.subs.set(String(i + 1), { title: r.title, prompt: '', status: i ? 'running' : 'done', polls: 0, ...(i ? {} : { summary: `${treeLine(dir)}High: src/a.ts:3 the export loses every row` }) });
       }
       fs.writeFileSync(manifest, JSON.stringify(m));
+      const twin = m.readers.find((x: { role: string }) => x.role === 'adversarial-native');
+      Object.assign(twin, { state: 'intent' });
+      fs.writeFileSync(manifest, JSON.stringify(m));
+      for (const i of ['8', '9']) h.subs.set(i, { title: twin.title, prompt: '', status: 'running', polls: 0 });
       const first = await runPass(h, { base: 'main', out, pass: 'p1' });
       expect(first).toContain('NEXT: judge (Phase 4)');
       expect(first).toContain('REMOVED_READER_STOPPED: specialist-batched');
