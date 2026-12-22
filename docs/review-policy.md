@@ -427,8 +427,7 @@ ever logged as blocking, is not.
 
 A critical that the judge step confirmed keeps that severity whatever the log row
 says. A row that records it as minor, or as a note, leaves it open in the review's
-own files until a reviewer answers it or its owner rules on it. To lower one, give
-the judge step the lower severity and a reason.
+own files until a reviewer answers it or its owner rules on it.
 
 A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
 counts as open too, even when no review ever logged it as open. Only a reviewer's
