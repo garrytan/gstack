@@ -10,7 +10,7 @@ Conventions:
 
 ## Skills
 
-- [/autoplan](autoplan/SKILL.md): One plan, one approval, before coding a feature: you think it through once as CEO, design, eng and DX, then the owner answers in plain English.
+- [/autoplan](autoplan/SKILL.md): One plan, one approval, before coding a feature: CEO, design, eng and DX thinking in one pass, no model reviewers.
 - [/benchmark](benchmark/SKILL.md): Web performance regression detection.
 - [/benchmark-models](benchmark-models/SKILL.md): Cross-model benchmark for gstack skills.
 - [/browse](browse/SKILL.md): Drive a real browser via Aside: open pages, click flows, take screenshots, check console.

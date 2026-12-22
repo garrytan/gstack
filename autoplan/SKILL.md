@@ -2,7 +2,7 @@
 name: autoplan
 preamble-tier: 3
 version: 2.0.0
-description: "One plan, one approval, before coding a feature: you think it through once as CEO, design, eng and DX, then the owner answers in plain English. (gstack)"
+description: "One plan, one approval, before coding a feature: CEO, design, eng and DX thinking in one pass, no model reviewers. Use for: autoplan, review plan. (gstack)"
 triggers:
   - autoplan
   - review plan
