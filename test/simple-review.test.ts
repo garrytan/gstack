@@ -11,7 +11,7 @@ import { appendRows, buildRow, locate, type ApprovalRow, type StoreLocation } fr
 import type { GhRunner } from '../lib/ci-gate';
 import { holds, load, modeFor, parseReply, publicLine, record, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
 import { reviewerPrompt } from '../lib/simple-review-prompt';
-import { readView } from '../lib/simple-review-view';
+import { readView, riskOf } from '../lib/simple-review-view';
 import { cleanup, cloneFixture, fixtureTemplate, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const template = fixtureTemplate({ policy: null, prefix: 'gstack-simple-review-' });
@@ -259,8 +259,7 @@ describe('sensitive changes', () => {
 
   test('a change that cannot be classified counts as sensitive', () => {
     const f = setup();
-    f.commit('src/a"b.ts', 'export const x = 1;\n');
-    expect(f.view().risk).toEqual([expect.stringContaining('could not classify')]);
+    expect(riskOf(f.repo.work, '0'.repeat(40), 'HEAD', ['src/app.ts'], [])).toEqual([expect.stringContaining('could not classify')]);
   });
 });
 
