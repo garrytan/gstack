@@ -266,6 +266,10 @@ export function isOpenFindingStopBehind<S extends PermanentStopLike & { head: st
 
 export const repeatsEarlierStop = (s: PermanentStopLike): boolean => /stop_retroactive_unlock_forbidden/i.test(s.reason ?? "");
 
+/** A `stop` record holding a person's words, whichever version of gstack recorded it. */
+export const isTypedStop = (s: { source?: string; reason?: string; explicit_human_stop?: true }): boolean =>
+  s.source === "stop" && (s.explicit_human_stop === true || hasTypedText(sanitizeStopReason(s.reason ?? "").trim()));
+
 export interface PermanentStopLike {
   source?: string;
   mark?: string;
@@ -382,7 +386,10 @@ export function isPermanentStopLock(stop: PermanentStopLike): boolean {
   if (stop.explicit_human_stop === true) return true;
   if (stop.soft_stop_refusal === true) return false;
   if (isStaleCapOnlyStop(stop)) return false;
-  if ((stop.source === "stop" || stop.mark === "stop") && hasTypedText(sanitizeStopReason(stop.reason ?? "").trim())) return true;
+  if (stop.source === "stop" || stop.mark === "stop") {
+    const text = sanitizeStopReason(stop.reason ?? "").trim();
+    if (hasTypedText(text) || /\bpersisted convergence state lock\b/i.test(text)) return true;
+  }
   if (isTransientOrReversibleStop(stop)) return false;
   const raw = typeof stop.reason === "string" ? stop.reason.trim() : "";
   const sanitized = raw ? sanitizeStopReason(raw) : "";

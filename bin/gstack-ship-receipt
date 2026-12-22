@@ -44,6 +44,7 @@ import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
+import { holdId, holdsNotIn, typedHolds, withHoldMarkers } from '../lib/owner-hold';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -142,6 +143,10 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       (pr=none; HARN-138), and a refused run-record write then exits 1 with no STOP_RECORD; a --pr
                                       or --body with no value is a usage error (exit 2). An unbound read prints STOP_UNBOUND (exit 3) and records nothing
                                       (crew/docs/troubleshooting.md#stop-unbound)
+                                      A hold you type in --reason without --pr goes into the branch's open PR as a time and an id, never its text
+                                      (HOLD_SHARED:); when that fails, other machines cannot see the hold and stop exits 1
+  hold [--pr <n>] [--repo <r>]        put the holds typed on this machine into the branch's open PR the same way; write and
+                                      gstack-ship-queue ready do this first
   abandoned --pr <n> | --body <file> --run <id> --by <who> --reason <one line>
                                       gstack-ship-run abandon's PR-body half: a mark:abandoned entry in the runs block (RUN_ABANDON_MARK:)
   docs-caps [--base <ref>]            /ship Step 14.5: one DOCS_CAP: <path> <bytes>/<max> ok|over line per docs.caps entry of the
@@ -1859,6 +1864,42 @@ function prOffBranch(rest: string[], pr: string): string | null {
   return v.state === 'OPEN' ? null : `PR #${pr} is ${typeof v.state === 'string' ? v.state.toLowerCase() : 'in a state gh pr view did not name'}, not open`;
 }
 
+/** Puts this machine's typed holds into the branch's open PRs, without their text. False when a PR may be missing one. */
+function shareHolds(repoRoot: string, rest: string[]): boolean {
+  const holds = typedHolds(repoRoot);
+  if (!holds.length) return true;
+  const repo = flag(rest, '--repo') ? ['--repo', flag(rest, '--repo')!] : [], named = flag(rest, '--pr');
+  const unseen = (why: string) => {
+    process.stderr.write(`HOLD_NOT_SHARED: other machines cannot see the owner hold on this branch (${why}); until they can, one of them may land it. fix: gstack-ship-receipt hold --pr <n>\n`);
+    return false;
+  };
+  let prs = named ? [named] : [];
+  if (!named) {
+    const branch = git(['branch', '--show-current'], repoRoot);
+    if (!branch) return unseen('this checkout has no branch');
+    const r = gh(['pr', 'list', '--head', branch, '--state', 'open', ...repo, '--json', 'number,isCrossRepository']);
+    let found: Array<{ number?: unknown }> | undefined;
+    try { found = r.ok ? JSON.parse(r.out) : undefined; } catch { found = undefined; }
+    if (!Array.isArray(found)) return unseen(`gh pr list failed: ${r.err.split('\n')[0] || 'no JSON'}`);
+    prs = found.map(p => String(p.number));
+  }
+  let shared = true, onBranch = 0;
+  for (const pr of prs) {
+    const off = prOffBranch(repo, pr);
+    if (off) { if (named || !/^PR #\d+'s head (?:is on|branch is) /.test(off)) shared = unseen(off); continue; }
+    onBranch += 1;
+    const read = readBody(['--pr', pr, ...repo]);
+    if (!read.ok) { shared = unseen(read.why); continue; }
+    const missing = holdsNotIn(read.body, holds);
+    if (!missing.length) continue;
+    const err = postBody(repo, pr, withHoldMarkers(read.body, missing), { stderrHandoff: true });
+    if (err) { shared = unseen(err); continue; }
+    process.stderr.write(`HOLD_SHARED: PR #${pr} shows owner hold ${missing.map(holdId).join(', ')} without its text${hostPublishes() ? '; other machines cannot see it until the HOST_PUBLISH: edit above is made' : ''}\n`);
+  }
+  if (!onBranch && !named && shared) process.stderr.write('HOLD_LOCAL: this branch has no open PR, so only this machine has the hold; gstack-ship-receipt write --pr and gstack-ship-queue ready put it into the PR once there is one\n');
+  return shared;
+}
+
 function sameJsonValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
@@ -2214,6 +2255,7 @@ function cmdStop(rest: string[]): number {
       coveredRuns: stopPriorNeed.coveredRuns,
     }));
   }
+  const stopAt = new Date().toISOString();
   const reasonArgIdx = rest.indexOf('--reason');
   const reasonEqArg = rest.find(a => a.startsWith('--reason='));
   let explicitStopReason: string | undefined;
@@ -2351,7 +2393,7 @@ function cmdStop(rest: string[]): number {
       process.stderr.write('RUN_STOP_REDACTED: --reason named a Capy thread or message id, and gh does not report this repository private, so the PR body says a private message in its place\n');
       stopMarkerReason = redactInternalIds(stopMarkerReason);
     }
-    const marker = stopMarker({ head: found.head, tree: found.tree, run, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: loop });
+    const marker = stopMarker({ head: found.head, tree: found.tree, run, at: stopAt, ...(stopMarkerReason ? { reason: stopMarkerReason } : {}), ...(isExplicitHumanStop ? { explicit_human_stop: true as const } : {}), review_loop: loop });
     stopBodyToPost = removeReceiptFooter(placeRunEntry(nextStopBody, marker));
     const stopLeaks = [...publicReceiptLeaks({ stop: marker }), ...runsBlockLeaks(stopBodyToPost)];
     const stopVis = stopLeaks.length ? repoVisibility(repoRoot, process.env, flag(rest, '--repo')) : 'private';
@@ -2384,7 +2426,7 @@ function cmdStop(rest: string[]): number {
     }
   }
   const stopPersisted = recordBranchStop(repoRoot, process.env, {
-    run, head: found.head, tree: found.tree, passes: runLocalStopRounds,
+    run, head: found.head, tree: found.tree, passes: runLocalStopRounds, at: stopAt,
     unresolvedBlockers: stopOpen, reason: stopMarkerReason ?? 'PR_ROUND_CAP',
     ...(isReversibleOptOutStop ? { reversibleOptOut: true } : {}),
     ...(isTransientRefusalStop ? { transientRefusal: true } : {}),
@@ -2401,7 +2443,7 @@ function cmdStop(rest: string[]): number {
     : '';
   const unlocatedLine = unlocatedActive ? 'UNLOCATED_BLOCKERS: true\n' : '';
   process.stdout.write(`STOP_RECORD: run=${run} head=${found.head} tree=${found.tree}${read ? '' : ' pr=none'}\n${marked.ok ? '' : `RUN_RECORD: not marked stopped (${marked.why})\n`}${read ? '' : `STOP_RECORD: pre-PR stop recorded in branch round ledger and checkout run record\n`}${unlocatedLine}${extraEscalation}NEXT: the lane's Captain decides: ship with the open findings listed as notes (a non-gate blocker only as a Ruled note via gstack-approvals rule, or a gate finding via gstack-approvals gate) or park for human disposition (crew/docs/troubleshooting.md#pr-round-cap)\n`);
-  return EXIT.ok;
+  return read || !isExplicitHumanStop || shareHolds(repoRoot, rest) ? EXIT.ok : EXIT.fail;
 }
 
 /** Step 9: this run's rounds so far, recorded before its receipt exists (a started stub), or voided. */
@@ -2674,7 +2716,11 @@ async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const json = rest.includes('--json');
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(HELP + '\n'); return cmd ? EXIT.ok : EXIT.usage; }
-  if (cmd === 'write') return cmdWrite(rest, json);
+  if (cmd === 'write') {
+    if (/^[1-9]\d*$/.test(flag(rest, '--pr') ?? '')) shareHolds(git(['rev-parse', '--show-toplevel']) ?? process.cwd(), rest);
+    return cmdWrite(rest, json);
+  }
+  if (cmd === 'hold') return shareHolds(git(['rev-parse', '--show-toplevel']) ?? process.cwd(), rest) ? EXIT.ok : EXIT.fail;
   if (cmd === 'read') return cmdRead(rest, json);
   if (cmd === 'verify') return cmdVerify(rest, json);
   if (cmd === 'manifest-hash') return cmdManifestHash(rest, json);

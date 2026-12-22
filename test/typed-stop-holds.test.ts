@@ -199,7 +199,7 @@ describe('a stop with words gstack never writes is a person\'s stop', () => {
       expect(isHardPermanentStopLock({ source: 'stop', mark: 'stop', reason, review_loop: { passes: 2, blocking_found: 0 } }), reason).toBe(true);
     }
     for (const reason of [...COUNT_ONLY, ...TRANSIENT, ...REFUSALS]) {
-      const locksAnyway = !isStaleCapOnlyStop({ source: 'stop', reason }) && /persisted_rollback_active|stop_captain_rescope|stop_churning|prior permanent stop lock/.test(reason);
+      const locksAnyway = !isStaleCapOnlyStop({ source: 'stop', reason }) && /persisted convergence state lock|persisted_rollback_active|stop_captain_rescope|stop_churning|prior permanent stop lock/.test(reason);
       expect(isPermanentStopLock({ source: 'stop', reason }), reason).toBe(locksAnyway);
     }
   });
