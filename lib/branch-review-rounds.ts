@@ -25,9 +25,9 @@ import { remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
-import { activeRejectedShipHolds, isAttemptScopedStopReason, isCriticalOnlyStop, isCriticalStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
+import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isOpenFindingStop, isOpenFindingStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
-import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalCriticalStop } from './review-convergence-voices';
+import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
 import { blockingFindingsWithoutProof, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -1989,7 +1989,7 @@ export function readBranchRoundSummary(
   const runIds = new Set(authRecords.map(r => r.run).filter((x): x is string => typeof x === 'string' && x.length > 0));
   const bodyStopLock = bodyRuns.some(r => isReceiptStopPermanentWithLedger(r, authLedgerStops, authRecords));
   const bodyStops = bodyRuns.filter(r => r.mark === 'stop');
-  const externalIsMirror = bodyStops.length > 0 && bodyStops.every(r => mirrorsLocalCriticalStop(r, authLedgerStops));
+  const externalIsMirror = bodyStops.length > 0 && bodyStops.every(r => mirrorsLocalOpenFindingStop(r, authLedgerStops));
   const bodyHardStopLock = bodyRuns.some(r => isHardReceiptStop(r, authLedgerStops));
 
   const isLocalSubstantiveCleanAtHead = (subList: readonly BranchReviewRound[]) => {
@@ -2172,6 +2172,7 @@ export function readBranchRoundSummary(
     ...(carried?.costs ? { carried_costs: carried.costs } : {}),
     ...(carried?.records?.length ? { carried_record_ids: carried.records.map(r => r.id) } : {}),
   };
+  summary.stops = summary.stops.map(s => fromRecordedRefusal(s, summary.stops));
   summary.unlogged_passes = findUnloggedPasses(cwd, env, summary, ledger.voice_slots ?? []);
   const unlogged = unloggedPassFindings(summary.unlogged_passes);
   if (unlogged.unreadable.length) summary.unreadable_passes = unlogged.unreadable;
@@ -2248,21 +2249,21 @@ export function formatAmbiguousStartEscalation(summary: BranchRoundSummary, extr
 
 /**
  * True when a recorded stop no longer refuses a review at `rev`. On top of superseded refusals, a stop that names only an
- * open critical finding lets the review of a later commit check the fix. Shipping never uses this: see criticalStopRelease.
+ * open critical finding lets the review of a later commit check the fix. Shipping never uses this: see openFindingStopRelease.
  */
 const isClearedForReview = (
   s: BranchRoundStop,
   rev: { head: string; tree: string },
   summary: BranchRoundSummary,
   env: Env = process.env,
-): boolean => isSupersededCapRefusal(s, rev, summary, env) || isCriticalStopBehind(s, summary.stops, rev);
+): boolean => isSupersededCapRefusal(s, rev, summary, env) || isOpenFindingStopBehind(s, summary.stops, rev);
 
 /**
  * The critical-only stops that no longer block shipping `rev`: the latest full review of exactly that commit came back clean
  * after the stop, and its log row lists every finding the stop recorded as verified_closed. A stop that recorded no finding
  * id, or names any other reason, is never released.
  */
-export function criticalStopRelease(cwd: string, env: Env, summary: BranchRoundSummary, rev: { head: string; tree: string }): (s: BranchRoundStop) => boolean {
+export function openFindingStopRelease(cwd: string, env: Env, summary: BranchRoundSummary, rev: { head: string; tree: string }): (s: BranchRoundStop) => boolean {
   let closures: Array<{ id: string; at: number }> | null = null;
   const readClosures = (): Array<{ id: string; at: number }> => {
     const latest = summary.records.filter(r => isAuthoritativeForChannel(r, env) && isFullSupersedingRound(r) && r.status !== 'in_progress' && r.head === rev.head && r.tree === rev.tree).at(-1);
@@ -2270,10 +2271,10 @@ export function criticalStopRelease(cwd: string, env: Env, summary: BranchRoundS
     return readVerifiedClosuresAt(summary.review_log, rev, { stateRoot: resolveStateRoot(env), cwd }, env, createHash('sha256').update(summary.branch).digest('hex'));
   };
   return s => {
-    if (!isCriticalStopBehind(s, summary.stops, rev)) return false;
+    if (!isOpenFindingStopBehind(s, summary.stops, rev)) return false;
     const recorded = (x: BranchRoundStop): string[] => x.unresolved_blockers.filter(Boolean);
     const at = Date.parse(s.at);
-    const ids = recorded(s).length > 0 || !repeatsEarlierStop(s) ? recorded(s) : summary.stops.filter(x => isCriticalOnlyStop(x) && !repeatsEarlierStop(x)).flatMap(recorded);
+    const ids = recorded(s).length > 0 || !repeatsEarlierStop(s) ? recorded(s) : summary.stops.filter(x => isOpenFindingStop(x) && !repeatsEarlierStop(x)).flatMap(recorded);
     if (!Number.isFinite(at) || ids.length === 0 || ids.includes('?::')) return false;
     closures ??= readClosures();
     return ids.every(id => closures!.some(c => c.id === id && c.at >= at));
@@ -2970,7 +2971,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     return { allowed: false, mode: 'blocked', summary, reason: preservedHeadStop.reason, lines: formatCapEscalation(summary, preservedHeadStop.reason, env) };
   }
   const hardExternalStop = isExternalStopLocked(summary, ledger, opts, true, env);
-  const releasedForShip = criticalStopRelease(cwd, env, summary, rev);
+  const releasedForShip = openFindingStopRelease(cwd, env, summary, rev);
   const hardLocalStop = summary.stops.findLast(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !(opts.nextStep === 'done' ? isSupersededCapRefusal(s, rev, summary, env) || releasedForShip(s) : isClearedForReview(s, rev, summary, env)));
   if (hardExternalStop || hardLocalStop) {
     const why = hardExternalStop
@@ -3557,12 +3558,6 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
               && conv.stopReasons.length > 0
               && conv.stopReasons.every(sr => sr === 'closures_not_greater_than_new'))
           ))
-        || (scopedAfterRuledFull
-          && conv.decision.decision === 'stop_evidence_incomplete'
-          && conv.stopReasons.length > 0
-          && conv.stopReasons.every(sr => sr === 'unaccounted_prior_blocker')
-          && conv.decision.gate_results.zero_serious_regressions === true
-          && conv.decision.gate_results.zero_unresolved_critical === true)
       ),
     );
     if (
@@ -4359,7 +4354,7 @@ export function unresolvedCapStopAt(
       };
     }
     const stopRev = { head, tree: tree || (head === summary.revision.head ? summary.revision.tree : '') };
-    const released = criticalStopRelease(cwd, env, summary, stopRev);
+    const released = openFindingStopRelease(cwd, env, summary, stopRev);
     const permanentStop = summary.stops
       .filter(s => isAuthoritativeForChannel(s, env) && isHardPermanentStopLock(s) && !isSupersededCapRefusal(s, stopRev, summary, env) && !released(s))
       .at(-1);
@@ -4406,7 +4401,7 @@ export function unresolvedCapStopAt(
       if (latestIsPermanent) {
         return {
           blocked: true,
-          reason: `permanent stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${latestStop.reason}; stop_retroactive_unlock_forbidden)${isCriticalStopBehind(latestStop, summary.stops, stopRev) ? `; a clean full review of this exact commit releases it when its log row lists ${latestStop.unresolved_blockers.join(', ') || 'the critical finding'} with status verified_closed` : ''}`,
+          reason: `permanent stop lock on ${summary.branch} at ${head.slice(0, 12)}/${tree.slice(0, 12)} (${latestStop.reason}; stop_retroactive_unlock_forbidden)${isOpenFindingStopBehind(latestStop, summary.stops, stopRev) ? `; a clean full review of this exact commit releases it when its log row lists ${latestStop.unresolved_blockers.join(', ') || 'the critical finding'} with status verified_closed` : ''}`,
           blockers: [], head, tree, evidence_paths: summary.preserved_evidence,
         };
       }

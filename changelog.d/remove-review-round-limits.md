@@ -5,7 +5,8 @@
 
 ### Fixed
 - Explicit spend and time ceilings, scope drift and a rejected `read_only_review` now stop a review from the first round, not only after the second.
-- A review still stops when the same findings come back with none closed, or when fixes keep reopening findings that were closed.
+- A review that does not mention an earlier serious finding no longer locks the branch. The next review runs in full, the finding stays listed by its id, and shipping stays blocked until a reviewer closes that id.
+- When a review reports the same finding again, or a closed one comes back, another review of the same code is still refused, but a new commit is reviewed. Shipping stays blocked until the finding is closed.
 - One dispatch with a wrong `--prior-rounds` or `--prior-full` no longer locks the branch out of every later review.
 - A stop an older gstack recorded only because of a round count no longer blocks dispatch, the receipt or the queue. A stop that also names a safety, spend, owner or critical-defect reason still does, and every record stays in the ledger as written.
 - An interrupted, unlogged or unavailable review pass no longer stops a branch for good. The commit gets a fresh full review, and earlier findings stay open until it answers them, including findings only that pass's own files hold.

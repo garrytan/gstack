@@ -318,7 +318,7 @@ const SEV_ORDER: Record<Severity, number> = { advisory: 0, low: 1, medium: 2, hi
 interface PrevOpenMeta {
   severity: Severity; ref: string; titleNorm: string; pathNorm: string; pathExact: string; categoryNorm: string;
   rawRcId: string; aliases: string[]; defectFingerprint?: string;
-  replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string; claimed?: boolean;
+  replaces?: string; parent?: string; splitFrom?: string; renamedFrom?: string; claimed?: boolean; treeChanged?: boolean;
 }
 
 function mapLogFindingsForRound(
@@ -381,9 +381,11 @@ function mapLogFindingsForRound(
     const { isOpen: rawIsOpen, isClosed: rawIsClosed, isReopened, isReg } = classifyFindingOpenState(raw, outsideDiff);
     const effectiveRenamedFrom = rn ?? prevRcField;
     const allAliases = [...new Set([rawRcId, rootCauseId, fp ? `fp:${fp.toLowerCase()}` : null, rep, par, sp, rn, prevRcField].filter((v): v is string => Boolean(v)))];
-    const matchesPriorOpen = allAliases.some((a) => prevOpenIds.has(a) || [...prevOpenIds.values()].some((m) => m.aliases.includes(a)));
+    const priorOpen = [...prevOpenIds].filter(([id, m]) => allAliases.some((a) => a === id || m.aliases.includes(a)));
+    const matchesPriorOpen = priorOpen.length > 0;
+    const treeChanged = treeChangedFromPrev || (matchesPriorOpen && priorOpen.every(([, m]) => m.treeChanged));
     const verifiedInteractiveGate = isVerifiedInteractiveGateAcceptance(raw);
-    if (rawIsClosed && roundNumber > 1 && !treeChangedFromPrev && matchesPriorOpen && !verifiedInteractiveGate) {
+    if (rawIsClosed && roundNumber > 1 && !treeChanged && matchesPriorOpen && !verifiedInteractiveGate) {
       return { ok: false, reason: "same_tree_closure_unverified" };
     }
     const rawSt = typeof raw.status === "string" ? raw.status.trim().toLowerCase() : "";
@@ -393,11 +395,11 @@ function mapLogFindingsForRound(
     if (rawIsClosed && explicitVerifiedClose && roundNumber > 1 && !matchesPriorOpen) { for (const a of allAliases) seenIds.add(a); continue; }
     const canVerifyClose = (rawIsClosed && (rawAct === "restored" || rawAct === "deferred" || verifiedInteractiveGate))
       || (explicitVerifiedClose
-        ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
-        : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
+        ? (roundNumber === 1 || (treeChanged && matchesPriorOpen))
+        : (roundNumber > 1 && treeChanged && matchesPriorOpen && scanned.bindingState !== "changed"));
     const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
     const claimed = (rawAct === "fixed" || rawAct === "auto-fixed") && (scanned.bindingState !== "changed" || scanned.endWtree !== scanned.startWtree);
-    const claimedBefore = [...prevOpenIds.entries()].some(([id, m]) => m.claimed && (allAliases.includes(id) || m.aliases.some((a) => allAliases.includes(a))));
+    const claimedBefore = priorOpen.some(([, m]) => m.claimed);
 
     const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
     const evRes = mapFindingEvidence(raw.evidence, evalHead, roundNumber, fallbackRef);
@@ -436,6 +438,8 @@ function mapLogFindingsForRound(
     });
   }
 
+  // A blocker this round does not mention stays open for the next one.
+  for (const [id, m] of prevOpenIds) if (!seenIds.has(id) && !m.aliases.some((a) => seenIds.has(a))) nextOpen.set(id, treeChangedFromPrev ? { ...m, treeChanged: true } : m);
   // Implicit closure of prior open blockers ONLY when this verified round reviewed a new committed tree (and within changed files for range_base / diff-plus-blocking passes)
   if (roundNumber > 1 && treeChangedFromPrev && !scanned.isScoped) {
     for (const [rcId, prevInfo] of prevOpenIds.entries()) {
@@ -445,6 +449,7 @@ function mapLogFindingsForRound(
         if (exact === "legacy-preupgrade") { if (Boolean(scanned.rangeBase) || scanned.reviewScope === "diff-plus-blocking" || allowedImplicitFiles.size === 0) continue; }
         else if (!exact || exact === "?" || !allowedImplicitFiles.has(exact)) continue;
       }
+      nextOpen.delete(rcId);
       mapped.push({
         finding_id: `r${roundNumber}-closed-${rcId}`, root_cause_id: prevInfo.rawRcId,
         ...(prevInfo.defectFingerprint ? { defect_fingerprint: prevInfo.defectFingerprint } : {}),

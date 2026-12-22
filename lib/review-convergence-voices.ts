@@ -10,7 +10,7 @@
  * while remaining open blockers so can_ship stays false until resolved and
  * participating fully in R2 -> R3 and all subsequent rounds.
  */
-import { isCriticalOnlyStop, isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
+import { fromRecordedRefusal, isOpenFindingStop, isHardPermanentStopLock, isPermanentStopLock, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, type Finding, type FindingSeverity, type PermanentStopLike, type RoundSnapshot } from "./review-convergence-types";
 import { FUTURE_CLOCK_SKEW_MS, parseIsoUtcMsStrict } from "./review-convergence-approvals";
 import type { LogScanOpts, ScannedReviewRound } from "./review-convergence-log";
 
@@ -295,7 +295,7 @@ export function isStopPermanentWithLedger(
   localStops?: readonly LocalStopMatchLike[],
   localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
-  if (!isPermanentStopLock(stop)) return false;
+  if (!isPermanentStopLock(fromRecordedRefusal(stop, localStops))) return false;
   return !isLegacyReasonlessCapStopReconciled(stop, localStops, localRecords);
 }
 
@@ -304,15 +304,15 @@ export function isReceiptStopPermanentWithLedger(
   localStops?: readonly LocalStopMatchLike[],
   localRecords?: readonly { head?: string; tree?: string; run?: string }[],
 ): boolean {
-  return r.mark === "stop" && !mirrorsLocalCriticalStop(r, localStops) && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
+  return r.mark === "stop" && !mirrorsLocalOpenFindingStop(r, localStops) && isStopPermanentWithLedger({ ...r, source: "stop" }, localStops, localRecords);
 }
 
-/** A PR-body marker of a critical-only stop this branch's ledger also holds: the ledger's copy, which names the findings, decides. */
-export const mirrorsLocalCriticalStop = (r: LocalStopMatchLike, localStops: readonly LocalStopMatchLike[] = []): boolean =>
-  isCriticalOnlyStop(r) && Boolean(r.head) && localStops.some((s) => isCriticalOnlyStop(s) && s.head?.toLowerCase() === r.head!.toLowerCase());
+/** A PR-body marker of an open-finding stop this branch's ledger also holds: the ledger's copy, which names the findings, decides. */
+export const mirrorsLocalOpenFindingStop = (r: LocalStopMatchLike, localStops: readonly LocalStopMatchLike[] = []): boolean =>
+  isOpenFindingStop(r) && Boolean(r.head) && localStops.some((s) => isOpenFindingStop(s) && s.head?.toLowerCase() === r.head!.toLowerCase());
 
 export const isHardReceiptStop = (r: LocalStopMatchLike & { mark?: string }, localStops?: readonly LocalStopMatchLike[]): boolean =>
-  r.mark === "stop" && !mirrorsLocalCriticalStop(r, localStops) && isHardPermanentStopLock({ ...r, source: "stop" });
+  r.mark === "stop" && !mirrorsLocalOpenFindingStop(r, localStops) && isHardPermanentStopLock(fromRecordedRefusal({ ...r, source: "stop" }, localStops));
 
 /** Marks the round a read-only pass and a fix pass on one commit share as the read-only one. */
 export function markTrailingReadOnlyOverlaps(shipRounds: ScannedReviewRound[], opts?: LogScanOpts): void {

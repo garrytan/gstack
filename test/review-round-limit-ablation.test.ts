@@ -30,6 +30,7 @@ import {
 } from '../lib/review-convergence-bridge';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
 import {
+  fromRecordedRefusal,
   hasTypedTextBesideCount,
   isMachineWrittenStopReason,
   isHardPermanentStopLock,
@@ -1026,7 +1027,6 @@ describe('an open critical finding blocks shipping, never the review that verifi
         ['same head', row(fix, 'cap-refusal', original)],
         ['repeat without its original', row(fix, 'cap-refusal', repeat)],
         ['with scope drift', row(reviewed, 'cap-refusal', original.replace('unresolved_critical_defect)', 'unresolved_critical_defect,material_scope_drift)'))],
-        ['with a repeated finding', row(reviewed, 'cap-refusal', original.replace('unresolved_critical_defect)', 'unresolved_critical_defect,repeated_identical_findings)'))],
         ['with a spend ceiling', row(reviewed, 'stop', `${original}; stop_objective_elapsed_ceiling`)],
         ['set by a person', row(reviewed, 'stop', original, { explicit_human_stop: true })],
       ] as const) {
@@ -1054,7 +1054,11 @@ describe('an open critical finding blocks shipping, never the review that verifi
       ...countOnly.map((why): [string, boolean] => [why, true]),
       [stopped('stop_critical_defect: unresolved_critical_defect'), true],
       [stopped('stop_captain_rescope: closures_not_greater_than_new,material_scope_drift'), false],
-      [stopped('stop_captain_rescope: closures_not_greater_than_new,repeated_identical_findings'), false],
+      [stopped('stop_captain_rescope: closures_not_greater_than_new,repeated_identical_findings'), true],
+      [stopped('stop_captain_rescope: ineffective_fix_loop,repeated_identical_findings'), true],
+      [stopped('stop_critical_defect: unresolved_critical_defect,repeated_identical_findings'), true],
+      [stopped('stop_captain_rescope: repeated_identical_findings,material_scope_drift'), false],
+      [stopped('stop_captain_rescope: repeated_identical_findings,owner_hold'), false],
       [stopped('stop_critical_defect: unresolved_critical_defect,material_scope_drift'), false],
       [stopped('stop_objective_cost_ceiling: objective_cost_ceiling_reached,objective_elapsed_time_ceiling_reached'), false],
     ];
@@ -1089,7 +1093,7 @@ describe('an open critical finding blocks shipping, never the review that verifi
     }
   }, 120_000);
 
-  test('scope drift or an unmoved repeat of the critical finding still stops the round, post-review included', () => {
+  test('scope drift stops the round, post-review included; a critical reported again unmoved is reviewed after a new commit and refused without one', () => {
     for (const label of ['material_scope_drift', 'repeated_identical_findings'] as const) {
       const fx = makeTempRepo(`feat/critical-${label.slice(0, 8)}`);
       seedRounds(fx, 2, 'critical');
@@ -1100,8 +1104,14 @@ describe('an open critical finding blocks shipping, never the review that verifi
       fs.writeFileSync(log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
       for (const postReview of [false, true]) {
         const g = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', postReview })!;
-        expect(g.allowed, `${label} postReview=${postReview}`).toBe(false);
-        expect(g.reason).toContain(label);
+        expect(g.allowed, `${label} postReview=${postReview}: ${g.reason}`).toBe(label === 'repeated_identical_findings');
+        if (!g.allowed) expect(g.reason).toContain(label);
+      }
+      fx.git(['reset', '-q', '--hard', 'HEAD~1']);
+      for (const postReview of [false, true]) {
+        const same = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', postReview })!;
+        expect(same.allowed, `${label} same commit postReview=${postReview}`).toBe(false);
+        expect(same.reason).toContain(label);
       }
     }
   }, 120_000);
@@ -1137,7 +1147,7 @@ describe('post-review passes and branch identity', () => {
   }, 120_000);
 });
 
-test('unavailable passes never add up to a stop, while rounds that keep reporting the same finding do', () => {
+test('unavailable passes never add up to a stop; rounds that keep reporting the same finding stop another review of the same code, never of a new commit', () => {
   for (const n of [1, 2, 3, 10]) {
     for (const kind of ['unavailable', 'repeated'] as const) {
       const fx = makeTempRepo(`feat/${kind}-${n}`);
@@ -1163,9 +1173,13 @@ test('unavailable passes never add up to a stop, while rounds that keep reportin
       fx.commit('src.ts', 'export const u = "fix";\n', 'fix');
       const g = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
       expect(g.summary.records.every(r => r.status === 'stopped'), `${kind} ${n}`).toBe(true);
-      const stops = kind === 'repeated' && n >= 2;
-      expect(g.allowed, `${kind} ${n}: ${g.reason}`).toBe(!stops);
-      if (stops) expect(g.reason).toContain('repeated_identical_findings');
+      expect(g.allowed, `${kind} ${n}: ${g.reason}`).toBe(true);
+      if (kind === 'repeated' && n >= 2) {
+        fx.git(['reset', '-q', '--hard', 'HEAD~1']);
+        const same = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+        expect(same.allowed, `${n} same code`).toBe(false);
+        expect(same.reason).toContain('repeated_identical_findings');
+      }
     }
   }
 }, 120_000);
@@ -1201,6 +1215,16 @@ describe('A stop is released only when nothing but count or ratio text is in it'
     'working_tree_dirty; owner hold',
     'stop_stale_revision: owner rejected this ship',
     'stop_risk_escalation: legal says do not ship',
+    'stop_risk_escalation: launch frozen',
+    'stop_risk_escalation: customer data exposed',
+    'stop_risk_escalation: waiting for the owner',
+    'stop_risk_escalation: hazard',
+    'stop_stale_revision: the maintainer rejected this ship',
+    'stop_hard_two_round_cap: customer data exposed',
+    'stop_rollback_active: customer data exposed',
+    'PR_ROUND_CAP: hosted PR history unavailable (customer data exposed)',
+    wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed: the maintainer says wait'),
+    wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh: HTTP 502: Bad gateway)'),
     'stop_evidence_incomplete, owner hold',
   ];
   const COUNT_ONLY = [
@@ -1222,7 +1246,8 @@ describe('A stop is released only when nothing but count or ratio text is in it'
   ];
   const TRANSIENT = [
     wrap('cap reached alongside unconsumed unmatched review start(s)'),
-    wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh: HTTP 502: Bad gateway)'),
+    wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (GSTACK_OFFLINE is set)'),
+    wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh pr view 12 failed)'),
     wrap('convergence fail-closed: incomplete_or_unlocated_round_record'),
     wrap('convergence stopped (stop_stale_revision: stale_revision_sha)'),
     'PR_ROUND_CAP: working_tree_dirty',
@@ -1256,12 +1281,12 @@ describe('A stop is released only when nothing but count or ratio text is in it'
       'AMBIGUOUS_REVIEW_START',
       'AMBIGUOUS_REVIEW_START: unconsumed unmatched review start on branch',
       `AMBIGUOUS_REVIEW_START: branch=x rounds=1 unconsumed_starts=1 head=${sha} tree=${sha} wtree=${sha} dirty=false (branch x has 1 unconsumed unmatched review start(s) not bound to a recorded round (verified rounds=1); refusing to assume zero prior dispatch or launch a new pass)`,
-      'PR_HISTORY_UNAVAILABLE: branch=x rounds=1/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh api 503)',
+      'PR_HISTORY_UNAVAILABLE: branch=x rounds=1/2 (PR_HISTORY_UNAVAILABLE: hosted PR history check failed: gh pr list exited 1)',
       'TASK_CONTINUITY_HOLD (ship_hold): ship_hold active',
       'TASK_CONTINUITY_HOLD: branch_binding_unreadable: identity_mismatch',
       'TASK_CONTINUITY_HOLD: verified task t-1 changed (3 file(s), dirty=false, base_moved=false): retaining 1 prior round(s) and blockers; full review and fresh approval required',
       'convergence fail-closed: cumulative objective cost ceiling reached ($150.00 >= $150.00)',
-      'convergence fail-closed: hosted PR history unavailable (gh api 503)',
+      'convergence fail-closed: hosted PR history unavailable (unparseable gh pr list JSON)',
       'convergence rollback is active; halting active convergence round',
       'working_tree_dirty', 'stop_critical_defect', 'persisted_state_corrupt_json',
     ];
@@ -1270,6 +1295,37 @@ describe('A stop is released only when nothing but count or ratio text is in it'
       expect(isMachineWrittenStopReason(reason), reason).toBe(false);
     }
   });
+
+  test('GitHub\'s own error text clears only when it matches a refusal gstack recorded for this branch word for word', () => {
+    const refusal = wrap('PR_HISTORY_UNAVAILABLE: hosted PR history check failed (gh: something GitHub has never said before)');
+    const edited = refusal.replace('has never said before', 'says: owner hold');
+    const recorded = (reason: string, extra: object = {}) => ({ at: '2026-12-22T01:00:00.000Z', head: sha, tree: sha, rounds: 0, cap: 2, reason, unresolved_blockers: [], evidence_paths: [], source: 'cap-refusal', ...extra });
+    for (const [text, extra, locks] of [[refusal, {}, false], [edited, {}, true], [refusal, { explicit_human_stop: true }, true]] as const) {
+      const stop = { source: 'stop', mark: 'stop', reason: text, ...extra };
+      expect(isPermanentStopLock(fromRecordedRefusal(stop, [recorded(refusal)])), text).toBe(locks);
+      expect(isPermanentStopLock(fromRecordedRefusal(stop, [])), text).toBe(true);
+      const fx = makeTempRepo(`feat/odd-github-error-${String(locks)}-${Object.keys(extra).length}`);
+      seedRounds(fx, 1);
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+      const rev = { head: ledger.rounds[0].head, tree: ledger.rounds[0].tree };
+      const stored = JSON.stringify({ ...ledger, stops: [recorded(refusal, { ...rev, transient_refusal: true }), recorded(text, { ...rev, source: 'stop', ...extra })] });
+      fs.writeFileSync(sum.file, stored);
+      const body = path.join(fx.root, 'pr.md');
+      fs.writeFileSync(body, '## Summary\n\nwork\n');
+      const gate = () => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', prBody: fs.readFileSync(body, 'utf8') })!;
+      expect(gate().allowed, `${text}: ${gate().reason}`).toBe(!locks);
+      expect(fs.readFileSync(sum.file, 'utf8')).toBe(stored);
+      for (const args of [[], ['--reason', text]]) {
+        if (Object.keys(extra).length) continue;
+        fs.writeFileSync(sum.file, stored.replace(/,\{[^{}]*"source":"stop"[^{}]*\}/, ''));
+        fs.writeFileSync(body, '## Summary\n\nwork\n');
+        const stop = fx.runBin('gstack-ship-receipt', ['stop', '--body', body, '--run', 'odd-1', '--since', new Date(Date.now() - 3_600_000).toISOString(), ...args]);
+        expect(stop.status, stop.stderr).toBe(0);
+        expect(gate().allowed, `${args.join(' ')}: ${gate().reason}`).toBe(args.length === 0 || !locks);
+      }
+    }
+  }, 120_000);
 
   test('gstack-ship-receipt stop records a typed hold as a person\'s stop, and review and shipping both stay blocked', () => {
     for (const [i, reason] of [...TYPED.slice(0, 10), 'AMBIGUOUS_REVIEW_START: owner rejected this ship', 'TASK_CONTINUITY_HOLD: owner hold'].entries()) {
@@ -1448,12 +1504,73 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       expect(back.blocked && back.reason).toContain('src.ts:1:data-loss');
       round('confirmed');
       round('open');
-      fx.commit('src.ts', 'export const step = "again";\n', 'fix again');
       const loop = gate();
       expect(loop.allowed).toBe(false);
       expect(loop.reason).toContain('ineffective_fix_loop');
+      head = fx.commit('src.ts', 'export const step = "again";\n', 'fix again');
+      const next = gate();
+      expect(next.allowed, next.reason).toBe(true);
+      const plan = fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout;
+      expect(plan).toContain('NEXT: full');
+      expect(plan).toContain('EARLIER_OPEN: src.ts:1:data-loss');
+      const reopened = ship();
+      expect(reopened.blocked && reopened.reason).toContain('src.ts:1:data-loss');
+      round('confirmed');
+      expect(ship().blocked).toBe(false);
     }
   }, 120_000);
+
+  test('a serious finding later reviews never mention: every next review runs in full, it stays open by id and blocks shipping until a review answers it', () => {
+    for (const severity of ['CRITICAL', 'HIGH']) for (const fixIn of ['other.ts', 'src.ts']) {
+      const label = `${severity} fixed in ${fixIn}`, ID = 'src.ts:1:data-loss';
+      const fx = makeTempRepo(`feat/missed-${severity.toLowerCase()}-${fixIn === 'src.ts' ? 'same' : 'other'}-file`);
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      const rounds: Row[] = [], rows: Row[] = [], start = Date.now() - 3_600_000;
+      let head = fx.commit('src.ts', 'export const step = 0;\n', 'work');
+      const gate = () => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+      const ship = () => branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { ...head, base: 'main' });
+      const review = (state: 'open' | 'silent' | 'closed') => {
+        const n = rounds.length + 1, at = new Date(start + n * 60_000).toISOString(), open = state === 'open';
+        const g = gate();
+        expect(g.allowed, `${label} review ${n}: ${g.reason}`).toBe(true);
+        const prev = rows.at(-1)?.commit_full;
+        rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', head: head.head, tree: head.tree, wtree: head.tree, started_at: at, completed_at: at, status: open ? 'issues_found' : 'clean', blocking_open: open ? [ID] : [], evidence_paths: [] });
+        rows.push({
+          skill: 'review', via: 'ship', pass: n, commit_full: head.head, tree: head.tree, timestamp: at, status: open ? 'issues_found' : 'clean', completed: true, converged: true,
+          ...(prev ? { range_base: prev, review_scope: 'frozen' } : {}),
+          review_binding: { state: 'verified', start_wtree: head.tree, end_wtree: head.tree },
+          findings: state === 'silent' ? [] : [{
+            fingerprint: ID, path: 'src.ts', line: 1, category: 'data-loss', severity, blocking: true, summary: 'drops the saved row', ...(open ? { action: 'open' } : { action: 'closed', status: 'verified_closed' }),
+            evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src.ts:1', verification_receipt: 'read the current file', revision_sha: head.head },
+          }],
+        });
+        fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: fx.branch, slug: sum.slug, rounds, stops: [] }));
+        fs.writeFileSync(sum.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+        const s = ship();
+        expect(s.blocked, `${label} after ${state} review ${n}`).toBe(state !== 'closed');
+        if (s.blocked) expect(s.reason).toContain(ID);
+      };
+      let edits = 0;
+      const commit = () => { edits += 1; head = fx.commit(fixIn, `export const step = "${edits}";\n`, `change ${edits}`); };
+      review('open');
+      for (let i = 0; i < 3; i += 1) {
+        commit();
+        review('silent');
+        commit();
+        const plan = fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout;
+        expect(plan, `${label} missed ${i + 1}`).toContain('NEXT: full');
+        expect(plan, `${label} missed ${i + 1}`).toContain(`EARLIER_OPEN: ${ID}`);
+      }
+      review('silent');
+      const same = fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--pass', '5', '--last', 'full', '--adversarial-ran', '--range-base', head.head]).stdout;
+      expect(same, `${label} on the commit whose review missed it`).toContain('NEXT: targeted');
+      expect(same).toContain(`EARLIER_OPEN: ${ID}`);
+      commit();
+      review('closed');
+    }
+  }, 240_000);
 
   test('an attempt a retry replaced: the plan prints the blocking findings its files hold', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replaced-'));
@@ -1497,12 +1614,18 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       const inPass = branchWith(`fixed-in-pass-${edited}`, (l, rows, fix) => {
         second({ action: 'fixed' })(l, rows);
         rows[1]!.review_binding = { ...rows[1]!.review_binding, state: 'changed', end_wtree: edited ? fix.tree : rows[1]!.tree };
-      }).gate();
-      expect(inPass.allowed, `edited=${edited}: ${inPass.reason}`).toBe(edited);
+      });
+      expect(inPass.gate().allowed, `edited=${edited}: ${inPass.gate().reason}`).toBe(true);
+      inPass.fx.git(['reset', '-q', '--hard', 'HEAD~1']);
+      expect((inPass.gate().reason ?? '').includes('repeated_identical_findings'), `edited=${edited}`).toBe(!edited);
     }
-    const repeated = branchWith('reported-again', second({ action: 'open' })).gate();
-    expect(repeated.allowed).toBe(false);
-    expect(repeated.reason).toContain('repeated_identical_findings');
+    const repeated = branchWith('reported-again', second({ action: 'open' }));
+    expect(repeated.gate().allowed, repeated.gate().reason).toBe(true);
+    const held = repeated.ship();
+    expect(held.blocked && held.reason).toContain('src.ts:1:rc-1');
+    repeated.fx.git(['reset', '-q', '--hard', 'HEAD~1']);
+    expect(repeated.gate().allowed).toBe(false);
+    expect(repeated.gate().reason).toContain('repeated_identical_findings');
   }, 60_000);
 
   test('a critical only an unlogged pass\'s own files hold is listed by id, reaches the next reader and blocks shipping until a review answers that id', () => {
@@ -1560,12 +1683,12 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
 
   const PAY = { id: 'red-team#1', reader: 'red-team', label: 'CRITICAL', raw: JSON.stringify({ severity: 'CRITICAL', path: 'src/pay.ts', line: 7, category: 'security', summary: 'the refund runs twice' }) };
   /** A pass's own files, holding one critical. */
-  const passFiles = (o: { events?: object[]; merged?: string } = {}) => {
+  const passFiles = (o: { events?: object[]; merged?: string; ids?: string[] } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'files-'));
     TMP_ROOTS.push(dir);
     const ledger = path.join(dir, 'review-ledger.jsonl'), merged = path.join(dir, 'merged.jsonl');
     fs.writeFileSync(merged, o.merged ?? `${JSON.stringify(PAY)}\n`);
-    fs.writeFileSync(ledger, (o.events ?? [{ event: 'output', reader: 'red-team', merged, ids: ['red-team#1'] }]).map(e => JSON.stringify(e)).join('\n') + '\n');
+    fs.writeFileSync(ledger, (o.events ?? [{ event: 'output', reader: 'red-team', merged, ids: o.ids ?? ['red-team#1'] }]).map(e => JSON.stringify(e)).join('\n') + '\n');
     return { out: dir, ledger, merged };
   };
   const unlogged = (files: object) => (l: { rounds: Row[] }, rows: Row[]) => {
@@ -1574,7 +1697,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     rows.shift();
   };
   const PAY_ID = 'src/pay.ts:7:security';
-  const HIDDEN: Record<string, { edit: (ledger: { rounds: Row[]; voice_slots?: Row[] }, rows: Row[]) => void; unreadable?: string }> = {
+  const HIDDEN: Record<string, { edit: (ledger: { rounds: Row[]; voice_slots?: Row[] }, rows: Row[]) => void; unreadable?: string; id?: string }> = {
     'a separate voices pass that was never logged': {
       edit: (l) => { const r = l.rounds[1]!; l.voice_slots = [{ head: r.head, tree: r.tree, out: passFiles().out, pass_id: 'voices-1', started_at: r.started_at }]; },
     },
@@ -1583,6 +1706,13 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     },
     'a pass logged as finished without a finding its reader raised': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings = []; rows[0]!.status = 'clean'; } },
     'a pass whose log row names only another file': { edit: (l) => { Object.assign(l.rounds[0]!, passFiles()); } },
+    'a pass whose log row names only another finding in the same file': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ fingerprint: 'src/pay.ts:12:style', severity: 'LOW', action: 'noted', blocking: false }); } },
+    'a pass whose log row names another reader\'s finding on the same line': { edit: (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ fingerprint: 'src/pay.ts:7:style', ledger_id: 'p1/testing#1', severity: 'LOW', action: 'noted', blocking: false }); } },
+    'a pass with two criticals on one line and a log row for one': { edit: (l, rows) => {
+      Object.assign(l.rounds[0]!, passFiles({ merged: [PAY, { ...PAY, id: 'red-team#2', raw: '- CRITICAL: src/pay.ts:7 the refund ignores the currency' }].map(x => JSON.stringify(x)).join('\n') + '\n', ids: ['red-team#2', 'red-team#1'] }));
+      rows[0]!.findings.push({ fingerprint: 'src/pay.ts:7:money', severity: 'CRITICAL', action: 'fixed' });
+    } },
+    'a run that died before its ledger recorded a prose reply': { edit: (l, rows) => unlogged(passFiles({ events: [{ event: 'sent', reader: 'red-team' }], merged: `${JSON.stringify({ ...PAY, raw: '- CRITICAL: src/pay.ts:7 the refund runs twice' })}\n` }))(l, rows), id: 'pass-1/red-team#1' },
     'a run that died before its ledger recorded the reply': { edit: (l, rows) => unlogged(passFiles({ events: [{ event: 'sent', reader: 'red-team' }] }))(l, rows) },
     'a findings file with lines nobody can read': {
       edit: (l, rows) => unlogged(passFiles({ merged: `null\n${JSON.stringify({ id: 'red-team#2', raw: 42 })}\nnot json\n${JSON.stringify(PAY)}\n` }))(l, rows), unreadable: 'pass-1',
@@ -1592,9 +1722,10 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     test(`${name}: its critical is listed by id, the next full review runs, and shipping stays blocked`, () => {
       const b = branchWith(`hidden-${Object.keys(HIDDEN).indexOf(name)}`, c.edit);
       const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-      expect(sum.open_by_id).toContain(PAY_ID);
+      const id = c.id ?? PAY_ID;
+      expect(sum.open_by_id).toContain(id);
       expect(sum.unreadable_passes).toEqual(c.unreadable ? [c.unreadable] : undefined);
-      expect(branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => f.finding)).toContain(PAY_ID);
+      expect(branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => f.finding)).toContain(id);
       const g = b.gate();
       expect(g.allowed, g.reason).toBe(true);
       expect(b.ship().blocked).toBe(true);
@@ -1624,12 +1755,20 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!.open_by_id ?? []).not.toContain(PAY_ID);
   }, 60_000);
 
-  test('a pass whose log row names the finding, or its file, hands on nothing from its own files', () => {
-    for (const [i, named] of [{ fingerprint: PAY_ID }, { path: 'src/pay.ts', line: 12, category: 'money' }, { fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }].entries()) {
+  test('a pass whose log row names the finding by its reader id or its exact line hands on nothing from its own files', () => {
+    for (const [i, named] of [{ fingerprint: PAY_ID }, { path: './src/pay.ts', line: 7, category: 'money' }, { fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }].entries()) {
       const b = branchWith(`row-names-it-${i}`, (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ severity: 'CRITICAL', action: 'fixed', summary: 'the refund runs twice', ...named }); });
       const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
       expect(sum.open_by_id, JSON.stringify(named)).toBeUndefined();
     }
+  }, 60_000);
+
+  test('findings the log holds still block when the pass\'s whole folder is gone', () => {
+    const b = branchWith('folder-gone', l => { for (const r of l.rounds) { const f = passFiles(); Object.assign(r, f); fs.rmSync(f.out, { recursive: true }); } });
+    const g = b.gate();
+    expect(g.allowed, g.reason).toBe(true);
+    const shipped = b.ship();
+    expect(shipped.blocked && shipped.reason).toContain('src.ts:1:rc-2');
   }, 60_000);
 
   test('a pass whose readers were sent but never answered is not a clean pass', () => {
@@ -1652,7 +1791,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
           findings: [{ fingerprint: 'src.ts:1:rc-2', severity: 'critical', path: 'src.ts', line: 1, status: 'verified_closed', ...(evidence ? { evidence: { ...evidence, ...(evidence.revision_sha === 'HEAD' ? { revision_sha: fix.head } : {}) } } : {}) }] });
       });
       const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-      expect(branchRounds.criticalStopRelease(b.fx.repoDir, b.fx.env, sum, b.fix)(sum.stops.at(-1)!), JSON.stringify(evidence)).toBe(released);
+      expect(branchRounds.openFindingStopRelease(b.fx.repoDir, b.fx.env, sum, b.fix)(sum.stops.at(-1)!), JSON.stringify(evidence)).toBe(released);
     }
   }, 120_000);
 

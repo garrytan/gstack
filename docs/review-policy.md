@@ -199,13 +199,20 @@ caught on another crew's PRs.
 
 | Stop | Evidence |
 |---|---|
-| `repeated_identical_findings` | The round before had open blockers, none was verified closed, and the same findings (matched by root cause or fingerprint) are open again. A finding logged as `fixed` was worked on, not repeated; it stays open until a review answers it. |
-| `ineffective_fix_loop` | A finding verified closed earlier is open again, and no more findings closed than came back. A finding's first reopen on a new commit after a clean round is a fix that missed, not a loop, and gets another round. Confirming again that a finding is gone, which a later edit to its file asks for, is not a finding coming back. |
+| `repeated_identical_findings` | The round before had open blockers, none was verified closed, and the same findings (matched by root cause or fingerprint) are open again. It refuses another review of the same code only: a new commit is reviewed. A finding logged as `fixed` was worked on, not repeated; it stays open until a review answers it. |
+| `ineffective_fix_loop` | A finding verified closed earlier is open again, and no more findings closed than came back. It refuses another review of the same code only: a new commit is reviewed, and the earlier closure does not count for the finding that came back. A finding's first reopen on a new commit after a clean round is a fix that missed, not a loop, and gets another round. Confirming again that a finding is gone, which a later edit to its file asks for, is not a finding coming back. |
 | `unresolved_critical_defect` | A critical finding is still open in the latest round. A later commit can always be reviewed. Shipping stays blocked until a clean full review of that exact commit logs the finding with `status: verified_closed`; a stop that names any other reason, or no finding, is not released this way. |
 | `material_scope_drift` | The latest review recorded that the change left its scope. |
 | `objective_cost_ceiling_reached`, `objective_elapsed_time_ceiling_reached` | An explicit ceiling (`GSTACK_OBJECTIVE_MAX_COST_USD`, `GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS`) is reached. |
 | Approval stops | `read_only_review` was rejected, or a read-only pass has no approval for this exact HEAD. |
 | Integrity and owner stops | Corrupt or unsafe state, a dirty tree, an unconsumed review start, an owner hold, or an explicit human stop. |
+
+A review that does not mention an earlier serious finding never stops the branch, however
+many reviews miss it and whichever file the fix was in. The next review runs in full, the
+plan lists the finding as `EARLIER_OPEN:`, and shipping stays blocked until a reviewer
+[closes it by id](#what-closes-a-finding). The first three stops in the table work the same
+way after a new commit: they hold shipping, not the review of a possible fix. There is no
+count of attempts; only an explicit spend or time ceiling ends a loop of failed fixes.
 
 Spend, time, scope drift and a rejected approval are checked at every round, the
 first included. New findings outnumbering closed ones is not a stop: a deeper
@@ -236,9 +243,11 @@ when it is corrupt, unsafe or holds a recorded stop lock. A stop an
 older gstack recorded only because of a round count, or only because new findings
 outnumbered closed ones (`closures_not_greater_than_new`), stays in the ledger as
 written and no longer blocks dispatch, the receipt or the queue. A stop that also
-names any reason in the table, or holds any words gstack does not write, keeps
-blocking. A stop lock copied from the PR body clears the same way: only when the
-body can be read and every stop in it is about the count or the ratio. `gstack-breaker init
+names a reason in the table other than the first three, or holds any words gstack does
+not write, keeps blocking. GitHub's own error text counts as gstack's only when it matches,
+word for word, a refusal gstack recorded for the same branch. A stop lock copied from the
+PR body clears the same way: only when the body can be read and every stop in it is about
+the count or the ratio. `gstack-breaker init
 --max-fix-rounds <n>` is a limit its caller sets for one breaker run.
 
 1. **Count.** `gstack-ship-receipt history --pr <n>` adds up the rounds the PR

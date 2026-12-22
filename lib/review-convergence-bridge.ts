@@ -28,7 +28,8 @@ import {
   computeActiveReviewSeconds,
   earliestRecordStartMs,
   evaluateAsyncAuditSignal,
-  isCriticalOnlyStop,
+  isOpenFindingStop,
+  stopsOnlyOnOpenFindings,
   isPreservedMachineLocalStopReason,
   isTransientOrReversibleStop,
   isTransientOrReversibleStopReason,
@@ -273,7 +274,7 @@ export function hasAuthoritativePriorStopLock(
   const allStops = (ledger.stops.length > 0 ? ledger.stops : stops).filter((s) => isAuthoritativeForChannel(s, env));
   const authRounds = ledger.rounds.filter((r) => isAuthoritativeForChannel(r, env));
   const activeStop = (s: ShadowBranchStop): boolean =>
-    isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds) && !((s.source === "cap-refusal" || isCriticalOnlyStop(s)) && isSupersededStop?.(s));
+    isAuthoritativeForChannel(s, env) && isStopPermanentWithLedger(s, allStops, authRounds) && !((s.source === "cap-refusal" || isOpenFindingStop(s)) && isSupersededStop?.(s));
   if (stops.some(activeStop) || ledger.stops.some(activeStop)) return true;
   if (prBody && receiptRuns(prBody).some((r) => isAuthoritativeForChannel(r, env) && isReceiptStopPermanentWithLedger(r, allStops, authRounds))) return true;
   return false;
@@ -399,16 +400,15 @@ export function evaluateLiveConvergenceGate(
     }
   }
   const auditLines = formatAuditAdvisoryLines(decision);
-  // An open critical finding blocks shipping, never the review that verifies its fix.
+  // An open finding, a repeated one or one that came back blocks shipping, never the review of a commit that may fix it.
+  const onReviewedCode = summary.revision.head === derived.input.current_head_sha
+    || (Boolean(derived.input.current_tree_sha) && summary.revision.tree === derived.input.current_tree_sha);
   const criticalOnly = decision.decision === "stop_critical_defect"
     && decision.stop_reasons.every((r) => r === "unresolved_critical_defect");
-  if (criticalOnly || isConvergenceContinuationDecision(decision)) {
+  if (criticalOnly || (!onReviewedCode && stopsOnlyOnOpenFindings(decision.stop_reasons)) || isConvergenceContinuationDecision(decision)) {
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
       && (criticalOnly || (decision.dedup_summary.previous_deduped_open_count === 0 && decision.dedup_summary.deduped_open_substantive_count > 0))
-      && (
-        summary.revision.head === derived.input.current_head_sha
-        || (Boolean(derived.input.current_tree_sha) && summary.revision.tree === derived.input.current_tree_sha)
-      );
+      && onReviewedCode;
     if (sameUnfixedReviewedHead) {
       return {
         allowed: false,

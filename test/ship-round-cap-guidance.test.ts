@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { nextStep, type History } from '../lib/review-depth';
 import { CAPY_RESULT_CODES } from '../lib/result-codes-capy';
-import { branchPreflightLines, branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordCapRefusal } from '../lib/branch-review-rounds';
+import { branchPreflightLines, branchRoundsPath, evaluateDispatchGate, readBranchRoundSummary, reconcileExternalPrHistoryFromBody, recordCapRefusal, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { placeRunEntry, prExternalPriorRounds, priorMarker, runStub } from '../lib/pr-review-history';
 import { changeRunRecord } from '../lib/ship-run-record';
 import { convergenceStatePath } from '../lib/review-convergence-approvals';
@@ -976,10 +976,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
       status: 'issues_found',
       findings: [{ root_cause_id: 'src/app.ts:1:nan', severity: 'HIGH', action: 'open', blocking: true, reopened: true, path: 'src/app.ts', line: 1, summary: 'NaN still present', evidence: { reproducer_type: 'test_case', reference: 'test/app.test.ts', revision_sha: h2.head } }],
     });
-    const h3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return x + 4; }\n' }, 'fix: third try');
-    expect(h3.head).toHaveLength(40);
-
-    // Non-converging pass 3 refuses with PR_ROUND_CAP and records cap-refusal stop at H3
+    // Another review of H2, which already reported the finding again, refuses with PR_ROUND_CAP and records a cap-refusal stop at H2
     const p3 = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fx.work, 'p3-fail'), '--pass', 'p3',
       '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0',
@@ -987,7 +984,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(p3.status).toBe(EXIT.refused);
     expect(p3.stdout + p3.stderr).toContain('convergence stopped (stop_captain_rescope: ineffective_fix_loop,repeated_identical_findings)');
 
-    // Slapping --post-review on the exact same refused HEAD H3 MUST NOT bypass the same-head cap-refusal stop
+    // Slapping --post-review on the exact same refused HEAD H2 MUST NOT bypass the same-head cap-refusal stop
     const bypass = runBin('gstack-review-dispatch', [
       'pass', '--base', 'main', '--out', path.join(fx.work, 'p3-bypass'), '--pass', 'p3-ro',
       '--', '--pass', '2', '--last', 'full', '--fixed-blocking', '--post-review', '--gate-tagged', '0',
@@ -995,16 +992,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(bypass.status).toBe(EXIT.refused);
     expect(bypass.stdout + bypass.stderr).toContain('PR_ROUND_CAP');
 
-    // Committing a new descendant H4 after convergence stopped at H3 MUST NOT bypass the convergence stop via --post-review!
-    const h4 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? x + 4 : 0; }\n' }, 'fix: handle NaN');
-    const convBypassH4 = runBin('gstack-review-dispatch', [
-      'pass', '--base', 'main', '--out', path.join(fx.work, 'p4-conv-bypass'), '--pass', 'p4-ro',
-      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
-    ], fx.repo, fx.env);
-    expect(convBypassH4.status).toBe(EXIT.refused);
-    expect(convBypassH4.stdout).not.toContain('READ_ONLY_VERIFICATION:');
-
-    // A persisted rollback record caps nothing and clears nothing: the recorded convergence stop still blocks H4
+    // A persisted rollback record caps nothing and clears nothing: the recorded convergence stop still blocks H2
     const summary = readBranchRoundSummary(fx.repo, fx.env)!;
     const convFile = convergenceStatePath(fx.env, summary.slug, fx.branch);
     fs.mkdirSync(path.dirname(convFile), { recursive: true });
@@ -1022,7 +1010,18 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
     expect(rbPlan.stdout).toContain('NEXT: stop (PR_ROUND_CAP:');
     expect(rbPlan.stdout).toContain('convergence stopped (stop_captain_rescope: ineffective_fix_loop,repeated_identical_findings)');
     expect(rbPlan.stdout).not.toContain('READ_ONLY_VERIFICATION:');
-    expect(h4.head).toHaveLength(40);
+
+    // A new commit H3 gets an ordinary review, never a read-only one through --post-review, and the finding still blocks shipping there
+    const h3 = fx.commit({ 'src/app.ts': 'export function calc(x: number): number { return Number.isFinite(x) ? x + 4 : 0; }\n' }, 'fix: handle NaN');
+    const nextH3 = runBin('gstack-review-dispatch', [
+      'pass', '--base', 'main', '--out', path.join(fx.work, 'p4-next'), '--pass', 'p4',
+      '--', '--post-review', '--adversarial-ran', '--gate-tagged', '0',
+    ], fx.repo, fx.env);
+    expect(nextH3.status, nextH3.stdout + nextH3.stderr).toBe(0);
+    expect(nextH3.stdout).not.toContain('READ_ONLY_VERIFICATION:');
+    expect(readBranchRoundSummary(fx.repo, fx.env)!.records.at(-1)!.read_only).toBeUndefined();
+    const heldH3 = unresolvedCapStopAt(fx.repo, fx.env, { head: h3.head, tree: h3.tree, base: 'main' });
+    expect(heldH3.blocked && heldH3.reason).toContain('unresolved cap-stop blockers');
 
     // Unlocated/corrupt blocking findings at R2 MUST NOT be self-cleared via --post-review on descendant H3
     const fxUnloc = buildTwoRoundBranch('ro-unlocated-blocker');

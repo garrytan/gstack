@@ -662,7 +662,7 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
       'stop-unlocated': { findings: (_, h) => [closed(h)], stop: { unresolved_blockers: [ID, '?::'] } },
       'second-finding-open': { findings: (_, h) => [closed(h)], stop: { unresolved_blockers: [ID, 'src/b.ts:2:privacy'] } },
       'set-by-a-person': { findings: (_, h) => [closed(h)], stop: { explicit_human_stop: true } },
-      ...Object.fromEntries(['material_scope_drift', 'repeated_identical_findings', 'objective_cost_ceiling_reached', 'objective_elapsed_time_ceiling_reached', 'prior_r171_stop_locked'].map(r => [`mixed-${r}`, { findings: (_: string, h: string) => [closed(h)], stop: { reason: CRITICAL.replace(/\)$/, `,${r})`) } }])),
+      ...Object.fromEntries(['material_scope_drift', 'objective_cost_ceiling_reached', 'objective_elapsed_time_ceiling_reached', 'prior_r171_stop_locked'].map(r => [`mixed-${r}`, { findings: (_: string, h: string) => [closed(h)], stop: { reason: CRITICAL.replace(/\)$/, `,${r})`) } }])),
     };
     for (const [name, opts] of Object.entries(cases)) {
       const { f, c2, blocked, done } = reviewed(name, opts);
@@ -672,8 +672,8 @@ describePosix('a critical-only stop blocks shipping until its finding is verifie
   }, 120_000);
 
   test('an exact-head clean review that lists the finding verified closed releases it, for that commit only', () => {
-    for (const source of ['cap-refusal', 'stop']) {
-      const { f, c2, blocked, done } = reviewed(`released-${source}`, { findings: (_, h) => [closed(h)], stop: { source } });
+    for (const [source, extra] of [['cap-refusal', ''], ['stop', ''], ['cap-refusal', ',repeated_identical_findings'], ['cap-refusal', ',ineffective_fix_loop']] as const) {
+      const { f, c2, blocked, done } = reviewed(`released-${source}${extra.replace(/\W/g, '-')}`, { findings: (_, h) => [closed(h)], stop: { source, reason: CRITICAL.replace(/\)$/, `${extra})`) } });
       const stops = JSON.stringify(JSON.parse(fs.readFileSync(f.ledgerPath, 'utf8')).stops);
       expect([source, blocked(), done()]).toEqual([source, false, true]);
       const receipt = f.writeCleanReceipt(c2, path.join(f.root, 'r.md'));

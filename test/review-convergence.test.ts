@@ -241,7 +241,7 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
     expect(digest).toBe(EXPECTED_V2_PAYLOAD_SHA256);
   });
 
-  test("matches 45/45 v2 decision vectors (24 unchanged bit-for-bit incl. V20/V22/V27/V28 + 21 ablated heuristic/advisory/round-cap deltas)", () => {
+  test("matches 45/45 v2 decision vectors (23 unchanged bit-for-bit incl. V20/V22/V27/V28 + 22 ablated heuristic/advisory/round-cap deltas)", () => {
     const ablatedV2: Record<string, { overrides: Record<string, unknown>; advisory?: string[] }> = {
       V10_diverging_r2_4_to_5_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
       V11_flat_r2_4_to_4_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["severity_not_falling"] },
@@ -257,6 +257,7 @@ describe("review-convergence CI-hermetic v2.0.0 parity suite (51/51 vectors, SHA
       V18b_partial_close_4_of_5_reviewer_comments_still_open: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
       V18c_split_rename_move_via_fingerprint_cannot_manufacture_closure: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
       V18d_rename_via_replaces_root_cause_id_cannot_manufacture_closure: { overrides: { stop_reasons: ["repeated_identical_findings"] }, advisory: ["severity_not_falling"] },
+      V18e_silent_rename_dropping_prior_id_fails_closed: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 3 }, advisory: ["unaccounted_prior_blocker"] },
       V19a_r1_closed_defect_reopened_at_r5_stops_churning: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 }, advisory: ["resolved_defect_recurred"] },
       V19b_r1_closed_high_reopened_at_r6_stops_severe_regression: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 7 }, advisory: ["resolved_defect_recurred", "serious_regression_detected", "severity_not_falling"] },
       V21_risk_escalation_r5_stops_immediately: { overrides: { decision: "allow_converging_continue", trajectory: "converging", allow_continue: true, stop_reasons: [], requires_captain_rationale: false, next_allowed_round: 6 } },
@@ -548,7 +549,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(res.advisory_signals).toContain("severity_not_falling");
   });
 
-  test("Scenario 6: missing evidence/reproducer or silently omitted prior blocker fails closed", () => {
+  test("Scenario 6: missing evidence/reproducer or a silently omitted prior blocker never reads as finished", () => {
     const inp = mkBaseInput();
     inp.rounds[1].findings[3].evidence = {
       revision_sha: inp.current_head_sha,
@@ -564,8 +565,9 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     const omitted = mkBaseInput();
     omitted.rounds[1].findings = omitted.rounds[1].findings.filter((f) => f.root_cause_id !== "rc_04");
     const resOmitted = evaluateConvergence(omitted);
-    expect(resOmitted.decision).toBe("stop_evidence_incomplete");
-    expect(resOmitted.stop_reasons).toContain("unaccounted_prior_blocker");
+    expect(resOmitted.can_ship).toBe(false);
+    expect(resOmitted.stop_reasons).not.toContain("unaccounted_prior_blocker");
+    expect(resOmitted.advisory_signals).toContain("unaccounted_prior_blocker");
   });
 
   test("Scenario 7: stale head SHA, mismatched tree SHA, or stale evidence SHA fails closed", () => {
@@ -1001,7 +1003,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(nanRollback.revert_to_hard_two_round_cap).toBe(false);
     expect(nanRollback.triggered_reasons).toContain("invalid_rollback_metric");
 
-    // 6. Multi-round silent omission: blocker open in R1 omitted from R2 and absent in R3 fails closed
+    // 6. Multi-round silent omission: a blocker open in R1 and missing from R2 and R3 gets another round and cannot ship, with every ship gate green
     const mh1 = "1".repeat(40);
     const mh2 = "2".repeat(40);
     const mh3 = "3".repeat(40);
@@ -1025,9 +1027,11 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
       ],
     });
     const omitRes = evaluateConvergence(multiRoundOmit);
-    expect(omitRes.decision).toBe("stop_evidence_incomplete");
+    expect(omitRes.decision).toBe("allow_converging_continue");
+    expect(omitRes.allow_continue).toBe(true);
     expect(omitRes.can_ship).toBe(false);
-    expect(omitRes.stop_reasons).toContain("unaccounted_prior_blocker");
+    expect(omitRes.stop_reasons).toEqual([]);
+    expect(omitRes.advisory_signals).toContain("unaccounted_prior_blocker");
 
     // 7. Negative lineage cost/elapsed/rounds fail closed rather than offsetting explicit cost/elapsed ceilings
     const negCost = mkBaseInput({
@@ -1089,7 +1093,7 @@ describe("review-convergence 10 required scenarios & bounded guardrails", () => 
     expect(resPriorNull.decision).toBe("stop_evidence_incomplete");
     expect(resPriorNull.can_ship).toBe(false);
     expect(resPriorNull.stop_reasons).toContain("missing_evidence_or_reproducer");
-    expect(resPriorNull.stop_reasons).toContain("unaccounted_prior_blocker");
+    expect(resPriorNull.stop_reasons).not.toContain("unaccounted_prior_blocker");
 
     const priorStaleClosure = mkBaseInput({
       current_head_sha: mh3,

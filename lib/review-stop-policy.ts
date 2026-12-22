@@ -100,8 +100,8 @@ const STOP_CODE = `(?:stop_(?:anti_hindsight_violation|captain_rescope|churning|
   unresolved_critical_defect unsafe_or_symlink_path unverified_review_binding working_tree_dirty
 `.trim().split(/\s+/).join("|")})(?![a-z0-9_])`;
 const CAP_MODE_SOURCE = "(?:default|env:(?:rollback|disabled|pilot_off|fixed2|convergence|invalid_fail_closed)|config:(?:fixed2|convergence|invalid_fail_closed))";
-/** Text gstack copies in from elsewhere (GitHub's own error, the detail after a stop code), unless it reads like someone's hold. */
-const NO_HOLD_WORD = "(?![^\\n]*\\b(?:owner|hold|holds|held|paused?|captain|legal|privacy|do[ _-]?not|don't|no[ _-]?ship)\\b)";
+/** What gstack itself writes when it cannot read the PR's history. GitHub's own error text is unknown here, so it reads as typed. */
+const HOSTED_ERROR = "(?:GSTACK_OFFLINE is set|(?:malformed|unparseable) gh pr (?:list|view \\d+) JSON|unexpected non-JSON gh pr list output|gh pr (?:list exited (?:\\d+|null)|view \\d+ failed))";
 
 /** Every phrase gstack's own round-count and ratio stops were written with. Text outside this list was typed by someone, or names another reason. */
 const COUNT_STOP_TEXT_RE = new RegExp([
@@ -149,8 +149,8 @@ const OTHER_REFUSAL_TEXT_RE = new RegExp([
   "manifest <redacted> does not match the unconsumed unmatched review start\\(s\\) on branch <redacted>", "\\(?verified rounds=\\d+(?:/\\d+)?\\)?", "\\brounds=\\d+(?:/\\d+)?", "\\bunconsumed_starts=\\d+",
   "refusing to assume zero prior (?:rounds|dispatch(?: or launch a new pass| until reconciled)?)", "refusing unrelated manifest dispatch",
   "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed (?:unmatched review )?start(?:\\(s\\)| on branch)?", "\\bAMBIGUOUS_REVIEW_START\\b:?",
-  `\\(PR_HISTORY_UNAVAILABLE: hosted PR history check failed: ${NO_HOLD_WORD}[^;\\n]*\\)$`, "PR_HISTORY_UNAVAILABLE: (?:transient )?gh (?:offline|timeout|auth failed)",
-  `(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\(${NO_HOLD_WORD}(?:[^()\\n]|\\([^()\\n]*\\))*\\))?`, "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
+  `\\(PR_HISTORY_UNAVAILABLE: hosted PR history check failed: (?:${HOSTED_ERROR})?\\)$`, "PR_HISTORY_UNAVAILABLE: (?:transient )?gh (?:offline|timeout|auth failed)",
+  `(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\((?:${HOSTED_ERROR})?\\))?`, "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
   "discovered PR review history could not be persisted", "branch <redacted> stop reached \\(see the reason above; round counts never stop a review\\)",
   `\\bTASK_CONTINUITY_HOLD\\b(?: \\((?:stop_owner_hold|ship_hold)\\))?(?:: (?:${TASK_CONTINUITY_TEXT.join("|")}))?`,
   "--blocking-open: fix open blockers before dispatching another pass", "--blocking-open",
@@ -160,7 +160,7 @@ const OTHER_REFUSAL_TEXT_RE = new RegExp([
   `convergence stopped \\(${STOP_CODE}: ${STOP_CODE}(?:,${STOP_CODE})*\\)`, "(?:halting )?active convergence round(?: \\d+)?(?: blocked)?",
   `invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\(${STOP_CODE}\\))?`, "\\b(?:invalid_(?:elapsed_hours_env|cost_env|fail_closed)|persisted_state_corrupt_json)\\b",
   "explicit rejected shipping authorization hold active(?: on branch(?:=\\S+| <redacted>))? \\((?:[^()]*; outcome=rejected|scope=\\w+)\\)",
-  `^(?=stop_)${STOP_CODE}: ${NO_HOLD_WORD}[^\\n]*$`,
+  `^(?=stop_)${STOP_CODE}: ${STOP_CODE}(?:,${STOP_CODE})*$`,
 ].join("|"), "gi");
 
 const leftover = (text: string, ...known: RegExp[]): string => known.reduce((t, re) => t.replace(re, " "), text).replace(/[\s()[\];:,.]+/g, " ").trim();
@@ -178,7 +178,20 @@ export function hasTypedTextBesideCount(reason: string | undefined): boolean {
   return hasCountStopText(sanitized) && hasTypedText(sanitized);
 }
 
-/** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop; a `stop_*` code may carry a detail that reads like no one's hold. */
+const HOSTED_ERROR_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable))(?:: | \()[^\n]*$/i;
+
+/**
+ * The stop with GitHub's own error text removed, when `stops` holds the refusal it was copied from word for word. Without
+ * that record the text could have been typed, so it stays and the stop stays locked.
+ */
+export function fromRecordedRefusal<S extends PermanentStopLike>(stop: S, stops: readonly PermanentStopLike[] = []): S {
+  if (stop.explicit_human_stop === true || typeof stop.reason !== "string" || stop.source === "cap-refusal" || !HOSTED_ERROR_DETAIL_RE.test(stop.reason)) return stop;
+  const text = sanitizeStopReason(stop.reason).trim();
+  return stops.some((s) => s.source === "cap-refusal" && typeof s.reason === "string" && sanitizeStopReason(s.reason).trim() === text)
+    ? { ...stop, reason: stop.reason.replace(HOSTED_ERROR_DETAIL_RE, "$1") } : stop;
+}
+
+/** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop. */
 export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
   (isMachineStopReason(reason) || isStaleCapOnlyStopReason(reason)) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(sanitizeStopReason(reason ?? "").trim()));
 
@@ -205,25 +218,31 @@ export function isStaleCapOnlyStop(stop: PermanentStopLike): boolean {
   return isStaleCapOnlyStopReason(raw);
 }
 
-const CRITICAL_ONLY_STOP_RE =
-  /convergence stopped \(stop_critical_defect: unresolved_critical_defect(?:,closures_not_greater_than_new)?\)/gi;
+/** The convergence reasons that only say a finding is open: a critical, one reported again, or one that came back after it was closed. */
+const OPEN_FINDING_REASON = "(?:unresolved_critical_defect|repeated_identical_findings|ineffective_fix_loop)";
+const OPEN_FINDING_REASONS_RE = new RegExp(`^${OPEN_FINDING_REASON}$`);
+const OPEN_FINDING_STOP_RE = new RegExp(
+  `convergence stopped \\((?:stop_critical_defect|stop_captain_rescope): (?=[^)]*${OPEN_FINDING_REASON})(?:${OPEN_FINDING_REASON}|closures_not_greater_than_new)(?:,(?:${OPEN_FINDING_REASON}|closures_not_greater_than_new))*\\)`, "gi");
 
-/** True when an open critical finding is the only thing this machine-recorded stop names. */
-export function isCriticalOnlyStop(stop: PermanentStopLike): boolean {
+/** True when open findings are all a convergence decision stopped on. */
+export const stopsOnlyOnOpenFindings = (reasons: readonly string[]): boolean => reasons.length > 0 && reasons.every((r) => OPEN_FINDING_REASONS_RE.test(r));
+
+/** True when open findings are the only thing this machine-recorded stop names. */
+export function isOpenFindingStop(stop: PermanentStopLike): boolean {
   if (stop.explicit_human_stop === true || typeof stop.reason !== "string") return false;
   const sanitized = sanitizeStopReason(stop.reason);
-  const rest = sanitized.replace(CRITICAL_ONLY_STOP_RE, "");
+  const rest = sanitized.replace(OPEN_FINDING_STOP_RE, "");
   return rest !== sanitized && leftover(rest, COUNT_STOP_TEXT_RE) === "";
 }
 
 /**
- * True when a critical-only stop was recorded on an earlier commit than `rev`, or repeats one that was. Such a stop never
- * refuses the review that checks the fix; it still blocks shipping until that review verifies the finding closed.
+ * True when an open-finding stop was recorded on an earlier commit than `rev`, or repeats one that was. Such a stop never
+ * refuses the review of the new commit; it still blocks shipping until that review verifies each finding closed.
  */
-export function isCriticalStopBehind<S extends PermanentStopLike & { head: string; tree: string }>(s: S, stops: readonly S[], rev: { head: string; tree: string }): boolean {
-  if (!isCriticalOnlyStop(s)) return false;
+export function isOpenFindingStopBehind<S extends PermanentStopLike & { head: string; tree: string }>(s: S, stops: readonly S[], rev: { head: string; tree: string }): boolean {
+  if (!isOpenFindingStop(s)) return false;
   const behind = (x: S): boolean => x.head !== rev.head && x.tree !== rev.tree;
-  return behind(s) || (repeatsEarlierStop(s) && stops.some((x) => isCriticalOnlyStop(x) && !repeatsEarlierStop(x) && behind(x)));
+  return behind(s) || (repeatsEarlierStop(s) && stops.some((x) => isOpenFindingStop(x) && !repeatsEarlierStop(x) && behind(x)));
 }
 
 export const repeatsEarlierStop = (s: PermanentStopLike): boolean => /stop_retroactive_unlock_forbidden/i.test(s.reason ?? "");

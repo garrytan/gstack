@@ -519,12 +519,13 @@ function evaluateRoundTwoPlus(
   gates: GateResults,
   dedupSummary: DedupSummary,
   make: DecisionBuilder,
-  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; fixClaimed: boolean; reopenedAgain: boolean; asyncAuditSignal: AsyncAuditSignal | null },
+  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; fixClaimed: boolean; reopenedAgain: boolean; unaccounted: boolean; asyncAuditSignal: AsyncAuditSignal | null },
 ): ConvergenceDecision {
   const zeroRecur = dedupSummary.recurring_closed_count === 0;
   const advisorySignals: string[] = [];
   if (!gates.zero_serious_regressions) advisorySignals.push("serious_regression_detected");
   if (!zeroRecur) advisorySignals.push("resolved_defect_recurred");
+  if (cfg.unaccounted) advisorySignals.push("unaccounted_prior_blocker");
 
   const prevRound = input.rounds.length >= 2 ? input.rounds[input.rounds.length - 2] : undefined;
   const prevOpen = dedupSummary.previous_deduped_open_count ?? 0;
@@ -651,7 +652,6 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
   const evidenceReasons: string[] = [];
   if (analysis.invalidFindingEnum) evidenceReasons.push("invalid_finding_enum");
   if (analysis.missingEvidence) evidenceReasons.push("missing_evidence_or_reproducer");
-  if (analysis.unaccountedPriorBlocker) evidenceReasons.push("unaccounted_prior_blocker");
   if (evidenceReasons.length > 0) {
     return make("stop_evidence_incomplete", "churning", evidenceReasons, {
       disposition: "temporarily_blocked",
@@ -691,7 +691,8 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     onAsyncAudit: opts?.onAsyncAudit,
   });
 
-  if (curDedup.openCount === 0) {
+  // An earlier blocker this round did not mention is still open: the next review runs, and nothing here reads as finished.
+  if (curDedup.openCount === 0 && !analysis.unaccountedPriorBlocker) {
     const shipFail: string[] = [];
     if (input.ship_gates?.mandatory_reviews_complete !== true) shipFail.push("mandatory_reviews_incomplete");
     if (input.ship_gates?.exact_final_code_verified !== true) shipFail.push("exact_final_code_unverified");
@@ -712,7 +713,7 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     return make("allow_normal_r2", "converging", [], { allowContinue: true, nextRound: 2, disposition: null, gates, dedup: dedupSummary, asyncAuditSignal });
   }
 
-  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, fixClaimed: analysis.fixClaimed, reopenedAgain: analysis.reopenedAgain, asyncAuditSignal });
+  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, fixClaimed: analysis.fixClaimed, reopenedAgain: analysis.reopenedAgain, unaccounted: analysis.unaccountedPriorBlocker, asyncAuditSignal });
 }
 
 export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecision {

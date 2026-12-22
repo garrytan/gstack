@@ -49,16 +49,21 @@ export interface FindingClosureInput {
   unlogged?: readonly Row[];
 }
 
-/** `named`: what the pass's own log rows list, when it was logged; only a blocker its row leaves out altogether is still held by its files alone. */
+/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. */
 export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[] }
 
 const passName = (p: UnloggedPass): string => p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
 
-/** Rows and ledgers share no exact id, so a row naming the same reader id or the same file, or one naming no file at all, may be this finding. */
-const isNamed = (named: readonly Row[], id: string, locus: string | null | undefined): boolean => named.some(f => {
-  const paths = pathsOf(f, findingKey(f));
-  return text(f.ledger_id).endsWith(id) || !paths.length || (locus ? paths.includes(locus.replace(/:\d+$/, '').replace(/^\.\//, '')) : true);
-});
+/** The blockers no row finding names, by the reader's id or, for a row that carries none, by exact file and line. Each row finding names one blocker; a blocker with no match stays open. */
+function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, string | null>): string[] {
+  const left = new Set(named), clean = (p: string) => p.replace(/^\.\//, '');
+  const take = (match: (f: Row) => boolean): boolean => { const f = [...left].find(match); return !!f && left.delete(f); };
+  const byId = [...blockers.keys()].filter(id => !take(f => { const l = text(f.ledger_id); return l === id || l.endsWith(`/${id}`); }));
+  return byId.filter(id => {
+    const locus = clean(blockers.get(id) ?? '');
+    return !locus || !take(f => { const at = LOCATED.exec(findingKey(f)); return !text(f.ledger_id) && (at ? `${clean(at[1]!)}:${at[2]}` : `${clean(text(f.path) || text(f.file))}:${f.line}`) === locus; });
+  });
+}
 
 /** What the log rows of the pass that read `p`'s tree list, or undefined when it has none or one cannot be read in full. */
 export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: string }): Row[] | undefined {
@@ -92,8 +97,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: R
       try { f = JSON.parse(l.raw); } catch { /* a prose finding */ }
       return [l.id, { f: f && typeof f === 'object' ? f : {}, text: l.raw, label: l.label }] as const;
     }));
-    const ids = new Set([...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
-    if (p.named) for (const id of ids) if (!blockers?.has(id) || isNamed(p.named, id, blockers.get(id))) ids.delete(id);
+    const ids = new Set(p.named ? unnamedBlockers(p.named, blockers ?? new Map()) : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
     if (!ids.size) continue;
     rows.push({
       skill: 'review', via: 'ship', commit_full: p.head, tree: p.tree, timestamp: p.started_at,

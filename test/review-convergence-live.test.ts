@@ -1767,7 +1767,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
   }, 45_000);
 
   test("Installed-CLI anti-gaming: 5 reviewers = 1 root cause, a moved finding cannot fake convergence, 10 minors vs 1 high/regression stops, and R5 reopen/scope-drift/budget halt fail-closed", () => {
-    // 1. 5 reviewers report one root cause in R1; R2 reports it again under the same root_cause_id at a new file/line -> nothing closed -> STOPS fail-closed!
+    // 1. 5 reviewers report one root cause in R1; R2 reports it again under the same root_cause_id at a new file/line -> nothing closed: another review of that commit is refused, a new commit is reviewed, and neither ships
     const fx1 = makeLiveRepo("feat/rev7-dedup-move-antigame");
     const a1 = fx1.commitFile("old.ts", "export const x = 1;\n", "r1");
     const a2 = fx1.commitFile("new.ts", "export const x = 2;\n", "r2 move");
@@ -1826,10 +1826,14 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(branchRounds.unresolvedCapStopAt(fx1.repoDir, fx1.env, { head: a2.head, tree: a2.tree, base: "main" }).blocked).toBe(true);
     fs.writeFileSync(fx1.reviewLogPath(), round2Log);
     reportMoved({ root_cause_id: "rc-auth-null-bypass" });
+    fx1.git("reset", "-q", "--hard", a2.head);
     const stopMove = fx1.runDispatch(["pass", "--base", "main", "--out", path.join(fx1.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
-    expect(stopMove.status).toBe(3);
+    expect(stopMove.status, String(stopMove.stdout)).toBe(3);
     expect(stopMove.stdout).toContain("repeated_identical_findings");
-    expect(a3.head).toMatch(/^[0-9a-f]{40}$/);
+    fx1.git("reset", "-q", "--hard", a3.head);
+    const nextMove = fx1.runDispatch(["pass", "--base", "main", "--out", path.join(fx1.root, "out-p3-next"), "--pass", "p3n", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(nextMove.status, String(nextMove.stdout) + String(nextMove.stderr)).toBe(0);
+    expect(branchRounds.unresolvedCapStopAt(fx1.repoDir, fx1.env, { head: a3.head, tree: a3.tree, base: "main" }).blocked).toBe(true);
 
     // 2. Closing 10 minor (low) findings while introducing 1 new high defect (with 1 existing high) -> overrides positive net arithmetic (10 > 1) and STOPS fail-closed!
     const fx2 = makeLiveRepo("feat/rev7-severity-override");
@@ -1914,10 +1918,15 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     );
     ledgerRounds.push({ id: "r5", round_kind: "full", source: "dispatch", head: c5.head, tree: c5.tree, started_at: new Date(now - 220_000).toISOString(), completed_at: new Date(now - 200_000).toISOString(), status: "issues_found", blocking_open: [rcs[7]!.fingerprint!, rcs[0]!.fingerprint!], evidence_paths: [] });
     fx3.writeRoundsLedger(ledgerRounds);
+    fx3.git("reset", "-q", "--hard", c5.head);
     const stopReopenR5 = fx3.runDispatch(["pass", "--base", "main", "--out", path.join(fx3.root, "out-p6-reopen"), "--pass", "p6", "--", "--pass", "5", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(stopReopenR5.status).toBe(3);
     expect(stopReopenR5.stdout).toContain("PR_ROUND_CAP:");
     expect(stopReopenR5.stdout).toContain("ineffective_fix_loop");
+    fx3.git("reset", "-q", "--hard", commits[5]!.head);
+    const nextReopenR5 = fx3.runDispatch(["pass", "--base", "main", "--out", path.join(fx3.root, "out-p6-next"), "--pass", "p6n", "--", "--pass", "5", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
+    expect(nextReopenR5.status, String(nextReopenR5.stdout) + String(nextReopenR5.stderr)).toBe(0);
+    expect(branchRounds.unresolvedCapStopAt(fx3.repoDir, fx3.env, { ...commits[5]!, base: "main" }).blocked).toBe(true);
 
     // 4. Default cost is uncapped; explicit owner budget cap still halts
     const fx4Default = make12To3Fixture("feat/rev7-budget-default").fx;
@@ -3882,7 +3891,7 @@ EOF`);
     const tA = new Date(Date.now() - 120_000).toISOString();
     const tB = new Date(Date.now() - 60_000).toISOString();
 
-    // 1. range_base implicit closure closes only blockers in changed files and keeps untouched files fail-closed
+    // 1. range_base implicit closure closes only blockers in changed files and keeps the ones in untouched files open
     const fxRng = makeLiveRepo("feat/range-base-closure");
     const r1 = fxRng.commitFile("fixed.ts", "export const a = 1;\n", "add fixed");
     const r1b = fxRng.commitFile("untouched.ts", "export const u = 1;\n", "add untouched");
@@ -3923,7 +3932,10 @@ EOF`);
     expect(derRng.ok).toBe(true);
     expect(derRng.input!.rounds[1]!.findings.some((f) => f.root_cause_id === "rc-fixed-1" && f.status === "verified_closed")).toBe(true);
     expect(derRng.input!.rounds[1]!.findings.some((f) => f.root_cause_id === "rc-untouched")).toBe(false);
-    expect(evaluateConvergence(derRng.input!).stop_reasons).toContain("unaccounted_prior_blocker");
+    const rngDecision = evaluateConvergence(derRng.input!);
+    expect(rngDecision.can_ship).toBe(false);
+    expect(rngDecision.stop_reasons).not.toContain("unaccounted_prior_blocker");
+    expect(rngDecision.advisory_signals).toContain("unaccounted_prior_blocker");
 
     const fxRngOk = makeLiveRepo("feat/range-base-ok");
     const ro1 = fxRngOk.commitFile("fixed.ts", "export const a = 1;\n", "add fixed");
