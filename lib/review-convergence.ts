@@ -540,9 +540,6 @@ function evaluateRoundTwoPlus(
     return make("stop_objective_cost_ceiling", "architecturally_blocked", cr, baseOpts);
   }
   if (!cfg.withinElapsed) return make("stop_objective_elapsed_ceiling", "architecturally_blocked", ["objective_elapsed_time_ceiling_reached"], baseOpts);
-  if (!gates.zero_unresolved_critical) {
-    return make("stop_critical_defect", "architecturally_blocked", ["unresolved_critical_defect"], baseOpts);
-  }
 
   // Evidence-based no-progress / ineffective fix loop detection (never raw round count or new > closed):
   // 1. repeated_identical_findings: previous round had open blockers, zero were verified closed, and identical open findings repeated.
@@ -558,6 +555,9 @@ function evaluateRoundTwoPlus(
   if (repeatedIdentical) convFail.push("repeated_identical_findings");
   if (ineffectiveFixLoop) convFail.push("ineffective_fix_loop");
   if (!gates.zero_scope_drift) convFail.push("material_scope_drift");
+  if (!gates.zero_unresolved_critical) {
+    return make("stop_critical_defect", "architecturally_blocked", ["unresolved_critical_defect", ...convFail], baseOpts);
+  }
   if (convFail.length > 0) return make("stop_captain_rescope", "churning", convFail, baseOpts);
 
   if (cfg.isV2) {

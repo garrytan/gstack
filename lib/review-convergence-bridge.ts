@@ -376,10 +376,12 @@ export function evaluateLiveConvergenceGate(
     }
   }
   const auditLines = formatAuditAdvisoryLines(decision);
-  if (isConvergenceContinuationDecision(decision)) {
+  // An open critical finding blocks shipping, never the review that verifies its fix.
+  const criticalOnly = decision.decision === "stop_critical_defect"
+    && decision.stop_reasons.every((r) => r === "unresolved_critical_defect");
+  if (criticalOnly || isConvergenceContinuationDecision(decision)) {
     const sameUnfixedReviewedHead = args.requireNewCommitForOpenBlockers !== false
-      && decision.dedup_summary.previous_deduped_open_count === 0
-      && decision.dedup_summary.deduped_open_substantive_count > 0
+      && (criticalOnly || (decision.dedup_summary.previous_deduped_open_count === 0 && decision.dedup_summary.deduped_open_substantive_count > 0))
       && (
         summary.revision.head === derived.input.current_head_sha
         || (Boolean(derived.input.current_tree_sha) && summary.revision.tree === derived.input.current_tree_sha)
@@ -397,7 +399,7 @@ export function evaluateLiveConvergenceGate(
         lines: auditLines,
       };
     }
-    const roundNum = decision.next_allowed_round!;
+    const roundNum = decision.next_allowed_round ?? derived.input.rounds.at(-1)!.round_number + 1;
     return {
       allowed: true,
       optedOut: false,

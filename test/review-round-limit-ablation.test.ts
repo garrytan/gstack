@@ -1,8 +1,10 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from '../lib/spawn-sync';
+import { latestReviewScopeDriftStop } from '../lib/review-scope-drift';
 import * as branchRounds from '../lib/branch-review-rounds';
 import {
   formatBranchPreflightLines,
@@ -167,12 +169,12 @@ function makeTempRepo(branch = 'feat/uncapped-review') {
 }
 
 /** n completed full rounds on real commits, each closing the finding of the round before and opening one new one, then an unreviewed fix commit. */
-function seedRounds(fx: ReturnType<typeof makeTempRepo>, n: number, last: Record<string, unknown> = {}) {
+function seedRounds(fx: ReturnType<typeof makeTempRepo>, n: number, lastSeverity: 'medium' | 'critical' = 'medium') {
   const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
   const start = Date.now();
   const at = (i: number) => new Date(start - (n - i + 1) * 60_000).toISOString();
   const finding = (i: number, status: 'open' | 'verified_closed', head: string) => ({
-    root_cause_id: `src.ts:1:rc-${i}`, severity: 'medium', blocking: true, action: status === 'open' ? 'open' : 'closed', status, path: 'src.ts', line: 1, summary: `rc-${i}`,
+    fingerprint: `src.ts:1:rc-${i}`, root_cause_id: `src.ts:1:rc-${i}`, severity: i === n ? lastSeverity : 'medium', blocking: true, action: status === 'open' ? 'open' : 'closed', status, path: 'src.ts', line: 1, summary: `rc-${i}`,
     evidence: { reproducer_type: 'test_case', reference: `test/rc-${i}.ts`, revision_sha: head },
   });
   const rounds: unknown[] = [];
@@ -183,7 +185,7 @@ function seedRounds(fx: ReturnType<typeof makeTempRepo>, n: number, last: Record
     rows.push({
       skill: 'review', via: 'ship', pass: i, commit_full: c.head, tree: c.tree, status: 'issues_found', completed: true, timestamp: at(i),
       review_binding: { state: 'verified', start_wtree: c.tree, end_wtree: c.tree },
-      findings: [...(i > 1 ? [finding(i - 1, 'verified_closed', c.head)] : []), finding(i, 'open', c.head)], ...(i === n ? last : {}),
+      findings: [...(i > 1 ? [finding(i - 1, 'verified_closed', c.head)] : []), finding(i, 'open', c.head)], 
     });
   }
   fs.mkdirSync(path.dirname(sum.file), { recursive: true });
@@ -841,49 +843,225 @@ describe('Negative controls remain strictly fail-closed', () => {
 
 describe('every protection fires at rounds 0, 1, 2, 3, 10 and 100, and nothing else does', () => {
   for (const n of [0, 1, 2, 3, 10, 100]) {
-    test(`after ${n} rounds`, () => {
-      const fx = makeTempRepo(`feat/protect-${n}`);
-      const fix = seedRounds(fx, n);
-      const gate = (env: Record<string, string> = {}, o: Partial<Parameters<typeof branchRounds.evaluateDispatchGate>[2]> = {}) =>
-        branchRounds.evaluateDispatchGate(fx.repoDir, { ...fx.env, ...env }, { kind: 'pass', nextStep: 'full', base: 'main', ...o })!;
+    describe(`after ${n} rounds`, () => {
+      let fx: ReturnType<typeof makeTempRepo>;
+      let fix: ReturnType<typeof seedRounds>;
+      const gate = (env: Record<string, string> = {}, o: Partial<Parameters<typeof branchRounds.evaluateDispatchGate>[2]> = {}) => {
+        const g = branchRounds.evaluateDispatchGate(fx.repoDir, { ...fx.env, ...env }, { kind: 'pass', nextStep: 'full', base: 'main', ...o });
+        if (!g) throw new Error('no dispatch gate for the fixture branch');
+        return g;
+      };
+      beforeAll(() => {
+        fx = makeTempRepo(`feat/protect-${n}`);
+        fix = seedRounds(fx, n);
+      }, 120_000);
 
-      const open = gate();
-      expect(open.allowed, open.reason).toBe(true);
-      expect(open.summary.rounds).toBe(n);
+      test('ordinary corrective work dispatches', () => {
+        const open = gate();
+        expect(open.allowed, open.reason).toBe(true);
+        expect(open.summary.rounds).toBe(n);
+      }, 120_000);
 
-      const spend = gate({ GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '51' });
-      expect(spend.allowed).toBe(false);
-      expect(spend.reason).toContain('objective_cost_ceiling_reached');
-      expect(gate({ GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '49' }).allowed).toBe(true);
+      test('an explicit spend ceiling stops it, and only once reached', () => {
+        const spend = gate({ GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '51' });
+        expect(spend.allowed).toBe(false);
+        expect(spend.reason).toContain('objective_cost_ceiling_reached');
+        expect(gate({ GSTACK_OBJECTIVE_MAX_COST_USD: '50', GSTACK_OBJECTIVE_LIST_COST_USD: '49' }).allowed).toBe(true);
+      }, 120_000);
 
-      const conv = convergenceStatePath(fx.env, fix.slug, fx.branch);
-      fs.mkdirSync(path.dirname(conv), { recursive: true });
-      fs.writeFileSync(conv, JSON.stringify({ lineage: { current_pr_elapsed_wall_seconds: 7200 } }));
-      const elapsed = gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '1' });
-      expect(elapsed.allowed).toBe(false);
-      expect(elapsed.reason).toContain('objective_elapsed_time_ceiling_reached');
-      expect(gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '10' }).allowed).toBe(true);
-      fs.rmSync(conv);
+      test('an explicit time ceiling stops it, and only once reached', () => {
+        const conv = convergenceStatePath(fx.env, fix.slug, fx.branch);
+        fs.mkdirSync(path.dirname(conv), { recursive: true });
+        fs.writeFileSync(conv, JSON.stringify({ lineage: { current_pr_elapsed_wall_seconds: 7200 } }));
+        try {
+          const elapsed = gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '1' });
+          expect(elapsed.allowed).toBe(false);
+          expect(elapsed.reason).toContain('objective_elapsed_time_ceiling_reached');
+          expect(gate({ GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS: '10' }).allowed).toBe(true);
+        } finally {
+          fs.rmSync(conv);
+        }
+      }, 120_000);
 
       for (const shape of [{ kind: 'pass' }, { kind: 'plan' }, { kind: 'stage' }, { kind: 'plan', postReview: true }] as const) {
-        const unapproved = gate({}, { ...shape, readOnly: true });
-        expect(unapproved.allowed, JSON.stringify(shape)).toBe(false);
-        expect(unapproved.reason).toContain('read_only_review authorization required for exact HEAD');
+        test(`a read-only review without approval is refused: ${JSON.stringify(shape)}`, () => {
+          const unapproved = gate({}, { ...shape, readOnly: true });
+          expect(unapproved.allowed).toBe(false);
+          expect(unapproved.reason).toContain('read_only_review authorization required for exact HEAD');
+        }, 120_000);
       }
 
       if (n > 0) {
-        const drifted = makeTempRepo(`feat/drift-${n}`);
-        seedRounds(drifted, n, { scope_drift_detected: true });
-        const drift = branchRounds.evaluateDispatchGate(drifted.repoDir, drifted.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
-        expect(drift.allowed).toBe(false);
-        expect(drift.reason).toContain('material_scope_drift');
+        test('scope drift in the last round stops it', () => {
+          const log = gate().summary.review_log;
+          const before = fs.readFileSync(log, 'utf8');
+          const rows = before.trim().split('\n').map(l => JSON.parse(l));
+          rows.at(-1).scope_drift_detected = true;
+          fs.writeFileSync(log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+          try {
+            const drift = gate();
+            expect(drift.allowed).toBe(false);
+            expect(drift.reason).toContain('material_scope_drift');
+          } finally {
+            fs.writeFileSync(log, before);
+          }
+        }, 120_000);
       }
 
-      const rejected = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${fix.head}`, '--scope', `read_only_review ${fix.head}`, '--words', 'No, hold this head', '--by', 'Maintainer Lead', '--outcome', 'rejected', '--branch', fx.branch]);
-      expect(rejected.status, rejected.stderr).toBe(0);
-      const held = gate();
-      expect(held.allowed).toBe(false);
-      expect(held.reason).toContain('rejected read_only_review');
-    }, 120_000);
+      test('a rejected read-only approval on this head stops it', () => {
+        const rejected = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${fix.head}`, '--scope', `read_only_review ${fix.head}`, '--words', 'No, hold this head', '--by', 'Maintainer Lead', '--outcome', 'rejected', '--branch', fx.branch]);
+        expect(rejected.status, rejected.stderr).toBe(0);
+        const held = gate();
+        expect(held.allowed).toBe(false);
+        expect(held.reason).toContain('rejected read_only_review');
+      }, 120_000);
+    });
   }
 });
+
+describe('an open critical finding blocks shipping, never the review that verifies its fix', () => {
+  for (const n of [1, 2, 3, 10, 100]) {
+    describe(`after ${n} rounds`, () => {
+      let fx: ReturnType<typeof makeTempRepo>;
+      let fix: ReturnType<typeof seedRounds>;
+      let reviewed: string;
+      const gate = (o: Partial<Parameters<typeof branchRounds.evaluateDispatchGate>[2]> = {}) => {
+        const g = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', ...o });
+        if (!g) throw new Error('no dispatch gate for the fixture branch');
+        return g;
+      };
+      const writeReceipt = (head: string, open: string[]) => fx.runBin('gstack-ship-receipt', [
+        'write', '--head', head, '--base', 'main', '--run', `crit-${n}`, '--session-kind', 'unattended',
+        '--review-loop', JSON.stringify({ passes: n, rounds: n, blocking_found: open.length, deferred: 0, open }), '--out', path.join(fx.root, 'receipt.md'),
+      ]);
+      const critical = `src.ts:1:rc-${n}`;
+      beforeAll(() => {
+        fx = makeTempRepo(`feat/critical-${n}`);
+        fix = seedRounds(fx, n, 'critical');
+        reviewed = fx.git(['rev-parse', 'HEAD~1']);
+      }, 120_000);
+
+      test('the round on the committed fix dispatches', () => {
+        const g = gate();
+        expect(g.allowed, g.reason).toBe(true);
+        expect(g.summary.rounds).toBe(n);
+        expect(g.summary.unresolved_blockers).toContain(critical);
+        expect(gate({ kind: 'plan' }).allowed).toBe(true);
+      }, 120_000);
+
+      test('shipping stays blocked on the reviewed head and on the unreviewed fix', () => {
+        const at = branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: reviewed, tree: fx.git(['rev-parse', `${reviewed}^{tree}`]), base: 'main' });
+        expect(at.blocked).toBe(true);
+        if (at.blocked) expect(at.blockers).toContain(critical);
+        for (const [head, open] of [[fix.head, [critical]], [fix.head, []]] as const) {
+          const r = writeReceipt(head, [...open]);
+          expect(r.status, r.stdout + r.stderr).toBe(3);
+          expect(fs.existsSync(path.join(fx.root, 'receipt.md'))).toBe(false);
+        }
+      }, 120_000);
+
+      test('an approval for the reviewed head never covers the fix commit', () => {
+        const add = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${reviewed}`, '--scope', `read_only_review ${reviewed}`, '--words', 'Approved for this head', '--by', 'Maintainer Lead', '--outcome', 'approved', '--branch', fx.branch]);
+        expect(add.status, add.stderr).toBe(0);
+        const reused = gate({ readOnly: true });
+        expect(reused.allowed).toBe(false);
+        expect(reused.reason).toContain('read_only_review authorization required for exact HEAD');
+        expect(gate().allowed).toBe(true);
+      }, 120_000);
+    });
+  }
+
+  test('without a fix commit the round is refused, and the refusal does not outlive the fix', () => {
+    const fx = makeTempRepo('feat/critical-unfixed');
+    fx.git(['remote', 'remove', 'origin']);
+    seedRounds(fx, 3, 'critical');
+    const fixHead = fx.git(['rev-parse', 'HEAD']);
+    fx.git(['reset', '--hard', 'HEAD~1']);
+    const unfixed = fx.runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fx.root, 'p4'), '--pass', 'p4', '--', '--gate-tagged', '0']);
+    expect(unfixed.status, unfixed.stdout).toBe(3);
+    expect(unfixed.stdout).toContain('must be fixed in a new commit');
+    fx.git(['reset', '--hard', fixHead]);
+    const fixed = fx.runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fx.root, 'p5'), '--pass', 'p5', '--', '--gate-tagged', '0']);
+    expect(fixed.status, fixed.stdout + fixed.stderr).toBe(0);
+  }, 120_000);
+
+  test('scope drift or an unmoved repeat of the critical finding still stops the round, post-review included', () => {
+    for (const label of ['material_scope_drift', 'repeated_identical_findings'] as const) {
+      const fx = makeTempRepo(`feat/critical-${label.slice(0, 8)}`);
+      seedRounds(fx, 2, 'critical');
+      const log = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!.review_log;
+      const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      if (label === 'material_scope_drift') rows[1].scope_drift_detected = true;
+      else rows[1].findings = rows[0].findings.map((f: { evidence: object }) => ({ ...f, severity: 'critical', evidence: { ...f.evidence, revision_sha: rows[1].commit_full } }));
+      fs.writeFileSync(log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      for (const postReview of [false, true]) {
+        const g = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', postReview })!;
+        expect(g.allowed, `${label} postReview=${postReview}`).toBe(false);
+        expect(g.reason).toContain(label);
+      }
+    }
+  }, 120_000);
+});
+
+describe('post-review passes and branch identity', () => {
+  test('a post-review pass continues on new work, and an exact-head approval makes that one pass read-only', () => {
+    const fx = makeTempRepo('feat/post-review');
+    const fix = seedRounds(fx, 3);
+    const gate = () => branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main', postReview: true })!;
+    expect(gate().mode).toBe('convergence-continue');
+    const add = fx.runBin('gstack-approvals', ['add', '--ask', `Read-only review of ${fix.head}`, '--scope', `read_only_review ${fix.head}`, '--words', 'Approved for this head', '--by', 'Maintainer Lead', '--outcome', 'approved', '--branch', fx.branch]);
+    expect(add.status, add.stderr).toBe(0);
+    expect(gate().mode).toBe('read-only-verify');
+    fx.commit('src.ts', 'export const seeded = "later";\n', 'later fix');
+    expect(gate().mode).toBe('convergence-continue');
+  }, 120_000);
+
+  test('scope drift recorded for one branch never stops another whose review log has the same file name', () => {
+    const fx = makeTempRepo('feat-alpha');
+    fx.commit('src.ts', 'export const a = 1;\n', 'alpha work');
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+    const row = (branch: string) => JSON.stringify({
+      skill: 'review', via: 'ship', pass: 1, commit_full: shaHex(7), tree: shaHex(8), status: 'issues_found', completed: true, timestamp: new Date().toISOString(),
+      review_binding: { state: 'verified', start_wtree: shaHex(8), end_wtree: shaHex(8), branch_id: createHash('sha256').update(branch).digest('hex') },
+      findings: [], scope_drift_detected: true,
+    }) + '\n';
+    fs.writeFileSync(sum.review_log, row('feat/alpha'));
+    expect(latestReviewScopeDriftStop(sum.review_log, 'feat-alpha', fx.env)).toBeNull();
+    expect(branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!.allowed).toBe(true);
+    expect(latestReviewScopeDriftStop(sum.review_log, 'feat/alpha', fx.env)).toContain('material_scope_drift');
+  }, 120_000);
+});
+
+test('unavailable passes never add up to a stop, while rounds that keep reporting the same finding do', () => {
+  for (const n of [1, 2, 3, 10]) {
+    for (const kind of ['unavailable', 'repeated'] as const) {
+      const fx = makeTempRepo(`feat/${kind}-${n}`);
+      const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+      fs.mkdirSync(path.dirname(sum.file), { recursive: true });
+      fs.mkdirSync(path.dirname(sum.review_log), { recursive: true });
+      const rounds: unknown[] = [];
+      const rows: unknown[] = [];
+      for (let i = 1; i <= n; i += 1) {
+        const c = fx.commit('src.ts', `export const u = ${i};\n`, `round ${i}`);
+        const at = new Date(Date.now() - (n - i + 1) * 60_000).toISOString();
+        const base = { skill: 'review', via: 'ship', pass: i, commit_full: c.head, tree: c.tree, timestamp: at };
+        rounds.push({ id: `r${i}`, pass_id: `p${i}`, round_kind: 'full', source: 'dispatch', head: c.head, tree: c.tree, wtree: c.tree, started_at: at, status: 'in_progress', blocking_open: [], evidence_paths: [] });
+        rows.push(kind === 'unavailable'
+          ? { ...base, status: 'unavailable', completed: false, review_binding: { state: 'verified', start_wtree: c.tree, end_wtree: c.tree }, findings: [] }
+          : {
+            ...base, status: 'stopped', completed: true, review_binding: { state: 'changed', start_wtree: c.tree, end_wtree: shaHex(500 + i) },
+            findings: [{ fingerprint: 'src.ts:1:same', severity: 'high', blocking: true, action: 'auto-fixed', path: 'src.ts', line: 1, summary: 'same defect', evidence: { reproducer_type: 'test_case', reference: 'test/a.ts', revision_sha: c.head } }],
+          });
+      }
+      fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: fx.branch, slug: sum.slug, rounds, stops: [] }));
+      fs.writeFileSync(sum.review_log, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+      fx.commit('src.ts', 'export const u = "fix";\n', 'fix');
+      const g = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+      expect(g.summary.records.every(r => r.status === 'stopped'), `${kind} ${n}`).toBe(true);
+      const stops = kind === 'repeated' && n >= 2;
+      expect(g.allowed, `${kind} ${n}: ${g.reason}`).toBe(!stops);
+      if (stops) expect(g.reason).toContain('repeated_identical_findings');
+    }
+  }
+}, 120_000);

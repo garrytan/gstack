@@ -1137,7 +1137,7 @@ describe.skipIf(process.platform === "win32")("13 Pass-2 regression gates", () =
     expect(runsIdx).toBeGreaterThan(agentNotesIdx);
   });
 
-  test("Gate #2: active convergence R4 manifest with failed reader (retryable dropping summary.rounds 4->3) still enforces active convergence rollback/dirty guards", () => {
+  test("Gate #2: active convergence R4 manifest with failed reader (retryable dropping summary.rounds 4->3) still enforces the active convergence dirty guard and ignores the retired rollback switch", () => {
     const { fx, h3, r1Findings } = make12To3Fixture("feat/gate2-r4-retryable");
     const r3 = fx.runDispatch(["pass", "--base", "main", "--out", path.join(fx.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(r3.status).toBe(0);
@@ -1168,7 +1168,7 @@ describe.skipIf(process.platform === "win32")("13 Pass-2 regression gates", () =
     const sumAfterFail = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" });
     expect(sumAfterFail!.rounds).toBe(3);
 
-    // Trigger rollback while R4 manifest is retryable -> active convergence guard MUST STILL refuse!
+    // The retired rollback switch changes nothing for a retryable R4 manifest
     const gateRollback = branchRounds.evaluateDispatchGate(fx.repoDir, { ...fx.env, [CONVERGENCE_ROLLBACK_ENV]: "1" }, {
       manifestPath: mfPath4,
       base: "main",
@@ -1176,7 +1176,7 @@ describe.skipIf(process.platform === "win32")("13 Pass-2 regression gates", () =
       stage: "readers",
     });
     expect(gateRollback).not.toBeNull();
-    expect(gateRollback!.allowed).toBe(false);
+    expect(gateRollback!.allowed).toBe(true);
 
     // Dirtying working tree during retryable R4 MUST ALSO refuse!
     fs.writeFileSync(path.join(fx.repoDir, "app.ts"), "export const v = 999;\n");
@@ -1508,10 +1508,11 @@ EOF`,
     expect(ledger.external_prior_rounds).toBe(1);
   }, 60_000);
 
-  test("Gate #9: corrupt, truncated, symlinked, or unreadable convergence-state.json fails closed as persisted rollback", () => {
-    const cases: Array<{ name: string; corrupt: (stateFile: string, root: string) => void }> = [
+  test("Gate #9: corrupt, truncated, symlinked, or unreadable convergence-state.json fails closed, while a persisted rollback flag does nothing", () => {
+    const cases: Array<{ name: string; status: number; corrupt: (stateFile: string, root: string) => void }> = [
       {
         name: "truncated-json",
+        status: 3,
         corrupt: (sf) => {
           fs.mkdirSync(path.dirname(sf), { recursive: true });
           fs.writeFileSync(sf, '{"pilot_config": {"rollback_state": {');
@@ -1519,6 +1520,7 @@ EOF`,
       },
       {
         name: "symlink",
+        status: 3,
         corrupt: (sf, root) => {
           fs.mkdirSync(path.dirname(sf), { recursive: true });
           const target = path.join(root, "outside-state.json");
@@ -1528,6 +1530,7 @@ EOF`,
       },
       {
         name: "explicit-rollback-active",
+        status: 0,
         corrupt: (sf) => {
           fs.mkdirSync(path.dirname(sf), { recursive: true });
           fs.writeFileSync(sf, JSON.stringify({ pilot_config: { rollback_state: { active: true } } }) + "\n");
@@ -1555,13 +1558,13 @@ EOF`,
         "--gate-tagged",
         "0",
       ]);
-      expect(res.status).toBe(3);
-      expect(res.stdout).toContain("PR_ROUND_CAP:");
+      expect(res.status, c.name).toBe(c.status);
+      if (c.status === 3) expect(res.stdout, c.name).toContain("PR_ROUND_CAP:");
     }
   }, 45_000);
 
-  test("Gate #12: non-convergence rounds at summary.rounds > cap stay on standard PR_ROUND_CAP and retry-incomplete preserves convergence_mode", () => {
-    // 12a: Non-convergence manifest with summary.rounds > cap (under fixed2 opt-out) emits PR_ROUND_CAP and records cap-refusal
+  test("Gate #12: non-convergence rounds past two keep dispatching under the retired fixed2 switch, and retry-incomplete preserves convergence_mode", () => {
+    // 12a: Non-convergence manifest with summary.rounds > cap (under the retired fixed2 switch) is not refused for its count
     const fx = makeLiveRepo("feat/gate12-non-conv-cap");
     const h = fx.head();
     const t = fx.tree();
@@ -1583,8 +1586,8 @@ EOF`,
       stage: "readers",
     });
     expect(gate).not.toBeNull();
-    expect(gate!.allowed).toBe(false);
-    expect(gate!.lines.join("\n")).toContain("PR_ROUND_CAP:");
+    expect(gate!.allowed, gate!.reason).toBe(true);
+    expect(gate!.lines.join("\n")).not.toContain("PR_ROUND_CAP:");
     expect(gate!.lines.join("\n")).not.toMatch(/convergence stopped|active convergence round|CONVERGENCE_CONTINUE:/);
 
     // 12b: retry-incomplete on an admitted convergence Round 3 preserves convergence_mode & convergence_round
@@ -1751,8 +1754,8 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     expect(mirrorSymlink.authorized).toBe(false);
   }, 45_000);
 
-  test("Installed-CLI anti-gaming: 5 reviewers = 1 root cause, moved/renamed/split findings cannot fake convergence, 10 minors vs 1 high/regression stops, and R5 reopen/scope-drift/budget halt fail-closed", () => {
-    // 1. 5 reviewers reporting same root_cause_id in R1, moved to new file/line with renamed id in R2 -> 0 real closures -> STOPS fail-closed!
+  test("Installed-CLI anti-gaming: 5 reviewers = 1 root cause, a moved finding cannot fake convergence, 10 minors vs 1 high/regression stops, and R5 reopen/scope-drift/budget halt fail-closed", () => {
+    // 1. 5 reviewers report one root cause in R1; R2 reports it again under the same root_cause_id at a new file/line -> nothing closed -> STOPS fail-closed!
     const fx1 = makeLiveRepo("feat/rev7-dedup-move-antigame");
     const a1 = fx1.commitFile("old.ts", "export const x = 1;\n", "r1");
     const a2 = fx1.commitFile("new.ts", "export const x = 2;\n", "r2 move");
@@ -1778,7 +1781,8 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         })),
       }),
     );
-    fx1.appendReviewRow(
+    const round2Log = fs.readFileSync(fx1.reviewLogPath(), "utf8");
+    const reportMoved = (identity: Record<string, string>) => fx1.appendReviewRow(
       mkVerifiedReviewRow({
         pass: 2,
         head: a2.head,
@@ -1788,6 +1792,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
           {
             finding_id: "renamed-moved-auth",
             id: "moved-auth-99",
+            ...identity,
             severity: "high",
             blocking: true,
             action: "open",
@@ -1804,9 +1809,14 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       { id: "r1", round_kind: "full", source: "dispatch", head: a1.head, tree: a1.tree, started_at: new Date(now - 350_000).toISOString(), completed_at: new Date(now - 300_000).toISOString(), status: "issues_found", blocking_open: ["rc-auth-null-bypass"], evidence_paths: [] },
       { id: "r2", round_kind: "full", source: "dispatch", head: a2.head, tree: a2.tree, started_at: new Date(now - 200_000).toISOString(), completed_at: new Date(now - 150_000).toISOString(), status: "issues_found", blocking_open: ["moved-auth-99"], evidence_paths: [] },
     ]);
+    // Renamed without that id it reads as a new finding, so the review goes on, but the reviewed head still cannot ship.
+    reportMoved({});
+    expect(branchRounds.unresolvedCapStopAt(fx1.repoDir, fx1.env, { head: a2.head, tree: a2.tree, base: "main" }).blocked).toBe(true);
+    fs.writeFileSync(fx1.reviewLogPath(), round2Log);
+    reportMoved({ root_cause_id: "rc-auth-null-bypass" });
     const stopMove = fx1.runDispatch(["pass", "--base", "main", "--out", path.join(fx1.root, "out-p3"), "--pass", "p3", "--", "--pass", "2", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(stopMove.status).toBe(3);
-    expect(stopMove.stdout).toContain("PR_ROUND_CAP:");
+    expect(stopMove.stdout).toContain("repeated_identical_findings");
     expect(a3.head).toMatch(/^[0-9a-f]{40}$/);
 
     // 2. Closing 10 minor (low) findings while introducing 1 new high defect (with 1 existing high) -> overrides positive net arithmetic (10 > 1) and STOPS fail-closed!
@@ -1895,7 +1905,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
     const stopReopenR5 = fx3.runDispatch(["pass", "--base", "main", "--out", path.join(fx3.root, "out-p6-reopen"), "--pass", "p6", "--", "--pass", "5", "--last", "full", "--fixed-blocking", "--gate-tagged", "0"]);
     expect(stopReopenR5.status).toBe(3);
     expect(stopReopenR5.stdout).toContain("PR_ROUND_CAP:");
-    expect(stopReopenR5.stdout).toContain("closures_not_greater_than_new");
+    expect(stopReopenR5.stdout).toContain("ineffective_fix_loop");
 
     // 4. Default cost is uncapped; explicit owner budget cap still halts
     const fx4Default = make12To3Fixture("feat/rev7-budget-default").fx;

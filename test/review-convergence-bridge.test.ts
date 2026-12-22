@@ -1258,7 +1258,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       void headFull; void treeFull;
     }
 
-    // 3f. Kill switches (fixed2, ROLLBACK=1, PILOT=0, persisted rollback) at rounds > cap win over COST_SENSOR_UNAVAILABLE and stop active subagents
+    // 3f. The old two-round switches (fixed2, ROLLBACK=1, PILOT=0, persisted rollback) do nothing: the spend cap's own stop is what refuses the pass
     {
       for (const [label, extraEnv] of [
         ['fixed2', { GSTACK_REVIEW_CAP_MODE: 'fixed2' }],
@@ -1274,12 +1274,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           pass: 'p3',
           planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
         });
-        expect(resK, label).toContain('STOP: PR_ROUND_CAP:');
-        expect(resK, label).not.toContain('COST_SENSOR_UNAVAILABLE');
+        expect(resK, label).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+        expect(resK, label).not.toContain('PR_ROUND_CAP');
         expect(hK.creates, label).toHaveLength(0);
       }
 
-      // Persisted rollback_state.active=true at rounds > cap wins over COST_SENSOR_UNAVAILABLE
+      // Persisted rollback_state.active=true does nothing either
       {
         const fxP = setupConvergingBranch('feat/killswitch-persisted-rollback');
         const convDir = path.join(fxP.env.GSTACK_STATE_ROOT!, 'projects', 'repo', 'review-convergence');
@@ -1298,12 +1298,12 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
           pass: 'p3',
           planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
         });
-        expect(resP).toContain('STOP: PR_ROUND_CAP:');
-        expect(resP).not.toContain('COST_SENSOR_UNAVAILABLE');
+        expect(resP).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+        expect(resP).not.toContain('PR_ROUND_CAP');
         expect(hP.creates).toHaveLength(0);
       }
 
-      // Active Pass 3 manifest resume with running subagent + ROLLBACK=1 + throwing thread.get stops the active subagent via PR_ROUND_CAP
+      // Active Pass 3 manifest resume with running subagent + ROLLBACK=1 + throwing thread.get dispatches nothing new and leaves the running reader alone
       const fxAct = setupConvergingBranch('feat/killswitch-active-p3');
       let failAct = false;
       const hAct = host(fxAct.repoDir, capEnv(fxAct.env), { hang: () => true });
@@ -1340,9 +1340,9 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         pass: 'p3',
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
       });
-      expect(r2).toContain('STOP: PR_ROUND_CAP:');
-      expect(r2).not.toContain('COST_SENSOR_UNAVAILABLE');
-      expect(hAct.stops).toEqual(['1']);
+      expect(r2).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
+      expect(r2).not.toContain('PR_ROUND_CAP');
+      expect(hAct.stops).toEqual([]);
     }
 
     // 3g. Retry-incomplete of a failed Pass 3 convergence round during thread.get outage does NOT mutate or delete the existing convergence round / superseded_attempts, and same-out retry succeeds after recovery
@@ -1739,7 +1739,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
     }
   }, 180_000);
 
-  test('Persisted cost cap fails closed on probe failure and post-load convergence shim; mid-pass rollback and fixed2 emit PR_ROUND_CAP with open start', async () => {
+  test('Persisted cost cap fails closed on probe failure and post-load convergence shim; mid-pass rollback and fixed2 switches change nothing with an open start', async () => {
     const capEnv = (env: NodeJS.ProcessEnv) => ({ ...env, GSTACK_OBJECTIVE_MAX_COST_USD: '150' }); // pregate-literal: DEFAULT_MAX_CUMULATIVE_COST_USD=150 explicit caller cost cap test input
     const writePersistedCap = (stateRoot: string, repoSlug: string, branchKey: string, capUsd: number) => {
       const convDir = path.join(stateRoot, 'projects', repoSlug, 'review-convergence');
@@ -1838,7 +1838,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
       expect(fs.readFileSync(path.join(outDir, 'review-ledger.jsonl'), 'utf8')).toContain('cancelled');
     }
 
-    // (c) Mid-pass active convergence pass with open unconsumed start + fixed2 (and ROLLBACK=1) emits PR_ROUND_CAP (not AMBIGUOUS_REVIEW_START) and halts active subagent
+    // (c) Mid-pass active convergence pass with open unconsumed start + fixed2 (and ROLLBACK=1): the switches do nothing, so the spend cap's sensor stop applies and the running reader is left alone
     for (const [label, extraEnv] of [
       ['fixed2', { GSTACK_REVIEW_CAP_MODE: 'fixed2' }],
       ['rollback', { GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1' }],
@@ -1883,10 +1883,10 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         logStart: ['review'],
         planFlags: ['--pass', '2', '--last', 'full', '--fixed-blocking', '--gate-tagged', '0'],
       });
-      expect(r2, label).toContain('STOP: PR_ROUND_CAP:');
+      expect(r2, label).toContain('STOP: COST_SENSOR_UNAVAILABLE:');
       expect(r2, label).not.toContain('AMBIGUOUS_REVIEW_START');
-      expect(r2, label).not.toContain('COST_SENSOR_UNAVAILABLE');
-      expect(h.stops, label).toEqual(['1']);
+      expect(r2, label).not.toContain('PR_ROUND_CAP');
+      expect(h.stops, label).toEqual([]);
     }
   }, 180_000);
 });

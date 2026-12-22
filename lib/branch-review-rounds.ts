@@ -3094,7 +3094,9 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       }
     }
   }
-  const readOnlyAuthRes: ReadOnlyReviewAuthResult = opts.readOnly === true && cleanTree
+  const wantsReadOnly = opts.readOnly === true
+    || (opts.postReview === true && opts.nextStep === 'full' && readAuthorizedReadOnlyReview(cwd, env, summary.branch, rev.head) !== null);
+  const readOnlyAuthRes: ReadOnlyReviewAuthResult = wantsReadOnly && cleanTree
     ? evaluateReadOnlyReviewAuth(cwd, env, summary, ledger, opts, false)
     : { ok: false };
   const readOnlyAuthHead = readOnlyAuthRes.ok ? readOnlyAuthRes.auth : null;
@@ -3262,7 +3264,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   );
   if (
     (opts.kind === 'plan' || opts.kind === 'pass')
-    && opts.readOnly === true
+    && wantsReadOnly
     && opts.nextStep === 'full'
     && !opts.voicesOnly
     && cleanTree
@@ -3366,7 +3368,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
   let reversibleOptOut = false;
   let transientRefusal = false;
   if (
-    !opts.postReview
+    (!opts.postReview || cleanTree)
     && !failedSameRev
     && ((opts.kind === 'plan') || (opts.kind === 'pass' && !opts.blockingOpen))
     && !opts.voicesOnly
@@ -3400,26 +3402,11 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
           : 'Captain rejected read_only_review after the latest reviewed commit; explicit Captain authorization is required';
       return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
     }
-    const completedLocalFixRecs = fixRecords.filter(
-      r => !isStandaloneVoiceRow(r) && !r.voices_only && !r.fix_range && !r.read_only
-        && (r.status === 'clean' || r.status === 'issues_found'),
+    const finishedFixRecs = fixRecords.filter(
+      r => !isStandaloneVoiceRow(r) && !r.voices_only && !r.fix_range && !r.read_only && r.status !== 'in_progress',
     );
-    if (completedLocalFixRecs.length < 2) {
-      const driftStop = latestReviewScopeDriftStop(summary.review_log, env);
-      if (driftStop) return { allowed: false, mode: 'blocked', summary, reason: driftStop, lines: formatCapEscalation(summary, driftStop, env) };
-      const sameHeadUnfixed = opts.kind === 'pass'
-        && summary.unresolved_blockers.length > 0
-        && completedLocalFixRecs.some(r => (r.head === rev.head || r.tree === rev.tree) && (r.blocking_open?.length ?? 0) > 0);
-      if (!sameHeadUnfixed && !blockerCapRefusalAtHead) {
-        return {
-          allowed: true,
-          mode: 'normal',
-          summary,
-          lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [],
-        };
-      }
-    }
-    const conv = evaluateLiveConvergenceGate(cwd, env, {
+    const completedLocalFixRecs = finishedFixRecs.filter(r => r.status !== 'stopped');
+    const evaluateConvergenceGate = () => evaluateLiveConvergenceGate(cwd, env, {
       summary,
       ledger,
       base: opts.base,
@@ -3431,6 +3418,25 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
       isSupersededStop: s => isSupersededCapRefusal(s as BranchRoundStop, rev, summary, env),
       ...(opts.probeOnly ? { auditLatch: new Set<string>() } : {}),
     });
+    let conv: ReturnType<typeof evaluateLiveConvergenceGate> | undefined;
+    if (completedLocalFixRecs.length < 2) {
+      const driftStop = latestReviewScopeDriftStop(summary.review_log, summary.branch, env);
+      if (driftStop) return { allowed: false, mode: 'blocked', summary, reason: driftStop, lines: formatCapEscalation(summary, driftStop, env) };
+      const sameHeadUnfixed = opts.kind === 'pass'
+        && summary.unresolved_blockers.length > 0
+        && completedLocalFixRecs.some(r => (r.head === rev.head || r.tree === rev.tree) && (r.blocking_open?.length ?? 0) > 0);
+      // Rounds that fixed findings in place read as stopped but still carry evidence; an unavailable round carries none.
+      if (finishedFixRecs.length >= 2) conv = evaluateConvergenceGate();
+      if (!sameHeadUnfixed && !blockerCapRefusalAtHead && !conv?.decision) {
+        return {
+          allowed: true,
+          mode: 'normal',
+          summary,
+          lines: summary.rounds > 0 ? [formatEvidenceLine(summary.evidence)] : [],
+        };
+      }
+    }
+    conv ??= evaluateConvergenceGate();
     if (conv.allowed && conv.convergenceRound) {
       return {
         allowed: true,
@@ -3510,7 +3516,7 @@ export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: 
     const postCap = resolveReviewCapMode(env);
     const postPersisted = checkPersistedConvergenceRefusal(env, summary);
     const postCeiling = checkExplicitConvergenceCeilings(env, summary);
-    const postDrift = latestReviewScopeDriftStop(summary.review_log, env);
+    const postDrift = latestReviewScopeDriftStop(summary.review_log, summary.branch, env);
     const postRej = checkReadOnlyReviewRejection(cwd, env, summary.branch, rev.head, { predecessorBranch: summary.task_continuity?.predecessor_branch ?? undefined });
     if (!cleanTree) {
       transientRefusal = true;
