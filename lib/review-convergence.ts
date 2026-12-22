@@ -325,6 +325,7 @@ interface RoundAnalysis {
   invalidFindingEnum: boolean;
   severityEscalated: boolean;
   unchangedOpen: number;
+  fixClaimed: boolean;
   reopenedAgain: boolean;
   trendNewSubstantive: number;
   trendOpenCount: number;
@@ -424,6 +425,7 @@ function analyzeRounds(rounds: RoundSnapshot[], predecessors: Array<{ closed_roo
     invalidFindingEnum,
     severityEscalated,
     unchangedOpen,
+    fixClaimed: (currentRound.findings ?? []).some((f) => f?.fix_claimed === true),
     reopenedAgain: [...curDedup.byRootCause.values()].some((rc) => rc.is_open && [...rc.aliases].some((a) => reopenedEarlier.has(a))),
     trendNewSubstantive: trend.trendNewSubstantive,
     trendOpenCount: trend.trendOpenCount,
@@ -517,7 +519,7 @@ function evaluateRoundTwoPlus(
   gates: GateResults,
   dedupSummary: DedupSummary,
   make: DecisionBuilder,
-  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; reopenedAgain: boolean; asyncAuditSignal: AsyncAuditSignal | null },
+  cfg: { isV2: boolean; withinCost: boolean; withinElapsed: boolean; unchangedOpen: number; fixClaimed: boolean; reopenedAgain: boolean; asyncAuditSignal: AsyncAuditSignal | null },
 ): ConvergenceDecision {
   const zeroRecur = dedupSummary.recurring_closed_count === 0;
   const advisorySignals: string[] = [];
@@ -546,11 +548,12 @@ function evaluateRoundTwoPlus(
   if (!cfg.withinElapsed) return make("stop_objective_elapsed_ceiling", "architecturally_blocked", ["objective_elapsed_time_ceiling_reached"], baseOpts);
 
   // Evidence-based no-progress / ineffective fix loop detection (never raw round count or new > closed):
-  // 1. repeated_identical_findings: previous round had open blockers, zero were verified closed, and identical open findings repeated.
+  // 1. repeated_identical_findings: previous round had open blockers, zero were verified closed or logged as fixed, and identical open findings repeated.
   // 2. ineffective_fix_loop: previously verified-closed identical findings reopened at least as fast as findings were closed.
   const repeatedIdentical = !prevConvergedNewHead
     && prevOpen > 0
     && dedupSummary.verified_closures_count === 0
+    && !cfg.fixClaimed
     && cfg.unchangedOpen > 0;
   // A finding's first reopen after a clean round is a fix that missed, not a loop.
   const ineffectiveFixLoop = !(prevConvergedNewHead && !cfg.reopenedAgain)
@@ -709,7 +712,7 @@ export function evaluateConvergence(input: DecisionPointInput, opts?: EvaluateCo
     return make("allow_normal_r2", "converging", [], { allowContinue: true, nextRound: 2, disposition: null, gates, dedup: dedupSummary, asyncAuditSignal });
   }
 
-  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, reopenedAgain: analysis.reopenedAgain, asyncAuditSignal });
+  return evaluateRoundTwoPlus(input, currentRound, gates, dedupSummary, make, { isV2, withinCost, withinElapsed, unchangedOpen: analysis.unchangedOpen, fixClaimed: analysis.fixClaimed, reopenedAgain: analysis.reopenedAgain, asyncAuditSignal });
 }
 
 export function evaluateRollback(input: RollbackEvaluationInput): RollbackDecision {

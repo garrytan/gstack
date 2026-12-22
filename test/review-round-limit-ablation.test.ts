@@ -1386,6 +1386,22 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => f.finding)).toContain('src.ts:1:rc-3');
   }, 60_000);
 
+  test('a finding logged as fixed is not the same finding reported again, though it stays open until a review answers it', () => {
+    const second = (prior: Row) => (_l: unknown, rows: Row[]) => {
+      delete rows[1]!.findings[0].status;
+      delete rows[1]!.findings[0].evidence;
+      Object.assign(rows[1]!.findings[0], prior);
+    };
+    const claimed = branchWith('claimed-fix', second({ action: 'fixed' }));
+    const g = claimed.gate();
+    expect(g.allowed, g.reason).toBe(true);
+    const shipped = claimed.ship();
+    expect(shipped.blocked && shipped.reason).toContain('src.ts:1:rc-1');
+    const repeated = branchWith('reported-again', second({ action: 'open' })).gate();
+    expect(repeated.allowed).toBe(false);
+    expect(repeated.reason).toContain('repeated_identical_findings');
+  }, 60_000);
+
   const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
     'a record that names the wrong tree': { edit: (_l, rows) => { rows[1]!.tree = 'f'.repeat(40); rows[1]!.review_binding = { state: 'verified', start_wtree: 'f'.repeat(40), end_wtree: 'f'.repeat(40) }; }, reason: /convergence fail-closed/ },
     'a review whose files changed while it ran': { edit: (_l, rows) => { rows[1]!.review_binding.state = 'failed'; }, reason: /convergence fail-closed/ },

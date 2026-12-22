@@ -69,7 +69,7 @@ export interface Finding {
   status: FindingStatus;
   is_regression: boolean;
   voice_class?: string | null;
-  summary?: string;
+  summary?: string; /** Logged as fixed, but not yet verified: still open, and not the same finding reported again. */ fix_claimed?: true;
   evidence: Evidence | null;
 }
 

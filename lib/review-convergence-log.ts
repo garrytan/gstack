@@ -426,6 +426,7 @@ function mapLogFindingsForRound(
       severity: sev,
       status: isReopened ? "reopened" : isReg ? "new_regression" : isOpen ? "open" : "verified_closed",
       is_regression: isReg,
+      ...(isOpen && (rawAct === "fixed" || rawAct === "auto-fixed") && matchesPriorOpen ? { fix_claimed: true as const } : {}),
       evidence: evRes.evidence,
     });
   }
