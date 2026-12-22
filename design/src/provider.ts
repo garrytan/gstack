@@ -11,8 +11,11 @@
  * Google's OpenAI-compatible endpoint (/v1beta/openai/chat/completions).
  * The key travels only in a header (x-goog-api-key or Authorization), never
  * in a URL, and OPENAI_BASE_URL never redirects a Gemini call.
+ * With a Vertex AI project (auth.ts), the same bodies go to that project's
+ * generateContent and OpenAI-compatible endpoints with a gcloud access token.
  * Shapes: https://ai.google.dev/gemini-api/docs/image-generation and
- * https://ai.google.dev/gemini-api/docs/openai (checked 2026-10-31).
+ * https://ai.google.dev/gemini-api/docs/openai (checked 2026-10-31); Vertex AI:
+ * https://docs.cloud.google.com/gemini/platform/models/start/openai (checked 2026-12-22).
  */
 
 import { openaiUrl, resolveGeminiKeyInfo, describeKeySource, type ProviderKey, type ProviderName } from "./auth";
@@ -28,6 +31,9 @@ import {
 } from "./models";
 
 export const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
+
+/** Vertex AI's global endpoint for one project (validated by auth.ts checkVertexProject). */
+const vertexBase = (project: string) => `https://aiplatform.googleapis.com/v1/projects/${project}/locations/global`;
 
 /** A caller may pass a bare OpenAI key (the pre-provider API) or a resolved provider. */
 export type DesignAuth = string | ProviderKey;
@@ -72,8 +78,9 @@ export function imageRequest(auth: DesignAuth, ask: ImageAsk): DesignRequest {
     contents: [{ role: "user", parts }],
     generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: geminiAspectRatio(ask.size) } },
   });
-  const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(geminiModel("image"))}:generateContent`;
-  return post(url, { "x-goog-api-key": p.key }, body, "gemini");
+  const method = `models/${encodeURIComponent(geminiModel("image"))}:generateContent`;
+  if (p.vertexProject) return post(`${vertexBase(p.vertexProject)}/publishers/google/${method}`, { Authorization: `Bearer ${p.key}` }, body, "gemini");
+  return post(`${GEMINI_API_BASE}/${method}`, { "x-goog-api-key": p.key }, body, "gemini");
 }
 
 /** The request for one vision call: the same Chat Completions body on either provider. */
@@ -82,13 +89,15 @@ export function visionRequest(auth: DesignAuth, messages: unknown[], visibleToke
   if (p.provider === "openai") {
     return post(openaiUrl("chat/completions"), { Authorization: `Bearer ${p.key}` }, visionRequestBody(messages, visibleTokens, extra), "openai");
   }
+  const model = geminiModel("vision");
   const body = JSON.stringify({
-    model: geminiModel("vision"),
+    model: p.vertexProject ? `google/${model}` : model,
     messages,
     max_completion_tokens: visibleTokens + REASONING_HEADROOM_TOKENS,
     ...extra,
   });
-  return post(`${GEMINI_API_BASE}/openai/chat/completions`, { Authorization: `Bearer ${p.key}` }, body, "gemini");
+  const base = p.vertexProject ? `${vertexBase(p.vertexProject)}/endpoints/openapi` : `${GEMINI_API_BASE}/openai`;
+  return post(`${base}/chat/completions`, { Authorization: `Bearer ${p.key}` }, body, "gemini");
 }
 
 /** A failure the caller must not pay to repeat (a safety block, a quota that will not refill soon). */
@@ -173,6 +182,15 @@ export function geminiFailure(auth: DesignAuth, status: number, body: string, ca
   const reasons = details.map(d => d?.reason).filter(Boolean).join(" ");
   const model = geminiModel(call);
   const head = `Gemini API error (${status}, model ${model}, key from ${p.source}): ${message}`;
+  if (p.vertexProject) {
+    const see = "See docs/troubleshooting.md#design-vertex-auth";
+    if (status === 401) return { message: `${head}\nFix: run gcloud auth application-default login. ${see}`, retryable: false };
+    if (status === 403) {
+      return { message: `${head}\nFix: in project ${p.vertexProject}, turn on billing and the Vertex AI API (gcloud services enable aiplatform.googleapis.com --project ${p.vertexProject}) and give your account the Vertex AI User role. ${see}`, retryable: false };
+    }
+    // The free-tier and AI Studio billing advice below does not apply to a Google Cloud project.
+    if (status === 429) return { message: `Rate limited (429): ${message}`, retryable: true, retryAfterMs: retryDelayMs(details) };
+  }
   if (/API_KEY_INVALID/.test(reasons) || /API key not valid/i.test(message)) {
     return { message: `${head}\nFix: create a key at https://aistudio.google.com/apikey and run $D setup --provider gemini. See docs/troubleshooting.md#design-gemini-key-rejected`, retryable: false };
   }

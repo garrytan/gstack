@@ -81,8 +81,8 @@ export const COMMANDS = new Map<string, {
   }],
   ["setup", {
     description: "Guided API key setup (OpenAI or Gemini) + smoke test",
-    usage: "setup [--provider openai|gemini] [--key-stdin]",
-    flags: ["--provider", "--key-stdin"],
+    usage: "setup [--provider openai|gemini] [--key-stdin] | setup --vertex-project <project-id>",
+    flags: ["--provider", "--key-stdin", "--vertex-project"],
   }],
 ]);
 

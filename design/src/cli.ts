@@ -18,7 +18,7 @@ import { checkCommand } from "./check";
 import { compare } from "./compare";
 import { variants } from "./variants";
 import { iterate } from "./iterate";
-import { resolveProvider, saveApiKey, type ProviderName } from "./auth";
+import { checkVertexProject, resolveProvider, saveApiKey, saveVertexProject, vertexToken, type ProviderName } from "./auth";
 import { extractDesignLanguage, updateDesignMd } from "./memory";
 import { diffMockups, verifyAgainstMockup } from "./diff";
 import { evolve } from "./evolve";
@@ -88,8 +88,9 @@ function printUsage(): void {
   console.log(`\n${OUTPUT_CONTRACT}`);
   console.log("\nAuth: OpenAI (~/.gstack/openai.json, then OPENAI_API_KEY) when set, else Gemini (~/.gstack/gemini.json, then GEMINI_API_KEY).");
   console.log("GSTACK_DESIGN_PROVIDER=openai|gemini picks one explicitly. Gemini key: https://aistudio.google.com/apikey (image models need billing; there is no free tier).");
+  console.log("Gemini on Vertex AI, with your gcloud login instead of a key: $D setup --vertex-project <project-id>");
   console.log("If a key matches a current-directory .env file, the source is reported before billing.");
-  console.log("Setup: $D setup [--provider openai|gemini] [--key-stdin]");
+  console.log("Setup: $D setup [--provider openai|gemini] [--key-stdin] | setup --vertex-project <project-id>");
 }
 
 const KEY_PREFIXES: Record<ProviderName, string[]> = { openai: ["sk-"], gemini: ["AIza", "AQ."] };
@@ -107,7 +108,8 @@ async function readStdinKey(): Promise<string> {
  * Store a key (prompted, or piped with --key-stdin) and smoke-test the
  * provider it belongs to. --provider or --key-stdin stores the new key even
  * when another provider's key already resolves; with neither, an existing key
- * is smoke-tested as before.
+ * is smoke-tested as before. --vertex-project saves a Google Cloud project
+ * instead of a key and smoke-tests Gemini on Vertex AI.
  */
 async function runSetup(flags: Record<string, string | boolean>): Promise<void> {
   const requested = flags.provider;
@@ -116,8 +118,27 @@ async function runSetup(flags: Record<string, string | boolean>): Promise<void> 
     process.exit(1);
   }
   let provider = requested as ProviderName | undefined;
+  const vertex = flags["vertex-project"];
+  if (vertex !== undefined) {
+    if (provider === "openai" || flags["key-stdin"]) {
+      console.error("--vertex-project runs Gemini with your gcloud login; drop --provider openai and --key-stdin.");
+      process.exit(1);
+    }
+    try {
+      const project = checkVertexProject(vertex === true ? "" : vertex);
+      vertexToken(); // before saving, so a signed-out gcloud never replaces a working key
+      saveVertexProject(project);
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exit(1);
+    }
+    provider = "gemini";
+    console.log("Vertex AI project saved to ~/.gstack/gemini.json (no key stored).");
+  }
   const existing = provider || flags["key-stdin"] ? null : resolveProvider();
-  if (existing) {
+  if (vertex !== undefined) {
+    // Saved above; nothing to type.
+  } else if (existing) {
     provider = existing.provider;
     console.log(`Existing ${provider === "gemini" ? "Gemini" : "OpenAI"} key found. Running smoke test...`);
   } else {
@@ -156,7 +177,7 @@ async function runSetup(flags: Record<string, string | boolean>): Promise<void> 
   if (smoke.exitCode !== 0) {
     console.error(`\nSmoke test FAILED: ${smoke.failures.map(f => f.reason).join("; ")}`);
     console.error(provider === "gemini"
-      ? "Check your Gemini key and its quota in Google AI Studio."
+      ? vertex !== undefined ? "Check the project's billing and Vertex AI access." : "Check your Gemini key and its quota in Google AI Studio."
       : "Check your API key and organization verification status.");
     process.exit(1);
   }

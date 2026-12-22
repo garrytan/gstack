@@ -3067,6 +3067,8 @@ defaults, or set models the picked provider and your key can use.
 **Fix.** Create a Gemini key at https://aistudio.google.com/apikey and turn on
 billing for its Google Cloud project (Gemini image models have no free tier), then
 `export GEMINI_API_KEY=<key>` or `printf %s "$KEY" | $D setup --provider gemini --key-stdin`.
+With a Google Cloud project and no API key, run `$D setup --vertex-project <project-id>`
+([Gemini on Vertex AI](hosts.md#gemini-on-vertex-ai-no-api-key)).
 
 **Expected result.** The next design command prints `Using Gemini key from ...`.
 
@@ -3096,6 +3098,25 @@ where the key came from, never the key.
 **Fix.** Create a key at https://aistudio.google.com/apikey and run
 `$D setup --provider gemini`, or enable the Generative Language API for the
 key's project. To use OpenAI instead: `export GSTACK_DESIGN_PROVIDER=openai`.
+
+<a id="design-vertex-auth"></a>
+### `Gemini is set to run on Vertex AI, but gcloud gave no access token.` (or `Gemini API error (401|403, ... Vertex AI project <project> ...)`, or `"<value>" is not a Google Cloud project ID.`)
+
+**Meaning.** `~/.gstack/gemini.json` names a Google Cloud project
+(`vertex_project`), so `$D` signs in with `gcloud` instead of a Gemini key. The
+login is missing or expired, the project can't use Vertex AI, or the saved
+project ID is malformed. `$D` stops instead of using `GEMINI_API_KEY`, which
+could bill another account.
+
+**Fix.** Run `gcloud auth application-default login`. For a 403, turn on billing
+for the project, run
+`gcloud services enable aiplatform.googleapis.com --project <project-id>`, and
+give your account the Vertex AI User role (`roles/aiplatform.user`). For a bad
+ID, run `$D setup --vertex-project <project-id>`. To use a Gemini key again, run
+`$D setup --provider gemini`.
+
+**Expected result.** The next design command prints
+`Using Gemini key from gcloud login (Vertex AI project <project-id>, set in ~/.gstack/gemini.json).`
 
 <a id="design-gemini-quota"></a>
 ### `Gemini API error (429 ...): ... no image quota left today`

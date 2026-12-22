@@ -321,7 +321,7 @@ for the key's project first: `export GEMINI_API_KEY=...` or
 | | OpenAI | Gemini |
 |---|---|---|
 | Picked when | an OpenAI key is set (always wins) | no OpenAI key, or `GSTACK_DESIGN_PROVIDER=gemini` |
-| Key | `~/.gstack/openai.json`, then `OPENAI_API_KEY` | `~/.gstack/gemini.json`, then `GEMINI_API_KEY` |
+| Key | `~/.gstack/openai.json`, then `OPENAI_API_KEY` | `~/.gstack/gemini.json` (a key or a [Vertex AI project](#gemini-on-vertex-ai-no-api-key)), then `GEMINI_API_KEY` |
 | Images | `gpt-5.5` driving `gpt-image-2` | `gemini-nano-banana-2.1` (`GSTACK_DESIGN_IMAGE_MODEL`) |
 | Screenshot reading | `gpt-5.5` | `gemini-3.8-flash` (`GSTACK_DESIGN_MODEL`) |
 | Egress ledger sink | `design-openai` | `design-gemini` |
@@ -338,6 +338,25 @@ API prompts and images may be used to improve Google's products; `$D` says so
 once per run. `bun run design/scripts/live-gemini-check.ts` checks a Gemini
 key against the defaults (free model lookups, then one image and one vision
 call).
+
+#### Gemini on Vertex AI (no API key)
+
+If your Google Cloud organization blocks API keys, or you want design calls on
+your Cloud bill instead of a Gemini API balance, point `$D` at a Google Cloud
+project:
+
+```bash
+gcloud auth application-default login
+$D setup --vertex-project <project-id>
+```
+
+Setup saves only the project ID, as `{ "vertex_project": "<project-id>" }` in
+`~/.gstack/gemini.json`, and makes one test image. Each run then asks `gcloud`
+for a short-lived access token, so no credential is stored. The models, the
+overrides and the pick order above are the same; requests go to
+`aiplatform.googleapis.com` (global endpoint), and egress receipts record that
+host. The project needs billing, the Vertex AI API, and the Vertex AI User role
+for your account. To go back to a key, run `$D setup --provider gemini`.
 
 ## Adding a host
 
