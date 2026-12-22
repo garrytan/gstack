@@ -102,14 +102,14 @@ function branch() {
       evidence: { revision_sha: git('rev-parse', 'HEAD'), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/app.ts:3', verification_receipt: 'reader: line 3 keeps every row', ...evidence },
     }),
     plan: () => JSON.parse(ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran', '--json').out),
-    ship: (o: { ledgers?: string; body?: string } = {}) => {
+    ship: (o: { ledgers?: string; body?: string; refused?: boolean } = {}) => {
       git('push', '-qf', 'origin', 'HEAD');
       const loop = path.join(root, 'loop.json'), body = path.join(root, 'body.md');
       fs.writeFileSync(body, `## Summary\n\nChange.\n${o.body ?? ''}`);
-      ok('gstack-review-scope', 'summary', '--since', since, ...(o.ledgers ? ['--run', o.ledgers] : ['--no-ledger']), '--base', 'main', '--out', loop);
+      const summary = (o.refused ? bin : ok)('gstack-review-scope', 'summary', '--since', since, ...(o.ledgers ? ['--run', o.ledgers] : ['--no-ledger']), '--base', 'main', '--out', loop);
       const write = ['write', '--base', 'main', '--session-kind', 'unattended', '--review-loop', `@${loop}`, '--body', body];
       const w = withRecordedReview({ root, env }, 'gstack-ship-receipt', write, {}, work, () => { const { err, ...x } = bin('gstack-ship-receipt', ...write); return { ...x, stderr: err }; });
-      return { status: w.status, err: w.stderr, written: fs.readFileSync(body, 'utf8').includes('```gstack-ship-receipt') };
+      return { status: w.status, err: summary.err + w.stderr, written: fs.readFileSync(body, 'utf8').includes('```gstack-ship-receipt') };
     },
   };
   return b;
@@ -718,6 +718,54 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     b.review([], { recorded: true });
     expectRefused(b, id);
   }, 120_000);
+
+  const listed = (b: Branch): string[] => (b.plan().earlier_open ?? []).map((f: Finding) => f.finding);
+  /** One dispatched pass, both stages: its first reader reports `found`, each later one answers every earlier finding the plan lists. */
+  function readPass(b: Branch, n: number, found: Finding | null): string {
+    const earlier: string[] = found ? [] : listed(b);
+    const out = path.join(b.root, 'run', `p${n}`), mf = path.join(out, 'pass-manifest.json'), judged = path.join(out, 'judged.jsonl');
+    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', `p${n}`, '--', '--gate-tagged', '0');
+    const { ledger, merged } = readManifest(mf), done = new Set<string>();
+    const read = () => {
+      for (const r of readManifest(mf).readers.filter(x => x.file && !done.has(x.reader))) {
+        const who = ['--ledger', ledger, '--role', r.role ?? 'specialist', ...(r.name ? ['--name', r.name] : [])], reply = path.join(out, `reply-${done.size}.txt`), brief = fs.readFileSync(r.file!, 'utf8');
+        for (const id of earlier) expect(brief).toContain(`\`${id}\``);
+        fs.writeFileSync(reply, `REVIEWED_TREE: ${checkoutTree(b.work)}\n${earlier.map(id => `EARLIER_CLOSED: ${id} | read src/app.ts:3, every row is kept\n`).join('')}\n${found && !done.size ? JSON.stringify(found) : 'NO FINDINGS'}\nRecommendation: ship because nothing else blocks\n`);
+        b.ok('gstack-review-dispatch', 'sent', ...who, '--sent', r.file!);
+        b.ok('gstack-review-dispatch', 'collect', ...who, '--output', reply, '--merged', merged, '--manifest', mf);
+        for (const st of [['intent'], ['created', '--path', '1'], ['collected', '--output', reply]]) b.ok('gstack-review-dispatch', 'mark', '--manifest', mf, '--reader', r.reader, '--state', ...st);
+        done.add(r.reader);
+      }
+    };
+    read();
+    b.ok('gstack-review-dispatch', 'stage', '--manifest', mf, '--stage', 'voices');
+    read();
+    if (!fs.existsSync(merged)) fs.writeFileSync(merged, '');
+    const rows = fs.readFileSync(merged, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    fs.writeFileSync(judged, rows.map(r => `${JSON.stringify({ ...found, id: r.id })}\n`).join(''));
+    b.ok('gstack-review-dispatch', 'judge', '--ledger', ledger, '--merged', merged, '--judged', judged);
+    b.ok('gstack-review-dispatch', 'verify', '--ledger', ledger, '--manifest', mf);
+    return rows[0] ? `p${n}/${rows[0].id}` : '';
+  }
+
+  for (const [what, finding] of [['protected HIGH', raised(PRIVACY, 'HIGH')], ['MEDIUM note', note('src/app.ts:3:style')]] as const) {
+    test(`a ${what} logged under a mistyped id never locks its branch: its answers ship at the same commit, or a clean full review of the next one does`, () => {
+      for (const again of [false, true]) {
+        const b = branch(), run = path.join(b.root, 'run'), id = readPass(b, 1, finding), wrong = id.replace(/#\d+$/, '#7');
+        b.review([{ ledger_id: wrong, severity: finding.severity, category: finding.category, action: 'noted', blocking: false }]);
+        const before = b.ship({ ledgers: run, refused: true });
+        expect(before.written, before.err).toBe(false);
+        expect(before.err).toContain(wrong);
+        if (again) b.commit('src/app.ts', b.app('fixed'));
+        const open = again ? listed(b).sort() : finding.blocking ? [wrong, id] : [];
+        if (again && finding.blocking) expect(open).toEqual([wrong, id].sort());
+        if (again) readPass(b, 2, null);
+        b.review(open.map(fingerprint => b.closed({ fingerprint, severity: finding.severity })), { pass: 2 });
+        const shipped = b.ship({ ledgers: run, refused: true });
+        expect(shipped.written, `${again}: ${shipped.err}`).toBe(true);
+      }
+    }, 240_000);
+  }
 
   for (const [when, collected] of [['after its replies were collected', true], ['before any reply was collected', false]] as const) {
     test(`a review folder deleted ${when} ${collected ? 'keeps its critical open until a review answers it' : 'still lets a full review run and ship'}`, () => {

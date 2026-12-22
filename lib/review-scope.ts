@@ -641,6 +641,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
   const ledgerKeys = new Set([...ledgerPasses.flatMap(p => p.ids ?? []), ...ledgers.flatMap(l => l.flatMap(b => (b.key ? [b.key] : [])))]);
   const seen = new Map<string, SeenFinding>(), deferred = new Set<string>(), noted = new Set<string>(), fixed = new Set<string>();
   const unreadReasons: string[] = [];
+  /** Each finding whose ledger_id no ledger holds, with the first row that named it. */
+  const misnamed = new Map<string, { reason: string; row: number }>(), firstNamed = new Map<string, number>();
   let scope: ReviewLoopSummary['scope'] = 'unknown';
   for (let rowIdx = 0; rowIdx < loopRows.length; rowIdx++) {
     const row = loopRows[rowIdx]!;
@@ -663,7 +665,6 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const bareResolution = bareBinding && sameFindingOrUnbound(bareBinding, bareBinding.kind === 'bound' ? seen.get(bareBinding.key) : undefined, rawLedgerId!, f);
       const resolvedLedgerId = qualifiedLedgerId ?? (bareResolution?.kind === 'bound' ? bareResolution.key : undefined);
       const unboundBareId = bareResolution?.kind === 'unbound' ? rawLedgerId : undefined;
-      if (bareResolution?.kind === 'unbound') unbound.push(bareResolution.reason);
       const curFp = concreteFindingIdentity(f);
       const rowPass = positivePass(row.pass);
       // A review answers an earlier finding by its fingerprint, whichever readers of this run raised it and whatever ledger_id each has.
@@ -698,6 +699,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
           ? (rowPass !== undefined && curFp ? `bare:p${rowPass}:${unboundBareId}:${curFp}` : `bare:r${rowIdx}:f${findingIdx}:${unboundBareId}`)
           : (hasConcreteId ? (same ?? baseAnon) : anonKey));
       usedRowKeys.add(id);
+      if (!firstNamed.has(id)) firstNamed.set(id, rowIdx);
+      if (bareResolution?.kind === 'unbound') misnamed.set(id, { reason: bareResolution.reason, row: firstNamed.get(id)! });
       const prior = qualifiedLedgerId ? demoteConflictingLegacy(id, seen.get(id), f, curFp, seen, [deferred, noted, fixed], unbound, rowIdx, findingIdx) : seen.get(id);
       const classified = typeof f.blocking === 'boolean';
       const legacy = !qualifiedLedgerId && !!resolvedLedgerId && (!prior || !!prior.legacy)
@@ -755,7 +758,10 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     if (n !== undefined && Number.isFinite(n) && !p.targetedOnly && !passes.some(r => String(r.pass) === String(n))) unbound.push(`pass ${n} (ledger ${p.name}): no review-log row, so its fixes and dispositions cannot be counted`);
   }
   const known = ledgerPasses.some(p => p.ids) ? new Set(ledgerPasses.flatMap(p => p.ids ?? [])) : null;
-  if (known) for (const [, s] of seen) if (s.ledgerId && !known.has(s.ledgerId)) unbound.push(`ledger_id ${s.ledgerId}: no dispatch ledger of this run collected it`);
+  if (known) for (const [k, s] of seen) if (s.ledgerId && !known.has(s.ledgerId)) misnamed.set(k, { reason: `ledger_id ${s.ledgerId}: no dispatch ledger of this run collected it`, row: firstNamed.get(k)! });
+  // A wrong id hides nothing once a later full review is clean: the finding it meant stays unrecorded under its own id, and one still open under the wrong id keeps its reason.
+  const cleanAfter = (row: number) => loopRows.some((r, i) => i > row && r.skill === 'review' && r.scope !== 'scoped' && r.status === 'clean' && r.completed === true && r.converged === true && r.review_binding?.state === 'verified');
+  for (const [k, m] of misnamed) { const s = seen.get(k)!; if (!cleanAfter(m.row) || s.action === 'open' || (s.blocks && !s.disposed)) unbound.push(m.reason); }
   const paired = new Set<string>(), pairedIds = new Set<string>(), followedIds = new Set<string>();
   const verifiedClearedIds = new Set<string>(), unclearedPairedIds = new Set<string>(), lastPaired = new Map<string, number>();
   const ledgerOnlyKeys: Array<{ key: string; id: string; fixed: boolean }> = [];

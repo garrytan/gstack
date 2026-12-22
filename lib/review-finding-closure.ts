@@ -18,7 +18,7 @@ import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { READER_ANSWER } from './reader-answer';
 import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
-import { ledgerBlockers, rank, type MergedLine } from './review-ledger';
+import { ledgerBlockers, summaryBlockers, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
@@ -122,7 +122,12 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
   for (const found of passes) {
     const p = readableFiles(found, env), pass = passName(p);
     let blockers: Map<string, string | null> | undefined, merged = '';
-    try { blockers = new Map(ledgerBlockers(p.ledger ?? '').map(b => [b.id, b.locus])); } catch { unreadable.push(pass); }
+    /** The findings only their own ledger id answers in the run summary, so once the pass is logged they are listed by it. */
+    const byKey = new Set<string>();
+    try {
+      blockers = new Map(ledgerBlockers(p.ledger ?? '').map(b => [b.id, b.locus]));
+      if (p.named) for (const b of summaryBlockers(p.ledger ?? '')) if (b.protectedFile !== undefined || b.unnamed) byKey.add(b.id);
+    } catch { unreadable.push(pass); }
     try { merged = fs.readFileSync(p.merged ?? '', 'utf8'); } catch { if (blockers?.size) unreadable.push(pass); }
     const recorded = new Set(readLedgerEvents(p.ledger ?? '').flatMap(e => (e.event === 'output' && Array.isArray(e.ids) ? e.ids : [])));
     const lines = merged.split('\n').filter(l => l.trim()).flatMap(l => {
@@ -146,9 +151,9 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
       findings: [...known.map(id => ({ fingerprint: id, severity: 'CRITICAL', blocking: true, action: 'open' })), ...[...ids].map(id => {
         const { f = {}, text: raw = '', label = 'CRITICAL' } = parsed.get(id) ?? {};
         const own = text(f.path) && Number.isInteger(f.line) && text(f.category) ? `${text(f.path).replace(/^\.\//, '')}:${f.line}:${text(f.category)}` : '';
-        const locus = blockers?.get(id);
+        const locus = blockers?.get(id), key = byKey.has(id) && found.ledger ? `${path.basename(path.dirname(found.ledger))}/${id}` : '';
         return {
-          ...f, status: undefined, disposition: undefined, fingerprint: own || (locus ? `${locus}:${pass}/${id}` : `${pass}/${id}`),
+          ...f, status: undefined, disposition: undefined, fingerprint: key || own || (locus ? `${locus}:${pass}/${id}` : `${pass}/${id}`),
           severity: blockers?.has(id) ? 'CRITICAL' : text(f.severity) || label, blocking: true, action: 'open',
           summary: text(f.summary) || raw.slice(0, 400),
         };

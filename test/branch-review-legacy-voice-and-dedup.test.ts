@@ -51,6 +51,7 @@ import { runScriptSync } from '../lib/script-invocation';
 import { receiptRuns } from '../lib/ship-receipt';
 import { gitArgvIn } from './helpers/scratch-repo';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -242,6 +243,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     // Finish Round 2 cleanly.
     const start2 = f.run('gstack-review-log', ['--start', 'review']);
     expect(start2.status, start2.err).toBe(EXIT.ok);
+    saveReaderAnswers(f, ['docs/DEVICE_GUIDE.md:41:unsupported-citation']);
     const fin2 = f.run('gstack-review-log', [
       JSON.stringify({
         skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen',
@@ -1126,7 +1128,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       '--words', `Approved read-only at ${divCommit.head}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
     expect(evaluateDispatchGate(div.f.dir, div.f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(true);
-    expect(unresolvedCapStopAt(div.f.dir, div.f.env, { head: divCommit.head, tree: divCommit.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['docs/DEVICE_GUIDE.md:11:n-r1-voice', 'docs/DEVICE_GUIDE.md:21:n-r2-voice'] });
+    expect(unresolvedCapStopAt(div.f.dir, div.f.env, { head: divCommit.head, tree: divCommit.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['docs/DEVICE_GUIDE.md:1:n-r1-fixed', 'docs/DEVICE_GUIDE.md:11:n-r1-voice', 'docs/DEVICE_GUIDE.md:2:n-r2-fixed', 'docs/DEVICE_GUIDE.md:21:n-r2-voice'] });
 
     // 5e. Cancelled/aborted/uncaptured or omitted-completed review rows with direct-folded voice blockers MUST stay status="stopped" and never earn the read-only pass.
     const fCancel = makeFixture('feat/cancelled-aborted-direct-fold');

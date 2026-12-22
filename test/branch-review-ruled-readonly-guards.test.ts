@@ -58,7 +58,7 @@ import {
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer } from './helpers/reviewer-answer';
+import { answeredByReviewer, saveAnswersBehind } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -301,6 +301,7 @@ function logReviewRow(
   envOverride?: Record<string, string>,
 ) {
   const env = envOverride ?? f.env;
+  saveAnswersBehind({ dir: f.dir, env }, payload);
   const start = runBin(f, 'gstack-review-log', ['--start', skill], env);
   expect(start.status, start.out + start.err).toBe(EXIT.ok);
   const tok = start.out.trim();

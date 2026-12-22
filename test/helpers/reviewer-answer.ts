@@ -23,6 +23,12 @@ export function saveReaderAnswers(repo: AnsweringRepo, ids: readonly string[], p
   return String(r.stdout);
 }
 
+/** Before a test logs `row`, save the reply that answers each earlier finding the row calls verified_closed. */
+export function saveAnswersBehind(repo: AnsweringRepo, row: Record<string, unknown>): void {
+  const ids = (Array.isArray(row.findings) ? row.findings : []).filter(f => f?.status === 'verified_closed').map(f => String(f.fingerprint ?? f.ledger_id ?? f.id));
+  if (ids.length) saveReaderAnswers(repo, ids);
+}
+
 /** The row a review logs for an earlier finding once a reader's saved reply has answered it. */
 export function answeredByReviewer<T extends { fingerprint?: string; id?: string }>(repo: AnsweringRepo, finding: T) {
   saveReaderAnswers(repo, [finding.fingerprint ?? finding.id!]);
