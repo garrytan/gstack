@@ -58,7 +58,8 @@ import {
 } from '../lib/branch-review-rounds';
 import { clearByTrailer } from '../lib/review-trailer-clearing';
 import { summarizeReviewLoop } from '../lib/review-scope';
-import { evaluateReviewRun, saveFinishReviewContext } from '../lib/review-eligibility';
+import { saveFinishReviewContext } from '../lib/recorded-review';
+import { evaluateReviewRun } from '../lib/review-eligibility';
 import { ledgerWords } from '../lib/autoplan-gate-items';
 import { hasAuthoritativePriorStopLock } from '../lib/review-convergence-bridge';
 import { readRuledNotes, ruledNoteRow, shiftedRulings } from '../lib/ruled-notes';

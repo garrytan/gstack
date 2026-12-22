@@ -4317,9 +4317,10 @@ review-log row classifies them, which is why the count reads them.
 
 **Fix.** Pass `--run <run dir>`, the directory the review passes wrote (on
 Capy, `ship/DRIVER.md`'s run directory), or each `--ledger <f>`. Pass
-`--no-ledger` only when no reader ran through `gstack-review-dispatch`. When a
-file moved, restore it; when a judged set changed, rerun `gstack-review-dispatch
-judge` on it.
+`--no-ledger` only when the review plan names no reader; it counts the review
+log alone, so it never clears a receipt, `push` or `finish` on a diff that needs
+a reader. When a file moved, restore it; when a judged set changed, rerun
+`gstack-review-dispatch judge` on it.
 
 <a id="receipt-carry-refused"></a>
 ### `RECEIPT_CARRY_REFUSED`

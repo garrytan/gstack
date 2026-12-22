@@ -153,16 +153,17 @@ export function receiptReviewAtHead(repoRoot: string, base: string, binDir: stri
 /**
  * `write --platform-review <id>` (design C6, FOUN-63): the receipt says honestly that no /ship reader ran because the platform
  * review read this head. Allowed only under the base policy's review.platform on, on a light docs or tests diff with no numeric,
- * results or prereg claims, with capy-ai[bot]'s review <id> on the PR at this exact head.
+ * results or prereg claims, with capy-ai[bot]'s review <id> on the PR at this exact head (`reviewed`, when the push of a later
+ * commit asks about the head the review read).
  */
-export function platformReceiptDepth(repoRoot: string, base: string, depth: ReceiptDepth, head: string, id: string, pr?: string): { ok: true; depth: ReceiptDepth } | { ok: false; message: string } {
+export function platformReceiptDepth(repoRoot: string, base: string, depth: ReceiptDepth, head: string, id: string | undefined, pr?: string, reviewed = head): { ok: true; depth: ReceiptDepth } | { ok: false; message: string } {
   const branch = base.replace(/^origin\//, '');
   const baseSha = baseCommit(repoRoot, `origin/${branch}`);
   const { review } = basePolicy(repoRoot, baseSha.ok ? `origin/${branch}` : branch, baseSha.ok ? baseSha.out : null);
   if (review.platform !== 'on') return { ok: false, message: `--platform-review needs review.platform on in ${branch}'s .gstack/ship-policy.json; with platform review off at least one /ship reader runs` };
   const c = collectCommit(repoRoot, depth.base, head);
   if (depth.depth !== 'light' || !platformFits(depth.class, c.paths, depth.runtime_lines, scanNumbers(c.added))) return { ok: false, message: `head ${head.slice(0, 12)} needs ${depth.depth} review (${depth.class} class, ${depth.runtime_lines} runtime lines): the platform depth covers only docs or tests diffs with no numeric, results or prereg claims` };
-  const found = platformReviewAt(repoRoot, head, { pr, id });
+  const found = platformReviewAt(repoRoot, reviewed, { pr, id });
   if (!found.ok) return { ok: false, message: `--platform-review ${id}: ${found.reason}` };
   return { ok: true, depth: { ...depth, depth: 'platform', mode: 'platform', platform_review: found.review } };
 }
@@ -548,6 +549,31 @@ export function receiptDepthVerdict(root: string, baseRef: string, r: ShipReceip
   return { ok: false, line, message: `the receipt ${why}, but head ${head.slice(0, 12)} needs ${need.depth} (${need.reasons.join(', ')}${errs ? `; ${errs}` : ''}); the receipt is unchanged; run /gstack-ship on ${head.slice(0, 12)}` };
 }
 
+/**
+ * Whether the review plan runs no reader on `head`: a light docs diff with no numeric claims and no targeted class. Recomputed
+ * from git, never read from a receipt or a log row; an input that cannot be read counts as needing one.
+ */
+export function needsNoReader(root: string, base: string, head: string, at?: HeadInputs): boolean {
+  const { ref, sha } = writeBase(root, base);
+  const h = at ?? headInputs(root, ref, head);
+  const gateTagged = gateScanNeeded(h.c.paths, h.c.root) ? null : 0;
+  const need = depthOfCommitInput({ ...h.c, scope: h.scope, gateTagged, ...riskPathsOf(basePolicy(root, ref, sha).review), ...(h.x.state === 'active' ? { excluded: h.x.excluded } : {}) });
+  return need.class === 'docs' && need.depth === 'light' && !scanNumbers(h.c.added).publishes && !targetedAt(h, gateTagged).classes.length;
+}
+
+/**
+ * Why a receipt does not show that a reviewer ran: it must count at least one gstack-review-dispatch ledger (write reads them
+ * itself, so a count passed in cannot supply it) or a platform review, unless `head` needs no reader. The ledgers stay on the
+ * machine that reviewed, so a reader elsewhere checks the receipt's own record of them.
+ */
+export function receiptEvidenceProblem(root: string, base: string, r: ShipReceipt, head: string, at?: HeadInputs): string | undefined {
+  const loop = r.review_loop;
+  if (loop?.ledgers_read && (loop.passes > 0 || loop.fix_checks || r.cleared_by_trailer?.length)) return;
+  if (r.review_depth?.depth === 'platform' && r.review_depth.platform_review?.head === head.toLowerCase()) return;
+  if (needsNoReader(root, base, head, at)) return;
+  return `REVIEW_SUBSTANTIVE_MISSING: the receipt records no reviewer run (review_loop.ledgers_read) for ${head.slice(0, 12)}; run /gstack-ship on ${head.slice(0, 12)}`;
+}
+
 /** bindReceipt plus the owner exceptions, the review depth and the targeted pass: what READY, train build and land accept. A base that already contains the head refuses (BASE_CONTAINS_HEAD, GST-774) before any depth is computed, except for a PR GitHub already merged (`merged`: land resuming after a merge-only true merge), whose depth then reads the range with diff-scope's `--merged` and whose exclusion digest is not recomputed over that emptied range. */
 export function bindShippedReceipt(root: string, baseRef: string, body: string, pr: string | undefined, accepted: readonly string[], merged = false):
   | { ok: true; receipt: ShipReceipt; head: string; line: string; depthLine: string; targetedLine: string }
@@ -568,6 +594,8 @@ export function bindShippedReceipt(root: string, baseRef: string, body: string, 
   const gateTagged = boundScan(b.receipt, b.head) ?? (gateScanNeeded(at.c.paths, at.c.root) ? null : 0);
   const t = receiptTargetedVerdict(targetedAt(at, gateTagged).classes, b.receipt);
   if (!d.ok) return { ok: false, code: 'QUEUE_RECEIPT_DEPTH_RAISED', message: d.message!, line: b.line, depthLine: d.line, targetedLine: t.line };
+  const evidence = merged ? undefined : receiptEvidenceProblem(root, baseRef, b.receipt, b.head, at);
+  if (evidence) return { ok: false, code: 'QUEUE_RECEIPT_STALE', message: `${evidence}; the receipt is unchanged`, line: b.line, depthLine: d.line, targetedLine: t.line };
   if (!t.ok) return { ok: false, code: 'QUEUE_RECEIPT_TARGETED_MISSING', message: `${t.message}; the receipt is unchanged; run /gstack-ship on ${b.head.slice(0, 12)}`, line: b.line, depthLine: d.line, targetedLine: t.line };
   return { ...b, depthLine: d.line, targetedLine: t.line };
 }

@@ -19,7 +19,7 @@ import { absorbedByBase, baseHolds, boundedPaths, comparePath, contextPacket, ga
 import { extractReceipt, heldBy, receiptRuns, runId } from './ship-receipt';
 import { finishRun, readRunRecord } from './ship-run-record';
 import { isAuthoritativeForChannel, isLabSession } from './lab-provenance';
-import { releaseReviewProblem, saveFinishReviewContext } from './review-eligibility';
+import { releaseReviewProblem, saveFinishReviewContext } from './recorded-review';
 import { mechanicalPaths, writeMechanicalRecord } from './ship-mechanical';
 import { uidSidecars } from './ship-sidecar';
 import type { MechanicalConstant } from './ship-policy-mechanical';
