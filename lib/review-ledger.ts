@@ -20,7 +20,9 @@ import * as path from 'node:path';
 import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief-check';
 import { isStateMatrixRecord } from './state-matrix';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
-import { isProtectedCategory, statedCategory, topicCategory } from './finding-category';
+import { isCatastrophicOrOneWayFinding, isProtectedCategory, statedCategory, topicCategory } from './finding-category';
+import { findingBlocks } from './review-finding-state';
+import { isSecurityFinding } from './security-findings';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
@@ -1236,7 +1238,7 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * included) so the summary can find its row.
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
-export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null; /** Neither its reviewer nor the judge said what it is about. */ unnamed?: true }
+export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null; /** Set when it blocks even filed as a note (protected, a gate finding, or a HIGH no one categorized), so only its own id answers it: its recorded file, or null. */ heldFile?: string | null }
 export interface LedgerFinding { id: string; rank: number; locus: string | null; category: string; file: string | null; blocks: boolean }
 /** The record a JSON finding line holds, also when the parser appended the reply's next lines to it as ` | <line>`; {} for prose. */
 function jsonFinding(raw: string): Record<string, unknown> {
@@ -1245,6 +1247,15 @@ function jsonFinding(raw: string): Record<string, unknown> {
   }
   return {};
 }
+/** What a reader's or judge's record says a finding is about: its category, a harm it marks as irreversible, or its security checklist. */
+function recordedTopics(o: Record<string, unknown>): unknown[] {
+  const { catastrophic, one_way, reversibility, consequence, harm } = o;
+  const marked = isCatastrophicOrOneWayFinding({ catastrophic, one_way, reversibility, consequence, harm });
+  return [statedCategory(o), ...(marked ? [consequence, harm, 'one-way'].filter(isProtectedCategory) : isSecurityFinding({ specialist: o.specialist }) ? ['security'] : [])];
+}
+/** The rank a record gives a finding: the higher of its label and its tier, and at least HIGH once it marks the harm irreversible. */
+const recordedRank = (label: string, o: Record<string, unknown>): number =>
+  Math.max(rank(label) ?? 0, typeof o.severity_tier === 'string' ? rank(o.severity_tier) ?? 0 : 0, isCatastrophicOrOneWayFinding({ ...o, severity: undefined, severity_tier: undefined }) ? 3 : 0);
 function legacyLineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
@@ -1260,10 +1271,17 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   return ledgerFindings(ledger).filter(f => f.blocks || (f.rank >= 3 && isProtectedCategory(f.category)))
     .map(f => ({ id: f.id, locus: f.locus, ...(isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));
 }
-/** What the run summary waits on: the blockers, and every HIGH or CRITICAL finding no one has named yet, since it may be protected. */
+/**
+ * What the run summary waits on: the blockers, and every HIGH finding that would block even filed as a note. An uncategorized
+ * CRITICAL still pairs with a row by line, as its blocker count always has (test/review-scope-ledger-count.test.ts).
+ */
 export function summaryBlockers(ledger: string): LedgerBlocker[] {
-  const unnamed = ledgerFindings(ledger).filter(f => f.rank >= 3 && !f.category).map(f => ({ id: f.id, locus: f.locus, unnamed: true as const }));
-  return [...ledgerBlockers(ledger).filter(b => !unnamed.some(u => u.id === b.id)), ...unnamed];
+  const blockers = new Map(ledgerBlockers(ledger).map(b => [b.id, b]));
+  return ledgerFindings(ledger).flatMap(f => {
+    const held = (f.rank === 3 || (f.rank === 4 && !!f.category)) && findingBlocks({ severity: f.rank === 4 ? 'CRITICAL' : 'HIGH', category: f.category, action: 'noted', blocking: false });
+    const b = blockers.get(f.id) ?? (held ? { id: f.id, locus: f.locus } : undefined);
+    return b ? [held ? { ...b, heldFile: f.file } : b] : [];
+  });
 }
 /** Every finding the ledger holds after judgment, folded duplicates left out, with the category its reviewer or the judge named ('' when neither did). */
 export function ledgerFindings(ledger: string): LedgerFinding[] {
@@ -1310,7 +1328,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
     for (const id of oIds.filter(id => !gone.has(id))) {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
       const own = jsonFinding(line.raw);
-      names.set(id, [statedCategory(own)]);
+      names.set(id, recordedTopics(own));
       files.set(id, own.path);
       const ghost = ghosts?.get(id);
       if (ghost) {
@@ -1323,7 +1341,7 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
         loci.set(id, lineLocus(ghost.raw));
         continue;
       }
-      ranks.set(id, rank(line.label) ?? 0);
+      ranks.set(id, recordedRank(line.label, own));
       if (statesNoBlocks(line.raw)) unblocking.set(id, rank(line.label) ?? 0);
       raws.set(id, line.raw);
       if (line.summary_candidate === true) candidates.add(id);
@@ -1338,8 +1356,10 @@ export function ledgerFindings(ledger: string): LedgerFinding[] {
     const promotedByFold = new Set<string>();
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
       const kept = j.duplicate_of || j.id;
-      names.set(kept, [statedCategory(j as unknown as Record<string, unknown>), ...(names.get(kept) ?? []), ...(j.duplicate_of ? names.get(j.id) ?? [] : [])]);
-      files.set(kept, files.get(kept) ?? j.path);
+      const said = [...recordedTopics(j as unknown as Record<string, unknown>), ...(j.duplicate_of ? names.get(j.id) ?? [] : [])], from = (j.duplicate_of && files.get(j.id)) || j.path;
+      names.set(kept, [...said, ...(names.get(kept) ?? [])]);
+      // A protected finding folded into one recorded in another file has no single file whose change or diff could answer it.
+      files.set(kept, j.duplicate_of && from && files.get(kept) && from !== files.get(kept) && isProtectedCategory(topicCategory(said)) ? '' : files.get(kept) ?? j.path);
       if (j.duplicate_of) {
         const srcRank = ranks.get(j.id) ?? 0;
         if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {

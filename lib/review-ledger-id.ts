@@ -105,3 +105,7 @@ export function rowFindingMatchesOpenId(
     && bareLedgerIdMatchesPassDir(parsed.passDir, row)
     && (finding.fingerprint === undefined || finding.fingerprint === fp);
 }
+
+/** The recorded finding a log row is about: its ledger_id, or a fingerprint that is a pass-qualified id. */
+export const ledgerIdOf = (f: Record<string, unknown>): string | undefined =>
+  [f.ledger_id, f.fingerprint].find((v, i): v is string => typeof v === 'string' && v !== '' && (i === 0 || !!parsePassQualifiedLedgerId(v)));

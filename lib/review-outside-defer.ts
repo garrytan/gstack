@@ -22,7 +22,8 @@ function normalizeFindingPath(value: unknown): string | undefined {
   return relativeSourcePath(normalized) ? normalized : undefined;
 }
 
-function findingOutsidePaths(f: Record<string, any>): string[] | null {
+/** Every file a finding names (path, cause.path, fingerprint path), null when it names none or a malformed one. */
+export function findingOutsidePaths(f: Record<string, any>): string[] | null {
   const paths: string[] = [];
   if (f.path !== undefined) {
     const p = normalizeFindingPath(f.path);
