@@ -8,7 +8,7 @@ export const SHARED_FINDING = 'shared-finding';
 export interface SharedFindingRow { skill: typeof SHARED_FINDING; id: string; finding: string; commit: string; timestamp: string }
 
 export const shownFindings = (body: string, env: Record<string, string | undefined>): ReceiptRun[] =>
-  receiptRuns(body).filter(r => r.mark === 'finding' && /^finding-[0-9a-f]{12}$/.test(r.run ?? '') && isAuthoritativeForChannel(r, env));
+  receiptRuns(body).filter(r => r.mark === 'finding' && /^finding-[a-p]{12}$/.test(r.run ?? '') && isAuthoritativeForChannel(r, env));
 
 export const sharedFindingRows = (logs: readonly string[]): SharedFindingRow[] => [...new Set(logs)].flatMap(file => {
   let log = '';

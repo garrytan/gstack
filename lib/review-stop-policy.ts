@@ -224,7 +224,7 @@ export function fromRecordedRefusal<S extends PermanentStopLike>(stop: S, stops:
 
 /** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop. */
 export const isMachineWrittenStopReason = (reason: string | undefined): boolean =>
-  (isMachineStopReason(reason) || isStaleCapOnlyStopReason(reason)) && (isPreservedMachineLocalStopReason(reason) || !hasTypedText(reason));
+  (isMachineStopReason(reason) || isStaleCapOnlyStopReason(reason)) && !hasTypedText(reason);
 
 export function isStaleCapOnlyStopReason(reason: string | undefined): boolean {
   if (!reason) return false;

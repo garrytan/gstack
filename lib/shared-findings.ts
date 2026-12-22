@@ -27,7 +27,7 @@ export function withFindingMarkers(cwd: string, env: Env, body: string, o: { hea
   for (const f of open) {
     if (shown.some(m => m.run === f.finding)) { wanted.add(f.finding); continue; }
     const had = known.findLast(r => r.finding === f.finding && r.commit === f.commit);
-    const id = had?.id ?? `finding-${randomBytes(6).toString('hex')}`, at = had?.timestamp ?? new Date().toISOString();
+    const id = had?.id ?? `finding-${[...randomBytes(12)].map(b => 'abcdefghijklmnop'[b & 15]).join('')}`, at = had?.timestamp ?? new Date().toISOString();
     if (!had) {
       const row: SharedFindingRow = { skill: SHARED_FINDING, id, finding: f.finding, commit: f.commit, timestamp: at };
       fs.appendFileSync(review_log, `${JSON.stringify({ ...row, ...stampToolProvenance(env) })}\n`, { mode: 0o600 });
@@ -46,12 +46,12 @@ export function withFindingMarkers(cwd: string, env: Env, body: string, o: { hea
 /** Whether this machine has a finding to show, or one whose marker it may take down, so a branch with neither never asks GitHub. */
 export function hasFindingsToShare(cwd: string, env: Env = process.env): boolean {
   const s = readBranchRoundSummary(cwd, env);
-  return !!s && (logsOf(s).some(f => fs.existsSync(f) && /"finding-[0-9a-f]{12}"/.test(fs.readFileSync(f, 'utf8'))) || unprovenFindingsAt(cwd, env, s, { head: s.revision.head }).length > 0);
+  return !!s && (logsOf(s).some(f => fs.existsSync(f) && /"finding-[a-p]{12}"/.test(fs.readFileSync(f, 'utf8'))) || unprovenFindingsAt(cwd, env, s, { head: s.revision.head }).length > 0);
 }
 
 /** The text of the open pull request that shows `finding`, for a command that names a finding another machine logged. */
 export function bodyShowing(cwd: string, env: Env, finding: string): string | undefined {
-  if (!/^finding-[0-9a-f]{12}$/.test(finding)) return;
+  if (!/^finding-[a-p]{12}$/.test(finding)) return;
   const branch = String(spawnSync('git', ['branch', '--show-current'], { cwd, encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim();
   const r = ghSpawnSync(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'body'], { cwd, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env: env as NodeJS.ProcessEnv });
   try { return (JSON.parse(String(r.stdout ?? '')) as Array<{ body?: string }>).map(p => p.body ?? '').find(b => shownFindings(b, env).some(m => m.run === finding)); } catch { return; }

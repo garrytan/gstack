@@ -1,0 +1,2 @@
+### Fixed
+- A rejected `ship_hold` approval now stops every machine, not only the one it was recorded on. gstack puts a marker with the time and an id in the open pull request, never the owner's words, and takes it out when the owner approves on the machine that recorded the rejection. If GitHub can't be reached, the answer is still saved and `gstack-approvals add` warns that other machines can't see it yet.

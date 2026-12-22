@@ -35,7 +35,7 @@ import { claimsOpenCritical, findingClosureAt, findingKey, loggedAs, loggedFindi
 import { keptPassFiles } from './kept-pass-files';
 import { isVoiceSkill, reachedReaders, reviewEventsOf, unfinishedReviewAt, unfinishedReviewReason, type ReviewEvent } from './unfinished-review';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
-import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
+import { bodyWithoutLiftedHolds, holdId, liftedHolds, liftHint, REJECTION_RUN, rejectionHoldId, withoutLiftedHold, type LiftedHolds } from './owner-hold-lift';
 import { isTypedStop } from './review-stop-policy';
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
@@ -1483,7 +1483,7 @@ function readValidatedApprovalHoldRows(
 
 type HoldRows = { rows: ReturnType<typeof readRecord>['rows'][number][] } | { refused: RejectedShipHold[] };
 
-function readShipHoldRows(cwd: string, env: Env, effectiveBranch: string): HoldRows {
+export function readShipHoldRows(cwd: string, env: Env, effectiveBranch: string): HoldRows {
   const stateRoot = resolveStateRoot(env);
   const slug = resolveSlug(cwd, env);
   const predBound = inspectBoundContinuityOutsideRepo(env, slug, effectiveBranch);
@@ -1571,7 +1571,7 @@ function liveBranchRoundLedger(cwd: string, env: Env, file: string, branch: stri
 
 /** A typed hold read from a pull request, kept in this machine's ledger as itself, so an approval can still name it. */
 function saveHolds(ledger: BranchRoundLedger, holds: readonly ReceiptRun[] = []): boolean {
-  const fresh = holds.filter(h => !ledger.stops.some(s => isTypedStop(s) && holdId(s) === holdId(h)));
+  const fresh = holds.filter(h => h.run !== REJECTION_RUN && !ledger.stops.some(s => isTypedStop(s) && holdId(s) === holdId(h)));
   for (const h of fresh) ledger.stops.push({
     at: h.at!, ...(h.run ? { run: h.run } : {}), head: h.head.toLowerCase(), tree: (h.tree ?? '').toLowerCase(), rounds: 0, cap: BRANCH_ROUND_CAP, reason: h.reason ?? 'PR_ROUND_CAP',
     unresolved_blockers: [], evidence_paths: [], source: 'stop', explicit_human_stop: true, ...(h.tool_channel ? { tool_channel: h.tool_channel } : {}), ...(h.lab_name ? { lab_name: h.lab_name } : {}), ...(h.tool_sha ? { tool_sha: h.tool_sha } : {}),
@@ -2176,7 +2176,7 @@ export function readBranchRoundSummary(
     ? { valid: true, reason: taskContinuity!.reason, head: evidenceRev.head, tree: evidenceRev.tree, wtree: evidenceRev.wtree, dirty: evidenceRev.dirty, reviewed_head: taskContinuity!.predecessor_head, reviewed_tree: taskContinuity!.predecessor_tree, round_count: effRounds, matching_round: effRounds, preserved_paths: effPreserved, invalidated_by_tree_change: false }
     : baseEvidence;
   const stops = carried?.stops?.length ? [...carried.stops.filter(cs => !ledger.stops.some(ls => ls.at === cs.at && ls.head === cs.head && ls.tree === cs.tree && ls.source === cs.source && ls.reason === cs.reason)), ...ledger.stops] : ledger.stops;
-  const holdHint = liftHint([...stops.filter(s => isAuthoritativeForChannel(s, env)), ...bodyRuns.filter(r => r.mark === 'stop')], rev.branch);
+  const holdHint = liftHint([...stops.filter(s => isAuthoritativeForChannel(s, env)), ...bodyRuns.filter(r => r.mark === 'stop' && !rejected_ship_holds.some(h => rejectionHoldId(h.id) === holdId(r)))], rev.branch);
   const summary: BranchRoundSummary = {
     branch: rev.branch, slug: rev.slug, file: loc.file, review_log: loc.reviewLog, revision: rev,
     cap: BRANCH_ROUND_CAP, rounds: effRounds, full: effFull, scoped: effScoped, runs: runIds.size || (effRecords.some(r => isAuthoritativeForChannel(r, env)) ? 1 : 0),

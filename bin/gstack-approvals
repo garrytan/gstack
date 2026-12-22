@@ -29,7 +29,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EXIT, exitTableHelp } from '../lib/headless-artifacts';
 import { appendRows, branchExists, buildRow, importAutoplan, locate, readRecord, renderMode, renderRecord, repoVisibility, syncRecord, type RecordError, type StoreLocation } from '../lib/approval-record';
-import { isAuthoritativeForChannel } from '../lib/lab-provenance';
+import { isAuthoritativeForChannel, isLabSession } from '../lib/lab-provenance';
+import { isShippingHoldScope } from '../lib/review-stop-policy';
+import { BIN_DIR, runScriptSync } from '../lib/script-invocation';
 import { acceptedBy, isGstackActor, isRedTeamOnlyFinding, openShipRun, OWNER_REF, OWNER_REF_SHAPE, repoRuledNotes, RULED_NOTE_SCOPE, ruledNoteRow, ruledNoteSource, ruledNotes, ruledNoteText } from '../lib/ruled-notes';
 import { resultLine } from '../lib/result-codes';
 import { parsePlanLine, publicPlanLine, resolvePlan } from '../lib/plan-record';
@@ -118,6 +120,14 @@ function fail(cmd: string, e: RecordError): number {
   if (e.code === 'APPROVAL_RECORD_INVALID' || e.code === 'APPROVAL_RULING_RUN_OPEN') return EXIT.usage;
   if (e.code === 'APPROVAL_RECORD_WRITE_FAILED' || e.code === 'APPROVAL_RECORD_UNAVAILABLE' || e.code === 'ARTIFACT_MALFORMED_JSONL') return EXIT.fail;
   return EXIT.refused;
+}
+
+/** A rejected ship_hold, or the approval that clears it, reaches the other machines through the pull request. The answer is saved either way, so a failure is printed and never fails the command. */
+function showRejectedHold(branch: string, row: { scope: string; outcome: string }): void {
+  if (!isShippingHoldScope(row.scope) || !/^(?:rejected|approved)$/.test(row.outcome) || isLabSession(process.env)) return;
+  const r = runScriptSync(path.join(BIN_DIR, 'gstack-ship-receipt'), ['hold', '--branch', branch], { cwd: process.cwd(), encoding: 'utf8', timeout: 180_000 });
+  const said = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  process.stderr.write(r.status === 0 || said.includes('HOLD_NOT_') ? said : `${said}HOLD_NOT_SHARED: other machines may not see this answer (gstack-ship-receipt hold did not finish). fix: gstack-ship-receipt hold --pr <n>\n`);
 }
 
 /** `import --stack`: every branch checked first, then the same rows (ids are branch-independent) written to each branch's record. */
@@ -247,6 +257,7 @@ function main(argv: string[]): number {
     if (json) process.stdout.write(JSON.stringify({ added: res.added.map(r => r.id), skipped: res.skipped, file: loc.file, mirror: loc.mirror ?? null }) + '\n');
     else if (cmd !== 'import') process.stdout.write(`APPROVAL_RECORDED: ${res.ids[0]}${res.skipped ? ' (already present)' : ''} ${recorded(loc)}\n`);
     else process.stdout.write(`APPROVAL_IMPORTED: n=${res.added.length} skipped=${res.skipped} ${recorded(loc)}\n`);
+    if (cmd === 'add') showRejectedHold(loc.branch, rows[0]!);
     if (res.mirrorError) return fail(cmd, res.mirrorError);
     return EXIT.ok;
   }

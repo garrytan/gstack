@@ -4,18 +4,33 @@
  */
 import { createHash } from 'node:crypto';
 import { isGstackActor } from './ruled-notes';
-import { isPermanentStopLock, isTypedStop, type ApprovalHoldRowLike } from './review-stop-policy';
+import { activeRejectedShipHolds, isPermanentStopLock, isShippingHoldScope, isTypedStop, type ApprovalHoldRowLike } from './review-stop-policy';
 import { RUNS_RE } from './ship-receipt';
 
 type StopLike = { run?: string; head?: string; at?: string; mark?: string; source?: string; reason?: string; explicit_human_stop?: true };
 export type LiftedHolds = ReadonlyMap<string, number>;
 
-export const MARKER_RE = /^Owner hold, set \S+\. See the machine that set it \((hold-[0-9a-f]{12})\)$/;
-const SCOPE_RE = /^ship_hold[ :]+(hold-[0-9a-f]{12})$/i;
+export const MARKER_RE = /^Owner hold, set \S+\. See the machine that set it \((hold-[0-9a-p]{12})\)$/;
+const SCOPE_RE = /^ship_hold[ :]+(hold-[0-9a-p]{12})$/i;
+
+/** Letters for digits: a mostly numeric id reads as a phone number, and the approval naming it would be refused. */
+const inLetters = (id: string): string => id.toLowerCase().replace(/\d/g, d => 'ghijklmnop'[Number(d)]!);
+const idOf = (seed: string): string => inLetters(`hold-${createHash('sha256').update(seed).digest('hex').slice(0, 12)}`);
 
 /** The same on every machine: the local stop and its marker share the run, commit and time, and a copied marker names the hold it came from. */
-export const holdId = (h: StopLike): string => MARKER_RE.exec(h.reason ?? '')?.[1]
-  ?? `hold-${createHash('sha256').update([h.run ?? '', (h.head ?? '').toLowerCase(), h.at ?? ''].join('\n')).digest('hex').slice(0, 12)}`;
+export const holdId = (h: StopLike): string => inLetters(MARKER_RE.exec(h.reason ?? '')?.[1] ?? '')
+  || idOf([h.run ?? '', (h.head ?? '').toLowerCase(), h.at ?? ''].join('\n'));
+
+/** The run a rejected `ship_hold` approval's marker names. Its record is the approval, so other machines read the marker and never save it. */
+export const REJECTION_RUN = 'owner-rejection';
+export const rejectionHoldId = (approvalId: string): string => idOf(approvalId);
+
+/** This machine's rejected `ship_hold` approvals: the ones that still hold, and the ids of those the owner has since approved. */
+export function shipHoldRejections(rows: readonly ApprovalHoldRowLike[]) {
+  const active = activeRejectedShipHolds(rows, by => !isGstackActor(by));
+  const cleared = rows.filter(r => r.outcome === 'rejected' && isShippingHoldScope(r.scope ?? '') && !active.some(a => a.id === r.id)).map(r => rejectionHoldId(r.id));
+  return { active, cleared };
+}
 
 const typed = (s: StopLike): boolean => isTypedStop({ ...s, source: s.source ?? s.mark });
 
@@ -23,13 +38,14 @@ const typed = (s: StopLike): boolean => isTypedStop({ ...s, source: s.source ?? 
 export function liftedHolds(rows: readonly ApprovalHoldRowLike[]): LiftedHolds {
   const lifted = new Map<string, number>(), refused = new Map<string, number>();
   for (const row of rows) {
-    const id = SCOPE_RE.exec((row.scope ?? '').trim())?.[1]?.toLowerCase(), at = Date.parse(row.recorded_at ?? '');
+    const id = inLetters(SCOPE_RE.exec((row.scope ?? '').trim())?.[1] ?? ''), at = Date.parse(row.recorded_at ?? '');
     if (!id) continue;
     if (row.outcome === 'rejected') { refused.set(id, Math.max(refused.get(id) ?? 0, Number.isFinite(at) ? at : Infinity)); continue; }
     if (row.outcome !== 'approved' || !Number.isFinite(at) || !row.by?.trim() || isGstackActor(row.by.trim()) || !row.words?.trim() || row.words_by || /^autoplan:/i.test((row.source ?? '').trim())) continue;
     lifted.set(id, Math.max(lifted.get(id) ?? 0, at));
   }
   for (const [id, at] of refused) if (at >= (lifted.get(id) ?? 0)) lifted.delete(id);
+  for (const id of shipHoldRejections(rows).cleared) lifted.set(id, Infinity);
   return lifted;
 }
 

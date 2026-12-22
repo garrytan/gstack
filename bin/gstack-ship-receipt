@@ -44,7 +44,7 @@ import { resolveReviewCapMode } from '../lib/review-convergence-bridge';
 import { fromRecordedRefusal, isAttemptScopedStopReason, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isMachineWrittenStopReason, isPermanentConvergenceStop, isPreservedMachineLocalStopReason, isReversibleTwoRoundCapReason, isTransientOrReversibleStop, isTransientRefusalReason, sanitizeStopReason, isTypedStop } from '../lib/review-convergence-types';
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from '../lib/review-convergence-voices';
 import { countRunLocalVoicesForWrite, findingId, isSupersededCapRefusal, partitionBranchRecordsForStop, priorLocalRecordsForWrite, resolvePriorMarkNeeds, stopRunUpperBoundMs } from '../lib/branch-review-starts';
-import { holdId, holdsNotIn, typedHolds, withHoldMarkers, holdMarkerReason } from '../lib/owner-hold';
+import { holdId, holdMarkerReason, holdsNotIn, rejectedHolds, typedHolds, withHoldMarkers, withoutHoldMarkers } from '../lib/owner-hold';
 import { hasFindingsToShare, withFindingMarkers } from '../lib/shared-findings';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -149,9 +149,11 @@ const HELP = `gstack-ship-receipt — the \`\`\`gstack-ship-receipt\`\`\` block 
                                       (crew/docs/troubleshooting.md#stop-unbound)
                                       A hold you type in --reason without --pr goes into the branch's open PR as a time and an id, never its text
                                       (HOLD_SHARED:); when that fails, other machines cannot see the hold and stop exits 1
-  hold [--pr <n>] [--repo <r>]        put the holds typed on this machine, and a marker for each blocking finding open on it, into the
-                                      branch's open PR the same way, and take down the marker of a finding closed here (FINDING_SHARED:,
-                                      FINDING_CLOSED_ON_PR:); write, gstack-ship-queue ready and gstack-review-log do this
+  hold [--pr <n>] [--repo <r>] [--branch <b>]
+                                      put the holds on this machine, typed or a rejected ship_hold approval, and a marker for each blocking
+                                      finding open on it, into the branch's open PR the same way, and take out a rejection the owner has
+                                      since approved and the marker of a finding closed here (FINDING_SHARED:, FINDING_CLOSED_ON_PR:); write,
+                                      gstack-ship-queue ready and gstack-review-log do this, and gstack-approvals add for a rejection
   abandoned --pr <n> | --body <file> --run <id> --by <who> --reason <one line>
                                       gstack-ship-run abandon's PR-body half: a mark:abandoned entry in the runs block (RUN_ABANDON_MARK:)
   docs-caps [--base <ref>]            /ship Step 14.5: one DOCS_CAP: <path> <bytes>/<max> ok|over line per docs.caps entry of the
@@ -1863,7 +1865,7 @@ const runsBlockLeaks = (body: string) => publicReceiptLeaks({ [RUNS_FENCE]: rece
  * open, since a merged or closed PR's body is a record (GST-4105).
  */
 function prOffBranch(rest: string[], pr: string): string | null {
-  const branch = git(['branch', '--show-current']), repo = flag(rest, '--repo');
+  const branch = flag(rest, '--branch') || git(['branch', '--show-current']), repo = flag(rest, '--repo');
   if (!branch) return `this checkout has no branch, so PR #${pr} cannot be matched to it`;
   const remote = git(['config', '--get', `branch.${branch}.pushRemote`]) || git(['config', '--get', 'remote.pushDefault']) || 'origin';
   const pushTo = /([^/:]+)\/([^/]+?)(?:\.git)?\/*$/.exec(git(['config', '--get', `remote.${remote}.pushurl`]) || git(['config', '--get', `remote.${remote}.url`]) || '');
@@ -1878,36 +1880,40 @@ function prOffBranch(rest: string[], pr: string): string | null {
   return v.state === 'OPEN' ? null : `PR #${pr} is ${typeof v.state === 'string' ? v.state.toLowerCase() : 'in a state gh pr view did not name'}, not open`;
 }
 
-/** Puts this machine's typed holds and open blocking findings into the branch's open PRs, without their text, and takes a closed finding's marker down. False when a PR may be missing one. */
+/** Puts this machine's holds, typed or a rejected ship_hold approval, and its open blocking findings into the branch's open PRs, without their text, and takes out what has since been approved or closed. False when a PR may be out of date. */
 function shareWithPr(repoRoot: string, rest: string[]): boolean {
-  const holds = typedHolds(repoRoot), findings = hasFindingsToShare(repoRoot);
-  if (!holds.length && !findings) return true;
+  const current = git(['branch', '--show-current'], repoRoot), branch = flag(rest, '--branch') || current;
+  const [head, tree] = (branch && git(['rev-parse', `${branch}^{commit}`, `${branch}^{tree}`], repoRoot) || git(['rev-parse', 'HEAD', 'HEAD^{tree}'], repoRoot) || '').split('\n') as [string, string];
+  const rejected = branch ? rejectedHolds(repoRoot, branch, { head, tree }) : { holds: [], cleared: [], unreadable: undefined };
+  const holds = [...typedHolds(repoRoot, process.env, branch || undefined), ...rejected.holds];
+  const findings = branch === current && hasFindingsToShare(repoRoot), holding = holds.length > 0 || rejected.unreadable !== undefined;
+  if (!holding && !rejected.cleared.length && !findings) return true;
   const repo = flag(rest, '--repo') ? ['--repo', flag(rest, '--repo')!] : [], named = flag(rest, '--pr');
   const unseen = (why: string) => {
-    if (holds.length) process.stderr.write(`HOLD_NOT_SHARED: other machines cannot see the owner hold on this branch (${why}); until they can, one of them may land it. fix: gstack-ship-receipt hold --pr <n>\n`);
+    if (holding) process.stderr.write(`HOLD_NOT_SHARED: other machines cannot see the owner hold on this branch (${why}); until they can, one of them may land it. fix: gstack-ship-receipt hold --pr <n>\n`);
+    else if (rejected.cleared.length) process.stderr.write(`HOLD_NOT_CLEARED: other machines may still see an owner hold the owner has approved (${why}); until it is gone they refuse to land. fix: gstack-ship-receipt hold --pr <n>\n`);
     if (findings) process.stderr.write(`FINDING_NOT_SHARED: other machines cannot see which blocking findings are open here (${why}); until they can, one of them may land this branch. fix: gstack-ship-receipt hold --pr <n>\n`);
     return false;
   };
   let prs = named ? [named] : [];
-  if (!named) {
-    const branch = git(['branch', '--show-current'], repoRoot);
+  if (!named && git(['remote'], repoRoot)) {
     if (!branch) return unseen('this checkout has no branch');
     const r = gh(['pr', 'list', '--head', branch, '--state', 'open', ...repo, '--json', 'number,isCrossRepository']);
     let found: Array<{ number?: unknown }> | undefined;
     try { found = r.ok ? JSON.parse(r.out) : undefined; } catch { found = undefined; }
-    if (!Array.isArray(found) && !holds.length && detectGitHost(repoRoot).host !== 'github') return true;
+    if (!Array.isArray(found) && !holding && !rejected.cleared.length && detectGitHost(repoRoot).host !== 'github') return true;
     if (!Array.isArray(found)) return unseen(`gh pr list failed: ${r.err.split('\n')[0] || 'no JSON'}`);
     prs = found.map(p => String(p.number));
   }
-  let shared = true, onBranch = 0;
+  let shared = !rejected.unreadable || unseen(`the approval record cannot be read: ${rejected.unreadable}`), onBranch = 0;
   for (const pr of prs) {
-    const off = prOffBranch(repo, pr);
+    const off = prOffBranch([...repo, ...(branch ? ['--branch', branch] : [])], pr);
     if (off) { if (named || !/^PR #\d+'s head (?:is on|branch is) /.test(off)) shared = unseen(off); continue; }
     onBranch += 1;
     const read = readBody(['--pr', pr, ...repo]);
     if (!read.ok) { shared = unseen(read.why); continue; }
-    const missing = holdsNotIn(read.body, holds);
-    let next = withHoldMarkers(read.body, missing);
+    const cleared = withoutHoldMarkers(read.body, rejected.cleared), missing = holdsNotIn(cleared, holds);
+    let next = withHoldMarkers(cleared, missing);
     if (holdsNotIn(next, missing).length) { shared = unseen(`PR #${pr}'s text has no place for the marker that every machine reads`); continue; }
     const live = gh(['pr', 'view', pr, ...repo, '--json', 'headRefOid']);
     let oid = '';
@@ -1920,6 +1926,7 @@ function shareWithPr(repoRoot: string, rest: string[]): boolean {
     const err = postBody(repo, pr, next, { stderrHandoff: true });
     if (err) { shared = unseen(err); continue; }
     const later = hostPublishes() ? '; other machines cannot see it until the HOST_PUBLISH: edit above is made' : '';
+    if (cleared !== read.body) process.stderr.write(`HOLD_CLEARED: PR #${pr} no longer shows the hold the owner approved${later}\n`);
     if (missing.length) process.stderr.write(`HOLD_SHARED: PR #${pr} shows owner hold ${missing.map(holdId).join(', ')} without its text${later}\n`);
     if (marks.added.length) process.stderr.write(`FINDING_SHARED: PR #${pr} shows ${marks.added.join(', ')} without what it says, so no machine lands it while that finding is open${later}\n`);
     if (marks.removed.length) process.stderr.write(`FINDING_CLOSED_ON_PR: PR #${pr} no longer shows ${marks.removed.join(', ')}, which is closed here${later}\n`);
