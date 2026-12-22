@@ -1006,7 +1006,7 @@ function passStep(cmd: string): number {
       process.stderr.write(`gstack-review-dispatch stage: ${stageGate.reason ?? 'PR_ROUND_CAP'}\n`);
       return EXIT.refused;
     }
-    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned');
+    const pending = m.readers.filter(r => r.stage === stage && r.state === 'planned' && !isRetiredRole(r.role));
     const moved = slicesMoved(pending);
     if (moved) throw new BriefError(`${moved}'s files changed since pass ${m.pass} planned its slices, so its slices no longer cover that reader's diff exactly; start a fresh pass under a new --pass and --out, which plans them again`);
     const over = ceiling('gstack-review-dispatch stage', m.base, m.out, pending, m.diff_base, (m.review_exclude as PlanExclude) ?? null);

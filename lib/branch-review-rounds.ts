@@ -492,7 +492,7 @@ function inspectDispatchRound(r: BranchReviewRound): { state: DispatchState; jud
     try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch { manifest = null; }
   }
   if (!manifest?.readers) return { state: 'in_progress' };
-  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices' && (x.state === 'collected' || !isRetiredRole(x.role)));
+  const active = manifest.readers.filter(x => !x.quarantined && x.stage !== 'voices' && (!isRetiredRole(x.role) || !['planned', 'rendered', 'failed'].includes(x.state ?? '')));
   if (active.some(x => x.state === 'failed')) return { state: 'incomplete_retryable' };
   if (manifest.sweeps && Object.values(manifest.sweeps).some(s => (s.attempt ?? 0) > 1 && s.end?.verdict === 'violation')) {
     return { state: 'incomplete_retryable' };

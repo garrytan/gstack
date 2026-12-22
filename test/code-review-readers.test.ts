@@ -2,6 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isRetiredReader } from '../lib/code-reviewers';
+import { verifyUnfetchedReceiptDepth } from '../lib/merge-queue/provider-helpers';
+import { evaluateReviewStages } from '../lib/review-stages';
 import { CHECK_IDS } from '../lib/pregate';
 import { promptHash } from '../lib/review-brief-check';
 import { planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
@@ -278,6 +281,59 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect(await runPass(h, { base: 'main', out, pass: 'p1', stage: 'voices' })).toContain('NEXT: judge the voices');
       expect(h.creates.map(c => c.title)).toEqual(['ship p1 red-team', 'ship p1 outside-voice']);
     }, 180_000);
+    test('does not ship over a removed reader that was sent and never read, until its answer is collected or it is recorded as stopped', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      const who = (ledger: string) => ['--ledger', ledger, '--role', 'specialist-batched'];
+      const p = f.review(1, { also: olderSet });
+      const m = json(p.manifest), r = m.readers.find((x: { role: string }) => x.role === 'specialist-batched');
+      f.ok('review-dispatch', 'sent', ...who(p.ledger), '--sent', r.file);
+      Object.assign(r, { state: 'created', path: '9' });
+      fs.writeFileSync(p.manifest, JSON.stringify(m));
+      const unread = f.ship();
+      expect(unread.step).toBe('summary');
+      expect(unread.err).toContain('reader=specialist-batched');
+      expect(unread.err).toContain('nobody has read its answer');
+      expect(f.call('review-dispatch', 'verify', '--ledger', p.ledger).status).not.toBe(0);
+      f.ok('review-dispatch', 'cancel', ...who(p.ledger), '--reason', 'stopped before it answered');
+      expect(f.ship()).toEqual({ step: 'landed', err: '' });
+    }, 120_000);
+    test('an unread answer still counts after a newer review, and a saved one brings its critical in', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      const p = f.review(1, { also: olderSet }), m = json(p.manifest), r = m.readers.find((x: { role: string }) => x.role === 'specialist-batched');
+      const who = ['--ledger', p.ledger, '--role', 'specialist-batched'], tree = `${f.git('rev-parse', 'HEAD^{tree}')} ${f.work}`, saved = path.join(p.dir, 'out', 'specialist-batched.txt');
+      f.ok('review-dispatch', 'sent', ...who, '--sent', r.file);
+      f.commit('other.ts', 'export const other = 1;\n');
+      f.review(2, { plan: ['--fixed-below'] });
+      expect(f.ship().err).toContain('nobody has read its answer');
+      fs.mkdirSync(path.dirname(saved), { recursive: true });
+      fs.writeFileSync(saved, `REVIEWED_TREE: ${tree}\nREVIEW_VERDICT: blocking=1\n\n[CRITICAL] [F-1] worker.ts:1 — Loses every row\nBlocks: yes\n`);
+      f.ok('review-dispatch', 'collect', ...who, '--output', saved, '--merged', path.join(p.dir, 'merged.jsonl'), '--manifest', p.manifest);
+      const s = f.ship();
+      expect(s.step).not.toBe('landed');
+      expect(s.err).toContain('specialist-batched#1');
+    }, 120_000);
+    test('the red team answers an earlier finding in one read that is not a review round', () => {
+      const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
+      f.review(1, { says: { 'outside-voice': [{ line: 1, text: 'Loses every row' }] } });
+      f.commit('worker.ts', 'export const size = 2;\n');
+      f.review(2, { plan: ['--fixed-blocking'] });
+      const next = f.plan('--pass', '2', '--last', 'full', '--adversarial-ran');
+      expect([next.next.step, f.roles(next)]).toEqual(['targeted', ['red-team']]);
+      expect(f.review(3, { closes: { 'red-team': 'worker.ts:1:data' }, unlogged: true }).planned).toEqual(['red-team']);
+    }, 180_000);
+    test('a voices pass on its own still finishes with the outside voice alone', () => {
+      const f = fixture({ 'bin/gstack-thing': big(20) }), out = path.join(f.run, 'p1-voices'), manifest = path.join(out, 'pass-manifest.json'), ledger = path.join(out, 'review-ledger.jsonl');
+      f.ok('review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p1', '--voices', '--', '--gate-tagged', '1', '--pass', '1', '--last', 'full');
+      const m = json(manifest);
+      fs.writeFileSync(manifest, JSON.stringify({ ...m, readers: [...m.readers, { ...m.readers[0], reader: 'adversarial-native', role: 'adversarial-native', state: 'planned' }] }));
+      const stages = evaluateReviewStages({ ledger, workdir: f.work })!;
+      expect(stages.incomplete.map(s => s.reader)).toEqual(['outside-voice']);
+    }, 60_000);
+    test('its receipt needs no targeted reader in the merge queue, and a second try of a removed reader is a removed reader', () => {
+      const h = 'a'.repeat(40);
+      expect(verifyUnfetchedReceiptDepth({ head: h, gstack_version: '1.110.0.0', review_depth: { depth: 'full', class: 'gate', runtime_lines: 42, risk: ['auth'], detected: ['auth'], reasons: ['gate-class', 'risk:auth'], gate_scan: { head: h, tagged: 1 } } } as never, h, null)).toEqual([]);
+      expect(['adversarial-native@2', 'specialist/security#1/2', 'targeted', 'red-team@2', 'outside-voice'].map(x => isRetiredReader(x))).toEqual([true, true, true, false, false]);
+    });
     for (const missing of BOTH) test(`still needs the ${missing}`, () => {
       const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
       f.review(1, { also: olderSet, skip: [missing] });

@@ -16,6 +16,7 @@
  * slice's own list; verifySlices recomputes all of it at the reviewed tree and refuses a missing, uncollected, overlapping,
  * dropping or oversized slice. A sliced reader stays one reviewer: one plan entry, one review-log row, one R51 round.
  */
+import { isRetiredReader } from './code-reviewers';
 import { createHash } from 'node:crypto';
 import { spawnSync } from './spawn-sync';
 import { KEEP_ARG_MAX_BYTES, REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_TIMEOUT_MS, argChunks, parseTail, readSelection, type DiffUnit, type SliceNote } from './review-exclude';
@@ -207,6 +208,8 @@ export function verifySlices(events: readonly LedgerEvent[], rows: readonly Veri
     const row = (status: string, detail: string) => out.push({ kind: 'SLICE', reader: of, status, detail: `slices=${s.total} ${detail}` });
     const members = sliceMembers(renders, newest);
     const missing = members.flatMap((e, n) => (e ? [] : [`${n + 1}/${s.total}`]));
+    const collected = members.filter(e => e && rows.some(r => r.kind === 'BRIEF' && r.reader === String(e.reader) && r.status === 'MATCH')).length;
+    if (isRetiredReader(of) && collected < s.total) continue;
     if (missing.length) { row('MISSING', `missing=${missing.join(',')}`); continue; }
     const plans = new Set(members.map(e => JSON.stringify([sliceOf(e!)!.kept_sha256, sliceOf(e!)!.diff_base, e!.tree, e!.workdir])));
     if (plans.size > 1) { row('MIXED', 'the slices were rendered from different plans or trees'); continue; }
