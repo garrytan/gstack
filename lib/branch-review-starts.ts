@@ -1121,7 +1121,7 @@ function manifestLogStartTokens(manifestFile?: string): string[] {
 }
 
 /** The pass a start belongs to, the last one recorded before it on its commit, lost its run folder: nothing can still be running there. */
-function runFolderGone(passes: readonly RecordedPass[], head: string | undefined, startedAt: string | undefined): boolean {
+function runFolderGone(passes: readonly StartedPass[], head: string | undefined, startedAt: string | undefined): boolean {
   const at = Date.parse(startedAt ?? '');
   const own = passes.filter(p => p.out && p.head.toLowerCase() === head && Date.parse(p.started_at) <= at)
     .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at)).at(-1);
@@ -1129,13 +1129,13 @@ function runFolderGone(passes: readonly RecordedPass[], head: string | undefined
   try { fs.lstatSync(own.out); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT'; }
 }
 
-export interface RecordedPass { out?: string; head: string; started_at: string }
+export interface StartedPass { out?: string; head: string; started_at: string }
 
 export function readUnconsumedStarts(
   cwd: string,
   env: Env,
   rev: { branch: string; slug: string; head?: string; tree?: string; wtree?: string; dirty?: boolean },
-  passes: readonly RecordedPass[],
+  passes: readonly StartedPass[],
   opts?: {
     isStaleZeroReaderStart?: (start: { token: string; skill: string; head: string; tree: string; wtree: string; started_at: string }) => boolean;
   },
