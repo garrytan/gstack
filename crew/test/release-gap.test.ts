@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
+import { benchmarkGate, type BenchmarkStatus } from '../lib/release-benchmark';
 import { cutRelease, planDaily, planRelease, type Gh, type Git, type PlanResult } from '../scripts/release-cut';
 import { ciRest, ciShimCases } from '../../test/helpers/ci-attempts-fixture';
 
@@ -53,11 +54,12 @@ function world(start = TUESDAY) {
     return commit('release ' + version, { VERSION: version + '\n', 'CHANGELOG.md': '# Changelog\n\n' + log, 'changelog.d/fix.md': null });
   };
   const published = new Map<string, number>();
-  const broken = { create: false, view: '' };
+  /** view fails every read of that release; tagRead only the one that asks whether it exists. */
+  const broken = { create: false, view: '', tagRead: '' };
   const gh: Gh = (args) => {
     const rest = ciRest(args, { check_runs: GREEN });
     if (rest) return rest;
-    if (args[1] === 'view' && args[2] === broken.view) return { status: 1, stdout: '', stderr: 'HTTP 503' };
+    if (args[1] === 'view' && (args[2] === broken.view || (args[2] === broken.tagRead && args.includes('tagName')))) return { status: 1, stdout: '', stderr: 'HTTP 503' };
     const at = published.get(args[2]!);
     if (args[0] === 'release' && args[1] === 'view' && at !== undefined) return { status: 0, stdout: JSON.stringify({ publishedAt: new Date(at).toISOString(), tagName: args[2] }), stderr: '' };
     if (args[0] === 'release' && args[1] === 'create' && !broken.create) { published.set(args[2]!, clock.now); return { status: 0, stdout: '', stderr: '' }; }
@@ -90,7 +92,7 @@ function world(start = TUESDAY) {
   const base = land();
   run({});
   if (stable() !== base) throw new Error('v1.0.0 was not released');
-  return { root, origin, work, clock, land, run, stable, published, broken, must, commit, base, git, noStable, runbook };
+  return { root, origin, work, clock, land, run, stable, published, broken, must, commit, base, git, gh, noStable, runbook };
 }
 
 const gaps = (published: Map<string, number>) => { const at = [...published.values()].sort((a, b) => a - b); return at.slice(1).map((t, i) => t - at[i]!); };
@@ -191,6 +193,9 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     w.broken.view = 'v1.0.1';
     for (const kind of [SCHEDULE, { ref: fix }]) expect(w.run(kind).why).toStartWith('FLOOR_UNKNOWN: cannot read the release for v1.0.1');
     w.broken.view = '';
+    w.broken.tagRead = 'v1.0.1';
+    expect(w.run({ ref: bad }).why).toStartWith('FLOOR_UNKNOWN: cannot read the release for v1.0.1 (HTTP 503), so this could release a withdrawn version again');
+    w.broken.tagRead = '';
     for (let n = 0; n < 25; n++) w.must('tag', 'v9.9.' + n, fix);
     w.clock.now = released + GAP - M;
     expect(w.run(SCHEDULE).why).toContain('stable was rolled back from v1.0.1, released');
@@ -227,9 +232,9 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
   }, 60_000);
 
   // Value: protects=an ordinary cut that stopped after its tag being finished by the next day's run, which has no trigger of its own that day; fails_when=that run does nothing, releases
-  // the newer commit and leaves a public tag with no release, a dead tag stays first past two days, or a tag on a merged side branch moves stable off main; why_new=the retry was only tested
+  // the newer commit and leaves a public tag with no release, passes a HOLD, a dead or a security tag stays first, or a tag on a merged side branch or made by hand starts a cut; why_new=the retry was only tested
   // minutes later with an important change waiting; seam=a refused stable push and the clock
-  test('the next daily run finishes a tagged cut on a day with no trigger; after two days, or on a side branch, the tag is passed over', () => {
+  test('the next daily run finishes a tagged cut on a day with no trigger, under its HOLD; an old, security, hand-made or side-branch tag is passed over', () => {
     for (const [wait, cut] of [[19 * H, 'v1.0.1'], [47 * H, 'v1.0.1'], [48 * H, 'v1.0.2']] as const) {
       const w = world();
       w.land(null);
@@ -237,9 +242,32 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
       expect(w.run({}, { git: w.noStable }).why).toContain('STABLE: push failed');
       w.land();
       w.clock.now += wait;
+      if (wait === 19 * H) {
+        const { decision, important } = planDaily({ repo: 'o/r', git: w.git, gh: w.gh, now: () => w.clock.now, scheduled: true });
+        const hold = { state: 'hold', record: { tag: 'weekly-2026-w51', candidate: { sha: 'f'.repeat(40) } } } as BenchmarkStatus;
+        expect(benchmarkGate(hold, { trigger: decision!.trigger, important, exception: null, waiver: null }).action).toBe('wait');
+      }
       const next = w.run(SCHEDULE);
       expect(next.cut, next.why).toBe(cut);
     }
+    // The started commit may be older than the week of commits a run looks through.
+    const old = world();
+    old.land(null);
+    old.clock.now = TUESDAY + 6.5 * 24 * H;
+    old.run({}, { git: old.noStable });
+    old.clock.now += 20 * H;
+    expect(old.run(SCHEDULE).cut).toBe('v1.0.1');
+
+    const security = world();
+    const fix = security.land('security');
+    security.clock.now = TUESDAY + 30 * H;
+    security.run({ ref: fix, security: 'GHSA-2345-cfgh-jmpq: x' }, { git: security.noStable });
+    security.land();
+    security.clock.now += 22 * H;
+    expect(security.run(SCHEDULE).why).toContain('an unfinished cut tagged v1.0.1');
+    security.clock.now += H;
+    expect(security.run(SCHEDULE).cut).toBe('v1.0.2');
+
     const w = world();
     w.must('checkout', '-q', '-b', 'side');
     w.commit('side', { VERSION: '1.0.0.1\n', 'CHANGELOG.md': '## [1.0.0.1] - 2026-12-15\n\n- **Side.**\n' });
@@ -249,6 +277,11 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     w.land();
     w.clock.now += 24 * H;
     expect(w.run(SCHEDULE).cut).toBe('v1.0.1');
+    const plain = w.land(null);
+    w.must('tag', 'v1.0.2', plain);
+    w.clock.now += 73 * H;
+    expect(new Date(w.clock.now).getUTCDay()).toBe(6);
+    expect(w.run(SCHEDULE).why).toStartWith('DAILY: no-op: ');
   }, 60_000);
 
   // Value: protects=Garry's approval, given for that release, being the only way through the gap; fails_when=a verified security cut passes inside 23 h without one, one approval covers
@@ -279,12 +312,19 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     w.clock.now += GAP;
     expect(w.run({ ref: next, security }).cut).toBe('v1.0.2');
 
+    // A stopped approved cut is finished only with the approval its tag records.
+    const retried = w.land('security');
+    const early = { ref: retried, security, securityApproval: 'Garry approved v1.0.3' };
+    expect(w.run(early, { git: w.noStable }).why).toContain('STABLE: push failed');
+    expect(w.run({ ...early, securityApproval: 'Garry approved v1.0.3 again' }).why).toContain('records the approval "Garry approved v1.0.3"; run it again with that same approval');
+    expect(w.run(early).cut).toBe('v1.0.3');
+
     // An ordinary cut's tag is already public without an approval, so it cannot go out early on one it does not record.
     const tagged = w.land('security');
-    w.must('tag', '-a', 'v1.0.3', '-m', 'gstack v1.0.3', tagged);
-    const late = w.run({ ref: tagged, security, securityApproval: 'Garry approved v1.0.3' });
-    expect(late.why).toStartWith('REFUSED_SECURITY: tag v1.0.3 is already public and records no approval');
-    expect(w.stable()).toBe(next);
+    w.must('tag', '-a', 'v1.0.4', '-m', 'gstack v1.0.4', tagged);
+    const late = w.run({ ref: tagged, security, securityApproval: 'Garry approved v1.0.4' });
+    expect(late.why).toStartWith('REFUSED_SECURITY: tag v1.0.4 is already public and records no approval');
+    expect(w.stable()).toBe(retried);
   }, 60_000);
 
   // Value: protects=Thursday's regular cut after a Monday one, which finishes minutes after its run started, and the week-old cut, the two reasons the scheduled slack stays on those

@@ -49,6 +49,8 @@ export interface DailyInput {
   stableMovedAt: number | null;
   /** A release or a started cut newer than the one stable points at (stable was rolled back, or a cut stopped half-way): the gap counts from it. */
   newer?: { at: number; what: string } | null;
+  /** The candidate's tag when it is a cut that stopped before moving stable: its regular cut was due already, so it does not wait for another Monday or Thursday. */
+  finishing?: string | null;
   /** The candidate is newer than stable. */
   gatedChanges: boolean;
   /** origin/main is ahead of stable, gated or not. */
@@ -78,12 +80,12 @@ export function decideDaily(i: DailyInput): DailyDecision {
   const day = new Date(i.now).getUTCDay();
   const trigger: Trigger | null = i.important.length && age >= MIN_GAP_HOURS ? 'important'
     : age >= floorOf(FORCED_AFTER_HOURS) ? 'forced'
-    : REGULAR_DAYS.includes(day) && age >= floorOf(FLOOR_HOURS) ? 'regular'
+    : (REGULAR_DAYS.includes(day) || i.finishing) && age >= floorOf(FLOOR_HOURS) ? 'regular'
     : null;
   const why = {
     important: 'important: ' + describe(i.important) + '; ' + since + ', the important floor is ' + MIN_GAP_HOURS + ' h',
     forced: 'forced: ' + since + ', past the 7-day limit, and main has gated changes',
-    regular: 'regular: ' + DAY_NAMES[day] + ', ' + since + ', the regular floor is ' + floorOf(FLOOR_HOURS) + ' h',
+    regular: 'regular: ' + (i.finishing ? 'finishing the cut that pushed the tag ' + i.finishing : DAY_NAMES[day]) + ', ' + since + ', the regular floor is ' + floorOf(FLOOR_HOURS) + ' h',
   };
   const newerAt = i.newer ? Math.min(i.newer.at, i.now) : -Infinity;
   if (trigger && i.now - newerAt < MIN_GAP_HOURS * HOUR) {

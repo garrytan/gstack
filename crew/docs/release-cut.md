@@ -297,7 +297,9 @@ cut pushes its tag, then moves `stable`, then publishes the release:
 - stopped after the tag: the tag holds the gap against every other commit, and
   for 48 hours a run without `ref` picks that commit first, while its checks are
   still green. So a retry, or the next daily run on any day of the week, finishes
-  the release it started. After 48 hours the newest commit goes first again.
+  the release it started, unless a benchmark HOLD has come in since. After 48
+  hours the newest commit goes first again. A security cut is not picked up this
+  way: run it again with its reason ([below](#security-releases)).
 
 The tool cannot tell a cut that stopped after its tag from one that moved
 `stable`, failed to create its release and was then rolled back. That is why the
