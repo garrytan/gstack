@@ -419,13 +419,20 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectShips(b);
   }, 120_000);
 
-  test('a false alarm answered with evidence at the same commit ships', () => {
+  test('a false alarm stays open on a reviewer\'s answer and ships on a run that shows it does not happen', () => {
     const b = branch();
     b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }], { recorded: true });
     b.newRun();
-    b.review([b.closed(critical)], { recorded: true });
+    saveReaderAnswers(b, [PRIVACY]);
+    b.review([], { recorded: true });
+    expectRefused(b, PRIVACY);
+    b.put('test/app.test.ts', "import { expect, test } from 'bun:test';\nimport { three } from '../src/app';\ntest('three is a label', () => { expect(three).toBe('broken'); });\n");
+    b.git('add', '-A'); b.git('commit', '-qm', 'test');
+    b.ok('gstack-review-log', '--not-a-bug', PRIVACY, '--test', 'test/app.test.ts');
+    b.newRun();
+    b.review([], { recorded: true });
     expectShips(b);
-  }, 120_000);
+  }, 180_000);
 
   test('the answer outlives a commit to another file, and not an edit to the finding\'s file', () => {
     const b = branch();

@@ -49,7 +49,7 @@ export function recordFindingProof(cwd: string, env: Env, o: { finding: string; 
   const done = record(at, env, f, o.test, o.claim);
   if (!done.ok) return { ok: false, line: done.why };
   const { proof } = done, { before, after } = proof, said = o.claim === 'fixed' ? 'fails' : 'passes';
-  return { ok: true, line: `FINDING_PROVED: ${f.finding} test=${proof.test.file} ${said} at ${before.commit.slice(0, 12)} and passes at ${after.commit.slice(0, 12)}: ${proof.test.cases.map(c => JSON.stringify(c)).join(', ')}${o.claim === 'not-a-bug' ? '; it closes once a reviewer of the current code also answers it as not a bug' : ''}` };
+  return { ok: true, line: `FINDING_PROVED: ${f.finding} test=${proof.test.file} ${said} at ${before.commit.slice(0, 12)} and passes at ${after.commit.slice(0, 12)}: ${proof.test.cases.map(c => JSON.stringify(c)).join(', ')}` };
 }
 
 /** Run again each recorded test whose result was for an earlier commit; returns a line for each. */

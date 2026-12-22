@@ -924,7 +924,7 @@ export function readVerifiedClosuresAt(
     const rowBid = rowBranchIdOf(r);
     if (rowBid && rowBid !== branchId) continue;
     if (r.skill === FINDING_PROOF) {
-      if ((r.claim ?? 'fixed') === 'fixed' && r.after?.commit === rev.head && r.after?.tree === rev.tree && provesFinding(r, r.before ?? {})) out.push({ id: String(r.finding), at: Date.parse(String(r.timestamp ?? '')) });
+      if (r.after?.commit === rev.head && r.after?.tree === rev.tree && provesFinding(r, r.before ?? {})) out.push({ id: String(r.finding), at: Date.parse(String(r.timestamp ?? '')) });
       continue;
     }
     if (String(r.commit_full ?? '').toLowerCase() !== rev.head || String(r.tree ?? '').toLowerCase() !== rev.tree) continue;

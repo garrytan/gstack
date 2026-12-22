@@ -174,20 +174,22 @@ onPosix("a reviewer's answer", () => {
     expect(openIds(b)).toEqual([]);
   }, 180_000);
 
-  test('calls a finding wrong only beside a test that passes on both commits', () => {
+  test('never closes a false alarm, and a run that shows it does not happen closes it alone', () => {
     const b = branch();
     b.review([critical]);
-    addTest(b, asks('broken'));
-    saveReaderAnswers(b, [PRIVACY], 'not a bug | src/app.ts:3 is a label');
+    for (const said of ['untestable: it is only a label | src/app.ts:3 is a label', 'not a bug | src/app.ts:3 is a label']) saveReaderAnswers(b, [PRIVACY], said);
     expect(openIds(b)).toEqual([PRIVACY]);
+    addTest(b, asks('fixed'));
+    expect(prove(b, PRIVACY, '--not-a-bug').err).toContain('does not show the finding is gone');
+    expect(openIds(b)).toEqual([PRIVACY]);
+    addTest(b, asks('broken'));
     const r = prove(b, PRIVACY, '--not-a-bug');
     expect(r.status, r.err).toBe(0);
     expect(openIds(b)).toEqual([]);
-    const alone = branch();
-    alone.review([critical]);
-    addTest(alone, asks('broken'));
-    expect(prove(alone, PRIVACY, '--not-a-bug').out).toContain('it closes once a reviewer');
-    expect(openIds(alone)).toEqual([PRIVACY]);
+    b.newRun();
+    b.review([]);
+    expectShips(b);
+    expect(fs.readFileSync(path.join(b.root, 'body.md'), 'utf8')).toContain(`"closed_by_test"`);
   }, 240_000);
 
   test('saved before a test was asked for still closes it', () => {

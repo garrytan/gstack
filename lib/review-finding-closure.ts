@@ -5,7 +5,7 @@
  * Reads the branch's whole review log, and the own files of a pass that was never logged, and keeps each finding under its own id. A new /ship run, a clean review that does not answer it, a
  * lower severity, a note, a reworded category, a changed line, a fix trailer or its author's own fixed row never closes one. What does: a
  * regression test recorded on both sides of the fix (lib/finding-proof.ts) that still holds at the commit being shipped; an owner ruling or
- * gate disposition of that finding; a reviewer's answer that says why no test can show it, while the finding's files are unchanged since or
+ * gate disposition of that finding; a reviewer's answer that confirms its fix and says why no test can show it, while the finding's files are unchanged since or
  * the PR no longer ships code; or, below critical, a deferral of a file the PR does not touch. Answers saved before a test was asked for keep
  * counting. An earlier review whose open findings cannot be read any more is held as one finding of its own, so a lost file never reads as a clean review.
  */
@@ -431,12 +431,11 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
   const proofFor = (x: OpenFinding, claim: ProofClaim): Row | undefined => {
     if (x.gate || !x.proofs.length) return;
     const raised = raisedOn(x);
-    return x.proofs.filter(p => (p.claim ?? 'fixed') === claim && (claim !== 'fixed' || p.test?.cases?.length >= x.several) && provesFinding(p, raised) && namesItsTree({ commit_full: p.after.commit, tree: p.after.tree })).at(-1);
+    return x.proofs.filter(p => (p.claim ?? 'fixed') === claim && p.test?.cases?.length >= x.several && provesFinding(p, raised) && namesItsTree({ commit_full: p.after.commit, tree: p.after.tree })).at(-1);
   };
   const heldTree = (p: Row | undefined): boolean => !!p && (carries(text(p.after.tree).toLowerCase()) || shipsNoCode());
-  /** A saved answer closes a finding only when it says why no test can show it, or that it was never a bug and a test shows that; one saved before gstack asked still counts. */
-  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean =>
-    (c.said.untestable === undefined && c.said.not_a_bug === undefined) || !!text(c.said.untestable) || (!!text(c.said.not_a_bug) && heldTree(proofFor(x, 'not-a-bug')));
+  /** A saved answer closes a finding only when it confirms a change to the code it was raised on and says why no test can show it; one saved before gstack asked still counts. */
+  const closes = (x: OpenFinding, c: OpenFinding['closures'][number]): boolean => c.said.untestable === undefined || (!!text(c.said.untestable) && text(c.row.tree).toLowerCase() !== raisedOn(x).tree);
   let docsOnly: boolean | undefined;
   const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
   const settled = new Set<string>();
@@ -444,9 +443,9 @@ export function findingClosureAt(cwd: string, env: Env, o: FindingClosureInput):
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
     const settle = () => { for (const id of [x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])]) settled.add(id); return false; };
     const tested = (claim: ProofClaim): boolean => { const p = proofFor(x, claim); if (!heldTree(p)) return false; o.onTested?.(x.finding, x.summary, p as FindingProof); return true; };
-    if (tested('fixed')) return settle();
+    if (tested('fixed') || tested('not-a-bug')) return settle();
     const answered = x.gate ? [] : x.closures.filter(c => closes(x, c) && (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c) && namesItsTree(c.row));
-    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) { tested('not-a-bug'); return settle(); }
+    if (answered.some(c => stillHolds(x, c.row)) || (answered.length && shipsNoCode())) return settle();
     return ![x.finding, at(x, o.head), ...(x.loggedAs ? [x.loggedAs] : [])].some(id => o.isRuled(id, x.gate));
   });
   for (const x of left) settled.delete(x.finding);

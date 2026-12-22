@@ -75,7 +75,7 @@ describe('a Review-Finding trailer plus a later clean full round closes the find
     logRow(g, 'review', { pass: 2, ...CLEAN });
     const unanswered = summaryThenWrite(g).w;
     expect(unanswered.status).toBe(3);
-    expect(unanswered.stderr).toContain('no later review has answered');
+    expect(unanswered.stderr).toContain('nothing has closed');
     const { loop, w } = summaryThenWrite(g, [], FP);
     expect(loop.open).toEqual([{ id: ID, fingerprint: FP }]);
     expect(w.status, w.stderr).toBe(0);
@@ -145,7 +145,7 @@ describe('GSKI-1 #4: a fix with no Review-Finding trailer closes once a later cl
     logRow(g, 'review', { pass: 2, ...CLEAN });
     const unanswered = summaryThenWrite(g).w;
     expect(unanswered.status).toBe(3);
-    expect(unanswered.stderr).toContain('no later review has answered');
+    expect(unanswered.stderr).toContain('nothing has closed');
     const { loop, w } = summaryThenWrite(g, [], FP);
     expect(loop.open).toEqual([{ id: ID, fingerprint: FP }]);
     expect(w.status, w.stderr).toBe(0);

@@ -56,7 +56,7 @@ export const REVIEW_REFUSALS: readonly ReviewRefusal[] = [
       'mandatory_reviews_incomplete', 'exact_final_code_unverified', 'ci_not_green', 'hard_hold_active', 'native_decision_pending',
     ],
     text: /must be fixed in a new commit|--blocking-open|OPEN_BLOCKERS_REMAIN|names an open blocker|before Step 9 completes/i,
-    clears: 'commit a change; the next review of the new commit always runs. If a finding is a false alarm, a reviewer answers it by id or its owner rules on it',
+    clears: 'commit a change; the next review of the new commit always runs. If a finding is a false alarm, a test that passes on both commits closes it (gstack-review-log --not-a-bug), or its owner rules on it',
   },
   { why: 'the working tree does not match the commit', codes: ['working_tree_dirty'], text: /working tree changed/i, clears: 'commit or revert the uncommitted edits' },
   { why: 'GitHub could not be read, so an owner stop on the pull request cannot be ruled out', codes: ['hosted_pr_history_unavailable'], text: /PR_HISTORY_UNAVAILABLE|hosted PR history/i, clears: 'run again once gh can read the pull request' },

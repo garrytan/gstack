@@ -435,21 +435,25 @@ across passes and across /gstack-ship runs. These close it:
   files run today. The receipt lists each finding beside its test
   (`closed_by_test`), so whoever reads it can judge whether the test is about that
   finding. When one review reported several findings under the same id, the file needs
-  a failing case for each. A finding raised on uncommitted work can't be tested once
+  a case for each. A finding raised on uncommitted work can't be tested once
   that code is gone.
 - **Its owner accepts the risk** in their own words, with a
   [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding. When the
   base branch's ship policy lists `maintainers`, only they can.
-- **A reviewer says no test can show it.** Every reader's brief lists the open ids.
+- **A reviewer confirms a fix no test can show.** Every reader's brief lists the open ids.
   A reader answers with `EARLIER_CLOSED: <id> | untestable: <why> | <proof>`, in a
   review that is happening anyway; no reader is sent for it. Saving the reply records
   the answer with the reader, the commit it read and the reply's hash
   (`EARLIER_ANSWERED:`). An answer with no reason prints `EARLIER_NEEDS_TEST:` and
-  closes nothing.
-- **It was never a bug.** That takes both a test that passes on the two commits
-  (`gstack-review-log --not-a-bug '<id>' --test <file>`) and a reader's
-  `EARLIER_CLOSED: <id> | not a bug | <proof>`.
+  closes nothing, and neither does one about the code the finding was raised on,
+  because nothing was fixed.
+- **A run shows it doesn't happen.** For a finding that was wrong, commit a test of the
+  case it describes and run `gstack-review-log --not-a-bug '<id>' --test <file>`. It
+  closes when the test passes on the code the finding was raised on and on `HEAD`, with
+  no other change and no reviewer. A reader who answers `EARLIER_CLOSED: <id> | not a
+  bug | <proof>` closes nothing alone. The receipt says `passes where it was raised`
+  beside the finding, so a reader of it can see the test is about that case.
 - **Someone who did not write the change rules that the harm can be undone**, after
   reading the finding in full: `gstack-approvals rule --can-be-undone --read-in-full`.
   The finding stays listed as a ruled note and no longer blocks. gstack cannot check
@@ -463,7 +467,7 @@ ever logged as blocking, is not.
 
 A critical that the judge step confirmed keeps that severity whatever the log row
 says. A row that records it as minor, or as a note, leaves it open in the review's
-own files until a reviewer answers it or its owner rules on it.
+own files until one of the above closes it.
 
 A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
 counts as open too, even when no review ever logged it as open, and closes the same

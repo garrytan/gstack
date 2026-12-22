@@ -2274,7 +2274,7 @@ describe('the review a READY note records (lib/ready-review.ts)', () => {
     openPr(fx, '62', { ready: false });
     review(fx, '62', 1);
     const open = ready(fx, '62');
-    expect([open.status, open.err]).toEqual([EXIT.refused, expect.stringMatching(/left 1 blocking finding open that no later review has answered at \w+: worker\.ts:1:p1\/adversarial-native#1\./)]);
+    expect([open.status, open.err]).toEqual([EXIT.refused, expect.stringMatching(/left 1 blocking finding open that nothing has closed at \w+: worker\.ts:1:p1\/adversarial-native#1\./)]);
     openPr(fx, '63', { ready: false, edit: work => fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n') });
     review(fx, '63');
     fx.repo.git('checkout', '-q', 'pr-63');
