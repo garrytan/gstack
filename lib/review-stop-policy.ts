@@ -100,8 +100,14 @@ const STOP_CODE = `(?:stop_(?:anti_hindsight_violation|captain_rescope|churning|
   unresolved_critical_defect unsafe_or_symlink_path unverified_review_binding working_tree_dirty
 `.trim().split(/\s+/).join("|")})(?![a-z0-9_])`;
 const CAP_MODE_SOURCE = "(?:default|env:(?:rollback|disabled|pilot_off|fixed2|convergence|invalid_fail_closed)|config:(?:fixed2|convergence|invalid_fail_closed))";
-/** What gstack itself writes when it cannot read the PR's history. GitHub's own error text is unknown here, so it reads as typed. */
-const HOSTED_ERROR = "(?:GSTACK_OFFLINE is set|(?:malformed|unparseable) gh pr (?:list|view \\d+) JSON|unexpected non-JSON gh pr list output|gh pr (?:list exited (?:\\d+|null)|view \\d+ failed))";
+/** What gstack and gh write when the PR's history cannot be read. Any other error text is unknown here, so it reads as typed. */
+const HOSTED_ERROR = `(?:${[
+  "GSTACK_OFFLINE is set", "(?:malformed|unparseable) gh pr (?:list|view \\d+) JSON", "unexpected non-JSON gh pr list output", "gh pr (?:list exited (?:\\d+|null)|view \\d+ failed)",
+  "HTTP \\d{3}(?:: (?:Bad gateway|Service unavailable|Gateway time-?out|(?:Internal )?server error|Bad credentials|Requires authentication|Unauthorized|Forbidden|Not found|Too many requests|We couldn't respond to your request in time\\. Sorry about that\\. Please try resubmitting your request and contact us if the problem persists\\.))?(?: \\(https://api\\.github\\.com/\\S*\\))?",
+  "GraphQL: API rate limit (?:already )?exceeded for user ID \\d+\\.?", "error connecting to api\\.github\\.com(?: check your internet connection or https://githubstatus\\.com)?",
+  "(?:Get|Post) \"https://api\\.github\\.com/\\S*\": (?:EOF|unexpected EOF|context deadline exceeded(?: \\(Client\\.Timeout exceeded while awaiting headers\\))?|net/http: TLS handshake timeout|dial tcp[^()]*: (?:i/o timeout|connect: connection refused|no such host|lookup [\\w.-]+: no such host))",
+  "To get started with GitHub CLI, please run:\\s+gh auth login",
+].join("|")})`;
 
 /** Every phrase gstack's own round-count and ratio stops were written with. Text outside this list was typed by someone, or names another reason. */
 const COUNT_STOP_TEXT_RE = new RegExp([
@@ -143,22 +149,32 @@ const TASK_CONTINUITY_TEXT = [
   "verified task \\S+ changed \\(\\d+ file\\(s\\), dirty=\\w+, base_moved=\\w+\\): retaining \\d+ prior round\\(s\\) and blockers; full review and fresh approval required",
 ];
 
+const FINDING_IDS = "[^\\s,()]*:\\d*:[^\\s,()]*(?:, [^\\s,()]*:\\d*:[^\\s,()]*)*";
 /** gstack's refusals that are not about a count. A stop may carry one beside the count text without anyone having typed it. */
 const OTHER_REFUSAL_TEXT_RE = new RegExp([
   "(?:branch (?:<redacted> )?)?(?:has )?\\d+ unconsumed unmatched review start\\(s\\)(?: not bound to a recorded round)?(?: on branch <redacted>)?",
   "manifest <redacted> does not match the unconsumed unmatched review start\\(s\\) on branch <redacted>", "\\(?verified rounds=\\d+(?:/\\d+)?\\)?", "\\brounds=\\d+(?:/\\d+)?", "\\bunconsumed_starts=\\d+",
-  "refusing to assume zero prior (?:rounds|dispatch(?: or launch a new pass| until reconciled)?)", "refusing unrelated manifest dispatch",
+  "refusing to assume zero prior (?:rounds|dispatch(?: or launch a new pass| until reconciled)?)", "refusing unrelated manifest (?:dispatch|<redacted>)",
   "cap reached alongside unconsumed unmatched review start\\(s\\)", "\\bunconsumed_review_starts\\b", "unconsumed (?:unmatched review )?start(?:\\(s\\)| on branch)?", "\\bAMBIGUOUS_REVIEW_START\\b:?",
   `\\(PR_HISTORY_UNAVAILABLE: hosted PR history check failed: (?:${HOSTED_ERROR})?\\)$`, "PR_HISTORY_UNAVAILABLE: (?:transient )?gh (?:offline|timeout|auth failed)",
   `(?:hosted PR history (?:check failed|unavailable)|hosted check failed)(?: \\((?:${HOSTED_ERROR})?\\))?`, "\\b(?:PR_HISTORY_UNAVAILABLE|hosted_pr_history_unavailable)\\b",
+  "an active Step-11 voices (?:pass|stage) \\(\\S+\\) is already dispatched on [0-9a-f]+/[0-9a-f]+; refusing duplicate voice (?:manifest <redacted>|fan-out)",
+  "working tree changed (?:during read-only final verification|after round \\S+ finished) \\([0-9a-f]+/[0-9a-f]+\\); refusing (?:mutated read-only dispatch|Step 11 voices(?: on mutated tree)?)(?: at \\d+/\\d+)?",
+  "read-only final verification manifest <redacted> already finalized round \\S+(?: at \\d+/\\d+)?", "manifest <redacted> was cancelled with zero dispatched readers and retired; start a fresh pass with gstack-review-dispatch pass instead of resuming it",
+  "(?:read-only|convergence|read-only Step 11 voices) manifest <redacted> lacks (?:an admitted read-only verification round and Captain authorization|an admitted convergence round in ledger|valid read-only verification authorization) for [0-9a-f]+",
+  "read-only Step 11 voices blocked at [0-9a-f]+", "read-only final verification voices already completed on [0-9a-f]+; no fix round follows a read-only pass",
+  "read-only final verification already ran after the latest fix round; no mutating fix round may follow a read-only pass without explicit Captain authorization", "--voices cannot run on NEXT: full read-only pass before Step 9 completes",
+  "Captain rejected read_only_review (?:for this HEAD|after the latest reviewed commit; explicit Captain authorization is required)", "approval store unreadable or malformed",
+  `persisted convergence state lock \\(${STOP_CODE}\\)`, `invalid (?:predecessor convergence state|merged predecessor attempts) \\(${STOP_CODE}\\)`,
+  `OPEN_BLOCKERS_REMAIN: (?:unresolved blocking findings remain open \\(${FINDING_IDS}\\)|unlocated or unreadable blocking review findings remain open); cannot emit NEXT: done`,
   "discovered PR review history could not be persisted", "branch <redacted> stop reached \\(see the reason above; round counts never stop a review\\)",
   `\\bTASK_CONTINUITY_HOLD\\b(?: \\((?:stop_owner_hold|ship_hold)\\))?(?:: (?:${TASK_CONTINUITY_TEXT.join("|")}))?`,
   "--blocking-open: fix open blockers before dispatching another pass", "--blocking-open",
   "working_tree_dirty(?:: clean or commit edits before post-review read-only verification)?", "\\bdirty_tree\\b", "working tree changed during active convergence round(?: \\d+)?(?: \\([0-9a-f]+/[0-9a-f]+\\))?",
   "open blockers on reviewed HEAD must be fixed in a new commit before dispatching another pass",
   `convergence fail-closed: (?:predecessor )?${STOP_CODE}(?: \\((?:${CAP_MODE_SOURCE}|${STOP_CODE})\\))?`, "persisted convergence state invalid",
-  `convergence stopped \\(${STOP_CODE}: ${STOP_CODE}(?:,${STOP_CODE})*\\)`, "(?:halting )?active convergence round(?: \\d+)?(?: blocked)?",
-  `invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\(${STOP_CODE}\\))?`, "\\b(?:invalid_(?:elapsed_hours_env|cost_env|fail_closed)|persisted_state_corrupt_json)\\b",
+  `convergence stopped \\(${STOP_CODE}: ${STOP_CODE}(?:,${STOP_CODE})*\\)`, "(?:predecessor )?(?:persisted lineage\\.prior_r171_stop_locked=true )?prohibits continuing active convergence round", "\\bpredecessor (?=persisted_)", "(?:halting )?active convergence round(?: \\d+)?(?: blocked)?",
+  `invalid (?:GSTACK_OBJECTIVE_[A-Z_]+|persisted convergence state)(?:; halting convergence continuation)?(?: \\(${STOP_CODE}\\))?`, "\\b(?<!:)(?:invalid_(?:elapsed_hours_env|cost_env|fail_closed)|persisted_state_corrupt_json)\\b",
   "explicit rejected shipping authorization hold active(?: on branch(?:=\\S+| <redacted>))? \\((?:[^()]*; outcome=rejected|scope=\\w+)\\)",
   `^(?=stop_)${STOP_CODE}: ${STOP_CODE}(?:,${STOP_CODE})*$`,
 ].join("|"), "gi");
@@ -178,17 +194,20 @@ export function hasTypedTextBesideCount(reason: string | undefined): boolean {
   return hasCountStopText(sanitized) && hasTypedText(sanitized);
 }
 
-const HOSTED_ERROR_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable))(?:: | \()[^\n]*$/i;
+const REFUSAL_DETAIL_RE = /(\bhosted PR history (?:check failed|unavailable)|\bapproval store unreadable or malformed)(?:: | \()[^\n]*$/i;
+/** The reason inside the line a refusal is printed as; the ledger records the refusal under either form. */
+const printedReason = (reason: string): string =>
+  reason.trim().replace(/^(?:PR_ROUND_CAP|AMBIGUOUS_REVIEW_START): branch=\S+ rounds=\S+(?: unconsumed_starts=\d+)?(?: head=\S+ tree=\S+ wtree=\S+ dirty=\S+)? \((.*)\)$/i, "$1").trim();
 
 /**
- * The stop with GitHub's own error text removed, when `stops` holds the refusal it was copied from word for word. Without
- * that record the text could have been typed, so it stays and the stop stays locked.
+ * The stop with an error text gstack only passed on removed, when `stops` holds the refusal it was copied from word for word.
+ * Without that record the text could have been typed, so it stays and the stop stays locked.
  */
 export function fromRecordedRefusal<S extends PermanentStopLike>(stop: S, stops: readonly PermanentStopLike[] = []): S {
-  if (stop.explicit_human_stop === true || typeof stop.reason !== "string" || stop.source === "cap-refusal" || !HOSTED_ERROR_DETAIL_RE.test(stop.reason)) return stop;
-  const text = sanitizeStopReason(stop.reason).trim();
-  return stops.some((s) => s.source === "cap-refusal" && typeof s.reason === "string" && sanitizeStopReason(s.reason).trim() === text)
-    ? { ...stop, reason: stop.reason.replace(HOSTED_ERROR_DETAIL_RE, "$1") } : stop;
+  if (stop.explicit_human_stop === true || typeof stop.reason !== "string" || stop.source === "cap-refusal" || !REFUSAL_DETAIL_RE.test(stop.reason)) return stop;
+  const text = sanitizeStopReason(printedReason(stop.reason));
+  return stops.some((s) => s.source === "cap-refusal" && typeof s.reason === "string" && sanitizeStopReason(printedReason(s.reason)) === text)
+    ? { ...stop, reason: stop.reason.replace(REFUSAL_DETAIL_RE, "$1") } : stop;
 }
 
 /** True when a new stop is gstack's own words from start to end. A refusal prefix with anything typed after it is a person's stop. */
