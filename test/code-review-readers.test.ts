@@ -10,6 +10,7 @@ import { promptHash } from '../lib/review-brief-check';
 import { planReview, scanNumbers, type PlanInput } from '../lib/review-depth';
 import { DEFAULT_POLICY, MERGE_KEY_VERSION } from '../lib/ship-policy';
 import { releaseReviewProblem } from '../lib/recorded-review';
+import { sliceSelection, TEST_SPECS } from '../lib/review-slices';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { bin as dispatchBin, host, repo as passRepo, runPass, treeLine } from './helpers/review-pass-harness';
@@ -200,18 +201,38 @@ describe.skipIf(process.platform === 'win32')('code review runs only the red tea
       expect([p.class, p.next.step, p.dispatches.map(d => d.role)]).toEqual(['docs', 'full', ['red-team']]);
     }
   });
-  test('the red team reads in full a file whose name only contains the word test, before and after a fix', () => {
-    const f = fixture({ 'src/latest.ts': 'export const newest = 1;\n', 'attest/key.ts': 'export const key = 1;\n', 'test/worker.ts': '1;\n', 'src/worker.test.ts': '1;\n', 'src/__tests__/a.ts': '1;\n', 'src/pay_test.go': 'package pay\n' });
-    const read = (brief: string, base: string) => {
-      const cmd = brief.match(/`(git diff [^`\n]*exclude[^`\n]*)`/)![1]!.replaceAll('"$DIFF_BASE"', base).replace('git diff', 'git diff --name-only');
-      return spawnSync('bash', ['-c', cmd], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n').sort();
+  test('the red team reads every product file in full, before and after a fix, and only real test files in summary', () => {
+    const product = ['api/test.py', 'attest/key.ts', 'bin/run_test.sh', 'config.test.json', 'lib/light_fixture.ts', 'openapi.spec.yaml', 'src/foo/test.ts', 'src/latest.ts', 'src/tests_runner.ts'];
+    const tests = ['fixtures/a.json', 'src/__tests__/a.ts', 'src/fixtures/b.ts', 'src/page.spec.tsx', 'src/pay_test.go', 'src/worker.test.mjs', 'src/worker.test.ts', 'test/worker.ts', 'tests/b.py'];
+    const f = fixture(Object.fromEntries([...product, ...tests].map(p => [p, '1\n'])));
+    const read = (brief: string, base: string, stat: boolean) => {
+      const cmd = [...brief.matchAll(/`(git diff [^`\n]*)`/g)].map(m => m[1]!).find(c => !c.includes('--name-status') && c.includes('--stat') === stat)!;
+      return spawnSync('bash', ['-c', cmd.replaceAll('"$DIFF_BASE"', base).replace('--stat ', '').replace('git diff', 'git diff --name-only')], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n').sort();
     };
-    expect(read(f.review(1).brief('red-team'), 'main')).toEqual(['attest/key.ts', `changelog.d/${NAME}.md`, 'src/latest.ts']);
-    f.commit('src/attestation.ts', 'export const signed = 1;\n');
-    const fix = f.review(2, { plan: ['--fixed-blocking'] });
+    const first = f.review(1).brief('red-team');
+    expect(read(first, 'main', false)).toEqual([...product, `changelog.d/${NAME}.md`].sort());
+    expect(read(first, 'main', true)).toEqual(tests);
+    for (const p of ['src/test.sh', 'src/fixture-loader.ts', 'src/attestation.ts', 'src/a.test.ts']) f.put(p, '2\n');
+    f.commit('worker.ts', 'export const size = 2;\n');
+    const fix = f.review(2, { plan: ['--fixed-blocking'] }), base = json(fix.manifest).diff_base;
     expect(fix.planned).toEqual(['red-team']);
-    expect(read(fix.brief('red-team'), json(fix.manifest).diff_base)).toContain('src/attestation.ts');
+    expect(read(fix.brief('red-team'), base, false)).toEqual(expect.arrayContaining(['src/attestation.ts', 'src/fixture-loader.ts', 'src/test.sh', 'worker.ts']));
+    expect(read(fix.brief('red-team'), base, false)).not.toContain('src/a.test.ts');
+    expect(read(fix.brief('red-team'), base, true)).toContain('src/a.test.ts');
   }, 180_000);
+  test('a large change read in parts shows every file once, in full or in summary', () => {
+    const files = ['app/a.ts', 'app/a.test.ts', 'app/sub/test.ts', 'lib/tests/b.py', 'lib/test.sh', 'lib/fixtures.ts', 'pkg/c.ts', 'pkg/d_test.go', 'test/e.ts'];
+    const f = fixture(Object.fromEntries(files.map(p => [p, '1\n'])));
+    const parts = [files.slice(0, 5), [...files.slice(5), `changelog.d/${NAME}.md`]];
+    const cut = sliceSelection(f.work, f.git('rev-parse', 'main'), { reader: 'red-team' }, parts.map(paths => ({ paths })));
+    if (!cut.ok) throw new Error(JSON.stringify(cut.note));
+    const names = (specs: string) => spawnSync('bash', ['-c', `git diff --name-only main -- ${specs}`], { cwd: f.work, encoding: 'utf8', timeout: 20_000 }).stdout.trim().split('\n').filter(Boolean);
+    const seen = cut.slices.map(s => ({ full: names(`${s.items} ${TEST_SPECS.map(w => `':(exclude)${w}'`).join(' ')}`).sort(), summary: names(s.tests).sort() }));
+    expect(seen).toEqual([
+      { full: ['app/a.ts', 'app/sub/test.ts', 'lib/test.sh'], summary: ['app/a.test.ts', 'lib/tests/b.py'] },
+      { full: [`changelog.d/${NAME}.md`, 'lib/fixtures.ts', 'pkg/c.ts'], summary: ['pkg/d_test.go', 'test/e.ts'] },
+    ]);
+  }, 60_000);
   test('a removed reviewer cannot be rendered', () => {
     const f = fixture({ 'worker.ts': 'export const size = 1;\n' });
     for (const role of RETIRED) {

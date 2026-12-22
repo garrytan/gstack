@@ -100,14 +100,24 @@ export interface Slice {
 const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const LITERAL = ':(top,literal)';
 const literal = (p: string) => `${LITERAL}${p}`;
-/** The test and fixture files a reader sees in summary only. A name that merely contains the word, as `src/latest.ts` does, is read in full. */
-export const TEST_SPECS = ['test/*', 'tests/*', '*[/_.]test[/.]*', '*[/_]tests[/_]*', '*fixture*', '*.spec.*'];
-const IS_TEST = /(^|\/)tests?(\/|$)|[/_.]test[/.]|[/_]tests[/_]|fixture|\.spec\./;
-/** TEST_SPECS inside one slice: an item whose path already matches, else the patterns under it. A file that does not match has nothing to summarise. */
+/** The test and fixture files the red team sees in summary only: test and fixture folders, and exact test-file endings. Any other name, such as `src/test.sh` or `src/fixture-loader.ts`, is read in full. */
+export const TEST_SPECS = [
+  'test/*', 'tests/*', '*/test/*', '*/tests/*', '*__tests__/*', 'fixtures/*', '*/fixtures/*', '*__fixtures__/*',
+  '*.test.[jt]s', '*.test.[jt]sx', '*.test.[cm][jt]s', '*.spec.[jt]s', '*.spec.[jt]sx', '*.spec.[cm][jt]s', '*_test.go', '*_test.py',
+];
+const TEST_RES = TEST_SPECS.map(w => new RegExp(`^${w.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`));
+const isTest = (p: string) => TEST_RES.some(r => r.test(p));
+/** TEST_SPECS inside one slice: an item that is itself a test file or folder, else the patterns that match a file under it. */
 const summaryItems = (positives: readonly string[], files: readonly string[]): string[] => {
-  const under = (q: string) => [...TEST_SPECS, 'test.*'].map(w => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w);
-  const items = positives.flatMap(p => { const q = p.slice(LITERAL.length); return IS_TEST.test(q) ? [p] : files.includes(q) ? [] : under(q); });
-  return items.length ? items : under(positives[0]!.slice(LITERAL.length));
+  const under = (q: string, w: string) => ':(top)' + q.replace(/[*?[\\]/g, '\\$&') + '/' + w;
+  const items = positives.flatMap(p => {
+    const q = p.slice(LITERAL.length);
+    if (files.includes(q)) return isTest(q) ? [p] : [];
+    if (isTest(`${q}/`)) return [p];
+    const inside = files.filter(f => f.startsWith(`${q}/`)).map(f => f.slice(q.length + 1));
+    return TEST_SPECS.filter((_, n) => inside.some(f => TEST_RES[n]!.test(f))).map(w => under(q, w));
+  });
+  return items.length ? items : [under(positives[0]!.slice(LITERAL.length), TEST_SPECS[0]!)];
 };
 const isExclude = (s: string) => /^:(?:\([^)]*\bexclude\b[^)]*\)|[!^])/.test(s);
 export const listSha = (names: readonly string[]) => createHash('sha256').update(names.join('\0')).digest('hex');
