@@ -1273,7 +1273,7 @@ conclusion, pregate.json's head and tree, and its own job's outcome. On main the
 `windows-smoke.yml/windows-smoke`, and a `windows-smoke.yml` run clears it.
 One narrower Windows lane is owed only when a branch selects its own test
 files: `windows-setup-e2e.yml/windows-setup` (cleared by a
-`windows-setup-e2e.yml` run). The eight-shard
+`windows-setup-e2e.yml` run). The nightly
 `windows-free-tests.yml/windows-free-shard` job is `manual`, so it is never an
 obligation. A branch cut before
 `windows-smoke.yml` landed still owes `windows-free-tests.yml/windows-free-shard`
