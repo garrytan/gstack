@@ -771,13 +771,13 @@ onPosix('the reviewer is asked about each open finding by id', () => {
         const open = again ? listed(b).sort() : finding.blocking ? [wrong, PRIVACY] : [];
         if (again && finding.blocking) expect(open).toEqual([wrong, PRIVACY].sort());
         if (again) readPass(b, 2, null);
-        const answer = (o: Finding) => b.review(open.map(fingerprint => b.closed({ fingerprint, severity: finding.severity, ...(fingerprint === wrong ? {} : o) })), { pass: 2 });
+        const answer = (o: Finding, pass: number) => b.review(open.map(fingerprint => b.closed({ fingerprint, severity: finding.severity, ...(fingerprint === wrong ? {} : o) })), { pass });
         if (finding.blocking) {
-          answer({});
+          answer({}, 2);
           const unnamed = b.ship({ ledgers: run, refused: true });
           expect([unnamed.written, unnamed.err.includes(id)], unnamed.err).toEqual([false, true]);
         }
-        answer({ ledger_id: id });
+        answer({ ledger_id: id }, 3);
         const shipped = b.ship({ ledgers: run, refused: true });
         expect(shipped.written, `${again}: ${shipped.err}`).toBe(true);
       }

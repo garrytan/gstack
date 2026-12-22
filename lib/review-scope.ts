@@ -251,6 +251,8 @@ export interface ReviewLoopSummary {
   est_input_tokens?: number;
   /** Blocking findings no row gives a disposition (fixed, deferred, noted, skipped or a gate answer): found, outcome unrecorded. */
   unrecorded?: number;
+  /** The ids that answer them. */
+  unrecorded_ids?: string[];
   /** Blocking findings a row holds whose newest action is `open`, gate findings aside (GST-3075): the loop stopped with them unfixed, so write refuses the receipt (RECEIPT_BLOCKER_OPEN). Each is its ledger id or fingerprint, or both as `{ id, fingerprint }` so a ruling on either closes it. Only a later row's action clears it: an earlier `fixed`, a fix trailer or a fix-check ledger never does, since none of them shows the finding was fixed after it was raised again. */
   open?: Array<string | { id: string; fingerprint: string }>;
   /** Dispatch ledgers whose collected and judged findings were counted (gstack-review-dispatch). */
@@ -803,9 +805,9 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
     if (!s.disposed && !s.reopened && s.action !== 'open' && (byFix || byExact)) { s.disposed = true; fixed.add(k); }
   }
   const ledgerOnlyFixed = ledgerOnlyKeys.filter(l => l.fixed).length;
-  const unrecorded = ledgerOnlyKeys.length - ledgerOnlyFixed + blockers.filter(([, s]) => !s.disposed).length;
+  const unrecordedIds = [...ledgerOnlyKeys.filter(l => !l.fixed).map(l => l.key), ...blockers.filter(([, s]) => !s.disposed).map(([k, s]) => s.ledgerId ?? s.fingerprint ?? k)], unrecorded = unrecordedIds.length;
   const out: ReviewLoopSummary = { passes: passes.length, blocking_found: blockers.length + ledgerOnlyKeys.length, deferred: deferred.size, noted: noted.size, fixed: fixed.size + ledgerOnlyFixed, scope };
-  if (unrecorded) out.unrecorded = unrecorded;
+  if (unrecorded) Object.assign(out, { unrecorded, unrecorded_ids: unrecordedIds });
   const open = blockers.filter(([, s]) => s.action === 'open')
     .map(([k, s]) => s.ledgerId && s.fingerprint && s.ledgerId !== s.fingerprint ? { id: s.ledgerId, fingerprint: s.fingerprint } : s.ledgerId ?? s.fingerprint ?? s.fallbackLabel ?? k);
   if (open.length) out.open = open;

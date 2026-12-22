@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateReviewArmy } from '../scripts/resolvers/review-army';
@@ -8,6 +8,7 @@ import { generateCrossReviewDedup, generateSharedCodeReuse, generateScopeDrift }
 import { generatePlanCompletionAuditReview, generatePlanCompletionAuditShip, generatePlanCompletionGateShip, PLAN_AUDIT_NOT_RUN } from '../scripts/resolvers/plan-gates';
 import { generateQAReview } from '../scripts/resolvers/qa';
 import { generateConfidenceCalibration } from '../scripts/resolvers/confidence';
+import { SPECIALISTS } from '../lib/review-depth';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 import { between, compact, expectAbsent, expectMentions, expectOrdered, expectTokens } from './helpers/prompt-structure';
 
@@ -134,29 +135,33 @@ test('small-diff persistence uses an empty specialist map without manufacturing 
   expect(army).toContain('DIFF_LINES < 50, keep `specialists: {}`');
   expect(skill.replace(/\s+/g, ' ')).toMatch(/Step 4\.6's `specialists` object unchanged/i);
   const ship = readFileSync(join(root, 'ship/sections/review-army.md.tmpl'), 'utf8');
-  expect(ship).toContain('`specialists`: `{}` for a small-diff skip');
+  expect(ship).toContain('`specialists`: `{}` when the plan lists none');
   expect(ship.replace(/\s+/g, ' ')).toMatch(/all required probes pass/i);
   // Value: protects=the small-diff instruction and the specialist record agree that State Machines is the one specialist a
   // small diff may still dispatch (item 9 decides), so the record never contradicts the dispatch (gate 40454750574 judged
   // "skip all except State Machines" beside an unconditional `{}` record); fails_when=either sentence drops the State
   // Machines allowance while the other keeps it, another specialist joins the exemption, or the small-diff line stops keeping
   // the parent-owned probes and core shared-code checks; why_new=the `{}` pin above matches both the old and the new record
-  // wording; seam=none; no_claim=the ship persist line, which still says `{}` for every small-diff skip.
-  for (const skillName of ['review', 'ship']) {
-    const section = generateReviewArmy({ skillName, tmplPath: `${skillName}/SKILL.md.tmpl`, host: 'claude', paths: HOST_PATHS.claude });
-    const small = section.match(/^\*\*If DIFF_LINES < 50:\*\*[^\n]*/m)![0];
-    expect(small, skillName).toContain('Skip all specialists except State Machines (item 9 decides it).');
-    expect(small, skillName).toContain('an empty or State Machines-only specialist list');
-    expect(small, skillName).toContain('never the parent-owned smoke probes or core shared-code checks');
-    expect(small.replace(/State Machines/g, ''), skillName).not.toMatch(/Testing|Maintainability|Security|Performance|Data Migration|API Contract|Design|Simplification|Red Team/);
-    if (skillName === 'ship') {
-      expect(section, skillName).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown');
-    } else {
-      expect(section, skillName).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed');
-      expect(section, skillName).toContain('on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines');
-    }
-  }
+  // wording; seam=none; no_claim=/ship, whose plan picks the reviewers at every size.
+  const small = army.match(/^\*\*If DIFF_LINES < 50:\*\*[^\n]*/m)![0];
+  expect(small).toContain('Skip all specialists except State Machines (item 9 decides it).');
+  expect(small).toContain('an empty or State Machines-only specialist list');
+  expect(small).toContain('never the parent-owned smoke probes or core shared-code checks');
+  expect(small.replace(/State Machines/g, '')).not.toMatch(/Testing|Maintainability|Security|Performance|Data Migration|API Contract|Design|Simplification|Red Team/);
+  expect(army).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed');
+  expect(army).toContain('on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines');
   expect(army).toContain('For DIFF_LINES < 50, keep `specialists: {}` (or `state-machines` alone when it dispatched); do not manufacture per-specialist scope records.');
+});
+
+test('/ship picks reviewers only from the plan: no size or scope rule of its own', () => {
+  const ship = generateReviewArmy({ skillName: 'ship', tmplPath: 'ship/SKILL.md.tmpl', host: 'claude', paths: HOST_PATHS.claude });
+  const selection = between(ship, '### Select specialists', '### Dispatch specialists in parallel');
+  expect(selection).toContain("The plan's `DISPATCH:` lines choose the reviewers: launch those and no others.");
+  expect(selection).toContain('/review/specialists/<name>.md`');
+  expect(selection).toContain('/review/design-checklist.md`');
+  for (const name of SPECIALISTS) if (name !== 'design') expect(existsSync(join(root, 'review/specialists', `${name}.md`)), name).toBe(true);
+  expect(ship).toContain('**Activation:** Only if the plan lists `DISPATCH: red-team`');
+  expect(ship).not.toMatch(/Always-on|DIFF_LINES [<>]|if SCOPE_|GATE_CANDIDATE|gstack-specialist-stats/);
 });
 
 test('caller QA runs charter and setup after resource loading and has a severity for unmatched functional failures', () => {
@@ -443,15 +448,16 @@ for (const skillName of ['review', 'ship']) {
     host: 'claude', paths: HOST_PATHS.claude };
   const army = generateReviewArmy(ctx);
   const flat = army.replace(/\s+/g, ' ');
+  const [afterScope, afterSelection] = skillName === 'ship' ? ['### Select specialists', '### Dispatch specialists in parallel'] : ['### Read specialist hit rates', '### Adaptive gating'];
 
   // PR gate run 38981523623 (ship-exploratory-plan-checks): the block sourced the scope signals
   // without printing them, so the agent appended its own echo to see SCOPE_FRONTEND.
   test(`${skillName} clarity: the scope block prints every signal specialist selection reads`, () => {
-    const block = between(army, '### Detect stack and scope', '### Read specialist hit rates');
+    const block = between(army, '### Detect stack and scope', afterScope);
     expect(block).toContain("/gstack-diff-scope <base> 2>/dev/null) || true\nset | grep '^SCOPE_'\n");
-    const selection = between(army, '### Select specialists', '### Adaptive gating');
+    const selection = between(army, '### Select specialists', afterSelection);
     const used = [...new Set(selection.match(/SCOPE_[A-Z_]+/g))];
-    expect(used.length).toBeGreaterThan(0);
+    if (skillName === 'review') expect(used.length).toBeGreaterThan(0);
     const flags = between(readFileSync(join(root, 'bin/gstack-diff-scope'), 'utf8'), '_print_flags() {', '}');
     for (const signal of used) {
       if (flags.includes(`echo "${signal}=`)) continue;
@@ -465,12 +471,12 @@ for (const skillName of ['review', 'ship']) {
   });
 
   test(`${skillName} clarity: the state-machine signal checks the detector's exit status and fails toward dispatch`, () => {
-    const block = between(army, '### Detect stack and scope', '### Read specialist hit rates');
+    const block = between(army, '### Detect stack and scope', afterScope);
     expect(block).toContain(`_SM=$(${HOST_PATHS.claude.binDir}/gstack-state-matrix detect --base <base>) || _SM=SCOPE_STATE_MACHINE=unknown; source <(echo "$_SM")\n`);
     expect(block.indexOf('SCOPE_STATE_MACHINE=unknown')).toBeLessThan(block.indexOf("set | grep '^SCOPE_'"));
-    const selection = between(army, '### Select specialists', '### Adaptive gating').replace(/\s+/g, ' ');
+    const selection = between(army, '### Select specialists', afterSelection).replace(/\s+/g, ' ');
     if (skillName === 'ship') {
-      expect(selection).toContain('9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read');
+      expect(selection).toContain('For `state-machines`, run');
     } else {
       expect(selection).toContain('9. **State Machines** — if `SCOPE_STATE_MACHINE=true` or state-machine/transition/workflow paths changed (on `DIFF_LINES > 300`, also if `SCOPE_STATE_MACHINE=unknown`; on `DIFF_LINES <= 300`, `unknown` alone does NOT dispatch State Machines unless `--state-machines` or `--all-specialists` is passed): read');
     }
@@ -487,7 +493,7 @@ for (const skillName of ['review', 'ship']) {
     const stubs = mkdtempSync(join(realpathSync(tmpdir()), 'scope-block-'));
     try {
       const block = /\`\`\`bash\n([\s\S]*?)\n\`\`\`/.exec(between(generateReviewArmy({ ...ctx, paths: { ...ctx.paths, binDir: stubs } }),
-        '### Detect stack and scope', '### Read specialist hit rates'))![1].replaceAll('<base>', 'main');
+        '### Detect stack and scope', afterScope))![1].replaceAll('<base>', 'main');
       writeFileSync(join(stubs, 'gstack-diff-scope'), '#!/bin/sh\necho SCOPE_FRONTEND=false\n', { mode: 0o755 });
       const run = (detector: string) => {
         writeFileSync(join(stubs, 'gstack-state-matrix'), `#!/bin/sh\n${detector}\n`, { mode: 0o755 });

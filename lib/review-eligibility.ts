@@ -420,7 +420,7 @@ function proveLegacy(input: RunInput, row: Row) {
 
 function hardProblem(loop: Row): string | undefined {
   if (Array.isArray(loop.findings_unread) && loop.findings_unread.length > 0) return `${ambiguous}: ${loop.findings_unread[0]}`;
-  if (loop.unrecorded !== undefined && loop.unrecorded !== 0) return `${omitted}: unrecorded=${loop.unrecorded}`;
+  if (loop.unrecorded !== undefined && loop.unrecorded !== 0) return `${omitted}: unrecorded=${loop.unrecorded}${loop.unrecorded_ids?.length ? ` (${loop.unrecorded_ids.join(', ')}): a review that answers each by that id clears it` : ''}`;
   if (loop.stale_stages?.length) return mismatch;
   if (loop.blocked || loop.review_complete === false || loop.incomplete_stages?.length) return incomplete;
   if (loop.refusal) return String(loop.refusal);

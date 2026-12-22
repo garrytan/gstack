@@ -1,0 +1,4 @@
+{
+  "replay": "fixed-blocker-keeps-light-depth",
+  "justification": "No no-loss replay was run. The maintainer waived it for these two edits to lib/review-depth.ts, under the owner's order to cut discretionary reviews: a blocker that is already fixed no longer raises a light diff to standard, and a diff of 50 lines or fewer no longer counts as raised. The free replay in test/review-depth.test.ts shows which plans change. It does not show that the removed readers would have found nothing."
+}
