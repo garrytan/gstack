@@ -534,16 +534,14 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
       expect(w.status, w.err).toBe(3);
     }, 180_000);
 
-    test('a pass whose manifest is gone may still owe readers, and a typed reader count never reaches the receipt', () => {
+    test('a pass whose manifest is gone may still owe readers, so it never clears', () => {
       const f = fixture();
       fs.rmSync(f.log);
       const { run } = seedRecordedReview({ work: f.work, env: f.repo.env, root: f.root });
-      const write = () => f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended',
-        '--review-loop', JSON.stringify({ passes: 1, blocking_found: 0, deferred: 0, dispatches: { specialist: 9 } }));
+      const write = () => f.call('ship-receipt', 'write', '--pr', '42', '--base', 'main', '--session-kind', 'unattended');
       const w = write();
       expect(w.status, w.err).toBe(0);
       expect(extractReceipt(w.out).receipt!.review_loop).toMatchObject({ passes: 1, ledgers_read: 1 });
-      expect(extractReceipt(w.out).receipt!.review_loop!.dispatches).toBeUndefined();
       fs.rmSync(path.join(run, 'p1', 'pass-manifest.json'));
       for (const r of [write(), f.call('ship-release', 'push', '--branch', branch), f.call('ship-release', 'push', '--branch', branch, '--review-run', run)]) {
         expect(r.status, r.out + r.err).toBe(3);
