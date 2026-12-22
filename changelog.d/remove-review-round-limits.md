@@ -9,6 +9,6 @@
 - When a review reports the same finding again, or a closed one comes back, another review of the same code is still refused, but a new commit is reviewed. Shipping stays blocked until the finding is closed.
 - One dispatch with a wrong `--prior-rounds` or `--prior-full` no longer locks the branch out of every later review.
 - A stop an older gstack recorded only because of a round count no longer blocks dispatch, the receipt or the queue. A stop that also names a safety, spend, owner or critical-defect reason still does, and every record stays in the ledger as written.
-- An interrupted, unlogged or unavailable review pass no longer stops a branch for good. The commit gets a fresh full review, and earlier findings stay open until it answers them, including findings only that pass's own files hold.
+- An interrupted, unlogged, unavailable or damaged review pass no longer stops a branch for good, whatever the round count. The commit gets a fresh full review, and earlier findings stay open until it answers them, including findings only that pass's own files hold.
 - A stop you type after one of gstack's own prefixes, such as `PR_ROUND_CAP: owner hold`, is recorded as your stop and keeps blocking.
 - A fix a review already confirmed no longer counts as a finding that came back when a later review confirms it again. A finding that really returns still reopens and blocks shipping.

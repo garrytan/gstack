@@ -18,7 +18,7 @@ type Env = NodeJS.ProcessEnv;
 export const MAX_REVIEW_LOG_BYTES = 8 * 1024 * 1024;
 export const MAX_CONVERGENCE_STATE_BYTES = 2 * 1024 * 1024;
 const SHA40_RE = /^[0-9a-f]{40}$/i;
-const VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review"]);
+const VOICE_SKILLS = new Set(["adversarial-review", "edge-case-audit", "codex-review"]), UNSAFE_LOG = new Set(["review_log_path_unsafe", "review_log_symlink_or_oversize", "review_log_unreadable"]);
 
 export interface PersistedRollbackCheck { active: boolean; reason?: string; state: Record<string, unknown> | null }
 export interface ScannedReviewRound {
@@ -737,8 +737,8 @@ export function deriveAuthoritativeConvergenceInput(
   let untrusted: string | undefined;
   for (const [p, allowedBranchIds] of logGroups) {
     const s = scanAuthoritativeReviewLog(p, stateRoot, cwd, { allowedBranchIds, readOnlyKeys, fixKeys, fixCommits, fixTrees, roWindowByKey, env, voiceSink });
-    if (s.reason === "review_log_missing" && fixRecords.every((r) => r.status === "in_progress" || r.status === "stopped")) { untrusted ??= s.reason; continue; }
-    if (!s.ok) return { ok: false, reason: s.reason };
+    if (!s.ok && UNSAFE_LOG.has(s.reason ?? "")) return { ok: false, reason: s.reason };
+    if (!s.ok) { untrusted ??= s.reason; continue; }
     untrusted ??= s.untrusted; scan.rounds.push(...s.rounds); if (s.earliestTsMs !== null && (scan.earliestTsMs === null || s.earliestTsMs < scan.earliestTsMs)) scan.earliestTsMs = s.earliestTsMs;
   }
   if (logGroups.size > 1) scan.rounds.sort((a, b) => (parseIsoUtcMsStrict(a.timestamp) ?? 0) - (parseIsoUtcMsStrict(b.timestamp) ?? 0));
@@ -757,9 +757,9 @@ export function deriveAuthoritativeConvergenceInput(
     return legacyOk;
   });
   const snapRes = buildAuthoritativeSnapshots(cwd, env, fixRecords, scan.rounds, scan.earliestTsMs ?? nowMs, nowMs, args.prNumber != null ? `pr#${args.prNumber}` : `branch:${summary.branch}`, rev.head, args.base);
-  if (!snapRes.ok) return snapRes;
-  untrusted ??= snapRes.untrusted;
-  const { snapshots, prevHead, prevTree, earliestMs } = snapRes;
+  // A record that is damaged, missing or does not match its commit proves nothing, after one round or ten.
+  untrusted ??= snapRes.ok ? snapRes.untrusted : snapRes.reason;
+  const { snapshots, prevHead, prevTree, earliestMs } = snapRes.ok ? snapRes : { snapshots: [], prevHead: "", prevTree: "", earliestMs: earliestRecordStartMs(fixRecords, scan.earliestTsMs ?? nowMs) };
   const persistedCheck = args.persistedState ? validatePersistedConvergenceState(args.persistedState, nowMs) : null;
   if (persistedCheck && !persistedCheck.ok) return { ok: false, reason: persistedCheck.reason };
   const pCfg = persistedCheck ? persistedCheck.data : null;

@@ -220,7 +220,9 @@ round that finds more is progress.
 
 An earlier pass that was interrupted, was never logged, did not record which files
 it read, or had an outside reader fail proves nothing, so it neither stops the
-branch nor counts as clean. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
+branch nor counts as clean, after one round or ten. The same goes for a damaged record: a
+binding that failed, a finished round whose log row is gone, a tree that does not match its
+commit, a commit outside the branch, or a timestamp out of order. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
 commit gets a fresh full review; findings from earlier passes stay open until one
 answers them. That includes findings held only in the own files of a pass, or of a
 separate voices pass, that was never logged or whose log row never completed: the
@@ -229,9 +231,8 @@ are missing or damaged. An attempt that a retry of the same commit replaced is
 different: its findings are printed as `EARLIER_ATTEMPT_NOT_CARRIED:` by the plan and
 the receipt, and nothing asks a reviewer to answer them. The two repeated-fix stops at the top of the table need a trusted
 history, so they are off on a branch with such a pass. Everything else in the
-table still holds, and so do records that look altered or name another commit or
-tree: a binding that failed, a finished round whose log row is gone, a tree that
-does not match its commit, or a timestamp out of order.
+table still holds, and so does a review log gstack cannot open safely: a symlink, one
+that is too large, or one outside its state folder.
 
 The old switches for a two-round cap (`GSTACK_REVIEW_CAP_MODE=fixed2`,
 `GSTACK_REVIEW_CONVERGENCE_ROLLBACK`, `GSTACK_REVIEW_CONVERGENCE_PILOT=0`,
@@ -368,7 +369,7 @@ across passes and across /gstack-ship runs. Three things close it:
   or `"action":"fixed"`, in an inline row) and `evidence`: `revision_sha`,
   `reproducer_type`, `reproducer_ref` and `verification_receipt`, naming what was
   read or run. The same form covers a fix, a false alarm and a finding that no
-  longer applies.
+  longer applies. A review whose recorded tree is not its commit's tree answers nothing.
 - **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.

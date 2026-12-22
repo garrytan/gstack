@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { evaluateDispatchGate, readBranchRoundSummary } from "../lib/branch-review-rounds";
+import { evaluateDispatchGate, readBranchRoundSummary, unresolvedCapStopAt } from "../lib/branch-review-rounds";
 import { buildPilotPolicyConfig, evaluateConvergence, type DecisionPointInput } from "../lib/review-convergence";
 import { convergenceStatePath } from "../lib/review-convergence-approvals";
 import { isAttemptScopedStopReason, isMachineLocalRefusalReason, isPermanentStopLock } from "../lib/review-convergence-types";
@@ -288,14 +288,15 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
     const [c1, c2, c3, c4] = commits;
     const { initSum, t0, t1, t2 } = seedVerifiedCleanR3(repo, env, commits);
 
-    // 1. Missing authoritative review log must fail closed even when rounds ledger says clean
+    // 1. A missing review log is never read as clean, even when the rounds ledger says clean: the commit gets a fresh full review
     fs.rmSync(initSum.review_log, { force: true });
     const missingLogGate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
-    expect(missingLogGate?.allowed).toBe(false);
-    expect(missingLogGate?.mode).toBe("blocked");
-    expect(missingLogGate?.reason).toContain("review_log_missing");
+    expect(missingLogGate?.allowed, missingLogGate?.reason).toBe(true);
+    expect(missingLogGate?.convergenceDecision).toBeUndefined();
+    expect(missingLogGate?.lines.join("\n")).toMatch(/UNTRUSTED_EARLIER_PASS:.*review_log_missing/);
+    expect(missingLogGate?.summary.evidence.valid).toBe(false);
 
-    // 2. prevOpen > 0 (Pass 3 did not close cleanly) must fail closed on pass
+    // 2. prevOpen > 0 (Pass 3 did not close cleanly): a new commit is reviewed and cannot ship, and another pass on the reviewed code fails closed
     fs.writeFileSync(initSum.file, JSON.stringify({
       v: 1,
       branch: "feat/post-ci-fix",
@@ -315,8 +316,13 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
 
     const gate = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
     expect(gate).not.toBeNull();
-    expect(gate!.allowed).toBe(false);
-    expect(gate!.mode).toBe("blocked");
+    expect(gate!.allowed, gate!.reason).toBe(true);
+    expect(unresolvedCapStopAt(repo, env, { head: c4!.head, tree: c4!.tree, base: "main" }).blocked).toBe(true);
+    const branchTip = spawnSync("git", ["reset", "-q", "--hard", c3!.head], { cwd: repo, env, encoding: "utf8", timeout: 30_000 });
+    expect(branchTip.status, branchTip.stderr).toBe(0);
+    const sameCode = evaluateDispatchGate(repo, env, { kind: "pass", base: "main" });
+    expect(sameCode!.allowed).toBe(false);
+    expect(sameCode!.mode).toBe("blocked");
 
     // 3. Direct evaluateConvergence with prevOpen > 0 and 0 closures must still stop
     const conv = evaluateConvergence(mkConvergenceInput([
@@ -812,12 +818,15 @@ describe.skipIf(process.platform === "win32")("post-convergence clean-pass new-H
       fx.git(["commit", "--allow-empty", "-m", "noop empty after clean r2"]);
       expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
 
-      // Non-ancestor HEAD (rewritten branch diverging from c1, not descendant of c2) refuses
+      // Non-ancestor HEAD (rewritten branch diverging from c1, not descendant of c2): the clean c2 review says nothing about it, so it gets a fresh full review
       fx.git(["checkout", "-B", "feat/post-ci-fix", c1!.head]);
       fs.writeFileSync(path.join(fx.repo, "app.ts"), "export const diverged = true;\n");
       fx.git(["add", "."]);
       fx.git(["commit", "-m", "diverged from c1"]);
-      expect(evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })?.allowed).toBe(false);
+      const diverged = evaluateDispatchGate(fx.repo, fx.env, { kind: "pass", base: "main" })!;
+      expect(diverged.allowed, diverged.reason).toBe(true);
+      expect(diverged.lines.join("\n")).toMatch(/UNTRUSTED_EARLIER_PASS:.*live_head_not_descendant_of_reviewed_head/);
+      expect(diverged.summary.evidence.valid).toBe(false);
     }
   }, 30_000);
 });

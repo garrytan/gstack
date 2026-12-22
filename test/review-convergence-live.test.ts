@@ -788,7 +788,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(r5a.status).toBe(3);
     expect(r5a.stdout).toContain("PR_ROUND_CAP:");
 
-    // 5b: Round 2 unverified review_binding.state === "failed" fails closed even with fresh h2 findings
+    // 5b: Round 2 unverified review_binding.state === "failed" proves nothing: a fresh full review runs and its findings still block shipping
     const c5b = setupTwoRoundFixture(
       "feat/case5b-binding-failed",
       (h1) => makeFindings(12, "bc", h1),
@@ -815,9 +815,9 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "--gate-tagged",
       "0",
     ]);
-    expect(r5b.status).toBe(3);
-    expect(r5b.stdout).toContain("PR_ROUND_CAP:");
-    expect(r5b.stdout).toContain("unverified_review_binding");
+    expect(r5b.status, String(r5b.stdout) + String(r5b.stderr)).toBe(0);
+    expect(String(r5b.stdout)).toMatch(/UNTRUSTED_EARLIER_PASS:.*unverified_review_binding/);
+    expect(branchRounds.unresolvedCapStopAt(c5b.fx.repoDir, c5b.fx.env, { head: c5b.fx.head(), tree: c5b.fx.tree(), base: "main" }).blocked).toBe(true);
 
     // 5c: Dirty working tree when dispatching Round 3
     const c5c = make12To3Fixture("feat/case5c-dirty-tree");

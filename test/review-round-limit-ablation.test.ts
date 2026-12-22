@@ -1796,9 +1796,7 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
   }, 120_000);
 
   const REFUSED: Record<string, { edit: (ledger: { rounds: Row[]; stops: Row[] }, rows: Row[], fix: { head: string; tree: string }) => void; env?: Record<string, string>; reason: RegExp }> = {
-    'a record that names the wrong tree': { edit: (_l, rows) => { rows[1]!.tree = 'f'.repeat(40); rows[1]!.review_binding = { state: 'verified', start_wtree: 'f'.repeat(40), end_wtree: 'f'.repeat(40) }; }, reason: /convergence fail-closed/ },
-    'a review whose files changed while it ran': { edit: (_l, rows) => { rows[1]!.review_binding.state = 'failed'; }, reason: /convergence fail-closed/ },
-    'a finished round whose log row is gone': { edit: (_l, rows) => { rows.shift(); }, reason: /missing_authoritative_review_log_row/ },
+    'a review whose files changed while it ran, on a branch whose latest review found it left its scope': { edit: (_l, rows) => { rows[0]!.review_binding.state = 'failed'; rows[1]!.scope_drift_detected = true; }, reason: /material_scope_drift/ },
     'an interrupted pass, then a review that found the change left its scope': { edit: (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); rows[0]!.scope_drift_detected = true; }, reason: /material_scope_drift/ },
     'an older unavailable voice, then an outside voice that found the change left its scope': { edit: (_l, rows) => { rows.splice(1, 0, voice(rows[0]!, { status: 'unavailable', outside_status: 'unavailable', completed: false })); rows.push(voice(rows[2]!, { scope_drift_detected: true })); }, reason: /material_scope_drift/ },
     'an interrupted pass on a branch over its spending limit': { edit: (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); }, env: { GSTACK_OBJECTIVE_MAX_COST_USD: '1', GSTACK_OBJECTIVE_LIST_COST_USD: '5' }, reason: /cost/ },
@@ -1810,6 +1808,53 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       expect(g.allowed).toBe(false);
       expect(g.reason).toMatch(c.reason);
     }, 60_000);
+  }
+
+  const BAD = 'f'.repeat(40);
+  const DAMAGED: Record<string, (rows: Row[]) => void> = {
+    'names the wrong tree': rows => { const r = rows.at(-1)!; r.tree = BAD; r.review_binding = { state: 'verified', start_wtree: BAD, end_wtree: BAD }; },
+    'has a failed binding': rows => { rows.at(-1)!.review_binding.state = 'failed'; },
+    'is gone from the log': rows => { rows.pop(); },
+    'has a time in the future': rows => { rows.at(-1)!.timestamp = new Date(Date.now() + 86_400_000).toISOString(); },
+    'names a commit that is not in the branch': rows => { rows.at(-1)!.commit_full = BAD; },
+  };
+  for (const [name, damage] of Object.entries(DAMAGED)) {
+    test(`a review record that ${name}, however many rounds came before: the next full review runs, the damaged pass is never clean, and its critical stays open until a sound review answers it`, () => {
+      for (const n of name.includes('time') || name.includes('commit') ? [2] : [1, 2, 3, 10]) for (const last of n > 3 ? ['open'] as const : ['open', 'closed'] as const) {
+        const ID = last === 'open' ? `src.ts:1:rc-${n}` : `src.ts:1:rc-${n - 1}`, label = `${n} rounds, ${last}`;
+        if (n === 1 && last === 'closed') continue;
+        const b = branchWith(`damaged-${Object.keys(DAMAGED).indexOf(name)}-${n}-${last}`, (l, rows) => {
+          if (last === 'closed') {
+            rows.at(-1)!.findings.pop();
+            Object.assign(rows.at(-1)!, { status: 'clean', converged: true });
+            for (const f of [...rows.at(-2)!.findings, ...rows.at(-1)!.findings]) if (f.fingerprint === ID) f.severity = 'critical';
+            Object.assign(l.rounds.at(-1)!, { status: 'clean', blocking_open: [] });
+          }
+          damage(rows);
+        }, n);
+        const g = b.gate();
+        expect(g.allowed, `${label}: ${g.reason}`).toBe(true);
+        const held = b.ship();
+        expect(held.blocked && held.reason, label).toContain(ID);
+        if (n === 2) {
+          const plan = b.fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']);
+          expect(plan.stdout, plan.stderr).toContain('NEXT: full');
+          expect(plan.stdout, label).toContain(`EARLIER_OPEN: ${ID}`);
+        }
+        const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
+        const at = new Date(Date.now() + 1000).toISOString();
+        fs.appendFileSync(sum.review_log, JSON.stringify({
+          skill: 'review', via: 'ship', pass: n + 1, commit_full: b.fix.head, tree: b.fix.tree, timestamp: at, status: 'clean', completed: true, converged: true,
+          review_binding: { state: 'verified', started_at: at, start_wtree: b.fix.tree, end_wtree: b.fix.tree },
+          findings: branchRounds.unprovenFindingsAt(b.fx.repoDir, b.fx.env, sum, { ...b.fix, base: 'main' }).map(f => ({
+            fingerprint: f.finding, path: 'src.ts', line: 1, severity: 'critical', blocking: true, action: 'closed', status: 'verified_closed',
+            evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src.ts:1', verification_receipt: 'read the current file', revision_sha: b.fix.head },
+          })),
+        }) + '\n');
+        const after = b.ship();
+        expect(after.blocked, `${label}: ${after.blocked ? after.reason : ''}`).toBe(false);
+      }
+    }, 240_000);
   }
 
   test('an interrupted pass never excuses the commit whose blockers are still unfixed', () => {

@@ -49,8 +49,8 @@ export interface FindingClosureInput {
   unlogged?: readonly Row[];
 }
 
-/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. */
-export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[] }
+/** `named`: what the pass's own log rows list, when it was logged; only a blocker no row names is still held by its files alone. `known`: the open ids its round recorded, when its log row is gone. */
+export interface UnloggedPass { pass_id?: string; out?: string; ledger?: string; merged?: string; head: string; tree: string; started_at: string; named?: readonly Row[]; known?: readonly string[] }
 
 const passName = (p: UnloggedPass): string => p.pass_id || path.basename(p.out ?? '') || p.head.slice(0, 12);
 
@@ -65,10 +65,11 @@ function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, st
   });
 }
 
-/** What the log rows of the pass that read `p`'s tree list, or undefined when it has none or one cannot be read in full. */
-export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: string }): Row[] | undefined {
+/** What the log rows of the pass that read `p`'s tree list: 'no-row' when the log has none, undefined when one cannot be read in full. */
+export function loggedFindingsOf(rows: readonly Row[], p: { head: string; tree: string }): Row[] | 'no-row' | undefined {
   const own = rows.filter(r => REVIEW_SKILLS.has(r.skill) && (text(r.commit_full).toLowerCase() === p.head || [r.tree, r.review_binding?.start_wtree].some(t => text(t).toLowerCase() === p.tree)));
-  return own.length && own.every(r => Array.isArray(r.findings) && (r.status_source !== 'derived' || r.findings.length || r.findings_from)) ? own.flatMap(findingsOf) : undefined;
+  if (!own.length) return 'no-row';
+  return own.every(r => Array.isArray(r.findings) && (r.status_source !== 'derived' || r.findings.length || r.findings_from)) ? own.flatMap(findingsOf) : undefined;
 }
 
 /**
@@ -98,10 +99,11 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: R
       return [l.id, { f: f && typeof f === 'object' ? f : {}, text: l.raw, label: l.label }] as const;
     }));
     const ids = new Set(p.named ? unnamedBlockers(p.named, blockers ?? new Map()) : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
-    if (!ids.size) continue;
+    const known = (p.known ?? []).filter(id => id && id !== '?::');
+    if (!ids.size && !known.length) continue;
     rows.push({
       skill: 'review', via: 'ship', commit_full: p.head, tree: p.tree, timestamp: p.started_at,
-      findings: [...ids].map(id => {
+      findings: [...known.map(id => ({ fingerprint: id, severity: 'CRITICAL', blocking: true, action: 'open' })), ...[...ids].map(id => {
         const { f = {}, text: raw = '', label = 'CRITICAL' } = parsed.get(id) ?? {};
         const own = text(f.path) && Number.isInteger(f.line) && text(f.category) ? `${text(f.path).replace(/^\.\//, '')}:${f.line}:${text(f.category)}` : '';
         const locus = blockers?.get(id);
@@ -110,7 +112,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[]): { rows: R
           severity: blockers?.has(id) ? 'CRITICAL' : text(f.severity) || label, blocking: true, action: 'open',
           summary: text(f.summary) || raw.slice(0, 400),
         };
-      }),
+      })],
     });
   }
   return { rows, unreadable: [...new Set(unreadable)].filter(x => !passes.some(p => p.named && passName(p) === x)) };
@@ -207,6 +209,8 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const once = (key: string, read: () => boolean): boolean => { const had = known.get(key); if (had !== undefined) return had; const v = read(); known.set(key, v); return v; };
   const ok = (args: string[]) => once(args.join('\0'), () => spawnSync('git', args, { cwd, timeout: 30_000 }).status === 0);
   const carries = (tree: string) => once(`carry\0${tree}`, () => checkStageTreeCarry({ workdir: cwd, base: o.base, head: o.head, env, recordedTree: tree, expectedTree: o.tree, workdirClean: true }).ok);
+  /** A row whose tree is not its commit's tree is damaged, so its answers prove nothing. */
+  const namesItsTree = (r: Row) => once(`tree\0${text(r.commit_full)}\0${text(r.tree)}`, () => String(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${text(r.commit_full)}^{tree}`], { cwd, encoding: 'utf8', timeout: 30_000 }).stdout ?? '').trim().toLowerCase() === text(r.tree).toLowerCase());
   const isAncestor = (a: string, b: string) => SHA.test(a) && ok(['merge-base', '--is-ancestor', a, b]);
   /** The answer still holds at the commit being shipped: the finding's files are as that review read them, or everything since is what a review carries across. */
   const stillHolds = (x: OpenFinding, r: Row): boolean => {
@@ -218,7 +222,7 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding
     || (sameSpot(c.key, x.finding) && c.key === movedTo(cwd, x.finding, x.commit, text(c.row.commit_full).toLowerCase()));
   return open.filter(x => {
-    if (isAncestor(x.commit, o.baseRef) || (!x.gate && x.closures.some(c => answers(x, c) && stillHolds(x, c.row)))) return false;
+    if (isAncestor(x.commit, o.baseRef) || (!x.gate && x.closures.some(c => answers(x, c) && namesItsTree(c.row) && stillHolds(x, c.row)))) return false;
     return !o.isRuled(x.finding, x.gate) && !o.isRuled(movedTo(cwd, x.finding, x.commit, o.head), x.gate);
   }).map(({ finding, severity, summary, commit }) => ({ finding, severity, summary, commit }));
 }

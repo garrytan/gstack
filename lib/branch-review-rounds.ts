@@ -2188,9 +2188,9 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
   return [
     ...summary.records.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env)).flatMap((r): UnloggedPass[] => {
       if (isUnlogged(r)) return [r];
-      if (!r.ledger || !fs.existsSync(r.ledger)) return [];
       const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, { reviewLog: summary.review_log, branchId, stateRoot: resolveStateRoot(env) }), r);
-      return named ? [{ ...r, named }] : [];
+      if (named === 'no-row') return [{ ...r, known: r.blocking_open }];
+      return named && r.ledger && fs.existsSync(r.ledger) ? [{ ...r, named }] : [];
     }),
     ...slots.filter(v => isAuthoritativeForChannel(v, env) && !summary.records.some(r => r.out && matchesAdmittedOut(v.out, r.out))
       && !hasVoiceRowAt(summary.review_log, v, c => resolveCommit(cwd, c, ''), Date.parse(v.started_at), env, branchId, true))
