@@ -1493,6 +1493,13 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     expect(g.allowed, g.reason).toBe(true);
     const shipped = claimed.ship();
     expect(shipped.blocked && shipped.reason).toContain('src.ts:1:rc-1');
+    for (const edited of [true, false]) {
+      const inPass = branchWith(`fixed-in-pass-${edited}`, (l, rows, fix) => {
+        second({ action: 'fixed' })(l, rows);
+        rows[1]!.review_binding = { ...rows[1]!.review_binding, state: 'changed', end_wtree: edited ? fix.tree : rows[1]!.tree };
+      }).gate();
+      expect(inPass.allowed, `edited=${edited}: ${inPass.reason}`).toBe(edited);
+    }
     const repeated = branchWith('reported-again', second({ action: 'open' })).gate();
     expect(repeated.allowed).toBe(false);
     expect(repeated.reason).toContain('repeated_identical_findings');

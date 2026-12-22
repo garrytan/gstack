@@ -943,10 +943,9 @@ export interface NextStep { step: Step; reason: string; keepReader?: true; readO
  * most SCOPED_RANGE_LINES runtime lines in the fix range it keeps the readers main's scoped pass ran (keepReader,
  * rangeReaders); any other fix earns a full second pass on the range too, except a light pass whose fix range
  * changes no runtime lines (GST-3562 A: no fix-check is planned, and the step's keepReader keeps the full-effort reader
- * the fix-check was); two rounds is the cap (R51), and capStep says what a fix after the cap gets.
- * The cap limits fix rounds, not Step 11's voices: on gate class any stop waits for them (GST-967), and so does done, so the
- * plan, Step 11's voices pass and the receipt agree that the head still owes them (HARN-92). Round grants and
- * fix-check grants are gone (GST-3562 part 4): at the cap a blocker goes to the lane's Captain.
+ * the fix-check was). A fix after any number of rounds gets the same step: no count routes or stops a review.
+ * On gate class any stop waits for Step 11's voices (GST-967), and so does done, so the
+ * plan, Step 11's voices pass and the receipt agree that the head still owes them (HARN-92).
  */
 export function nextStep(h: History, depth?: Depth): NextStep {
   const n = h.lean ? leanStep(h, depth) : loopStep(h, depth);

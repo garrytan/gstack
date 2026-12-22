@@ -396,7 +396,7 @@ function mapLogFindingsForRound(
         ? (roundNumber === 1 || (treeChangedFromPrev && matchesPriorOpen))
         : (roundNumber > 1 && treeChangedFromPrev && matchesPriorOpen && scanned.bindingState !== "changed"));
     const isOpen = rawIsOpen || (rawIsClosed && !canVerifyClose);
-    const claimed = (rawAct === "fixed" || rawAct === "auto-fixed") && scanned.bindingState !== "changed";
+    const claimed = (rawAct === "fixed" || rawAct === "auto-fixed") && (scanned.bindingState !== "changed" || scanned.endWtree !== scanned.startWtree);
     const claimedBefore = [...prevOpenIds.entries()].some(([id, m]) => m.claimed && (allAliases.includes(id) || m.aliases.some((a) => allAliases.includes(a))));
 
     const fallbackRef = pathExact ? `${pathExact}:${raw.line ?? ""}` : rootCauseId;
