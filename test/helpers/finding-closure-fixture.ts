@@ -10,8 +10,9 @@ import { gitArgvIn } from './scratch-repo';
 
 export const BIN = path.join(path.resolve(import.meta.dir, '../..'), 'bin');
 export const tmps: string[] = [];
-/** Call once at the top of a test file that uses branch(). */
-export const removeBranches = () => afterEach(() => { for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+let own: Record<string, string> = {};
+/** Call once at the top of a test file that uses branch(), with what its commands run under. */
+export const removeBranches = (env: Record<string, string>) => (own = env, afterEach(() => { for (const d of tmps.splice(0)) fs.rmSync(d, { recursive: true, force: true }); }));
 
 export type Finding = Record<string, unknown>;
 export const PRIVACY = 'src/app.ts:3:privacy';
@@ -32,7 +33,7 @@ export function branch() {
   fs.writeFileSync(config, '[user]\n\tname = Test Author\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n');
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>), HOME: state, GSTACK_HOME: state, GSTACK_STATE_ROOT: state, GSTACK_STATE_DIR: state,
-    GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '', GSTACK_SESSION_KIND: 'unattended', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config,
+    GSTACK_APPROVALS_MIRROR: '0', GSTACK_CAPY: '', ...own, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config,
   };
   const git = (...args: string[]): string => {
     const r = gitArgvIn(work, args, 30_000, env);

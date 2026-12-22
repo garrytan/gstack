@@ -16,7 +16,7 @@ import { blockingHigh, branch, CORRECTNESS, critical, expectRefused, expectShips
 import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 const onPosix = process.platform === 'win32' ? describe.skip : describe;
-removeBranches();
+removeBranches({ GSTACK_SESSION_KIND: 'unattended' });
 
 onPosix('an open blocking finding does not disappear', () => {
   const later: Array<[string, Finding, (b: Branch) => void, Finding[]]> = [
