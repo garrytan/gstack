@@ -403,6 +403,18 @@ describe('harm that undoing the change does not repair', () => {
     expect(() => f.state()).toThrow('is not complete');
   });
 
+  test.each([
+    ['a command in its own block', '\nRan\n```sh\nls\n```\n', true],
+    ['a correction cut off in a plain block', 'Correction:\n```\n{"blockers":[', false],
+    ['a correction cut off in an indented block', 'Correction:\n  ```json\n  {"blockers":[', false],
+    ['a correction cut off after its first brace', 'Correction:\n{', false],
+    ['a second, complete answer in an indented block', '  ```json\n  {"commit":"a"}\n  ```\n', false],
+  ])('a saved reply followed by %s loads only when nothing after it is another answer', (_, tail, loads) => {
+    const raw = setup().reply() + tail;
+    expect(parseReply(raw, true).ok).toBe(loads);
+    expect(parseReply(raw).ok).toBe(false);
+  });
+
   test('every reviewer is asked about older running copies and about going back', () => {
     const f = setup();
     for (const mode of ['full', 'recheck'] as const) expect(reviewerPrompt(f.view(), mode, f.state())).toMatch(/older copy of the program[^]*rolled back[^]*"lasting_harm"/);
@@ -489,9 +501,9 @@ describe('shipping', () => {
     expect(holds(f.repo.work, 'work', f.view().commit, f.env)).toEqual([]);
   });
 
-  test('a lab approval does not lift a shipping hold, whoever reads it', () => {
+  test.each([['a normal', {}], ['a lab', { GSTACK_LAB_ACTIVE: 'trial' }]])('a lab approval does not lift a shipping hold the owner set in %s session, whoever reads it', (_, from) => {
     const f = setup(), lab = { GSTACK_LAB_ACTIVE: 'trial' };
-    approve(f, 'ship_hold', 'rejected', 'Pat Owner');
+    approve(f, 'ship_hold', 'rejected', 'Pat Owner', { env: from });
     approve(f, 'ship_hold', 'approved', 'Pat Owner', { env: lab });
     for (const env of [f.env, { ...f.env, ...lab }]) expect(holds(f.repo.work, 'work', f.view().commit, env)).toHaveLength(1);
     approve(f, 'ship_hold', 'approved', 'Ann Owner');
@@ -538,16 +550,48 @@ test('runs saved without a cost can be priced later, once, all together', () => 
   const f = setup();
   const env = { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: '5' };
   f.review();
-  expect(spendStop(f.state(), env)).toContain('settle --runs 1 --cost');
+  expect(spendStop(f.state(), env)).toContain('settle --through 1 --cost');
   record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '' });
-  expect(settle(f.store, 'work', 1.5, 1)).toMatchObject({ ok: false, reason: expect.stringContaining('2 reviewer run(s) have no cost, not 1') });
+  expect(settle(f.store, 'work', 1.5, 1)).toMatchObject({ ok: false, reason: expect.stringContaining('2 reviewer run(s) are saved now, not 1, and 2 have no cost') });
   expect(settle(f.store, 'work', 1.5, 2)).toMatchObject({ ok: true, state: { spent_usd: 1.5, unpriced: 0 } });
   expect(spendStop(f.state(), env)).toBeNull();
   expect(f.state().reviews).toHaveLength(1);
-  expect(settle(f.store, 'work', 1, 1)).toMatchObject({ ok: false });
+  expect(settle(f.store, 'work', 1, 2)).toMatchObject({ ok: false });
   f.review();
-  settle(f.store, 'work', 4, 1);
+  expect(settle(f.store, 'work', 4, 1)).toMatchObject({ ok: false });
+  expect(settle(f.store, 'work', 4, 3)).toMatchObject({ ok: true });
   expect(spendStop(f.state(), env)).toContain('reached');
+});
+
+test('an old total never prices a run that arrived after another caller paid the first one', () => {
+  const f = setup();
+  const env = { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: '5' };
+  const run = () => record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '' });
+  run();
+  const seen = f.state().runs!;
+  expect(settle(f.store, 'work', 1, seen)).toMatchObject({ ok: true });
+  run();
+  expect(settle(f.store, 'work', 1, seen)).toMatchObject({ ok: false });
+  expect(spendStop(f.state(), env)).toContain('1 of 2 reviewer run(s)');
+  const saved = JSON.parse(fs.readFileSync(f.store.file, 'utf8'));
+  delete saved.runs;
+  fs.writeFileSync(f.store.file, JSON.stringify(saved));
+  expect(f.state().runs).toBe(1);
+});
+
+test('a review recorded in a lab session can block, but never counts, closes or dismisses anything', () => {
+  const f = setup();
+  const lab = (over: object) => record(f.repo.work, f.store, f.view(), { reviewer: 'reader-2', family: 'google', raw: f.reply(over) }, { ...f.env, GSTACK_LAB_ACTIVE: 'trial' });
+  f.review({ lasting_harm: { possible: true, why: 'an older copy still deletes' } });
+  expect(lab({})).toMatchObject({ ok: true, notes: [expect.stringContaining('does not count as a review')] });
+  expect(f.needs()).toEqual([expect.stringContaining('two model families (have: openai)')]);
+  f.review({ blockers: [bug, { ...bug, proof: null }] });
+  f.commit('src/app.ts', 'export const size = 1;\n');
+  lab({ recheck: ['B3.1', 'C3.2', 'C3.1'].map(id => ({ id, verdict: 'fixed', proof: 'ran it' })) });
+  expect(f.state()).toMatchObject({ open_blockers: [{ id: 'B3.1' }], unproven: [{ id: 'C3.1' }] });
+  lab({ blockers: [{ ...bug, claim: 'C3.1' }] });
+  expect(f.state()).toMatchObject({ open_blockers: [{ id: 'B3.1' }, { id: 'B5.1' }], unproven: [{ id: 'C3.1' }] });
+  expect(f.needs().join('\n')).toContain('a recheck review of commit');
 });
 
 test('a cost that is not a dollar amount is refused and changes nothing', () => {
@@ -556,7 +600,7 @@ test('a cost that is not a dollar amount is refused and changes nothing', () => 
   record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '' });
   const saved = fs.readFileSync(f.store.file, 'utf8');
   for (const usd of [Infinity, NaN, -1]) {
-    expect(() => settle(f.store, 'work', usd, 1)).toThrow('dollar amount');
+    expect(() => settle(f.store, 'work', usd, 2)).toThrow('dollar amount');
     expect(() => record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw: '', cost: usd })).toThrow('dollar amount');
   }
   expect(fs.readFileSync(f.store.file, 'utf8')).toBe(saved);
@@ -575,9 +619,9 @@ test('the command line: plan, record, status', () => {
   fs.writeFileSync(file, f.reply({ notes: ['consider a longer name'] }));
   expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0.4')).toMatchObject({ status: 0, out: expect.stringContaining('REVIEW: ready') });
   expect(run('status', '--public').out).toContain('passed. 1 review(s)');
-  expect(run('settle', '--runs', '1', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.25 added for 1 reviewer run(s), refused replies included; $1.65') });
-  expect(run('settle', '--runs', '1', '--cost', '1')).toMatchObject({ status: 1 });
-  expect(run('settle', '--runs', '1', '--cost', 'lots')).toMatchObject({ status: 2 });
+  expect(run('settle', '--through', '2', '--cost', '1.25')).toMatchObject({ status: 0, out: expect.stringContaining('COST: $1.25 added for every reviewer run saved without a cost; $1.65') });
+  expect(run('settle', '--through', '2', '--cost', '1')).toMatchObject({ status: 1 });
+  expect(run('settle', '--through', '2', '--cost', 'lots')).toMatchObject({ status: 2 });
   expect(run('ship', '--public')).toMatchObject({ status: 2, err: expect.stringContaining('--repo is required') });
   expect(run('bogus')).toMatchObject({ status: 2 });
   fs.writeFileSync(file, f.reply({ lasting_harm: { possible: true, why: 'rows are gone' } }));

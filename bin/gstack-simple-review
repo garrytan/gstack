@@ -11,7 +11,7 @@ const HELP = `gstack-simple-review: one independent review, one record per branc
   plan   --family <model family> [--base <branch>]      print the reviewer's prompt for this commit
   record --reviewer <name> --family <model family> --reply <file> [--cost <usd>] [--base <branch>]
                                                          save the reviewer's reply
-  settle --runs <number> --cost <usd> [--base <branch>]  add the total cost of every reviewer run saved without one, refused replies included
+  settle --through <run> --cost <usd> [--base <branch>]  add the total cost of every reviewer run saved without one, up to that run, refused replies included
   status [--public] [--base <branch>]                    what is still needed (--public: counts only)
   ship   --repo <owner/name> --pr <number> [--base <branch>]
                                                          whether this exact commit may ship; it never merges
@@ -38,9 +38,9 @@ async function main(): Promise<number> {
   if (command === 'settle') {
     const cost = need('--cost');
     if (!/^\d+(\.\d+)?$/.test(cost)) throw new Error('--cost needs a dollar amount');
-    const runs = Number(need('--runs')), r = settle(store, v.branch, Number(cost), runs);
+    const r = settle(store, v.branch, Number(cost), Number(need('--through')));
     if (!r.ok) { say(`COST: not changed. ${r.reason}`); return 1; }
-    say(`COST: $${cost} added for ${runs} reviewer run(s), refused replies included; $${r.state.spent_usd.toFixed(2)} for this branch`);
+    say(`COST: $${cost} added for every reviewer run saved without a cost; $${r.state.spent_usd.toFixed(2)} for this branch`);
     return 0;
   }
   const s = load(store, v.branch), st = status(cwd, v, s);
