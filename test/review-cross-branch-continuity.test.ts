@@ -28,7 +28,7 @@ import { branchRoundsPath, checkOutsideRepoHoldsAndStops, evaluateDispatchGate, 
 import { EXIT } from '../lib/headless-artifacts';
 import { checkActiveConvergenceGuard } from '../lib/review-convergence-bridge';
 import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput } from '../lib/review-convergence-log';
-import { saveAnswersBehind } from './helpers/reviewer-answer';
+import { answerClaims } from './helpers/reviewer-answer';
 import {
   continuityPaths,
   evaluateTaskContinuity,
@@ -127,7 +127,7 @@ function makeFixture(branch = 'feat/auth-hardening'): ContinuityFixture {
   };
 
   const logReview = (row: Record<string, unknown>, skill = 'review', startArgs: string[] = []) => {
-    saveAnswersBehind({ dir, env }, row);
+    answerClaims({ work: dir, env }, row.findings);
     const start = run('gstack-review-log', ['--start', skill, ...startArgs]);
     expect(start.status, String(start.stderr)).toBe(0);
     const payload = {

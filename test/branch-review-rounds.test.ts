@@ -12,7 +12,7 @@ import { CHECK_IDS } from '../lib/pregate/index';
 import { ready, type QueueContext } from '../lib/ship-queue';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer, saveAnswersBehind } from './helpers/reviewer-answer';
+import { answerClaims, answeredByReviewer, saveReaderAnswers } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(ROOT, 'bin', name);
@@ -90,7 +90,7 @@ function makeFixture(branch = 'feat-cap'): Fixture {
     return { head: head(), tree: tree() };
   };
   const logReview = (row: Record<string, unknown>, skill = 'review') => {
-    saveAnswersBehind({ dir, env }, row);
+    answerClaims({ work: dir, env }, row.findings);
     const start = run('gstack-review-log', ['--start', skill]);
     expect(start.status, String(start.stderr)).toBe(0);
     const payload = {
@@ -1304,6 +1304,7 @@ describe('pre-PR branch review rounds: counts are telemetry, recorded stops hold
     const dispR2 = f.run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', outR2, '--pass', 'p2', '--', '--gate-tagged', '0', '--last', 'full', '--pass', '0', '--pass1-depth', 'light', '--range-base', orig.head, '--adversarial-ran', '--fixed-blocking', '--prior-rounds', '1', '--prior-full', '1']);
     expect(dispR2.status, String(dispR2.stderr)).toBe(0);
     expect(readBranchRoundSummary(f.dir, f.env)!.rounds).toBe(2);
+    saveReaderAnswers(f, ['docs/bench.md:3:citation']);
     f.logReview({ status: 'clean', completed: true, converged: true, issues_found: 0, findings: [{
       fingerprint: 'docs/bench.md:3:citation', severity: 'CRITICAL', blocking: true, status: 'verified_closed',
       evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'docs/bench.md:3', verification_receipt: 'reviewer: read the fixed code' },

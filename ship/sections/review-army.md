@@ -6,7 +6,7 @@ Set CYCLES to 0 on first entry only, with PASS=1, `REVIEW_SINCE=$(date -u +%Y-%m
 `mkdir -p .gstack/tmp && { rm .gstack/tmp/targeted.json 2>/dev/null || true; rm .gstack/tmp/outside-voice.json 2>/dev/null || true; } && _EX=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$_EX")" && { grep -qxF '/.gstack/tmp/' "$_EX" 2>/dev/null || printf '\n/.gstack/tmp/\n' >> "$_EX"; }`
 (drop `rm .gstack/tmp/targeted.json` only when the plan printed `SKIP: targeted (already read this product patch)`). Keep existing approvals; changed finding scope needs a new decision. Order: checklist/design, specialists (9.1), Red Team (9.2), QA (9.2.1), dedup (9.3), scope/fixes/logging (9.4). Gated/unsupported specialists skip only their dispatch, never QA or Step 11. Steps 10–11 queue findings without editing; include them here. Every repeat starts before the checklist read and captures a fresh REVIEW_START. Finish the complete review and QA before applying any Step 9.4 fix.
 
-**Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan --base <base>`, plus `--depth-floor <d>` on every plan run when given (it only raises), Step 1's `PR_REVIEW_FLAGS:` on every plan run, and `--declare-risk <classes>` when the diff hits an unflagged risk class (e.g. `money`, passed to Step 16's receipt too). Follow the plan's `NEXT:`; repeats use the plan run that picked them. Save `REVIEW_PLAN:` (and fingerprint), `REVIEW_DEPTH:` (depth, `runtime_lines`, `rules`), `TARGETED:` (`targeted_patch_id`), and `GATE_SCAN:`. On `DISPATCH: targeted`, run targeted in `specialists` on the merge base (never RANGE_BASE) via `gstack-review-dispatch pass --base <base> --out <dir> --pass <id>` (or `render --role targeted --classes <TARGETED classes> --diff-base <merge base>` without `review_exclude_paths`) and `verify --targeted-out .gstack/tmp/targeted.json` (also on `TARGETED: classes=none`; omit only on `SKIP: targeted` or a voices-only verify). Dispatch exactly its `DISPATCH:` lines (specialists, Red Team, Step 11's voices) on the same model family at each `effort=` (`full`=lane reasoning, `medium`, `light`=low) using its `DIFF_CMD:`, in place of 9.1's and 9.2's own selection rules; `specialist batched` reads every `checklists=` entry (light adds Red Team). `NEXT: platform` runs no reader: log item 6 with `"depth":"platform"` and `PLATFORM_REVIEW:` id (Step 16 takes `--platform-review <id>`; Step 11.5 selects no Step 11 record), then go to Step 10. `SKIP:` logs `{"dispatched":false,"reason":"scope"}`. Audits run at `AUDIT_EFFORT:`. Item 6 adds `"dispatches":[{"role":R,"prompt_bytes":N,"diff_bytes":N}]`, `"depth"`, `"runtime_lines"`, `"depth_rules"`, and `"gate_scan":{"tagged":N|null,"head":"<sha>"}`.
+**Review plan.** Pass 1 runs `~/.claude/skills/gstack/bin/gstack-review-plan --base <base>`, plus `--depth-floor <d>` on every plan run when given (it only raises), Step 1's `PR_REVIEW_FLAGS:` on every plan run, and `--declare-risk <classes>` when the diff hits an unflagged risk class (e.g. `money`, passed to Step 16's receipt too). Follow the plan's `NEXT:`; repeats use the plan run that picked them. Save `REVIEW_PLAN:` (and fingerprint), `REVIEW_DEPTH:` (depth, `runtime_lines`, `rules`), `TARGETED:` (`targeted_patch_id`), and `GATE_SCAN:`. On `DISPATCH: targeted`, run targeted in `specialists` on the merge base (never RANGE_BASE) via `gstack-review-dispatch pass --base <base> --out <dir> --pass <id>` (or `render --role targeted --classes <TARGETED classes> --diff-base <merge base>` without `review_exclude_paths`) and `verify --targeted-out .gstack/tmp/targeted.json` (also on `TARGETED: classes=none`; omit only on `SKIP: targeted` or a voices-only verify). Dispatch exactly its `DISPATCH:` lines (specialists, Red Team, Step 11's voices) on the same model family at each `effort=` (`full`=lane reasoning, `medium`, `light`=low) using its `DIFF_CMD:`; `specialist batched` reads every `checklists=` entry (light adds Red Team). `NEXT: platform` runs no reader: log item 6 with `"depth":"platform"` and `PLATFORM_REVIEW:` id (Step 16 takes `--platform-review <id>`; Step 11.5 selects no Step 11 record), then go to Step 10. `SKIP:` logs `{"dispatched":false,"reason":"scope"}`. Audits run at `AUDIT_EFFORT:`. Item 6 adds `"dispatches":[{"role":R,"prompt_bytes":N,"diff_bytes":N}]`, `"depth"`, `"runtime_lines"`, `"depth_rules"`, and `"gate_scan":{"tagged":N|null,"head":"<sha>"}`.
 
 **Pass 2+ reads the range, not the tree** (`review_scope frozen`): item 2 uses `git diff $RANGE_BASE`, and every dispatched prompt embeds a literal sha: `DIFF_BASE=<diff-base>`, the merge base on pass 1 and `RANGE_BASE` from pass 2 on. A reviewer never sees your shell's `RANGE_BASE`; a variable left in a prompt re-reads the whole branch. Outside backends take `RANGE_BASE..HEAD`. If `<base>` merged since `RANGE_BASE`, reads use merge base (`RANGE_BASE_MOVED:`) while `--range-base` and the log keep `RANGE_BASE`. Under `review_scope all`, every pass reads the full diff. Gate scan (2.5) and QA always inspect the whole candidate; `NO FINDINGS` is expected on a clean range.
 
@@ -288,43 +288,11 @@ TEST_FW=""
 echo "TEST_FW: ${TEST_FW:-unknown}"
 ```
 
-### Read specialist hit rates (adaptive gating)
-
-```bash
-~/.claude/skills/gstack/bin/gstack-specialist-stats 2>/dev/null || true
-```
-
 ### Select specialists
 
-Select specialists from the scope signals above.
+The plan's `DISPATCH:` lines choose the reviewers: launch those and no others. A `checklists=` name is `~/.claude/skills/gstack/review/specialists/<name>.md`, except `design`: `~/.claude/skills/gstack/review/design-checklist.md`, whose mechanical pass (the user-installed design detector, when present) runs before its LLM items. For `state-machines`, run `~/.claude/skills/gstack/bin/gstack-state-matrix outfile`, Read the file it prints, write the full output there, then run `~/.claude/skills/gstack/bin/gstack-state-matrix check <file>` on it. A `--<specialist>` or `--all-specialists` in the prompt goes to the plan as `--force <name>` or `--force all`.
 
-**Always-on (every review with 50+ changed lines):**
-1. **Testing** — read `~/.claude/skills/gstack/review/specialists/testing.md`
-2. **Maintainability** — read `~/.claude/skills/gstack/review/specialists/maintainability.md`
-
-**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step 9.2 with the core/design-lite findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and Step 9.3 (cross-review dedup). Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
-
-**Conditional (dispatch when its scope signal is true):**
-3. **Security** — if SCOPE_AUTH=true, OR if SCOPE_BACKEND=true AND DIFF_LINES > 100. Read `~/.claude/skills/gstack/review/specialists/security.md`
-4. **Performance** — if SCOPE_BACKEND=true OR SCOPE_FRONTEND=true. Read `~/.claude/skills/gstack/review/specialists/performance.md`
-5. **Data Migration** — if SCOPE_MIGRATIONS=true. Read `~/.claude/skills/gstack/review/specialists/data-migration.md`
-6. **API Contract** — if SCOPE_API=true. Read `~/.claude/skills/gstack/review/specialists/api-contract.md`
-7. **Design** — if SCOPE_FRONTEND=true. Use the existing design review checklist at `~/.claude/skills/gstack/review/design-checklist.md` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
-8. **Simplification** — if DIFF_LINES > 100. Read `~/.claude/skills/gstack/review/specialists/simplification.md`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
-9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read `~/.claude/skills/gstack/review/specialists/state-machines.md`, run `~/.claude/skills/gstack/bin/gstack-state-matrix outfile`, Read the file it prints, write the full output there, then run `~/.claude/skills/gstack/bin/gstack-state-matrix check <file>` on it.
-
-### Adaptive gating
-
-After scope-based selection, apply adaptive gating based on specialist hit rates:
-
-For each conditional specialist that passed scope gating, read the `gstack-specialist-stats` output:
-- If tagged `[GATE_CANDIDATE]` (0 findings in 10+ dispatches): skip it. Print: "[specialist] auto-gated (0 findings in N reviews)."
-- If tagged `[NEVER_GATE]`: always dispatch regardless of hit rate.
-
-**Force flags:** `--<specialist>` (e.g. `--simplification`) or `--all-specialists` in the prompt force-includes it.
-
-Print the selection:
-"Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."
+Print the selection: "Dispatching N specialists: [names]."
 
 ---
 
@@ -561,7 +529,7 @@ completion. Advice never permits edits while readers are active or replaces a re
 
 ### Red Team dispatch (conditional)
 
-**Activation:** Only if DIFF_LINES > 200 OR any specialist produced a CRITICAL finding.
+**Activation:** Only if the plan lists `DISPATCH: red-team`; when a specialist produced a CRITICAL finding, ask the plan again with `--critical-found`.
 
 If activated, dispatch one more subagent via the Agent tool (pass `run_in_background: false` when available — foreground; subagents default to background since Claude Code v2.1.198; A launch receipt means it went background: await its completion notice.)
 
@@ -710,7 +678,7 @@ Before edits, wait for return or confirm termination of every dispatched reader/
 ```
 - `STATUS`: `unavailable` if dispatched output is missing, `clean` only for completed coverage with zero unresolved non-advisory defects, else `issues_found`. `N` counts unresolved defects only (not missing coverage, deferred, or noted). `SCOPE`: `frozen` | `diff-plus-blocking` | `all`; `RANGE_BASE_OR_NULL`: `"<sha>"` from pass 2 (matching `manifest.range_base` on `NEXT: scoped`, with `diff_base` set to `manifest.diff_base`), else `null`.
 - `REVIEW_START`: original Step 9 token (never recapture after edits). `COMPLETED`: checklist, dispatched specialists/Red Team finish, and all required probes pass (undispatched host-unsupported/gated specialists do not block; retain their labels). Failed, blocked, inconclusive or not-run required probes mean false, never clean (keep accepted untested risk separate). `CONVERGED`: completed with zero fixes. `CYCLES`: fix cycles performed. `quality_score`: Step 9.2 score or `10.0` if skipped.
-- `specialists`: `{}` for a small-diff skip; else `{"dispatched":true,"findings":N,"critical":N,"informational":N}` or `{"dispatched":false,"reason":"scope|gated"}`.
+- `specialists`: `{}` when the plan lists none; else `{"dispatched":true,"findings":N,"critical":N,"informational":N}` or `{"dispatched":false,"reason":"scope|gated"}`.
 - `findings`: `{"fingerprint":"path:line:category","severity":"CRITICAL|INFORMATIONAL","action":"auto-fixed|fixed|skipped|deferred|noted"}` plus `locus`, `kind`, `blocking`, `raised_by`, `ledger_id`; preserve `advisory`, `evidence_paths` and `helper_target`. Authorized nonblocking notes (`blocking:false`, `action:"noted"` for ordinary reversible non-security risk) stay visible in `findings` and `gstack-review-read` `nonblocking_notes` without blocking release; catastrophic/one-way, reopened, unclassified, in-diff deferred `CRITICAL`, and gate findings stay blocking. Gate findings add `gate`, `gate_id`, `reason` (`kept`), and action `"kept"`, `"restored"`, or `"open"` (never store hunk text; `open` counts in `issues_found` and forces PR draft; logger stamps `actor` — interactive `kept` requires a string `gate`, logger-stamped `actor:"interactive"`, and non-empty `reason`, while bare `kept`, boolean `gate:true`, unattended, and derived rows stay `open`).
 
 - **Earlier findings:** every id the plan printed as `EARLIER_OPEN:` needs a reader's answer. Saving a reply records its `EARLIER_CLOSED: <id> | <proof>` lines (`EARLIER_ANSWERED:`), so log nothing for those. Log as `open`, under the same id, one that still exists or whose proof does not hold. An id no reader answered stays open and blocks the receipt.

@@ -48,7 +48,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
     'bin/gstack-review-scope', 'lib/review-scope.ts', 'lib/ship-policy.ts', 'lib/default-base.ts', 'lib/result-codes-release.ts',
     'bin/gstack-review-log', 'bin/gstack-review-read', 'bin/gstack-wtree', 'bin/gstack-slug', 'bin/gstack-remote-identity.sh',
     'lib/review-evidence.ts', 'lib/claude-bin.ts', 'lib/eval-model.ts', 'lib/model-families.ts',
-    'test/helpers/ship-frozen-scope-actor.ts', 'test/helpers/scratch-repo.ts',
+    'test/helpers/ship-frozen-scope-actor.ts', 'test/helpers/reviewer-answer.ts', 'test/helpers/scratch-repo.ts',
     'test/skill-e2e-ship-frozen-scope.test.ts', 'test/helpers/shared-libs-eval-fixture.ts',
     'test/helpers/agent-sdk-runner.ts', 'test/helpers/sdk-system-prompt.ts', 'test/helpers/hermetic-env.ts',
     'test/helpers/e2e-gate.ts', 'test/helpers/eval-budgets.ts'

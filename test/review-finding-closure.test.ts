@@ -240,17 +240,25 @@ onPosix('only a reviewer\'s saved reply confirms a finding', () => {
     }
   }, 120_000);
 
-  test('an answer does not cover a fix its author logs again on later code', () => {
-    const b = branch();
-    b.review([{ ...critical, action: 'fixed' }]);
-    b.commit('src/app.ts', b.app('fixed'));
-    saveReaderAnswers(b, [PRIVACY]);
-    b.review([{ ...critical, action: 'fixed' }], { pass: 2 });
-    expect(b.plan().earlier_open).toBeUndefined();
-    b.commit('src/other.ts', 'export const other = 3;\n');
-    b.review([{ ...critical, action: 'fixed' }], { pass: 3 });
-    expectRefused(b, PRIVACY);
-  }, 120_000);
+  test('one reviewer\'s confirmation is enough, even from the one that raised it, until the finding\'s file changes', () => {
+    for (const action of ['open', 'fixed']) {
+      const b = branch(), raisedBy = { ...critical, action, raised_by: 'adversarial-native' };
+      b.review([raisedBy]);
+      b.commit('src/app.ts', b.app('fixed'));
+      expect(saveReaderAnswers(b, [PRIVACY])).toContain('EARLIER_ANSWERED: reader=adversarial-native');
+      expect(b.plan().earlier_open).toBeUndefined();
+      b.commit('src/other.ts', 'export const other = 3;\n');
+      b.newRun();
+      expect(b.plan().earlier_open).toBeUndefined();
+      b.review(action === 'fixed' ? [{ ...critical, action }] : []);
+      expectShips(b);
+      b.commit('src/app.ts', b.app('changed again'));
+      b.newRun();
+      expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+      b.review([]);
+      expectRefused(b, PRIVACY);
+    }
+  }, 240_000);
 
   test('a branch cut back to docs keeps an answer it already had, and still owes one it never had', () => {
     for (const answered of [true, false]) {
@@ -599,6 +607,7 @@ onPosix('a finding that a review or its owner answers still ships', () => {
   test('answers beside notes leave the row clean, and never stand in for an issue the row counted', () => {
     const b = branch();
     b.review([critical]);
+    saveReaderAnswers(b, [String(critical.fingerprint)]);
     const answer = b.closed(critical), noted = note('src/other.ts:1:maintainability', 'INFORMATIONAL');
     saveReaderAnswers(b, [PRIVACY]);
     const statusOf = (o: Finding, findings: Finding[]) => {
@@ -759,10 +768,16 @@ onPosix('the reviewer is asked about each open finding by id', () => {
         expect(before.written, before.err).toBe(false);
         expect(before.err).toContain(wrong);
         if (again) b.commit('src/app.ts', b.app('fixed'));
-        const open = again ? listed(b).sort() : finding.blocking ? [wrong, id] : [];
-        if (again && finding.blocking) expect(open).toEqual([wrong, id].sort());
+        const open = again ? listed(b).sort() : finding.blocking ? [wrong, PRIVACY] : [];
+        if (again && finding.blocking) expect(open).toEqual([wrong, PRIVACY].sort());
         if (again) readPass(b, 2, null);
-        b.review(open.map(fingerprint => b.closed({ fingerprint, severity: finding.severity })), { pass: 2 });
+        const answer = (o: Finding) => b.review(open.map(fingerprint => b.closed({ fingerprint, severity: finding.severity, ...(fingerprint === wrong ? {} : o) })), { pass: 2 });
+        if (finding.blocking) {
+          answer({});
+          const unnamed = b.ship({ ledgers: run, refused: true });
+          expect([unnamed.written, unnamed.err.includes(id)], unnamed.err).toEqual([false, true]);
+        }
+        answer({ ledger_id: id });
         const shipped = b.ship({ ledgers: run, refused: true });
         expect(shipped.written, `${again}: ${shipped.err}`).toBe(true);
       }

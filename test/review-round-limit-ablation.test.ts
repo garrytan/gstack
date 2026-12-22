@@ -1783,10 +1783,10 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
   }, 60_000);
 
   test('a pass whose log row names the finding by its reader id or its exact line hands on nothing from its own files', () => {
-    for (const [i, named] of [{ fingerprint: PAY_ID }, { path: './src/pay.ts', line: 7, category: 'money' }, { fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }].entries()) {
+    for (const [i, [named, id]] of ([[{ fingerprint: PAY_ID }, PAY_ID], [{ path: './src/pay.ts', line: 7, category: 'money' }, 'src/pay.ts:7:money'], [{ fingerprint: 'src/other.ts:3:security', ledger_id: 'p1/red-team#1' }, 'src/other.ts:3:security']] as const).entries()) {
       const b = branchWith(`row-names-it-${i}`, (l, rows) => { Object.assign(l.rounds[0]!, passFiles()); rows[0]!.findings.push({ severity: 'CRITICAL', action: 'fixed', summary: 'the refund runs twice', ...named }); });
       const sum = branchRounds.readBranchRoundSummary(b.fx.repoDir, b.fx.env, { base: 'main' })!;
-      expect(sum.open_by_id, JSON.stringify(named)).toBeUndefined();
+      expect(sum.open_by_id?.filter(x => !x.startsWith('src.ts:1:rc-')), JSON.stringify(named)).toEqual([id]);
     }
   }, 60_000);
 

@@ -76,30 +76,17 @@ TEST_FW=""
 echo "TEST_FW: \${TEST_FW:-unknown}"
 \`\`\`
 
-### Read specialist hit rates (adaptive gating)
+${isShip ? `### Select specialists
+
+The plan's \`DISPATCH:\` lines choose the reviewers: launch those and no others. A \`checklists=\` name is \`${ctx.paths.skillRoot}/review/specialists/<name>.md\`, except \`design\`: \`${ctx.paths.skillRoot}/review/design-checklist.md\`, whose mechanical pass (the user-installed design detector, when present) runs before its LLM items. For \`state-machines\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it. A \`--<specialist>\` or \`--all-specialists\` in the prompt goes to the plan as \`--force <name>\` or \`--force all\`.
+
+Print the selection: "Dispatching N specialists: [names]."` : `### Read specialist hit rates (adaptive gating)
 
 \`\`\`bash
 ${ctx.paths.binDir}/gstack-specialist-stats 2>/dev/null || true
 \`\`\`
 
-${isShip ? `### Select specialists
-
-Select specialists from the scope signals above.
-
-**Always-on (every review with 50+ changed lines):**
-1. **Testing** — read \`${ctx.paths.skillRoot}/review/specialists/testing.md\`
-2. **Maintainability** — read \`${ctx.paths.skillRoot}/review/specialists/maintainability.md\`
-
-**If DIFF_LINES < 50:** Skip all specialists except State Machines (item 9 decides it). Print: "Small diff ($DIFF_LINES lines) — specialists skipped." Continue to Step ${stepMerge} with the core/design-lite findings and an empty or State Machines-only specialist list, then the parent's Exploratory QA step and ${nextStep}. Small diffs skip fan-out, never the parent-owned smoke probes or core shared-code checks.
-
-**Conditional (dispatch when its scope signal is true):**
-3. **Security** — if SCOPE_AUTH=true, OR if SCOPE_BACKEND=true AND DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/security.md\`
-4. **Performance** — if SCOPE_BACKEND=true OR SCOPE_FRONTEND=true. Read \`${ctx.paths.skillRoot}/review/specialists/performance.md\`
-5. **Data Migration** — if SCOPE_MIGRATIONS=true. Read \`${ctx.paths.skillRoot}/review/specialists/data-migration.md\`
-6. **API Contract** — if SCOPE_API=true. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
-7. **Design** — if SCOPE_FRONTEND=true. Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
-8. **Simplification** — if DIFF_LINES > 100. Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
-9. **State Machines** — if SCOPE_STATE_MACHINE is true or unknown: read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.` : `### Select specialists
+### Select specialists
 
 Right-size dispatch to concrete risk triggers on the changed files. Use the \`gstack-review-precision select\` output printed in the scope step above (or rerun it with those printed \`DIFF_LINES\`, \`CHANGED_PATHS\`, and \`SCOPE_*\` values); if the helper is absent, apply these rules directly:
 
@@ -117,7 +104,7 @@ Right-size dispatch to concrete risk triggers on the changed files. Use the \`gs
 6. **API Contract** — if SCOPE_API=true or route/controller/handler/schema/OpenAPI/GraphQL/RPC paths changed. Read \`${ctx.paths.skillRoot}/review/specialists/api-contract.md\`
 7. **Design** — if SCOPE_FRONTEND=true or UI/component/CSS/HTML paths changed under \`--army\`/\`--deep\` (or \`--design\`). Use the existing design review checklist at \`${ctx.paths.skillRoot}/review/design-checklist.md\` and run the mechanical pass at the top of that checklist (the user-installed design detector, when present) before the LLM items
 8. **Simplification** — advisory-only (\`blocking: no\`): only if non-doc code \`DIFF_LINES > 300\` (or \`--simplification\`). Read \`${ctx.paths.skillRoot}/review/specialists/simplification.md\`. Advisory-only lens: hunts unrequested structure (hand-rolled stdlib, one-implementation abstractions, dependencies duplicating platform features), never coverage.
-9. **State Machines** — if \`SCOPE_STATE_MACHINE=true\` or state-machine/transition/workflow paths changed (on \`DIFF_LINES > 300\`, also if \`SCOPE_STATE_MACHINE=unknown\`; on \`DIFF_LINES <= 300\`, \`unknown\` alone does NOT dispatch State Machines unless \`--state-machines\` or \`--all-specialists\` is passed): read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.`}
+9. **State Machines** — if \`SCOPE_STATE_MACHINE=true\` or state-machine/transition/workflow paths changed (on \`DIFF_LINES > 300\`, also if \`SCOPE_STATE_MACHINE=unknown\`; on \`DIFF_LINES <= 300\`, \`unknown\` alone does NOT dispatch State Machines unless \`--state-machines\` or \`--all-specialists\` is passed): read \`${ctx.paths.skillRoot}/review/specialists/state-machines.md\`, run \`${ctx.paths.binDir}/gstack-state-matrix outfile\`, Read the file it prints, write the full output there, then run \`${ctx.paths.binDir}/gstack-state-matrix check <file>\` on it.
 
 ### Adaptive gating
 
@@ -130,7 +117,7 @@ For each conditional specialist that passed scope gating, read the \`gstack-spec
 **Force flags:** \`--<specialist>\` (e.g. \`--simplification\`) or \`--all-specialists\` in the prompt force-includes it.
 
 Print the selection:
-"Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."${isShip ? '' : `
+"Dispatching N specialists: [names]. Skipped: [names] (scope not detected). Gated: [names] (0 findings in N+ reviews)."
 Only names go on that line. In opt-in multi-agent mode (\`--army\`/\`--deep\`/\`--all-specialists\`) when DIFF_LINES > 200, name \`cross-cutting\` there too (it counts in N) and dispatch it after the others return, as Cross-Cutting Defensive Review dispatch below says.`}`;
 }
 
@@ -364,7 +351,7 @@ function generateRedTeam(ctx: TemplateContext): string {
   const fixFirstRef = isShip ? 'Step 9.3 dedup, then Step 9.4 Fix-First' : 'Step 5 Fix-First';
   return `### ${isShip ? 'Red Team' : 'Cross-Cutting Defensive Review'} dispatch (conditional)
 
-**Activation:** Only if ${isShip ? 'DIFF_LINES > 200' : 'in opt-in multi-agent mode (`--army`/`--deep`/`--all-specialists`/`--cross-cutting`) with DIFF_LINES > 200'} OR any specialist produced a CRITICAL finding.
+**Activation:** Only if ${isShip ? 'the plan lists `DISPATCH: red-team`; when a specialist produced a CRITICAL finding, ask the plan again with `--critical-found`' : 'in opt-in multi-agent mode (`--army`/`--deep`/`--all-specialists`/`--cross-cutting`) with DIFF_LINES > 200 OR any specialist produced a CRITICAL finding'}.
 
 If activated, dispatch one more subagent via the Agent tool (pass ${FOREGROUND_IF_AVAILABLE} — foreground; subagents default to background since ${CC_BACKGROUND_DEFAULT_SINCE}; ${BACKGROUND_RECOVERY})
 

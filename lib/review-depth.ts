@@ -327,7 +327,7 @@ export function classifyDiff(i: ClassInput): ClassResult {
   return { class: cls, reasons, errors, runtimeLines, risk, detected, declared };
 }
 
-/** Risk, not size (R51): any classifier error, gate class or risk class is full; everything else is light. A floor only raises; a fixed blocker or a CRITICAL raises light to standard for the next step (planReview). */
+/** Risk, not size (R51): any classifier error, gate class or risk class is full; everything else is light. A floor only raises; an open blocker or a CRITICAL raises light to standard for the next step (planReview), and a fixed one does not. */
 export function depthFor(o: { cls: DiffClass; runtimeLines: number; errors: readonly DepthError[]; risk?: readonly RiskClass[]; floor?: Depth }): Depth {
   const d: Depth = o.errors.length || o.cls === 'gate' || o.risk?.length ? 'full' : 'light';
   return o.floor && DEPTH_RANK[o.floor] > DEPTH_RANK[d] ? o.floor : d;
@@ -1044,7 +1044,7 @@ export interface Dispatch { role: Role; name: string; effort: Effort; exclude: s
 /** lean: R65's one reviewer; panel: today's panel (review.panel); platform: the platform review at HEAD stands in for every reader. */
 export type ReviewMode = 'lean' | 'panel' | 'platform';
 export interface ReviewPlan extends DepthResult {
-  /** The depth this step runs at: light raised to standard by a fixed blocker, a CRITICAL or an open blocker. */
+  /** The depth this step runs at: light raised to standard by a CRITICAL or an open blocker. */
   stepDepth: Depth;
   depthReasons: string[];
   next: NextStep; numbers: NumbersResult; dispatches: Dispatch[]; skipped: string[]; mode: ReviewMode;
@@ -1144,9 +1144,9 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   const next = table({ ...i.history, narrowRepair: narrowAllowed, gate: cls === 'gate', adversarialRan: !!i.adversarialRan, lean: !panel }, depth.depth);
   if (!panel) return leanPlan(i, c, depth, next);
   const h = i.history;
-  const raise = depth.depth === 'light' && (h.fixedBlocking || h.blockingOpen || i.criticalFound);
+  const raise = depth.depth === 'light' && (h.blockingOpen || i.criticalFound);
   const stepDepth: Depth = raise ? 'standard' : depth.depth;
-  const depthReasons = [...depth.reasons, ...(raise ? [`history:${h.fixedBlocking ? 'fixed-blocking' : h.blockingOpen ? 'blocking-open' : 'critical-found'}`] : [])];
+  const depthReasons = [...depth.reasons, ...(raise ? [`history:${h.blockingOpen ? 'blocking-open' : 'critical-found'}`] : [])];
   const skipped: string[] = [];
   const dispatches: Dispatch[] = [];
   const x = i.exclusion;
@@ -1180,11 +1180,10 @@ export function planReviewAt(i: PlanInput, table: (h: History, depth: Depth) => 
   } else if (next.step === 'full') {
     const full = stepDepth === 'full';
     const dcls: DiffClass = full ? 'gate' : cls;
-    const raised = !full && (raise || runtimeLines <= SMALL_DIFF_LINES);
-    const lines = full ? i.diffLines : Math.max(runtimeLines, raised ? SMALL_DIFF_LINES : 0);
+    const lines = full ? i.diffLines : runtimeLines;
     const checklists = batchChecklists(dcls, i, skipped);
     if (checklists.length) add('specialist', 'batched', specialist, full || (next.rangeReaders && SPECIALISTS.some(forcedBy(i))) ? [] : docsAndOutputs, { checklists });
-    const redTeam = dcls === 'gate' || !!next.rangeReaders || (dcls === 'code' && (lines > RED_TEAM_LINES || !!i.criticalFound || raised));
+    const redTeam = dcls === 'gate' || !!next.rangeReaders || (dcls === 'code' && (lines > RED_TEAM_LINES || !!i.criticalFound || raise));
     if (redTeam) add('red-team', 'red-team', 'full');
     else skipped.push(`red-team (${dcls} class${dcls === 'code' ? `, ${lines} runtime lines, no critical` : ''})`);
     const codeLike = dcls === 'code' || dcls === 'gate';

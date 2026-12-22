@@ -58,7 +58,7 @@ import {
 import { gitArgvIn } from './helpers/scratch-repo';
 import { host, runPass } from './helpers/review-pass-harness';
 import { withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer, saveAnswersBehind } from './helpers/reviewer-answer';
+import { answerClaims, answeredByReviewer, saveReaderAnswers } from './helpers/reviewer-answer';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin');
@@ -301,7 +301,7 @@ function logReviewRow(
   envOverride?: Record<string, string>,
 ) {
   const env = envOverride ?? f.env;
-  saveAnswersBehind({ dir: f.dir, env }, payload);
+  answerClaims({ work: f.dir, env }, payload.findings);
   const start = runBin(f, 'gstack-review-log', ['--start', skill], env);
   expect(start.status, start.out + start.err).toBe(EXIT.ok);
   const tok = start.out.trim();
@@ -978,6 +978,7 @@ describe.skipIf(process.platform === 'win32')('branch-review-rounds ruled Round-
     expect(runBin(f, 'gstack-review-dispatch', ['stage', '--manifest', p2Mf, '--stage', 'voices']).status).toBe(EXIT.ok);
     completeReadersInStage(f, p2Mf, new Set(['voices']), t6Line);
     judgeAndVerify(f, p2Mf);
+    saveReaderAnswers(f, ['src/billing.ts:2:h5-voice-blocker']);
     logReviewRow(f, 'review', { pass: 2, status: 'clean', findings: [answeredByReviewer(f, { fingerprint: 'src/billing.ts:2:h5-core', severity: 'CRITICAL', blocking: true })] });
     logReviewRow(f, 'adversarial-review', { pass: 2, status: 'clean', findings: [{
       fingerprint: 'src/billing.ts:2:h5-voice-blocker', severity: 'CRITICAL', blocking: true, status: 'verified_closed',

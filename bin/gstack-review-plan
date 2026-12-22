@@ -70,7 +70,7 @@ const HELP = `gstack-review-plan — the review depth of the next /ship step (do
                             not the number of the pass about to run: plan pass 2 with --pass 1 --last full. Inside an open /ship
                             run, --last full refuses (exit 2) a --pass other than the passes this branch's review log holds for it
   --last none|full          the step that just finished (default none: plan pass 1)
-  --fixed-blocking          the finished step fixed a blocking finding (raises light to standard)
+  --fixed-blocking          the finished step fixed a blocking finding (the next full pass reads the fix)
   --citation-ledger <file>  prove a human guide's citation-only correction for its final full factual read (docs/review-policy.md#citation-correction)
   --fixed-below             the finished step fixed findings below the floor
   --blocking-open           a blocking finding is still open in fix scope

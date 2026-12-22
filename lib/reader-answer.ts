@@ -18,13 +18,13 @@ export const READER_ANSWER = 'reader-answer';
 const LINE = /^[\s>*+-]*[`*_]*EARLIER_CLOSED:[`*_]*\s*(.+?)\s+\|\s+(.*\S)\s*$/;
 const bare = (id: string): string => id.trim().replace(/^(`|\*\*)(.*)\1$/, '$2').replace(/^<(.*)>$/, '$1').trim().replace(/\s+/g, ' ');
 
-/** What a citation's factual reader writes to confirm its finding (lib/review-citation.ts). */
+/** What a citation's factual reader writes to confirm its finding (lib/review-citation.ts). It names the finding by its ledger id, not its fingerprint. */
 const CITATION = /^CITATION_RESOLVED: (\S+) ([0-9a-f]{40,64}) \S+\s*$/;
 
-export function answersIn(reply: string): Array<{ finding: string; proof: string }> {
+export function answersIn(reply: string): Array<{ finding: string; proof: string; ledger_id?: string }> {
   const answers = reply.split(/\r?\n/).flatMap(line => {
     const m = LINE.exec(line), cited = CITATION.exec(line);
-    if (cited) return [{ finding: cited[1]!, proof: `the text at ${cited[2]!.slice(0, 12)} matches its source` }];
+    if (cited) return [{ finding: cited[1]!, ledger_id: cited[1]!, proof: `the text at ${cited[2]!.slice(0, 12)} matches its source` }];
     return m && bare(m[1]!) ? [{ finding: bare(m[1]!), proof: m[2]!.replace(/`+$/, '') }] : [];
   });
   return [...new Map(answers.map(a => [a.finding, a])).values()];
@@ -46,7 +46,7 @@ export function recordReaderAnswers(root: string, env: Env, o: { reader: string;
     skill: READER_ANSWER, reader: o.reader, timestamp: new Date().toISOString(), commit: commit.slice(0, 7), commit_full: commit, tree,
     output: path.resolve(o.output), output_sha256: createHash('sha256').update(o.reply).digest('hex'),
     logged_branch_id: createHash('sha256').update(loc.branch).digest('hex'), ...stampToolProvenance(env),
-    findings: answers.map(a => ({ fingerprint: a.finding, status: 'verified_closed', evidence: { revision_sha: commit, reproducer_type: 'trace_or_diff_proof', reproducer_ref: a.finding, verification_receipt: `${o.reader}: ${a.proof}` } })),
+    findings: answers.map(a => ({ fingerprint: a.finding, ...(a.ledger_id ? { ledger_id: a.ledger_id } : {}), status: 'verified_closed', evidence: { revision_sha: commit, reproducer_type: 'trace_or_diff_proof', reproducer_ref: a.finding, verification_receipt: `${o.reader}: ${a.proof}` } })),
   })}\n`, { mode: 0o600 });
   return `EARLIER_ANSWERED: reader=${o.reader} commit=${commit.slice(0, 12)} ids=${ids}\n`;
 }

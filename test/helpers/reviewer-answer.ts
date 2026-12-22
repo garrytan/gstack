@@ -7,10 +7,12 @@ import { checkoutTree } from '../../lib/review-brief';
 import { runScriptSync } from '../../lib/script-invocation';
 import { resolveStateRoot } from '../../lib/state-root';
 
-export interface AnsweringRepo { work?: string; dir?: string; env?: Record<string, string | undefined> }
+/** The fixture's checkout and its own state root; without one the reply would land in the developer's state. */
+export interface AnsweringRepo { work?: string; dir?: string; env?: Record<string, string | undefined>; state?: string }
 
 export function saveReaderAnswers(repo: AnsweringRepo, ids: readonly string[], proof = 'read the fixed code'): string {
-  const env = { ...process.env, ...repo.env } as Record<string, string>;
+  if (!repo.env && !repo.state) throw new Error('saveReaderAnswers needs the fixture state root');
+  const env = { ...process.env, ...(repo.env ?? { GSTACK_STATE_ROOT: repo.state, GSTACK_HOME: repo.state }) } as Record<string, string>;
   const work = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo.work ?? repo.dir, encoding: 'utf8', timeout: 30_000 }).stdout.trim();
   const replies = path.join(resolveStateRoot(env), 'reader-replies');
   fs.mkdirSync(replies, { recursive: true });
@@ -23,16 +25,16 @@ export function saveReaderAnswers(repo: AnsweringRepo, ids: readonly string[], p
   return String(r.stdout);
 }
 
-/** Before a test logs `row`, save the reply that answers each earlier finding the row calls verified_closed. */
-export function saveAnswersBehind(repo: AnsweringRepo, row: Record<string, unknown>): void {
-  const ids = (Array.isArray(row.findings) ? row.findings : []).filter(f => f?.status === 'verified_closed').map(f => String(f.fingerprint ?? f.ledger_id ?? f.id));
-  if (ids.length) saveReaderAnswers(repo, ids);
-}
-
 /** The row a review logs for an earlier finding once a reader's saved reply has answered it. */
 export function answeredByReviewer<T extends { fingerprint?: string; id?: string }>(repo: AnsweringRepo, finding: T) {
   saveReaderAnswers(repo, [finding.fingerprint ?? finding.id!]);
   return confirmed(finding);
+}
+
+/** Save a reply that answers every finding a row is about to record as verified_closed, as the reader behind that row would have. */
+export function answerClaims(repo: AnsweringRepo, findings: unknown): void {
+  const ids = (Array.isArray(findings) ? findings : []).filter(f => f?.status === 'verified_closed').map(f => String(f.fingerprint ?? f.id));
+  if (ids.length) saveReaderAnswers(repo, [...new Set(ids)]);
 }
 
 /** The row `collect` writes, for a test that writes the whole review log itself. */

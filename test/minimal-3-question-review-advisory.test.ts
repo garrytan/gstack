@@ -102,7 +102,7 @@ describe('minimal 3-question structured advisory review-continuation contract', 
     }
 
     expect(tmpl).toContain("Step 1's `PR_REVIEW_FLAGS:` on every plan run");
-    expect(tmpl).toContain("in place of 9.1's and 9.2's own selection rules");
+    expect(tmpl).toContain('Dispatch exactly its `DISPATCH:` lines');
     expect(tmpl).toContain('on the same model family');
     expect(tmpl).toContain('Keep existing approvals; changed finding scope needs a new decision.');
     expect(tmpl).toContain('Keep actual outcomes and incomplete flags; VERIFY_RESULT stays fail');

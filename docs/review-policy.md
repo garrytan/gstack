@@ -459,9 +459,6 @@ brief asks about those ids. It is not a review round. A branch whose clean revie
 When only gate findings are left, no reader can close them, so the plan prints
 `NEXT: stop` and names `gstack-approvals gate`.
 
-A finding an author fixed before logging it is recorded `auto-fixed`, never open,
-so this rule does not cover it.
-
 `gstack-ship-receipt write` still prints `TRAILER_CLEAR:` (`cleared_by_trailer`,
 #4597) when a later clean full round read the commit whose `Review-Finding:`
 trailer names a finding this run lists open, and `REVIEW_CLEAR:`
@@ -768,7 +765,7 @@ R81 is unchanged: a preregistration still runs full CI.
 |---|---|---|
 | **light**, runtime 0 | docs, tests, eval write-ups, [preregistrations](#preregistrations) with only their plain data, or only registered outputs | docs: the core checklist only (R81; forced specialists still run individually at `medium`). Tests: one **batched** reader on the Testing checklist, which leaves docs and registered outputs out of its diff (R51: tests get one reviewer), or each forced specialist individually at `medium`. Only registered outputs (zero-runtime code): over the whole diff at `medium` with no `reliability.md`, Red Team, or adversarial pass — on zero-risk diffs (`brief=light-reliability`), one batched reader on `testing-reliability.md` plus scope-selected checklists (no Security); when a targeted class hits with no forced specialist, one batched reader on Testing and Security plus scope-selected checklists (plus the targeted reader in panel mode); when any specialist is forced, each forced specialist runs individually instead of the batched reader (see [batched checklists](#batched-checklists)). The outside voice also reads a diff that publishes numbers (carrying `brief=light-reliability` on zero-risk code) |
 | **light**, runtime above 0 | code with no risk class, at any size (R51: size never raises the depth) | core, one **batched** specialist, the native adversarial pass (kept: backtest inconclusive, GSTA-147 D5) and the outside voice on numbers. On zero-risk light code (no risk class, no classifier errors, step depth `light`, no forced Security, no targeted classes), `DISPATCH:` lines carry `brief=light-reliability`: the batched specialist reads `testing-reliability.md` plus `reliability.md` (no Security and no Red Team prompt), and the native adversarial and outside-voice passes use the light reliability prompts. When Security is forced or a targeted class hits, light keeps Testing, Security, the Red Team prompt and the full defensive-security prompts |
-| **standard** | `--depth-floor standard`, or a light diff raised by a fixed blocker or a CRITICAL | one batched specialist at `medium` and the Red Team at 200 runtime lines (or on a CRITICAL or a raise); the batched reader leaves docs and registered outputs out of its diff; adversarial and outside voice read everything |
+| **standard** | `--depth-floor standard`, or a light diff raised by a CRITICAL | one batched specialist at `medium` and the Red Team at 200 runtime lines (or on a CRITICAL or a raise); the batched reader leaves docs and registered outputs out of its diff; adversarial and outside voice read everything |
 | **full** | gate class, a [risk class](#risk-classes), or any classifier error | one batched specialist on the whole diff, the Red Team always, no hit-rate gating |
 
 <a id="risk-classes"></a>
@@ -841,10 +838,11 @@ the 29 blockers (handoffs/GSTA-167/lean-ensemble-rescore.md); the live round 5
 replay passed (L∘G1 found 24 of 29 blockers against the control's 21,
 handoffs/GSTA-167/noloss5-results.md).
 
-A fixed blocking finding (except the [verified citation correction](#citation-correction)), a CRITICAL or an open blocker raises a light diff to
-standard for the next step (`step=standard`): its specialists read at least 50 lines
-and the Red Team runs, so a raise never dispatches less than light did. A fix-check
-is the same at every depth.
+A new CRITICAL or an open blocker raises a light diff to standard for the next step
+(`step=standard`), and the Red Team runs. A blocker that is already fixed does not:
+the next pass on a light diff stays light, reads only the fix, and asks about the
+finding by its id. A small diff is not a raised one either. A fix-check is the same
+at every depth.
 
 **Fail closed.** Each of these makes the depth full and is listed in `errors[]` with
 the input it could not read, a sanitized cause and the repair: a `gstack-diff-scope`
@@ -898,7 +896,7 @@ PR never ships with no second-model read of the code its fixes changed:
   keeps the earlier outside read (`SKIP: outside-voice (run once per invocation: the
   fix range changes no runtime lines)`), and changed published numbers still add it.
 - **Docs or tests class, and light depth:** unchanged. The voices are not listed
-  again (`run once per invocation`); the outside voice reruns only when a published
+  again after a fix, a fixed blocker included (`run once per invocation`); the outside voice reruns only when a published
   number changes.
 
 Later full passes rerun the specialists on the range only. Step 11.5 binds a planned

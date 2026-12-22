@@ -22,7 +22,7 @@ import { EXIT } from '../lib/headless-artifacts';
 import { readManifest } from '../lib/review-pass';
 import { locate as locateApprovals } from '../lib/approval-record';
 import { ensureRecordedReview, seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
-import { answeredByReviewer, saveAnswersBehind } from './helpers/reviewer-answer';
+import { answerClaims, confirmed } from './helpers/reviewer-answer';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
 const BIN = (name: string) => path.join(REPO_ROOT, 'bin', name);
@@ -79,6 +79,7 @@ function hashDir(dir: string): Record<string, string> {
 }
 
 function logReview(repo: string, env: NodeJS.ProcessEnv, skill: string, payload: Record<string, unknown>) {
+  answerClaims({ work: repo, env }, payload.findings);
   const st = runBin('gstack-review-log', ['--start', skill], repo, env);
   expect(st.status, st.stderr || st.stdout).toBe(0);
   const tok = st.stdout.trim();
@@ -162,7 +163,7 @@ function buildCappedBaseline(name: string) {
     { fingerprint: 'src/billing.ts:1:r2-f2', severity: 'HIGH', action: 'open', blocking: true },
     { fingerprint: 'src/billing.ts:1:r2-f3', severity: 'HIGH', action: 'open', blocking: true },
   ];
-  logReview(repo, env, 'review', { pass: 2, status: 'issues_found', findings: [answeredByReviewer({ work: repo, env }, { fingerprint: 'src/auth.ts:1:r1-len', severity: 'HIGH', blocking: true }), ...r2Findings] });
+  logReview(repo, env, 'review', { pass: 2, status: 'issues_found', findings: [confirmed({ fingerprint: 'src/auth.ts:1:r1-len', severity: 'HIGH', blocking: true }), ...r2Findings] });
   logReview(repo, env, 'codex-review', { pass: 2, status: 'issues_found', findings: r2Findings });
 
   // Owner fixes 2 findings + defers 1, commits with Review-Finding trailers -> H3
@@ -632,7 +633,7 @@ describe.skipIf(process.platform === 'win32')('CLI self-proceed for post-review 
   }
 
   function logReviewRow(repo: string, env: NodeJS.ProcessEnv, skill: string, payload: Record<string, unknown>) {
-    saveAnswersBehind({ dir: repo, env }, payload);
+    answerClaims({ work: repo, env }, payload.findings);
     const st = runBin('gstack-review-log', ['--start', skill], repo, env);
     expect(st.status, st.stderr || st.stdout).toBe(0);
     const tok = st.stdout.trim();

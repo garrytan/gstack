@@ -185,6 +185,10 @@ const GST3562_967_CASES = { a: 20, b: 80, d: 10, e: 60, h: 480 };
 const GST4140_967_CASES = { 'gate:outside': 38, 'light:outside': 28, 'standard:outside': 38 };
 /* HARN-92 adds readers and drops none (test/helpers/harn92-replay.ts): on gate class before Step 11 ran, a loop main left done plans Step 11's voices first; each such case reads back as main's done. */
 const MAIN_SECTIONS = 'e433ffc614ab8245b59a5857c8a77897b3e86c9bd328378950db0dd8b6cc2877';
+/** The case as main planned it while a fixed blocker still raised a light diff to standard; a new CRITICAL raises it to the same readers. */
+const asMainWhenAFixRaised = (input: PlanInput): PlanInput =>
+  input.history.fixedBlocking && planReview(input).depth === 'light' ? { ...input, criticalFound: true } : input;
+
 describe('GST-967 dispatch-superset no-loss check', () => {
   // Value: protects=the no-loss rule for review-depth changes: GST-967 drops, renames and re-efforts no reviewer main dispatches on any grid case, changes no brief body, and GST-3562 A changes only the kinds its replay allows; fails_when=a non-stop plan changes outside those kinds, a voices step appears off gate class or after Step 11, it dispatches anything but the three voices, or a brief body moves;
   //   why_new=GST-967; seam=planReview, sectionTexts; no_claim=what the added voices find (they only add coverage)
@@ -207,7 +211,7 @@ describe('GST-967 dispatch-superset no-loss check', () => {
     const lightSplit: Record<string, number> = {};
     for (const [name, f] of Object.entries(fixtures)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
       const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
-      const input = { ...f, numbers: none, history, adversarialRan } as PlanInput;
+      const input = asMainWhenAFixRaised({ ...f, numbers: none, history, adversarialRan } as PlanInput);
       const { plan: harn, added: h92 } = asMainBeforeHarn92(input, planReview(input));
       if (h92) harn92[name] = (harn92[name] ?? 0) + 1;
       const { plan: branch, kind } = asMainBeforeGst3562(input, harn);
@@ -299,7 +303,7 @@ describe('GST-972 follow-up no-loss check', () => {
       const rows: { name: string; fullPasses: number; last: string; bits: number; adversarialRan: boolean; class: string; depth: string; step: string; dispatches: { role: string; name: string; effort: string; checklists: string[] }[] }[] = [];
       for (const [name, c] of Object.entries(cases)) for (const fullPasses of [0, 1, 2]) for (const last of ['none', 'full', 'fix-check'] as const) for (let bits = 0; bits < 16; bits++) for (const adversarialRan of [false, true]) {
         const history = { fullPasses, last, fixedBlocking: !!(bits & 1), fixedBelow: !!(bits & 2), blockingOpen: !!(bits & 4), touchedGate: !!(bits & 8) };
-        const input = { paths: c[pick], scope: c[2], gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan } as PlanInput;
+        const input = asMainWhenAFixRaised({ paths: c[pick], scope: c[2], gateTagged: 0, diffLines: 40, consumed: [], numbers: none, history, adversarialRan } as PlanInput);
         const { plan: harn, added: h92 } = asMainBeforeHarn92(input, planReview(input));
         if (h92) harn92[`${pick}:${name}`] = (harn92[`${pick}:${name}`] ?? 0) + 1;
         const { plan: branch, kind } = asMainBeforeGst3562(input, harn);
@@ -747,7 +751,7 @@ describe('planReview', () => {
   //   by the outside voice; fails_when=a code or gate full pass 2 or later drops the outside voice after
   //   --adversarial-ran, or a light docs or tests diff without numbers gains one; seam=planReview
   test('pass 2 reruns the army on the range and the outside voice, but not the native adversarial, once Step 11 ran (GST-4140)', () => {
-    const p = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
+    const p = planReview(base({ floor: 'standard', adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
     expect([p.next.step, p.stepDepth, p.class]).toEqual(['full', 'standard', 'code']);
     expect(roles(p).filter(r => r.startsWith('outside-voice') || r.startsWith('adversarial'))).toEqual(['outside-voice:outside-voice:host']);
     expect(p.skipped).toContain('adversarial-native (run once per invocation)');
@@ -759,7 +763,7 @@ describe('planReview', () => {
     expect(roles(p)).toContain('outside-voice:outside-voice:host');
   });
   test('a later round of a code or gate diff lists what round 2 lists: the outside voice again, the native adversarial once per invocation (GST-4140)', () => {
-    for (const o of [{}, { gateTagged: 1 }]) for (const fullPasses of [2, 3]) {
+    for (const o of [{ floor: 'standard' as const }, { gateTagged: 1 }]) for (const fullPasses of [2, 3]) {
       const at = (n: number) => planReview(base({ ...o, adversarialRan: true, history: { fullPasses: n, last: 'full', fixedBlocking: true } }));
       expect([at(fullPasses).next, roles(at(fullPasses)), at(fullPasses).skipped]).toEqual([at(1).next, roles(at(1)), at(1).skipped]);
       expect(roles(at(fullPasses))).toContain('outside-voice:outside-voice:host');
@@ -768,7 +772,7 @@ describe('planReview', () => {
     expect([priorFull.next.readOnly, roles(priorFull)]).toEqual([undefined, expect.arrayContaining(['adversarial-native:adversarial:full', 'outside-voice:outside-voice:host'])]);
   });
   test('a pass 2 whose fix range changes no runtime lines keeps the earlier outside read; light docs and tests diffs without numbers never gain one (GST-4140)', () => {
-    const quiet = planReview(base({ adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, touchedGate: true, rangeRuntimeLines: 0 } }));
+    const quiet = planReview(base({ floor: 'standard', adversarialRan: true, history: { fullPasses: 1, last: 'full', fixedBlocking: true, touchedGate: true, rangeRuntimeLines: 0 } }));
     expect([quiet.next.step, roles(quiet).some(r => r.startsWith('outside-voice'))]).toEqual(['full', false]);
     expect(quiet.skipped).toContain('outside-voice (run once per invocation: the fix range changes no runtime lines)');
     for (const paths of [['docs/a.md'], ['test/a.test.ts']]) for (const history of [{ fullPasses: 1, last: 'full', fixedBelow: true }, { fullPasses: 2, last: 'full', fixedBlocking: true }] as const) {
@@ -941,10 +945,22 @@ describe('review depth: the matrix', () => {
     expect(p.depth).toBe('light');
     expect(p.dispatches).toEqual([{ role: 'outside-voice', name: 'outside-voice', effort: 'host', exclude: [] }]);
   });
-  test('a fixed blocker in light raises the next full step to the standard set, Red Team included', () => {
-    const p = planReview(mixed({ perPath: per({ 'src/app.ts': 30 }), history: { fullPasses: 1, last: 'full', fixedBlocking: true } }));
-    expect([p.depth, p.stepDepth]).toEqual(['light', 'standard']);
-    expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']);
+  test('a fixed blocker keeps a light diff light: the next full pass has fewer readers than pass 1, never more', () => {
+    const light = (o: Partial<PlanInput>) => planReview(mixed({ perPath: per({ 'src/app.ts': 30 }), ...o }));
+    const p = light({ history: { fullPasses: 1, last: 'full', fixedBlocking: true }, adversarialRan: true });
+    expect([p.depth, p.stepDepth, p.next.step, roles(p)]).toEqual(['light', 'light', 'full', ['specialist:batched:full']]);
+    expect(roles(light({}))).toEqual(['specialist:batched:full', 'adversarial-native:adversarial:full']);
+    const risky = light({ gateTagged: 1, history: { fullPasses: 1, last: 'full', fixedBlocking: true }, adversarialRan: true });
+    expect([risky.stepDepth, roles(risky)]).toEqual(['full', ['specialist:batched:medium', 'red-team:red-team:full', 'outside-voice:outside-voice:host']]);
+    const critical = light({ history: { fullPasses: 1, last: 'full', fixedBlocking: true }, adversarialRan: true, criticalFound: true });
+    expect([critical.stepDepth, roles(critical)]).toEqual(['standard', ['specialist:batched:medium', 'red-team:red-team:full', 'outside-voice:outside-voice:host']]);
+    const open = light({ history: { fullPasses: 1, last: 'full', fixedBlocking: true, blockingOpen: true }, adversarialRan: true });
+    expect([open.next.step, open.dispatches]).toEqual(['stop', []]);
+  });
+  test('a small diff at standard depth is not a raised one: the Red Team waits for 200 runtime lines or a CRITICAL', () => {
+    const at = (o: Partial<PlanInput>) => roles(planReview(base({ floor: 'standard', diffLines: 20, ...o })));
+    expect(at({})).toEqual(['specialist:batched:medium', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']);
+    for (const o of [{ criticalFound: true }, { diffLines: 201 }, { gateTagged: 1 }]) expect(at(o)).toContain('red-team:red-team:full');
   });
   test('--depth-floor raises and never lowers', () => {
     expect(depthFor({ cls: 'code', runtimeLines: 10, errors: [], floor: 'full' })).toBe('full');
@@ -997,7 +1013,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   //   why_new=GST-3562 part 3 (the scoped pass's fix-check ran outside the pass record, so its reply never reached verify or judge); seam=planReview; no_claim=what the readers find
   const fixed = (rangeRuntimeLines: number | null | undefined, o: Partial<PlanInput['history']> = {}): PlanInput['history'] => ({ fullPasses: 1, last: 'full', fixedBlocking: true, rangeRuntimeLines, ...o });
   // gstack-evals#19: a standard diff, pass 1 fixed one CRITICAL from a QA probe, the fix range was 3 files +18/-6 of runtime.
-  const n19 = (o: Partial<PlanInput> = {}) => mixed({ perPath: per({ 'src/a.ts': 300, 'src/b.ts': 100, 'src/c.ts': 60, 'test/a.test.ts': 80 }), diffLines: 540, scope: { SCOPE_BACKEND: 'true' }, history: fixed(24), adversarialRan: true, ...o });
+  const n19 = (o: Partial<PlanInput> = {}) => mixed({ perPath: per({ 'src/a.ts': 300, 'src/b.ts': 100, 'src/c.ts': 60, 'test/a.test.ts': 80 }), diffLines: 540, scope: { SCOPE_BACKEND: 'true' }, floor: 'standard', history: fixed(24), adversarialRan: true, ...o });
   const fixCheck = (p: ReturnType<typeof planReview>) => p.dispatches.some(d => d.role === 'fix-check');
 
   test('the #19 shape plans a full pass with the full-effort Red Team and the native adversarial again, never a fix-check', () => {
@@ -1032,7 +1048,7 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
   // Value: protects=main's scoped pass dispatched a forced specialist on its own with no exclusion, so a forced checklist keeps reading the docs and outputs the batched reader would exclude; fails_when=a docs-only blocking fix with --force security plans a batched security reader that excludes the docs it should read;
   //   why_new=GST-3562 part 3 round-1 review (the forced security checklist read nothing on a docs-only fix); seam=planReview; no_claim=what the reader finds
   test('a docs-only blocking fix with a forced specialist keeps its paths: the batched specialist carries it and excludes nothing', () => {
-    const p = planReview(mixed({ perPath: per({ 'docs/a.md': 40 }), diffLines: 40, history: fixed(0), adversarialRan: true, force: ['security'] }));
+    const p = planReview(mixed({ perPath: per({ 'docs/a.md': 40 }), diffLines: 40, floor: 'standard', history: fixed(0), adversarialRan: true, force: ['security'] }));
     expect(p.next).toMatchObject({ step: 'full', rangeReaders: true });
     const spec = p.dispatches.filter(d => d.role === 'specialist');
     expect(spec.map(d => [d.name, d.checklists, d.exclude])).toEqual([['batched', ['security'], []]]);
@@ -1048,10 +1064,11 @@ describe('D6 retired: round 2 after a small blocking fix is a full pass, never a
     expect([docs.next.step, fixCheck(docs)]).toEqual(['full', false]);
     expect(roles(docs)).toEqual(['specialist:batched:medium', 'red-team:red-team:full']);
   });
-  test('a light diff with a fixed blocker gets the full pass at standard: the raise adds the Red Team', () => {
+  test('a light diff with a fixed blocker gets the full pass at light, and a fix to its docs still has a reader', () => {
     const p = planReview(mixed({ perPath: per({ 'src/app.ts': 30 }), history: fixed(12), adversarialRan: true }));
-    expect([p.next.step, p.stepDepth, fixCheck(p)]).toEqual(['full', 'standard', false]);
-    expect(roles(p)).toEqual(['specialist:batched:medium', 'red-team:red-team:full', 'adversarial-native:adversarial:full', 'outside-voice:outside-voice:host']);
+    expect([p.next.step, p.stepDepth, fixCheck(p), roles(p)]).toEqual(['full', 'light', false, ['specialist:batched:full']]);
+    const docs = planReview(mixed({ perPath: per({ 'src/app.ts': 30, 'docs/a.md': 4 }), history: fixed(0), adversarialRan: true }));
+    expect(docs.dispatches.some(d => d.effort === 'full' && d.exclude.length === 0)).toBe(true);
   });
   test('a fix after round 2 gets another full pass, a blocker it leaves stops for the owner, and an old scoped row still counts as a round', () => {
     expect(nextStep(fixed(10, { fullPasses: FULL_PASS_CAP }), 'standard')).toEqual(nextStep(fixed(10), 'standard'));

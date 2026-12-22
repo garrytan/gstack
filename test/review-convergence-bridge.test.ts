@@ -26,7 +26,7 @@ import { evaluateStatelessContinuationPolicy } from '../lib/review-convergence-b
 import { convergenceShadowPath, type ShadowConvergenceTelemetry } from '../lib/review-convergence-shadow';
 import { bindReview, ReviewLogError } from '../lib/review-evidence';
 import { BIN, host, runPass } from './helpers/review-pass-harness';
-import { saveAnswersBehind } from './helpers/reviewer-answer';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 
 const cleanups: string[] = [];
 afterEach(() => {
@@ -1183,7 +1183,7 @@ describe.skipIf(process.platform === 'win32')('end-to-end capy-review-pass.js ->
         fingerprint, severity, blocking: true, status: 'verified_closed',
         evidence: { reproducer_type: 'trace_or_diff_proof', reproducer_ref: fingerprint, verification_receipt: 'reviewer: read the fixed code' },
       }));
-      saveAnswersBehind({ dir: fx.repoDir, env: fx.env }, { findings: answered });
+      saveReaderAnswers({ work: fx.repoDir, env: fx.env }, answered.map(f => f.fingerprint));
       const cleanR2 = JSON.stringify({
         skill: 'review', via: 'ship', timestamp: new Date().toISOString(), status: 'clean',
         issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, pass: 2,

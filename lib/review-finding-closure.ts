@@ -18,7 +18,7 @@ import { keptPassFiles } from './kept-pass-files';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { READER_ANSWER } from './reader-answer';
 import { FUTURE_CLOCK_SKEW_MS } from './review-convergence-types';
-import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, summaryBlockers, type MergedLine } from './review-ledger';
+import { carriesEarlierId, ledgerBlockers, namedFingerprints, rank, type MergedLine } from './review-ledger';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, hydrateRowFindings, isOpenFinding, isRank4Severity, mapSeverity } from './review-finding-state';
 import { rowGateDisposed } from './review-scope';
 import { checkStageTreeCarry } from './review-stage-carry';
@@ -94,7 +94,7 @@ const lowered = (f: Row): string | undefined => (f as { [LOWERED]?: string })[LO
  * The blockers a pass's rows leave open: those no row finding names, by the reader's id or, for a row that carries none, by exact file and
  * line, and those whose row no longer blocks, each with the id that row gave it. Each row finding names one blocker.
  */
-function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, string | null>, earlier: ReadonlySet<string>, dir: string): Map<string, string | undefined> {
+function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, string | null>, earlier: ReadonlySet<string>, dirs: readonly string[]): Map<string, string | undefined> {
   const left = new Set(named), out = new Map<string, string | undefined>(), clean = (p: string) => p.replace(/^\.\//, '');
   const placeOf = (f: Row): string => { const at = LOCATED.exec(findingKey(f)); return at ? `${clean(at[1]!)}:${at[2]}` : `${clean(text(f.path) || text(f.file))}:${f.line}`; };
   const take = (id: string, locus: string, match: (f: Row) => boolean): boolean => {
@@ -107,7 +107,7 @@ function unnamedBlockers(named: readonly Row[], blockers: ReadonlyMap<string, st
   };
   const byId = [...blockers].filter(([id, at]) => !take(id, clean(at ?? ''), f => {
     const l = readerId(f);
-    return (l === id || l === `${dir}/${id}`) && !carriesEarlierId(findingKey(f), l, at, earlier);
+    return (l === id || dirs.some(d => l === `${d}/${id}`)) && !carriesEarlierId(findingKey(f), l, at, earlier);
   }));
   for (const [id, at] of byId) {
     const locus = clean(at ?? '');
@@ -144,11 +144,8 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
   for (const found of passes) {
     const p = readableFiles(found, env), pass = passName(p);
     let blockers: Map<string, string | null> | undefined, merged = '';
-    /** The findings only their own ledger id answers in the run summary, so once the pass is logged they are listed by it. */
-    const byKey = new Set<string>();
     try {
       blockers = new Map(ledgerBlockers(p.ledger ?? '').map(b => [b.id, b.locus]));
-      if (p.named) for (const b of summaryBlockers(p.ledger ?? '')) if (b.heldFile !== undefined) byKey.add(b.id);
     } catch { unreadable.push(pass); }
     try { merged = fs.readFileSync(p.merged ?? '', 'utf8'); } catch { if (blockers?.size) unreadable.push(pass); }
     const recorded = new Set(readLedgerEvents(p.ledger ?? '').flatMap(e => (e.event === 'output' && Array.isArray(e.ids) ? e.ids : [])));
@@ -164,7 +161,7 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
       try { f = JSON.parse(l.raw); } catch { /* a prose finding */ }
       return [l.id, { f: f && typeof f === 'object' ? f : {}, text: l.raw, label: l.label }] as const;
     }));
-    const dir = path.basename(path.dirname(found.ledger ?? '')), unnamed = p.named && unnamedBlockers(p.named, blockers ?? new Map(), p.earlier ?? new Set(), dir);
+    const dir = path.basename(path.dirname(found.ledger ?? '')), unnamed = p.named && unnamedBlockers(p.named, blockers ?? new Map(), p.earlier ?? new Set(), [dir, pass]);
     const ids = new Set(unnamed ? unnamed.keys() : [...(blockers?.keys() ?? []), ...[...parsed].filter(([id, x]) => ((!blockers || !recorded.has(id)) && (rank(x.label) ?? 0) >= 4) || findingBlocks(x.f)).map(([id]) => id)]);
     const known = (p.known ?? []).filter(id => id && id !== '?::');
     if (p.claimsCritical && !ids.size && !known.length) known.push(`${pass}@${p.head.slice(0, 12)}/unlisted-critical`);
@@ -174,9 +171,9 @@ export function unloggedPassFindings(passes: readonly UnloggedPass[], env: Env =
       findings: [...known.map(id => ({ fingerprint: id, severity: 'CRITICAL', blocking: true, action: 'open' })), ...[...ids].map(id => {
         const { f = {}, text: raw = '', label = 'CRITICAL' } = parsed.get(id) ?? {};
         const own = text(f.path) && Number.isInteger(f.line) && text(f.category) ? `${text(f.path).replace(/^\.\//, '')}:${f.line}:${text(f.category)}` : '';
-        const locus = blockers?.get(id), key = byKey.has(id) && found.ledger ? `${dir}/${id}` : '', as = unnamed?.get(id);
+        const locus = blockers?.get(id), as = unnamed?.get(id);
         return {
-          ...f, status: undefined, disposition: undefined, fingerprint: key || own || (locus ? `${locus}:${pass}/${id}` : `${pass}/${id}`),
+          ...f, status: undefined, disposition: undefined, fingerprint: own || (locus ? `${locus}:${pass}/${id}` : `${pass}/${id}`),
           severity: blockers?.has(id) ? 'CRITICAL' : text(f.severity) || label, blocking: true, action: 'open',
           summary: text(f.summary) || raw.slice(0, 400), ...(as === undefined ? {} : { [LOWERED]: as }),
         };
@@ -267,16 +264,16 @@ const pathsOf = (f: Row, key: string): string[] => [...new Set([text(f.path), te
 
 /** Every blocking finding a review left open, with the later reviews that answered it, less those a gate or outside-the-diff disposition closed. */
 function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFinding[] {
-  const open = new Map<string, OpenFinding>();
+  const open = new Map<string, OpenFinding>(), byLedger = new Map<string, string>();
   for (const r of rows) {
     for (const f of findingsOf(r)) {
       const key = findingKey(f);
       if (!key) continue;
       const commit = text(r.commit_full).toLowerCase(), held = open.get(key);
-      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key, row: r }); continue; }
+      if (r.skill === READER_ANSWER) { for (const x of open.values()) x.closures.push({ key: byLedger.get(text(f.ledger_id)) ?? key, row: r }); continue; }
       if (unsaidClose(f) && (held || !findingBlocks(f))) continue;
+      if (text(f.ledger_id)) byLedger.set(text(f.ledger_id), key);
       const raised = holdsOpen(f, outsideDiff) || unsaidClose(f), byAuthor = !raised && awaitsConfirmation(f);
-      if (held && byAuthor) held.closures = held.closures.filter(c => c.row.skill !== READER_ANSWER || text(c.row.commit_full) === commit);
       if (raised || (!held && byAuthor)) {
         const severity = held && isRank4Severity(held.severity) ? held.severity : text(f.severity) || 'unclassified';
         open.set(key, { finding: key, severity, summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f) || !!held?.gate, byAuthor: byAuthor || lowered(f) !== undefined, ...(lowered(f) ? { loggedAs: lowered(f) } : {}), unnamed: onlyLacksCategory(f) && held?.unnamed !== false, committed: readsItsCommit(r), paths: pathsOf(f, key), closures: [] });
@@ -357,7 +354,7 @@ export function blockingFindingsWithoutProof(cwd: string, env: Env, o: FindingCl
   const at = (x: OpenFinding, commit: string) => (x.committed ? movedTo(cwd, x.finding, x.commit, commit) : x.finding);
   const answers = (x: OpenFinding, c: { key: string; row: Row }) => c.key === x.finding || c.key === x.loggedAs || (sameSpot(c.key, x.finding) && c.key === at(x, text(c.row.commit_full).toLowerCase()));
   let docsOnly: boolean | undefined;
-  const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head));
+  const shipsNoCode = () => (docsOnly ??= needsNoReader(cwd, o.base, o.head, undefined, undefined, undefined, env));
   return open.filter(x => {
     if (x.committed && isAncestor(x.commit, o.baseRef)) return false;
     const answered = x.gate ? [] : x.closures.filter(c => (!x.byAuthor || c.row.skill === READER_ANSWER) && answers(x, c) && namesItsTree(c.row));
