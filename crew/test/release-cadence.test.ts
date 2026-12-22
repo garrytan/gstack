@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { bunIsolationArgs } from '../../lib/bun-isolation';
-import { FLOOR_HOURS, FORCED_AFTER_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyInput, type ImportantChange } from '../scripts/release-cadence';
+import { FLOOR_HOURS, FORCED_AFTER_HOURS, HAND_GAP_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, type DailyInput, type ImportantChange } from '../scripts/release-cadence';
 import { gitIn, planDaily, type Gh } from '../scripts/release-cut';
 import { ciRest, ciShimCases } from '../../test/helpers/ci-attempts-fixture';
 
@@ -24,18 +24,18 @@ const input = (o: Partial<DailyInput> & { hours?: number } = {}): DailyInput => 
 };
 
 describe('decideDaily', () => {
-  // Value: protects=R74's cadence: an important gated change reaches stable once 23 h have passed since stable moved, never sooner, and a day with nothing
-  // important is a logged no-op until the 7-day forced cut; fails_when=an important cut fires inside 23 h, waits past it, a quiet day cuts, a week-old stable
+  // Value: protects=R74's cadence: an important gated change reaches stable once the gap has passed since stable moved (24 h for a hand-run check), never sooner, and a day with nothing
+  // important is a logged no-op until the 7-day forced cut; fails_when=an important cut fires inside 24 h, waits past it, a quiet day cuts, a week-old stable
   // with gated changes does not, or an ungated change cuts; why_new=stable moved only Mon/Thu; seam=pure; no_claim=GitHub's cron timing
-  test('important + 23 h cuts; important under 23 h waits with NEXT_ALLOWED; nothing important under 7 days is a no-op; 7 days + gated cuts; ungated is a no-op', () => {
-    const cut = decideDaily(input({ important: [SEC], hours: MIN_GAP_HOURS }));
-    expect(cut).toEqual({ action: 'cut', trigger: 'important', lines: ['DAILY: cut (important: security in #4101 (changelog.d/fix.md); stable moved 23.0 h ago, the important floor is 23 h)'] });
+  test('important + 24 h cuts; important under 24 h waits with NEXT_ALLOWED; nothing important under 7 days is a no-op; 7 days + gated cuts; ungated is a no-op', () => {
+    const cut = decideDaily(input({ important: [SEC], hours: HAND_GAP_HOURS }));
+    expect(cut).toEqual({ action: 'cut', trigger: 'important', lines: ['DAILY: cut (important: security in #4101 (changelog.d/fix.md); stable moved 24.0 h ago; a run started by hand waits 24 h after a stable release)'] });
 
-    const wait = decideDaily(input({ important: [SEC], hours: MIN_GAP_HOURS - 1 / 3600 }));
+    const wait = decideDaily(input({ important: [SEC], hours: HAND_GAP_HOURS - 1 / 3600 }));
     expect(wait.action).toBe('wait');
     expect(wait.trigger).toBeNull();
     expect(wait.lines[0]).toStartWith('DAILY: wait: important: security in #4101');
-    expect(wait.lines[1]).toBe('NEXT_ALLOWED: ' + new Date(TUESDAY - (MIN_GAP_HOURS - 1 / 3600) * H + MIN_GAP_HOURS * H).toISOString().replace(/\.\d{3}Z$/, 'Z') + ' (the first daily run after it cuts)');
+    expect(wait.lines[1]).toBe('NEXT_ALLOWED: ' + new Date(TUESDAY - (HAND_GAP_HOURS - 1 / 3600) * H + HAND_GAP_HOURS * H).toISOString().replace(/\.\d{3}Z$/, 'Z') + ' (the first hand-run daily check after it cuts)');
 
     const quiet = decideDaily(input({ hours: FORCED_AFTER_HOURS - 1 }));
     expect(quiet.action).toBe('noop');
@@ -53,7 +53,7 @@ describe('decideDaily', () => {
     expect(decideDaily(input({ ungated: [SEC], hours: 30 })).action).toBe('noop');
   });
 
-  // Value: protects=the twice-weekly cut inside the daily run, the 3 h cron grace on the 72 h and 7-day floors for scheduled runs only and never on the 23 h one, and the first cut; fails_when=Mon/Thu
+  // Value: protects=the twice-weekly cut inside the daily run, the 3 h cron grace on the 72 h and 7-day floors for scheduled runs only and never on the one-a-day gap, and the first cut; fails_when=Mon/Thu
   // stop cutting past 72 h, another day cuts as regular, the grace leaks to hand runs or to the important floor, or a repository with no stable never cuts; why_new=the daily run replaced
   // the Mon/Thu cron; seam=pure; no_claim=none beyond protects
   test('Monday past 72 h is a regular cut and under it a no-op; scheduled runs get 3 h on the longer floors, none on the important one, hand runs none; no stable yet cuts', () => {
@@ -66,8 +66,9 @@ describe('decideDaily', () => {
     expect(SCHEDULED_GRACE_HOURS).toBe(3);
     expect(decideDaily(input({ now: MONDAY, hours: FLOOR_HOURS - 3, scheduled: true })).trigger).toBe('regular');
     for (const scheduled of [true, false]) {
-      expect(decideDaily(input({ important: [SEC], hours: MIN_GAP_HOURS, scheduled })).trigger).toBe('important');
-      expect(decideDaily(input({ important: [SEC], hours: MIN_GAP_HOURS - 1 / 3600, scheduled })).action).toBe('wait');
+      const gap = scheduled ? MIN_GAP_HOURS : HAND_GAP_HOURS;
+      expect(decideDaily(input({ important: [SEC], hours: gap, scheduled })).trigger).toBe('important');
+      expect(decideDaily(input({ important: [SEC], hours: gap - 1 / 3600, scheduled })).action).toBe('wait');
     }
     expect(decideDaily(input({ hours: FORCED_AFTER_HOURS - 3, scheduled: true })).trigger).toBe('forced');
     expect(decideDaily(input({ stableMovedAt: null })).trigger).toBe('forced');
@@ -169,11 +170,11 @@ describe('importantChanges', () => {
 });
 
 describe('planDaily', () => {
-  // Value: protects=the daily path end to end against real refs: an important fragment plus a landed release PR cuts at 23 h with a plan release-cut can
+  // Value: protects=the daily path end to end against real refs: an important fragment plus a landed release PR cuts past 24 h with a plan release-cut can
   // execute, waits under it, reports NO_RELEASE_PR when VERSION is still the released one, and a gated change still pending is IMPORTANT_UNGATED; fails_when=
   // the 72 h floor still binds an important cut, a cut decision comes without a plan, the release-PR test misreads the tag, or a pending commit counts;
   // why_new=no daily path existed; seam=gh faked (check runs, release view), git real; no_claim=GitHub's API shapes beyond what release-cut already reads
-  test('important + release PR cuts at 23 h and waits under it; no release PR is blocked; a pending important change is ungated', () => {
+  test('important + release PR cuts past 24 h and waits under it; no release PR is blocked; a pending important change is ungated', () => {
     const r = repo();
     r.commit('fix the tar path (#4101)', { 'changelog.d/fix.md': '---\nimportant: security\n---\n- tar\n' });
     r.refresh();
@@ -213,7 +214,7 @@ describe('planDaily', () => {
     expect(clash.decision).toBeNull();
   });
 
-  // Value: protects=the daily check failing closed when its own read of stable's move fails after planRelease cleared the 23 h floor; fails_when=a cleared
+  // Value: protects=the daily check failing closed when its own read of stable's move fails after planRelease cleared the gap; fails_when=a cleared
   // plan comes back with a null decision, which the CLI would cut on any day with no trigger; why_new=planDaily dates stable separately from planRelease;
   // seam=gh faked (only the last release view fails), git real; no_claim=which gh errors are transient
   test('a plan that clears while the daily check cannot date stable is FLOOR_UNKNOWN, never a cuttable plan with no decision', () => {

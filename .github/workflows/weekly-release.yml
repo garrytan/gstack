@@ -3,20 +3,20 @@ name: Stable release
 # Release, and fast-forwards refs/heads/stable to it (crew/docs/release-cut.md). Team
 # installs follow stable, so this is the only thing that moves them. Runs
 # every day at 14:00 UTC as the daily check (crew/scripts/release-cadence.ts, R74):
-# it cuts when a gated change stable lacks carries an important: changelog
-# fragment and stable is 23 hours old, when stable is 7 days old and main has
-# gated changes, or on Monday and Thursday past the 72-hour floor; otherwise it
-# does nothing and says why (the file keeps its weekly-release.yml name so its
-# run history and every `gh workflow run` reference stay intact). A plain
-# hand-run cut also waits 72 hours. Two stable releases are never less than 23
-# hours apart, whatever started the run and even after a rollback: a cut inside
-# a limit is refused with REFUSED_FLOOR and NEXT_ALLOWED. A scheduled run gets 3
-# hours of grace for cron start jitter on the 72-hour and 7-day limits, never on
-# the 23 hours. One exception passes the 72 hours, with a ref: a security cut
-# (the security input, naming a GHSA, CVE or #<n> the script ties to the
-# released commits). Inside the 23 hours it also needs security_approval:
-# Garry's approval of that release. The script records that text; it cannot
-# check who gave it. Every cut plan also prints the weekly benchmark's BENCHMARK: line
+# it cuts when a gated change stable lacks carries an important: changelog fragment and
+# a day has passed since the last release, when stable is 7 days old and main has gated
+# changes, or on Monday and Thursday past the 72-hour floor; otherwise it does nothing
+# and says why (the file keeps its weekly-release.yml name so its run history and every
+# `gh workflow run` reference stay intact). A plain hand-run cut also waits 72 hours.
+# There is never more than one stable release a day, even after a rollback: a scheduled
+# run waits 23 hours and for the next UTC day, anything started by hand 24 hours. A cut
+# inside a limit is refused with REFUSED_FLOOR and NEXT_ALLOWED. A scheduled run gets 3
+# hours of grace for cron start jitter on the 72-hour and 7-day limits, never on this
+# one. One exception passes the 72 hours, with a ref: a security cut (the security
+# input, naming a GHSA, CVE or #<n> the script ties to the released commits). Within 24
+# hours of the last release it also needs security_approval: Garry's approval of that
+# release. The script records that text; it cannot check who gave it. Every cut plan
+# also prints the weekly benchmark's BENCHMARK: line
 # (crew/lib/release-benchmark.ts); benchmark_waiver lets a hand cut past a
 # standing HOLD once holds are switched on. Run it by hand with a
 # ref for a hotfix, or with dry_run to see the plan and change nothing. A pull request that touches
@@ -43,11 +43,11 @@ on:
         type: string
         default: ''
       security:
-        description: 'Security cut (needs ref): the reason, naming the GHSA-…, CVE-… or #<n> it fixes; passes the 72-hour floor once verified and lands in the release notes; inside 23 hours of the last release it also needs security_approval'
+        description: 'Security cut (needs ref): the reason, naming the GHSA-…, CVE-… or #<n> it fixes; passes the 72-hour floor once verified and lands in the release notes; within 24 hours of the last release it also needs security_approval'
         type: string
         default: ''
       security_approval:
-        description: "Only for a security cut inside 23 hours of the last stable release: Garry's approval of this release, naming its v<VERSION>, in words fit for the public tag message; recorded, not verified (crew/docs/release-cut.md#security-releases)"
+        description: "Only for a security cut within 24 hours of the last stable release: Garry's approval of this release, naming its v<VERSION>, in words fit for the public tag message; recorded, not verified (crew/docs/release-cut.md#security-releases)"
         type: string
         default: ''
       benchmark_waiver:
@@ -55,7 +55,7 @@ on:
         type: string
         default: ''
       daily:
-        description: 'Run the daily check now (an important change past 23 h, a forced cut at 7 days, the regular cut on Monday or Thursday) instead of a plain cut; no ref or security'
+        description: 'Run the daily check now (an important change 24 h after the last release, a forced cut at 7 days, the regular cut on Monday or Thursday) instead of a plain cut; no ref or security'
         type: boolean
         default: false
   pull_request:
@@ -131,7 +131,7 @@ jobs:
             exit 1
           fi
           if [ -n "$SECURITY_APPROVAL" ] && [ -z "$SECURITY_REASON" ]; then
-            echo "::error::security_approval goes with security: only a security cut can be approved inside 23 hours"
+            echo "::error::security_approval goes with security: only a security cut can be approved within 24 hours of the last release"
             exit 1
           fi
           if [ "$DAILY" = true ] && [ -n "$RELEASE_REF$SECURITY_REASON$SECURITY_APPROVAL$BENCHMARK_WAIVER" ]; then

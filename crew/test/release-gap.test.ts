@@ -1,5 +1,5 @@
 /**
- * release-gap (free): two stable releases are never less than 23 hours apart, however the cut was started (crew/docs/release-cut.md#the-23-hour-gap).
+ * release-gap (free): at most one stable release a day, however the cut was started (crew/docs/release-cut.md#the-one-a-day-gap).
  * One timeline per test: a real bare origin, real plans and cuts, gh faked, and a clock that dates the tags and the releases. The race runs the CLI twice at once.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -14,7 +14,8 @@ import { ciRest, ciShimCases } from '../../test/helpers/ci-attempts-fixture';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 const H = 3_600_000, M = 60_000;
-const GAP = 23 * H;
+/** The gap for a scheduled run, which waits for the next UTC day too, and for anything started by hand. */
+const GAP = 23 * H, HAND = 24 * H;
 const GREEN = [{ name: 'free-tests', status: 'completed', conclusion: 'success' }, { name: 'main-backstop', status: 'completed', conclusion: 'success' }];
 const TUESDAY = Date.parse('2026-12-15T14:01:00Z');
 const roots: string[] = [];
@@ -97,21 +98,30 @@ function world(start = TUESDAY) {
 
 const gaps = (published: Map<string, number>) => { const at = [...published.values()].sort((a, b) => a - b); return at.slice(1).map((t, i) => t - at[i]!); };
 
-describe.skipIf(process.platform === 'win32')('two stable releases are never less than 23 hours apart', () => {
-  // Value: protects=the 23 h minimum on the shortest path there is, an important change, for the schedule and by hand; fails_when=either kind of run cuts at 22:59,
-  // waits past 23:00, or an ordinary hand cut stops waiting 72 h; why_new=the schedule cut at 21 h and a hand-run check waited 24; seam=gh and the clock; no_claim=GitHub's cron timing
-  test('22h59m is refused and 23h00m is allowed, on the schedule and by hand; a plain hand cut still waits 72 h', () => {
-    for (const kind of [SCHEDULE, DAILY_BY_HAND]) {
-      const w = world();
+describe.skipIf(process.platform === 'win32')('at most one stable release a day', () => {
+  // Value: protects=the one-a-day limit on the shortest path there is, an important change; fails_when=a scheduled run cuts at 22:59 or on the release's own UTC day, a hand-run one before
+  // 24:00, either waits past its limit, or an ordinary hand cut stops waiting 72 h; why_new=the schedule cut at 21 h, and a plain 23 h let 00:10 and 23:10 share a day; seam=gh and the clock;
+  // no_claim=GitHub's cron timing
+  test('a scheduled run waits 23 h and for the next UTC day, a hand-run one 24 h; a plain hand cut still waits 72 h', () => {
+    const at = (time: string) => Date.parse('2026-12-' + time + ':00Z');
+    for (const [kind, released, refused, allowed] of [
+      [SCHEDULE, TUESDAY, [TUESDAY + GAP - M], TUESDAY + GAP],
+      [SCHEDULE, at('15T00:10'), [at('15T23:10'), at('15T23:59')], at('16T00:00')],
+      [SCHEDULE, at('15T15:30'), [at('16T00:00'), at('16T14:00')], at('16T14:30')],
+      [DAILY_BY_HAND, TUESDAY, [TUESDAY + GAP, TUESDAY + 23.5 * H, TUESDAY + HAND - M], TUESDAY + HAND],
+      [DAILY_BY_HAND, at('15T00:10'), [at('16T00:00')], at('16T00:10')],
+    ] as const) {
+      const w = world(released);
       const next = w.land();
-      w.clock.now = TUESDAY + GAP - M;
-      const early = w.run(kind);
-      expect(early.cut, early.why).toBeNull();
-      expect(early.why).toContain('NEXT_ALLOWED: 2026-12-16T13:01:00Z');
-      expect(w.stable()).toBe(w.base);
-      w.clock.now = TUESDAY + GAP;
-      const plain = w.run({ ref: next });
-      expect(plain.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.0 h ago; a hand-run cut needs 72 h;');
+      for (const time of refused) {
+        w.clock.now = time;
+        const early = w.run(kind);
+        expect(early.cut, early.why).toBeNull();
+        expect(early.why).toContain('NEXT_ALLOWED: ' + new Date(allowed).toISOString().replace('.000', ''));
+        expect(w.stable()).toBe(w.base);
+      }
+      w.clock.now = allowed;
+      expect(w.run({ ref: next }).why).toContain(' h ago; a hand-run cut needs 72 h;');
       expect(w.run(kind).cut).toBe('v1.0.1');
       expect(w.stable()).toBe(next);
     }
@@ -120,10 +130,10 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     for (const [at, cut] of [[72 * H - M, null], [72 * H, 'v1.0.1']] as const) { w.clock.now = TUESDAY + at; expect(w.run({ ref: next }).cut).toBe(cut); }
   }, 60_000);
 
-  // Value: protects=repeated runs of every kind with something important always waiting: no two releases land inside 23 h, and one still lands about once a day; fails_when=
+  // Value: protects=repeated runs of every kind with something important always waiting: no two releases land inside 23 h or on one UTC day, and one still lands about once a day; fails_when=
   // any mix of schedule, hand-run daily, plain and --ref runs, or a retry right after a release, moves stable twice inside the gap; why_new=each path was tested alone; seam=gh and the clock;
   // no_claim=GitHub's own scheduling
-  test('five days of overlapping runs with an important change always waiting: every gap is at least 23 h', () => {
+  test('five days of overlapping runs with an important change always waiting: every gap is at least 23 h, one release a day', () => {
     const w = world();
     for (let day = 1; day <= 5; day++) {
       const next = w.land();
@@ -137,6 +147,8 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     const between = gaps(w.published);
     expect(between.length).toBeGreaterThanOrEqual(4);
     expect(Math.min(...between), between.map(g => (g / H).toFixed(2)).join(' ')).toBeGreaterThanOrEqual(GAP);
+    const days = [...w.published.values()].map(at => new Date(at).toISOString().slice(0, 10));
+    expect(new Set(days).size, days.join(' ')).toBe(days.length);
   }, 120_000);
 
   // Value: protects=a retry finishing the release it started, at each place a cut can stop, though main has moved to a newer releasable commit; fails_when=the retry
@@ -284,18 +296,18 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     expect(w.run(SCHEDULE).why).toStartWith('DAILY: no-op: ');
   }, 60_000);
 
-  // Value: protects=Garry's approval, given for that release, being the only way through the gap; fails_when=a verified security cut passes inside 23 h without one, one approval covers
-  // another release, the approval is not in the public tag, it lets an ordinary cut through, or a security cut past 23 h starts needing it; why_new=--security alone passed any gap;
+  // Value: protects=Garry's approval, given for that release, being the only way through the gap; fails_when=a verified security cut passes inside 24 h without one, one approval covers
+  // another release, the approval is not in the public tag, it lets an ordinary cut through, or a security cut past 24 h starts needing it; why_new=--security alone passed any gap;
   // seam=gh and the clock; no_claim=who wrote the approval text: the tool records it and cannot check
-  test('a security cut inside 23 h needs an approval naming its release; past 23 h it does not', () => {
+  test('a security cut inside 24 h needs an approval naming its release; past 24 h it does not', () => {
     const w = world();
     const fix = w.land('security');
     const security = 'GHSA-2345-cfgh-jmpq: tar path traversal';
-    w.clock.now = TUESDAY + GAP - M;
+    w.clock.now = TUESDAY + 23.5 * H;
     const bare = w.run({ ref: fix, security });
     expect(bare.cut, bare.why).toBeNull();
-    expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.0 h ago; two stable releases are at least 23 h apart, and a security cut inside that needs --security-approval');
-    expect(bare.why).toContain('2026-12-16T13:01:00Z without that approval');
+    expect(bare.why).toStartWith('REFUSED_FLOOR: stable moved to v1.0.0 at 2026-12-15T14:01:00Z, 23.5 h ago; a run started by hand waits 24 h after a stable release, and a security cut inside that needs --security-approval');
+    expect(bare.why).toContain('2026-12-16T14:01:00Z without that approval');
     for (const other of ['', 'Garry approved this', 'Garry approved v1.0.0', 'Garry approved v1.0.10', 'Garry approved v1.0.1.2', 'Garry approved v11.0.1', 'Garry approved v1.0.1; hold v1.0.2']) {
       const wrong = w.run({ ref: fix, security, securityApproval: other });
       expect(wrong.why).toStartWith('REFUSED_SECURITY: the approval must name v1.0.1, the release it is for, and no other version');
@@ -309,7 +321,7 @@ describe.skipIf(process.platform === 'win32')('two stable releases are never les
     expect(w.must('tag', '-l', '--format=%(contents)', 'v1.0.1')).toEndWith('Approved: Garry approved v1.0.1 on 2026-12-16: "ship it"');
 
     const next = w.land('security');
-    w.clock.now += GAP;
+    w.clock.now += HAND;
     expect(w.run({ ref: next, security }).cut).toBe('v1.0.2');
 
     // A stopped approved cut is finished only with the approval its tag records.

@@ -12,7 +12,7 @@ import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { FLOOR_HOURS, SCHEDULED_GRACE_HOURS } from '../crew/scripts/release-cut';
-import { FORCED_AFTER_HOURS, MIN_GAP_HOURS, REGULAR_DAYS } from '../crew/scripts/release-cadence';
+import { FORCED_AFTER_HOURS, HAND_GAP_HOURS, MIN_GAP_HOURS, REGULAR_DAYS } from '../crew/scripts/release-cadence';
 
 type Step = { name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
 type Job = { name?: string; if?: string; permissions?: Record<string, string>; 'timeout-minutes'?: number; steps: Step[] };
@@ -32,7 +32,7 @@ describe('weekly-release.yml', () => {
     expect(wf.on.schedule).toEqual([{ cron: '0 14 * * *' }]);
     expect(REGULAR_DAYS).toEqual([1, 4]);
     expect((REGULAR_DAYS[1]! - REGULAR_DAYS[0]!) * 24).toBe(FLOOR_HOURS);
-    expect(MIN_GAP_HOURS).toBe(23);
+    expect([MIN_GAP_HOURS, HAND_GAP_HOURS]).toEqual([23, 24]);
     expect(FORCED_AFTER_HOURS).toBe(7 * 24);
     expect(wf.on.workflow_dispatch.inputs.daily).toMatchObject({ type: 'boolean', default: false });
     expect(SCHEDULED_GRACE_HOURS).toBeLessThan(FLOOR_HOURS / 12);

@@ -3,13 +3,14 @@
  * Garry, 2026-11-06 (R74): "make sure anything important makes it to stable as frequently as once a day
  * and as infrequently as once a week".
  *
- * Two stable releases are never less than MIN_GAP_HOURS (23) apart, however the cut was started; only a
- * security cut the owner approved for that release goes sooner (release-cut.ts). The triggers sit on top.
+ * One stable release a day (gapEndsAt): a scheduled run waits MIN_GAP_HOURS (23) and for the next UTC day, anything
+ * started by hand HAND_GAP_HOURS (24); only a security cut the owner approved for that release goes sooner
+ * (release-cut.ts). The triggers sit on top.
  *
  * .github/workflows/weekly-release.yml runs crew/scripts/release-cut.ts --daily every day at 14:00 UTC. A
  * day's run cuts when one trigger holds, each over its own floor since stable last moved:
  *   important  a changelog.d fragment with `important: security|regression|data-loss|blocker` was added
- *              in stable..candidate (the newest green, gated commit): MIN_GAP_HOURS;
+ *              in stable..candidate (the newest green, gated commit): the one-a-day gap;
  *   forced     main has gated changes stable lacks and stable is FORCED_AFTER_HOURS (168, 7 days) old;
  *   regular    Monday or Thursday (UTC): FLOOR_HOURS (72), the twice-weekly cut.
  * A scheduled run gets SCHEDULED_GRACE_HOURS of slack on the 72-hour and 7-day floors, never on the gap: Monday to
@@ -25,15 +26,23 @@ import type { Git } from './release-cut';
 
 export const FLOOR_HOURS = 72;
 export const SCHEDULED_GRACE_HOURS = 3;
-/** The least time between two stable releases, and the important floor. No slack, for any kind of run. */
+/** The one-a-day gap between two stable releases, also the important floor: for a scheduled run, which waits for the next UTC day too, and for anything started by hand. */
 export const MIN_GAP_HOURS = 23;
+export const HAND_GAP_HOURS = 24;
 export const FORCED_AFTER_HOURS = 7 * 24;
 /** Monday and Thursday, as Date.getUTCDay() numbers them. */
 export const REGULAR_DAYS = [1, 4];
 export const FRAGMENTS_DIR = 'changelog.d';
 const HOUR = 3_600_000;
-/** The hours a run waits on a floor: the scheduled slack shortens the longer floors, never the gap. */
-export const waitHours = (floor: number, scheduled: boolean) => (scheduled && floor > MIN_GAP_HOURS ? floor - SCHEDULED_GRACE_HOURS : floor);
+/** The hours a run waits on the 72-hour or 7-day floor. */
+export const waitHours = (floor: number, scheduled: boolean) => (scheduled ? floor - SCHEDULED_GRACE_HOURS : floor);
+/** When the gap after a release at that time ends. A plain 23 hours would allow 00:10 and 23:10 on one day. */
+export const gapEndsAt = (releasedAt: number, scheduled: boolean) => (scheduled
+  ? Math.max(releasedAt + MIN_GAP_HOURS * HOUR, (Math.floor(releasedAt / (24 * HOUR)) + 1) * 24 * HOUR)
+  : releasedAt + HAND_GAP_HOURS * HOUR);
+export const gapRule = (scheduled: boolean) => (scheduled
+  ? 'a scheduled run waits ' + MIN_GAP_HOURS + ' h after a stable release and for the next UTC day'
+  : 'a run started by hand waits ' + HAND_GAP_HOURS + ' h after a stable release');
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export interface ImportantChange { kind: Importance; path: string; commit: string; pr: string | null }
@@ -78,18 +87,20 @@ export function decideDaily(i: DailyInput): DailyDecision {
   }
   if (!i.gatedChanges) return { action: 'noop', trigger: null, lines: ['DAILY: no-op: nothing gated since stable (' + since + ')', ...ungated] };
   const day = new Date(i.now).getUTCDay();
-  const trigger: Trigger | null = i.important.length && age >= MIN_GAP_HOURS ? 'important'
+  const newerAt = i.newer ? Math.min(i.newer.at, i.now) : -Infinity;
+  const pastGap = (at: number) => i.now >= gapEndsAt(at, i.scheduled);
+  const nextAllowed = (at: number) => 'NEXT_ALLOWED: ' + iso(gapEndsAt(at, i.scheduled)) + ' (the first ' + (i.scheduled ? 'scheduled' : 'hand-run') + ' daily check after it cuts)';
+  const trigger: Trigger | null = i.important.length && pastGap(movedAt ?? -Infinity) ? 'important'
     : age >= floorOf(FORCED_AFTER_HOURS) ? 'forced'
     : (REGULAR_DAYS.includes(day) || i.finishing) && age >= floorOf(FLOOR_HOURS) ? 'regular'
     : null;
   const why = {
-    important: 'important: ' + describe(i.important) + '; ' + since + ', the important floor is ' + MIN_GAP_HOURS + ' h',
+    important: 'important: ' + describe(i.important) + '; ' + since + '; ' + gapRule(i.scheduled),
     forced: 'forced: ' + since + ', past the 7-day limit, and main has gated changes',
     regular: 'regular: ' + (i.finishing ? 'finishing the cut that pushed the tag ' + i.finishing : DAY_NAMES[day]) + ', ' + since + ', the regular floor is ' + floorOf(FLOOR_HOURS) + ' h',
   };
-  const newerAt = i.newer ? Math.min(i.newer.at, i.now) : -Infinity;
-  if (trigger && i.now - newerAt < MIN_GAP_HOURS * HOUR) {
-    return { action: 'wait', trigger: null, lines: ['DAILY: wait: ' + why[trigger] + '; but ' + i.newer!.what + ' ' + ((i.now - newerAt) / HOUR).toFixed(1) + ' h ago, under the ' + MIN_GAP_HOURS + ' h between two stable releases', 'NEXT_ALLOWED: ' + iso(newerAt + MIN_GAP_HOURS * HOUR) + ' (the first daily run after it cuts)', ...ungated] };
+  if (trigger && !pastGap(newerAt)) {
+    return { action: 'wait', trigger: null, lines: ['DAILY: wait: ' + why[trigger] + '; but ' + i.newer!.what + ' ' + ((i.now - newerAt) / HOUR).toFixed(1) + ' h ago; ' + gapRule(i.scheduled), nextAllowed(newerAt), ...ungated] };
   }
   if (trigger && !i.releasePr) {
     const what = trigger === 'important' ? 'important change waiting, no release PR' : trigger === 'forced' ? 'stable is 7 days old, no release PR' : 'regular cut due, no release PR';
@@ -97,7 +108,7 @@ export function decideDaily(i: DailyInput): DailyDecision {
   }
   if (trigger) return { action: 'cut', trigger, lines: ['DAILY: cut (' + why[trigger] + ')', ...ungated] };
   if (i.important.length && movedAt !== null) {
-    return { action: 'wait', trigger: null, lines: ['DAILY: wait: important: ' + describe(i.important) + '; ' + since + ', under the ' + MIN_GAP_HOURS + ' h important floor', 'NEXT_ALLOWED: ' + iso(Math.max(movedAt, newerAt) + MIN_GAP_HOURS * HOUR) + ' (the first daily run after it cuts)', ...ungated] };
+    return { action: 'wait', trigger: null, lines: ['DAILY: wait: important: ' + describe(i.important) + '; ' + since + '; ' + gapRule(i.scheduled), nextAllowed(Math.max(movedAt, newerAt)), ...ungated] };
   }
   const forcedAt = movedAt === null ? '' : ' (' + iso(movedAt + floorOf(FORCED_AFTER_HOURS) * HOUR) + ')';
   return { action: 'noop', trigger: null, lines: ['DAILY: no-op: nothing important since stable; ' + since + '; the regular cut runs Monday and Thursday past ' + floorOf(FLOOR_HOURS) + ' h, the forced cut past ' + floorOf(FORCED_AFTER_HOURS) + ' h' + forcedAt, ...ungated] };

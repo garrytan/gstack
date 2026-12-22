@@ -5,7 +5,7 @@
  * fast-forward refs/heads/stable to it (crew/docs/release-cut.md). Run by
  * .github/workflows/weekly-release.yml ("Stable release") every day at 14:00
  * UTC with --daily (the daily check, crew/scripts/release-cadence.ts: an important
- * change after 23 h, a forced cut at 7 days, the regular cut on Monday and
+ * change after about a day, a forced cut at 7 days, the regular cut on Monday and
  * Thursday) and by hand (--ref <sha on main> for a hotfix). Dry runs print the
  * plan and change nothing.
  *
@@ -51,13 +51,13 @@
  * created) is finished by the next run; a completed cut reports NOTHING_NEW
  * and exits 0.
  *
- * The gap: two stable releases are never less than MIN_GAP_HOURS (23) apart, counted from the newest release
- * even when stable was rolled back from it. No run gets slack on it. The floor: an ordinary cut also waits
- * FLOOR_HOURS (72) since stable last moved: the annotated v<VERSION> tag pointing at stable, or its GitHub
+ * The gap: one stable release a day. A scheduled run waits MIN_GAP_HOURS (23) and for the next UTC day, anything
+ * started by hand HAND_GAP_HOURS (24), counted from the newest release even when stable was rolled back from it.
+ * The floor: an ordinary cut also waits FLOOR_HOURS (72) since stable last moved: the annotated v<VERSION> tag pointing at stable, or its GitHub
  * Release's publish time when that is later. A cut inside either is REFUSED_FLOOR with NEXT_ALLOWED, and a
  * stable without that tag is FLOOR_UNKNOWN. A scheduled run (GITHUB_EVENT_NAME=schedule) gets
  * SCHEDULED_GRACE_HOURS (3) of slack for cron start jitter on the 72-hour floor only. Finishing a half-done
- * cut is not a new release, and a run without --ref finishes one whose tag was pushed inside the gap before
+ * cut is not a new release, and a run without --ref finishes one whose tag was pushed in the last two days before
  * it considers anything newer. One exception passes the floor, with --ref: a security cut (--security
  * <reason>, where the reason names a GHSA, CVE or #<n> that verifySecurity ties to the commits being
  * released). Inside the gap, or when the last move cannot be dated, it also needs --security-approval: Garry's
@@ -69,13 +69,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from '../../lib/spawn-sync';
-import { FLOOR_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, importantChanges, waitHours, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
+import { FLOOR_HOURS, HAND_GAP_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS, decideDaily, gapEndsAt, gapRule, importantChanges, waitHours, type DailyDecision, type ImportantChange, type Trigger } from './release-cadence';
 import { NOTES_CAP, changeSources, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes, resolveRepoName } from './release-notes';
 import { bucketClass } from '../../lib/ci-gate';
 import { headCheckRows, type AsideRuns } from '../../lib/ci-head-checks';
 import { BENCHMARK, benchmarkGate, benchmarkStatus, readRecords, waiverFromTag, type BenchmarkStatus, type Records } from '../lib/release-benchmark';
 
-export { FLOOR_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS };
+export { FLOOR_HOURS, HAND_GAP_HOURS, MIN_GAP_HOURS, SCHEDULED_GRACE_HOURS };
 export { NOTES_CAP, changelogEntries, compareVersions, releaseKind, releaseName, releaseNotes };
 
 export type Gh = (args: string[]) => { status: number | null; stdout: string; stderr: string };
@@ -320,9 +320,9 @@ const pastName = (r: NewerRelease) => (r.published ? 'stable was rolled back fro
 export interface Floor { verdict: 'first' | 'finishing' | 'clear' | 'security' | 'refused' | 'unknown'; line: string; message?: string; next?: string }
 
 /**
- * Two limits. The floor (72 h, or the important floor) counts from when stable last moved, and a verified security cut passes it. The gap
- * (MIN_GAP_HOURS) counts from the newest release, one stable was rolled back from included, and only a security cut approved for this
- * release passes it. When either cannot be dated, the gap cannot be shown to have passed, so the same approval is needed.
+ * Two limits. The floor (72 h; none under the daily check, which applies each trigger's own) counts from when stable last moved,
+ * and a verified security cut passes it. The gap (gapEndsAt) counts from the newest release, one stable was rolled back from
+ * included, and only a security cut approved for this release passes it. When either cannot be dated, the gap cannot be shown to have passed, so the same approval is needed.
  */
 export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: string | null; sha: string; exception: Exception | null; scheduled: boolean; now: number; floorHours?: number }): Floor {
   const floor = o.floorHours ?? FLOOR_HOURS;
@@ -341,18 +341,19 @@ export function floorStatus(o: { git: Git; gh: Gh; repo: string; prevStable: str
   const movedAt = moved ? Math.min(moved.at, o.now) : -Infinity;
   const newerAt = newer ? Math.min(newer.at, o.now) : -Infinity;
   const ago = (at: number) => ' at ' + iso(at) + ', ' + ((o.now - at) / HOUR).toFixed(1) + ' h ago';
-  const gapEnds = Math.max(movedAt, newerAt) + MIN_GAP_HOURS * HOUR;
+  const gapEnd = (scheduled: boolean) => gapEndsAt(Math.max(movedAt, newerAt), scheduled);
+  const gapEnds = gapEnd(o.scheduled);
   const inGap = o.now < gapEnds;
   if (!moved && !inGap) return { verdict: 'first', line: 'FLOOR: none (no stable yet; this cut creates it)' };
   const byNewer = inGap && newerAt > movedAt;
   const since = byNewer ? pastName(newer!) + ago(newerAt) : 'stable moved to ' + moved!.tag + ago(movedAt);
   if (o.exception && (!inGap || o.exception.approval)) return { verdict: 'security', line: 'FLOOR: bypassed by the ' + (inGap ? 'approved ' : '') + 'security exception (' + since + ')' };
-  if (o.exception) return { verdict: 'refused', line: 'FLOOR: refused', message: since + '; two stable releases are at least ' + MIN_GAP_HOURS + ' h apart, and a security cut inside that needs ' + approve, next: iso(gapEnds) + ' without that approval' };
+  if (o.exception) return { verdict: 'refused', line: 'FLOOR: refused', message: since + '; ' + gapRule(o.scheduled) + ', and a security cut inside that needs ' + approve, next: iso(gapEnds) + ' without that approval' };
   const need = waitHours(floor, o.scheduled);
-  const kind = byNewer ? 'two stable releases are at least ' + MIN_GAP_HOURS + ' h apart'
+  const kind = byNewer || gapEnds >= movedAt + need * HOUR ? gapRule(o.scheduled)
     : (o.scheduled ? 'a scheduled run needs ' : 'a hand-run cut needs ') + need + ' h' + (need < floor ? ' (' + floor + ' h less ' + SCHEDULED_GRACE_HOURS + ' h cron grace)' : '');
   if (!inGap && o.now - movedAt >= need * HOUR) return { verdict: 'clear', line: 'FLOOR: clear (' + since + '; ' + kind + ')' };
-  const next = (scheduled: boolean) => iso(Math.max(gapEnds, movedAt + waitHours(floor, scheduled) * HOUR));
+  const next = (scheduled: boolean) => iso(Math.max(gapEnd(scheduled), movedAt + waitHours(floor, scheduled) * HOUR));
   return { verdict: 'refused', line: 'FLOOR: refused', message: since + '; ' + kind + '; a security fix passes with --security "<GHSA-…|CVE-…|#n>: why" --ref <fix sha>' + (inGap ? ' and ' + approve : ''), next: next(false) + ' for a hand-run cut; ' + next(true) + ' for a scheduled run' };
 }
 
@@ -443,9 +444,9 @@ export interface PlanOptions {
   scheduled?: boolean;
   /** --security <reason>: bypass the floor for a verified security fix; needs ref. */
   security?: string;
-  /** --security-approval <text>: Garry's approval of this security release, naming its v<VERSION>; the only way past MIN_GAP_HOURS. Recorded, never verified. */
+  /** --security-approval <text>: Garry's approval of this security release, naming its v<VERSION>; the only way past the one-a-day gap. Recorded, never verified. */
   securityApproval?: string;
-  /** The floor in hours (default FLOOR_HOURS); the daily check plans at MIN_GAP_HOURS and applies each trigger's own floor (crew/scripts/release-cadence.ts). */
+  /** The floor in hours (default FLOOR_HOURS); the daily check plans at 0, the gap alone, and applies each trigger's own floor (crew/scripts/release-cadence.ts). */
   floorHours?: number;
   /** Changelog fragments directory to check for unstamped fragments (default ship-policy changelog_fragments.dir or changelog.d). */
   fragmentsDir?: string;
@@ -520,7 +521,7 @@ export function planRelease(o: PlanOptions): PlanResult {
   const { git, gh, repo } = o;
   const windowDays = o.windowDays ?? WINDOW_DAYS;
   const skipped: string[] = [];
-  if (o.securityApproval !== undefined && o.security === undefined) return { ok: false, code: 'REFUSED_SECURITY', message: '--security-approval needs --security: only a security cut can be approved past the ' + MIN_GAP_HOURS + ' h gap' };
+  if (o.securityApproval !== undefined && o.security === undefined) return { ok: false, code: 'REFUSED_SECURITY', message: '--security-approval needs --security: only a security cut can be approved past the one-a-day gap' };
   if (o.security !== undefined && !o.ref) return { ok: false, code: 'REFUSED_SECURITY', message: '--security needs --ref <the fix commit>: a security cut releases up to the fix, never whatever is newest' };
   const mainHead = git(['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']);
   if (!mainHead.ok) return { ok: false, code: 'REFUSED', message: 'origin/main is not fetched: ' + mainHead.out };
@@ -685,7 +686,7 @@ export function planRelease(o: PlanOptions): PlanResult {
     if (!verified.ok) return { ok: false, code: 'REFUSED_SECURITY', message: verified.why };
     const approval = o.securityApproval === undefined ? undefined : sanitizeReason(o.securityApproval);
     if (approval !== undefined && [...new Set(approval.match(/(?<![\w.])v\d+(?:\.\d+)+(?!\w)/g))].join() !== tag) return { ok: false, code: 'REFUSED_SECURITY', message: 'the approval must name ' + tag + ', the release it is for, and no other version: one approval covers one release' };
-    if (approval !== undefined && tagExists === 'same' && recorded?.approval !== approval) return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records ' + (recorded?.approval ? 'the approval "' + recorded.approval + '"; run it again with that same approval' : 'no approval, and a tag never changes; stamp and land a new release PR and have that version approved, or wait out the ' + MIN_GAP_HOURS + ' h and run it without an approval') };
+    if (approval !== undefined && tagExists === 'same' && recorded?.approval !== approval) return { ok: false, code: 'REFUSED_SECURITY', message: 'tag ' + tag + ' is already public and records ' + (recorded?.approval ? 'the approval "' + recorded.approval + '"; run it again with that same approval' : 'no approval, and a tag never changes; stamp and land a new release PR and have that version approved, or wait out the one-a-day gap and run it without an approval') };
     exception = { kind: 'security', reason, evidence: verified.evidence, ...(approval ? { approval } : {}) };
   }
   const name = releaseName(repo, git);
@@ -782,7 +783,7 @@ export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] 
 }
 
 /**
- * The daily check (--daily, crew/scripts/release-cadence.ts): plan at the 23-hour gap, the important floor, then let
+ * The daily check (--daily, crew/scripts/release-cadence.ts): plan at the one-a-day gap, the important floor, then let
  * decideDaily pick the trigger, if any; NO_RELEASE_PR becomes a blocked decision only when a trigger
  * is due, and NOTES_MISSING stops only a cut decision (no version to cut today needs no notes). decision is null when the plan's refusal stands on its own (a freeze, nothing green,
  * FLOOR_UNKNOWN, a non-fast-forward, a version stamped on an unrelated commit); lines then say which
@@ -791,7 +792,7 @@ export function describePlan(p: Plan, dryRun: boolean, repo?: string): string[] 
  */
 export function planDaily(o: PlanOptions & { fragmentsDir?: string }): { planned: PlanResult; decision: DailyDecision | null; lines: string[]; important: ImportantChange[] } {
   const { git, gh, repo } = o;
-  const planned = planRelease({ ...o, floorHours: MIN_GAP_HOURS });
+  const planned = planRelease({ ...o, floorHours: 0 });
   const stable = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/stable^{commit}']);
   const prev = stable.ok ? stable.out : null;
   const main = git(['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}']);
