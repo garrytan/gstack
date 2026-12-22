@@ -21,7 +21,7 @@ import { anthropicUsageCostUsd, openaiResponsesUsageCostUsd, pricingRow, type An
 import { readLedger } from '../../lib/spend-ledger';
 import { spendFilePath, type LaneRecord, type LocalHarness } from './crew-local-types';
 
-export const DEFAULT_CLAUDE_FALLBACK_MODEL = 'claude-opus-5-5';
+export const DEFAULT_CLAUDE_FALLBACK_MODEL = newestModel('opus');
 export const DEFAULT_CODEX_FALLBACK_MODEL = newestModel('astra');
 
 const CHUNK_BYTES = 64 * 1024;

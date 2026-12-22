@@ -65,7 +65,7 @@ describe('Claude wrapper installed-name migration', () => {
         cwd: f.dir, env, encoding: 'utf8', timeout: 30_000,
       });
       expect(inspect.status).toBe(0);
-      expect(JSON.parse(inspect.stdout).selections[0].requestedModel).toBe('claude-opus-5-5');
+      expect(JSON.parse(inspect.stdout).selections[0].requestedModel).toBe('claude-opus-5-6');
       const wrapper = spawnSync(process.execPath, [path.join(runtime, 'bin/gstack-claude-code'), '--help'], {
         cwd: f.dir, env, encoding: 'utf8', timeout: 30_000,
       });

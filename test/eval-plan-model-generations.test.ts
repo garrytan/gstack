@@ -58,13 +58,13 @@ describe('lib/pricing.ts generation marks', () => {
     expect(currentReplacement('openai/gpt-4o-mini')).toBe('gpt-6-luna');
     expect(currentReplacement('ft:gpt-4o-mini-2024-07-18:org::id')).toBe('gpt-6-luna');
     expect(currentReplacement('claude-haiku-4-5-20251001')).toBe('claude-haiku-5-5');
-    expect(currentReplacement('anthropic/claude-opus-4-7')).toBe('claude-opus-5-5');
+    expect(currentReplacement('anthropic/claude-opus-4-7')).toBe('claude-opus-5-6');
     for (const current of ['claude-opus-5-5', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.1-sol', 'claude-fable-5-1', 'gemini-3.6-flash', 'gpt-6-luna', 'particle-1', 'no-such-model', 'gpt-40-turbo']) expect(currentReplacement(current), current).toBeNull();
   });
 
   test('an unpriced older generation of a priced family is refused like its marked rows; unpriced current and newer ids are not', () => {
     const older: Record<string, string> = {
-      'claude-opus-4-5': 'claude-opus-5-5', 'anthropic/claude-opus-4-6': 'claude-opus-5-5', 'claude-3-opus-20240229': 'claude-opus-5-5',
+      'claude-opus-4-5': 'claude-opus-5-6', 'anthropic/claude-opus-4-6': 'claude-opus-5-6', 'claude-3-opus-20240229': 'claude-opus-5-6',
       'claude-sonnet-4-5-20250929': 'claude-sonnet-5-5', 'claude-3-5-sonnet-20241022': 'claude-sonnet-5-5', 'claude-3-5-haiku': 'claude-haiku-5-5',
       'gpt-5.5': 'gpt-6.2-sol', 'openai/gpt-5.3-codex': 'gpt-6.2-sol', 'gpt-4.1': 'gpt-6.2-sol', 'gpt-4.1-mini': 'gpt-6-luna', 'gpt-5-nano': 'gpt-6-luna',
       'o1': 'gpt-6.2-sol', 'o3-pro': 'gpt-6.2-sol', 'o3-mini': 'gpt-6-luna',
@@ -73,7 +73,7 @@ describe('lib/pricing.ts generation marks', () => {
     for (const [model, replacement] of Object.entries(older)) expect(currentReplacement(model), model).toBe(replacement);
     for (const current of ['claude-fable-5-2', 'claude-opus-5', 'gpt-6-terra', 'gpt-7', 'gemini-4-neon', 'gemini-3.7-flash', 'claude-haiku-6-0', 'deepseek-v3', 'gemini-embedding-2']) expect(currentReplacement(current), current).toBeNull();
     expect(checkModelGenerations({ arms: ['claude-opus-5-5', 'claude-opus-4-5#plain'], judge: 'gpt-5.5' }).refused).toEqual([
-      { model: 'claude-opus-4-5', role: 'arm', replacement: 'claude-opus-5-5' },
+      { model: 'claude-opus-4-5', role: 'arm', replacement: 'claude-opus-5-6' },
       { model: 'gpt-5.5', role: 'judge', replacement: 'gpt-6.2-sol' },
     ]);
   });
@@ -157,7 +157,7 @@ describe('dry run and pilot start', () => {
     expect(renderDryRun(current)).not.toContain('model-generation');
     const dry = path.join(d, 'dry.json'); fs.writeFileSync(dry, JSON.stringify(current));
     const pilot = startPilot({ out: path.join(d, 'pilot'), cap: 5, n: 1, arms: ['claude-opus-4-7'], dryRun: dry });
-    expect(pilot.error).toEqual({ code: 'EVAL_MODEL_OLD_GENERATION', message: 'claude-opus-4-7 is an older generation; use claude-opus-5-5 (R116)' });
+    expect(pilot.error).toEqual({ code: 'EVAL_MODEL_OLD_GENERATION', message: 'claude-opus-4-7 is an older generation; use claude-opus-5-6 (R116)' });
   });
 
   const files = (plan: string) => ({ 'prereg.md': plan, 'rows.jsonl': JSON.stringify({ prompt: 'hello world' }) + '\n', 'retry.txt': 'retry\n' });

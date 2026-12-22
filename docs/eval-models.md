@@ -17,7 +17,7 @@ call row of `price-gate`. gstack never reads these rules from prose in
   "deny": ["gpt-5.4-mini"],
   "scopes": { "full": { "deny": ["claude-fable-*"] } },
   "families": {
-    "claude-opus": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
+    "claude-opus": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
     "claude-fable": ["claude-fable-5-2", "claude-fable-5-1"],
     "gemini-neon": ["gemini-4-neon"],
     "gpt-astra": ["gpt-6.3-astra", "gpt-6.2-astra"],
@@ -37,7 +37,7 @@ call row of `price-gate`. gstack never reads these rules from prose in
 Globs use `*` (any run of characters) and `?` (one character); every other
 character is literal. A rule matches the id as written, the id without a
 provider prefix (`openai/gpt-5.4-mini` matches `gpt-5.4-mini`), and a Claude id
-without its date suffix (`claude-opus-5-5-20261001` matches `claude-opus-5-5`).
+without its date suffix (`claude-opus-5-6-20261201` matches `claude-opus-5-6`).
 An unknown key, an unknown scope, a glob inside `families`, or an id listed in
 two families makes the whole file invalid (`EVAL_MODELS_INVALID`), and then no
 arm passes.
@@ -83,7 +83,7 @@ than skipping the rules.
 
 ```
 EVAL_MODEL: claude-fable-5-2 scope=full denied (scopes.full.deny claude-fable-*) where=dry-run --arms
-EVAL_MODEL: claude-opus-5-5 scope=full ok (allow claude-*; newest in families.claude-opus) where=dry-run --arms
+EVAL_MODEL: claude-opus-5-6 scope=full ok (allow claude-*; newest in families.claude-opus) where=dry-run --arms
 EVAL_MODELS: fail refused=1/2 source=origin/main@0123456789ab:.gstack/eval-models.json
 ```
 

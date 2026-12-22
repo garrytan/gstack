@@ -2175,7 +2175,7 @@ under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
 `frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
 `stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
 line gets the full checks. Frozen plans also keep the
-models they named; new plans pair `claude-opus-5-5` with `gemini-4-neon`.
+models they named; new plans pair `claude-opus-5-6` with `gemini-4-neon`.
 
 ## Frontier models under test
 
@@ -2184,7 +2184,7 @@ Sonnet, whereas GBrain and GStack are really designed to be used with frontier
 models like Opus and 6.1 Sol... just transfer from Haiku to Sonnet, who gives a
 shit about that, man?"
 
-**Models under test are frontier models.** Today that's `claude-opus-5-5` and
+**Models under test are frontier models.** Today that's `claude-opus-5-6` and
 `gemini-4-neon` (a plan frozen on `gpt-6.2-sol` or `gpt-6.1-sol` keeps it), plus at most one low-cost primary the preregistration names. Haiku
 and Sonnet are not models under test. They aren't stand-ins for a frontier model,
 and an eval has no tier-transfer arms (Haiku against Sonnet, say) unless its
@@ -2200,7 +2200,7 @@ models and mainly focused on opus 5.5 or whatever model is like that at the
 current moment." So no plan uses gpt-4o (any variant, snapshot or provider
 form), or any model `lib/pricing.ts` marks `superseded_by`, as an arm, a judge,
 a reader or a simulator. A row is marked when a newer major generation of its
-family has its own row (`claude-opus-4-7` → `claude-opus-5-5`, `gpt-5.4` →
+family has its own row (`claude-opus-4-7` → `claude-opus-5-6`, `gpt-5.4` →
 `gpt-6.2-sol`, `gemini-2.5-flash` → `gemini-3.8-flash`); a point release in
 the same generation is not, so this check still admits `gpt-6-astra` and
 `claude-fable-5-1` where a frozen plan names them. gstack's own defaults and
@@ -2227,7 +2227,7 @@ roles a plan chooses, so this check doesn't read them.
 is Haiku or Sonnet. When every arm is one, the dry run fails unless
 `--tier-question "<what the preregistration asks about that tier>"` is passed.
 When only some arms are, it warns. Either way it prints the whole plan's price
-on `claude-opus-5-5` and `gemini-4-neon`. The dry run doesn't enforce that number:
+on `claude-opus-5-6` and `gemini-4-neon`. The dry run doesn't enforce that number:
 compare it with the brief cap before any arm is swapped. `pilot start` refuses a
 pilot whose every arm is Haiku or Sonnet unless its dry run recorded a tier
 question.

@@ -73,12 +73,12 @@ describe('submit records the shadow before GATE; the record stays private and ch
   const shadowRows = rows(record(out));
 
   test('init prints SHADOW: on and stores the switch in run.json and the init row', () => {
-    expect(first.stdout).toContain('SHADOW: on model=claude-opus-5-5 (GSTACK_AUTOPLAN_SHADOW=1)');
-    expect(readRun(out).shadow).toEqual({ enabled: true, model: 'claude-opus-5-5', source: 'env' });
+    expect(first.stdout).toContain('SHADOW: on model=claude-opus-5-6 (GSTACK_AUTOPLAN_SHADOW=1)');
+    expect(readRun(out).shadow).toEqual({ enabled: true, model: 'claude-opus-5-6', source: 'env' });
     expect(journal(out).find(r => r.event === 'init').shadow.enabled).toBe(true);
   });
   test('SHADOW: recorded prints before GATE, and GATE_SPEND shows the shadow spend', () => {
-    expect(lineIndex(gate.stdout, 'SHADOW: recorded model=claude-opus-5-5 usd=0.0140')).toBeGreaterThan(-1);
+    expect(lineIndex(gate.stdout, 'SHADOW: recorded model=claude-opus-5-6 usd=0.0140')).toBeGreaterThan(-1);
     expect(lineIndex(gate.stdout, 'SHADOW: ')).toBeLessThan(lineIndex(gate.stdout, 'GATE: gate_rev=1'));
     expect(gate.stdout).toMatch(/GATE_SPEND: .* attempts=4 shadow=0\.0140/);
     const ev = events(out);
@@ -261,7 +261,7 @@ describe('a crash mid-call: the dispatched call settles unknown and answer recor
   });
   test('answer settles the dead call unknown, records every row retrospective, then answers', () => {
     expect(answer.status).toBe(0);
-    expect(answer.stdout).toMatch(/SHADOW: recorded model=claude-opus-5-5 usd=0\.0140 retrospective/);
+    expect(answer.stdout).toMatch(/SHADOW: recorded model=claude-opus-5-6 usd=0\.0140 retrospective/);
     expect(ledger.settled.find(s => s.attempt === 'shadow-r1-1')).toMatchObject({ usd: 'unknown', label: 'shadow' });
     expect(ledger.released.some(r => r.attempt === 'shadow-r1-1')).toBe(false);
     expect(journal(out).find(r => r.event === 'shadow_expired').settled_unknown).toEqual(['shadow-r1-1']);
@@ -282,7 +282,7 @@ describe('every gate writer records the shadow before it prints GATE', async () 
     const { out } = start(name, off);
     phase(out, 'ceo', off); phase(out, 'eng', off);
     const run = readRun(out);
-    run.shadow = { enabled: true, model: 'claude-opus-5-5', source: 'env' };
+    run.shadow = { enabled: true, model: 'claude-opus-5-6', source: 'env' };
     fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(run, null, 2) + '\n');
     return out;
   };
@@ -372,7 +372,7 @@ describe('the switch through the driver, and the spend cap', async () => {
     const { out: offRun } = start('switch-env', { ...f.env, GSTACK_AUTOPLAN_SHADOW: '0' });
     expect(readRun(offRun).shadow).toMatchObject({ enabled: false, source: 'env' });
     const { out: cfgRun, first } = start('switch-config', { ...f.env, GSTACK_AUTOPLAN_SHADOW: '' });
-    expect(first.stdout).toContain('SHADOW: on model=claude-opus-5-5 (autoplan_shadow on)');
+    expect(first.stdout).toContain('SHADOW: on model=claude-opus-5-6 (autoplan_shadow on)');
     ok(ap(['resume', '--out', cfgRun], { ...f.env, GSTACK_AUTOPLAN_SHADOW: '0' }), 'resume');
     expect(readRun(cfgRun).shadow).toMatchObject({ enabled: true, source: 'config' });
     fs.rmSync(path.join(f.env.GSTACK_STATE_ROOT!, 'config.yaml'));
@@ -406,7 +406,7 @@ describe('the reader over many runs', () => {
     const { out: missing } = start('reader-missing', e);
     phase(missing, 'ceo', e); phase(missing, 'eng', e);
     const run = readRun(missing);
-    run.shadow = { enabled: true, model: 'claude-opus-5-5', source: 'env' };
+    run.shadow = { enabled: true, model: 'claude-opus-5-6', source: 'env' };
     fs.writeFileSync(path.join(missing, 'run.json'), JSON.stringify(run, null, 2) + '\n');
     ok(ap(['answer', '--out', missing, '--gate-rev', '1', '--reply', 'uc1a uc2a p1a', '--by', 'human'], e), 'answer missing');
     const { out: ceoOnly } = start('reader-ceo-only', e, ['--ceo-only']);
