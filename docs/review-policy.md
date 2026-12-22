@@ -41,7 +41,30 @@ a nonblocking note, and `MEDIUM` and below keep their note in every category
 unless the finding is marked `catastrophic`, `one_way` or irreversible. At
 `HIGH`, a `red-team` or `cross-cutting` reviewer name alone does not protect a
 finding: its category decides, so name the harm or the ordinary topic there. Only
-the category names listed in `lib/review-finding-state.ts` count as protected.
+the category names listed in `lib/finding-category.ts` count as protected.
+
+**The category comes from the review, not from the log entry.** A reviewer names
+it in its finding, or lead judgment adds `"category"` to the finding's line in
+`judged.jsonl`; `gstack-review-dispatch judge` lists the `HIGH` and `CRITICAL`
+ones still without a category. If an entry was already logged from that file,
+edit a copy and pass it to `judge --judged`, because the entry stops counting
+when its file changes. `gstack-review-log` finds each `ledger_id` in its pass's
+ledger and refuses a row that leaves such a finding unfixed while it omits the
+category, lowers a protected finding's severity or gives it an ordinary category
+(`REVIEW_NOTE_CATEGORY`). The run summary counts a protected finding the ledger
+holds until a row records it fixed, outside the diff at the file the review
+recorded, or ruled on, whatever any other row says. A `HIGH` or `CRITICAL` note
+with no category anywhere blocks.
+
+A row answers a protected finding, or one with no category yet, only by its
+`ledger_id`: a row for the same line without that id leaves it `unrecorded`
+until a later row names it. A row logged before this rule needs one later row,
+not a restarted review. For an ordinary note, log it again under the same id
+with its category and the next pass number. For a protected finding, once a
+reviewer confirms it is fixed or no longer applies, log that review with
+`gstack-review-log --finish <token> --findings <file>`, where the file has a
+line with the finding's id as `fingerprint`, its `severity`, `disposition:
+"fixed"`, `status: "verified_closed"` and the evidence.
 
 **Interactive acceptance vs protected gates:** on a string-tagged gate finding
 (`gate: "<tag>"`), `gstack-review-log` honors interactive `restored` or `kept`
@@ -118,7 +141,7 @@ incomplete coverage, which blocks until the reviewer is rerun.
 1. **Pass 1 reviews the whole diff** against the merge base. Every finding goes
    through `gstack-review-scope classify`, which stamps it with `locus` (`diff`:
    a hunk the PR changed, with three lines of context; `outside`: anything else),
-   `kind`, `blocking` and `scope`. Actionable defects in the diff are `fix`; advisories and optional nits (`style`, `naming`, `wording`, `simplification`, preference) stay `note` from pass 1 on (never auto-edited, never an interactive ASK, never a Pass-2 trigger). A blocking
+   `kind`, `blocking` and `scope`. Actionable defects in the diff are `fix`; advisories and optional nits (`style`, `naming`, `wording`, `simplification`, preference) stay `note` from pass 1 on, except a `HIGH` finding in a protected category (never auto-edited, never an interactive ASK, never a Pass-2 trigger). A blocking
    finding in code the PR did not change is `defer`: `gstack-review-scope defer`
    records it for the PR and files no issue, and the PR body lists it under
    `## Deferred findings`. Deferred findings never become issues; work someone
@@ -377,20 +400,32 @@ the reviewers' briefs, `gstack-ship-receipt` and the ship queue read one answer
 (`lib/review-finding-closure.ts`) from the branch's whole review log, so it holds
 across passes and across /gstack-ship runs. Three things close it:
 
-- **A later completed review answers it by id.** Every reader's brief lists the
-  open ids and asks for each one. The review-log row then carries the finding
-  with `"status":"verified_closed"`, `"disposition":"fixed"` (or no disposition,
-  or `"action":"fixed"`, in an inline row) and `evidence`: `revision_sha`,
-  `reproducer_type`, `reproducer_ref` and `verification_receipt`, naming what was
-  read or run. The same form covers a fix, a false alarm and a finding that no
-  longer applies. A review whose recorded tree is not its commit's tree answers nothing.
-  `"disposition":"closed"` answers nothing either, because it does not say how the
-  finding was settled: `gstack-review-log` refuses it in a new row, and a row
-  already logged with it leaves the finding open.
+- **A later reviewer answers it by id.** Every reader's brief lists the open ids
+  and asks for a line `EARLIER_CLOSED: <id> | <proof>`. When gstack saves the
+  reply it records that answer in the branch's review log, with the reader, the
+  commit it read and the reply's hash (`EARLIER_ANSWERED:`), so nobody copies it.
+  The same line covers a fix, a false alarm and a finding that no longer applies.
+  `gstack-review-log` also takes the finding with `"status":"verified_closed"` and
+  `evidence`, inline or through `--findings` with `"disposition":"fixed"`, but
+  refuses it when no saved reply answers that id for the current code
+  (`REVIEW_ANSWER_UNPROVEN`). Rows logged that way before this rule still count for
+  a finding a review raised as open. A review whose
+  recorded tree is not its commit's tree answers nothing, and neither does
+  `"disposition":"closed"`, which does not say how the finding was settled:
+  `gstack-review-log` refuses it in a new row.
 - **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.
   A critical finding (`CRITICAL` or `P0`) is never closed this way.
+
+A HIGH note that is open only because it names no category is answered by a later
+row for the same id that names an ordinary one. A critical, or a finding that was
+ever logged as blocking, is not.
+
+A critical or blocking HIGH that its author logged as `fixed` or `auto-fixed`
+counts as open too, even when no review ever logged it as open. Only a reviewer's
+saved reply or an owner's ruling closes it. The review its fix gets anyway is asked
+about it by id. A `MEDIUM` or a note its author fixed needs no answer.
 
 Nothing else closes one: not a lower severity, a note, a reworded category, a new
 run, a clean review that does not mention it, a changed line, a `Review-Finding:`
@@ -398,12 +433,24 @@ trailer or an `auto-fixed` row. Those are evidence for the reviewer who answers.
 
 An answer holds while the finding's file is unchanged. A later commit that touches
 only other files, a version stamp, a plain docs edit or a clean base merge keeps
-it; an edit to the file needs a new answer. A finding with no file needs its answer
+it; an edit to the file needs a new answer, unless the PR now ships only docs that
+no reader has to review. A finding with no file needs its answer
 at the commit being shipped, or one that differs only by those carried changes.
+
+The same rule holds when the record moves. After a recorded branch rename the
+earlier branch's log, rulings and gate dispositions still count. A finding raised
+on uncommitted work never counts as already on the base branch. An earlier review
+that left findings open and whose saved findings file is gone or edited is held as
+`unreadable-review:<id>`, and a review log that exists and cannot be read as
+`unreadable-review-log:<name>`: restore the file, or have the next review read the
+current code and answer that id. Raising a finding again never lowers it from
+critical and never drops its gate tag.
 
 When the loop is otherwise done and an id is still unanswered, `gstack-review-plan`
 prints `EARLIER_OPEN:` lines and `NEXT: targeted` with one native reader, whose
 brief asks about those ids. It is not a review round. A branch whose clean review ran before briefs carried ids needs only this.
+When only gate findings are left, no reader can close them, so the plan prints
+`NEXT: stop` and names `gstack-approvals gate`.
 
 A finding an author fixed before logging it is recorded `auto-fixed`, never open,
 so this rule does not cover it.

@@ -162,7 +162,7 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
   };
 
   const tryRuledEdits = (): StageTreeCarryResult | null => {
-    const editNotes = readRuledNotes(opts.workdir, opts.env).filter(n => n.finding.startsWith('edit:'));
+    const editNotes = readRuledNotes(opts.workdir, opts.env, opts.branch).filter(n => n.finding.startsWith('edit:'));
     if (!editNotes.length) return null;
     let excluded: ReadonlySet<string> | undefined;
     const policyLoad = loadPolicyAt(opts.workdir, baseSha, baseRef);
@@ -170,7 +170,7 @@ export function checkStageTreeCarry(opts: StageTreeCarryInput): StageTreeCarryRe
       const reviewAt = receiptReviewAtHead(opts.workdir, opts.base, BIN_DIR, headSha, [], { env: opts.env, useCommitGateScan: true });
       if (reviewAt.exclude.state === 'active') excluded = reviewAt.exclude.excluded;
     }
-    const ruledRes = ruledEditsSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded, { env: opts.env, allowDocsClaim: true });
+    const ruledRes = ruledEditsSince(opts.workdir, fromCommit, headSha, opts.base, moved.carried, excluded, { env: opts.env, branch: opts.branch, allowDocsClaim: true });
     if (!ruledRes || ruledRes.ruled.length === 0) return null;
     if (ruledRes.unruled.length > 0) {
       const ruledPaths = ruledRes.ruled.map(n => n.finding.slice('edit:'.length));

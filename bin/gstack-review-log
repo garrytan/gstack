@@ -454,6 +454,15 @@ const { bindReview, isCrossChannelReviewToken } = await import(process.env.GSTAC
 let rec;
 try { rec = JSON.parse(await Bun.stdin.text()); } catch (e) { console.error('gstack-review-log: invalid JSON, skipping (' + e.message + ')'); process.exit(1); }
 if (!rec || Array.isArray(rec) || typeof rec !== 'object') { console.error('gstack-review-log: invalid JSON, skipping (expected an object)'); process.exit(1); }
+if (rec.skill === 'reader-answer') { console.error('gstack-review-log: gstack-review-dispatch records what a reviewer answered from its saved reply; nobody logs it by hand'); process.exit(1); }
+const claims = process.env.GSTACK_REVIEW_FINDINGS ? await Bun.file(process.env.GSTACK_REVIEW_FINDINGS).text().catch(() => '') : JSON.stringify(rec.findings ?? []);
+if (rec.via === 'ship' && /verified_closed/i.test(claims)) {
+  const lib = name => import(process.env.GSTACK_REVIEW_LIB.replace(/review-evidence\\.ts\$/, name + '.ts'));
+  const { unprovenClaims } = await lib('branch-review-rounds');
+  const findings = process.env.GSTACK_REVIEW_FINDINGS ? claims.split('\\n').flatMap(l => { try { return [JSON.parse(l)]; } catch { return []; } }) : rec.findings;
+  const unproven = unprovenClaims(process.cwd(), process.env, findings);
+  if (unproven) { console.error((await lib('result-codes')).resultLine('review-log', 'REVIEW_ANSWER_UNPROVEN', unproven)); process.exit(1); }
+}
 let bound;
 try {
   bound = bindReview(rec, process.env.GSTACK_REVIEW_TOKEN, process.env, process.env.GSTACK_REVIEW_FINDINGS || undefined);

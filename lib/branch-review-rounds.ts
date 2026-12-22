@@ -19,16 +19,17 @@ import { readVersionedSlugCache, sanitizeSlug, slugFromEnvironment } from './bin
 import { canRetryIncompleteRound, canonicalPath, classifyReviewLogRowStatus, discoverOpenPrHistory, extractPassNumber, formatAmbiguousStartLines, formatBranchPreflightLines, formatCapEscalationLines, formatEvidenceLine as formatEvidenceLineCore, hasPendingManifestVoices, hasStartedManifestVoices, hasUnlocatedVoiceBlockerAt, hasVoiceRowAt, isGateClassManifest, isGenuineTargetedManifest, isInFlightPass1Start, isSelfDeadlockCapRefusal, isZeroReaderCancelledLedger, isSupersededCapRefusal, makeLazyOutsideDiff, matchesAdmittedOut, matchesOriginalInterruptedManifest, MAX_INCOMPLETE_RETRIES, normalizePassId, passIdMatchesRowPass, readLedgerEvents, readLedgerFileJson, readManifestMeta, readShipReviewRows, readUnconsumedStarts, readVerifiedClosuresAt, readVoiceOpenBlockersAt, rowHasAnonymousOpenBlocker, rowOpenBlockers, updateLedgerFileJson, VOICE_BLOCKING_OPEN_SYM, VOICE_UNLOCATED_BLOCKING_SYM, withLedgerFileLock, writeLedgerFileJson, type BranchVoiceSlot, type LedgerLockOptions, type ManifestStartMeta, type UnconsumedReviewStart } from './branch-review-starts';
 export { MAX_INCOMPLETE_RETRIES, type UnconsumedReviewStart } from './branch-review-starts';
 import { gateKey, readGateDispositions, type GateDisposition } from './gate-dispositions';
+import { branchRoundsPath, resolveBranchName, resolveSlug } from './branch-rounds-path';
+export { branchRoundsPath } from './branch-rounds-path';
 import { extractRoundProvenance, isAuthoritativeForChannel, isLabOriginatedRecord, isLabSession, PROVENANCE_SPOOF_KEYS, retainStableOpenBlockers, stampToolProvenance, type ToolChannel } from './lab-provenance';
 import { prExternalPriorRounds, prReviewHistory, stopRowTime } from './pr-review-history';
-import { remoteSlug } from './remote-identity';
 import { classifyFindingState, findingBlocks, findingId, hasGateTag, resolveAuthoritativeRowFindings } from './review-finding-state';
 import { checkActiveConvergenceGuard, checkExplicitConvergenceCeilings, evaluateLiveConvergenceGate, isActiveConvergenceRoundRecord, isTransientOrReversibleStop, isTransientOrReversibleStopReason, LEGACY_FIXED_ROUND_CAP, resolveReviewCapMode } from './review-convergence-bridge';
 import { isPersistedRollbackActive, validatePersistedConvergenceState } from './review-convergence-log';
 import { activeRejectedShipHolds, fromRecordedRefusal, isAttemptScopedStopReason, isOpenFindingStop, isOpenFindingStopBehind, isDerivedRetroactiveUnlockRefusal, isHardPermanentStopLock, isMachineLocalRefusalReason, isPermanentStopLock, isPreservedMachineLocalStopReason, isStaleCapOnlyStop, isTransientRefusalReason, repeatsEarlierStop, type ConvergenceDecision, type RejectedShipHold } from './review-convergence-types';
 export type { RejectedShipHold } from './review-convergence-types';
 import { isHardReceiptStop, isLegacyReasonlessCapStopReconciled, isReceiptStopPermanentWithLedger, isStopPermanentWithLedger, mirrorsLocalOpenFindingStop } from './review-convergence-voices';
-import { blockingFindingsWithoutProof, claimsOpenCritical, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
+import { blockingFindingsWithoutProof, claimsOpenCritical, findingKey, loggedFindingsOf, openBlockerList, readBranchShipRows, unloggedPassFindings, type UnloggedPass, type UnprovenFinding } from './review-finding-closure';
 import { keptPassFiles } from './kept-pass-files';
 import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type RuledNote } from './ruled-notes';
 import { BIN_DIR, runScriptSync } from './script-invocation';
@@ -165,30 +166,6 @@ function isAncestor(cwd: string, ancestor: string, descendant: string): boolean 
   if (!SHA40.test(ancestor) || !SHA40.test(descendant)) return false;
   if (ancestor.toLowerCase() === descendant.toLowerCase()) return true;
   return spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd, encoding: 'utf8', timeout: 15_000 }).status === 0;
-}
-
-const sanitizeReviewBranch = (branch: string) => sanitizeSlug(branch.replace(/\//g, '-')) || 'unknown';
-
-function resolveSlug(cwd: string, env: Env): string {
-  const envSlug = sanitizeSlug((env.GSTACK_PROJECT_SLUG || '').trim());
-  if (envSlug && envSlug !== '.' && envSlug !== '..') return envSlug;
-  const cached = readVersionedSlugCache(resolveStateRoot(env), cwd, { scope: 'repository' });
-  if (cached && cached !== '.' && cached !== '..') return cached;
-  const origin = git(cwd, ['remote', 'get-url', 'origin']);
-  if (origin) {
-    const rs = remoteSlug(origin);
-    if (rs && rs !== '.' && rs !== '..' && !rs.includes('/')) return rs;
-  }
-  const common = git(cwd, ['rev-parse', '--git-common-dir']);
-  if (common) {
-    const absCommon = path.resolve(cwd, common);
-    if (path.basename(absCommon) === '.git') {
-      const base = sanitizeSlug(path.basename(path.dirname(absCommon)));
-      if (base && base !== '.' && base !== '..') return base;
-    }
-  }
-  const top = git(cwd, ['rev-parse', '--show-toplevel']) || cwd;
-  return sanitizeSlug(path.basename(top)) || 'unknown';
 }
 
 /** Claim bucket .repo-identity BEFORE creating any file under projects/<slug>/ so gstack-slug never disambiguates later. */
@@ -382,14 +359,6 @@ function hasApprovalsSource(stateRoot: string, slug: string, branch: string, env
   return env.GSTACK_CAPY === '1' && env.GSTACK_APPROVALS_MIRROR !== '0';
 }
 
-function resolveBranchName(cwd: string, explicitBranch?: string): string {
-  if (explicitBranch?.trim()) return explicitBranch.trim();
-  const sym = git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  if (sym) return sym;
-  const head = git(cwd, ['rev-parse', 'HEAD']);
-  return head ? `detached-${head.slice(0, 12).toLowerCase()}` : 'unknown';
-}
-
 function reviewWtree(cwd: string, env: Env, headTree: string): string {
   const clean = spawnSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd, encoding: 'utf8', timeout: 10_000, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   if (clean.status === 0 && !(clean.stdout ?? '').trim()) return headTree;
@@ -444,15 +413,6 @@ export function readExactRevision(cwd: string, env: Env = process.env, explicitB
   const slug = resolveSlug(cwd, env);
   const wtree = reviewWtree(cwd, env, tree);
   return { head, tree, wtree, dirty: wtree !== tree, branch, slug };
-}
-
-export function branchRoundsPath(cwd: string, env: Env = process.env, explicitBranch?: string) {
-  const stateRoot = resolveStateRoot(env);
-  const slug = resolveSlug(cwd, env);
-  const branch = resolveBranchName(cwd, explicitBranch);
-  const file = path.join(stateRoot, 'projects', slug, 'review-rounds', `${branchKey(branch)}.json`);
-  const reviewLog = path.join(stateRoot, 'projects', slug, `${sanitizeReviewBranch(branch)}-reviews.jsonl`);
-  return { file, reviewLog, branch, slug };
 }
 
 export const readBranchRoundLedger = (file: string, branch: string, slug: string): BranchRoundLedger =>
@@ -2191,7 +2151,7 @@ function findUnloggedPasses(cwd: string, env: Env, summary: BranchRoundSummary, 
   return [
     ...summary.records.filter(r => r.source === 'dispatch' && isAuthoritativeForChannel(r, env)).flatMap((r): UnloggedPass[] => {
       if (isUnlogged(r)) return [r];
-      const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, { reviewLog: summary.review_log, branchId, stateRoot: resolveStateRoot(env) }), r);
+      const named = loggedFindingsOf(rows ??= readBranchShipRows(cwd, env, resolveStateRoot(env), { file: summary.review_log, branchId }), r);
       if (named === 'no-row') return [{ ...r, known: r.blocking_open }];
       if (!named) return [{ ...r, known: r.blocking_open, claimsCritical: claimsOpenCritical(rows, r) }];
       return r.ledger && (fs.existsSync(r.ledger) || keptPassFiles(r.ledger, env)) ? [{ ...r, named }] : [];
@@ -4265,17 +4225,18 @@ export function recordBranchReceiptRounds(
 /** The blocking findings earlier reviews of this branch left open that nothing has closed at `head`; the briefs, gstack-review-plan and every ship check read this one answer. */
 export function unprovenFindingsAt(
   cwd: string, env: Env, summary: BranchRoundSummary,
-  opts: { head: string; tree?: string; base?: string; exceptOut?: string },
+  opts: { head: string; tree?: string; base?: string; exceptOut?: string; claimed?: ReadonlyArray<Record<string, any>> },
 ): UnprovenFinding[] {
   const head = opts.head.toLowerCase(), base = resolveBaseBranch(cwd, opts.base);
   const tree = (opts.tree || (git(cwd, ['rev-parse', '--verify', '--quiet', `${head}^{tree}`]) ?? '')).toLowerCase();
-  const canReadApprovals = hasApprovalsSource(resolveStateRoot(env), summary.slug, summary.branch, env);
+  const lineage = [...(summary.carried_lineage_logs ?? []).filter(l => l.branch !== summary.branch).map(l => ({ branch: l.branch, file: l.review_log_path })), { branch: summary.branch, file: summary.review_log }];
+  const readable = lineage.map(l => l.branch).filter(b => hasApprovalsSource(resolveStateRoot(env), summary.slug, b, env));
   let ruled: readonly RuledNote[] | undefined, gated: readonly GateDisposition[] | undefined;
-  const getRuled = () => (ruled ??= canReadApprovals ? readRuledNotes(cwd, env, summary.branch) : []);
-  const getGated = () => (gated ??= canReadApprovals ? readGateDispositions(cwd, env, summary.branch) : []);
+  const getRuled = () => (ruled ??= readable.flatMap(b => readRuledNotes(cwd, env, b)));
+  const getGated = () => (gated ??= readable.flatMap(b => readGateDispositions(cwd, env, b)));
   return blockingFindingsWithoutProof(cwd, env, {
-    reviewLog: summary.review_log, branchId: createHash('sha256').update(summary.branch).digest('hex'), stateRoot: resolveStateRoot(env),
-    head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
+    reviewLogs: lineage.map(l => ({ file: l.file, branchId: createHash('sha256').update(l.branch).digest('hex') })), stateRoot: resolveStateRoot(env),
+    ...(opts.claimed ? { claimed: opts.claimed } : {}), branch: summary.branch, head, tree, base, baseRef: git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`]) ? `origin/${base}` : base,
     unlogged: unloggedPassFindings(unloggedPassesFor(summary, opts.exceptOut), env).rows,
     isRuled: (finding, gate) => {
       const gateIds = gate ? new Set([finding]) : undefined;
@@ -4285,7 +4246,18 @@ export function unprovenFindingsAt(
 }
 
 export function unprovenFindingsReason(findings: readonly UnprovenFinding[], head: string): string {
-  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a review must record each id with status verified_closed and the evidence it checked, or its owner must rule on it (docs/review-policy.md#what-closes-a-finding)`;
+  return `earlier reviews left ${findings.length} blocking finding${findings.length === 1 ? '' : 's'} open that no later review has answered at ${head.slice(0, 12)}: ${findings.map(f => f.finding).join(', ')}. A clean review, a note, a lower severity or a changed line closes none: a reviewer must answer each id (EARLIER_CLOSED: <id> | <proof> in its reply, which its brief asks for), or its owner must rule on it${findings.some(f => f.gate) ? `; only its owner's gstack-approvals gate closes a gate finding (${findings.filter(f => f.gate).map(f => f.finding).join(', ')})` : ''} (docs/review-policy.md#what-closes-a-finding)`;
+}
+
+/** Why gstack-review-log refuses these findings' verified_closed: no saved reviewer reply answers them for HEAD's code. Undefined when every one has an answer. */
+export function unprovenClaims(cwd: string, env: Env, findings: unknown): string | undefined {
+  const claimed = (Array.isArray(findings) ? findings : []).filter(f => f && typeof f === 'object' && String(f.status ?? '').trim().toLowerCase() === 'verified_closed' && !hasGateTag(f));
+  const head = claimed.length ? git(cwd, ['rev-parse', 'HEAD']) : null;
+  const summary = head && readBranchRoundSummary(cwd, env, { head });
+  if (!head || !summary) return;
+  const ids = new Set(claimed.map(findingKey));
+  const left = unprovenFindingsAt(cwd, env, summary, { head, claimed }).filter(f => !f.gate && ids.has(f.finding)).map(f => f.finding);
+  return left.length ? `no saved reviewer reply answers ${left.join(', ')} for ${head.slice(0, 12)}, and the row's own word does not close a finding; ask the reader gstack-review-plan names (every brief lists the open ids), save its reply with its \`EARLIER_CLOSED: <id> | <proof>\` line, or log the finding as it stands` : undefined;
 }
 
 export type CapStopCheck =

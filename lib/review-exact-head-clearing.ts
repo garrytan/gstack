@@ -17,8 +17,8 @@ import {
 import { familyOf, unprovenCoverage } from './outside-voice-record';
 import { checkReviewedTree, promptHash } from './review-brief-check';
 import { readJsonl } from './headless-artifacts';
-import { isCatastrophicOrOneWayFinding } from './review-finding-state';
-import { canonicalPath, classifyLedgerEvents, lineLocus, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
+import { isCatastrophicOrOneWayFinding, statedCategory } from './finding-category';
+import { canonicalPath, classifyLedgerEvents, quarantinedIds, rank, readLedger, roleOf, verify, type LedgerBlocker, type LedgerEvent } from './review-ledger';
 import { parsePassQualifiedLedgerId, positivePassNumber } from './review-ledger-id';
 import type { Manifest, PassReader } from './review-pass';
 import { verifySlices } from './review-slices';
@@ -567,26 +567,29 @@ function collectDisposedIds(findings: unknown, reviewScope: unknown): { deferred
   return { deferredOutsideIds, notedNonBlockingIds };
 }
 
-function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string> } {
-  const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(priorRow.findings, priorRow.review_scope);
+function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, priorJudgedFiles: ReadonlySet<string>, hydratedDirPrefix?: string): { blockers: LedgerBlocker[]; deferredOutsideIds: Set<string>; unplaced: boolean } {
   const keyMatch = (set: ReadonlySet<string>, key?: string, id?: string) => Boolean((key && set.has(key)) || (!key && id && set.has(id)));
   const readRows = (file: string): readonly Row[] => { try { const r = readJsonl(file); return r.errors.length ? [] : r.rows; } catch { return []; } };
-  const judged = [...priorJudgedFiles].map(jf => ({ dir: path.basename(path.dirname(jf)), rows: readRows(jf), merged: readRows(path.join(path.dirname(jf), 'merged.jsonl')) }));
-  const mergedFile = new Map<string, string | null>(judged.flatMap(({ dir, merged }) => merged.map(m => [`${dir}/${m.id}`, lineLocus(String(m.raw ?? ''))?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null] as const)));
-  // The judged finding decides: an inline note that leaves out its protected category disposes nothing.
+  const judged = [...priorJudgedFiles].map(jf => ({ dir: path.basename(path.dirname(jf)), rows: readRows(jf) }));
+  const judgedCategory = new Map<string, string>(judged.flatMap(({ dir, rows }) => rows.map(f => [`${dir}/${f.id}`, statedCategory(f)] as [string, string])));
+  const named = (f: Row): Row => (f && typeof f === 'object' && !statedCategory(f) ? { ...f, category: judgedCategory.get(String(f.ledger_id)) } : f);
+  const { deferredOutsideIds, notedNonBlockingIds } = collectDisposedIds(Array.isArray(priorRow.findings) ? priorRow.findings.map(named) : undefined, priorRow.review_scope);
+  // The reviewed finding decides: a note that leaves out its protected category disposes nothing.
+  for (const b of base) if (b.protectedFile !== undefined) for (const id of [b.key, b.id]) notedNonBlockingIds.delete(String(id));
   for (const { dir, rows } of judged) for (const f of rows) if (isCatastrophicOrOneWayFinding(f)) for (const id of [f.ledger_id, f.id, `${dir}/${f.id}`]) notedNonBlockingIds.delete(String(id));
   const out: LedgerBlocker[] = [];
   const baseKeys = new Set<string>();
   const seenUndisposedFiles = new Set<string>();
-  let hasUndisposedPathless = false;
+  let hasUndisposedPathless = false, unplaced = false;
   for (const b of base) {
     if (b.key) baseKeys.add(b.key);
     baseKeys.add(b.id);
     if (keyMatch(notedNonBlockingIds, b.key, b.id)) continue;
-    const fp = b.locus?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null;
+    // A protected finding clears on a change to the file recorded for it, never to one its prose happens to cite; with none, only an answer closes it.
+    const fp = b.protectedFile !== undefined ? b.protectedFile : b.locus?.replace(/:\d+(?:[:-]\d+)*$/, '') ?? null;
     const defOut = keyMatch(deferredOutsideIds, b.key, b.id);
-    out.push(b);
-    if (!defOut) { if (fp) seenUndisposedFiles.add(fp); else hasUndisposedPathless = true; }
+    out.push(b.protectedFile !== undefined ? { ...b, locus: fp && `${fp}:1` } : b);
+    if (!defOut) { if (fp) seenUndisposedFiles.add(fp); else { hasUndisposedPathless = true; unplaced ||= b.protectedFile === null; } }
   }
   const addFrom = (list: readonly Row[], dirPrefix?: string) => {
     for (const f of list) {
@@ -598,12 +601,12 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       const fp = extractFindingFilePath(f);
       const isFrozenDefOut = fp !== null && priorRow.review_scope === 'frozen' && f.action === 'deferred' && f.locus === 'outside' && (f.scope === 'defer' || f.blocking !== true);
       const defOutEntry = isFrozenDefOut || (fp !== null && keyMatch(deferredOutsideIds, qKey, rawId));
-      const isProtected = isCatastrophicOrOneWayFinding(f), loc = fp ?? (isProtected && qKey ? mergedFile.get(qKey) ?? null : null);
-      const isBlocker = f.blocking === true || isProtected || (f.blocking !== false && sev !== null && sev >= 4);
+      const isBlocker = f.blocking === true || isCatastrophicOrOneWayFinding(f) || (f.blocking !== false && sev !== null && sev >= 4);
       if (!isBlocker && !defOutEntry) continue;
       if (defOutEntry) { if (qKey) deferredOutsideIds.add(qKey); continue; }
-      if (loc) {
-        if (!seenUndisposedFiles.has(loc)) { seenUndisposedFiles.add(loc); out.push({ id: rawId ?? loc, ...(qKey ? { key: qKey } : {}), locus: `${loc}:1` }); }
+      if (!fp && isCatastrophicOrOneWayFinding(f) && !base.some(b => b.key === qKey && (b.protectedFile || (b.protectedFile === undefined && b.locus)))) unplaced = true;
+      if (fp) {
+        if (!seenUndisposedFiles.has(fp)) { seenUndisposedFiles.add(fp); out.push({ id: rawId ?? fp, ...(qKey ? { key: qKey } : {}), locus: `${fp}:1` }); }
       } else if ((dirPrefix || (qKey && parsePassQualifiedLedgerId(qKey))) && qKey && baseKeys.has(qKey)) {
         continue;
       } else if (!hasUndisposedPathless) {
@@ -612,9 +615,9 @@ function supplementPriorBlockers(base: readonly LedgerBlocker[], priorRow: Row, 
       }
     }
   };
-  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings, hydratedDirPrefix);
+  if (Array.isArray(priorRow.findings)) addFrom(priorRow.findings.map(named), hydratedDirPrefix);
   for (const { dir, rows } of judged) addFrom(rows, dir);
-  return { blockers: out, deferredOutsideIds };
+  return { blockers: out, deferredOutsideIds, unplaced };
 }
 
 function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry[], ctx: PriorPassContext): string[] | null {
@@ -684,8 +687,8 @@ function canClearPriorPass(passNum: number, priorEntries: readonly PassFileEntry
   const priorCommit = typeof priorRow.commit_full === 'string' ? priorRow.commit_full.toLowerCase() : '';
   if (priorSiblingHasGateOrReopened(ctx.inRunRows, passNum, priorTrees, priorCommit, ctx.runDirReal)) return null;
   const hydratedDirPrefix = priorRow.status_source === 'derived' && resolvedPriorDerived && priorJudgedFiles.has(resolvedPriorDerived) && priorRow.findings_from === priorRow.findings_file ? path.basename(path.dirname(resolvedPriorDerived)) : undefined;
-  const { blockers: priorBlockers, deferredOutsideIds } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix);
-  if (!hasRealCodeChangeSincePriorPass({
+  const { blockers: priorBlockers, deferredOutsideIds, unplaced } = supplementPriorBlockers(priorEntries.flatMap(pe => ctx.ledgers[pe.idx] ?? []), priorRow, priorJudgedFiles, hydratedDirPrefix);
+  if (unplaced || !hasRealCodeChangeSincePriorPass({
     workdir: ctx.workdir, baseRef: ctx.baseRef, priorCommit, expectedHead: ctx.expectedHead,
     expectedTree: ctx.expectedTree, priorTrees, priorBlockers, deferredOutsideIds, latestManifests: ctx.latest.manifests,
   })) return null;

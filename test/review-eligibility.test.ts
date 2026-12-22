@@ -15,6 +15,7 @@ import { ready, type QueueContext } from '../lib/ship-queue';
 import { landDirect, verifyPin } from '../lib/ship-queue-land-direct';
 import { promptHash } from '../lib/review-brief-check';
 import { seedRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 import { cleanup, makeFixtureRepo, runBin, type FixtureRepo } from './helpers/restamp-fixture';
 
 const repos: FixtureRepo[] = [];
@@ -46,6 +47,7 @@ function fixture() {
   git('checkout', '-qb', branch);
   fs.writeFileSync(path.join(work, 'changelog.d', `${branch}.md`), 'Check the buffer size.\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 0;\n');
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 0;\n');
   git('add', '.');
   git('commit', '-qm', 'first version');
   const call = (tool: string, ...args: string[]) => runBin(repo, `gstack-${tool}`, args);
@@ -56,12 +58,14 @@ function fixture() {
   };
   const log = path.join(repo.home, 'projects', ok('slug', '--get', 'SLUG'), `${branch}-reviews.jsonl`);
   const start = () => ok('review-log', '--start', 'review');
-  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ id: 'first', action: 'fixed', severity: 'CRITICAL' }] }));
+  ok('review-log', '--finish', start(), JSON.stringify({ ...pass, converged: false, findings: [{ id: 'first', path: 'limits.ts', action: 'fixed', severity: 'CRITICAL' }] }));
+  fs.writeFileSync(path.join(work, 'limits.ts'), 'export const limit = 1;\n');
   fs.writeFileSync(path.join(work, 'worker.ts'), 'export const size = 1;\n');
   git('commit', '-qam', 'fix size');
   git('push', '-qu', 'origin', branch);
   const head = git('rev-parse', 'HEAD');
   const tree = git('rev-parse', 'HEAD^{tree}');
+  saveReaderAnswers(repo, ['first']);
   const run = path.join(root, 'second');
   fs.mkdirSync(run);
   const since = new Date().toISOString();
@@ -72,7 +76,7 @@ function fixture() {
   const summarize = (...extra: string[]) => call('review-scope', 'summary', '--run', run, '--base', 'main', '--since', since, '--json', '--out', summary, ...extra);
   const changeRow = (patch: object) => {
     const rows = lines(log);
-    Object.assign(rows[1], patch);
+    Object.assign(rows[2], patch);
     fs.writeFileSync(log, rows.map(r => JSON.stringify(r) + '\n').join(''));
   };
   return { repo, work, root, log, head, tree, run, since, primary, ledger, judged, summary, call, ok, start, summarize, changeRow };
@@ -207,12 +211,12 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     const derivedFile = path.join(f.run, 'derived-findings.jsonl');
     fs.writeFileSync(derivedFile, JSON.stringify({ fingerprint: 'worker.ts:1:check', severity: 'CRITICAL', action: 'open', blocking: true }) + '\n');
     expect(f.call('review-log', '--finish', token, '--findings', derivedFile, JSON.stringify({ ...pass, findings: undefined, completed: true, converged: false, critical: 2 })).err).toContain('REVIEW_CRITICAL_WITHOUT_FINDINGS');
-    expect(lines(f.log)).toHaveLength(1);
+    expect(lines(f.log)).toHaveLength(2);
     expect(f.call('review-log', '--finish', token, '--findings', derivedFile, JSON.stringify({ ...pass, findings: undefined, completed: true, converged: false, critical: 1 })).status).toBe(0);
-    expect(lines(f.log)[1].status_source).toBe('derived');
+    expect(lines(f.log)[2].status_source).toBe('derived');
     const token2 = f.start();
     expect(f.call('review-log', '--finish', token2, JSON.stringify(pass)).status).toBe(0);
-    expect(lines(f.log)[2].review_binding.state).toBe('verified');
+    expect(lines(f.log)[3].review_binding.state).toBe('verified');
   }, 60_000);
 
   test('only the original, unique clean run can recover a missing association, without changing its log', () => {
@@ -249,7 +253,7 @@ describe.skipIf(process.platform === 'win32')('review evidence across logging, r
     fs.mkdirSync(path.join(f.run, 'p2-voices'));
     expect(f.summarize(legacy).err).toContain('REVIEW_EVIDENCE_AMBIGUOUS');
     fs.rmdirSync(path.join(f.run, 'p2-voices'));
-    const saved = lines(f.log)[1];
+    const saved = lines(f.log)[2];
     const wholeSec = saved.review_binding.started_at.replace(/\.\d+Z$/, 'Z');
     f.changeRow({ timestamp: wholeSec });
     expect(f.summarize(legacy).status).toBe(0);

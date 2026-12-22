@@ -2,7 +2,8 @@
 
 Scope: When SCOPE_MIGRATIONS=true
 Output: JSON objects, one finding per line. Schema:
-{"severity":"CRITICAL|INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"data-migration","summary":"...","fix":"...","fingerprint":"path:line:data-migration","specialist":"data-migration"}
+{"severity":"CRITICAL|INFORMATIONAL","confidence":N,"path":"file","line":N,"category":"data-migration|data-loss","summary":"...","fix":"...","fingerprint":"path:line:category","specialist":"data-migration"}
+Category: `data-loss` when existing data can be lost or corrupted (Data Loss Risk below, or a rollback that drops data), in `category` and `fingerprint`; `data-migration` for everything else.
 Optional: line, fix, fingerprint, evidence, test_stub.
 If no findings: output `NO FINDINGS` and nothing else.
 

@@ -388,7 +388,8 @@ export function parseFixTrailers(commit: string, values: readonly string[]): Fix
  * by the same reviewer (or naming none; a fix-check re-reads every reviewer's fixes), that may be it (no severity yet, CRITICAL as logged or before a mapper lowered
  * it, or blocking), so one finding re-raised by a later pass's ledger pairs again. A paired finding blocks unless its newest
  * classification put it below the floor (blocking: false), and its row's action is its disposition. An unpaired ledger
- * CRITICAL blocks and is unrecorded. A row finding blocks by its newest classification, else as an unclassified CRITICAL.
+ * CRITICAL blocks and is unrecorded. A row finding blocks by its newest classification, else as an unclassified CRITICAL. A note never
+ * answers a ledger finding in a protected category, whatever category or severity the row gives it.
  * A ledger CRITICAL with no locus, or a second one at a paired line, counts on its own. A different defect the same reviewer
  * raises at the exact line of a finding a row classified below the floor pairs with that finding: path:line is the only
  * identity rows and ledgers share until rows carry the ledger id.
@@ -404,6 +405,8 @@ type SeenFinding = {
   locus: string | null; raiser: string | null; classified: boolean; blocks: boolean; candidate: boolean;
   disposed: boolean; action?: string; gate: boolean; enforcedGate: boolean; reopened?: boolean; ledgerId?: string; bareLedgerId?: string;
   fromClearedHydrated?: boolean; fromUnhydratedClearedPass?: boolean; fromUncleanRow?: boolean;
+  /** The row records it fixed, closed or proven outside the diff: only that answers a protected finding (LedgerBlocker.protectedFile). */ answered?: boolean;
+  /** That answer is a deferral outside the diff, which the ledger's own file must bear out. */ outside?: boolean;
   fingerprint?: string; fallbackLabel?: string; legacy?: { bareId: string; pass?: number; unverified: boolean };
 };
 
@@ -727,6 +730,8 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
         disposed: unrecordedOpen ? false : (!!prior?.disposed || disposedNow),
         action: verifiedGateClosed ? 'restored' : (openForSummary ? 'open' : (typeof f.action === 'string' ? f.action : (closedWithoutAction ? 'fixed' : prior?.action))),
         gate: !!prior?.gate || isGateFinding(f),
+        answered: verifiedGateClosed || cs.isClosed || (!hasAnyStateToken && !!prior?.answered),
+        outside: cs.isVerifiedOutsideDeferred,
         enforcedGate: !!prior?.enforcedGate || isEnforcedGateFinding(f),
         ...(prior?.fromClearedHydrated || rowIsClearedHydrated ? { fromClearedHydrated: true } : {}),
         ...(prior?.fromUnhydratedClearedPass || (rowInClearedPass && !rowIsClearedHydrated && !disposedNow && isBlockingEntry) ? { fromUnhydratedClearedPass: true } : {}),
@@ -763,10 +768,16 @@ export function summarizeReviewLoop(rows: readonly Record<string, any>[], since:
       const by = b.id.startsWith('fix-check') ? null : raiserOf(b.id);
       const key = b.key ?? b.id;
       const open = ([k]: [string, SeenFinding]) => !paired.has(`${n}\0${k}`);
-      const id = [...seen].find(e => open(e) && e[1].ledgerId === key)?.[0]
-        ?? (b.locus ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && e[1].candidate && e[1].locus === b.locus && (!e[1].raiser || !by || e[1].raiser === by))?.[0] : undefined);
+      // Two findings can share a line and a topic, so only its own id answers one that is protected or that nobody named; without that row it stays unrecorded.
+      const byId = b.protectedFile !== undefined || !!b.unnamed;
+      const id = [...seen].find(e => open(e) && (e[1].ledgerId === key || (byId && e[0] === key)))?.[0]
+        ?? (b.locus && !byId ? [...seen].find(e => open(e) && !e[1].ledgerId && !e[1].bareLedgerId && e[1].candidate && e[1].locus === b.locus && (!e[1].raiser || !by || e[1].raiser === by))?.[0] : undefined);
       if (id) {
         paired.add(`${n}\0${id}`); pairedIds.add(id);
+        const s = seen.get(id)!;
+        if (b.protectedFile !== undefined && (s.outside ? !(b.protectedFile && options?.outsideDiff?.(b.protectedFile)) : !s.answered && !s.blocks)) {
+          s.blocks = true; s.action = 'open'; deferred.delete(id); noted.delete(id);
+        }
         if (!verifiedCleared(n)) unclearedPairedIds.add(id);
         if (!((ledgerPasses[lastPaired.get(id) ?? -1]?.started ?? -Infinity) > (ledgerPasses[n]?.started ?? -Infinity))) lastPaired.set(id, n);
       } else ledgerOnlyKeys.push({ key, id: b.id, fixed: followed(n) || verifiedCleared(n) });

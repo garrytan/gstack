@@ -1107,7 +1107,7 @@ describe('standalone Classification header parsing in review-dispatch collect', 
       fs.writeFileSync(judgedFile, jRows.map(r => JSON.stringify(r) + '\n').join(''));
       expect([name, recordJudgment(ledger, rows, jRows, judgedFile, merged).ok]).toEqual([name, true]);
       expect([name, verify(ledger).clean]).toEqual([name, true]);
-      expect([name, ledgerBlockers(ledger)]).toEqual([name, [{ id: 'adversarial-native#1', locus: 'a.ts:10' }]]);
+      expect([name, ledgerBlockers(ledger)]).toEqual([name, [{ id: 'adversarial-native#1', locus: 'a.ts:10', protectedFile: null }]]);
     }
   });
 

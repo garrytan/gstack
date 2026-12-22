@@ -9,10 +9,13 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { evaluateDispatchGate, readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { checkoutTree, earlierOpenText } from '../lib/review-brief';
+import { blockingFindingsWithoutProof } from '../lib/review-finding-closure';
 import { readManifest } from '../lib/review-pass';
 import { runScriptSync } from '../lib/script-invocation';
 import { seedRecordedReview, withRecordedReview } from './helpers/recorded-review-fixture';
+import { saveReaderAnswers } from './helpers/reviewer-answer';
 import { gitArgvIn } from './helpers/scratch-repo';
 
 const BIN = path.join(path.resolve(import.meta.dir, '..'), 'bin');
@@ -67,11 +70,19 @@ function branch() {
   const ok = (name: string, ...args: string[]) => { const r = bin(name, ...args); expect(r.status, `${name} ${args[0]}: ${r.err}${r.out}`).toBe(0); return r; };
   let since = new Date(Date.now() - 60_000).toISOString();
   const b = {
-    root, work, git, bin, ok, app, put,
+    root, work, env, git, bin, ok, app, put, log: () => path.join(state, 'projects', fs.readdirSync(path.join(state, 'projects'))[0]!, 'feat-reviews.jsonl'),
     head: () => git('rev-parse', 'HEAD'),
     commit: (file: string, text: string, message = 'change') => { put(file, text); git('commit', '-qam', message); },
     newRun: () => { Bun.sleepSync(1_100); since = new Date().toISOString(); },
-    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean } = {}) => {
+    review: (findings: Finding[], o: { pass?: number; skill?: string; file?: boolean; recorded?: boolean; older?: boolean } = {}) => {
+      const answered = findings.filter(f => f.status === 'verified_closed').map(f => String(f.fingerprint));
+      if (o.older) {
+        b.review(findings.filter(f => f.status !== 'verified_closed'), { ...o, older: false });
+        const rows = fs.readFileSync(b.log(), 'utf8').trim().split('\n'), last = JSON.parse(rows.pop()!);
+        fs.writeFileSync(b.log(), [...rows, JSON.stringify({ ...last, findings })].map(r => `${r}\n`).join(''));
+        return;
+      }
+      if (answered.length) saveReaderAnswers({ work, env }, answered);
       const open = findings.filter(f => f.action === 'open'), skill = o.skill ?? 'review';
       if (o.recorded) seedRecordedReview({ work, env, root, pass: o.pass, row: null });
       const token = ok('gstack-review-log', '--start', skill).out.trim().split('\n')[0]!;
@@ -92,7 +103,7 @@ function branch() {
     }),
     plan: () => JSON.parse(ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--adversarial-ran', '--json').out),
     ship: (o: { ledgers?: string; body?: string } = {}) => {
-      git('push', '-qf', 'origin', 'feat');
+      git('push', '-qf', 'origin', 'HEAD');
       const loop = path.join(root, 'loop.json'), body = path.join(root, 'body.md');
       fs.writeFileSync(body, `## Summary\n\nChange.\n${o.body ?? ''}`);
       ok('gstack-review-scope', 'summary', '--since', since, ...(o.ledgers ? ['--run', o.ledgers] : ['--no-ledger']), '--base', 'main', '--out', loop);
@@ -169,9 +180,9 @@ onPosix('an open blocking finding does not disappear', () => {
     const b = branch();
     b.review([critical]);
     b.commit('src/app.ts', b.app('fixed'));
-    b.review([{ ...critical, action: undefined, status: 'verified_closed' }], { pass: 2 });
+    b.review([{ ...critical, action: undefined, status: 'verified_closed' }], { pass: 2, older: true });
     expectRefused(b, PRIVACY);
-    b.review([b.closed(critical, { revision_sha: b.git('rev-parse', 'HEAD~1') })], { pass: 3 });
+    b.review([b.closed(critical, { revision_sha: b.git('rev-parse', 'HEAD~1') })], { pass: 3, older: true });
     expectRefused(b, PRIVACY);
   }, 120_000);
 
@@ -188,7 +199,212 @@ onPosix('an open blocking finding does not disappear', () => {
   }, 120_000);
 });
 
+onPosix('only a reviewer\'s saved reply confirms a finding', () => {
+  const start = (b: Branch) => b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
+  const row = (findings: Finding[], o: Finding = {}) => JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'clean', issues_found: 0, critical: 0, informational: 0, completed: true, converged: true, findings, ...o });
+  for (const first of [critical, blockingHigh, { ...critical, action: 'fixed' }, raised(CORRECTNESS, 'MEDIUM')]) {
+    test(`a hand-written confirmation of a ${first.severity} logged as ${first.action} is refused until a reply answers it`, () => {
+      const b = branch(), id = String(first.fingerprint);
+      b.review([first]);
+      b.commit('src/app.ts', b.app('fixed'));
+      const claim = b.closed(first), token = start(b), file = path.join(b.root, 'claims.jsonl');
+      fs.writeFileSync(file, `${JSON.stringify({ ...claim, disposition: 'fixed' })}\n`);
+      const inline = () => b.bin('gstack-review-log', '--finish', token, row([claim]));
+      const saved = () => b.bin('gstack-review-log', '--finish', token, '--findings', file, row([], { findings: undefined, status: undefined, issues_found: undefined, critical: undefined, informational: undefined }));
+      for (const r of [inline(), saved()]) expect([r.status, r.err.includes('REVIEW_ANSWER_UNPROVEN'), r.err.includes(id)], r.err).toEqual([1, true, true]);
+      saveReaderAnswers(b, ['src/other.ts:1:correctness']);
+      expect(inline().status).toBe(1);
+      saveReaderAnswers(b, [id]);
+      const r = saved();
+      expect(r.status, r.err).toBe(0);
+      expectShips(b);
+    }, 120_000);
+  }
+
+  test('a critical first logged as already closed needs a reply too, and nobody logs a reply by hand', () => {
+    const b = branch();
+    b.commit('src/app.ts', b.app('fixed'));
+    const token = start(b), log = (json: string) => b.bin('gstack-review-log', '--finish', token, json);
+    expect(log(row([b.closed(critical)])).err).toContain('REVIEW_ANSWER_UNPROVEN');
+    expect(log(row([b.closed(critical)], { skill: 'reader-answer' })).status).toBe(1);
+    expect(log(row([b.closed(note(CORRECTNESS, 'INFORMATIONAL'))])).status).toBe(0);
+  }, 120_000);
+
+  test('a confirmation an older version logged still counts for a finding a review raised, and never for the author\'s own fix', () => {
+    for (const [first, ships] of [[critical, true], [{ ...critical, action: 'fixed' }, false]] as Array<[Finding, boolean]>) {
+      const b = branch();
+      b.review([first]);
+      b.commit('src/app.ts', b.app('fixed'));
+      b.review([b.closed(critical)], { pass: 2, older: true });
+      if (ships) expectShips(b); else expectRefused(b, PRIVACY);
+    }
+  }, 120_000);
+
+  test('an answer does not cover a fix its author logs again on later code', () => {
+    const b = branch();
+    b.review([{ ...critical, action: 'fixed' }]);
+    b.commit('src/app.ts', b.app('fixed'));
+    saveReaderAnswers(b, [PRIVACY]);
+    b.review([{ ...critical, action: 'fixed' }], { pass: 2 });
+    expect(b.plan().earlier_open).toBeUndefined();
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.review([{ ...critical, action: 'fixed' }], { pass: 3 });
+    expectRefused(b, PRIVACY);
+  }, 120_000);
+
+  test('a branch cut back to docs keeps an answer it already had, and still owes one it never had', () => {
+    for (const answered of [true, false]) {
+      const b = branch();
+      b.review([critical]);
+      b.commit('src/app.ts', b.app('fixed'));
+      if (answered) saveReaderAnswers(b, [PRIVACY]);
+      b.git('reset', '-q', '--hard', 'origin/main');
+      b.put('GUIDE.md', '# Guide\n\nRun the worker from the project folder.\n');
+      b.git('add', '-A'); b.git('commit', '-qm', 'docs');
+      expect((b.plan().earlier_open ?? []).map((f: Finding) => f.finding)).toEqual(answered ? [] : [PRIVACY]);
+    }
+  }, 120_000);
+});
+
+onPosix('an open blocking finding outlives its record moving', () => {
+  const savedFindings = (b: Branch) => { const dir = path.join(b.root, 's'); return path.join(dir, fs.readdirSync(dir).find(f => f.startsWith('findings-'))!); };
+  const moveOn = (b: Branch) => { b.commit('src/other.ts', `export const other = ${Date.now()};\n`); b.newRun(); };
+  const openIds = (b: Branch): string[] => (b.plan().earlier_open ?? []).map((f: Finding) => String(f.finding));
+
+  test('an earlier review whose findings file is gone or edited stays open until a review answers for it', () => {
+    for (const lose of [(f: string) => fs.rmSync(f), (f: string) => fs.writeFileSync(f, '')]) {
+      const b = branch();
+      b.review([critical], { file: true });
+      lose(savedFindings(b));
+      moveOn(b);
+      b.review([]);
+      const [id] = openIds(b);
+      expect(id).toStartWith('unreadable-review:');
+      expectRefused(b, id!);
+      b.review([b.closed({ fingerprint: id, severity: 'CRITICAL' })], { pass: 2 });
+      expectShips(b);
+    }
+  }, 180_000);
+
+  test('an unchanged findings file is read under today\'s rules when its row was counted under older ones, and a lost file with nothing open holds nothing', () => {
+    const b = branch(), privacy = { ...note(PRIVACY, 'HIGH'), summary: 'The projection discloses a private field.' };
+    b.review([privacy], { file: true });
+    const rows = fs.readFileSync(b.log(), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    fs.writeFileSync(b.log(), rows.map(x => `${JSON.stringify({ ...x, status: 'clean', unresolved: 0, critical_gaps: 0, findings_open: 0, findings_resolved: 1 })}\n`).join(''));
+    moveOn(b);
+    b.review([]);
+    expectRefused(b, PRIVACY);
+    fs.rmSync(savedFindings(b));
+    expect(openIds(b)).toEqual([]);
+  }, 120_000);
+
+  test('a review log that exists and cannot be read refuses instead of reading as empty', () => {
+    const b = branch();
+    b.review([critical]);
+    fs.rmSync(b.log());
+    fs.mkdirSync(b.log());
+    const found = blockingFindingsWithoutProof(b.work, b.env, { reviewLogs: [{ file: b.log(), branchId: 'b' }], stateRoot: path.join(b.root, 's'), branch: 'feat', head: b.head(), tree: b.git('rev-parse', 'HEAD^{tree}'), base: 'main', baseRef: 'origin/main', isRuled: () => false });
+    expect(found.map(f => f.finding)).toEqual(['unreadable-review-log:feat-reviews.jsonl']);
+    fs.rmdirSync(b.log());
+    expect(openIds(b)).toEqual([]);
+  }, 120_000);
+
+  test('a critical raised on uncommitted work at the base commit stays open once committed, and one whose commit landed does not', () => {
+    const b = branch();
+    b.git('reset', '-q', 'HEAD~1');
+    b.review([critical]);
+    b.git('commit', '-qam', 'feature');
+    moveOn(b);
+    b.review([]);
+    expectRefused(b, PRIVACY);
+
+    const landed = branch();
+    landed.review([critical]);
+    landed.git('push', '-q', 'origin', 'feat:main');
+    moveOn(landed);
+    landed.review([]);
+    expectShips(landed);
+  }, 180_000);
+
+  test('a recorded branch rename keeps its open finding, and the answer or ruling it already had', () => {
+    const renamed = (first: Finding, answer?: (b: Branch) => void): Branch => {
+      const b = branch();
+      b.review([first]);
+      answer?.(b);
+      moveOn(b);
+      b.review([], { recorded: true });
+      b.ok('gstack-review-continuity', 'snapshot', '--task', 'T1', '--base', 'main');
+      b.git('branch', '-m', 'renamed');
+      b.ok('gstack-review-continuity', 'transition', '--task', 'T1', '--from', 'feat', '--to', 'renamed', '--base', 'main');
+      return b;
+    };
+    const write = (b: Branch) => b.bin('gstack-ship-receipt', 'write', '--base', 'main', '--session-kind', 'unattended');
+    const open = renamed(critical), refused = write(open);
+    expect(refused.status).not.toBe(0);
+    expect(refused.err).toContain('RECEIPT_BLOCKER_OPEN');
+    expect(refused.err).toContain(PRIVACY);
+    expect(open.plan().next.step).not.toBe('done');
+    open.review([open.closed(critical)], { pass: 2 });
+    expectShips(open);
+    const answered = renamed(critical, b => b.review([b.closed(critical)], { pass: 2 })), kept = write(answered);
+    expect(openIds(answered)).toEqual([]);
+    expect(kept.status, kept.err).toBe(0);
+    expect(openIds(renamed(blockingHigh, b => { b.ok('gstack-approvals', 'rule', '--finding', CORRECTNESS, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer'); }))).toEqual([]);
+  }, 240_000);
+
+  test('raising a critical again as a blocking HIGH does not make it closable by a deferral', () => {
+    const b = branch(), id = 'src/kept.ts:1:correctness';
+    b.review([raised(id, 'CRITICAL')]);
+    b.review([raised(id, 'HIGH')], { pass: 2 });
+    moveOn(b);
+    b.review([{ ...raised(id, 'HIGH'), blocking: false, action: 'deferred', locus: 'outside', scope: 'defer' }]);
+    expectRefused(b, id);
+  }, 120_000);
+
+  test('an open gate finding stops for its owner instead of paying for a reader whose answer cannot close it', () => {
+    const b = branch(), gate = { gate: 'RH-15', gate_id: 'gate-1' };
+    b.review([{ ...critical, ...gate }]);
+    b.review([critical], { pass: 2 });
+    moveOn(b);
+    b.review([]);
+    const plan = b.plan();
+    expect(plan.next.step).toBe('stop');
+    expect(plan.next.reason).toContain('gstack-approvals gate');
+    expect(plan.dispatches).toEqual([]);
+    expectRefused(b, PRIVACY);
+  }, 120_000);
+
+  test('an earlier open finding gets its reader when a platform review would otherwise stand in for every reader', () => {
+    const b = branch();
+    b.review([critical]);
+    b.git('checkout', '-q', 'main');
+    b.put('.gstack/ship-policy.json', `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(b.work, '.gstack/ship-policy.json'), 'utf8')), min_gstack_version: '1.94.30.0', review: { platform: 'on' } })}\n`);
+    b.git('commit', '-qam', 'turn on platform review');
+    b.git('push', '-q', 'origin', 'main');
+    b.git('checkout', '-qB', 'feat', 'main');
+    b.put('docs/guide.md', '# Guide\n\nRead this first.\n');
+    b.git('add', '-A'); b.git('commit', '-qm', 'docs');
+    const shim = path.join(b.root, 'gh-shim');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'gh'), `#!/bin/sh\ncase "$1" in\n  pr) echo '{"number":42}' ;;\n  api) echo '${JSON.stringify([[{ id: 99, user: { login: 'capy-ai[bot]' }, commit_id: b.head(), state: 'COMMENTED' }]])}' ;;\nesac\n`, { mode: 0o755 });
+    b.env.PATH = `${shim}:${b.env.PATH}`;
+    const plan = JSON.parse(b.ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '0', '--last', 'none', '--pr', '42', '--json').out);
+    expect(plan.next.step).toBe('targeted');
+    expect(plan.dispatches).toHaveLength(1);
+    expect(plan.earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+  }, 120_000);
+});
+
 onPosix('a finding that a review or its owner answers still ships', () => {
+  test('a below-critical blocker deferred on a file outside the PR ships', () => {
+    const b = branch(), kept = raised('src/kept.ts:1:correctness', 'HIGH');
+    b.review([kept]);
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([{ ...kept, blocking: false, action: 'deferred', locus: 'outside', scope: 'defer' }]);
+    expectShips(b);
+  }, 120_000);
+
   test('a real fix clears in the one review that runs anyway, across runs, with or without an action beside verified_closed', () => {
     const b = branch();
     b.review([critical, blockingHigh]);
@@ -197,6 +413,30 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     b.review([{ ...b.closed(critical), action: 'fixed' }, { ...b.closed(blockingHigh), action: 'closed' }]);
     expectShips(b);
   }, 120_000);
+
+  for (const action of ['fixed', undefined]) {
+    test(`a commit to another file or to its own file after a confirmed fix never stops the branch, and a finding that comes back blocks shipping (action ${action ?? 'left out'})`, () => {
+      const b = branch(), sum = readBranchRoundSummary(b.work, b.env, { base: 'main' })!, rounds: Finding[] = [], rows: Finding[] = [];
+      for (const f of [sum.file, sum.review_log]) fs.mkdirSync(path.dirname(f), { recursive: true });
+      const pass = (state: 'open' | 'confirmed' | 'elsewhere') => {
+        const n = rounds.length + 1, at = new Date(Date.now() - 3_600_000 + n * 60_000).toISOString();
+        if (state === 'elsewhere') b.commit('src/other.ts', `export const other = ${n};\n`);
+        else b.commit('src/app.ts', b.app(`step ${n}`));
+        const head = b.head(), tree = b.git('rev-parse', 'HEAD^{tree}'), status = state === 'open' ? 'issues_found' : 'clean';
+        const gate = evaluateDispatchGate(b.work, b.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+        expect(gate.allowed, `review ${n}: ${gate.reason}`).toBe(true);
+        rounds.push({ id: `r${n}`, pass_id: `p${n}`, round_kind: 'full', source: 'dispatch', head, tree, wtree: tree, started_at: at, completed_at: at, status, blocking_open: state === 'open' ? [PRIVACY] : [], evidence_paths: [] });
+        rows.push({
+          skill: 'review', via: 'ship', pass: n, commit_full: head, tree, wtree: tree, timestamp: at, status, completed: true, converged: true, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree },
+          findings: state === 'elsewhere' ? [] : [state === 'open' ? critical : { ...b.closed(critical), action }],
+        });
+        fs.writeFileSync(sum.file, JSON.stringify({ v: 1, branch: 'feat', slug: sum.slug, rounds, stops: [] }));
+        fs.writeFileSync(sum.review_log, rows.map(r => `${JSON.stringify(r)}\n`).join(''));
+        return unresolvedCapStopAt(b.work, b.env, { head, tree, base: 'main' }).blocked;
+      };
+      expect((['open', 'confirmed', 'elsewhere', 'confirmed', 'confirmed', 'open', 'confirmed'] as const).map(pass)).toEqual([true, false, false, false, false, true, false]);
+    }, 120_000);
+  }
 
   test('an answer counts when the same review raises something new, so only the new finding needs another answer', () => {
     const b = branch();
@@ -279,9 +519,23 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectRefused(b, PRIVACY);
   }, 120_000);
 
-  test('an owner ruling on the finding ships', () => {
+  test('an answer holds across an owner-ruled edit to its file, read from the branch or from another checkout', () => {
     const b = branch();
-    b.review([blockingHigh]);
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.review([b.closed(critical)], { pass: 2 });
+    b.commit('src/app.ts', b.app('fixed', 'later'));
+    const head = b.head(), open = () => unresolvedCapStopAt(b.work, b.env, { branch: 'feat', head, base: 'main' });
+    expect(open()).toMatchObject({ blocked: true, blockers: [PRIVACY] });
+    b.ok('gstack-approvals', 'rule', '--finding', 'edit:src/app.ts', '--head', head, '--reason', 'renames one constant', '--words', 'ship the edit', '--by', 'Pat Reviewer');
+    expect(open()).toEqual({ blocked: false });
+    b.git('checkout', '-q', 'main');
+    expect(open()).toEqual({ blocked: false });
+  }, 120_000);
+
+  for (const finding of [blockingHigh, raised(CORRECTNESS, 'CRITICAL')]) test(`an owner ruling on a ${finding.severity} finding ships`, () => {
+    const b = branch();
+    b.review([finding]);
     b.ok('gstack-approvals', 'rule', '--finding', CORRECTNESS, '--head', b.head(), '--reason', 'bounded and reversible', '--words', 'ship it as a note', '--by', 'Pat Reviewer');
     b.commit('src/other.ts', 'export const other = 3;\n');
     b.newRun();
@@ -292,11 +546,79 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expect(r.written, r.err).toBe(true);
   }, 120_000);
 
+  for (const [how, row, file] of [
+    ['a critical logged only as auto-fixed', { ...critical, action: 'auto-fixed' }, false],
+    ['a blocking HIGH logged only as fixed', { ...blockingHigh, action: 'fixed' }, false],
+    ['a critical whose saved finding says only disposition fixed', { ...critical, action: undefined, disposition: 'fixed' }, true],
+    ['a critical whose saved finding says only status fixed', { ...critical, action: undefined, status: 'fixed' }, true],
+  ] as Array<[string, Finding, boolean]>) {
+    test(`${how} is asked about in the review its fix gets anyway, and ships once that review answers it`, () => {
+      const b = branch(), id = String(row.fingerprint), first = b.head();
+      b.review([row], { file });
+      b.commit('src/app.ts', b.app('fixed'));
+      const next = JSON.parse(b.ok('gstack-review-plan', '--base', 'main', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', first, '--json').out);
+      expect([next.next.step, JSON.stringify(next.earlier_open)]).toEqual(['full', expect.stringContaining(id)]);
+      b.newRun();
+      b.review([]);
+      expectRefused(b, id);
+      b.review([b.closed({ ...row, disposition: undefined })], { pass: 2 });
+      expectShips(b);
+    }, 120_000);
+  }
+
+  test('a MEDIUM or a note its author fixed needs no answer', () => {
+    const b = branch();
+    b.review([raised(CORRECTNESS, 'MEDIUM', { action: 'fixed' }), { ...note('src/app.ts:2:testing', 'HIGH'), action: 'fixed' }]);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.newRun();
+    b.review([]);
+    expectShips(b);
+  }, 120_000);
+
   test('controls: a clean review, and an ordinary HIGH first recorded as a note', () => {
     const b = branch();
     b.review([note(CORRECTNESS, 'HIGH')]);
     expectShips(b);
   }, 120_000);
+
+  const SPOT = 'src/app.ts:3', unnamed = (severity: string, o: Finding = {}): Finding => ({ fingerprint: SPOT, severity, summary: 'the total is slow', blocking: false, action: 'noted', ...o });
+  test('a HIGH note open only because it named no category ships once a later row names an ordinary one', () => {
+    const b = branch();
+    b.review([unnamed('HIGH')]);
+    expectRefused(b, SPOT);
+    b.newRun();
+    b.review([]);
+    expectRefused(b, SPOT);
+    b.commit('src/other.ts', 'export const other = 3;\n');
+    b.newRun();
+    b.review([unnamed('HIGH', { category: 'performance' })]);
+    expectShips(b);
+  }, 120_000);
+
+  test('answers beside notes leave the row clean, and never stand in for an issue the row counted', () => {
+    const b = branch();
+    b.review([critical]);
+    const answer = b.closed(critical), noted = note('src/other.ts:1:maintainability', 'INFORMATIONAL');
+    const statusOf = (o: Finding, findings: Finding[]) => {
+      const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
+      const logged = b.bin('gstack-review-log', '--finish', token, JSON.stringify({ skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', status: 'issues_found', issues_found: 0, critical: 0, informational: 1, completed: true, converged: true, ...o, findings }));
+      return logged.status ? 'refused' : JSON.parse(fs.readFileSync(b.log(), 'utf8').trim().split('\n').at(-1)!).status;
+    };
+    expect(statusOf({}, [answer, noted])).toBe('clean');
+    expect(statusOf({ issues_found: 1, critical: 1 }, [answer, noted])).not.toBe('clean');
+    expect(statusOf({ issues_found: 1 }, [answer, { ...noted, action: 'open' }])).toBe('issues_found');
+  }, 120_000);
+
+  for (const [name, rows] of [
+    ['a CRITICAL noted with no category', [unnamed('CRITICAL')]],
+    ['a HIGH that was blocking before it was noted with no category', [unnamed('HIGH', { blocking: true, action: 'open' }), unnamed('HIGH')]],
+  ] as Array<[string, Finding[]]>) {
+    test(`${name} stays open when a later row names an ordinary category`, () => {
+      const b = branch();
+      for (const [i, row] of [...rows, unnamed(String(rows[0]!.severity), { category: 'performance' })].entries()) b.review([row], { pass: i + 1 });
+      expectRefused(b, SPOT);
+    }, 120_000);
+  }
 });
 
 onPosix('the reviewer is asked about each open finding by id', () => {
@@ -330,9 +652,47 @@ onPosix('the reviewer is asked about each open finding by id', () => {
     fs.writeFileSync(judged, '');
     b.ok('gstack-review-dispatch', 'judge', '--ledger', m.ledger, '--merged', m.merged, '--judged', judged);
     b.ok('gstack-review-dispatch', 'verify', '--ledger', m.ledger, '--manifest', mf);
-    b.review([{ ...b.closed(critical), disposition: 'fixed' }], { skill: 'adversarial-review' });
+    expect(b.plan().earlier_open).toBeUndefined();
     expectShips(b);
   }, 180_000);
+
+  const spare = (b: Branch, reply: (tree: string) => string) => {
+    const out = path.join(b.root, 'run', 'p2'), prompt = path.join(b.root, 'spare.md'), saved = path.join(b.root, 'spare.txt');
+    fs.writeFileSync(prompt, 'Check whether the old finding is fixed.\n');
+    const extras = path.join(b.root, 'extras.json');
+    fs.writeFileSync(extras, JSON.stringify([{ name: 'old-findings', prompt_file: prompt }]));
+    b.ok('gstack-review-dispatch', 'pass', '--base', 'main', '--out', out, '--pass', 'p2', '--extras', extras, '--', '--gate-tagged', '0', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', b.git('rev-parse', 'HEAD~1'));
+    const mf = path.join(out, 'pass-manifest.json'), extra = () => readManifest(mf).readers.find(r => r.prompt_file)!;
+    if (!extra().file) b.ok('gstack-review-dispatch', 'stage', '--manifest', mf, '--stage', extra().stage);
+    fs.writeFileSync(saved, reply(checkoutTree(b.work)!));
+    return { brief: fs.readFileSync(extra().file!, 'utf8'), mark: (...state: string[]) => b.bin('gstack-review-dispatch', 'mark', '--manifest', mf, '--reader', extra().reader, '--state', ...(state.length ? state : ['collected', '--output', saved])) };
+  };
+  test('an extra reader is asked too, and saving its reply through mark records its answer', () => {
+    const b = branch();
+    b.review([{ ...critical, action: 'fixed' }]);
+    b.commit('src/app.ts', b.app('fixed'));
+    const x = spare(b, tree => `REVIEWED_TREE: ${tree}\nEARLIER_CLOSED: ${PRIVACY} | read src/app.ts:3, every row is kept\n`);
+    expect(x.brief).toContain(`\`${PRIVACY}\``);
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+    expect(x.mark().status).not.toBe(0);
+    expect(b.plan().earlier_open).toHaveLength(1);
+    for (const state of [['intent'], ['created', '--path', '1']]) expect(x.mark(...state).status).toBe(0);
+    const marked = x.mark();
+    expect([marked.status, marked.out.includes('EARLIER_ANSWERED: reader=')], marked.err + marked.out).toEqual([0, true]);
+    expect(b.plan().earlier_open).toBeUndefined();
+  }, 120_000);
+
+  test('an extra reader that reviewed another tree, or a checkout with uncommitted changes, answers nothing', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('fixed'));
+    const x = spare(b, tree => `REVIEWED_TREE: ${tree.replace(/^./, c => (c === '0' ? '1' : '0'))}\nEARLIER_CLOSED: ${PRIVACY} | read it\n`);
+    expect(x.mark().status).not.toBe(0);
+    b.put('src/app.ts', b.app('uncommitted'));
+    expect(saveReaderAnswers(b, [PRIVACY])).toContain('EARLIER_ANSWER_NOT_RECORDED:');
+    b.git('checkout', '-q', '--', 'src/app.ts');
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+  }, 120_000);
 
   test('a privacy HIGH with no file outlives a change to another file when its run saved the collected findings under another name', () => {
     const b = branch(), out = path.join(b.root, 'run', 'p1'), collected = path.join(out, 'collected-findings.jsonl'), judged = path.join(out, 'judged.jsonl');

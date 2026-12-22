@@ -134,6 +134,7 @@
     "WTREE_UNAVAILABLE"
   ],
   "codes": {
+    "REVIEW_NOTE_CATEGORY": "R56: a safety guard (exempt from evidence): gstack-review-log refuses a row that files a HIGH or CRITICAL finding as a note under a category its review did not record, so a privacy, credential or data-loss finding cannot leave a review as an ordinary note",
     "PREGATE_DIFF_GUARD": "R56: safety guard (exempt from evidence): Tier-1 pregate diff-guard catches test hollowing/skipping, weakened lint/type disables, and unwaived guardrail edits from base-commit policy, verified by a 100-diff corpus (>=95% catch, <=2% FP)",
     "PREGATE_PIN_REFUSED": "R56: a security guard (exempt from evidence): gstack-pregate pin refuses to print a pin for bytes the secrets check could not trust, for a configured credential's value, or for a provider-format key not named with --accept (GST-4446)",
     "RECEIPT_REVIEW_INCOMPLETE": "R56: safety guard (exempt from evidence): gstack-ship-receipt write refuses to emit a substitute receipt when decoupled exact-tree review stages show any mandatory stage incomplete on HEAD^{tree}",

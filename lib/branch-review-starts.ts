@@ -37,6 +37,7 @@ import { defaultBaseBranch, isOfflineEnv } from './default-base';
 import { resolveBase } from './gate-diff/git';
 import { atomicWriteSync } from './fs-atomic';
 import { canonicalPath } from './kept-pass-files';
+import { READER_ANSWER } from './reader-answer';
 export { canonicalPath };
 import { spawnSync } from './spawn-sync';
 import { withFileLock } from './spend-ledger';
@@ -851,7 +852,7 @@ export function readVoiceOpenBlockersAt(
   return [...out];
 }
 
-/** The findings a completed, converged Step 9 review of exactly this commit logged as verified_closed, with the review's time. */
+/** The findings a reviewer's saved reply answered, or a completed, converged Step 9 review logged as verified_closed, at exactly this commit, with the time. */
 export function readVerifiedClosuresAt(
   reviewLogPath: string,
   rev: { head: string; tree: string },
@@ -866,13 +867,13 @@ export function readVerifiedClosuresAt(
     if (!line.trim()) continue;
     let r: Record<string, any>;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || typeof r !== 'object' || Array.isArray(r) || r.skill !== 'review' || r.via !== 'ship' || !isAuthoritativeForChannel(r, env)) continue;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || (r.skill !== READER_ANSWER && (r.skill !== 'review' || r.via !== 'ship')) || !isAuthoritativeForChannel(r, env)) continue;
     const rowBid = rowBranchIdOf(r);
     if (rowBid && rowBid !== branchId) continue;
     if (String(r.commit_full ?? '').toLowerCase() !== rev.head || String(r.tree ?? '').toLowerCase() !== rev.tree) continue;
     const { row, failed } = resolveRowFindingsIfDerived(r, findingsCtx);
     const at = Date.parse(String(r.timestamp ?? ''));
-    if (failed || !Number.isFinite(at) || !Array.isArray(row.findings) || classifyReviewLogRowStatus(row, rowOpenBlockers(row)) !== 'clean') continue;
+    if (failed || !Number.isFinite(at) || !Array.isArray(row.findings) || (r.skill !== READER_ANSWER && classifyReviewLogRowStatus(row, rowOpenBlockers(row)) !== 'clean')) continue;
     for (const f of row.findings) {
       if (String(f?.status ?? '').trim().toLowerCase() !== 'verified_closed' || !classifyFindingState(f).isClosed) continue;
       if (hasClosureEvidence(f, rev.head)) out.push({ id: findingId(f), at });

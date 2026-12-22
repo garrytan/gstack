@@ -161,6 +161,10 @@ function countManifests(dir: string): number {
 }
 
 function seedThreeCleanRounds(fx: ContinuityFixture, includeOutsideVoice = true) {
+  const confirmed = (id: string, category: string, severity: string) => ({
+    id, file: 'src/auth.ts', line: 2, fingerprint: `src/auth.ts:2:${category}`, severity, summary: category, blocking: false, action: 'fixed', status: 'verified_closed',
+    evidence: { revision_sha: fx.head(), reproducer_type: 'trace_or_diff_proof', reproducer_ref: 'src/auth.ts:2', verification_receipt: 'read the current check' },
+  });
   fx.commitFile('src/auth.ts', 'export function verifyToken(tok: string): boolean {\n  return tok.length > 0;\n}\n', 'feat: initial token check');
   fx.logReview({
     pass: 1,
@@ -181,7 +185,7 @@ function seedThreeCleanRounds(fx: ContinuityFixture, includeOutsideVoice = true)
     issues_found: 1,
     critical: 0,
     findings: [
-      { id: 'f1', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-expiry-check', severity: 'CRITICAL', summary: 'missing-expiry-check', blocking: false, action: 'fixed' },
+      confirmed('f1', 'missing-expiry-check', 'CRITICAL'),
       { id: 'f2', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-nonce-check', severity: 'HIGH', summary: 'missing-nonce-check', blocking: true, action: 'open' },
     ],
   });
@@ -193,7 +197,7 @@ function seedThreeCleanRounds(fx: ContinuityFixture, includeOutsideVoice = true)
   );
   fx.logReview({
     pass: 3, status: 'clean', converged: true, issues_found: 0, critical: 0,
-    findings: [{ id: 'f2', file: 'src/auth.ts', line: 2, fingerprint: 'src/auth.ts:2:missing-nonce-check', severity: 'HIGH', summary: 'missing-nonce-check', blocking: false, action: 'fixed' }],
+    findings: [confirmed('f1', 'missing-expiry-check', 'CRITICAL'), confirmed('f2', 'missing-nonce-check', 'HIGH')],
   });
   fx.logReview({ status: 'clean', converged: true, issues_found: 0, critical: 0, findings: [] }, 'adversarial-review');
   if (includeOutsideVoice) {
