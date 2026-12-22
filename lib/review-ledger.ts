@@ -20,6 +20,7 @@ import * as path from 'node:path';
 import { checkRequiredInput, checkReviewedTree, isReviewedTreeLine, promptHash, type TreeCheck } from './review-brief-check';
 import { isStateMatrixRecord } from './state-matrix';
 import { parseVerdict, withoutVerdictLines } from './review-verdict';
+import { isProtectedCategory, topicCategory } from './finding-category';
 import { UNPROVEN_FAMILY, unprovenCoverage, unverifiedRead, type OutsideProvenance, type OutsideVoiceRecord } from './outside-voice-record';
 import { GATE_OUTCOMES } from './gate-outcomes';
 import { detectReturnedRefusal } from './outside-review-result';
@@ -1154,7 +1155,8 @@ export function readJsonl<T>(file: string): T[] {
   return fs.readFileSync(file, 'utf8').split('\n').filter(l => l.trim()).map(l => JSON.parse(l) as T);
 }
 
-export interface JudgedLine { id: string; severity: string; reason?: string; duplicate_of?: string }
+/** `category` says what the finding is about when the reviewer gave none; a HIGH or CRITICAL one cannot be logged as a note without it. */
+export interface JudgedLine { id: string; severity: string; category?: string; path?: string; reason?: string; duplicate_of?: string }
 export interface Judgment { ok: boolean; dropped: string[]; downgraded: string[]; unexplained: string[]; invalid: string[]; added: string[]; promoted: string[]; folded: string[]; dismissed: string[] }
 
 /** The lead-judgment rule: every merged finding survives at its severity or above, except a summary candidate lowered with a reason (dismissed); additions and promotions carry a reason. */
@@ -1229,12 +1231,14 @@ export function collectedMergedPath(events: readonly LedgerEvent[]): string | nu
  * The blocking findings a run's ledger holds (GST-951): every collected line whose label ranks CRITICAL and whose reader did not state
  * `Blocks: no` (GST-1031: the count keys on Blocks; lead judgment raising such a line above its label counts it), raised to its judged
  * severity when the newest judge accepted a judged set that is unchanged since; lead judgment's additions count and a folded
- * duplicate does not. Every reader counts the same way, whatever it is and whether or not Step 9.4 classified its findings.
+ * duplicate does not. A HIGH whose reviewer or judge names a protected category (lib/finding-category.ts) counts too, whatever its row says. Every reader counts the same way, whatever it is and whether or not Step 9.4 classified its findings.
  * Each carries its locus (a JSON finding's path:line, else the first path:line its text names, an extensionless bin/ path
  * included) so the summary can find its row.
  * A ledger, merged file or judged set it cannot read, or a judged set changed since judge, throws: the count is never a guess.
  */
-export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string }
+export interface LedgerBlocker { id: string; locus: string | null; /** The run-unique `<pass dir>/<id>` a row's ledger_id and a fix trailer name (GST-1168); the caller sets it. */ key?: string; /** Set for a protected category: the file its reviewer or the judge recorded, null when only its prose cites one. */ protectedFile?: string | null }
+export interface LedgerFinding { id: string; rank: number; locus: string | null; category: string; file: string | null; blocks: boolean }
+const jsonFinding = (raw: string): Record<string, unknown> => { try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : {}; } catch { return {}; } };
 function legacyLineLocus(raw: string): string | null {
   try {
     const o = JSON.parse(raw);
@@ -1250,6 +1254,11 @@ export function lineLocus(raw: string): string | null {
   return linePathLoci(raw)[0] ?? null;
 }
 export function ledgerBlockers(ledger: string): LedgerBlocker[] {
+  return ledgerFindings(ledger).filter(f => f.blocks || (f.rank >= 3 && isProtectedCategory(f.category)))
+    .map(f => ({ id: f.id, locus: f.locus, ...(isProtectedCategory(f.category) ? { protectedFile: f.file } : {}) }));
+}
+/** Every finding the ledger holds after judgment, folded duplicates left out, with the category its reviewer or the judge named ('' when neither did). */
+export function ledgerFindings(ledger: string): LedgerFinding[] {
   const fail = (why: string): never => { throw new Error(`${ledger}: ${why}`); };
   const read = (file: unknown, what: string): string => {
     try { return fs.readFileSync(String(file), 'utf8'); } catch { return fail(`${what} ${String(file)} is unreadable`); }
@@ -1263,6 +1272,7 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
   const raws = new Map<string, string>();
   const readers = new Map<string, string>();
   const loci = new Map<string, string | null>();
+  const names = new Map<string, unknown[]>(), files = new Map<string, unknown>();
   const candidates = new Set<string>();
   const gone = quarantinedIds(events);
   const renders = events.flatMap((e, i) => (e.event === 'rendered' ? [i] : []));
@@ -1291,6 +1301,9 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     }
     for (const id of oIds.filter(id => !gone.has(id))) {
       const line = lines.find(l => l.id === id) ?? fail(`collected id ${id} is missing from ${String(o.merged)}`);
+      const own = jsonFinding(line.raw);
+      names.set(id, [own.category]);
+      files.set(id, own.path);
       const ghost = ghosts?.get(id);
       if (ghost) {
         ghostIds.add(id);
@@ -1316,6 +1329,9 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
     if (promptHash(text) !== verdict.judged_sha256) fail(`judged set ${String(verdict.judged)} changed since judge`);
     const promotedByFold = new Set<string>();
     for (const j of jsonLines(text, String(verdict.judged)) as JudgedLine[]) {
+      const kept = j.duplicate_of || j.id;
+      names.set(kept, [j.category, ...(names.get(kept) ?? []), ...(j.duplicate_of ? names.get(j.id) ?? [] : [])]);
+      files.set(kept, files.get(kept) ?? j.path);
       if (j.duplicate_of) {
         const srcRank = ranks.get(j.id) ?? 0;
         if (srcRank >= 4 && !(srcRank <= (unblocking.get(j.id) ?? -1))) {
@@ -1342,7 +1358,10 @@ export function ledgerBlockers(ledger: string): LedgerBlocker[] {
       if (!loci.has(j.id)) loci.set(j.id, lineLocus(j.reason ?? ''));
     }
   }
-  return [...ranks].filter(([id, r]) => r >= 4 && !(r <= (unblocking.get(id) ?? -1))).map(([id]) => ({ id, locus: loci.get(id) ?? null }));
+  return [...ranks].map(([id, r]) => {
+    const file = files.get(id);
+    return { id, rank: r, locus: loci.get(id) ?? null, category: topicCategory(names.get(id) ?? []), file: typeof file === 'string' && file.trim() ? file.trim().replace(/^\.\//, '') : null, blocks: r >= 4 && !(r <= (unblocking.get(id) ?? -1)) };
+  });
 }
 
 /**
