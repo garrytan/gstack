@@ -58,7 +58,7 @@ function runBash(lines: string[], env: Record<string, string> = {}): string {
 
 /** `skipAside` is the value GSTACK_SKIP_ASIDE carries in the environment;
  *  omitted means unset. Only the literal "1" is the opt-out. */
-type SiteOpts = { aside: boolean; reason: string; skipAside?: string };
+type SiteOpts = { aside: boolean; reason: string; skipAside?: string; platform?: string };
 
 function siteEnv(opts: SiteOpts): Record<string, string> {
   return opts.skipAside === undefined ? {} : { GSTACK_SKIP_ASIDE: opts.skipAside };
@@ -67,6 +67,7 @@ function siteEnv(opts: SiteOpts): Record<string, string> {
 function runHint(opts: SiteOpts): string {
   return runBash([
     'set -e',
+    `uname() { echo ${opts.platform ?? 'Darwin'}; }`,
     'log() { echo "$@"; }',
     `ASIDE_PRESENT=${opts.aside ? 1 : 0}`,
     COMMAND_SHADOW,
@@ -164,6 +165,38 @@ describe('setup: _browser_hint treats GSTACK_SKIP_PLAYWRIGHT as a request, not a
     expect(out).toContain('skipped by request (GSTACK_SKIP_PLAYWRIGHT=1)');
     expect(out).toContain('re-run ./setup without the flag');
     expect(out).not.toContain('fix the bootstrap');
+  });
+});
+
+describe('setup: _browser_hint keeps Aside suggestions macOS-only', () => {
+  test('Linux success → bundled browser named without the macOS Aside install suggestion', () => {
+    const out = runHint({ aside: false, reason: '', platform: 'Linux' });
+    expect(out).toContain('browser: gstack browser');
+    expect(out).not.toContain('Aside');
+    expect(out).not.toContain('aside.com');
+    expect(out).not.toContain('macOS 15+');
+  });
+
+  test('Linux skip/failure → Chromium recovery steps only', () => {
+    const skipped = runHint({ aside: false, reason: 'skipped', platform: 'Linux' });
+    expect(skipped).toContain('browser: none available');
+    expect(skipped).toContain('re-run ./setup without the flag');
+    expect(skipped).not.toContain('install Aside');
+    expect(skipped).not.toContain('aside.com');
+
+    const failed = runHint({ aside: false, reason: 'chromium-install', platform: 'Linux' });
+    expect(failed).toContain('browser: none available');
+    expect(failed).toContain('chromium-install');
+    expect(failed).toContain('fix the bootstrap and re-run ./setup');
+    expect(failed).not.toContain('install Aside');
+    expect(failed).not.toContain('aside.com');
+  });
+
+  test('Windows Git Bash success → same non-macOS browser line, no Aside suggestion', () => {
+    const out = runHint({ aside: false, reason: '', platform: 'MINGW64_NT-10.0' });
+    expect(out).toContain('browser: gstack browser');
+    expect(out).not.toContain('Aside');
+    expect(out).not.toContain('aside.com');
   });
 });
 
