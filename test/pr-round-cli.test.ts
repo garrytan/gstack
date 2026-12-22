@@ -31,7 +31,7 @@ describe('gstack-review-plan with the PR round count', () => {
     for (const n of ['2', '100']) {
       const p = r.run('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0', '--prior-rounds', n, '--prior-full', n, '--pr', '5']);
       expect(p.status).toBe(0);
-      expect(p.stdout).toMatch(new RegExp(`REVIEW_PLAN: class=\\S+ pass=0 pr_rounds=${n} next=full `));
+      expect(p.stdout).toMatch(new RegExp(`REVIEW_PLAN: class=\\S+ pass=1 pr_rounds=${n} next=full `));
       expect(p.stdout).not.toContain('PR_ROUND_CAP');
       expect(p.stdout).toMatch(/^DISPATCH: /m);
     }
@@ -79,7 +79,7 @@ describe('gstack-ship-receipt history and stub', () => {
     expect(s.stdout).toContain('RUN_STUB: run=r2 status=started rounds=1');
     const after = r.run('gstack-ship-receipt', ['history', '--body', body, '--pr', '5']).stdout;
     expect(after).toContain('PR_REVIEW_FLAGS: --prior-rounds 2 --prior-full 2\n');
-    expect(after).toMatch(/^PR_REVIEW_ROUTE: full \(.*no fix round/m);
+    expect(after).toMatch(/^PR_REVIEW_ROUTE: full \(the PR has 2 prior full review rounds .*no round limit\); this head gets a fresh full review\)$/m);
     expect(fs.readFileSync(body, 'utf8').startsWith('## Summary\nprose\n')).toBe(true);
     expect(r.run('gstack-ship-receipt', ['stub', '--body', body]).status).toBe(2);
   });
@@ -130,9 +130,9 @@ describe('gstack-ship-receipt stop preserves review_loop rounds in history', () 
     return { dir, state, run, commitFile, logRow, head: () => git(dir, 'rev-parse', 'HEAD').stdout.trim() };
   }
 
-  // Value: protects=stop without prior stub preserves exact rounds/full and routes to read-only;
+  // Value: protects=stop without prior stub preserves exact rounds/full and routes to a full review;
   //   fails_when=gstack-ship-receipt stop drops review_loop counts so history resets to rounds=0 / first; seam=bin/gstack-ship-receipt stop|history
-  test('stop without prior stub preserves 2 fix rounds + 1 read-only pass and yields PR_REVIEW_ROUTE: read-only', () => {
+  test('stop without prior stub preserves all 3 rounds and yields PR_REVIEW_ROUTE: full', () => {
     const r = repoWithOrigin();
     const since = new Date(Date.now() - 60_000).toISOString();
     r.logRow('review', { pass: 1, review_scope: 'frozen', findings: [{ fingerprint: 'src/a.ts:1:correctness', severity: 'CRITICAL', action: 'fixed', blocking: true }] });

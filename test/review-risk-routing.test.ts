@@ -1,6 +1,6 @@
 /**
  * R51: review scales to risk, not size (docs/review-policy.md#review-depth, #risk-classes). The risk classes
- * (lib/review-risk.ts), the round cap, and the routing table: every gate,
+ * (lib/review-risk.ts), the follow-up pass at any round count, and the routing table: every gate,
  * security, user-data and money fixture still plans the full panel, and non-risky code is light at any size.
  */
 import { describe, expect, test } from 'bun:test';

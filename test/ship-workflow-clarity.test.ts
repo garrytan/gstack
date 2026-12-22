@@ -95,9 +95,9 @@ test.each(ALL_HOST_CONFIGS.map(({ name }) => name))('%s: ship adversarial approv
   expectTokens(standalone, [/Step 5's Fix-First/], `${host} review adversarial`);
 });
 
-test('outside challenge availability keeps the review gates and fix limit', () => {
+test('outside challenge availability keeps the review gates and the convergence gate', () => {
   const adversarial = compact(readTemplate('ship/sections/adversarial.md'));
-  expectTokens(adversarial, ['P0/P1', "Step 9's review stops"], 'ship adversarial section');
+  expectTokens(adversarial, ['P0/P1', "Step 9's convergence gate"], 'ship adversarial section');
   const standaloneReview = readTemplate('review/sections/edge-case-audit.md');
   expectTokens(standaloneReview, ['Step 5 Fix-First'], 'review adversarial section');
   expectAbsent(standaloneReview, ['Step 11'], 'review adversarial section');
