@@ -936,15 +936,15 @@ function main(): number {
         reason: `${plan.next.reason} (convergence-authorized round ${branchGate.convergenceRound}: ${branchGate.convergenceDecision?.decision ?? branchGate.mode})`,
       };
     }
-  } else if ((plan.next.step === 'stop' || (plan.next.step === 'full' && plan.next.readOnly) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
+  } else if ((['stop', 'full', 'scoped'].includes(plan.next.step) || (plan.next.step === 'voices' && !plan.next.thenDone)) && (has('--blocking-open') || has('--fixed-blocking')) && !ruledAll && !postReview && pass >= 2) {
     const stateless = evaluateStatelessContinuationPolicy(process.env, { nextPass: pass + 1, blockingOpen: has('--blocking-open') });
-    if (stateless.allowed) {
+    if (stateless.allowed && plan.next.step !== 'scoped' && (plan.next.step !== 'full' || plan.next.readOnly)) {
       plan = planReview({
         ...planBaseInput,
         history: { ...planHistoryInput, priorRounds: 0, priorFull: 0, fullPasses: 1, fixedBlocking: true, blockingOpen: false },
       });
       plan.next = { ...plan.next, readOnly: undefined, reason: stateless.reason };
-    } else {
+    } else if (!stateless.allowed) {
       plan.next = { step: 'stop', reason: stateless.reason };
       plan.dispatches = [];
     }
