@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { intersectHunks, locusOf, type HunkMap } from '../lib/review-scope';
 
 const BIN = path.join(import.meta.dir, '..', 'bin');
@@ -16,7 +17,7 @@ const dirs: string[] = [];
 afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
 
 /** origin/main, a feature commit read by round 1 (R), then (with `merge`) unrelated main commits merged in cleanly, then a small fix. */
-function fixture(merge: boolean, revert = false) {
+function fixture(merge: boolean, revert = false, reviewed = true) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rb-merge-')));
   dirs.push(root);
   const work = path.join(root, 'work');
@@ -28,6 +29,7 @@ function fixture(merge: boolean, revert = false) {
   sh(work, "echo '{}' > package.json && mkdir src && echo 'export const a = 1;' > src/a.ts && echo 'export const h = 1;' > src/h.ts && git add -A && git commit -qm base && git push -q origin main");
   sh(work, 'git checkout -qb feat && for i in $(seq 1 20); do echo "export const v$i = $i;" >> src/a.ts; done && echo "export const h = 2;" > src/h.ts && git commit -qam feature');
   const r1 = sh(work, 'git rev-parse HEAD');
+  if (reviewed) seedRecordedReview({ work, env, root });
   if (merge) {
     sh(root, 'git clone -q origin.git other 2>/dev/null');
     sh(path.join(root, 'other'), 'mkdir -p up && for i in $(seq 1 6); do echo "export const u$i = $i;" > up/u$i.ts; done && git add -A && git commit -qm "main: unrelated work" && git push -q origin main');
@@ -40,9 +42,9 @@ function fixture(merge: boolean, revert = false) {
 const run = (bin: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, input?: string) =>
   spawnSync(path.join(BIN, bin), args, { cwd, env, encoding: 'utf8', input, timeout: 180_000 });
 type Manifest = { diff_base: string; readers: Array<{ reader: string; diff_base?: string }> };
-const round2 = (f: ReturnType<typeof fixture>) => {
+const round2 = (f: ReturnType<typeof fixture>, from = f.r1, finished = 1) => {
   const out = path.join(f.work, '.state-run');
-  const r = run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', f.r1, '--', '--pass', '1', '--last', 'full', '--fixed-blocking', '--range-base', f.r1, '--gate-tagged', '0'], f.work, f.env);
+  const r = run('gstack-review-dispatch', ['pass', '--base', 'main', '--out', out, '--pass', 'p2', '--diff-base', from, '--', ...(finished ? ['--pass', String(finished), '--last', 'full', '--fixed-blocking', '--adversarial-ran'] : ['--adversarial-ran']), '--range-base', from, '--gate-tagged', '0'], f.work, f.env);
   expect(r.status, r.stdout + r.stderr).toBe(0);
   const m = JSON.parse(fs.readFileSync(path.join(out, 'pass-manifest.json'), 'utf8')) as Manifest;
   return { r, m, bases: [m.diff_base, ...m.readers.map(x => x.diff_base ?? m.diff_base)] };
@@ -71,6 +73,30 @@ describe('round 2 after a merge of the base branch reads only the PR (GST-4280)'
     const { r, m } = round2(f);
     expect(r.stdout).not.toContain('RANGE_BASE_MOVED');
     expect(m.diff_base).toBe(f.r1);
+  }, 240_000);
+
+  // Value: protects=no pass starts after code nobody read, so a receipt never counts a full review of a branch whose earlier commits no
+  //   reader was given; fails_when=pass takes --diff-base as given once Step 11 ran, so every reader starts at the unread commit;
+  //   seam=gstack-review-dispatch pass; no_claim=passes an older gstack already dispatched
+  test('a range that starts at a commit no recorded review read gives every reader the whole PR, on the first pass and on a later one', () => {
+    const first = fixture(false, false, false);
+    const later = fixture(false);
+    later.sh(later.work, 'echo "export const unread = true;" > src/unread.ts && git add -A && git commit -qm unread');
+    const unread = later.sh(later.work, 'git rev-parse HEAD');
+    later.sh(later.work, 'echo "export const next = true;" > src/next.ts && git add -A && git commit -qm next');
+    for (const [f, from, finished] of [[first, first.r1, 0], [later, unread, 1]] as const) {
+      const mb = f.sh(f.work, 'git merge-base origin/main HEAD');
+      const { r, bases } = round2(f, from, finished);
+      expect(new Set(bases)).toEqual(new Set([mb]));
+      expect(r.stdout).toContain(`RANGE_BASE_UNREAD: no review on this machine read this branch up to ${from.slice(0, 12)}`);
+    }
+  }, 240_000);
+
+  test('a range that starts at or before the last reviewed commit stays a range, for every reader', () => {
+    const f = fixture(false);
+    const { r, bases } = round2(f);
+    expect(r.stdout).not.toContain('RANGE_BASE_');
+    expect(new Set(bases)).toEqual(new Set([f.r1]));
   }, 240_000);
 
   // Value: protects=a --diff-base git cannot resolve is not reported as a base merge and silently swapped for the merge base;

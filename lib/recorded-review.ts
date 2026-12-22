@@ -47,6 +47,13 @@ function reviewersReturned(out: string): boolean {
   } catch { return true; }
 }
 
+/** Whether a reviewer answered in a pass on this branch's record that read `start`, so a later pass may begin there. */
+export function reviewedUpTo(root: string, start: string, env = process.env): boolean {
+  const loc = branchRoundsPath(root, env);
+  return readBranchRoundLedger(loc.file, loc.branch, loc.slug).rounds.some(r => r.source === 'dispatch' && typeof r.out === 'string' && reviewersReturned(r.out)
+    && spawnSync('git', ['merge-base', '--is-ancestor', start, r.head], { cwd: root, timeout: 30_000 }).status === 0);
+}
+
 /** Whether the reply saved in `file` is still there and says something. */
 function savedReply(root: string, file?: string): boolean {
   try { return !!file && !!fs.readFileSync(path.resolve(root, file), 'utf8').trim(); } catch { return false; }

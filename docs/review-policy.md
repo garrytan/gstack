@@ -544,7 +544,9 @@ commit that merge brought, so when the merge base is no longer an ancestor of
 `RANGE_BASE` the dispatcher gives every reader the merge base instead and prints
 `RANGE_BASE_MOVED:`, and `gstack-review-scope classify` keeps in the fix range
 of each file that merge changed only the lines the PR's own diff also changed
-(GST-4280). A full pass 1, a fix that touched a gate-class path, a larger
+(GST-4280). The range also has to start in reviewed code: when no pass on
+this machine's record read the branch up to `RANGE_BASE`, every reader gets the
+merge base and the dispatcher prints `RANGE_BASE_UNREAD:`. A full pass 1, a fix that touched a gate-class path, a larger
 range, or a range, classifier or depth it cannot read gets the plain full pass 2.
 An old `review` row with `"scope":"scoped"` still counts toward the cap. The
 no-loss replay against main's table is

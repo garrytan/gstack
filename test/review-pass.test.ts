@@ -10,6 +10,7 @@ import { promptHash } from '../lib/review-brief';
 import { CHUNK_CHARS, chunkCount, chunkOf, markReader, renderStage, specialistFindings, type Manifest } from '../lib/review-pass';
 import { FIXTURE_MARKER } from '../lib/fixture-marker';
 import { SPECIALISTS } from '../lib/review-depth';
+import { seedRecordedReview } from './helpers/recorded-review-fixture';
 import { ROOT, BIN, texts, SHA, spec, tmp, manifest, collectAll, writeManifestFile, repo, treeLine, host, PROGRAM, AsyncFunction, runPass, bin } from './helpers/review-pass-harness';
 
 describe('pass manifest', () => {
@@ -303,6 +304,7 @@ describe('round 2 after a small blocker fix is a full pass in the manifest (GST-
     const sh = (c: string) => { const r = spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
     const mergeBase = sh('git merge-base main HEAD');
     const rangeBase = sh('git rev-parse HEAD');
+    seedRecordedReview({ work: dir, env, root: path.join(dir, '.state') });
     sh('for i in $(seq 1 24); do echo "export const f$i = $i;" >> src/fix.ts; done && git add -A && git commit -qm "fix: pre-landing review fixes"');
     const out = path.join(dir, '.state/run/p2');
     const extras = path.join(dir, '.state/extras.json');
