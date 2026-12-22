@@ -45,7 +45,7 @@ import { classList, targetedBriefSha, targetedClasses, targetedPatchId } from '.
 import { ruledCarries, targetedDelta } from '../lib/review-targeted-delta';
 import { baseMovedSince, ownChangeSince, stampPathsSince } from '../lib/ship-receipt-depth';
 import { RISK_CLASSES, type RiskClass } from '../lib/review-risk';
-import { readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
+import { leftOverLines, readRuledNotes, ruledEditLine, ruledEdits } from '../lib/ruled-notes';
 import { readRunRecord } from '../lib/ship-run-record';
 import { reviewPaths } from '../lib/ship-budget';
 import { citationPlan, type CitationProof } from '../lib/review-citation';
@@ -1071,6 +1071,7 @@ function main(): number {
   const another = plan.next.step === 'full' || plan.next.step === 'scoped';
   out.push(reviewPlanLine(plan, pass + (another ? 1 : 0), effectivePriorRounds), `NEXT: ${plan.next.step} (${plan.next.reason})`);
   for (const f of unproven) out.push(`EARLIER_OPEN: ${f.finding} severity=${f.severity} raised_at=${f.commit.slice(0, 12) || 'unknown'}${f.gate ? ' closes_with=gstack-approvals-gate' : ` closes_with=${JSON.stringify(proofCommand(f.finding))}`}`);
+  if (branchSummary) out.push(...leftOverLines(readRuledNotes(root), head));
   for (const p of branchSummary?.unreadable_passes ?? []) out.push(`EARLIER_UNREADABLE: pass=${p} was never logged and its files are missing or unreadable, so what it found is unknown`);
   for (const file of branchSummary ? [...(branchSummary.carried_lineage_logs ?? []).map(l => l.review_log_path), branchSummary.review_log] : []) out.push(...unreadableLogLines(file));
   out.push(...replacedAttemptLines(branchSummary?.records ?? []));

@@ -11,7 +11,7 @@ import { branchKey, locate, readRecord, renderMode, repoVisibility, type Approva
 import { loadPolicyFromBase, loadPolicyFromHead, resolveBaseBranch } from './ship-policy';
 import { isAuthoritativeForChannel } from './lab-provenance';
 import { resolveStateRoot } from './state-root';
-import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON } from './security-findings';
+import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } from './security-findings';
 import { rowFindingMatchesOpenId } from './review-ledger-id';
 import { openRun, readRunRecord } from './ship-run-record';
 import { spawnSync } from './spawn-sync';
@@ -39,6 +39,30 @@ export function acceptedBy(cwd: string, by: string, words: string): string | und
   if (!maintainers.some(m => new RegExp(`(?<![\\w-])${m}(?![\\w-])`, 'i').test(by))) return `only ${maintainers.join(' or ')} accepts a finding's risk in this repository, so --by names that login (\`Name (login)\` works); close it with a test instead: gstack-review-log --fixed <finding id> --test <file>`;
   if (!words.trim()) return 'a finding ships unfixed only on its owner\'s own words, so rule needs --words <their exact words>';
 }
+export interface LeftOver { main: string; here: string; reader: string; owner: string; due: string }
+const LEFT_OVER = /^left over, no worse\. Main: ([0-9a-f]{40})\. Here: ([0-9a-f]{40})\. Read by: (\S.*?)\. Owner: (\S.*?), (\d{4}-\d\d-\d\d)\. Proof: \S.*? says no new feature here exposes more people to it and nothing private is leaking now\.(?: |$)/;
+/** What a left-over ruling's reason says (lib/left-over-ruling.ts writes it), or undefined for any other reason. */
+export function leftOver(reason: string): LeftOver | undefined {
+  const m = LEFT_OVER.exec(reason);
+  return m ? { main: m[1]!, here: m[2]!, reader: m[3]!, owner: m[4]!, due: m[5]! } : undefined;
+}
+/** Whether a ruling still counts at `head`: a left-over one counts for the exact commit it compared, through its due day. One that says `left over` any other way never counts. */
+export function stillRules(n: Pick<RuledNote, 'reason' | 'head'>, head: string, today = new Date().toISOString().slice(0, 10)): boolean {
+  if (!/^\s*left over\b/i.test(n.reason)) return true;
+  const l = leftOver(n.reason);
+  return !!l && l.here === n.head && n.head === head.toLowerCase() && l.main !== l.here && l.due >= today;
+}
+/** The newest left-over ruling among `notes` that names `finding`, when it no longer counts at `head`: whose fix it is, and why it lapsed. */
+export function lapsedLeftOver(notes: readonly Pick<RuledNote, 'finding' | 'reason' | 'head'>[], head: string, finding?: string, today = new Date().toISOString().slice(0, 10)): string | undefined {
+  const n = notes.filter(x => (finding === undefined ? !stillRules(x, head, today) : x.finding === finding) && /^\s*left over\b/i.test(x.reason)).at(-1), l = n && leftOver(n.reason);
+  if (!n || stillRules(n, head, today)) return;
+  return !l ? `${n.finding} is called left over without a comparison gstack ran` : `${n.finding} was left over for ${l.owner} to fix by ${l.due}, ${l.due < today ? 'and that day has passed' : `which covered only ${n.head.slice(0, 12)}`}`;
+}
+/** The line that lists a problem a commit ships with: still open, with who fixes it and when. */
+export const leftOverLines = (notes: readonly Pick<RuledNote, 'finding' | 'reason' | 'head'>[], head: string): string[] => notes.flatMap(n => {
+  const l = stillRules(n, head) ? leftOver(n.reason) : undefined;
+  return l ? [`LEFT_OVER: ${n.finding} is still open, and no worse than on ${l.main.slice(0, 12)}; owner=${JSON.stringify(l.owner)} due=${l.due}`] : [];
+});
 export const RULED_NOTE_SCOPE = /^\s*ruled_note\b/;
 
 export const ruledNoteRow = (finding: string, head: string, reason: string) => ({ scope: `ruled_note ${finding} ${head}`, ask: `ruled_note ${finding} at ${head}: ${reason}` });
@@ -138,7 +162,7 @@ export function readRuledNotes(cwd: string, env: Env = process.env, branch?: str
  */
 export const publicRuledNote = (n: RuledNote): RuledNote => !isSecurityFinding(n.finding) ? n
   : n.not_security && isRedTeamOnlyFinding(n.finding) ? { ...n, finding: n.finding.replace(RED_TEAM, ' (red-team, ruled not security class)') }
-  : { ...n, finding: REDACTED_FINDING, reason: REDACTED_REASON };
+  : { ...n, finding: REDACTED_FINDING, reason: leftOver(n.reason) ? n.reason.replace(/ Proof: .*? passes on both \(\d+ cases?\)\./, ` Proof: ${REDACTED_WORDS}.`).replace(/(leaking now\.).*$/, `$1 ${REDACTED_REASON}`) : REDACTED_REASON };
 
 /**
  * A PR body line as the receipt checks read it: trimmed, with one leading `- ` or `* ` list bullet dropped, so a body that lists its

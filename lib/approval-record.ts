@@ -43,6 +43,8 @@ import { isSecurityFinding, REDACTED_FINDING, REDACTED_REASON, REDACTED_WORDS } 
 
 export const OUTCOMES = ['approved', 'rejected', 'pending', 'standing'] as const;
 export type Outcome = typeof OUTCOMES[number];
+/** A left-over ruling's ask holds two full commits, two names and the test beside its reason (lib/left-over-ruling.ts). */
+const LEFT_OVER_ASK = /^ruled_note \S+ at [0-9a-f]{40}: left over, no worse\. Main: /, LEFT_OVER_CAP = 1000;
 export const CAPS = { ask: 300, words: 2000, scope: 300, pending: 300, by: 120, source: 200 } as const;
 
 export interface ApprovalRow {
@@ -271,7 +273,7 @@ export function buildRow(input: NewRow, branch: string, now = new Date(), runId?
   const fields = { ask: input.ask, words: input.words, by: input.by, scope: input.scope, pending: input.pending ?? 'none', source: input.source ?? 'manual' };
   for (const [k, v] of Object.entries(fields)) {
     if (typeof v !== 'string' || !v.trim()) return { code: 'APPROVAL_RECORD_INVALID', message: `--${k} is required` };
-    const cap = CAPS[k as keyof typeof CAPS];
+    const cap = k === 'ask' && LEFT_OVER_ASK.test(v) ? LEFT_OVER_CAP : CAPS[k as keyof typeof CAPS];
     if (v.length > cap) return { code: 'APPROVAL_RECORD_INVALID', message: `--${k} is ${v.length} characters (cap ${cap})` };
   }
   const outcome = (input.outcome ?? 'approved') as Outcome;

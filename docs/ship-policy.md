@@ -2169,7 +2169,7 @@ a later head is a new row. Its `by` is the ruler and its `recorded_at` the time.
 
 **Who accepts a finding's risk.** When the base branch's ship policy lists
 `maintainers`, `rule` refuses a `--by` that does not name one of those logins, and an
-empty `--words`. An `edit:<path>` ruling and a `--can-be-undone` ruling
+empty `--words`. An `edit:<path>` ruling and a `--can-be-undone` or `--left-over` ruling
 ([what closes a finding](review-policy.md#what-closes-a-finding)) are not limited this
 way. Rulings recorded before this keep counting for exactly what they covered.
 

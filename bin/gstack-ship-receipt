@@ -83,7 +83,7 @@ import { resolveStateRoot } from '../lib/state-root';
 import { checkStageTreeCarry, stageTreeCarry } from '../lib/review-stage-carry';
 import { isWorkdirClean, validateStagesForReceipt, type ReviewStagesReport } from '../lib/review-stages-validate';
 import { readPause, receiptBaseRed } from '../lib/base-red';
-import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings } from '../lib/ruled-notes';
+import { bodyLineText, bodyListsLine, INTERNAL_ID, keepsInternalIds, lapsedLeftOver, leftOverLines, publicRuledNote, readRuledNotes, redactInternalIds, RELAYED_REF, repoRuledNotes, ruledNoteText, shiftedRulings, stillRules } from '../lib/ruled-notes';
 import { renderMode, repoVisibility } from '../lib/approval-record';
 import { appliedGateDispositions, gateDispositionText, publicGateDisposition } from '../lib/gate-dispositions';
 import { securityFingerprints } from '../lib/security-findings';
@@ -438,7 +438,7 @@ async function cmdWrite(rest: string[], json: boolean): Promise<number> {
   if (flag(rest, '--review-loop-exception') !== undefined) { process.stderr.write(resultLineWithDocs('gstack-ship-receipt write', 'REVIEW_LOOP_EXCEPTION_INVALID', '--review-loop-exception was removed with fix-check grants (GST-3562 part 4): an open finding at the round cap ships only as a Ruled note the lane\'s Captain records with gstack-approvals rule; nothing written') + '\n'); return EXIT.usage; }
   const leaked = securityFingerprints(bodyText);
   if (leaked.length) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${bodyFile} names security finding ${leaked.join(', ')}: a PR body is public, so a security finding appears only as the redacted line gstack-approvals rulings, dispositions or gstack-review-scope render prints, and its location and reason stay in the private record (crew/docs/troubleshooting.md#security-finding-in-body); nothing written`) + '\n'); return EXIT.fail; }
-  const ruledNotes = repoRuledNotes(readRuledNotes(repoRoot), repoRoot, process.env, flag(rest, '--repo'));
+  const ruledNotes = repoRuledNotes(readRuledNotes(repoRoot).filter(n => stillRules(n, headSha ?? head)), repoRoot, process.env, flag(rest, '--repo'));
   const unlisted = bodyFile ? ruledNotes.map(n => `Ruled note: ${ruledNoteText(n)}`).find(l => !bodyListsLine(bodyText, l)) : undefined;
   if (unlisted) { process.stderr.write(resultLine('gstack-ship-receipt write', 'RECEIPT_INVALID', `${bodyFile} does not list ruled note ${JSON.stringify(unlisted)} (gstack-approvals rulings prints each line the body carries); nothing written`) + '\n'); return EXIT.fail; }
   const relayed = bodyFile ? bodyText.split(/\r?\n/).map(bodyLineText).some(l => l.startsWith('Ruled note: ') && (INTERNAL_ID.test(l) || RELAYED_REF.test(l))) : false;
@@ -2585,6 +2585,9 @@ function cmdVerify(rest: string[], json: boolean): number {
     if (json) process.stdout.write(JSON.stringify({ ok: false, found: true, legacy, receipt: ex.receipt, mismatches: [], errors: [{ code: 'RECEIPT_INVALID', path: 'ship-receipt.review_loop', message: problem }] }) + '\n');
     return true;
   };
+  const leftNotes = Array.isArray(ex.receipt.ruled_notes) ? ex.receipt.ruled_notes : [], leftAt = String(receiptObj.head), lapsed = lapsedLeftOver(leftNotes, leftAt);
+  if (lapsed) ex.errors.push({ code: 'RECEIPT_INVALID', path: 'ship-receipt.ruled_notes', message: lapsed });
+  for (const l of leftOverLines(leftNotes, leftAt)) process.stderr.write(l + '\n');
   const manifest = receiptObj.run_manifest;
   const nonManifestErrors = ex.errors.filter(e => e.path !== 'ship-receipt.run_manifest');
   const liveHeadMismatch: Array<{ field: string; expected: unknown; actual: unknown; reason: string }> = [];

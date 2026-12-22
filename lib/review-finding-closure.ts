@@ -61,11 +61,11 @@ const awaitsConfirmation = (f: Row): boolean => findingBlocks(f) && !hasGateTag(
 const onlyLacksCategory = (f: Row): boolean => isFiledAsNote(f) && statedCategory(f) === '' && !isRank4Severity(f.severity) && !isRank4Severity(f.severity_tier)
   && !findingBlocks({ ...f, category: 'unspecified' });
 
-/** `raised`: the code the finding was raised on. `test`: the recorded test that showed it closed at an earlier commit, to run again at this one. `several`: how many findings one review reported under this id, each of which needs its own failing case. */
-export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number }
+/** `raised`: the code the finding was raised on. `test`: the recorded test that showed it closed at an earlier commit, to run again at this one. `several`: how many findings one review reported under this id, each of which needs its own failing case. `lapsed`: the left-over ruling that no longer covers it. */
+export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string; gate?: true; raised?: { commit: string; tree: string; paths: string[] }; test?: { file: string; claim: ProofClaim }; several?: number; lapsed?: string }
 /** What a row that only counts its blockers left unlisted; a later row of the same review that lists that many stands in for it. */
 interface Unlisted { skill: string; commit: string; count: number }
-interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several'> { several: number; gate: boolean; byAuthor: boolean; claimed: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
+interface OpenFinding extends Omit<UnprovenFinding, 'gate' | 'raised' | 'test' | 'several' | 'lapsed'> { several: number; gate: boolean; byAuthor: boolean; claimed: boolean; loggedAs?: string; unnamed: boolean; committed: boolean; tree: string; paths: string[]; closures: Array<{ key: string; row: Row; said: Row }>; proofs: Row[]; unlisted?: Unlisted; reader?: string }
 
 export interface FindingClosureInput {
   reviewLogs: ReadonlyArray<{ file: string; branchId: string }>; stateRoot: string; branch: string; head: string; tree: string; base: string; baseRef: string;

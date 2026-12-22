@@ -23,6 +23,9 @@ function openAt(cwd: string, env: Env, base?: string, onTested?: FindingClosureI
   const summary = root && head ? readBranchRoundSummary(root, env, { head, ...(base ? { base } : {}) }) : null;
   return summary ? { root, head, summary, open: unprovenFindingsAt(root, env, summary, { head, onTested, ...(base ? { base } : {}) }) } : undefined;
 }
+/** The blocking findings this checkout's branch still has open at HEAD. */
+export const openFindings = (cwd: string, env: Env): readonly UnprovenFinding[] => openAt(cwd, env)?.open ?? [];
+
 /** Whether any review log of this project holds a recorded test; reading the branch's open findings takes seconds, and most branches have no test to look at. A renamed branch keeps its old log here too. */
 function anyRecorded(cwd: string, env: Env): boolean {
   const dir = path.dirname(branchRoundsPath(cwd, env).reviewLog);
