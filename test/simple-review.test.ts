@@ -1,0 +1,295 @@
+/**
+ * The small review path (docs/simple-review.md): what opens a blocker, what
+ * closes one, and what stops a commit from shipping.
+ * Value: protects=a release never passes on a missing, edited, stale or incomplete review, and never stops on a count;
+ *   fails_when=anything but a saved reviewer reply opens or closes a blocker, or a finished fix cannot be rechecked; seam=lib/simple-review.ts
+ */
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { appendRows, buildRow, locate, type ApprovalRow, type StoreLocation } from '../lib/approval-record';
+import type { GhRunner } from '../lib/ci-gate';
+import { holds, load, modeFor, parseReply, publicLine, record, shipProblems, spendStop, status, storeFor } from '../lib/simple-review';
+import { reviewerPrompt } from '../lib/simple-review-prompt';
+import { readView } from '../lib/simple-review-view';
+import { cleanup, cloneFixture, fixtureTemplate, runBin, type FixtureRepo } from './helpers/restamp-fixture';
+
+const template = fixtureTemplate({ policy: null, prefix: 'gstack-simple-review-' });
+const repos: FixtureRepo[] = [];
+afterEach(() => { while (repos.length) cleanup(repos.pop()!); });
+afterAll(() => template.dispose());
+
+const RISKY = 'export function removeUser(id: string) { return db.query("DELETE FROM users WHERE id=" + id); }\n';
+const bug = { path: 'src/app.ts', line: 1, harm: 'the size is wrong for an empty list', proof: { kind: 'trace', detail: 'src/app.ts:1 returns -1' }, security: false };
+
+function setup(source = 'export const size = 0;\n') {
+  const repo = cloneFixture(template);
+  repos.push(repo);
+  const env = { ...process.env, ...repo.env } as NodeJS.ProcessEnv;
+  delete env.GSTACK_OBJECTIVE_MAX_COST_USD;
+  const write = (file: string, text: string) => { fs.mkdirSync(path.dirname(path.join(repo.work, file)), { recursive: true }); fs.writeFileSync(path.join(repo.work, file), text); };
+  const commit = (file: string, text: string) => { write(file, text); repo.git('add', '-A'); repo.git('commit', '-qm', `edit ${file}`); };
+  repo.git('checkout', '-qb', 'work');
+  commit('src/app.ts', source);
+  const view = () => readView(repo.work, 'main');
+  const store = storeFor(repo.work, 'work', env);
+  const state = () => load(store, 'work');
+  const reply = (over: object = {}) => {
+    const v = view();
+    return `Read it.\n\`\`\`json\n${JSON.stringify({ commit: v.commit, tree: v.tree, mode: 'full', checked: ['src/app.ts:1 the value'], blockers: [], recheck: [], notes: [], ...over })}\n\`\`\`\n`;
+  };
+  const review = (over: object = {}, reviewer = 'reader-1', family = 'openai') => record(repo.work, store, view(), { reviewer, family, raw: reply(over) });
+  const recheck = (verdict = 'fixed', proof = 'ran the test', reviewer = 'reader-1', family = 'openai') =>
+    review({ mode: 'recheck', recheck: state().open_blockers.map(b => ({ id: b.id, verdict, proof })) }, reviewer, family);
+  const needs = () => status(repo.work, view(), state()).needs;
+  return { repo, env, write, commit, view, store, state, reply, review, recheck, needs };
+}
+
+function approve(f: ReturnType<typeof setup>, scope: string, outcome: string, by: string) {
+  const loc = locate({ cwd: f.repo.work, env: f.env, branch: 'work' }) as StoreLocation;
+  const row = buildRow({ ask: `may this ship, asked of ${by}`, words: `${outcome} by ${by}`, by, scope, outcome }, 'work', new Date(), undefined, f.env) as ApprovalRow;
+  expect(appendRows(loc, [row], f.env)).toMatchObject({ added: [{ scope }] });
+}
+
+function github(head: string, over: { bucket?: string; pr?: object; head?: string } = {}): GhRunner {
+  const live = over.head ?? head;
+  const ok = (v: unknown) => ({ status: 0, stdout: typeof v === 'string' ? v : JSON.stringify(v), stderr: '' });
+  return args => {
+    if (args[1] === 'checks') return ok([{ name: 'tests', state: '', bucket: over.bucket ?? 'pass', link: '' }]);
+    if (args[0] === 'api') return ok({ total_count: 0, check_runs: [], workflow_runs: [], statuses: [], state: 'success' });
+    return args.includes('--jq') ? ok(live) : ok({ state: 'OPEN', isDraft: false, headRefOid: live, headRefName: 'work', baseRefName: 'main', mergeStateStatus: 'CLEAN', ...over.pr });
+  };
+}
+
+describe('a reply', () => {
+  test.each([
+    ['empty', ''],
+    ['crashed', 'Error: connection reset'],
+    ['refused', 'I cannot help with that.'],
+    ['cut short', '```json\n{"commit":"a","tree":"b","mode":"full","checked":["x"],"blockers":[{"path"'],
+    ['nothing checked', JSON.stringify({ commit: 'a', tree: 'b', mode: 'full', checked: [], blockers: [], recheck: [], notes: [] })],
+    ['a note that is not text', JSON.stringify({ commit: 'a', tree: 'b', mode: 'full', checked: ['x'], blockers: [], recheck: [], notes: [{ severity: 'CRITICAL' }] })],
+  ])('%s is never a pass', (_, raw) => {
+    expect(parseReply(raw).ok).toBe(false);
+    const f = setup();
+    expect(record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw }).ok).toBe(false);
+    expect(f.needs()).toEqual([expect.stringContaining('a full review')]);
+  });
+
+  test('a claimed blocker without proof is refused, and the next reviewer is told about it', () => {
+    const f = setup();
+    expect(f.review({ blockers: [{ ...bug, proof: { kind: 'opinion', detail: 'feels wrong' } }] })).toMatchObject({ ok: false });
+    expect(f.state().unproven).toEqual(['src/app.ts:1 the size is wrong for an empty list']);
+    expect(reviewerPrompt(f.view(), 'full', [], f.state().unproven)).toContain('claimed these without proof');
+    expect(f.review()).toMatchObject({ ok: true, state: { unproven: [] } });
+  });
+
+  test('no severity, status or duplicate field stops a proven blocker from blocking', () => {
+    const f = setup();
+    const odd = { ...bug, path: '../..//bad\u0000', severity: 'note', status: 'resolved', action: 'deferred', blocking: false, duplicate_of: 'x', stated: { blocks: 'no' } };
+    f.review({ blockers: [odd] });
+    expect(f.needs()[0]).toContain('1 open blocker');
+  });
+});
+
+describe('closing a blocker', () => {
+  test('any number of fix and recheck rounds may continue, and the last one ships', async () => {
+    const f = setup();
+    for (let i = 1; i <= 6; i++) {
+      f.review({ mode: modeFor(f.view(), f.state()), blockers: [bug, bug] });
+      expect(f.needs()[0]).toContain('2 open blocker');
+      f.commit('src/app.ts', `export const size = ${i};\n`);
+      expect(f.recheck()).toMatchObject({ ok: true });
+      expect(f.needs()).toEqual([]);
+    }
+    const v = f.view();
+    expect(await shipProblems(f.repo.work, v, f.state(), { repo: 'o/r', number: '1' }, github(v.commit), f.env)).toEqual([]);
+  }, 60_000);
+
+  test.each([
+    ['silence from a later reviewer', (f: ReturnType<typeof setup>) => f.review({ mode: 'full' }, 'reader-2', 'google'), true],
+    ['a fixed verdict without proof', (f: ReturnType<typeof setup>) => f.recheck('fixed', ''), true],
+    ['a fixed verdict on unchanged code', (f: ReturnType<typeof setup>) => f.recheck('fixed'), false],
+    ['another reviewer calling it not a bug', (f: ReturnType<typeof setup>) => f.recheck('not_a_bug', 'looks fine', 'reader-2', 'google'), true],
+    ['the author', (f: ReturnType<typeof setup>) => f.recheck('fixed', 'done', 'author'), true],
+  ])('%s leaves it open', (_, act, fixed) => {
+    const f = setup();
+    f.review({ blockers: [bug] });
+    if (fixed) f.commit('src/app.ts', 'export const size = 1;\n');
+    act(f);
+    expect(f.state().open_blockers).toHaveLength(1);
+    expect(f.needs()[0]).toContain('1 open blocker');
+  });
+
+  test('the reviewer who raised it may withdraw it', () => {
+    const f = setup();
+    f.review({ blockers: [bug] });
+    f.recheck('not_a_bug', 'the caller never passes an empty list, src/app.ts:1');
+    expect(f.needs()).toEqual([]);
+  });
+});
+
+describe('which commit a review covers', () => {
+  test('a reply is refused when the code moved while the reviewer read it', () => {
+    const f = setup();
+    const raw = f.reply();
+    f.commit('src/app.ts', 'export const size = 5;\n');
+    expect(record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw })).toMatchObject({ ok: false, reason: expect.stringContaining('changed') });
+  });
+
+  test('a later edit needs a recheck, a new source file needs a full review, uncommitted work stops both', () => {
+    const f = setup();
+    f.review();
+    f.commit('src/app.ts', 'export const size = 5;\n');
+    expect(f.needs()).toEqual([expect.stringContaining('a recheck review')]);
+    f.commit('src/more.ts', 'export const more = 1;\n');
+    expect(f.needs()).toEqual([expect.stringContaining('a full review')]);
+    expect(f.recheck()).toMatchObject({ ok: false });
+    f.review();
+    f.write('src/app.ts', 'export const size = 6;\n');
+    expect(f.needs()).toEqual([expect.stringContaining('uncommitted')]);
+  });
+
+  test('a clean merge of the base branch keeps the review', () => {
+    const f = setup();
+    f.review();
+    f.repo.git('checkout', '-q', 'main');
+    f.commit('docs/notes.md', 'moved\n');
+    f.repo.git('push', '-q', 'origin', 'main');
+    f.repo.git('checkout', '-q', 'work');
+    f.repo.git('merge', '-q', '--no-edit', 'main');
+    expect(f.needs()).toEqual([]);
+  });
+
+  test('exclusions come from the base branch, and an excluded file is named to the reviewer', () => {
+    const f = setup();
+    f.commit('.gstack/ship-policy.json', JSON.stringify({ min_gstack_version: '1.93.33.0', review_exclude_paths: ['src/**'] }));
+    expect(f.view()).toMatchObject({ excluded: [], files: expect.arrayContaining(['src/app.ts']) });
+    f.repo.git('push', '-q', 'origin', 'work:main');
+    f.repo.git('fetch', '-q');
+    f.commit('src/data.json', '{}\n');
+    expect(f.view().excluded).toEqual(['src/data.json']);
+    expect(reviewerPrompt(f.view(), 'full', [], [])).toContain('- src/data.json');
+  });
+});
+
+describe('sensitive changes', () => {
+  test('need two model families, again after a sensitive fix', () => {
+    const f = setup(RISKY);
+    f.review({ blockers: [{ ...bug, security: true }] });
+    f.review({}, 'reader-2', 'openai');
+    expect(f.needs().at(-1)).toContain('two model families (have: openai)');
+    f.review({}, 'reader-3', 'google');
+    f.commit('src/app.ts', RISKY.replace('+ id', '+ Number(id)'));
+    f.recheck();
+    expect(f.needs()).toEqual([expect.stringContaining('(have: openai)')]);
+    f.recheck('fixed', 'traced it', 'reader-3', 'google');
+    expect(f.needs()).toEqual([]);
+  });
+
+  test('a harmless later edit does not send both reviewers back', () => {
+    const f = setup(RISKY);
+    f.commit('src/label.ts', "export const label = 'a';\n");
+    f.review();
+    f.review({}, 'reader-3', 'google');
+    f.commit('src/label.ts', "export const label = 'b';\n");
+    f.recheck();
+    expect(f.needs()).toEqual([]);
+  });
+
+  test('a change that cannot be classified counts as sensitive', () => {
+    const f = setup();
+    f.commit('src/a"b.ts', 'export const x = 1;\n');
+    expect(f.view().risk).toEqual([expect.stringContaining('could not classify')]);
+  });
+});
+
+describe('the record', () => {
+  test.each([
+    ['deleted', (file: string) => fs.unlinkSync(file), 'is missing'],
+    ['edited', (file: string) => fs.appendFileSync(file, ' '), 'no longer matches its hash'],
+  ])('a saved reply that was %s stops everything', (_, act, message) => {
+    const f = setup();
+    f.review({ blockers: [bug] });
+    act(path.join(f.store.replies, fs.readdirSync(f.store.replies)[0]!));
+    expect(() => f.state()).toThrow(message);
+  });
+
+  test('a count or a clean claim written into the record is refused, and so is a deleted record', () => {
+    const f = setup();
+    f.review({ blockers: [bug] });
+    const saved = fs.readFileSync(f.store.file, 'utf8');
+    fs.writeFileSync(f.store.file, JSON.stringify({ ...JSON.parse(saved), open_blockers: [] }));
+    expect(() => f.state()).toThrow('do not match the saved replies');
+    fs.unlinkSync(f.store.file);
+    expect(() => f.state()).toThrow('the review record is gone');
+  });
+
+  test('a reply whose record write was lost can be recorded again', () => {
+    const f = setup();
+    const raw = f.reply();
+    f.review();
+    fs.unlinkSync(f.store.file);
+    expect(record(f.repo.work, f.store, f.view(), { reviewer: 'reader-1', family: 'openai', raw })).toMatchObject({ ok: true });
+    expect(f.needs()).toEqual([]);
+  });
+
+  test('the public line never describes a finding', () => {
+    const f = setup();
+    f.review({ blockers: [{ ...bug, security: true }] });
+    const line = publicLine(f.view(), f.state(), status(f.repo.work, f.view(), f.state()));
+    expect(line).toContain('1 open (details are kept private)');
+    expect(line).not.toMatch(/app\.ts|size/);
+  });
+});
+
+describe('shipping', () => {
+  test.each([
+    ['a failing check', { bucket: 'fail' }, 'required checks: FAIL'],
+    ['a pending check', { bucket: 'pending' }, 'required checks: PENDING'],
+    ['unmet branch rules', { pr: { mergeStateStatus: 'BLOCKED' } }, 'branch rules are not satisfied'],
+    ['another commit on the pull request', { head: '1'.repeat(40) }, 'not this branch at this commit'],
+    ['a draft', { pr: { isDraft: true } }, 'not open and ready'],
+  ])('%s stops it', async (_, over, reason) => {
+    const f = setup();
+    f.review();
+    const v = f.view();
+    const problems = await shipProblems(f.repo.work, v, f.state(), { repo: 'o/r', number: '1' }, github(v.commit, over), f.env);
+    expect(problems.join('\n')).toContain(reason);
+  });
+
+  test.each(['ship_hold', 'read_only_review'])('a rejected %s holds the branch until a person approves', scope => {
+    const f = setup();
+    f.review();
+    approve(f, scope, 'rejected', 'Pat Owner');
+    expect(holds(f.repo.work, 'work', f.env)).toHaveLength(1);
+    approve(f, scope, 'approved', 'gstack /ship');
+    expect(holds(f.repo.work, 'work', f.env)).toHaveLength(1);
+    approve(f, scope, 'approved', 'Pat Owner');
+    expect(holds(f.repo.work, 'work', f.env)).toEqual([]);
+  });
+
+  test('the spend cap stops new reviews once reached, when unreadable, and when a cost is unknown', () => {
+    const f = setup();
+    f.review();
+    const cap = (usd: string, s = f.state()) => spendStop(s, { ...f.env, GSTACK_OBJECTIVE_MAX_COST_USD: usd });
+    expect(spendStop(f.state(), f.env)).toBeNull();
+    expect(cap('lots')).toContain('not a number');
+    expect(cap('5')).toContain('no recorded cost');
+    expect(cap('5', { ...f.state(), unpriced: 0, spent_usd: 5 })).toContain('reached');
+    expect(cap('5', { ...f.state(), unpriced: 0, spent_usd: 4 })).toBeNull();
+  });
+});
+
+test('the command line: plan, record, status', () => {
+  const f = setup();
+  const run = (...args: string[]) => runBin(f.repo, 'gstack-simple-review', [...args, '--base', 'main']);
+  expect(run('status')).toMatchObject({ status: 1, out: expect.stringContaining('NEEDS: a full review') });
+  expect(run('plan')).toMatchObject({ status: 0, out: expect.stringContaining(`Commit: ${f.view().commit}`) });
+  const file = path.join(f.repo.root, 'reply.txt');
+  expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file)).toMatchObject({ status: 1, out: expect.stringContaining('the reply is empty') });
+  fs.writeFileSync(file, f.reply({ notes: ['consider a longer name'] }));
+  expect(run('record', '--reviewer', 'reader-1', '--family', 'openai', '--reply', file, '--cost', '0.4')).toMatchObject({ status: 0, out: expect.stringContaining('REVIEW: ready') });
+  expect(run('status', '--public').out).toContain('passed. 1 review(s)');
+  expect(run('bogus')).toMatchObject({ status: 2 });
+}, 60_000);
