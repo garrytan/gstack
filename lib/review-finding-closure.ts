@@ -40,6 +40,9 @@ function findingKey(f: Row): string {
 const holdsOpen = (f: Row, outsideDiff: OutsideDiff): boolean =>
   findingBlocks(f) && classifyFindingState(f, { mode: 'disposition', outsideDiff }).isOpen && isOpenFinding(f);
 
+/** `disposition: "closed"` does not say how the finding was settled (fixed, ruled, or not this PR's), so it answers nothing. */
+const unsaidClose = (f: Row): boolean => text(f.disposition).toLowerCase() === 'closed' && !hasGateTag(f);
+
 export interface UnprovenFinding { finding: string; severity: string; summary: string; commit: string }
 interface OpenFinding extends UnprovenFinding { gate: boolean; paths: string[]; closures: Array<{ key: string; row: Row }> }
 
@@ -169,7 +172,8 @@ function collectOpen(rows: readonly Row[], outsideDiff: OutsideDiff): OpenFindin
       const key = findingKey(f);
       if (!key) continue;
       const commit = text(r.commit_full).toLowerCase();
-      if (holdsOpen(f, outsideDiff)) {
+      if (unsaidClose(f) && (open.has(key) || !findingBlocks(f))) continue;
+      if (holdsOpen(f, outsideDiff) || unsaidClose(f)) {
         open.set(key, { finding: key, severity: text(f.severity) || 'unclassified', summary: text(f.summary) || text(f.title), commit, gate: hasGateTag(f), paths: pathsOf(f, key), closures: [] });
         continue;
       }

@@ -16,10 +16,11 @@ import * as path from "node:path";
 import { spawnSync } from "./spawn-sync";
 import { evaluateConvergence } from "./review-convergence";
 import { isAuthoritativeForChannel, isLabSession } from "./lab-provenance";
-import { SCOPE_DRIFT_STOP } from "./review-scope-drift";
+import { canRefuseReview } from "./review-refusals";
+import { SCOPE_DRIFT_STOP, latestReviewScopeDriftStop } from "./review-scope-drift";
 import { isSafePathUnderProjects } from "./review-convergence-approvals";
 import { isReceiptStopPermanentWithLedger, isStopPermanentWithLedger } from "./review-convergence-voices";
-import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState, type AuthoritativeDerivationResult } from "./review-convergence-log";
+import { collectMergedPredecessorAttempts, deriveAuthoritativeConvergenceInput, isPersistedRollbackActive, validatePersistedConvergenceState } from "./review-convergence-log";
 import {
   CONVERGENCE_DISABLED_ENV,
   CONVERGENCE_ROLLBACK_ENV,
@@ -306,12 +307,11 @@ function admitBeforeLoopEvidence(
 }
 
 /** What still refuses a review after an earlier pass that cannot be trusted. The pass itself never does: it proves no loop, and it never counts as clean. */
-function untrustedPassRefusal(derived: AuthoritativeDerivationResult, summary: ShadowBranchSummary, needsFix: boolean): [string, string] | null {
-  if (!derived.untrusted) return null;
-  if (derived.untrusted.stopLocked) return ["stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)"];
-  if (derived.untrusted.scopeDrift) return ["material_scope_drift", SCOPE_DRIFT_STOP];
+function untrustedPassRefusal(summary: ShadowBranchSummary, untrusted: { scopeDrift: boolean; stopLocked: boolean }): [string, string] | null {
+  if (untrusted.stopLocked) return ["stop_retroactive_unlock_forbidden", "convergence fail-closed: prior stop lock prohibits retroactive unlock (stop_retroactive_unlock_forbidden)"];
+  if (untrusted.scopeDrift) return ["material_scope_drift", SCOPE_DRIFT_STOP];
   const { head, tree } = summary.revision;
-  const unfixedHere = needsFix && summary.unresolved_blockers.length > 0
+  const unfixedHere = summary.unresolved_blockers.length > 0
     && summary.records.some((r) => (r.head === head || r.tree === tree) && (r.status === "clean" || r.status === "issues_found") && (r.blocking_open?.length ?? 0) > 0);
   return unfixedHere ? ["unfixed_blockers_on_reviewed_head", UNFIXED_ON_REVIEWED_HEAD] : null;
 }
@@ -338,20 +338,6 @@ export function evaluateLiveConvergenceGate(
   },
 ): LiveConvergenceGateResult {
   const capMode = resolveReviewCapMode(env);
-  if (capMode.mode === "fixed2") {
-    const why = capMode.rollbackActive
-      ? "convergence rollback is active; enforcing hard 2-round review cap"
-      : `review_cap_mode=fixed2 (${capMode.source}); enforcing hard 2-round review cap`;
-    return {
-      allowed: false,
-      optedOut: true,
-      capMode,
-      stopReasons: [capMode.rollbackActive ? "rollback_active" : "fixed2_opt_out"],
-      reason: why,
-      lines: [],
-    };
-  }
-
   const failClosed = (stopReason: string, reason: string): LiveConvergenceGateResult => ({
     allowed: false, optedOut: false, capMode, stopReasons: [stopReason], reason, lines: [],
   });
@@ -372,15 +358,19 @@ export function evaluateLiveConvergenceGate(
   const derived = deriveAuthoritativeConvergenceInput(cwd, env, {
     summary, ledger, base: args.base, persistedState: persisted.state, priorStopLocked: false, prNumber: args.prNumber, nowMs: args.nowMs,
   });
+  // A record that cannot be trusted never refuses a review: only the reasons in review-refusals.ts do.
+  const freshFullReview = (gap: string, scopeDrift: boolean): LiveConvergenceGateResult => {
+    const refusal = untrustedPassRefusal(summary, { scopeDrift, stopLocked: derived.untrusted?.stopLocked === true || derived.input?.lineage.prior_r171_stop_locked === true });
+    if (refusal) return failClosed(refusal[0], refusal[1]);
+    const admitted = admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
+    return admitted.allowed ? { ...admitted, reason: `untrusted earlier pass (${gap})`, lines: [untrustedPassLine(summary, gap)] } : admitted;
+  };
   if (!derived.ok || !derived.input) {
-    if (derived.untrusted || derived.reason === "insufficient_local_rounds_for_loop_check") {
-      const refusal = untrustedPassRefusal(derived, summary, args.requireNewCommitForOpenBlockers !== false);
-      if (refusal) return failClosed(refusal[0], refusal[1]);
-      const admitted = admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
-      return admitted.allowed && derived.untrusted ? { ...admitted, reason: `untrusted earlier pass (${derived.reason})`, lines: [untrustedPassLine(summary, derived.reason)] } : admitted;
-    }
     const r = derived.reason ?? "evidence_incomplete";
-    return failClosed(r, `convergence fail-closed: ${r}`);
+    if (r === "insufficient_local_rounds_for_loop_check") return admitBeforeLoopEvidence(env, summary, capMode, persisted.state, args.nowMs ?? Date.now());
+    return canRefuseReview(r)
+      ? failClosed(r, `convergence fail-closed: ${r}`)
+      : freshFullReview(r, derived.untrusted?.scopeDrift ?? latestReviewScopeDriftStop(summary.review_log, summary.branch, env) !== null);
   }
 
   const objId = derived.input.lineage.objective_id;
@@ -399,6 +389,8 @@ export function evaluateLiveConvergenceGate(
       queueMicrotask(() => { try { Promise.resolve(hook(sig)).catch(() => {}); } catch { /* Non-stopping advisory hook never throws. */ } });
     }
   }
+  const recordGap = decision.stop_reasons.find((r) => !canRefuseReview(r));
+  if (recordGap && decision.gate_results.within_cost_ceiling && decision.gate_results.within_elapsed_ceiling) return freshFullReview(recordGap, derived.input.rounds.at(-1)?.scope_drift_detected === true);
   const auditLines = formatAuditAdvisoryLines(decision);
   // An open finding, a repeated one or one that came back blocks shipping, never the review of a commit that may fix it.
   const onReviewedCode = summary.revision.head === derived.input.current_head_sha
@@ -440,7 +432,7 @@ export function evaluateLiveConvergenceGate(
     };
   }
 
-  if (args.postConvergenceNewHead === true) {
+  if (args.postConvergenceNewHead === true || !onReviewedCode) {
     const admitted = evaluatePostConvergenceNewHeadAdmission(
       env,
       summary,
@@ -724,16 +716,6 @@ export function checkActiveConvergenceGuard(
       reason: `PR_HISTORY_UNAVAILABLE: hosted PR history check failed (${args.hostedError})`,
     };
   }
-  const policy = resolveConvergencePolicy(env);
-  if (!policy.allowsEvidenceGatedContinuation) {
-    return {
-      allowed: false,
-      reason: policy.capMode.rollbackActive
-        ? "convergence rollback is active; halting active convergence round"
-        : `review_cap_mode=fixed2 (${policy.capMode.source}); halting active convergence round`,
-    };
-  }
-
   const persisted = isPersistedRollbackActive(env, args.summary.slug, args.summary.branch, args.nowMs);
   if (persisted.active) {
     const why = persisted.reason ?? "persisted_rollback_active";

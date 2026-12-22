@@ -2945,7 +2945,7 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     const invCapStop = fxInv.readLedger().stops.at(-1)!;
     expect(invCapStop.reversible_opt_out).toBeUndefined();
     expect(invCapStop.transient_refusal).toBeUndefined();
-    expect(invCapStop.reason).toContain("convergence fail-closed: missing_authoritative_review_log_row");
+    expect(invCapStop.reason).toContain("convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit");
     const invBody = path.join(fxInv.root, "iv-pr.md");
     fs.writeFileSync(invBody, "## Summary\n\nInvalid config stop.\n");
     const invCmd = spawnSync("bun", [...bunIsolationArgs(), RECEIPT_BIN, "stop", "--body", invBody, "--run", "iv-stop-1", "--since", new Date(nowMs - 60_000).toISOString()], { cwd: fxInv.repoDir, env: bogusEnv, encoding: "utf8", timeout: 30_000 });
@@ -2953,9 +2953,9 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(fxInv.readLedger().stops.at(-1)?.reversible_opt_out).toBeUndefined();
     const bareAtIv2 = { mark: "stop" as const, head: iv2.head, tree: iv2.tree, run: "leg-iv", review_loop: { passes: 2, blocking_found: 1, rounds: 2 } };
     expect(isLegacyReasonlessCapStopReconciled(bareAtIv2, fxInv.readLedger().stops)).toBe(false);
-    const postRevGate = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "plan", nextStep: "scoped", postReview: true });
+    const postRevGate = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", kind: "pass", nextStep: "scoped", postReview: true });
     expect(postRevGate?.allowed).toBe(false);
-    expect(postRevGate?.reason).toContain("convergence fail-closed: missing_authoritative_review_log_row");
+    expect(postRevGate?.reason).toContain("convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit");
 
     // (k) retry-incomplete convergence admission enforces 24h ceiling against failedSameRev active time (blocks >=24h, admits crashed 5m)
     const fxRet = makeParityRepo("feat/t28-retry-incomplete-elapsed-ceiling");
@@ -3128,11 +3128,12 @@ describe("Unified stop permanence policy, clock-skew alignment, D1 parity & conv
     expect(stageNullFallthrough?.reason).toContain("invalid_persisted_rollback_state");
     expect(stageNullFallthrough?.reversibleOptOut).toBeFalsy();
     expect(isReversibleTwoRoundCapReason(stageNullFallthrough?.reason)).toBe(false);
-    // Without that state only the round-1 review row missing from the log refuses the same three calls; the count never does
+    // Without that state only the blocker still open on the reviewed commit refuses the same three calls; the count never does
     fs.rmSync(invStateFile);
     for (const call of [{ kind: "render", role: "red-team" }, { kind: "pass", voicesOnly: true, nextStep: "voices" }, { kind: "stage", stage: "specialists" }] as const) {
       const noCount = branchRounds.evaluateDispatchGate(fxInv.repoDir, fxInv.env, { base: "main", ...call });
-      expect(noCount?.reason, call.kind).toContain("convergence fail-closed: missing_authoritative_review_log_row");
+      expect(noCount?.allowed, call.kind).toBe(false);
+      expect(noCount?.reason, call.kind).toContain("convergence fail-closed: open blockers on reviewed HEAD must be fixed in a new commit");
       expect(noCount?.reason, call.kind).not.toMatch(/round review cap|third automated/);
     }
 

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { abortZeroReaderReviewStart, evaluateDispatchGate, readBranchRoundSummary } from '../lib/branch-review-rounds';
+import { abortZeroReaderReviewStart, evaluateDispatchGate, readBranchRoundSummary, unresolvedCapStopAt } from '../lib/branch-review-rounds';
 import { canRevokeWrites } from './helpers/fs-caps';
 import { bindReview } from '../lib/review-evidence';
 import { abortReviewStart } from '../lib/ship-budget';
@@ -501,6 +501,11 @@ describe('gstack-review-log --abort-start zero-reader orphan recovery', () => {
       });
       f.writeLedger(ledger);
 
+      expect(unresolvedCapStopAt(f.repo, f.env, { head: f.c3.head, tree: f.c3.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['app.ts:9:real-defect'] });
+      fs.writeFileSync(f.reviewLog, [f.c1, f.c2].map((c, i) => JSON.stringify({
+        skill: 'review', via: 'ship', pass: i + 1, status: 'clean', completed: true, converged: true, commit_full: c.head, tree: c.tree, wtree: c.tree, timestamp: `2026-12-16T18:${i ? 14 : '04'}:00Z`, findings: [],
+        review_binding: { state: 'verified', started_at: `2026-12-16T18:${i ? 11 : '01'}:00Z`, start_wtree: c.tree, end_wtree: c.tree },
+      })).join('\n') + '\n');
       const tok = f.startToken('review');
       expect(f.runBin(REVIEW_LOG, ['--abort-start', tok, '--reason', 'clean orphan']).code).toBe(0);
       const outDef = path.join(f.root, 'out-def');

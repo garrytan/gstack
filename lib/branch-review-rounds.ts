@@ -33,12 +33,14 @@ import { fingerprintAliases, isGstackActor, readRuledNotes, shiftedFinding, type
 import { BIN_DIR, runScriptSync } from './script-invocation';
 import { isUnavailable, loadPolicyFromBase, resolveBaseBranch } from './ship-policy';
 import { pregateMirrorPath, readPregateFile } from './pregate';
+import { convergenceStatePath } from './review-convergence-approvals';
+import { clearsRefusal } from './review-refusals';
 import { latestReviewScopeDriftStop } from './review-scope-drift';
 import { extractReceipt, receiptRuns, sameRun } from './ship-receipt';
 import { baseMovedSince, hasDocsClaimSince, ownChangeSince, receiptReviewAtHead, ruledEditsSince, targetedClassesAtHead, targetedClassesSince, type ReviewTargeted } from './ship-receipt-depth';
 import { productPatchAgainstBase, productRules, verifiedOutputs } from './ship-receipt-patch';
 import { readRunRecord, withGateLock } from './ship-run-record';
-import { evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
+import { continuityPaths, evaluateTaskContinuity, formatTaskContinuityLine, inspectBoundContinuityOutsideRepo, withContinuityProjectLock, type TaskContinuityEvaluation } from './review-task-continuity';
 import { spawnSync } from './spawn-sync';
 import { resolveStateRoot } from './state-root';
 import { isAuthorizedNonBlockingNote, isCatastrophicOrOneWayFinding, isGateFinding as isGateFindingRow, isNonBlockingBelowFloor, isOpenFinding, isRank4Severity, isReopenedFinding } from './review-finding-state';
@@ -1962,8 +1964,8 @@ export function readBranchRoundSummary(
     return true;
   };
   const unconsumed_starts = readUnconsumedStarts(cwd, env, rev, [
-    ...ledger.rounds.filter(r => isAuthoritativeForChannel(r, env)).map(r => r.out),
-    ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)).map(v => v.out),
+    ...ledger.rounds.filter(r => isAuthoritativeForChannel(r, env)),
+    ...(ledger.voice_slots ?? []).filter(v => isAuthoritativeForChannel(v, env)),
   ], { isStaleZeroReaderStart });
   const rejected_ship_holds = readActiveRejectedShipHolds(cwd, env, rev.branch);
   const evidenceRev: ExactRevision = targetHead === rev.head
@@ -2888,7 +2890,16 @@ function checkManifestGate(cwd: string, env: Env, summary: BranchRoundSummary, l
   return { allowed: false, mode: 'blocked', summary, reason: why, lines: formatCapEscalation(summary, why, env) };
 }
 
+/** Whether this dispatch may run. A refusal ends with the step that clears it. */
 export function evaluateDispatchGate(cwd: string, env: Env = process.env, opts: DispatchGateOptions): DispatchGateResult | null {
+  const gate = decideDispatchGate(cwd, env, opts);
+  if (!gate || gate.allowed) return gate;
+  const { slug, branch } = gate.summary;
+  const clears = clearsRefusal(gate.reason, { settings: convergenceStatePath(env, slug, branch), link: continuityPaths(env, slug).branchFile(branch), approvals: path.join(resolveStateRoot(env), 'projects', slug, 'approvals', `${branchKey(branch)}.jsonl`) });
+  return clears ? { ...gate, lines: [...gate.lines, `CLEARED_BY: ${clears}`] } : gate;
+}
+
+function decideDispatchGate(cwd: string, env: Env, opts: DispatchGateOptions): DispatchGateResult | null {
   const includeRunPasses = opts.kind === 'pass' && !opts.voicesOnly && opts.nextStep !== 'voices' && opts.nextStep !== 'done' && opts.nextStep !== 'targeted';
   const effPrBody = opts.prBody ?? opts.hosted?.prBody;
   const summary = opts.summary ?? readBranchRoundSummary(cwd, env, { branch: opts.branch, prBody: effPrBody, base: opts.base, priorRounds: opts.priorRounds, priorFull: opts.priorFull, pass: opts.pass, last: opts.last, includeRunPasses, claimedTaskId: opts.claimedTaskId });

@@ -274,6 +274,14 @@ export class ReviewLogError extends Error {
   constructor(public code: ResultCodeName, message: string) { super(message); }
 }
 
+/** "closed" does not say how a finding was settled, and a finding that was only ruled out of scope would leave the open list with it. */
+function validateFindingDispositions(findings: unknown): void {
+  if (!Array.isArray(findings)) return;
+  const bad = findings.find(f => record(f) && typeof f.disposition === 'string' && f.disposition.trim().toLowerCase() === 'closed') as { fingerprint?: unknown; ledger_id?: unknown } | undefined;
+  if (!bad) return;
+  throw new Error(`review-log: finding ${String(bad.fingerprint ?? bad.ledger_id ?? '(unnamed)')} has disposition "closed", which does not say how it was settled. Accepted values: "fixed" (with "status":"verified_closed" and the evidence checked, or leave disposition out, when the finding is fixed or no longer applies), "deferred", "accepted", "partially_accepted", "rejected" or "open". A finding that is real but not fixed stays "open" until its owner rules on it (docs/review-policy.md#what-closes-a-finding)`);
+}
+
 const DERIVED_KEYS = ['status', 'unresolved', 'issues_found', 'critical_gaps'] as const;
 
 /**
@@ -396,6 +404,7 @@ function deriveWithRows(
   const parsed = parseFindingsJsonlBuffer(rawBuf, checked.realPath);
   if (parsed.error) throw new ReviewLogError('ARTIFACT_MALFORMED_JSONL', resultLine('review-log', 'ARTIFACT_MALFORMED_JSONL', `${parsed.error.path}: ${parsed.error.message}`));
   validateFindingLedgerIds(parsed.rows, rec);
+  validateFindingDispositions(parsed.rows);
   stampDerivedGateFindings(parsed.rows, sessionKind);
   const derived = deriveReviewStatus(parsed.rows);
   const mismatches = DERIVED_KEYS.filter(key => rec[key] !== undefined && rec[key] !== derived[key])
@@ -453,6 +462,7 @@ export function bindReview(rec: Record<string, any>, token: string, env = proces
   const derived = findingsPath ? deriveWithRows(rec, findingsPath, env.GSTACK_STAMP_SESSION_KIND, findingsOpts) : undefined;
   rec = derived ? derived.rec : { ...rec, status_source: 'claimed' };
   validateFindingLedgerIds(rec.findings, rec);
+  validateFindingDispositions(rec.findings);
   validateShipRow(rec, derived?.rows);
   if (rec.skill === 'review' && rec.via === 'ship' && rec.completed === true && (!token || !token.trim())) {
     throw new ReviewLogError('REVIEW_FINISH_TOKEN_MISSING', resultLine(

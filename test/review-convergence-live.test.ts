@@ -461,6 +461,22 @@ function setupTwoRoundFixture(
   return { fx, h1, t1, h2: c2.head, t2: c2.tree, h3: c3.head, t3: c3.tree, r1Findings, r2Findings };
 }
 
+/** The same findings again, or an old one under a new name: the commit that may fix them is reviewed, the reviewed code is not, and neither ships. */
+function expectOnlyNewCommitReviewed(fixture: ReturnType<typeof setupTwoRoundFixture>, open: number): void {
+  const { fx } = fixture;
+  const read = () => evaluateLiveConvergenceGate(fx.repoDir, fx.env, { summary: branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: "main" })!, ledger: JSON.parse(fs.readFileSync(fx.ledgerPath(), "utf8")) });
+  const next = read();
+  expect(next.allowed, next.reason).toBe(true);
+  expect(next.decision?.can_ship).toBe(false);
+  expect(next.decision?.dedup_summary.deduped_open_substantive_count).toBe(open);
+  expect(branchRounds.unresolvedCapStopAt(fx.repoDir, fx.env, { head: fixture.h3, tree: fixture.t3, base: "main" }).blocked).toBe(true);
+  const reset = spawnSync("git", ["reset", "-q", "--hard", fixture.h2], { cwd: fx.repoDir, env: fx.env, encoding: "utf8", timeout: 20_000 });
+  expect(reset.status, String(reset.stderr)).toBe(0);
+  const same = read();
+  expect(same.allowed).toBe(false);
+  expect(same.decision?.dedup_summary.deduped_open_substantive_count).toBe(open);
+}
+
 /** An outside reader's row that proves nothing never stops the branch and never counts as clean: the commit gets a fresh full review. */
 function expectFreshFullReview(gate: ReturnType<typeof evaluateLiveConvergenceGate>, reason: string) {
   expect(gate.allowed, gate.reason).toBe(true);
@@ -591,7 +607,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
   }, 60_000);
 
   test("Case 2: flat branch (12 -> 12) stops on repeated identical findings with NO opt-in flag", () => {
-    const { fx } = setupTwoRoundFixture(
+    const flat = setupTwoRoundFixture(
       "feat/case2-flat-12-to-12",
       (h1) => makeFindings(12, "flat", h1, { severities: ["high", "medium", "low"] }),
       (h2, r1) =>
@@ -601,7 +617,8 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
           evidence: { reproducer_type: "test_case", reference: "test/still-open.test.ts", revision_sha: h2 },
         })),
     );
-    const outP3 = path.join(fx.root, "out-p3");
+    expectOnlyNewCommitReviewed(flat, 12);
+    const { fx } = flat, outP3 = path.join(fx.root, "out-p3");
     const res = fx.runDispatch([
       "pass",
       "--base",
@@ -625,7 +642,7 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
   }, 60_000);
 
   test("Case 3: worsening branch (12 -> 15) that closes nothing stops with NO opt-in flag", () => {
-    const { fx } = setupTwoRoundFixture(
+    const worse = setupTwoRoundFixture(
       "feat/case3-worse-12-to-15",
       (h1) => makeFindings(12, "w", h1, { severities: ["high", "medium", "low"] }),
       (h2, r1) => [
@@ -637,7 +654,8 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
         ...makeFindings(3, "w-new", h2, { severities: ["high", "high", "medium"] }),
       ],
     );
-    const outP3 = path.join(fx.root, "out-p3");
+    expectOnlyNewCommitReviewed(worse, 15);
+    const { fx } = worse, outP3 = path.join(fx.root, "out-p3");
     const res = fx.runDispatch([
       "pass",
       "--base",
@@ -764,8 +782,8 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
     expect(fs.existsSync(path.join(out2, "pass-manifest.json"))).toBe(true);
   }, 60_000);
 
-  test("Case 5: missing or ambiguous evidence stops", () => {
-    // 5a: Missing <branch>-reviews.jsonl completely
+  test("Case 5: missing or ambiguous evidence stops, and a missing log or a failed binding gets a fresh full review that cannot ship on it", () => {
+    // 5a: Missing <branch>-reviews.jsonl completely: a fresh full review runs, and what the rounds recorded still blocks shipping
     const c5a = make12To3Fixture("feat/case5a-missing-log");
     fs.unlinkSync(c5a.fx.reviewLogPath());
     const r5a = c5a.fx.runDispatch([
@@ -785,8 +803,9 @@ describe.skipIf(process.platform === "win32")("PR B live default-ON convergence 
       "--gate-tagged",
       "0",
     ]);
-    expect(r5a.status).toBe(3);
-    expect(r5a.stdout).toContain("PR_ROUND_CAP:");
+    expect(r5a.status, String(r5a.stdout)).toBe(0);
+    expect(String(r5a.stdout)).toContain("UNTRUSTED_EARLIER_PASS:");
+    expect(branchRounds.unresolvedCapStopAt(c5a.fx.repoDir, c5a.fx.env, { head: c5a.fx.head(), tree: c5a.fx.tree(), base: "main" }).blocked).toBe(true);
 
     // 5b: Round 2 unverified review_binding.state === "failed" proves nothing: a fresh full review runs and its findings still block shipping
     const c5b = setupTwoRoundFixture(
@@ -1323,11 +1342,12 @@ describe.skipIf(process.platform === "win32")("13 Pass-2 regression gates", () =
 
   test("Gate #6: forged convergence-state.json CANNOT fabricate round findings or closures when review log is flat/absent", () => {
     // Real review log shows flat 12 -> 12
-    const { fx, h1, t1, h2, t2 } = setupTwoRoundFixture(
+    const forged = setupTwoRoundFixture(
       "feat/gate6-forged-state",
       (head1) => makeFindings(12, "real", head1),
       (head2, r1) => r1.map((f) => ({ ...f, action: "open", evidence: { reproducer_type: "test_case", reference: "test/flat.test.ts", revision_sha: head2 } })),
     );
+    const { fx, h1, t1, h2, t2 } = forged;
     // Attacker writes a forged convergence-state.json claiming 12 -> 3 convergence
     const stateFile = convergenceStatePath(fx.env, fx.slug, fx.branch);
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
@@ -1380,6 +1400,7 @@ describe.skipIf(process.platform === "win32")("13 Pass-2 regression gates", () =
       ) + "\n",
     );
 
+    expectOnlyNewCommitReviewed(forged, 12);
     const res = fx.runDispatch([
       "pass",
       "--base",
@@ -2484,6 +2505,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
             (h2) => makeFindings(12, "flat", h2),
           )
         : make12To3Fixture(`feat/v2-${v.name}`);
+      if (v.expectEvent === "stop") expectOnlyNewCommitReviewed(fxCase, 12);
 
       if (v.useConfigFixed2) {
         const cfgRes = spawnSync(CONFIG_BIN, ["set", "review_cap_mode", "fixed2"], {
@@ -2509,7 +2531,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
       expect(last.cap_mode).toBe(v.expectCapMode);
       expect(last.resolved_cap_mode).toBe(v.expectResolved);
       expect(last.cap_mode_source).toBe(v.expectSource);
-      expect(last.head_sha).toBe(fxCase.h3);
+      expect(last.head_sha).toBe(fxCase.fx.head());
       expect(last.head_sha).toBe(last.lineage.head_sha);
       expect(last.round_index).toBe(2);
       expect(last.round_index).toBe(last.lineage.round_index);
@@ -2746,11 +2768,7 @@ describe.skipIf(process.platform === "win32")("R4 approval-mirror verification &
         { ...r1[1]!, evidence: { reproducer_type: "test_case", reference: "test/o2.ts", revision_sha: h2 } },
       ],
     );
-    const sumD3Flat = branchRounds.readBranchRoundSummary(fxD3Flat.fx.repoDir, fxD3Flat.fx.env, { base: "main" })!;
-    const ledD3Flat = JSON.parse(fs.readFileSync(fxD3Flat.fx.ledgerPath(), "utf8"));
-    const gateD3Flat = evaluateLiveConvergenceGate(fxD3Flat.fx.repoDir, fxD3Flat.fx.env, { summary: sumD3Flat, ledger: ledD3Flat });
-    expect(gateD3Flat.allowed).toBe(false);
-    expect(gateD3Flat.decision?.dedup_summary.deduped_open_substantive_count).toBe(2);
+    expectOnlyNewCommitReviewed(fxD3Flat, 2);
 
     // 3-round renamed reopen: R1 opens rc-orig-1 (FP-AUTH-NULL) + 5 others (6) -> R2 closes rc-orig-1 + 2 others (3) -> R3 closes 2 more but reopens FP-AUTH-NULL under rc-renamed-sneaky (apparent 3->2 drop MUST halt!)
     const fxD3 = setupTwoRoundFixture(
@@ -2992,9 +3010,10 @@ EOF`);
     const sumCh = branchRounds.readBranchRoundSummary(fxChurn.fx.repoDir, fxChurn.fx.env, { base: "main" })!;
     const ledCh = JSON.parse(fs.readFileSync(fxChurn.fx.ledgerPath(), "utf8"));
     const gateCh = evaluateLiveConvergenceGate(fxChurn.fx.repoDir, fxChurn.fx.env, { summary: sumCh, ledger: ledCh });
-    expect(gateCh.allowed).toBe(false);
+    expect(gateCh.allowed, gateCh.reason).toBe(true);
     expect(gateCh.decision?.dedup_summary.deduped_open_substantive_count).toBe(3);
     expect(gateCh.decision?.dedup_summary.verified_closures_count).toBe(0);
+    expectOnlyNewCommitReviewed(fxChurn, 3);
   }, 90_000);
 
   test("RC3 live root-cause identity preservation & single-authority cross-entrypoint identical-evidence parity", () => {
@@ -3085,9 +3104,9 @@ EOF`);
     const sumS3b = branchRounds.readBranchRoundSummary(fxS3b.fx.repoDir, fxS3b.fx.env, { base: "main" })!;
     const ledS3b = JSON.parse(fs.readFileSync(fxS3b.fx.ledgerPath(), "utf8"));
     const gateS3b = evaluateLiveConvergenceGate(fxS3b.fx.repoDir, fxS3b.fx.env, { summary: sumS3b, ledger: ledS3b });
-    expect(gateS3b.allowed).toBe(false);
+    expect(gateS3b.allowed, gateS3b.reason).toBe(true);
     expect(gateS3b.decision?.dedup_summary.verified_closures_count).toBe(0);
-    expect(gateS3b.decision?.dedup_summary.deduped_open_substantive_count).toBe(1);
+    expectOnlyNewCommitReviewed(fxS3b, 1);
 
     // Single-authority cross-entrypoint identical-evidence parity: gstack-review-plan, gstack-review-dispatch, and gstack-breaker agree across default convergence, successor handoff with preserved cost, and the retired fixed2 switch; an explicit cost ceiling stops both plan and dispatch
     const fxPar = make12To3Fixture("feat/rc3-dry-entrypoint-parity");
@@ -4241,7 +4260,7 @@ EOF`);
     expect(isTransientOrReversibleStopReason("persisted pilot_config.review_cap_mode=fixed2; halting")).toBe(false);
     expect(isTransientOrReversibleStopReason("review_cap_mode=fixed2 (config:invalid_fail_closed); halting")).toBe(true);
     expect(isTransientOrReversibleStopReason("convergence fail-closed: persisted_state_corrupt_json; review_cap_mode=fixed2")).toBe(false);
-    // recordDispatchedRound with postReview=true refuses when the completed round has no review log row
+    // recordDispatchedRound with postReview=true refuses while the reviewed commit still has the blocker its round recorded, log row or not
     const postOut = path.join(fxR3V.fx.stateRoot, "post-rev");
     fs.mkdirSync(postOut, { recursive: true });
     const postRec = branchRounds.recordDispatchedRound(fxR3V.fx.repoDir, fxR3V.fx.env, {
@@ -4249,7 +4268,7 @@ EOF`);
       base: "main", postReview: true, nextStep: "stop", pass: 3, last: "full",
     });
     expect(postRec.ok).toBe(false);
-    expect(postRec.gate.reason).toContain("missing_authoritative_review_log_row");
+    expect(postRec.gate.reason).toContain("open blockers on reviewed HEAD must be fixed in a new commit");
     // Tampered derived clean row fails closed in reconcileRounds with unlocated_blocking=true & evidence.valid=false
     const fxTamperClean = makeLiveRepo("feat/tampered-derived-clean");
     const tc1 = fxTamperClean.commitFile("tc.ts", "export const tc = 1;\n", "tc1");

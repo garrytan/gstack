@@ -195,7 +195,12 @@ caught 22 of 24 planted faults but none of 8 real faults that full rounds had
 caught on another crew's PRs.
 
 <a id="review-cap-mode-switches"></a>
+<a id="what-can-refuse-a-review"></a>
 #### What stops a review
+
+Only a reason listed in `lib/review-refusals.ts` can refuse a review. Each refusal ends
+with a `CLEARED_BY:` line naming the step that clears it. A reason that is not listed, a new
+one included, leads to a fresh full review instead.
 
 | Stop | Evidence |
 |---|---|
@@ -205,7 +210,11 @@ caught on another crew's PRs.
 | `material_scope_drift` | The latest review recorded that the change left its scope. |
 | `objective_cost_ceiling_reached`, `objective_elapsed_time_ceiling_reached` | An explicit ceiling (`GSTACK_OBJECTIVE_MAX_COST_USD`, `GSTACK_OBJECTIVE_MAX_ELAPSED_HOURS`) is reached. |
 | Approval stops | `read_only_review` was rejected, or a read-only pass has no approval for this exact HEAD. |
-| Integrity and owner stops | Corrupt or unsafe state, a dirty tree, an unconsumed review start, an owner hold, or an explicit human stop. |
+| Owner holds and stops | A typed hold, an explicit human stop, or a recorded stop lock. Whoever placed it clears it. |
+| `unconsumed_review_starts` | A review may still be running. Log it, or run `gstack-review-log --abort-start <token>`. A start whose run folder no longer exists is ignored: nothing can still be writing there. |
+| `working_tree_dirty` | Commit or revert the edits. |
+| `hosted_pr_history_unavailable` | GitHub cannot be read, so an owner stop on the pull request cannot be ruled out. |
+| Files that may hide a limit or a hold | The branch's settings file (`review-convergence/<branchKey>.json`), its approvals, its link to an earlier branch's task, or a review log that is a symlink, too large or unreadable. The refusal names the file to repair or delete. |
 
 A review that does not mention an earlier serious finding never stops the branch, however
 many reviews miss it and whichever file the fix was in. The next review runs in full, the
@@ -222,7 +231,8 @@ An earlier pass that was interrupted, was never logged, did not record which fil
 it read, or had an outside reader fail proves nothing, so it neither stops the
 branch nor counts as clean, after one round or ten. The same goes for a damaged record: a
 binding that failed, a finished round whose log row is gone, a tree that does not match its
-commit, a commit outside the branch, or a timestamp out of order. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
+commit, a commit outside the branch, a timestamp out of order, a log row that matches no
+round, a findings file that changed, or a finding with no evidence. The gate prints `UNTRUSTED_EARLIER_PASS:` and the
 commit gets a fresh full review; findings from earlier passes stay open until one
 answers them. That includes findings held only in the own files of a pass, or of a
 separate voices pass, that was never logged or whose log row never completed: the
@@ -370,6 +380,9 @@ across passes and across /gstack-ship runs. Three things close it:
   `reproducer_type`, `reproducer_ref` and `verification_receipt`, naming what was
   read or run. The same form covers a fix, a false alarm and a finding that no
   longer applies. A review whose recorded tree is not its commit's tree answers nothing.
+  `"disposition":"closed"` answers nothing either, because it does not say how the
+  finding was settled: `gstack-review-log` refuses it in a new row, and a row
+  already logged with it leaves the finding open.
 - **Its owner rules on it**: a [ruled note](ship-policy.md#ruled-notes), or a
   [gate disposition](ship-policy.md#gate-dispositions) for a gate finding.
 - **It is deferred on a file the PR does not touch**, which the PR diff proves.

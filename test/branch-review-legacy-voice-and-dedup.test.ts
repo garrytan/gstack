@@ -1117,7 +1117,7 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
     ]).status).toBe(EXIT.ok);
     expect(evaluateDispatchGate(fStopped.dir, fStopped.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })).toMatchObject({ allowed: true, mode: 'normal' });
 
-    // 5d. Non-ancestor HEAD (diverged branch reset off main) MUST fail closed even with valid Captain read_only_review approval.
+    // 5d. Non-ancestor HEAD (diverged branch reset off main): the earlier rounds prove nothing about it, so it is reviewed in full, and their findings still block shipping.
     const div = seedMovedCommitFixture('feat/non-ancestor-voice-neg');
     div.f.git('checkout', '-B', 'feat/non-ancestor-voice-neg', 'main');
     const divCommit = div.f.commitFile('docs/DEVICE_GUIDE.md', '# Device Guide\n\nDiverged unrelated history.\n', 'feat: diverged');
@@ -1125,7 +1125,8 @@ describe('legacy pre-ledger via:ship voice rows and modern same-pass dedup', () 
       'add', '--ask', `ro ${divCommit.head}`, '--scope', `read_only_review ${divCommit.head}`,
       '--words', `Approved read-only at ${divCommit.head}`, '--by', 'Maintainer', '--outcome', 'approved',
     ]).status).toBe(EXIT.ok);
-    expect(evaluateDispatchGate(div.f.dir, div.f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(false);
+    expect(evaluateDispatchGate(div.f.dir, div.f.env, { kind: 'plan', nextStep: 'full', readOnly: true, base: 'main' })?.allowed).toBe(true);
+    expect(unresolvedCapStopAt(div.f.dir, div.f.env, { head: divCommit.head, tree: divCommit.tree, base: 'main' })).toMatchObject({ blocked: true, blockers: ['docs/DEVICE_GUIDE.md:11:n-r1-voice', 'docs/DEVICE_GUIDE.md:21:n-r2-voice'] });
 
     // 5e. Cancelled/aborted/uncaptured or omitted-completed review rows with direct-folded voice blockers MUST stay status="stopped" and never earn the read-only pass.
     const fCancel = makeFixture('feat/cancelled-aborted-direct-fold');

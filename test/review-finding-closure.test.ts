@@ -223,6 +223,39 @@ onPosix('a finding that a review or its owner answers still ships', () => {
     expectShips(b);
   }, 120_000);
 
+  test('disposition "closed" says nothing about how a finding was settled: the logger refuses it by name, and a row already logged with it closes nothing', () => {
+    const b = branch();
+    b.review([critical]);
+    b.commit('src/app.ts', b.app('still broken'));
+    const token = b.ok('gstack-review-log', '--start', 'review').out.trim().split('\n')[0]!;
+    const finish = (disposition: string, file?: boolean) => {
+      const findings = [{ ...b.closed(critical), disposition }], saved = path.join(b.root, 's', `findings-${token}.jsonl`);
+      fs.writeFileSync(saved, `${JSON.stringify(findings[0])}\n`);
+      const row = { skill: 'review', via: 'ship', pass: 2, review_scope: 'frozen', completed: true, converged: true };
+      return file
+        ? b.bin('gstack-review-log', '--findings', saved, JSON.stringify(row), '--finish', token)
+        : b.bin('gstack-review-log', '--finish', token, JSON.stringify({ ...row, status: 'clean', issues_found: 0, critical: 0, informational: 0, findings }));
+    };
+    for (const file of [false, true]) {
+      const refused = finish('closed', file);
+      expect(refused.status).not.toBe(0);
+      expect(refused.err).toContain(PRIVACY);
+      for (const accepted of ['"fixed"', '"deferred"', '"accepted"', '"partially_accepted"', '"rejected"', '"open"']) expect(refused.err).toContain(accepted);
+    }
+    expect(finish('fixed').status).toBe(0);
+    expectShips(b);
+    const log = fs.readdirSync(path.join(b.root, 's'), { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('reviews.jsonl')).map(f => path.join(b.root, 's', f))[0]!;
+    fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replaceAll('"disposition":"fixed"', '"disposition":"closed"'));
+    expectRefused(b, PRIVACY);
+    b.commit('src/app.ts', b.app('fixed'));
+    b.newRun();
+    b.review([]);
+    expect(b.plan().earlier_open.map((f: Finding) => f.finding)).toEqual([PRIVACY]);
+    expectRefused(b, PRIVACY);
+    b.review([{ ...b.closed(critical), disposition: 'fixed' }], { pass: 2 });
+    expectShips(b);
+  }, 120_000);
+
   test('a false alarm answered with evidence at the same commit ships', () => {
     const b = branch();
     b.review([{ ...critical, ledger_id: 'p1/adversarial-native#1', raised_by: 'adversarial-native' }, { ...critical, ledger_id: 'p1/red-team#2', raised_by: 'red-team' }], { recorded: true });

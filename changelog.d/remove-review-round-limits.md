@@ -12,3 +12,6 @@
 - An interrupted, unlogged, unavailable or damaged review pass no longer stops a branch for good, whatever the round count. The commit gets a fresh full review, and earlier findings stay open until it answers them, including findings only that pass's own files hold.
 - A stop you type after one of gstack's own prefixes, such as `PR_ROUND_CAP: owner hold`, is recorded as your stop and keeps blocking.
 - A fix a review already confirmed no longer counts as a finding that came back when a later review confirms it again. A finding that really returns still reopens and blocks shipping.
+- A finding logged with `"disposition":"closed"`, which does not say how it was settled, no longer leaves the open list. `gstack-review-log` refuses the value in a new row and names the ones it accepts.
+- An old log row that matches no review round, and any other record gstack cannot match or read, no longer stops a branch for good. Only a fixed list of reasons can refuse a review, and each refusal now ends with a `CLEARED_BY:` line saying what clears it.
+- A review that was interrupted and whose run folder was then deleted no longer blocks every later review of the branch with `AMBIGUOUS_REVIEW_START`.

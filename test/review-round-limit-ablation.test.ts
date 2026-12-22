@@ -1079,6 +1079,24 @@ describe('an open critical finding blocks shipping, never the review that verifi
     }
   }, 240_000);
 
+  test('a ratio stop nested inside a later refusal, the only stop on record, is reviewed at this commit and the next; a typed hold nested in the same place locks both', () => {
+    const fx = makeTempRepo('feat/nested-stop');
+    const fix = seedRounds(fx, 2, 'critical');
+    const sum = branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!;
+    const ledger = JSON.parse(fs.readFileSync(sum.file, 'utf8'));
+    const at = `PR_ROUND_CAP: branch=${fx.branch} rounds=2/2 head=${fix.head} tree=${fix.tree} wtree=${fix.tree} dirty=false`;
+    const nested = (typed: string) => `${at} (prior permanent stop lock (${at} (convergence stopped (stop_captain_rescope: closures_not_greater_than_new))${typed}) prohibits further review rounds (stop_retroactive_unlock_forbidden))`;
+    for (const later of [false, true]) {
+      if (later) fx.commit('src.ts', 'export const later = 1;\n', 'later');
+      for (const [typed, admitted] of [['', true], [' (waiting for the owner)', false]] as const) {
+        fs.writeFileSync(sum.file, JSON.stringify({ ...ledger, stops: [{ at: new Date().toISOString(), head: fix.head, tree: fix.tree, rounds: 2, cap: 2, source: 'cap-refusal', reason: nested(typed), unresolved_blockers: [], evidence_paths: [] }] }));
+        const g = branchRounds.evaluateDispatchGate(fx.repoDir, fx.env, { kind: 'pass', nextStep: 'full', base: 'main' })!;
+        expect(g.allowed, `later=${later} typed=${typed}: ${g.reason}`).toBe(admitted);
+        expect(fx.runBin('gstack-review-plan', ['--base', 'main', '--gate-tagged', '0']).stdout, `later=${later} typed=${typed}`).toContain(admitted ? 'NEXT: full' : 'NEXT: stop');
+      }
+    }
+  }, 120_000);
+
   test('unreadable spend under a cost cap stops an ordinary pass even with an approved read-only review; only that review gets past it', () => {
     for (const rounds of [1, 3]) {
       const fx = makeTempRepo(`feat/spend-unreadable-${rounds}`);
@@ -1517,8 +1535,12 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       expect(reopened.blocked && reopened.reason).toContain('src.ts:1:data-loss');
       round('confirmed');
       expect(ship().blocked).toBe(false);
+      for (const state of ['open', 'confirmed', 'open', 'confirmed'] as const) {
+        round(state);
+        expect(ship().blocked, `${action} ${state} again`).toBe(state === 'open');
+      }
     }
-  }, 120_000);
+  }, 180_000);
 
   test('a serious finding later reviews never mention: every next review runs in full, it stays open by id and blocks shipping until a review answers it', () => {
     for (const severity of ['CRITICAL', 'HIGH']) for (const fixIn of ['other.ts', 'src.ts']) {
@@ -1817,10 +1839,13 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
     'is gone from the log': rows => { rows.pop(); },
     'has a time in the future': rows => { rows.at(-1)!.timestamp = new Date(Date.now() + 86_400_000).toISOString(); },
     'names a commit that is not in the branch': rows => { rows.at(-1)!.commit_full = BAD; },
+    'has findings without evidence': rows => { for (const f of rows.at(-1)!.findings) delete f.evidence; },
+    'sits beside a clean row no round matches': rows => { const r = structuredClone(rows[0]!); r.review_binding.end_wtree = BAD; rows.splice(-1, 0, { ...r, pass: 9, status: 'clean', findings: [] }); },
+    'has outside readers at a commit no review read': rows => { rows.push({ ...structuredClone(rows.at(-1)!), skill: 'adversarial-review', source: 'codex', commit_full: BAD, tree: BAD, review_binding: { state: 'verified', start_wtree: BAD, end_wtree: BAD }, status: 'clean', findings: [] }); },
   };
   for (const [name, damage] of Object.entries(DAMAGED)) {
     test(`a review record that ${name}, however many rounds came before: the next full review runs, the damaged pass is never clean, and its critical stays open until a sound review answers it`, () => {
-      for (const n of name.includes('time') || name.includes('commit') ? [2] : [1, 2, 3, 10]) for (const last of n > 3 ? ['open'] as const : ['open', 'closed'] as const) {
+      for (const n of ['names the wrong tree', 'is gone from the log', 'sits beside a clean row no round matches'].includes(name) ? [1, 2, 3, 10] : [2]) for (const last of n > 3 ? ['open'] as const : ['open', 'closed'] as const) {
         const ID = last === 'open' ? `src.ts:1:rc-${n}` : `src.ts:1:rc-${n - 1}`, label = `${n} rounds, ${last}`;
         if (n === 1 && last === 'closed') continue;
         const b = branchWith(`damaged-${Object.keys(DAMAGED).indexOf(name)}-${n}-${last}`, (l, rows) => {
@@ -1856,6 +1881,24 @@ describe('an earlier pass that cannot be trusted gets a fresh full review: never
       }
     }, 240_000);
   }
+
+  test('an interrupted review whose folder is gone never blocks the next full review; one whose folder is still there does', () => {
+    const fx = makeTempRepo('feat/start-folder-gone');
+    fx.git(['remote', 'remove', 'origin']);
+    fx.commit('src.ts', 'export const n = 1;\n', 'c1');
+    const pass = (dir: string) => fx.runBin('gstack-review-dispatch', ['pass', '--base', 'main', '--out', path.join(fx.root, dir, 'p1'), '--pass', 'p1', '--', '--gate-tagged', '0']);
+    const first = pass('run');
+    expect(first.status, first.stderr + first.stdout).toBe(0);
+    expect(fx.runBin('gstack-review-log', ['--start', 'review']).status).toBe(0);
+    const running = pass('while-running');
+    expect(running.stdout + running.stderr).toContain('AMBIGUOUS_REVIEW_START');
+    expect(running.stdout).toContain('CLEARED_BY: finish that review and log it, or run gstack-review-log --abort-start');
+    fs.rmSync(path.join(fx.root, 'run'), { recursive: true });
+    const next = pass('again');
+    expect(next.status, next.stderr + next.stdout).toBe(0);
+    expect(next.stdout).toContain('NEXT: full');
+    expect(branchRounds.readBranchRoundSummary(fx.repoDir, fx.env, { base: 'main' })!.evidence.valid).toBe(false);
+  }, 60_000);
 
   test('an interrupted pass never excuses the commit whose blockers are still unfixed', () => {
     const b = branchWith('unfixed', (l, rows) => { interrupt(l.rounds[0]!); rows.shift(); });
