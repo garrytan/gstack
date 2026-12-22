@@ -47,7 +47,7 @@ export function qaCallerInstructions(caller: QaCaller, root = QA_CALLER_ROOT): s
     throw new Error(`Generated /${caller} parent is missing the exploratory QA integration`);
   }
   const army = read(`${caller}/sections/review-army.md`);
-  if (!army.toLowerCase().includes('exploratory') || !army.includes('50')) {
+  if (!army.toLowerCase().includes('exploratory') || !army.includes(caller === 'ship' ? 'skip only their dispatch, never QA' : '50')) {
     throw new Error(`Generated /${caller} specialist bypass is missing its exploration handoff`);
   }
   for (const id of ['scope', 'exploratory', 'system-functional']) {

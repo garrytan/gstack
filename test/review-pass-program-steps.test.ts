@@ -168,7 +168,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     const sh = (c: string) => spawnSync('bash', ['-c', c], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
     const rangeBase = sh('git rev-parse HEAD').stdout.trim();
     expect(sh('echo "export const fix = 1;" >> src/a.ts && git commit -qam fix').status).toBe(0);
-    const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--pass1-depth', 'standard', '--range-base', rangeBase];
+    const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--depth-floor', 'standard', '--pass1-depth', 'standard', '--range-base', rangeBase];
     const h = host(dir, env);
     const res = await runPass(h, { base: 'main', out: path.join(dir, '.state/run/s1'), pass: 'x22s1', diffBase: rangeBase, planFlags });
     expect(res).toContain('next=full');
@@ -191,7 +191,7 @@ describe('Capy pass program (fake host, real bins)', () => {
     expect(sh('echo "export const fix = 2;" >> src/a.ts && git commit -qam fix').status).toBe(0);
     type M = { diff_base: string; readers: { role?: string; stage: string; diff_base?: string }[] };
     const at = (m: M, r: { diff_base?: string }) => r.diff_base ?? m.diff_base;
-    const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--pass1-depth', 'standard', '--range-base', rangeBase];
+    const planFlags = ['--pass', '1', '--last', 'full', '--fixed-blocking', '--depth-floor', 'standard', '--pass1-depth', 'standard', '--range-base', rangeBase];
     for (const [pass, flags, voiceBase] of [['x22s2', planFlags, mergeBase], ['x22s3', [...planFlags, '--adversarial-ran'], rangeBase]] as const) {
       const out = path.join(dir, '.state/run', pass);
       const res = await runPass(host(dir, env), { base: 'main', out, pass, diffBase: rangeBase, planFlags: [...flags] });
